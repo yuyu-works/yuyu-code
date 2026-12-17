@@ -140,6 +140,13 @@ export interface RelayHostOptions {
   connected?(region: RelayRegion, ok: boolean): void
   /** A relay refused the active credential (4401); `token` is the credential that was refused. */
   unauthorized?(region: RelayRegion, token: string): void
+  /**
+   * What `region` gets instead of the token given to `setToken`: a node's own token, or null while
+   * there is none, when it is not signed in to. Absent, every relay gets the one token.
+   */
+  tokenFor?(region: RelayRegion): string | null
+  /** There is no token for a region to sign in to. */
+  tokenMissing?(region: RelayRegion): void
   /** A round trip timed on a region's control socket, in milliseconds. */
   measured?(region: RelayRegion, rtt: number): void
   /** The host's leg to a region changed, or the regions it is signed in to did. */
@@ -207,9 +214,19 @@ class Control {
     return this.host.timings
   }
 
+  /** What this relay gets to let the host in; null while there is nothing to give it. */
+  private get token(): string | null {
+    const { token } = this.host
+    return token && this.options.tokenFor ? this.options.tokenFor(this.region) : token
+  }
+
   start(): void {
     if (this.closed || this.socket || this.timer || this.connection.state === 'conflict') return
     if (!this.host.token) return
+    if (!this.token) {
+      this.options.tokenMissing?.(this.region)
+      return this.wait({ state: 'connecting' }, this.timings.refusedMs)
+    }
     this.open()
   }
 
@@ -225,7 +242,9 @@ class Control {
   }
 
   /** A fresh access token: sent to a relay signed in, or the reason to sign in now. */
-  renewed(token: string): void {
+  renewed(): void {
+    const { token } = this
+    if (!token || token === this.sentToken) return
     if (this.connection.state === 'connected') {
       this.sentToken = token
       this.sendJson({ type: 'token', token })
@@ -397,7 +416,7 @@ class Control {
     })
     socket.addEventListener('close', (event) => {
       if (this.socket !== socket) return
-      const refusedToken = this.sentToken ?? this.host.token
+      const refusedToken = this.sentToken ?? this.token
       this.socket = null
       this.listsHosts = null
       this.sentProfile = null
@@ -440,6 +459,8 @@ class Control {
     const socket = this.socket
     const { profile } = this.options
     if (!socket || !profile || this.connection.state !== 'connected') return
+    // The host's name, key and system are for the main relay alone, or the owner's own.
+    if (this.region.url !== relayOrigin(this.options.main)) return
     if (profile() === null && this.sentProfile === null) return
     if (this.listsHosts === null) {
       try {
@@ -462,7 +483,7 @@ class Control {
   }
 
   private async signIn(socket: WebSocket, nonce: string): Promise<void> {
-    const token = this.host.token
+    const { token } = this
     if (!token) return this.dropped(socket, 'closed')
     try {
       const message = await signInMessage(
@@ -517,7 +538,7 @@ class Control {
     // A region left behind is not signed in to again.
     if (this.leaving) return this.host.left(this)
     // A newer token arrived while this attempt was in flight: retry immediately without counting a failure.
-    if (code === RELAY_CLOSE.unauthorized && refusedToken && this.host.token !== refusedToken) {
+    if (code === RELAY_CLOSE.unauthorized && refusedToken && this.token !== refusedToken) {
       return this.retry()
     }
     if (!wasReady) this.attemptFailed(error)
@@ -725,7 +746,11 @@ export class RelayHost {
 
   /** The token to sign in with, renewed or gone: null signs out of every relay. */
   setToken(token: string | null): void {
-    if (this.stopped || token === this.token) return
+    if (this.stopped) return
+    if (token === this.token) {
+      if (token && this.options.tokenFor) for (const control of this.controls) control.renewed()
+      return
+    }
     const had = this.token
     this.token = token
     if (!token) {
@@ -737,9 +762,14 @@ export class RelayHost {
     // A region being left keeps the token it signed in with, which outlasts its leaving; the new
     // one may be the access token, which a region of the signed list must never get.
     for (const control of this.controls) {
-      if (had) control.renewed(token)
+      if (had) control.renewed()
       else control.start()
     }
+  }
+
+  /** Ends the relays `match` names at once, with the devices joined through them. */
+  drop(match: (region: RelayRegion) => boolean): void {
+    for (const control of [...this.leaving]) if (match(control.region)) this.left(control)
   }
 
   /** The profile changed, as when the host was renamed or no longer lets devices find it. */
@@ -913,7 +943,10 @@ export function parseRelayStatuses(value: unknown): RelayStatus[] | null {
   const kept: RelayStatus[] = []
   for (const entry of value) {
     if (typeof entry !== 'object' || entry === null) return null
-    const { id, url, name, names, group, connection, rtt } = entry as Record<string, unknown>
+    const { id, url, name, names, group, operator, connection, rtt } = entry as Record<
+      string,
+      unknown
+    >
     const { state, error } = (connection ?? {}) as Record<string, unknown>
     if (typeof id !== 'string' || id.length > 32 || typeof url !== 'string') return null
     if (name !== undefined && !isRegionName(name)) return null
@@ -930,6 +963,7 @@ export function parseRelayStatuses(value: unknown): RelayStatus[] | null {
       ...(name !== undefined ? { name } : {}),
       ...(parsedNames ? { names: parsedNames } : {}),
       ...(group !== undefined ? { group: group as RelayGroup } : {}),
+      ...(operator === 'sponsor' ? { operator } : {}),
       connection: (failed ? { state, error } : { state }) as RelayConnection,
       ...(rtt !== undefined ? { rtt: rtt as number | null } : {}),
     })
@@ -941,11 +975,14 @@ const REGION_CONNECTIONS: readonly string[] = [...CONNECTIONS, 'standby']
 
 /** Available relay regions as the remote host reports them across processes; null if invalid. */
 export function parseRelayRegionStatuses(value: unknown): RelayRegionStatus[] | null {
-  if (!Array.isArray(value) || value.length > MAX_LISTED_REGIONS + 1) return null
+  if (!Array.isArray(value) || value.length > MAX_LISTED_REGIONS * 2 + 1) return null
   const kept: RelayRegionStatus[] = []
   for (const entry of value) {
     if (typeof entry !== 'object' || entry === null) return null
-    const { id, url, name, names, group, connection, rtt } = entry as Record<string, unknown>
+    const { id, url, name, names, group, operator, connection, rtt } = entry as Record<
+      string,
+      unknown
+    >
     const { state, error } = (connection ?? {}) as Record<string, unknown>
     if (typeof id !== 'string' || id.length > 32 || typeof url !== 'string') return null
     if (name !== undefined && !isRegionName(name)) return null
@@ -962,6 +999,7 @@ export function parseRelayRegionStatuses(value: unknown): RelayRegionStatus[] | 
       ...(name !== undefined ? { name } : {}),
       ...(parsedNames ? { names: parsedNames } : {}),
       ...(group !== undefined ? { group: group as RelayGroup } : {}),
+      ...(operator === 'sponsor' ? { operator } : {}),
       connection: (failed ? { state, error } : { state }) as RelayRegionConnection,
       rtt,
     })

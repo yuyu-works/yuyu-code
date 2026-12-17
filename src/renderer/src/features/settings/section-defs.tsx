@@ -141,6 +141,9 @@ import {
 } from './hosts-section'
 import { hasRelayRegionChoice } from '@shared/remote/relay-ui-model'
 import { ClientRelayNodesSummary, ClientRelayNodesSummaryFromStore } from './client-relay-nodes'
+import { OfficialNodesOnlySwitch, PlanDetails } from './yuyu-nodes' // yuyu
+import { useSponsorNodes } from './use-sponsor-nodes'
+import { i18n } from '@renderer/lib/i18n'
 import {
   AutoPublishSwitch,
   YuyuSharingAccount,
@@ -157,7 +160,6 @@ import {
   AccountNote,
   AccountRow,
   DeviceUsage,
-  PlanName,
   PointsBalance,
   StorageUsage,
   SubscriptionState,
@@ -920,7 +922,7 @@ export function useAccountSection(): SectionDef {
       id: 'plan',
       setting: 'account.plan',
       group: card,
-      render: () => <PlanName plan={plan} />,
+      render: () => <PlanDetails plan={plan} manageUrl={signedIn.manageUrl} />,
     })
   }
   if (plan && usage) {
@@ -1882,6 +1884,7 @@ function useDesktopHostsSection(): SectionDef {
   })
   const discovered = useDiscoveredHosts(active)
   const cloudOff = useCloudOff()
+  const sponsorNodes = useSponsorNodes()
   const ownRelayActive = useSettingsStore((s) =>
     s.settings.remote.ownRelays.length > 0
       ? s.settings.remote.ownRelays.some((entry) => entry.enabled)
@@ -2043,6 +2046,14 @@ function useDesktopHostsSection(): SectionDef {
         render: () => <ClientRelayNodesSummaryFromStore />,
       })
     }
+    if (!cloudOff && sponsorNodes) {
+      rows.push({
+        id: 'official-nodes-only',
+        setting: 'hosts.official-nodes-only',
+        group: group('relay-nodes', t('hosts.relayNodes.group')),
+        render: () => <OfficialNodesOnlySwitch label={i18n.t('yuyu:nodes.officialOnly.name')} />,
+      })
+    }
     rows.push({
       id: 'this-computer-name',
       setting: 'hosts.this-computer-name',
@@ -2072,7 +2083,7 @@ function useDesktopHostsSection(): SectionDef {
       rows,
       itemPage: (id: string) => <HostPage id={id} />,
     }
-  }, [hostsMetaKey, discovered, cloudOff, ownRelayActive, t])
+  }, [hostsMetaKey, discovered, cloudOff, sponsorNodes, ownRelayActive, t])
 }
 
 export { useRemoteSection } from './remote-section-def'

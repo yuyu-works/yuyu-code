@@ -463,6 +463,8 @@ export interface SettingsFile {
     relayRegions: string[] | null
     // Client-side preferred relay node for connecting to remote hosts ('auto', 'official:<id>', or 'own:<origin>').
     relayPreference: string
+    // Never use relay nodes other people run and share, as a host or as a client.
+    officialNodesOnly: boolean
     // Client-side toggle: automatically update connected SSH host daemons when Kettu Desktop updates.
     autoUpdateSshDaemons: boolean
     // Whether at least one saved self-hosted relay is enabled (synced with `ownRelays`).
@@ -1207,6 +1209,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     webhookRelayId: null,
     relayRegions: null,
     relayPreference: 'auto',
+    officialNodesOnly: false,
     autoUpdateSshDaemons: false,
     ownRelayEnabled: false,
     ownRelay: null,
@@ -1351,6 +1354,8 @@ export interface SettingsPatch {
     relayRegions?: string[] | null
     // Client-side preferred relay node ('auto', 'official:<id>', or 'own:<origin>').
     relayPreference?: string
+    // Never use relay nodes other people run and share.
+    officialNodesOnly?: boolean
     // Client-side toggle: automatically update connected SSH host daemons with Kettu Desktop.
     autoUpdateSshDaemons?: boolean
     // Enables or disables the saved own relay without touching the official relay toggle.

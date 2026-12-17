@@ -186,5 +186,22 @@
     },
     "vaultHasKey": "云端已经有同步内容，不用再生成新的恢复码。输入原来的恢复码，或从另一台电脑转交密钥；两样都没有，可以重置云端内容。",
     "reset": "重置云端内容"
+  },
+  "nodes": {
+    "official": "官方",
+    "sponsor": "赞助",
+    "route": "赞助节点",
+    "via": "赞助节点 · {{region}}",
+    "officialOnly": {
+      "name": "只用官方节点",
+      "description": "默认关闭，会自动选最快的节点，包括赞助节点。不管走哪种，会话内容都是端到端加密的。",
+      "keywords": "中继 节点 官方 赞助 只用 排除 relay node official sponsor"
+    },
+    "plan": {
+      "node": "来自赞助节点",
+      "manual": "由维护者开通",
+      "until": "有效期至 {{date}}",
+      "link": "赞助节点"
+    }
   }
 }

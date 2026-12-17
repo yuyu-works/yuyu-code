@@ -14,6 +14,8 @@ export const CLOUD_SYNC: boolean = true
 /** Hosted services. Keep self-hosted alternatives available independently. */
 export const CLOUD_SHARING: boolean = false
 export const PRO_RELAY: boolean = false
+/** Relay nodes other people run and share. Off hides them whole, and only official nodes are used. */
+export const SPONSOR_NODES: boolean = true
 export const BETA_VERIFICATION: boolean = false
 export const ACCOUNT_POINTS: boolean = false
 export const PAID_PLANS: boolean = false
