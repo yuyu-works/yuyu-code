@@ -216,7 +216,8 @@ public struct AccountService: Sendable {
     return RelayToken(
       token: token,
       expiresAt: Date(timeIntervalSince1970: Double(expiresAt) / 1000),
-      relayGroups: groups)
+      relayGroups: groups,
+      nodeTokens: RelayToken.nodeTokens(body?["nodeTokens"]))
   }
 
   /// Sends a problem report of this device: the zip it packed, what the user wrote and the app's
@@ -350,8 +351,37 @@ public struct RelayToken: Hashable, Sendable {
   public var expiresAt: Date
   /// Cloud relay groups authorized for this token (from response `relayGroups` or `kr1.` `g` claim).
   public var relayGroups: [RelayGroup]?
+  /// The tokens one listed node alone takes each, by region id; `token` never goes to a node.
+  public var nodeTokens: [String: NodeToken]
 
-  public init(token: String, expiresAt: Date, relayGroups: [RelayGroup]? = nil) {
+  public struct NodeToken: Hashable, Sendable {
+    public var token: String
+    public var expiresAt: Date
+
+    public init(token: String, expiresAt: Date) {
+      self.token = token
+      self.expiresAt = expiresAt
+    }
+  }
+
+  /// The node tokens of an answer; one that is not its node's own is left out.
+  static func nodeTokens(_ json: JSONValue?) -> [String: NodeToken] {
+    guard case .object(let entries)? = json else { return [:] }
+    var kept: [String: NodeToken] = [:]
+    for (id, entry) in entries where kept.count < RelayRegions.maxListed {
+      guard RelayRegions.isRegionId(id), let token = entry["token"]?.stringValue,
+        token.utf8.count <= Relay.maxAccessToken, let expiresAt = entry["expiresAt"]?.intValue,
+        Relay.nodeOfToken(token) == id
+      else { continue }
+      kept[id] = NodeToken(token: token, expiresAt: Date(timeIntervalSince1970: Double(expiresAt) / 1000))
+    }
+    return kept
+  }
+
+  public init(
+    token: String, expiresAt: Date, relayGroups: [RelayGroup]? = nil, nodeTokens: [String: NodeToken] = [:]
+  ) {
+    self.nodeTokens = nodeTokens
     self.token = token
     self.expiresAt = expiresAt
     self.relayGroups = relayGroups
