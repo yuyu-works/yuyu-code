@@ -8,6 +8,9 @@ import { brandCommand, brandText } from '@shared/yuyu/brand-text'
 // A row of a two-column list, as in --help: the indented first column, the gap, the rest.
 const ROW = /^( +\S(?:\S| (?! ))*)( {2,})(\S.*)$/
 
+// A row of `kettu status`: an unindented label ending in a colon, padded to the value.
+const LABEL_ROW = /^([A-Z]\S*(?: \S+)*:)( +)(\S.*)$/
+
 // The account's sync back end, by the id `sync backend` takes; it takes both.
 const CLOUD = /(?<![\w./\\@#:$-])kettu-cloud(?![\w/\\@-])/g
 
@@ -23,11 +26,11 @@ export function brandCli(text: string): string {
   return text
     .split('\n')
     .map((line) => {
-      const row = ROW.exec(line)
+      const row = ROW.exec(line) ?? LABEL_ROW.exec(line)
       if (!row) return brand(line)
       const [, first = '', gap = '', rest = ''] = row
       const ours = brand(first)
-      const width = Math.max(2, first.length + gap.length - ours.length)
+      const width = Math.max(ROW.test(line) ? 2 : 1, first.length + gap.length - ours.length)
       return `${ours}${' '.repeat(width)}${brand(rest)}`
     })
     .join('\n')
