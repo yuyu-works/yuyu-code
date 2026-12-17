@@ -2,7 +2,13 @@
 // reads and changes, and what agents may do with it. The page draws its rows' words from here, and
 // Kettu's settings tools read the same entries, so a row added to the page is one agents see.
 
-import { ACCOUNT_POINTS, CLOUD_SHARING, CLOUD_SYNC, PRO_RELAY } from '@shared/yuyu/features'
+import {
+  ACCOUNT_POINTS,
+  CLOUD_SHARING,
+  CLOUD_SYNC,
+  PRO_RELAY,
+  SPONSOR_NODES,
+} from '@shared/yuyu/features'
 import { isFullAccessMode, takesOptionalPermissionModes } from './agents'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
@@ -219,6 +225,7 @@ export interface CatalogContext {
   hasAccountStorage?: boolean
   hasRelayRegions?: boolean
   hasRelayNodes?: boolean
+  hasSponsorNodes?: boolean
   /** The agents of the host, for the rows of each agent's page and the default agent's choice. */
   agents: readonly { id: AgentId; name: string; harnessId: HarnessId }[]
   /** The harnesses of the host, for the rows of each harness's page. */
@@ -1978,6 +1985,19 @@ const ENTRIES = {
     on: (ctx) => PRO_RELAY || (ctx.cloud && ctx.hasRelayNodes === true),
     part: 'desktop',
     kind: 'info',
+  },
+  // yuyu: leaves out the relay nodes other people share
+  'hosts.official-nodes-only': {
+    section: 'hosts',
+    row: 'official-nodes-only',
+    group: 'hosts.relayNodes.group',
+    name: 'yuyu:nodes.officialOnly.name',
+    description: 'yuyu:nodes.officialOnly.description',
+    keywords: 'yuyu:nodes.officialOnly.keywords',
+    on: (ctx) => SPONSOR_NODES && ctx.desktop && ctx.cloud && ctx.hasSponsorNodes === true,
+    part: 'desktop',
+    access: 'change',
+    ...flag('remote', 'officialNodesOnly', (file) => file.remote.officialNodesOnly),
   },
   // The web client's own page: the host that served it, and this browser's name there.
   'hosts.web-host': {

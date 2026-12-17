@@ -8955,6 +8955,7 @@ li[data-row-exit='dust'] > * {
   padding: 4px;
 }
 :is(.kettu-settings, .kettu-sd) .k-relay-node-item {
+  min-width: 0;
   list-style: none;
 }
 :is(.kettu-settings, .kettu-sd) .k-relay-node-item + .k-relay-node-item {

@@ -17,7 +17,7 @@ import { hostOwnRelay, RELAY_URL, trustedRelay } from '@shared/remote/relay'
 import { localizedRegionName } from '@shared/remote/relay-regions'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { currentLocale } from '@renderer/lib/i18n'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { isRelayPage, isWeb } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import type { WebHost } from '@renderer/stores/web-host'
@@ -134,6 +134,9 @@ export function routeText(
   if (classified.kind === 'official') {
     return region ? t('hosts.via.officialAt', { region }) : t('remote.relay.combo.officialName')
   }
+  if (classified.cloudNode?.operator === 'sponsor' && region) {
+    return i18n.t('yuyu:nodes.via', { region })
+  }
   return region ? t('hosts.via.communityAt', { region }) : t('hosts.via.communityRelay')
 }
 
@@ -149,7 +152,9 @@ export function routeName(
   if ('peer' in connection) return t('hosts.via.p2p')
   if ('relay' in connection) {
     if (connection.own) return t('hosts.via.ownRelay')
-    const kind = classifyHostActiveRoute(host, relayNodes, mainRelayOrigin(relayNodes)).kind
+    const route = classifyHostActiveRoute(host, relayNodes, mainRelayOrigin(relayNodes))
+    if (route.cloudNode?.operator === 'sponsor') return i18n.t('yuyu:nodes.route')
+    const kind = route.kind
     return t(kind === 'official' ? 'remote.relay.combo.officialName' : 'hosts.via.communityRelay')
   }
   return isLocalHost(connection.address.host) ? t('hosts.via.lan') : t('hosts.via.direct')
@@ -217,7 +222,11 @@ export function hostRouteBadge(
     }
   }
   return {
-    label: region ? t('hosts.via.communityShort', { region }) : t('hosts.via.communityRelay'),
+    label: !region
+      ? t('hosts.via.communityRelay')
+      : classified.cloudNode?.operator === 'sponsor'
+        ? i18n.t('yuyu:nodes.via', { region })
+        : t('hosts.via.communityShort', { region }),
     tone: 'success',
     rtt: classified.rtt,
     isFailover: classified.isFailover,

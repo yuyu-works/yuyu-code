@@ -267,6 +267,8 @@ export interface ClientRelayOfficialNode {
   name?: string
   names?: Record<string, string>
   group?: RelayGroup
+  /** Set on a node someone else runs and shares; absent on the project's own. */
+  operator?: 'sponsor'
   rtt: number | null
   inUse: boolean
 }
@@ -902,6 +904,7 @@ export function parseClientRelayNodes(value: unknown): ClientRelayNodes | null {
       ...(entry.name !== undefined ? { name: entry.name } : {}),
       ...(names ? { names } : {}),
       ...(entry.group !== undefined ? { group: entry.group as RelayGroup } : {}),
+      ...(entry.operator === 'sponsor' ? { operator: 'sponsor' as const } : {}),
       rtt: entry.rtt,
       inUse: entry.inUse,
     })
