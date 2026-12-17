@@ -92,6 +92,7 @@ async function startProxyControl(
     'sync.restore': stub,
     'sync.handoff': stub,
     'sync.now': stub,
+    'sync.confirm': stub,
     'sync.setEnabled': stub,
     'sync.setDomain': stub,
     'sync.setBackend': stub,

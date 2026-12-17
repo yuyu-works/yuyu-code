@@ -23,12 +23,15 @@ import {
   isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
   resolveFreePluginBackendRowState,
+  startFreshSync,
   summarizePendingApprovals,
   useConfigSyncStore,
   useSyncDialogStore,
+  withAccountConfirm,
   type SyncBackendUnavailableReason,
 } from '@renderer/stores/config-sync'
 import { toast } from '@renderer/components/ui/toast'
+import { formatStorageBytes } from '@renderer/stores/remote-data-services'
 import { closeSettings, openBot, openMarketplace, openSettings } from '@renderer/stores/view'
 import {
   ControlError,
@@ -38,6 +41,7 @@ import {
   SettingSelect,
   SettingSwitch,
 } from './controls'
+import { syncWaitsFor, useSyncActionError, useSyncFailure } from './sync-text'
 
 function openSyncPluginsInMarketplace(): void {
   closeSettings()
@@ -49,9 +53,11 @@ export function SyncMasterStatusRow() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) => s.actionError)
+  const actionError = useSyncActionError()
   const syncNow = useConfigSyncStore((s) => s.syncNow)
   const setEnabled = useConfigSyncStore((s) => s.setEnabled)
+  const { t: own } = useTranslation('yuyu')
+  const failure = useSyncFailure(state)
   const now = useNow()
 
   if (!state) return null
@@ -70,14 +76,25 @@ export function SyncMasterStatusRow() {
 
   const isSyncing = state.status === 'syncing' || busy === 'sync-now'
   const isError = state.status === 'error'
-  const dotTone = isError ? 'danger' : isSyncing ? 'info' : state.enabled ? 'ok' : undefined
+  const isWaiting = syncWaitsFor(state) !== null
+  const dotTone = isError
+    ? 'danger'
+    : isWaiting
+      ? 'warn'
+      : isSyncing
+        ? 'info'
+        : state.enabled
+          ? 'ok'
+          : undefined
   const statusHeadline = isError
-    ? t('sync.status.error', { message: state.error ?? '' })
-    : isSyncing
-      ? t('sync.status.syncing')
-      : state.relayPushEnabled
-        ? t('sync.status.syncedWithRelay', { age: ageText })
-        : t('sync.status.syncedCloudOnly', { age: ageText })
+    ? failure
+    : isWaiting
+      ? own('sync.waiting.headline')
+      : isSyncing
+        ? t('sync.status.syncing')
+        : state.relayPushEnabled
+          ? t('sync.status.syncedWithRelay', { age: ageText })
+          : t('sync.status.syncedCloudOnly', { age: ageText })
 
   return (
     <div className="ui-sg-row">
@@ -100,8 +117,9 @@ export function SyncMasterStatusRow() {
             variant="secondary"
             size="sm"
             loading={isSyncing}
+            disabled={isWaiting}
             icon={<Icon icon={RefreshIcon} size={14} />}
-            onClick={() => void syncNow()}
+            onClick={() => void syncNow().catch(() => {})}
           >
             {t('sync.status.syncNow')}
           </SetButton>
@@ -109,7 +127,7 @@ export function SyncMasterStatusRow() {
             label={t('sync.status.masterName')}
             checked={state.enabled}
             disabled={busy === 'set-enabled'}
-            onChange={(next) => void setEnabled(next)}
+            onChange={(next) => void setEnabled(next).catch(() => {})}
           />
         </span>
       </span>
@@ -120,8 +138,13 @@ export function SyncMasterStatusRow() {
 /** 云端密文库容量条行。 */
 export function SyncQuotaRow() {
   const { t } = useTranslation('settings')
+  const { t: own } = useTranslation('yuyu')
   const state = useConfigSyncStore((s) => s.state)
   if (!state) return null
+  // While sync waits, what it last met may be of a vault that is gone.
+  const isFull =
+    syncWaitsFor(state) === null &&
+    (state.issues?.some((issue) => issue.reason === 'quota') ?? false)
   const percent = computeQuotaPercent(state.usedBytes, state.quotaBytes)
   const summary = formatQuotaSummary(state.usedBytes, state.quotaBytes)
 
@@ -130,10 +153,12 @@ export function SyncQuotaRow() {
       <span className="ui-sg-label">
         <b>{t('sync.status.quotaName')}</b>
         <small>
-          {t('sync.status.quotaDesc', {
-            objects: state.objectCount,
-            domains: state.syncedDomainCount,
-          })}
+          {isFull
+            ? own('sync.quotaFull', { size: formatStorageBytes(state.quotaBytes ?? 0) })
+            : t('sync.status.quotaDesc', {
+                objects: state.objectCount,
+                domains: state.syncedDomainCount,
+              })}
         </small>
       </span>
       <span className="ui-sg-control">
@@ -209,7 +234,7 @@ export function SyncPendingConflictsRow() {
         <small>
           {t('sync.pending.conflictSummary', {
             title: first.title,
-            remote: first.remoteDeviceName,
+            remote: first.remoteDeviceName || t('sync.optional.remoteBotBackups.otherHost'),
           })}
         </small>
       </span>
@@ -524,18 +549,8 @@ export function SyncResetVaultRow() {
 export function SyncOnboardingHeroCard() {
   const { t } = useTranslation('settings')
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) => s.actionError)
-  const enableFresh = useConfigSyncStore((s) => s.enableFresh)
+  const actionError = useSyncActionError()
   const openKey = useSyncDialogStore((s) => s.openKey)
-
-  const handleEnableFresh = async () => {
-    try {
-      await enableFresh()
-      openKey('recovery')
-    } catch {
-      // 错误信息已写入 actionError
-    }
-  }
 
   return (
     <div className="ui-sg-card">
@@ -556,7 +571,7 @@ export function SyncOnboardingHeroCard() {
               size="md"
               loading={busy === 'enable-fresh'}
               icon={<Icon icon={Key01Icon} size={14} />}
-              onClick={() => void handleEnableFresh()}
+              onClick={() => void withAccountConfirm(startFreshSync)}
             >
               {t('sync.onboarding.startFresh')}
             </SetButton>
@@ -694,7 +709,7 @@ export function SyncFreePluginBackendRow() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) => s.actionError)
+  const actionError = useSyncActionError()
   const setBackend = useConfigSyncStore((s) => s.setBackend)
 
   const { hasInstalledPlugins, pluginBackends, selectedBackendId } =

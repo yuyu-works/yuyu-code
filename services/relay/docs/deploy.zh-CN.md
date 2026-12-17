@@ -166,6 +166,8 @@ go run ./cmd/yuyu-relay
 | `KETTU_RELAY_SYNC` | `on` | `off` 关闭零知识 E2EE 同步密文库（`/v1/sync/*`）且 `GET /v1` 不再宣告 `sync`。 |
 | `KETTU_RELAY_SYNC_QUOTA` | `2GB` | 单命名空间同步密文配额上限（如 `512MB`、`10GB` 或 `unlimited`）。 |
 | `KETTU_RELAY_SYNC_MAX_ITEMS` | `20000` | 单命名空间活跃同步条目数量上限。 |
+| `KETTU_RELAY_SYNC_SOCKET` | | Unix 套接字的绝对路径，只给同机的账号服务使用同步密文库。设置后与 `KETTU_RELAY_SYNC` 的取值无关，公网端口不再提供同步。需要同时设置 `KETTU_RELAY_DATA` 和令牌公钥（见 [PROTOCOL.md](../PROTOCOL.md)）。 |
+| `KETTU_RELAY_SYNC_MIN_FREE` | `50GB` | 设置 `KETTU_RELAY_SYNC_SOCKET` 时，磁盘可用空间低于此值就不再存新内容。 |
 | `KETTU_RELAY_TOKEN_KEYS` | | JSON 对象 `{"<kid>":"<base64url Ed25519 公钥>"}`，开启账号令牌模式并支持 `kr1.` 离线验签（不可与 `KETTU_RELAY_ACCESS_KEY` 同时设置）。 |
 | `KETTU_RELAY_TOKEN_KEYS_FILE` | | 指向与 `KETTU_RELAY_TOKEN_KEYS` 同格式 JSON 文件的路径。 |
 | `KETTU_RELAY_VERIFY_URL` | | 账号令牌模式下用于在线校验非 `kr1.` 令牌的 HTTPS（或回环 HTTP）地址（格式见 [PROTOCOL.md](../PROTOCOL.md)）。 |

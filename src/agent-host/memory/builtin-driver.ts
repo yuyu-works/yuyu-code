@@ -167,8 +167,11 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     return { ...parsed.entry, createdAt: created, updatedAt: updated }
   }
 
-  /** The layer's entries, newest updated first; a file that cannot be read is logged and left out. */
-  async readLayer(layer: BuiltinLayer): Promise<MemoryEntry[]> {
+  /**
+   * The layer's entries, newest updated first; a file that cannot be read is logged and left out,
+   * its id going to `unreadable`.
+   */
+  async readLayer(layer: BuiltinLayer, unreadable?: string[]): Promise<MemoryEntry[]> {
     const entries: MemoryEntry[] = []
     for (const id of await this.ids(layer)) {
       try {
@@ -176,9 +179,20 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
         if (entry) entries.push(entry)
       } catch (error) {
         this.warnOnce(path.join(layer.dir, `${id}.md`), (error as Error).message)
+        unreadable?.push(id)
       }
     }
     return entries.sort(newestFirst)
+  }
+
+  /** Tells one folder from another that took its place under the same name; null without one. */
+  async folderToken(layer: BuiltinLayer): Promise<string | null> {
+    try {
+      return String((await stat(layer.dir)).ino)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
   }
 
   async writeIndex(layer: BuiltinLayer, entries: MemoryEntry[]): Promise<void> {
@@ -288,7 +302,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
         `${layer.heading} holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Remove one first.`,
       )
     }
-    const taken = new Set(entries.map((other) => other.id))
+    const taken = new Set(await this.ids(layer))
     const id =
       preferredId && MEMORY_ID.test(preferredId) && !taken.has(preferredId)
         ? preferredId

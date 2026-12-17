@@ -5367,7 +5367,7 @@
       },
       "secrets": {
         "name": "E2EE 凭据库",
-        "description": "使用独立 HKDF 子密钥端到端加密同步模型 API API Key、MCP 密钥与 OAuth、插件密钥、Agent 环境变量、Bot 密钥、SSH 凭据与自建中继密钥（绝不包含主机/设备身份私钥）。"
+        "description": "使用独立 HKDF 子密钥端到端加密同步模型 API API Key、MCP 密钥与 OAuth、插件密钥、Agent 环境变量、Bot 密钥、SSH 凭据与自建中继密钥（绝不包含主机/设备身份私钥）。关掉后这台电脑不再上传和接收密钥，云端已有的还在；要清掉，请重置云端加密库。"
       },
       "hostsNetwork": {
         "name": "主机、SSH 与中继偏好",
@@ -5428,7 +5428,7 @@
       "executableGateDesc": "默认关闭（自有配对设备高信任）。开启后，来自其他设备的本地 stdio MCP、插件脚本与 Workflow 需逐项确认后激活。",
       "snapshotsName": "同步前本地快照",
       "snapshotsCatalogDesc": "每次应用远端变更前自动保留本地回滚备份。",
-      "snapshotsDesc": "每次应用远端变更前自动保留最近 {{max}} 份本地备份，误改可一键回滚。",
+      "snapshotsDesc": "每次应用远端变更前自动保留最近 {{max}} 份本地备份，有删除的另留 30 天，误改可一键回滚。",
       "manageSnapshots": "管理快照与回滚"
     },
     "backend": {
@@ -5566,14 +5566,15 @@
         "occurredAt": "冲突发生于 {{age}}",
         "localVersion": "本机版本（{{device}}）",
         "remoteVersion": "远端版本（{{device}}）",
+        "deleted": "已删除",
         "keepLocal": "保留本机",
         "useRemote": "采用远端",
         "keepBoth": "两份都保留",
-        "snapshotsTitle": "同步前本地自动快照（保留最近 {{max}} 份）",
+        "snapshotsTitle": "同步前本地自动快照（保留最近 {{max}} 份，有删除的另留 30 天）",
         "noSnapshots": "尚未生成本地同步前快照。",
         "snapshotMeta": "涉及：{{domains}} · {{size}}",
         "restoreSnapshot": "还原到此快照",
-        "snapshotCount": "已保留 {{count}} / {{max}} 份本地快照",
+        "snapshotCount": "已保留 {{count}} 份本地快照",
         "close": "关闭",
         "confirmRestoreTitle": "还原到此本地快照？",
         "confirmRestoreDesc": "即将把本机配置恢复到“{{reason}}”前的状态，当前本地改动会被覆盖。确定继续吗？",

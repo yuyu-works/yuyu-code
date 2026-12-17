@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/ed25519"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -257,6 +258,44 @@ func TestDiscoveryAndAccountModeConfig(t *testing.T) {
 	} {
 		if _, err := parse(bad); err == nil {
 			t.Errorf("expected sync config error for %v", bad)
+		}
+	}
+}
+
+func TestSyncSocket(t *testing.T) {
+	public, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, _ := json.Marshal(map[string]string{"k1": relay.Encode(public)})
+	base := map[string]string{
+		"KETTU_RELAY_SYNC_SOCKET": "/run/relay.sock",
+		"KETTU_RELAY_DATA":        t.TempDir(),
+		"KETTU_RELAY_TOKEN_KEYS":  string(keys),
+	}
+	with := func(name, value string) map[string]string {
+		env := maps.Clone(base)
+		env[name] = value
+		return env
+	}
+	for _, value := range []string{"", "on", "off"} {
+		c, err := parse(with("KETTU_RELAY_SYNC", value))
+		if err != nil || c.Sync || c.SyncSocket != "/run/relay.sock" {
+			t.Errorf("KETTU_RELAY_SYNC=%q: %+v %v", value, c, err)
+		}
+	}
+	if c, err := parse(with("KETTU_RELAY_SYNC_MIN_FREE", "10GB")); err != nil || c.SyncMinFreeBytes != 10<<30 {
+		t.Errorf("minimum free space: %d %v", c.SyncMinFreeBytes, err)
+	}
+	for _, env := range []map[string]string{
+		with("KETTU_RELAY_DATA", ""),
+		with("KETTU_RELAY_TOKEN_KEYS", ""),
+		with("KETTU_RELAY_SYNC_SOCKET", "relay.sock"),
+		with("KETTU_RELAY_SYNC_MIN_FREE", "unlimited"),
+		with("KETTU_RELAY_SYNC_MIN_FREE", "0"),
+	} {
+		if _, err := parse(env); err == nil {
+			t.Errorf("expected a config error for %v", env)
 		}
 	}
 }

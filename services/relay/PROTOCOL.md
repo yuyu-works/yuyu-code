@@ -263,6 +263,30 @@ clients store and pull end-to-end encrypted workspace sync blobs without any Ket
 - All blobs are stored opaque on disk (`0600`) under `<data_dir>/sync/`; the relay never sees
   plaintext or encryption keys.
 
+### Behind an account service
+
+With `KETTU_RELAY_SYNC_SOCKET` set, the relay serves the same paths on that Unix socket only, to an
+account service on the same computer that has already signed the user in. The public port answers
+`/v1/sync/*` with 404 and does not advertise `sync`. The store differs from the one above:
+
+- **Authentication**: a `ks1.<payload>.<signature>` credential, signed with a relay token key over
+  `kettu-sync-token/1\n<payload>`, valid for at most 30 seconds and with no clock grace. The claims
+  are `k`, `a`, `f`, `i` and `e` as in a relay token, plus `q` (the account's space in bytes) and `o`
+  (`rw` or `purge`). Account tokens and `kr1.` tokens are refused.
+- **Writes** are conditional: `PUT` needs `If-Match` or `If-None-Match: *`, `DELETE` needs
+  `If-Match`, and both need `X-Sync-Vault-Generation` and `X-Sync-Key-Id` (32 lowercase hexadecimal
+  characters). The first write of a generation fixes the key id; another one gets 409
+  `key_mismatch`. `POST /v1/sync/reset` needs the current generation.
+- **Generations** are Unix seconds. Each account has a ledger apart from its data; when the data is
+  missing or older than the ledger, it is set aside for 30 days and an empty vault starts with a
+  larger generation.
+- **Deletions** do not expire. Usage is the size of the ciphertexts plus 512 bytes for every record,
+  deletions included, and is also sent as `X-Sync-Used-Bytes`.
+- `POST /v1/sync/purge` takes an `o: "purge"` credential whose `a` is the first 16 bytes of
+  `SHA-256("ns:" + accountId)` in hexadecimal. It answers 204, also when repeated, and from then on
+  every request for that account gets 403 `vault_erased`.
+- Item ids match `[a-zA-Z0-9._-]{1,128}` without `..`. Unknown paths and methods get 404.
+
 ## Signed relay tokens (`kr1.`)
 
 Relays advertising `relay-tokens` verify short-lived Ed25519 tokens without contacting the account

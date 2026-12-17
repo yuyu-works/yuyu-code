@@ -1318,6 +1318,7 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
     'toolsOff',
     'projects',
     'terminal',
+    'keyLeftOut',
   ]
   const extra = extraKey(raw, allowed, path, strict)
   if (extra) return extra
@@ -1402,6 +1403,7 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
     ...(toolsOff && toolsOff.length > 0 ? { toolsOff } : {}),
     ...(projects ? { projects } : {}),
     ...(raw.terminal === undefined ? {} : { terminal: raw.terminal as boolean }),
+    ...(raw.keyLeftOut === true ? { keyLeftOut: true as const } : {}),
   }
 }
 

@@ -270,6 +270,17 @@ func run() error {
 		return err
 	}
 	serveErr := make(chan error, 2)
+	var vaults *http.Server
+	if rt.vault != nil {
+		socket, err := listenSyncSocket(cfg.SyncSocket)
+		if err != nil {
+			listener.Close()
+			return err
+		}
+		vaults = syncServer(rt.vault, quiet)
+		go func() { serveErr <- vaults.Serve(socket) }()
+		go maintainVaults(ctx, rt.vault)
+	}
 	go func() {
 		if server.TLSConfig != nil {
 			serveErr <- server.ServeTLS(listener, "", "")
@@ -330,9 +341,12 @@ func run() error {
 	} else {
 		logf("bot webhooks: off (KETTU_RELAY_WEBHOOKS=off)")
 	}
-	if cfg.Sync {
+	switch {
+	case cfg.SyncSocket != "":
+		logf("e2ee sync store: on a private socket only (KETTU_RELAY_SYNC_SOCKET)")
+	case cfg.Sync:
 		logf("e2ee sync store: on (/v1/sync/*)")
-	} else {
+	default:
 		logf("e2ee sync store: off (KETTU_RELAY_SYNC=off)")
 	}
 
@@ -360,6 +374,9 @@ func run() error {
 	r.Shutdown(drain)
 	if rt.webhooks != nil {
 		rt.webhooks.Close()
+	}
+	if vaults != nil {
+		vaults.Shutdown(drain)
 	}
 	server.Shutdown(drain)
 	if challenges != nil {

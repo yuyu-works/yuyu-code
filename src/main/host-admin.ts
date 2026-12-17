@@ -55,6 +55,8 @@ import {
   type ConfigSyncDomainKey,
   type ConfigSyncState,
   type ConfigSyncTakeoverBotResult,
+  isSyncConfirmKind,
+  type SyncConfirmKind,
 } from '@shared/config-sync'
 import { parseBotTakeoverFallback, parseTakeoverBotId } from './sync/ipc'
 import {
@@ -408,6 +410,7 @@ export interface HostAdminDeps {
   sync?: {
     getState(): Promise<ConfigSyncState>
     syncNow(): Promise<ConfigSyncState>
+    confirmSync?(kind: SyncConfirmKind): Promise<ConfigSyncState>
     setEnabled(enabled: boolean): Promise<ConfigSyncState>
     setDomainEnabled(domain: ConfigSyncDomainKey, enabled: boolean): Promise<ConfigSyncState>
     setBotPersonasBackupOnly?(backupOnly: boolean): Promise<ConfigSyncState>
@@ -1686,6 +1689,14 @@ export class HostAdmin {
           throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
         }
         return this.deps.sync.syncNow()
+      }
+      case 'sync.confirm': {
+        if (!this.deps.sync?.confirmSync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const kind = (params as { kind?: unknown } | undefined)?.kind
+        if (!isSyncConfirmKind(kind)) throw invalid('kind must be account or generation')
+        return this.deps.sync.confirmSync(kind)
       }
       case 'sync.setEnabled': {
         if (!this.deps.sync) {

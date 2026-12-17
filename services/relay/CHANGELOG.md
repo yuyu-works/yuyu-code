@@ -4,6 +4,11 @@ All notable changes to kettu-relay. Versions follow [semantic versioning](https:
 
 ## [Unreleased]
 
+- Adds `KETTU_RELAY_SYNC_SOCKET`, which serves the sync store to an account service on the same
+  computer through a Unix socket instead of the public port. This store keeps deletions, ties a vault
+  to one encryption key, starts a new generation when its data went back in time, and can be erased
+  with its account.
+
 ## [0.1.8] - 2026-12-13
 
 - Accepts Unicode item IDs in the zero-knowledge E2EE sync store (`/v1/sync/*`) so non-ASCII
