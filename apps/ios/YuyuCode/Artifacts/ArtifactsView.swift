@@ -662,6 +662,7 @@ struct ArtifactsView: View {
           ArtifactCard(
             host: item.host, artifact: item.artifact,
             access: item.copy ? nil : model.access(item.host.id, item.artifact.id),
+            takenDown: !item.copy && model.takenDown(item.host.id, item.artifact.id),
             // The time the order goes by: when it was opened here or written, or when it was written.
             time: sort == .updated ? nil : recency[item.id], hostName: hostNames ? item.host.displayName : nil,
             tag: scope != nil && item.artifact.sessionId == sessionId ? "This session" : nil,

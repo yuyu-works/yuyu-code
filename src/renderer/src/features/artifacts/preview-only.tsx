@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { LinkSquare02Icon, Share08Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishedArtifact, SharingStatus } from '@shared/sharing'
+import { CONTACT_EMAIL } from '@shared/yuyu/brand'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -54,6 +55,7 @@ function Elsewhere() {
 
 function Where({ id, title, latest }: { id: string; title: string; latest: number | null }) {
   const { t } = useTranslation('artifacts')
+  const { t: own } = useTranslation('yuyu')
   const { sharing } = useHostScope()
   const status = sharing.useSharingStore((s) => s.status)
   const [panel, setPanel] = useState(false)
@@ -61,6 +63,17 @@ function Where({ id, title, latest }: { id: string; title: string; latest: numbe
 
   // Until the host has said what it published, or with no version to publish, nothing is offered.
   if (!status || (!published && latest === null)) return <Elsewhere />
+
+  if (published?.takenDown) {
+    return (
+      <>
+        <b className="text-sm font-medium text-primary">{own('sharing.takenDown')}</b>
+        <p className="text-xs text-secondary">
+          {own('sharing.takenDownBody', { email: CONTACT_EMAIL })}
+        </p>
+      </>
+    )
+  }
 
   // A page that is not public opens through a one-time address, so no code or sign-in is asked
   // for. The tab opens in the click, since a window opened after the request may be blocked.

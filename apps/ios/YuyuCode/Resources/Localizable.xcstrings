@@ -38077,13 +38077,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Yuyu Code took this page down, so it can no longer be updated. Unpublish it to free its space."
+            "value": "This page was taken down for breaking the rules, so it can no longer be changed. If this is a mistake, write to yu@anzhiyu.com."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "鱼鱼 Code 已下架这个页面，它不能再更新。取消发布可以腾出它占用的空间。"
+            "value": "这个页面因违反规则被下架，不能再修改。如有疑问，请写信到 yu@anzhiyu.com 申诉。"
           }
         }
       }
@@ -79679,13 +79679,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your Yuyu Code cloud storage is full. Unpublish a page to free space, then try again."
+            "value": "Your cloud storage is full. Shared pages and cloud sync use the same space. Unpublish pages or delete synced content you no longer need, then try again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你的鱼鱼 Code 云端存储已满。取消发布一个页面腾出空间后再试。"
+            "value": "云端空间满了。分享的页面和云同步共用这份空间。取消发布不用的页面，或删掉不用的同步内容，再试一次。"
           }
         }
       }

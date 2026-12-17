@@ -148,7 +148,12 @@ import com.anzhiyu.yuyucode.kit.client.moveMemoryToGlobal
 import com.anzhiyu.yuyucode.kit.client.queryMemory
 import com.anzhiyu.yuyucode.kit.client.newShareCode
 import com.anzhiyu.yuyucode.kit.client.openPairing
+import com.anzhiyu.yuyucode.android.ui.artifacts.MakePublicDialog
+import com.anzhiyu.yuyucode.android.ui.artifacts.SHARING_CLOSED_NOTE
+import com.anzhiyu.yuyucode.android.ui.artifacts.TAKEN_DOWN_NOTE
+import com.anzhiyu.yuyucode.android.ui.artifacts.sharingFailureText
 import com.anzhiyu.yuyucode.kit.client.openSharedLink
+import com.anzhiyu.yuyucode.kit.client.refreshSharing
 import com.anzhiyu.yuyucode.kit.client.refreshAccount
 import com.anzhiyu.yuyucode.kit.client.reinstallHarness
 import com.anzhiyu.yuyucode.kit.client.reimportUsage
@@ -180,7 +185,6 @@ import com.anzhiyu.yuyucode.kit.client.setProviderKey
 import com.anzhiyu.yuyucode.kit.client.setShareAccess
 import com.anzhiyu.yuyucode.kit.client.setShellPath
 import com.anzhiyu.yuyucode.kit.client.setWorkflowSettings
-import com.anzhiyu.yuyucode.kit.client.sharingStatus
 import com.anzhiyu.yuyucode.kit.client.skipAgentUpdate
 import com.anzhiyu.yuyucode.kit.client.submitReport
 import com.anzhiyu.yuyucode.kit.client.syncUsage
@@ -7195,6 +7199,7 @@ private fun HostSharingPage(
     var cfToken by remember { mutableStateOf("") }
     var cfChoices by remember { mutableStateOf<List<CloudflareAccountChoice>>(emptyList()) }
     var confirmUnpublish by remember { mutableStateOf<PublishedArtifact?>(null) }
+    var confirmPublic by remember { mutableStateOf<PublishedArtifact?>(null) }
     var confirmRemoveCf by remember { mutableStateOf(false) }
     var confirmUrl by remember { mutableStateOf<String?>(null) }
 
@@ -7203,7 +7208,7 @@ private fun HostSharingPage(
         error = null
         runCatching {
             if (YuyuBrand.CLOUD_SHARING) host.refreshCloudEnabled()
-            status = host.client.sharingStatus()
+            status = host.client.refreshSharing()
             artifactMap = runCatching { host.client.artifacts().associateBy { it.id } }.getOrDefault(emptyMap())
         }.onFailure { error = it.message ?: YuyuStrings.t("Could not load sharing status") }
         loading = false
@@ -7256,8 +7261,9 @@ private fun HostSharingPage(
             } else {
                 val st = status
                 val cloudEnabled = YuyuBrand.CLOUD_SHARING && hostUi.cloudEnabled
-                // Kettu Cloud sharing section (hidden when host cloud.enabled is false)
-                if (cloudEnabled) {
+                val closed = st?.kettu?.offered == false
+                // Kettu Cloud sharing section (hidden when host cloud.enabled is false or the service takes no pages)
+                if (cloudEnabled && st?.kettu?.canShare == true) {
                     item {
                         YuyuSectionHeader(title = YuyuStrings.t("Kettu Cloud sharing"))
                         Spacer(Modifier.height(4.dp))
@@ -7338,7 +7344,8 @@ private fun HostSharingPage(
                             published.forEach { item ->
                                 val title = artifactMap[item.id]?.title ?: item.id
                                 val isKettuLockedByCloud = item.target == SharingTarget.KETTU && !cloudEnabled
-                                val itemChangeable = !item.otherAccount && !isKettuLockedByCloud &&
+                                val isClosed = item.target == SharingTarget.KETTU && cloudEnabled && closed
+                                val itemChangeable = !item.otherAccount && !isKettuLockedByCloud && !isClosed &&
                                     if (item.target == SharingTarget.KETTU) st?.kettu?.account != null else st?.cloudflare != null
                                 YuyuCard(modifier = Modifier.fillMaxWidth()) {
                                     Row(
@@ -7363,9 +7370,18 @@ private fun HostSharingPage(
                                             )
                                         }
                                         YuyuTag(
-                                            text = localizedShareAccess(item.access),
+                                            text = item.openTo?.let { localizedShareAccess(it) } ?: YuyuStrings.t("Taken down"),
                                             color = colors.primaryInk,
                                             background = colors.primaryBg,
+                                        )
+                                    }
+
+                                    if (item.takenDown || isClosed) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = YuyuStrings.t(if (item.takenDown) TAKEN_DOWN_NOTE else SHARING_CLOSED_NOTE),
+                                            style = YuyuType.tag,
+                                            color = colors.ink3,
                                         )
                                     }
 
@@ -7381,7 +7397,7 @@ private fun HostSharingPage(
                                         )
                                     }
 
-                                    if (itemChangeable && item.target == SharingTarget.KETTU) {
+                                    if (itemChangeable && !item.takenDown && item.target == SharingTarget.KETTU) {
                                         Spacer(Modifier.height(10.dp))
                                         YuyuSegmentedControl(
                                             options = listOf(
@@ -7391,16 +7407,20 @@ private fun HostSharingPage(
                                             ),
                                             selected = item.access,
                                             onSelect = { access ->
-                                                scope.launch {
-                                                    runCatching { status = host.client.setShareAccess(item.id, access) }
-                                                        .onFailure { error = it.message }
+                                                if (access == ShareAccess.PUBLIC && item.access != access) {
+                                                    confirmPublic = item
+                                                } else {
+                                                    scope.launch {
+                                                        runCatching { status = host.client.setShareAccess(item.id, access) }
+                                                            .onFailure { error = sharingFailureText(it) }
+                                                    }
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth(),
                                         )
                                     }
 
-                                    if (item.access == ShareAccess.CODE && !item.code.isNullOrBlank()) {
+                                    if (item.openTo == ShareAccess.CODE && !item.code.isNullOrBlank()) {
                                         Spacer(Modifier.height(8.dp))
                                         Row(
                                             modifier = Modifier
@@ -7434,7 +7454,7 @@ private fun HostSharingPage(
 
                                     Spacer(Modifier.height(10.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        YuyuButton(
+                                        if (!item.takenDown) YuyuButton(
                                             text = YuyuStrings.t("Copy"),
                                             icon = YuyuIcon.Copy,
                                             style = YuyuButtonStyle.Subtle,
@@ -7444,7 +7464,7 @@ private fun HostSharingPage(
                                                 app.showToast(YuyuStrings.t("Link copied"))
                                             },
                                         )
-                                        YuyuButton(
+                                        if (!item.takenDown) YuyuButton(
                                             text = YuyuStrings.t("Open"),
                                             icon = YuyuIcon.External,
                                             style = YuyuButtonStyle.Subtle,
@@ -7588,6 +7608,19 @@ private fun HostSharingPage(
                 }
             }
         }
+    }
+
+    confirmPublic?.let { item ->
+        MakePublicDialog(
+            onConfirm = {
+                confirmPublic = null
+                scope.launch {
+                    runCatching { status = host.client.setShareAccess(item.id, ShareAccess.PUBLIC) }
+                        .onFailure { error = sharingFailureText(it) }
+                }
+            },
+            onDismiss = { confirmPublic = null },
+        )
     }
 
     confirmUnpublish?.let { item ->

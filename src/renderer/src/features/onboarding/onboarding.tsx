@@ -30,7 +30,7 @@ import {
 import type { AgentStatus } from '@shared/agent-host'
 import type { AccountStatus } from '@shared/account'
 import type { OnboardingStep } from '@shared/settings'
-import { CLOUD_SHARING, HOSTED_WEB_APP } from '@shared/yuyu/features'
+import { canShare, HOSTED_WEB_APP } from '@shared/yuyu/features'
 import sceneAccountDay from '@renderer/assets/onboarding/scene-account-day.webp'
 import sceneAccountNight from '@renderer/assets/onboarding/scene-account-night.webp'
 import sceneSelfHostedDay from '@renderer/assets/onboarding/scene-self-hosted-day.webp'
@@ -54,6 +54,7 @@ import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
 import { OnboardingStar } from '@renderer/features/github-star/star-prompts'
 import { menuAgents, useAgentsStore } from '@renderer/stores/agents'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
+import { useSharingStore } from '@renderer/stores/sharing'
 import { AgentsStage, BrowserStage, CloudDiagram, FoxStage, NoAgentsStage } from './stage'
 
 type Choice = 'account' | 'self-hosted'
@@ -244,6 +245,8 @@ function Choose({
   onContinue: () => void
 }) {
   const { t } = useTranslation('onboarding')
+  // Before signing in nobody knows whether the service takes pages, so it is not promised.
+  const shares = useSharingStore((state) => canShare(state.status?.kettu))
   const self = choice === 'self-hosted'
   return (
     <div className="kob-desk">
@@ -299,7 +302,7 @@ function Choose({
                 [Globe02Icon, t('choose.account.network')],
                 [Notification01Icon, t('choose.account.notifications')],
                 ...(HOSTED_WEB_APP ? [[BrowserIcon, t('choose.account.web')] as const] : []),
-                ...(CLOUD_SHARING ? [[Link01Icon, t('choose.account.share')] as const] : []),
+                ...(shares ? [[Link01Icon, t('choose.account.share')] as const] : []),
               ]}
               note={[SquareLock02Icon, t('choose.account.note')]}
             />

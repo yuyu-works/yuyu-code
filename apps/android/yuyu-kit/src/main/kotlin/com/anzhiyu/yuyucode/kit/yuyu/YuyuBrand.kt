@@ -100,7 +100,7 @@ object YuyuBrand {
     const val PICKS_APP_ICON: Boolean = false
 
     /** Hosted services. Self-hosted alternatives remain available independently. */
-    const val CLOUD_SHARING: Boolean = false
+    const val CLOUD_SHARING: Boolean = true
     const val CLOUD_SYNC: Boolean = false
     const val PRO_RELAY: Boolean = false
 
