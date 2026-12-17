@@ -2974,6 +2974,8 @@ fun SessionInfoSheet(
                     val t = usage.tokens!!
                     val totalIn = t.input + (t.cacheRead ?: 0L) + (t.cacheWrite ?: 0L)
                     val costLabel = when {
+                        // Only dollars are shown here; a provider may price in another currency.
+                        usage.cost != null && usage.cost!!.currency != "USD" -> ""
                         usage.cost != null && agent?.account?.planTier == null ->
                             String.format(Locale.US, "$%.3f", usage.cost!!.amount)
                         overview?.costUsd != null ->
