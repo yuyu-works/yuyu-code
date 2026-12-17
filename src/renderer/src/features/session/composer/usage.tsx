@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { sessionCostAmounts } from '@shared/turn-usage'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -1475,7 +1476,10 @@ function UsageLines({ sessionId, usage }: { sessionId: string; usage: SessionUsa
       label={t('usage.context.session')}
       total={[
         totals && t('usage.context.tokens', { tokens: tokens(totals.total, tokenUnit) }),
-        usage.cost && `\u2248 ${money(usage.cost.amount, usage.cost.currency)}`,
+        usage.cost &&
+          `\u2248 ${sessionCostAmounts(usage.cost)
+            .map((c) => money(c.amount, c.currency))
+            .join(' + ')}`,
       ]
         .filter(Boolean)
         .join(' \u00b7 ')}

@@ -1067,6 +1067,10 @@ export interface SessionUsageCost {
   source?: SessionUsageCostSource
   /** 仅在 `source === 'estimated'` 且存在无定价轮次或模型时置为 `true`。 */
   partial?: true
+  /** Amounts in further currencies; `amount` is never dollars when dollars are only one of them. */
+  others?: { currency: string; amount: number }[]
+  /** Summed from turns billed at a provider's own prices, which replaces what the agent reports. */
+  custom?: true
 }
 
 export interface SessionUsage {

@@ -35,6 +35,7 @@ import {
 import {
   estimateSessionCostFromTurns,
   hasReportedSessionCost,
+  type Money,
   resolveSessionUsageCost,
   type TurnCostSample,
 } from '@shared/turn-usage'
@@ -942,7 +943,9 @@ function prepareAll(db: DatabaseSync) {
     turnUsageCosts: sql(`
       SELECT
         json_extract(json, '$.usage.costUsd') AS cost_usd,
-        json_extract(json, '$.usage.partialCost') AS partial_cost
+        json_extract(json, '$.usage.partialCost') AS partial_cost,
+        json_extract(json, '$.usage.otherCosts') AS other_costs,
+        json_extract(json, '$.usage.custom') AS custom
       FROM entries INDEXED BY entries_by_kind
       WHERE session_id = ? AND kind = 'turn_end'
         AND json_type(json, '$.usage') = 'object'`),
@@ -1710,7 +1713,9 @@ export class ThreadDb {
       const costUsd = typeof rawCost === 'number' ? rawCost : rawCost === null ? null : undefined
       if (costUsd === undefined) continue
       const partialCost = row.partial_cost === 1
-      samples.push({ costUsd, partialCost })
+      const otherCosts =
+        typeof row.other_costs === 'string' ? (JSON.parse(row.other_costs) as Money[]) : undefined
+      samples.push({ costUsd, partialCost, otherCosts, custom: row.custom === 1 })
     }
     return estimateSessionCostFromTurns(samples)
   }
