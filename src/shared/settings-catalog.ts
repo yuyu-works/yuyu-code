@@ -2,6 +2,7 @@
 // reads and changes, and what agents may do with it. The page draws its rows' words from here, and
 // Kettu's settings tools read the same entries, so a row added to the page is one agents see.
 
+import { ACCOUNT_POINTS, CLOUD_SHARING, CLOUD_SYNC, PRO_RELAY } from '@shared/yuyu/features'
 import { isFullAccessMode, takesOptionalPermissionModes } from './agents'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
@@ -57,6 +58,7 @@ import {
 import { STARTED_LIMIT_MAX, STARTED_LIMIT_MIN, type StartedLimitKey } from './started-sessions'
 import type { AgentId, HarnessId } from './thread'
 import { WORKING_STEP_LIMITS } from './workflow'
+import { SPONSORED_PROVIDERS_ENTRY } from './yuyu/sponsored-presets' // yuyu: Show sponsored providers
 
 /** The sections Settings lists, in its order: this client's, then a host's, then About. */
 export const SETTINGS_SECTIONS = [
@@ -105,6 +107,10 @@ export const SETTINGS_PARTS = {
 } as const satisfies Record<string, SettingsSection>
 
 export type SettingsPart = SettingsSection | keyof typeof SETTINGS_PARTS
+
+export function showSyncSettings(hostSupportsSync: boolean): boolean {
+  return CLOUD_SYNC && hostSupportsSync
+}
 
 /** Parts that are a page of their own inside their section, opened from a row there. */
 const PART_PAGES: ReadonlySet<SettingsPart> = new Set(['sync', 'archived'])
@@ -210,6 +216,9 @@ export interface CatalogContext {
   desktop: boolean
   /** Kettu's cloud services are on. */
   cloud: boolean
+  hasAccountStorage?: boolean
+  hasRelayRegions?: boolean
+  hasRelayNodes?: boolean
   /** The agents of the host, for the rows of each agent's page and the default agent's choice. */
   agents: readonly { id: AgentId; name: string; harnessId: HarnessId }[]
   /** The harnesses of the host, for the rows of each harness's page. */
@@ -1541,7 +1550,8 @@ const ENTRIES = {
     keywords: 'account.storage.keywords',
     part: 'desktop',
     kind: 'info',
-    on: (ctx) => ctx.desktop && ctx.cloud,
+    on: (ctx) =>
+      ctx.desktop && ctx.cloud && (CLOUD_SYNC || CLOUD_SHARING) && ctx.hasAccountStorage === true,
   },
   'account.points': {
     section: 'account',
@@ -1551,7 +1561,7 @@ const ENTRIES = {
     keywords: 'account.points.keywords',
     part: 'desktop',
     kind: 'info',
-    on: (ctx) => ctx.desktop && ctx.cloud,
+    on: (ctx) => ctx.desktop && ctx.cloud && ACCOUNT_POINTS,
   },
   'account.subscription': {
     section: 'account',
@@ -1571,7 +1581,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
 
   // ---- Cloud Sync
@@ -1584,7 +1594,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.quota': {
     section: 'sync',
@@ -1595,7 +1605,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'info',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.pending-gate': {
     section: 'sync',
@@ -1606,7 +1616,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.pending-conflicts': {
     section: 'sync',
@@ -1617,7 +1627,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.domain-settings': {
     section: 'sync',
@@ -1628,7 +1638,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.domain-themes': {
     section: 'sync',
@@ -1639,7 +1649,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.domain-skills': {
     section: 'sync',
@@ -1650,7 +1660,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.domain-mcp': {
     section: 'sync',
@@ -1661,7 +1671,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.domain-workflows': {
     section: 'sync',
@@ -1672,7 +1682,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.domain-commands-roles': {
     section: 'sync',
@@ -1683,7 +1693,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.domain-plugins': {
     section: 'sync',
@@ -1694,7 +1704,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.domain-memory': {
     section: 'sync',
@@ -1705,7 +1715,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.domain-secrets': {
     section: 'sync',
@@ -1716,7 +1726,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.domain-hosts-network': {
     section: 'sync',
@@ -1727,7 +1737,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.domain-tasks-board': {
     section: 'sync',
@@ -1738,7 +1748,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.domain-client-prefs': {
     section: 'sync',
@@ -1749,7 +1759,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.opt-bot-personas': {
     section: 'sync',
@@ -1760,7 +1770,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.bot-personas-backup-only': {
     section: 'sync',
@@ -1771,7 +1781,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.opt-routines': {
     section: 'sync',
@@ -1782,7 +1792,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.opt-ssh-bookmarks': {
     section: 'sync',
@@ -1793,7 +1803,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.opt-model-providers': {
     section: 'sync',
@@ -1804,7 +1814,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.master-key': {
     section: 'sync',
@@ -1815,7 +1825,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.auto-trust-handoff': {
     section: 'sync',
@@ -1826,7 +1836,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.require-executable-gate': {
     section: 'sync',
@@ -1837,7 +1847,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.recovery-key': {
     section: 'sync',
@@ -1848,7 +1858,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'info',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.snapshots': {
     section: 'sync',
@@ -1859,7 +1869,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.backend': {
     section: 'sync',
@@ -1870,7 +1880,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.relay-push': {
     section: 'remote',
@@ -1881,7 +1891,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
   'sync.reset-vault': {
     section: 'sync',
@@ -1892,7 +1902,7 @@ const ENTRIES = {
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop,
+    on: (ctx) => showSyncSettings(ctx.desktop),
   },
 
   // ---- Hosts
@@ -1965,6 +1975,7 @@ const ENTRIES = {
     name: 'hosts.relayNodes.group',
     description: 'hosts.relayNodes.description',
     keywords: 'hosts.relayNodes.keywords',
+    on: (ctx) => PRO_RELAY || (ctx.cloud && ctx.hasRelayNodes === true),
     part: 'desktop',
     kind: 'info',
   },
@@ -2824,6 +2835,7 @@ const ENTRIES = {
     part: 'host',
     kind: 'list',
   },
+  'providers.sponsored': SPONSORED_PROVIDERS_ENTRY, // yuyu: Show sponsored providers
 
   // ---- Memory
   'memory.enabled': {
@@ -3130,7 +3142,7 @@ const ENTRIES = {
     keywords: 'sharing.kettu.keywords',
     part: 'desktop',
     kind: 'info',
-    on: (ctx) => ctx.desktop && ctx.cloud,
+    on: (ctx) => ctx.desktop && ctx.cloud && CLOUD_SHARING,
   },
   'sharing.auto': {
     section: 'sharing',
@@ -3141,7 +3153,7 @@ const ENTRIES = {
     keywords: 'sharing.auto.keywords',
     part: 'desktop',
     kind: 'info',
-    on: (ctx) => ctx.desktop && ctx.cloud,
+    on: (ctx) => ctx.desktop && ctx.cloud && CLOUD_SHARING,
   },
   'sharing.kettu-storage': {
     section: 'sharing',
@@ -3151,7 +3163,7 @@ const ENTRIES = {
     keywords: 'sharing.kettu.keywords',
     part: 'desktop',
     kind: 'info',
-    on: (ctx) => ctx.desktop && ctx.cloud,
+    on: (ctx) => ctx.desktop && ctx.cloud && CLOUD_SHARING,
   },
   'sharing.published': {
     section: 'sharing',
@@ -3497,7 +3509,7 @@ const ENTRIES = {
     keywords: 'remote.relay.keywords',
     part: 'host',
     kind: 'info',
-    on: (ctx) => ctx.cloud,
+    on: (ctx) => ctx.cloud && (PRO_RELAY || ctx.hasRelayRegions === true),
   },
   'remote.reset': {
     section: 'remote',

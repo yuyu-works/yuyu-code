@@ -14,7 +14,11 @@ import {
   fleetNodeRowId,
   type FleetHarnessItem,
 } from '@shared/fleet-harness-updates'
-import { FLEET_RESTART_INCOMPLETE_ERROR, type FleetNodeSnapshot } from '@shared/fleet-updates'
+import {
+  DAEMON_UPDATE_COMMAND,
+  FLEET_RESTART_INCOMPLETE_ERROR,
+  type FleetNodeSnapshot,
+} from '@shared/fleet-updates'
 import { shouldShowUpdatesHeroActions } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { CommandLine } from '@renderer/components/command-line'
@@ -42,6 +46,7 @@ import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { updatesDisabledByBuild } from '@renderer/lib/yuyu-updates'
 import {
   cancelFleetBatch,
   cancelFleetNode,
@@ -121,6 +126,7 @@ function nodeTone(node: FleetNodeSnapshot): 'bad' | 'warn' | 'new' | null {
 }
 
 function nodeSubtext(node: FleetNodeSnapshot, t: TFunction<'updates'>): string {
+  if (node.isSelf && updatesDisabledByBuild) return t('fleet.nodeBuild')
   switch (node.phase) {
     case 'available':
       return t('fleet.nodeAvailable')
@@ -224,7 +230,7 @@ export function UpdatesHero() {
   const [checkingLocal, setCheckingLocal] = useState(false)
   const showActions = shouldShowUpdatesHeroActions({
     hasRemoteHosts,
-    updatable,
+    updatable: updatesDisabledByBuild ? false : updatable,
     statusKind: localStatus?.state.kind ?? null,
   })
 
@@ -301,7 +307,7 @@ function InlineTaskDrawer({
   if (action.kind === 'manual-command-dialog') {
     const { node, variant } = action
     const host = node.isSelf ? t('updates:fleet.thisComputer') : node.name
-    const command = task.manualCommand ?? node.manualCommand ?? 'kettu update'
+    const command = task.manualCommand ?? node.manualCommand ?? DAEMON_UPDATE_COMMAND
     return (
       <div className="k-fleet-drawer">
         <p className="k-fleet-drawer__text">
@@ -648,7 +654,7 @@ export function UpdatesOverview() {
   const [lastFlash, setLastFlash] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!isWeb) void refreshBetaStatus(true)
+    if (!isWeb && !updatesDisabledByBuild) void refreshBetaStatus(true)
   }, [])
 
   const hasRemoteHosts = !isWeb && fleet.summary.nodes.some((n) => !n.isSelf)
@@ -898,7 +904,7 @@ export function UpdatesOverview() {
             const isOldDaemon = node.skipReason === 'old_daemon'
             const isForeground = node.phase === 'failed' && node.error === 'update_foreground'
             const inlineCommand =
-              isOldDaemon || isForeground ? (node.manualCommand ?? 'kettu update') : null
+              isOldDaemon || isForeground ? (node.manualCommand ?? DAEMON_UPDATE_COMMAND) : null
             const commandOpen = Boolean(inlineCommand && expandedNodes[key])
             const confirmTask =
               node.phase === 'awaiting_confirmation'
@@ -924,9 +930,9 @@ export function UpdatesOverview() {
                           <span className="truncate">{hostLabel}</span>
                           {node.isSelf && <Pill>{t('settings:hosts.self.badge')}</Pill>}
                           <span className="k-fleet-ver">{nodeVersionTransition(node)}</span>
-                          {(node.isSelf ? isLocalBeta : node.status?.channel === 'beta') && (
-                            <BetaChannelPill />
-                          )}
+                          {(node.isSelf
+                            ? !updatesDisabledByBuild && isLocalBeta
+                            : node.status?.channel === 'beta') && <BetaChannelPill />}
                         </b>
                         {node.phase === 'downloading' ? (
                           <span className="k-meter">
@@ -951,7 +957,7 @@ export function UpdatesOverview() {
                       </div>
                     </div>
                     <div className="ui-sg-control k-fleet-actions">
-                      {node.isSelf && status?.current && (
+                      {node.isSelf && !updatesDisabledByBuild && status?.current && (
                         <SetButton
                           variant="ghost"
                           size="sm"
@@ -1166,7 +1172,7 @@ export function UpdatesOverview() {
                       <CommandLine command={inlineCommand} wrap />
                     </div>
                   )}
-                  {node.isSelf && <BetaVerificationWell />}
+                  {node.isSelf && !updatesDisabledByBuild && <BetaVerificationWell />}
                 </div>
               </div>
             )

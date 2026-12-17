@@ -35,8 +35,8 @@ import {
   isBuiltinToolDisabled,
   matchBuiltinPreset,
   type BuiltinMcpPresetId,
-  type KettuBuiltinGroup,
-} from '@shared/kettu-builtin'
+  type YuyuBuiltinGroup,
+} from '@shared/yuyu-builtin'
 import { displayTitle, type BuiltinSkill } from '@shared/marketplace'
 import { tokensOf } from '@shared/mcp-insight'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -58,13 +58,14 @@ import {
   setBuiltinSkillOn,
   takePendingBuiltinFocusGroup,
 } from './actions'
-import { useKettuSwitches } from './hooks'
+import { useYuyuSwitches } from './hooks'
 import { ExternalMcpSection } from './external-mcp'
 import { AgentSwitchRow } from './installed'
 import { builtinSkillItemKey } from './model'
 import { ListingFrame, ListingSkeleton } from './parts'
 import { usePublishedStore, useShowsPublished } from './published-hooks'
 import { KindTag, OfficialBadge } from './rows'
+import { appName } from '@renderer/lib/yuyu-name'
 
 /** 能力分组展示顺序（补齐 genui / plan / ssh，常用核心能力靠前，插件工具置底）。 */
 const GROUPS: { id: McpToolGroup; icon: IconSvgElement }[] = [
@@ -89,7 +90,7 @@ const GROUPS: { id: McpToolGroup; icon: IconSvgElement }[] = [
 ]
 
 // 避免缺省配置时 selector 每次返回新数组引用，触发 React 无限重渲染。
-const EMPTY_GROUPS: readonly KettuBuiltinGroup[] = []
+const EMPTY_GROUPS: readonly YuyuBuiltinGroup[] = []
 const EMPTY_STRINGS: readonly string[] = []
 
 type GroupFilter = 'all' | 'on' | 'off'
@@ -124,13 +125,13 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
   const [version, setVersion] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<GroupFilter>('all')
-  const [initialFocus] = useState<KettuBuiltinGroup | null>(() => takePendingBuiltinFocusGroup())
+  const [initialFocus] = useState<YuyuBuiltinGroup | null>(() => takePendingBuiltinFocusGroup())
   const [expanded, setExpanded] = useState<Set<McpToolGroup>>(() => {
     const initial = new Set<McpToolGroup>()
     if (initialFocus) initial.add(initialFocus)
     return initial
   })
-  const [focusedGroup, setFocusedGroup] = useState<KettuBuiltinGroup | null>(initialFocus)
+  const [focusedGroup, setFocusedGroup] = useState<YuyuBuiltinGroup | null>(initialFocus)
 
   useEffect(() => {
     void load()
@@ -174,7 +175,7 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
     const locked: McpToolSummary[] = []
     const manageable: BuiltinToolRowState[] = []
     const buckets = new Map<McpToolGroup, BuiltinToolRowState[]>()
-    const available = new Set<KettuBuiltinGroup>()
+    const available = new Set<YuyuBuiltinGroup>()
 
     for (const tool of all) {
       if (tool.locked) {
@@ -320,12 +321,12 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
         <BrandIcon size={64} icon="kettu" className="k-pub-kettu" />
         <span className="k-mkt-head__title">
           <span className="k-mkt-head__name">
-            <h1>Kettu</h1>
+            <h1>{appName()}</h1>
             <KindTag kind="mcp" />
             <Pill>{t('kettu.builtIn')}</Pill>
           </span>
           <span className="k-mkt-head__pub">
-            Kettu
+            {appName()}
             <OfficialBadge />
             <span className="k-mkt-head__trust" aria-hidden>
               {t('listing.official')}
@@ -479,7 +480,7 @@ function BuiltinSkillsSection({
   disabledGroups,
   disabledBuiltinSkills,
 }: {
-  disabledGroups: readonly KettuBuiltinGroup[]
+  disabledGroups: readonly YuyuBuiltinGroup[]
   disabledBuiltinSkills: readonly string[]
 }) {
   const { t } = useTranslation('marketplace')
@@ -560,7 +561,7 @@ function Facts({
   version: string | null
 }) {
   const { t } = useTranslation('marketplace')
-  const { agents, off } = useKettuSwitches()
+  const { agents, off } = useYuyuSwitches()
   const enabledAgents = agents.filter((agent) => !off.includes(agent.id))
   return (
     <div className="k-mkt-facts k-pub-facts">
@@ -818,7 +819,7 @@ function Side({
   useShowsPublished()
   const published = usePublishedStore()
   const account = published((s) => s.account)
-  const { agents, off, error, set } = useKettuSwitches()
+  const { agents, off, error, set } = useYuyuSwitches()
   const runs =
     hostId === null
       ? t(isMac ? 'builtin.side.runsMac' : 'builtin.side.runsComputer')
@@ -893,7 +894,7 @@ function Side({
         <dl>
           <dt>{t('listing.side.publisher')}</dt>
           <dd>
-            Kettu
+            {appName()}
             <OfficialBadge />
           </dd>
           <dt>{t('published.listing.side.kind')}</dt>

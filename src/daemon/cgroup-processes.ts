@@ -213,11 +213,12 @@ function isTerminalHostCommand(proc: UnixProcess): boolean {
 
 function isKettuCliCommand(proc: UnixProcess): boolean {
   const joined = proc.argv.join(' ')
-  return /(?:^|[\\/])(?:bin\/kettu|daemon\/main\.cjs)(?:\s|$)/.test(joined)
+  // yuyu: our command is bin/yuyu (CLI_NAME)
+  return /(?:^|[\\/])(?:bin\/yuyu|daemon\/main\.cjs)(?:\s|$)/.test(joined)
 }
 
 function isDaemonUpdateInstallerCommand(proc: UnixProcess): boolean {
-  return proc.argv.some((arg) => arg.includes('kettu-daemon-update-'))
+  return proc.argv.some((arg) => arg.includes('yuyu-daemon-update-'))
 }
 
 /**

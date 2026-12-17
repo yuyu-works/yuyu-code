@@ -40,7 +40,7 @@ sourcesKeys.push(
 )
 
 const NAME = 'latest-mac.yml'
-const KETTU = 'https://download.kettu.sh'
+const KETTU = 'https://yuyu-code-download.anzhiyu.com'
 const GITHUB = GITHUB_SOURCE.url
 
 function updateFile(version: string): Buffer {
@@ -136,7 +136,10 @@ function createProviderHarness(
         throw new Error(`Network unreachable: ${url.href}`)
       }
       const cleanUrl = `${url.origin}${url.pathname}`
-      if (cleanUrl === 'https://download.kettu.sh/sources.json' && options.sourcesJson) {
+      if (
+        cleanUrl === 'https://yuyu-code-download.anzhiyu.com/sources.json' &&
+        options.sourcesJson
+      ) {
         return options.sourcesJson
       }
       const file = files.get(cleanUrl)
@@ -446,15 +449,16 @@ describe('signed channel policy, rollout bucketing, circuit-breaker, and beta di
     const first = await harness.runCheck()
     expect(first).toMatchObject({ version: '0.2.3', source: 'github' })
     expect(first.asked.some((req) => req.url.startsWith(KETTU))).toBe(false)
+    // yuyu: our repository, GITHUB_REPOSITORY
     expect(apiRequests[0]).toEqual({
-      url: 'https://api.github.com/repos/KettuAI/Kettu/releases?per_page=10',
+      url: 'https://api.github.com/repos/yuyu-works/yuyu-code/releases?per_page=10',
       ifNoneMatch: null,
     })
 
     const second = await harness.runCheck()
     expect(second).toMatchObject({ version: '0.2.3', source: 'github' })
     expect(apiRequests[1]).toEqual({
-      url: 'https://api.github.com/repos/KettuAI/Kettu/releases?per_page=10',
+      url: 'https://api.github.com/repos/yuyu-works/yuyu-code/releases?per_page=10',
       ifNoneMatch: 'W/"beta-etag-1"',
     })
   })

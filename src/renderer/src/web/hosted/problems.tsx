@@ -2,6 +2,7 @@
 // the link is not connected, with a retry, the other hosts of the account, and another account when
 // the host is signed in to one. The app's own states cover a connection that drops and comes back.
 
+import { boot } from '@renderer/boot/boot'
 import type { HostLink } from '@shared/remote/link'
 import {
   ProblemCard,
@@ -40,6 +41,7 @@ export function showProblems(options: ProblemOptions): {
     createRoot(host).render(
       <ProblemCard store={store} options={options} retry={() => link?.wake()} />,
     )
+    boot.leave()
   }
   return {
     report: (problem) => set({ problem }),

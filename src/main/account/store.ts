@@ -204,9 +204,8 @@ async function isStaleRefreshLock(lockPath: string): Promise<boolean> {
   try {
     const raw = await readFile(lockPath, 'utf8')
     const parsed = JSON.parse(raw) as { pid?: unknown; createdAt?: unknown }
-    if (typeof parsed.pid === 'number' && parsed.pid !== process.pid && !isPidRunning(parsed.pid)) {
-      return true
-    }
+    // A long refresh can outlive the age heuristic. Never reclaim a live writer's lock.
+    if (typeof parsed.pid === 'number') return !isPidRunning(parsed.pid)
     if (
       typeof parsed.createdAt === 'number' &&
       Date.now() - parsed.createdAt >= REFRESH_LOCK_STALE_MS
@@ -235,7 +234,7 @@ async function acquireRefreshLockFile(lockPath: string, owner: string): Promise<
   } catch {
     return false
   }
-  for (;;) {
+  while (Date.now() < deadline) {
     try {
       const handle = await open(lockPath, 'wx', FILE_MODE)
       try {
@@ -251,13 +250,18 @@ async function acquireRefreshLockFile(lockPath: string, owner: string): Promise<
       const code = (error as NodeJS.ErrnoException).code
       if (code !== 'EEXIST') return false
       if (await isStaleRefreshLock(lockPath)) {
-        await rm(lockPath, { force: true }).catch(() => undefined)
-        continue
+        try {
+          await rm(lockPath, { force: true })
+          continue
+        } catch {
+          // An undeletable stale lock must also back off and observe the deadline.
+        }
       }
-      if (Date.now() >= deadline) return false
-      await sleepUnref(REFRESH_LOCK_RETRY_MS)
+      const remaining = deadline - Date.now()
+      if (remaining > 0) await sleepUnref(Math.min(REFRESH_LOCK_RETRY_MS, remaining))
     }
   }
+  return false
 }
 
 async function releaseRefreshLockFile(lockPath: string, owner: string): Promise<void> {
@@ -275,7 +279,11 @@ async function releaseRefreshLockFile(lockPath: string, owner: string): Promise<
  * Serializes refresh-token exchanges targeting the same `account.json` both in-process and across
  * separate local processes (e.g. daemon + CLI) so two callers never spend the same refresh token.
  */
-export async function withAccountRefreshLock<T>(path: string, work: () => Promise<T>): Promise<T> {
+export async function withAccountRefreshLock<T>(
+  path: string,
+  work: () => Promise<T>,
+  requireLock = false,
+): Promise<T> {
   const key = refreshLockKey(path)
   const previous = inProcessRefreshLocks.get(key) ?? Promise.resolve()
   let release!: () => void
@@ -290,6 +298,7 @@ export async function withAccountRefreshLock<T>(path: string, work: () => Promis
   let acquiredFile = false
   try {
     acquiredFile = await acquireRefreshLockFile(lockPath, owner)
+    if (!acquiredFile && requireLock) throw new Error('Could not lock local account state')
     return await work()
   } finally {
     if (acquiredFile) await releaseRefreshLockFile(lockPath, owner)

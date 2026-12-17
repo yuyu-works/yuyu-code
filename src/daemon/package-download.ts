@@ -28,7 +28,7 @@ import {
 } from '../main/update-range-resume'
 
 /** Prefix for exclusive staging directories holding verified packages (shared with cleanup). */
-export const STAGE_DIR_PREFIX = 'kettu-daemon-stage-'
+export const STAGE_DIR_PREFIX = 'yuyu-daemon-stage-'
 
 /** Subdirectory under tmpDir storing resumable partial downloads and metadata. */
 export const RESUME_CACHE_DIR_NAME = DAEMON_RESUME_DIR_NAME
@@ -58,7 +58,7 @@ export interface PackageDownloadProgress {
 export interface DownloadPackageOptions {
   /** Target release version without a leading `v`. */
   version: string
-  /** Package archive file name, e.g. `kettu-daemon-linux-x64.tar.gz`. */
+  /** Package archive file name, e.g. `yuyu-daemon-linux-x64.tar.gz`. */
   fileName: string
   /** 64-character hex SHA-256 checksum from verified checksums. */
   expectedSha256: string
@@ -68,7 +68,7 @@ export interface DownloadPackageOptions {
   fetch: typeof fetch
   /** Parent directory for staging directories (defaults to `os.tmpdir()`). */
   tmpDir?: string
-  /** Directory holding resumable `.part` files (defaults to a user-private cache dir, or `<tmpDir>/kettu-daemon-resume` when `tmpDir` is set). */
+  /** Directory holding resumable `.part` files (defaults to a user-private cache dir, or `<tmpDir>/yuyu-daemon-resume` when `tmpDir` is set). */
   resumeDir?: string
   /** Retention period for incomplete `.part` files in milliseconds (defaults to 7 days). */
   partTtlMs?: number
@@ -197,7 +197,7 @@ function readChunkOrAbort(
 
 /**
  * Resolves the default user-private directory for daemon resumable `.part` downloads,
- * avoiding world-shared paths such as `/tmp/kettu-daemon-resume` on multi-user POSIX hosts.
+ * avoiding world-shared paths such as `/tmp/yuyu-daemon-resume` on multi-user POSIX hosts.
  */
 export function defaultDaemonResumeDir(options?: {
   platform?: NodeJS.Platform

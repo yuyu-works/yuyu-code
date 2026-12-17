@@ -4,9 +4,10 @@
 // adding any device.
 
 import { normalizeShortPairingCode, parsePairingLink } from './pairing'
+import { ACCOUNT_URL } from '@shared/yuyu/brand'
 
 /** Default Kettu account service origin used when callers do not supply a custom base URL. */
-export const DEFAULT_SHORT_PAIRING_BASE = 'https://www.kettu.sh'
+export const DEFAULT_SHORT_PAIRING_BASE = ACCOUNT_URL
 
 const CREATE_TIMEOUT_MS = 4_000
 const REDEEM_TIMEOUT_MS = 8_000

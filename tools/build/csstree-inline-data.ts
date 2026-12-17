@@ -30,7 +30,7 @@ export function csstreeInlineTarget(resolvedId: string, pkgRoot: string): string
 export function csstreeInlineData(): Plugin {
   const pkgRoot = dirname(require.resolve('css-tree/package.json'))
   return {
-    name: 'kettu:csstree-inline-data',
+    name: 'yuyu:csstree-inline-data',
     enforce: 'pre',
     async resolveId(id, importer, options) {
       if (!id.includes('data') && !id.includes('version')) return null

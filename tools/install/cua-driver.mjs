@@ -97,6 +97,15 @@ function run(command, args) {
   if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} exited ${result.status}`)
 }
 
+/**
+ * bsdtar, which macOS and Windows ship as tar, reads the Windows zip too. Windows' own is named by
+ * its path: Git's shell finds its GNU tar first, which takes `C:` for another machine.
+ */
+const tar =
+  process.platform === 'win32'
+    ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
+    : 'tar'
+
 /** @param {string} path */
 async function exists(path) {
   return stat(path).then(
@@ -129,8 +138,7 @@ if (
     await writeFile(archive, await download(`${RELEASE}/${program.asset}`, program.sha256))
     const unpacked = join(work, 'unpacked')
     await mkdir(unpacked)
-    // bsdtar, which macOS and Windows ship as tar, reads the Windows zip too.
-    run('tar', ['-xf', archive, '-C', unpacked, name])
+    run(tar, ['-xf', archive, '-C', unpacked, name])
     const extracted = join(unpacked, name)
     if (!(await exists(extracted))) throw new Error(`${program.asset} holds no ${name}`)
     await rm(out, { recursive: true, force: true })

@@ -5,6 +5,7 @@
 import { execFile as nodeExecFile, type ExecFileOptions } from 'node:child_process'
 import { readdir, stat } from 'node:fs/promises'
 import { extname, join, win32 } from 'node:path'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 export interface WindowsFileLock {
   /** Path of the locked file inside the installation directory. */
@@ -200,7 +201,7 @@ export function formatLockingProcessLabel(
 
 function lockPriority(filePath: string, installDir?: string): number {
   const rel = displayLockedFilePath(filePath, installDir).replace(/\//g, '\\').toLowerCase()
-  if (rel === 'kettu.exe') return 0
+  if (rel === `${PRODUCT_NAME.toLowerCase()}.exe`) return 0
   if (rel === 'resources\\app.asar') return 1
   if (rel.endsWith('.exe') && !rel.includes('\\')) return 2
   return 3
@@ -383,9 +384,9 @@ export async function collectWindowsUpdateTargetFiles(
   if (execPath && isPathInsideWindowsDir(execPath, normDir)) {
     await addIfExists(execPath)
   }
-  await addIfExists(joinPath(normDir, 'Kettu.exe'))
+  await addIfExists(joinPath(normDir, `${PRODUCT_NAME}.exe`))
   await addIfExists(joinPath(normDir, 'resources', 'app.asar'))
-  await addIfExists(joinPath(normDir, 'Uninstall Kettu.exe'))
+  await addIfExists(joinPath(normDir, `Uninstall ${PRODUCT_NAME}.exe`))
   await addIfExists(joinPath(normDir, 'resources', 'elevate.exe'))
   await addIfExists(joinPath(normDir, 'resources', 'cua-driver', 'cua-driver.exe'))
 

@@ -6,6 +6,8 @@ import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import { providerModelEffortLevels } from '@shared/agent-providers'
 import type { ContextEstimates } from '@shared/context'
 import type { Platform } from '@shared/platform'
+import { CLIENT_NAME } from '@shared/yuyu/brand'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { ConfigOption, PermissionOption, SideChatStep, TokenTotals } from '@shared/thread'
 import {
   programFailure,
@@ -1034,7 +1036,7 @@ export class CodexConnection implements AgentConnection {
 
   async initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit> {
     const answer = this.call<InitializeResponse>('initialize', {
-      clientInfo: { name: 'Kettu', title: 'Kettu', version: appVersion },
+      clientInfo: { name: CLIENT_NAME, title: PRODUCT_NAME, version: appVersion }, // yuyu: ours
       capabilities: {
         experimentalApi: true,
         requestAttestation: false,

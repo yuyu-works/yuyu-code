@@ -22,7 +22,7 @@ import {
   pluginText,
   pluginToolName,
   toolTrigger,
-  type InstalledKettuPlugin,
+  type InstalledYuyuPlugin,
   type PluginContents,
   type PluginHeldServer,
   type PluginPlan,
@@ -536,7 +536,7 @@ export class PluginsService {
     return this.deps.file.flush()
   }
 
-  async list(): Promise<InstalledKettuPlugin[]> {
+  async list(): Promise<InstalledYuyuPlugin[]> {
     const file = await this.load()
     return Object.values(file.plugins)
       .sort((a, b) => a.contents.title.localeCompare(b.contents.title))
@@ -544,7 +544,7 @@ export class PluginsService {
   }
 
   /** One installed plugin as `list` shows it. */
-  async view(id: string): Promise<InstalledKettuPlugin> {
+  async view(id: string): Promise<InstalledYuyuPlugin> {
     return this.installed(await this.record(id))
   }
 
@@ -678,7 +678,7 @@ export class PluginsService {
   }
 
   /** Picks the agents the plugin's tools go to, in place of what it had. */
-  setToolAgents(id: string, agents: 'all' | readonly AgentId[]): Promise<InstalledKettuPlugin> {
+  setToolAgents(id: string, agents: 'all' | readonly AgentId[]): Promise<InstalledYuyuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
       const next = agents === 'all' ? 'all' : [...new Set(agents)]
@@ -894,7 +894,7 @@ export class PluginsService {
     id: string,
     channel: string,
     kinds: readonly PluginNoticeKind[],
-  ): Promise<InstalledKettuPlugin> {
+  ): Promise<InstalledYuyuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
       if (!(record.contents.channels ?? []).some((item) => item.id === channel)) {
@@ -936,7 +936,7 @@ export class PluginsService {
   }
 
   /** Sets a setting that is not a secret, to a value its declaration takes. */
-  setSetting(id: string, key: string, value: unknown): Promise<InstalledKettuPlugin> {
+  setSetting(id: string, key: string, value: unknown): Promise<InstalledYuyuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
       const setting = record.contents.settings.find((item) => item.key === key)
@@ -956,7 +956,7 @@ export class PluginsService {
   }
 
   /** Records that a plugin's secret changed so views and link cards refresh. */
-  secretChanged(id: string): Promise<InstalledKettuPlugin | null> {
+  secretChanged(id: string): Promise<InstalledYuyuPlugin | null> {
     return this.queued(async () => {
       const record = (await this.load()).plugins[id]
       if (!record) return null
@@ -1017,7 +1017,7 @@ export class PluginsService {
   }
 
   /** Installs the package an inspection showed, in place of the plugin from the same source. */
-  install(token: string): Promise<InstalledKettuPlugin> {
+  install(token: string): Promise<InstalledYuyuPlugin> {
     return this.queued(async () => {
       const plan = this.plans.get(token)
       if (!plan || this.now() - plan.at >= PLAN_MS) {
@@ -1060,7 +1060,7 @@ export class PluginsService {
    * Turns a plugin off or on. Off turns off the skills and servers of it that were on, which on
    * turns on again; its workflows, commands, roles, themes and templates follow the plugin.
    */
-  setEnabled(id: string, enabled: boolean): Promise<InstalledKettuPlugin> {
+  setEnabled(id: string, enabled: boolean): Promise<InstalledYuyuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
       const changed = await this.setEnabledLocked(record, enabled)
@@ -1287,7 +1287,7 @@ export class PluginsService {
   }
 
   /** Copies a development plugin's folder again, as it is now, in place of the copy installed. */
-  reload(id: string): Promise<InstalledKettuPlugin> {
+  reload(id: string): Promise<InstalledYuyuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
       if (!record.development) throw new HostError('invalid_params', t('plugins.notDevelopment'))
@@ -1301,7 +1301,7 @@ export class PluginsService {
    * A newer version is installed, and the one before kept to roll back to; one that adds a
    * script or asks for more permissions waits for the user instead, with what it adds.
    */
-  checkUpdates(only?: string): Promise<InstalledKettuPlugin[]> {
+  checkUpdates(only?: string): Promise<InstalledYuyuPlugin[]> {
     return this.queued(async () => {
       const file = await this.load()
       const records = only === undefined ? Object.values(file.plugins) : [await this.record(only)]
@@ -1321,7 +1321,7 @@ export class PluginsService {
   }
 
   /** Installs the update that waits (either permission-held or manual-available), once confirmed. */
-  applyUpdate(id: string): Promise<InstalledKettuPlugin> {
+  applyUpdate(id: string): Promise<InstalledYuyuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
       if (!record.held && !record.availableUpdate)
@@ -1334,7 +1334,7 @@ export class PluginsService {
   }
 
   /** Stays on the version in place; the declined one is not offered again. */
-  declineUpdate(id: string): Promise<InstalledKettuPlugin> {
+  declineUpdate(id: string): Promise<InstalledYuyuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
       const pending = record.held ?? record.availableUpdate
@@ -1348,7 +1348,7 @@ export class PluginsService {
   }
 
   /** Goes back to the version before the last update, which no check then installs again. */
-  rollBack(id: string): Promise<InstalledKettuPlugin> {
+  rollBack(id: string): Promise<InstalledYuyuPlugin> {
     return this.queued(async () => {
       const record = await this.record(id)
       const { previous } = record
@@ -1801,7 +1801,7 @@ export class PluginsService {
     }
   }
 
-  private installed(record: PluginRecord): InstalledKettuPlugin {
+  private installed(record: PluginRecord): InstalledYuyuPlugin {
     return {
       id: record.id,
       source: record.source,

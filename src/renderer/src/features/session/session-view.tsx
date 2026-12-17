@@ -47,6 +47,7 @@ import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
+import { BotWorkRetryActions } from './bot-work-retry-actions'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { errorMessage, sessionHost } from '@renderer/lib/host'
@@ -448,6 +449,22 @@ function SessionBody({
     onError: fail,
     containerRef: sessionRootRef,
   })
+  const [switchingWork, setSwitchingWork] = useState(false)
+  const switchAction =
+    summary.origin === 'bot_work' && !lockedBar ? (
+      <BotWorkRetryActions
+        sessionId={sessionId}
+        tray
+        retrying={switchingWork}
+        onChoose={(switchAgent) => {
+          setActionError(null)
+          setSwitchingWork(true)
+          retrySession(sessionId, { switchAgent })
+            .catch(fail)
+            .finally(() => setSwitchingWork(false))
+        }}
+      />
+    ) : null
   // One state at a time, the one that most stands in the way first.
   const stateRow =
     session && status === 'failed' && movedTo && agentStatus?.movedAccounts?.refused ? (
@@ -456,6 +473,7 @@ function SessionBody({
         to={movedToName ?? movedTo}
         message={session.error?.message ?? t('view.couldNotContinue', { agent: name })}
         error={actionError}
+        switchAction={switchAction}
         onRetry={isSubagent || isBotWork || agentRemoved ? undefined : retry}
         onOpen={() => {
           openHostSettings(hostId)
@@ -468,17 +486,21 @@ function SessionBody({
         message={session.error?.message ?? t('view.couldNotContinue', { agent: name })}
         detail={session.error?.detail}
         error={actionError}
+        switchAction={switchAction}
         onRetry={isSubagent || isBotWork || agentRemoved ? undefined : retry}
         missingCopy={missingCopy}
         harness={harnessAtFault(agentStatus) ? { status: agentStatus, hostId } : null}
         report={{ hostId: otherHost?.id ?? null, sessionId, agentId: summary.agentId }}
       />
-    ) : session && status === 'auth_required' && !empty && !agentRemoved ? (
+    ) : session &&
+      status === 'auth_required' &&
+      ((!empty && !agentRemoved) || summary.origin === 'bot_work') ? (
       <SignInRow
         agent={name}
         providerManaged={usesModelProviders(agentStatus)}
         credentialExpired={agentStatus?.credentialExpired === true}
         error={actionError}
+        switchAction={switchAction}
         onRetry={isSubagent || isBotWork ? undefined : retry}
         onSignIn={() => openAgents(summary.agentId)}
       />

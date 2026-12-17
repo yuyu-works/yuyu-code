@@ -1,6 +1,8 @@
 // `kettu hosts` 出向主机管理 CLI：负责格式化已配对主机与同账号可发现主机列表，
 // 并通过控制套接字驱动配对链接、同账号发现（含 --reverse 双向互加）以及 SSH 添加交互流程。
 
+import { DEVICE_LIMIT_MESSAGE } from '@shared/yuyu/strings'
+import { PAID_PLANS } from '@shared/yuyu/features'
 import { platformName } from '@shared/platform'
 import { addressText } from '@shared/remote/address'
 import type { DiscoveredHosts } from '@shared/remote/discovery'
@@ -33,8 +35,13 @@ const FAILURES: Record<HostPairingFailure, string> = {
   host_offline: 'The host is offline or not discoverable right now.',
   other_account: 'The host is signed in to another Kettu account.',
   other_host: 'That pairing link belongs to a different host.',
-  device_limit:
-    'Your Kettu plan has reached its device limit. Remove an unused device or upgrade your plan before adding another host.',
+  device_limit: PAID_PLANS
+    ? 'Your Kettu plan has reached its device limit. Remove an unused device or upgrade your plan before adding another host.'
+    : DEVICE_LIMIT_MESSAGE.en,
+  request_revoked: 'The previous sign-in request was revoked.',
+  conflict: 'The sign-in request conflicts with an existing request.',
+  unconfirmed: 'Sign-in was not confirmed.',
+  save_failed: 'The host could not be saved locally.',
   ssh_missing: 'No ssh command was found on this computer.',
   ssh_unreachable: 'Could not reach the SSH server.',
   ssh_auth: 'SSH authentication failed; load your key into ssh-agent or pass --identity.',

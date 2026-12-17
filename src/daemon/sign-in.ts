@@ -4,8 +4,8 @@
 
 import type { ReportSubmitFailure } from '@shared/report'
 import {
-  AccountServiceError,
   DAEMON_CLIENT,
+  isReportTokenRefused,
   isRevokedRefreshError,
   retryRefresh,
   submitFailure,
@@ -25,14 +25,20 @@ import type { IdentityCipher } from '../main/remote-identity'
 
 class NotSignedIn extends Error {}
 
+interface Access {
+  token: string
+  expiresAt: number
+  accountId: string
+}
+
 export interface DaemonSignInOptions {
   retryDelaysMs?: readonly number[]
   retryWindowMs?: number
 }
 
 export class DaemonSignIn {
-  private access: { token: string; expiresAt: number } | null = null
-  private refreshing: Promise<string> | null = null
+  private access: Access | null = null
+  private refreshing: Promise<Access> | null = null
 
   constructor(
     private readonly api: AccountApi,
@@ -52,13 +58,14 @@ export class DaemonSignIn {
     upload: ReportUpload,
   ): Promise<{ ok: true; id: string } | { ok: false; reason: ReportSubmitFailure }> {
     try {
-      const token = await this.token(null)
+      const access = await this.token(null)
       try {
-        return { ok: true, id: await this.api.submitReport(token, upload) }
+        return { ok: true, id: await this.api.submitReport(access.token, upload) }
       } catch (error) {
-        // Reports name a token the service does not take `unauthorized`; a fresh one may do.
-        if (!(error instanceof AccountServiceError) || error.code !== 'unauthorized') throw error
-        return { ok: true, id: await this.api.submitReport(await this.token(token), upload) }
+        if (!isReportTokenRefused(error)) throw error
+        const fresh = await this.token(access)
+        if (fresh.accountId !== access.accountId) throw new NotSignedIn()
+        return { ok: true, id: await this.api.submitReport(fresh.token, upload) }
       }
     } catch (error) {
       if (error instanceof NotSignedIn) return { ok: false, reason: 'signed_out' }
@@ -73,11 +80,11 @@ export class DaemonSignIn {
     }
   }
 
-  private token(refused: string | null): Promise<string> {
+  private token(refused: Access | null): Promise<Access> {
     if (this.refreshing) return this.refreshing
     const access = this.access
-    if (access && access.token !== refused && access.expiresAt > this.now()) {
-      return Promise.resolve(access.token)
+    if (access && access.token !== refused?.token && access.expiresAt > this.now()) {
+      return Promise.resolve(access)
     }
     const run = (async () => {
       try {
@@ -90,17 +97,20 @@ export class DaemonSignIn {
     return run
   }
 
-  private async refresh(refused: string | null): Promise<string> {
+  private async refresh(refused: Access | null): Promise<Access> {
     return withAccountRefreshLock(this.file, async () => {
       const access = this.access
-      if (access && access.token !== refused && access.expiresAt > this.now()) {
-        return access.token
+      if (access && access.token !== refused?.token && access.expiresAt > this.now()) {
+        return access
       }
       let latestStored: StoredAccount | null = null
       const tokens = await retryRefresh(
         async () => {
           const stored = await readAccount(this.file, this.warn)
-          if (!stored) throw new NotSignedIn()
+          if (!stored || (refused && stored.profile.id !== refused.accountId)) {
+            this.access = null
+            throw new NotSignedIn()
+          }
           latestStored = stored
           const refreshToken = await openToken(stored, this.cipher)
           return this.api.refresh(DAEMON_CLIENT, refreshToken)
@@ -117,8 +127,12 @@ export class DaemonSignIn {
         ...latestStored!,
         ...(await sealToken(tokens.refreshToken, this.cipher)),
       })
-      this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
-      return tokens.accessToken
+      this.access = {
+        token: tokens.accessToken,
+        expiresAt: tokens.accessExpiresAt,
+        accountId: latestStored!.profile.id,
+      }
+      return this.access
     })
   }
 }

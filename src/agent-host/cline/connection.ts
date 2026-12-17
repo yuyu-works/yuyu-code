@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { ConfigOption, QuestionAnswer, SlashCommand, StopReason } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import {
   AgentRequestError,
   optionAnswer,
@@ -312,7 +313,7 @@ export class ClineConnection implements AgentConnection {
     const { nodeRuntime, clineHostPath, env, spec } = this.context
     const bin = this.binEntry
     if (!nodeRuntime || !clineHostPath || !bin) {
-      throw new ClineSdkUnavailable('Kettu has no process to run the SDK in')
+      throw new ClineSdkUnavailable(`${PRODUCT_NAME} has no process to run the SDK in`)
     }
     // What only starts the process is named to it, to keep from the commands the agent runs: an
     // Electron app one of them starts would otherwise run as Node.js.
@@ -802,7 +803,7 @@ export class ClineConnection implements AgentConnection {
         this.signIn?.openLink((params as OpenUrlParams).url)
         return {}
       default:
-        throw new RpcError(-32601, `Kettu does not answer ${method}`)
+        throw new RpcError(-32601, `${PRODUCT_NAME} does not answer ${method}`)
     }
   }
 

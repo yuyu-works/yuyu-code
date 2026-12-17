@@ -1,5 +1,5 @@
-// Kettu Bot avatar: one of twelve origami animals that acts the Bot's state, a monogram in one
-// of eight palettes, or an uploaded square image; a squircle (26% corner radius).
+// A 鱼鱼 Code Bot avatar shows one of twelve geometric monsters reflecting the Bot's state,
+// a monogram in one of eight palettes, or an uploaded square image in a squircle (26% corner radius).
 
 import { useEffect, useState, type CSSProperties } from 'react'
 import {
@@ -11,7 +11,7 @@ import {
 } from '@shared/bots'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
-import { BotFigure, type FigureState } from './bot-figure'
+import { BotFigure, type FigureState } from './yuyu/monster'
 
 export type BotAvatarSize =
   12 | 14 | 16 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
@@ -28,7 +28,7 @@ const PALETTE_STYLE: Record<BotAvatarPalette, CSSProperties> = {
   plum: { backgroundColor: 'var(--bot-avatar-plum-bg)', color: 'var(--bot-avatar-plum-fg)' },
 }
 
-/** The palette's paper, which an origami figure's facets are mixed from. */
+/** The palette's main color fills the body. */
 const PAPER: Record<BotAvatarPalette, string> = {
   fox: 'var(--bot-avatar-fox-paper)',
   slate: 'var(--bot-avatar-slate-paper)',
@@ -46,7 +46,7 @@ function figureStyle(palette: BotAvatarPalette): CSSProperties {
   return { ...style, '--c': paper } as CSSProperties
 }
 
-/** A preset's animal, resting, for the picker's grid. */
+/** A preset monster, resting, for the picker's grid. */
 export function BotPresetGlyph({
   preset,
   palette,
@@ -119,7 +119,7 @@ export interface BotAvatarProps {
 
 const DEFAULT_AVATAR: BotAvatarSpec = { kind: 'preset', preset: 'fox', palette: 'fox' }
 
-/** Squircle Bot avatar; a preset's animal acts `status`, other kinds show it in a badge. */
+/** Squircle Bot avatar; a preset monster acts `status`, other kinds show it in a badge. */
 export function BotAvatar({
   avatar: rawAvatar,
   name: rawName,
@@ -154,7 +154,7 @@ export function BotAvatar({
   const figureState = useFigureState(status)
   const { fontSize } = boxGeometry(size)
   const resolvedImage = imageDataUrl ?? cachedUrl ?? null
-  // Older hosts still send the ids from before the animals.
+  // Older hosts still send the ids from before these presets.
   const preset = avatar.kind === 'preset' ? (botAvatarPreset(avatar.preset) ?? 'fox') : null
   const paletteStyle =
     avatar.kind === 'image'
@@ -165,11 +165,7 @@ export function BotAvatar({
   const fallbackInitial = [...(name.trim() || 'B')].slice(0, 1).join('').toUpperCase()
   const paused = status === 'paused'
   const quiet = surface === 'sidebar'
-  // Every running loop costs the renderer a style pass each frame, so below 40 px, where many
-  // avatars sit together in lists and threads, the animal acts each change of state only once.
-  const still = quiet || size < 40
-  // From 28 px up an animal names its state in its corner; smaller ones and the other kinds
-  // keep the badge, and the sidebar row needs neither.
+  // Keep the sidebar quiet. Other surfaces show a corner mark from 28 px up.
   const marks = !quiet && preset !== null && size >= 28
   const badge = quiet || marks ? undefined : status
 
@@ -188,8 +184,7 @@ export function BotAvatar({
         className={cn(
           'grid h-full w-full place-items-center overflow-hidden border border-(--border-subtle) font-semibold tracking-tight transition-opacity',
           size >= 28 && 'shadow-2xs',
-          // With a corner mark the animal fades itself, so its sleeping z stays readable.
-          paused && (marks ? 'grayscale' : 'opacity-55 grayscale'),
+          paused && !preset && 'opacity-55 grayscale',
         )}
         style={{
           ...paletteStyle,
@@ -216,9 +211,9 @@ export function BotAvatar({
             <BotFigure
               preset={preset}
               state={figureState}
-              small={size <= 24}
+              small={size < 20}
               marks={marks}
-              quiet={still}
+              quiet={quiet}
             />
           </span>
         ) : (
@@ -247,6 +242,7 @@ export function BotAvatar({
           className={cn(
             'absolute -right-1 -bottom-0.5 inline-flex items-center gap-[1.5px] rounded-full bg-(--bg-raised) px-[3px] py-[2px] ring-1 ring-(--border-default)',
             size <= 24 && 'scale-90',
+            size < 20 && '[&>span]:animate-none',
           )}
         >
           <span className="size-[3px] animate-pulse rounded-full bg-(--thread-fox)" />

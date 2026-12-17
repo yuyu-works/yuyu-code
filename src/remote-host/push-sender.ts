@@ -33,6 +33,7 @@ import type { RelayKey } from '@shared/remote/relay'
 import type { LogFn } from '../agent-host/storage'
 import { publicKeyBytes } from './devices'
 import { ACTIVITY_SUBJECT, type LiveActivityPayload, type PushJob } from './notifier'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 export interface PushRetry {
   /** The first wait after a failure, doubling up to `maxMs`. */
@@ -239,7 +240,7 @@ export class PushSender {
       if (!this.signedOutLogged) {
         this.options.log(
           'info',
-          'Not signed in to a Kettu account, so devices get no notifications',
+          `Not signed in to a ${PRODUCT_NAME} account, so devices get no notifications`,
         )
         this.signedOutLogged = true
       }

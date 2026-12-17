@@ -23,6 +23,7 @@ import {
 } from '@shared/decision'
 import type { Platform } from '@shared/platform'
 import type { DecisionFallbackImage } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { readSource, SourceError } from '../artifacts/sources'
 import type { Caller } from '../artifacts/tools'
 import type { StoredBlob } from '../threads/model'
@@ -581,7 +582,7 @@ export class DecisionTools {
       }
       return reply(
         `Posted version v${updated.version} of decision "${title}" (${updated.entryId}). ` +
-          'The card is waiting for the user; Kettu will send their choice back to this session.',
+          `The card is waiting for the user; ${PRODUCT_NAME} will send their choice back to this session.`,
         { id: updated.entryId, version: updated.version, status: 'waiting' },
       )
     }
@@ -610,7 +611,7 @@ export class DecisionTools {
     }
     return reply(
       `Posted decision "${title}" (${created.entryId}). ` +
-        'The user will pick an option and Kettu will send their answer back to this session. ' +
+        `The user will pick an option and ${PRODUCT_NAME} will send their answer back to this session. ` +
         'You can end your turn now or continue with work that does not depend on this choice.',
       { id: created.entryId, version: created.version, status: 'waiting' },
     )

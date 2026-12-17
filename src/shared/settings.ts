@@ -1,3 +1,4 @@
+import { PRO_RELAY } from '@shared/yuyu/features'
 import type { BrowserEngineMode, BrowserIdleDetachMode } from './browser'
 import type { ComputerUseSettings } from './computer-use'
 import {
@@ -10,7 +11,7 @@ import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './exter
 import { AUTOFIX_MAX_FAILURES } from './autofix'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleSessionsSettings } from './idle-release'
-import type { KettuBuiltinGroup } from './kettu-builtin'
+import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
 import {
@@ -247,6 +248,7 @@ export interface SettingsFile {
     openAtLogin: boolean // start at login, so routines keep their schedule
     background: boolean // keep running with the tray icon after the last window closes
     trayIcon: boolean // show the icon in the menu bar, notification area or system tray
+    sponsoredProviders: boolean // yuyu: list sponsored provider presets for adding one
     sessionTitles: boolean // a small model titles a session its agent leaves untitled
     promptSuggestions: boolean // the agent guesses the next message after a turn, filled with Tab
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
@@ -388,7 +390,7 @@ export interface SettingsFile {
       off: AgentId[]
       /** 对外开放 Kettu 内置 MCP 给本机其他 Agent 的配置（旧版主机/测试缺省时按默认关闭处理）。 */
       external?: ExternalMcpSettings
-      disabledGroups?: KettuBuiltinGroup[]
+      disabledGroups?: YuyuBuiltinGroup[]
       disabledTools?: string[]
     }
   }
@@ -507,7 +509,7 @@ export function isRemotePreventSleep(value: unknown): value is RemotePreventSlee
 }
 
 /** 主机收件箱默认子目录名（位于用户 Downloads 目录下）。 */
-export const DEFAULT_INBOX_DIR_NAME = 'Kettu Drop'
+export const DEFAULT_INBOX_DIR_NAME = 'Yuyu Code Drop'
 
 /** 主机收件箱默认磁盘最小可用空间预留（512 MiB）。 */
 export const DEFAULT_INBOX_MIN_FREE_BYTES = 512 * 1024 * 1024
@@ -636,6 +638,7 @@ export function orderedEnabledOwnRelays(
 export function syncLegacyRelayFields(remote: SettingsFile['remote']): void {
   if (!isRelayRoutingMode(remote.relayMode)) remote.relayMode = 'priority'
   remote.relayOrder = normalizeRelayOrder(remote.relayOrder, remote.ownRelays)
+  if (!PRO_RELAY) remote.officialRelay = false
   remote.relay = remote.officialRelay || remote.communityRelay
   const enabledOwn = orderedEnabledOwnRelays(remote)
   const primary = enabledOwn[0] ?? remote.ownRelays[0] ?? null
@@ -1063,6 +1066,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     openAtLogin: false,
     background: false,
     trayIcon: true,
+    sponsoredProviders: true, // yuyu: shown until the user turns them off
     sessionTitles: true,
     promptSuggestions: true,
     continueAfterLimit: true,
@@ -1297,7 +1301,7 @@ export interface SettingsPatch {
     kettu?: {
       off?: AgentId[]
       external?: Partial<ExternalMcpSettings>
-      disabledGroups?: KettuBuiltinGroup[]
+      disabledGroups?: YuyuBuiltinGroup[]
       disabledTools?: string[]
     }
   } // off / disabledGroups / disabledTools 按需替换，external 按字段合并，未传入的字段保留现有值
@@ -1396,6 +1400,7 @@ export interface HostSettings {
   sessionTitles: boolean // write a title for a session its agent leaves untitled
   promptSuggestions: boolean // ask the agent for a guess at the next message after each turn
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets
+  sponsoredProviders?: boolean // yuyu: `providers.presets` lists sponsored presets; omitted lists them
   /** Automatically resume interrupted sessions after an app update restart; omitted/true means enabled. */
   autoResumeAfterUpdate?: boolean
   /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；缺省或 false 表示不自动切换。 */

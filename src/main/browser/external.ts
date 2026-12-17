@@ -26,6 +26,7 @@ import {
 } from '@shared/browser'
 import type { ControlOutcome, SurfaceControl } from '@shared/control'
 import type { SettingsFile } from '@shared/settings'
+import { NATIVE_MESSAGING_HOST } from '@shared/yuyu/brand'
 import {
   detectDesktopBrowsers,
   findActivePort,
@@ -71,11 +72,11 @@ const MOBILE_TABLET_UA =
 
 const EXTERNAL_UNAVAILABLE =
   'External Chrome is not connected. Open Chrome 144+, enable remote debugging at ' +
-  'chrome://inspect/#remote-debugging, or switch this session back to Kettu built-in browser.'
+  'chrome://inspect/#remote-debugging, or switch this session back to Yuyu Code built-in browser.'
 
 const EXTENSION_UNAVAILABLE =
-  'Kettu browser extension is not connected. Install Kettu Browser Connector in Chrome or Edge ' +
-  '(or open your browser profile), or switch this session to Chrome direct / Kettu built-in browser.'
+  'Yuyu Code browser extension is not connected. Install Yuyu Code Browser Connector in Chrome or Edge ' +
+  '(or open your browser profile), or switch this session to Chrome direct / Yuyu Code built-in browser.'
 
 interface ExternalSession {
   readonly sessionId: string
@@ -212,7 +213,7 @@ export function builtinBrowserTarget(online: boolean): BrowserCurrentTarget {
   return {
     id: 'builtin',
     engine: 'builtin',
-    name: 'Kettu built-in browser',
+    name: 'Yuyu Code built-in browser',
     profileName: null,
     browserId: null,
     browserName: null,
@@ -237,7 +238,7 @@ export function formatBrowserTargetsText(data: {
   ]
   if (data.isolated) {
     lines.push(
-      'Session policy: isolated Bot work session — locked to Kettu built-in browser; external desktop browser targets are unavailable.',
+      'Session policy: isolated Bot work session — locked to Yuyu Code built-in browser; external desktop browser targets are unavailable.',
     )
     return lines.join('\n')
   }
@@ -683,7 +684,7 @@ export class ExternalBrowserManager {
         const currentTarget = builtinBrowserTarget(options.builtinOnline)
         return {
           result: {
-            text: 'This isolated Bot work session is already locked to Kettu built-in browser.',
+            text: 'This isolated Bot work session is already locked to Yuyu Code built-in browser.',
             value: {
               switched: false,
               engine: 'builtin',
@@ -697,7 +698,7 @@ export class ExternalBrowserManager {
         error: {
           code: 'not_allowed',
           message:
-            'Isolated Bot work sessions are restricted to Kettu built-in browser and cannot switch to an external desktop browser.',
+            'Isolated Bot work sessions are restricted to Yuyu Code built-in browser and cannot switch to an external desktop browser.',
         },
       }
     }
@@ -709,7 +710,7 @@ export class ExternalBrowserManager {
       if (prevEngine === 'builtin') {
         return {
           result: {
-            text: 'This session is already bound to Kettu built-in browser.',
+            text: 'This session is already bound to Yuyu Code built-in browser.',
             value: {
               switched: false,
               engine: 'builtin',
@@ -726,7 +727,7 @@ export class ExternalBrowserManager {
       }).teardown
       return {
         result: {
-          text: 'Switched this session to Kettu built-in browser. Subsequent browser_* calls will use the built-in browser.',
+          text: 'Switched this session to Yuyu Code built-in browser. Subsequent browser_* calls will use the built-in browser.',
           value: {
             switched: true,
             engine: 'builtin',
@@ -2346,7 +2347,7 @@ export class ExternalBrowserManager {
     } else if (res.registeredBrowsers.length > 0) {
       this.deps.log(
         'info',
-        `Registered sh.kettu.browser Native Messaging host for: ${res.registeredBrowsers.join(', ')}`,
+        `Registered ${NATIVE_MESSAGING_HOST} Native Messaging host for: ${res.registeredBrowsers.join(', ')}`,
       )
     }
   }
@@ -2826,9 +2827,9 @@ export class ExternalBrowserManager {
           : null
     const agentName =
       sid && this.focusedSession?.sessionId === sid
-        ? (this.focusedSession.agentName ?? this.deps.agentLabel?.(sid) ?? 'Kettu Agent')
+        ? (this.focusedSession.agentName ?? this.deps.agentLabel?.(sid) ?? 'Yuyu Code Agent')
         : sid
-          ? (this.deps.agentLabel?.(sid) ?? 'Kettu Agent')
+          ? (this.deps.agentLabel?.(sid) ?? 'Yuyu Code Agent')
           : null
 
     return {
@@ -3405,7 +3406,7 @@ export class ExternalBrowserManager {
         .request('overlay.update', {
           tabId: target.tabId,
           kind: control.kind,
-          agentName: this.deps.agentLabel?.(sessionId) || 'Kettu Agent',
+          agentName: this.deps.agentLabel?.(sessionId) || 'Yuyu Code Agent',
           reason: control.kind === 'asks' ? control.ask.reason : null,
           locale,
         })
@@ -3430,7 +3431,7 @@ export class ExternalBrowserManager {
 
     const script = buildExternalOverlayScript({
       kind: control.kind,
-      agentName: this.deps.agentLabel?.(sessionId) || 'Kettu Agent',
+      agentName: this.deps.agentLabel?.(sessionId) || 'Yuyu Code Agent',
       reason: control.kind === 'asks' ? control.ask.reason : null,
       locale,
       theme,
@@ -4790,7 +4791,7 @@ export class ExternalBrowserManager {
         error: {
           code: 'unavailable',
           message:
-            'No external desktop browser target is currently connected. Call browser_targets to inspect available targets, or connect the Kettu Browser Extension first.',
+            'No external desktop browser target is currently connected. Call browser_targets to inspect available targets, or connect the Yuyu Code Browser Extension first.',
         },
       }
     }

@@ -130,10 +130,10 @@ export function themeIcons(rootDir: string): Plugin {
       }
 
       const registerLines = allRegistered.map(
-        ({ imported, local }) => `__kettuRegThemeIcon(${local}, ${JSON.stringify(imported)});`,
+        ({ imported, local }) => `__yuyuRegThemeIcon(${local}, ${JSON.stringify(imported)});`,
       )
       return {
-        code: `${rewritten}\nimport { registerThemeIcon as __kettuRegThemeIcon } from ${JSON.stringify(registryPath)};\n${registerLines.join('\n')}\n`,
+        code: `${rewritten}\nimport { registerThemeIcon as __yuyuRegThemeIcon } from ${JSON.stringify(registryPath)};\n${registerLines.join('\n')}\n`,
         map: null,
       }
     },

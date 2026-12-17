@@ -6,7 +6,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ManagedSshServer, SshSecretsPush } from '@shared/ssh-vault'
 import { sshProblem, type SshProgram } from '../../remote-host/ssh'
-import { sshKnownHostsFile, upsertKettuKnownHost } from '../../main/ssh-known-hosts'
+import { sshKnownHostsFile, upsertYuyuKnownHost } from '../../main/ssh-known-hosts'
 import { formatHostKeyFingerprint } from '../../main/ssh-secrets'
 import { SshPortForwardManager } from './port-forward'
 import { buildRemoteReadFileCommand, SystemSshTransport } from './system-transport'
@@ -508,7 +508,7 @@ describe('SystemSshTransport and SSH problem classification', () => {
     })
 
     // 2. Host key changed: reports expected (from Kettu file) and received (from ssh probe).
-    await upsertKettuKnownHost(kettuKh, {
+    await upsertYuyuKnownHost(kettuKh, {
       hostPattern: '10.0.1.11',
       algorithm: 'ssh-ed25519',
       publicKeyBase64: FAKE_PUBKEY_B64,

@@ -8,8 +8,9 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import type { RetrySwitchAgentParams } from '@shared/agent-host'
 import { failedTurnRetryContent, isLatestLimitContinueNotice } from '@shared/thread'
-import { retryTurn } from '@renderer/app/actions'
+import { retrySession } from '@renderer/app/actions'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
@@ -21,9 +22,27 @@ import { openProvidersSettings } from '@renderer/stores/agent-providers'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { dismissTurnFailedNotice, useThreadsStore } from '@renderer/stores/threads'
+import { BotWorkRetryActions } from '../bot-work-retry-actions'
 import { ConfirmedLink } from '../link-confirm'
 import { FailedActions } from '../session-states'
 import { splitLinks } from './text-links'
+
+function useFailedTurnRetry(sessionId: string, entryId: string) {
+  const content = useThreadsStore((s) => failedTurnRetryContent(s.replicas[sessionId], entryId))
+  const [retrying, setRetrying] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
+  const retry = (switchAgent?: RetrySwitchAgentParams) => {
+    if (!content || retrying) return
+    setRetrying(true)
+    setFailed(null)
+    // Hold after success until the turn starts and the replica removes these actions.
+    retrySession(sessionId, { content, switchAgent }).catch((e: unknown) => {
+      setFailed(errorMessage(e))
+      setRetrying(false)
+    })
+  }
+  return { content, retrying, failed, retry }
+}
 
 /**
  * Retry and Report a problem under the notice of a failed turn, while it ends the latest turn and
@@ -40,34 +59,25 @@ export function FailedTurnActions({
   /** What the report carries as the error. */
   error: string
 }) {
-  const content = useThreadsStore((s) => failedTurnRetryContent(s.replicas[sessionId], entryId))
+  const { content, retrying, failed, retry } = useFailedTurnRetry(sessionId, entryId)
   const agentId = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.agentId)
   const hostId = useSessionsStore((s) => {
     const summary = s.byId[sessionId]
     return summary ? hostOfSession(summary) : null
   })
-  const [retrying, setRetrying] = useState(false)
-  const [failed, setFailed] = useState<string | null>(null)
   if (!content) return null
-  const retry = () => {
-    setRetrying(true)
-    setFailed(null)
-    // Held after a success: the actions go once the turn that starts reaches the replica.
-    retryTurn(sessionId, content).catch((e: unknown) => {
-      setFailed(errorMessage(e))
-      setRetrying(false)
-    })
-  }
   return (
     <>
       <FailedActions
         className="col-start-2 mt-2 min-w-0"
-        onRetry={retry}
+        onRetry={() => retry()}
         retrying={retrying}
         report={{ hostId, sessionId, ...(agentId ? { agentId } : {}) }}
         origin="turn"
         error={error}
-      />
+      >
+        <BotWorkRetryActions sessionId={sessionId} retrying={retrying} onChoose={retry} />
+      </FailedActions>
       {failed && (
         <p className="col-start-2 mt-1 min-w-0 text-small wrap-anywhere text-danger">{failed}</p>
       )}
@@ -86,18 +96,8 @@ export function ProtocolConversionFailedActions({
   entryId: string
 }) {
   const { t } = useTranslation(['session', 'common'])
-  const content = useThreadsStore((s) => failedTurnRetryContent(s.replicas[sessionId], entryId))
-  const [retrying, setRetrying] = useState(false)
-  const [failed, setFailed] = useState<string | null>(null)
+  const { content, retrying, failed, retry } = useFailedTurnRetry(sessionId, entryId)
   if (!content) return null
-  const retry = (): void => {
-    setRetrying(true)
-    setFailed(null)
-    retryTurn(sessionId, content).catch((e: unknown) => {
-      setFailed(errorMessage(e))
-      setRetrying(false)
-    })
-  }
   const useAnotherProvider = (): void => {
     const trigger = document.querySelector<HTMLElement>('[data-model-picker-trigger]')
     if (trigger) {
@@ -112,7 +112,13 @@ export function ProtocolConversionFailedActions({
         <Button type="button" size="compact" onClick={useAnotherProvider}>
           {t('protocolConversion.useAnotherProvider')}
         </Button>
-        <Button type="button" size="compact" variant="outline" disabled={retrying} onClick={retry}>
+        <Button
+          type="button"
+          size="compact"
+          variant="outline"
+          disabled={retrying}
+          onClick={() => retry()}
+        >
           {retrying ? (
             <Spinner data-icon="inline-start" />
           ) : (
@@ -125,6 +131,7 @@ export function ProtocolConversionFailedActions({
           )}
           {t('common:actions.retry')}
         </Button>
+        <BotWorkRetryActions sessionId={sessionId} retrying={retrying} onChoose={retry} />
       </div>
       {failed && (
         <p className="col-start-2 mt-1 min-w-0 text-small wrap-anywhere text-danger">{failed}</p>

@@ -11,13 +11,14 @@ import { defineConfig, normalizePath, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
+import { bootScreen } from './tools/build/boot-screen'
 import { pageRuntime } from './tools/build/page-runtime'
 import { sandboxShim } from './tools/build/sandbox-shim'
 import { webSandbox } from './tools/build/web-sandbox'
 import { integrity } from './tools/build/integrity'
 import { pdfjsData } from './tools/build/pdfjs-data'
 import { themeIcons } from './tools/build/theme-icons'
-import { agentMarkNotice, standaloneThirdPartyNotices } from './tools/build/third-party-notices'
+import { rendererNotices, standaloneThirdPartyNotices } from './tools/build/third-party-notices'
 import { artifactFileType } from './src/shared/artifact-files'
 import {
   ARTIFACT_PERMISSIONS_POLICY,
@@ -36,7 +37,7 @@ const { version } = JSON.parse(readFileSync(source('package.json'), 'utf8')) as 
 // but in the dev server the browser resolves them against the root first, so they go through
 // Vite's /@fs/ prefix there instead.
 const devSourceLinks = (): Plugin => ({
-  name: 'kettu-web-dev-source-links',
+  name: 'yuyu-web-dev-source-links',
   apply: 'serve',
   transformIndexHtml: {
     order: 'pre',
@@ -50,7 +51,7 @@ const devSourceLinks = (): Plugin => ({
 
 // The relay's build reaches nothing but its own origin, which the page says itself too.
 const relayPagePolicy = (): Plugin => ({
-  name: 'kettu-web-relay-csp',
+  name: 'yuyu-web-relay-csp',
   transformIndexHtml: () => [
     {
       tag: 'meta',
@@ -105,7 +106,7 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       cn({ full: true, out: 'src/lib/cn-tables.ts', cwd: source('src/renderer') }),
       // The daemon's package ships the web client too.
-      standaloneThirdPartyNotices(source('.'), [], [agentMarkNotice(source('.'))]),
+      standaloneThirdPartyNotices(source('.'), [], rendererNotices(source('.'))),
       pageRuntime(source('src/shared/artifact-runtime/runtime.ts')),
       sandboxShim(source('src/renderer/src/web/sandbox-shim.ts')),
       ...(hosted || relay
@@ -125,6 +126,7 @@ export default defineConfig(({ mode }) => {
           ]
         : []),
       pdfjsData(),
+      bootScreen('web'),
       ...(hosted || relay ? [integrity()] : []),
       ...(relay ? [relayPagePolicy()] : []),
     ],

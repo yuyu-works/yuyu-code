@@ -148,7 +148,7 @@ describe('commandCanProduceGitEvent and canToolProduceGitEvent', () => {
     'pnpm lint',
     'pnpm typecheck',
     'pnpm format:check',
-    'pnpm --filter @kettu/shared typecheck',
+    'pnpm --filter @yuyu/shared typecheck',
     'pnpm exec tsc --noEmit',
     'cargo test --workspace',
     'go test ./...',

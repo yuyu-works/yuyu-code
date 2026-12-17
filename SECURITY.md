@@ -1,6 +1,8 @@
 # Security policy
 
-Kettu runs coding agents that run shell commands, so a security problem can be serious. Report it privately through GitHub's [private vulnerability reporting](https://github.com/KettuAI/Kettu/security/advisories/new), never in a public issue, pull request or discussion.
+Yuyu Code runs coding agents that run shell commands, so a security problem can be serious. Report it privately, by email to yu@anzhiyu.com, never in a public issue, pull request or discussion. Say what you found, how to reproduce it and which version you ran.
+
+Yuyu Code is a modified version of Kettu. When a problem is in code it shares with Kettu, we tell Kettu's maintainers too, privately.
 
 ## Supported versions
 
@@ -8,4 +10,4 @@ Only the latest release gets security fixes.
 
 ## After you report
 
-We read every report and reply on it. A confirmed vulnerability is fixed in a new release, which we publish with an advisory.
+We read every report and reply to it. A confirmed vulnerability is fixed in a new release, which we publish with an advisory.

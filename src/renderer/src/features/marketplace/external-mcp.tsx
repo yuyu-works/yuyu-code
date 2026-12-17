@@ -6,10 +6,12 @@ import { useTranslation } from 'react-i18next'
 import {
   EXTERNAL_MCP_PORT_MAX,
   EXTERNAL_MCP_PORT_MIN,
+  EXTERNAL_MCP_SERVER_NAME,
   resolveExternalMcpSettings,
   type ExternalMcpSettings,
   type ExternalMcpStatus,
 } from '@shared/external-mcp'
+import { CLI_NAME } from '@shared/yuyu/brand'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -22,7 +24,7 @@ function buildStdioConfigJson(command: string, args: readonly string[]): string 
   return JSON.stringify(
     {
       mcpServers: {
-        kettu: {
+        [EXTERNAL_MCP_SERVER_NAME]: {
           command,
           args,
         },
@@ -37,7 +39,7 @@ function buildHttpConfigJson(url: string, token: string): string {
   return JSON.stringify(
     {
       mcpServers: {
-        kettu: {
+        [EXTERNAL_MCP_SERVER_NAME]: {
           type: 'http',
           url,
           headers: {
@@ -147,8 +149,8 @@ export function ExternalMcpSection({ status }: { status?: ExternalMcpStatus }) {
 
   const enabled = config.enabled
   const httpEnabled = config.httpEnabled
-  const bridgeCommand = status?.bridgeCommand ?? 'kettu'
-  const bridgeArgs = status?.bridgeArgs ?? ['mcp', 'connect', 'kettu']
+  const bridgeCommand = status?.bridgeCommand ?? CLI_NAME
+  const bridgeArgs = status?.bridgeArgs ?? ['mcp', 'connect', EXTERNAL_MCP_SERVER_NAME]
   const bridgeLine = [shellQuote(bridgeCommand), ...bridgeArgs.map(shellQuote)].join(' ')
   const stdioJson = buildStdioConfigJson(bridgeCommand, bridgeArgs)
   const httpUrl = status?.httpUrl ?? null

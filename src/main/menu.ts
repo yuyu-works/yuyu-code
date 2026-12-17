@@ -11,6 +11,7 @@ import {
 import { isDebugRun } from './debug-mode'
 import { sendCommand, sendEvent } from './events'
 import { t } from './i18n'
+import { appUpdatesDisabled } from './yuyu/update-policy'
 import { currentWindow, isDevToolsWindow, isHiddenOnClose } from './window'
 
 export interface MenuDeps {
@@ -144,13 +145,17 @@ export function installMenu(deps: MenuDeps): void {
       label: name,
       submenu: [
         { role: 'about', label: t('menu.about', { name }) },
-        {
-          label: t('menu.checkForUpdates'),
-          click: () => {
-            sendCommand({ kind: 'open-settings', section: 'updates' })
-            deps.checkForUpdates()
-          },
-        },
+        ...(appUpdatesDisabled()
+          ? []
+          : [
+              {
+                label: t('menu.checkForUpdates'),
+                click: () => {
+                  sendCommand({ kind: 'open-settings', section: 'updates' })
+                  deps.checkForUpdates()
+                },
+              },
+            ]),
         { type: 'separator' },
         {
           label: t('menu.settings'),

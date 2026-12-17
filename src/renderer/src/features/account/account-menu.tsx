@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import {
   Add01Icon,
   Book02Icon,
@@ -15,6 +16,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { RELEASES_URL } from '@shared/updates'
+import { siteUrl } from '@shared/yuyu/brand'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProfileMenu, type ProfileMenuItem } from '@renderer/components/affect/profile-menu'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -31,8 +33,6 @@ import { systemName, type Identity } from './model'
 import { useMenuClose } from './menu-close'
 import { useThisComputerName } from './use-account'
 import { useStarMenuItem } from '@renderer/features/github-star/use-star'
-
-const DOCS_URL = 'https://github.com/KettuAI/Kettu#readme'
 
 /** An http(s) page in the system browser, as the app opens every outside link. */
 function openPage(url: string): void {
@@ -181,7 +181,7 @@ function Avatar({ identity, hidden }: { identity: Identity; hidden: boolean }) {
 
 /** Help's card: the keyboard shortcuts, what's new, the docs, and the version and computer. */
 function useHelpItems(close: () => void): ProfileMenuItem[] {
-  const { t } = useTranslation('sidebar')
+  const { t, i18n } = useTranslation('sidebar')
   const status = useUpdatesStore((s) => s.status)
   const info = useAppInfo()
   const name = useThisComputerName()
@@ -241,7 +241,7 @@ function useHelpItems(close: () => void): ProfileMenuItem[] {
       icon: <MenuIcon icon={Book02Icon} />,
       onSelect: () => {
         close()
-        openPage(DOCS_URL)
+        openPage(siteUrl('/docs/', i18n.language))
       },
     },
     star,
@@ -249,7 +249,7 @@ function useHelpItems(close: () => void): ProfileMenuItem[] {
       ? [
           {
             id: 'version',
-            label: `Kettu ${info.version} · ${name} · ${systemName(info.system)}`,
+            label: `${PRODUCT_NAME} ${info.version} · ${name} · ${systemName(info.system)}`,
             heading: true,
             divider: true,
           },

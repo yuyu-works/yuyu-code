@@ -20,7 +20,7 @@ import {
   pluginItem,
   pluginText,
   settingTitle,
-  type InstalledKettuPlugin,
+  type InstalledYuyuPlugin,
   type PermissionRisk,
   type PluginContents,
   type PluginServer,
@@ -290,9 +290,9 @@ export function permissionRows(permissions: readonly string[]): PermissionRow[] 
 
 /** The plugin an item of the skills or MCP servers kept came with, by its kept id. */
 export function pluginOfItem(
-  plugins: readonly InstalledKettuPlugin[] | null,
+  plugins: readonly InstalledYuyuPlugin[] | null,
   id: string,
-): InstalledKettuPlugin | null {
+): InstalledYuyuPlugin | null {
   const item = pluginItem(id)
   if (!item) return null
   return plugins?.find((plugin) => plugin.id === item.pluginId) ?? null

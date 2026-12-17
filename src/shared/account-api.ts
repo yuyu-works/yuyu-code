@@ -15,15 +15,18 @@ import {
   type BetaVerificationSummary,
   type BetaVoteInput,
 } from '@shared/updates'
+import * as yuyu from '@shared/yuyu/brand'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
-export const ACCOUNT_URL = 'https://www.kettu.sh'
+export const ACCOUNT_URL = yuyu.ACCOUNT_URL
 
-export const DESKTOP_CLIENT = 'kettu-desktop'
-export const DAEMON_CLIENT = 'kettu-daemon'
-export const WEB_CLIENT = 'kettu-web'
+export const DESKTOP_CLIENT = yuyu.DESKTOP_CLIENT_ID
+export const DAEMON_CLIENT = yuyu.DAEMON_CLIENT_ID
+export const WEB_CLIENT = yuyu.WEB_CLIENT_ID
 
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code'
 const TIMEOUT_MS = 15_000
+export const DAEMON_REQUEST_TIMEOUT_MS = TIMEOUT_MS
 /**
  * Refresh token rotation needs a generous HTTP timeout so slow proxies can finish delivering the
  * newly rotated token; aborting mid-flight leaves the server rotated while the client still holds
@@ -137,6 +140,7 @@ export interface TokenSet {
 }
 
 export interface Me {
+  marketPublishing?: boolean
   account: { id: string; email: string; name: string | null; avatarUrl: string | null }
   subscription: string
   /** Null from a service that does not report them. */
@@ -167,16 +171,23 @@ export interface AccountClient {
 /** 代签发 daemon 凭证的请求模式：`new` 严格校验设备额度，`existing` 用于存量已配对设备平滑补登。 */
 export type DaemonDelegationMode = 'new' | 'existing'
 
-/** 云端为 daemon 代签发的独立凭证与账号快照。 */
-export interface DelegatedDaemon {
+export interface DaemonReservation {
   familyId: string
-  accessToken: string
-  refreshToken: string
-  /** accessToken 过期时间（Unix 毫秒，已扣除时钟偏移余量）。 */
-  accessExpiresAt: number
+  ticket: string
   account: Me['account']
   subscription: string
 }
+
+export interface DaemonDelivery {
+  refreshToken: string
+}
+
+export function isDaemonRequestId(value: unknown): value is string {
+  return typeof value === 'string' && /^d1_[A-Za-z0-9_-]{43}$/.test(value)
+}
+
+const DAEMON_PREPARE = '/api/v1/me/clients/daemon/prepare'
+const DAEMON_HANDOFF = '/api/v1/me/clients/daemon/handoff'
 
 /** The most signed-in clients read from one answer. */
 const MAX_CLIENTS = 200
@@ -514,6 +525,7 @@ export class AccountApi {
       plan: planOf(body?.plan),
       usage: usageOf(body?.usage),
       points: pointsOf(body?.points),
+      ...(record(body?.marketplace)?.publishing === true ? { marketPublishing: true } : {}),
       ...(relayGroups ? { relayGroups } : {}),
     }
   }
@@ -561,50 +573,42 @@ export class AccountApi {
     await this.updateCurrentClient(accessToken, { name })
   }
 
-  /** 以当前已登录客户端的身份为一台 daemon 代签发独立的 `kettu-daemon` 凭证。 */
-  async delegateDaemon(
+  async prepareDaemon(
     accessToken: string,
     info: ClientInfo,
-    mode: DaemonDelegationMode = 'new',
-  ): Promise<DelegatedDaemon> {
-    const body = await this.request('/api/v1/me/clients/daemon', {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${accessToken}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        client_info: clientInfo({ ...info, kind: 'daemon' }),
-        mode,
-      }),
+    mode: DaemonDelegationMode,
+    requestId: string,
+  ): Promise<DaemonReservation> {
+    if (!isDaemonRequestId(requestId)) throw new Error('Invalid daemon request id')
+    const body = await this.daemonRequest(accessToken, DAEMON_PREPARE, {
+      client_info: clientInfo({ ...info, kind: 'daemon', device_id: requestId }),
+      mode,
     })
-    const familyId = body?.familyId
-    const access_token = body?.access_token
-    const refresh_token = body?.refresh_token
-    const expires_in = body?.expires_in
     const account = record(body?.account)
     const subscription = record(body?.subscription)
     const name = account?.name
     const avatarUrl = account?.avatarUrl
     if (
-      !isText(familyId) ||
-      !isText(access_token) ||
-      !isText(refresh_token) ||
-      typeof expires_in !== 'number' ||
+      !body ||
+      Object.keys(body).length !== 4 ||
+      !isText(body.familyId) ||
+      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(body.familyId) ||
+      !isText(body.ticket) ||
+      !/^[A-Za-z0-9_-]{43}$/.test(body.ticket) ||
       !account ||
       !isText(account.id) ||
       !isText(account.email) ||
-      (name !== null && name !== undefined && typeof name !== 'string') ||
-      (avatarUrl !== null && avatarUrl !== undefined && typeof avatarUrl !== 'string') ||
-      !isText(subscription?.status)
+      account.email.length > 320 ||
+      (name != null && (typeof name !== 'string' || name.length > 100)) ||
+      (avatarUrl != null && (typeof avatarUrl !== 'string' || avatarUrl.length > 2048)) ||
+      !isText(subscription?.status) ||
+      subscription.status.length > 64
     ) {
-      throw this.unexpected('/api/v1/me/clients/daemon')
+      throw this.unexpected(DAEMON_PREPARE)
     }
     return {
-      familyId,
-      accessToken: access_token,
-      refreshToken: refresh_token,
-      accessExpiresAt: this.now() + Math.max(0, expires_in * 1000 - EXPIRY_MARGIN_MS),
+      familyId: body.familyId,
+      ticket: body.ticket,
       account: {
         id: account.id,
         email: account.email,
@@ -613,6 +617,48 @@ export class AccountApi {
       },
       subscription: subscription.status,
     }
+  }
+
+  async deliverDaemon(
+    accessToken: string,
+    { familyId, ticket }: DaemonReservation,
+  ): Promise<DaemonDelivery> {
+    const body = await this.daemonRequest(accessToken, DAEMON_HANDOFF, {
+      familyId,
+      ticket,
+      action: 'deliver',
+    })
+    if (
+      !body ||
+      Object.keys(body).length !== 1 ||
+      !isText(body.refresh_token) ||
+      !/^ycr_[A-Za-z0-9_-]{43}$/.test(body.refresh_token)
+    )
+      throw this.unexpected(DAEMON_HANDOFF)
+    return { refreshToken: body.refresh_token }
+  }
+
+  // Even a 204 does not say whether the reservation still existed.
+  async discardDaemon(accessToken: string, { familyId, ticket }: DaemonReservation): Promise<void> {
+    await this.daemonRequest(
+      accessToken,
+      DAEMON_HANDOFF,
+      { familyId, ticket, action: 'discard' },
+      204,
+    )
+  }
+
+  private daemonRequest(accessToken: string, path: string, payload: object, status = 200) {
+    return this.request(
+      path,
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + accessToken, 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      TIMEOUT_MS,
+      status,
+    )
   }
 
   /** Submits a problem report; the id it was given, such as KR-7F3K2Q. */
@@ -724,6 +770,7 @@ export class AccountApi {
     path: string,
     init: RequestInit,
     timeoutMs = TIMEOUT_MS,
+    expectedStatus?: number,
   ): Promise<Record<string, unknown> | null> {
     let response: Response
     try {
@@ -740,11 +787,16 @@ export class AccountApi {
     try {
       text = await response.text()
     } catch (error) {
+      // A truncated conflict or old endpoint is still a definite HTTP rejection.
+      if (expectedStatus && !response.ok) {
+        throw new AccountServiceError('server_error', 'Daemon request refused', response.status)
+      }
       throw new AccountNetworkError(`Could not reach ${this.base}: ${(error as Error).message}`)
     }
     const body = parseJson(text)
     if (response.ok) {
-      if (text && !body) throw this.unexpected(path)
+      if ((expectedStatus !== undefined && response.status !== expectedStatus) || (text && !body))
+        throw this.unexpected(path)
       return body
     }
     const code = body?.error
@@ -771,8 +823,20 @@ export class AccountApi {
   }
 
   private unexpected(path: string): AccountServiceError {
-    return new AccountServiceError('server_error', `${path} gave an answer Kettu cannot read`, 200)
+    return new AccountServiceError(
+      'server_error',
+      `${path} gave an answer ${PRODUCT_NAME} cannot read`,
+      200,
+    )
   }
+}
+
+/** Only a refused access token warrants another upload with a fresh token. */
+export function isReportTokenRefused(error: unknown): boolean {
+  return (
+    error instanceof AccountServiceError &&
+    (error.code === 'unauthorized' || error.code === 'invalid_token')
+  )
 }
 
 /** Why a report was not submitted, as the dialog and `kettu report` say it. */

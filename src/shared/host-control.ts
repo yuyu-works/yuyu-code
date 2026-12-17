@@ -64,7 +64,6 @@ import type {
 import type { ClientForwardTunnel, RemoteTransferItem } from './remote/transfers'
 import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from './remote/user-forwards'
 import type { InboxRecentItem } from './remote/inbox'
-import type { DaemonDelegationMode } from './account-api'
 import type { PairingState } from './remote/pairing'
 import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
 import type { ReportBuildResult, ReportRequest } from './report'
@@ -962,8 +961,20 @@ export interface DaemonClientMeta {
   user?: string
 }
 
-/** main 响应 remote-host 代签发 daemon 账号凭证的结果。 */
-export type DelegateDaemonAnswer =
+// Each grant has one deadline shared by both processes. A user decision has its own clock.
+export const DAEMON_GRANT_TIMEOUT_MS = 100_000
+export const PAIRING_CONFIRM_TIMEOUT_MS = 60_000
+
+// Only the process owning the authenticated connection can confirm it is still usable.
+export interface DaemonTarget {
+  hostId: string
+  publicKey: string
+  pairId?: number
+  epoch: number
+  clientInfo: WelcomeDaemonClientInfo
+}
+
+export type DaemonGrantAnswer =
   | {
       ok: true
       familyId: string
@@ -973,7 +984,14 @@ export type DelegateDaemonAnswer =
     }
   | {
       ok: false
-      reason: 'device_limit' | 'signed_out' | 'network' | 'failed'
+      reason:
+        | 'device_limit'
+        | 'signed_out'
+        | 'network'
+        | 'failed'
+        | 'conflict'
+        | 'request_revoked'
+        | 'unconfirmed'
       devices?: number
       maxDevices?: number
     }
@@ -1047,6 +1065,7 @@ export type MainToRemoteHost =
        * Local mode: hosts turn away devices of another account, and hellos name it.
        */
       account?: string | null
+      daemonEpoch?: number | null
       /**
        * The desktop app's client takes another computer as a host when a device asks, so
        * welcomes offer `remote.addReverseHost`. Absent, as under the daemon, they do not.
@@ -1115,7 +1134,7 @@ export type MainToRemoteHost =
   // computer was just added to; every other device hears it joined.
   | { type: 'remote-host:add-device'; device: NewDevice; via?: Exclude<PairedVia, 'account'> }
   // Forgets the device and closes its sessions at once.
-  | { type: 'remote-host:remove-device'; id: string }
+  | { type: 'remote-host:remove-device'; id: string; requestId: number }
   // The direct connections' settings changed.
   | { type: 'remote-host:direct'; direct: DirectSettings }
   // Remote access turned on while the host runs for other hosts, with what `remote-host:init`
@@ -1176,7 +1195,7 @@ export type MainToRemoteHost =
   // the relays get in its place. Never logged.
   | { type: 'remote-host:token'; token: string | null; relay?: string | null }
   // The account this computer is signed in to changed, null once signed in to none.
-  | { type: 'remote-host:account'; account: string | null }
+  | { type: 'remote-host:account'; account: string | null; daemonEpoch?: number | null }
   // Retry on the relay: tries every relay now, a conflict included.
   | { type: 'remote-host:relay-retry' }
   // Measures latency to every official relay region; answered by remote-host:relay-measured.
@@ -1299,8 +1318,9 @@ export type MainToRemoteHost =
     }
   // 按桌面窗口独立设置远端补丁节拍（0ms 立即冲刷积压补丁）。
   | { type: 'remote-host:window-pace'; windowId: number; paceMs: number }
-  // 回答 remote-host:delegate-daemon：返回代签发的 daemon 凭证或失败原因。
-  | ({ type: 'remote-host:daemon-delegated'; requestId: number } & DelegateDaemonAnswer)
+  | { type: 'remote-host:grant-deadline'; grantId: number; deadline: number }
+  | { type: 'remote-host:daemon-probe'; requestId: number; grantId: number; target: DaemonTarget }
+  | { type: 'remote-host:daemon-granted'; grantId: number; answer: DaemonGrantAnswer }
   // 主进程向 remote-host 同步已启用插件的权限快照与标题（用于 PluginStreamBus 鉴权与活跃隧道展示）。
   | {
       type: 'remote-host:plugin-permissions'
@@ -1564,15 +1584,9 @@ export type RemoteHostToMain =
     }
   | { type: 'remote-host:events-flushed'; requestId: number }
   | { type: 'remote-host:relay-measured'; requestId: number }
-  // 向 main 请求为尚未登录账号的 daemon 代签发凭证；由 remote-host:daemon-delegated 应答。
-  | {
-      type: 'remote-host:delegate-daemon'
-      requestId: number
-      clientInfo: WelcomeDaemonClientInfo
-      mode: DaemonDelegationMode
-    }
-  // 当代签发后挂载失败、并发撞车或取消时，立即通知 main 撤销多余的 daemon 凭证。
-  | { type: 'remote-host:revoke-daemon'; refreshToken: string }
+  | { type: 'remote-host:device-removed'; requestId: number; removed: boolean }
+  | { type: 'remote-host:daemon-grant'; grantId: number; target: DaemonTarget; deadline: number }
+  | { type: 'remote-host:daemon-ready'; requestId: number; grantId: number; ready: boolean }
   // 通知 main 刷新账号额度统计（例如 daemon 挂载账号成功后立即更新设备用量）。
   | { type: 'remote-host:account-check' }
   // An official relay refused the active credential (4401); parent refreshes if still current.

@@ -2,11 +2,15 @@ import { useState } from 'react'
 import { AlertCircleIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { latestErrorNotice } from '@shared/thread'
+import { retrySession } from '@renderer/app/actions'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { BotWorkRetryActions } from '../bot-work-retry-actions'
 import { inLatestTurn } from '../turn-phase'
 
 /**
@@ -33,6 +37,18 @@ export function CutTurnEnd({
     const { status } = state.session
     return (status === 'ready' || status === 'closed') && inLatestTurn(state, entryId)
   })
+  const failedWork = useSessionsStore((s) => {
+    const summary = s.byId[sessionId]
+    const reason = summary?.lastTurn?.reason
+    return summary?.canRetryBotWorkWithAgent === true && (reason === 'failed' || reason === 'limit')
+  })
+  const canSwitch = useThreadsStore((s) => {
+    if (!failedWork) return false
+    const state = s.replicas[sessionId]?.state
+    if (!state || (state.session.status !== 'ready' && state.session.status !== 'closed'))
+      return false
+    return latestErrorNotice(state)?.id === entryId && inLatestTurn(state, entryId)
+  })
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const resume = () => {
@@ -58,6 +74,21 @@ export function CutTurnEnd({
         </AlertDescription>
       )}
       {error && <AlertDescription className="col-start-2 text-small">{error}</AlertDescription>}
+      {canSwitch && (
+        <div className="col-start-2 flex flex-wrap items-center gap-1.5">
+          <BotWorkRetryActions
+            sessionId={sessionId}
+            retrying={sending}
+            onChoose={(switchAgent) => {
+              setSending(true)
+              setError(null)
+              retrySession(sessionId, { switchAgent })
+                .catch((e: unknown) => setError(errorMessage(e)))
+                .finally(() => setSending(false))
+            }}
+          />
+        </div>
+      )}
       {resumable && (
         <AlertAction className={hasDetail ? 'top-2' : 'top-1/2 -translate-y-1/2'}>
           <Button size="xs" variant="outline" disabled={sending} onClick={resume}>

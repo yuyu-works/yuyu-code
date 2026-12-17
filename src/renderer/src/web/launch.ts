@@ -1,7 +1,7 @@
 // Opening the app over a host's link, which the served page and the hosted one share: the link,
 // `window.kettu` on it, the media worker, and following the host's names and version.
 
-import type { KettuApi } from '@shared/ipc'
+import type { YuyuApi } from '@shared/ipc'
 import type { KeyPair } from '@shared/remote/noise'
 import type { P2pFailureReason, PeerSystem } from '@shared/remote/p2p'
 import { WebDataLane, type WebDataLaneOptions } from '@shared/remote/web-data-lane'
@@ -12,9 +12,10 @@ import {
   type Hello,
   type Welcome,
 } from '@shared/remote/protocol'
+import { boot } from '@renderer/boot/boot'
 import { webApi } from './api'
 import { refreshWebCache } from './cache-refresh'
-import { hello, HostLink, type Dial, type LinkRoute } from '@shared/remote/link'
+import { hello, HostLink, retryDelay, type Dial, type LinkRoute } from '@shared/remote/link'
 import { startMediaWorker } from './media'
 import mediaWorker from './media-worker.ts?worker&url'
 import type { Paired } from '@shared/remote/pair'
@@ -68,7 +69,7 @@ export interface LaunchOptions {
   /** The browser's push subscription went to the host. */
   pushSynced?(): void
   /** What the hosted build puts in place of the served page's own, given the link and that API. */
-  overrides?: (link: HostLink, api: KettuApi) => Partial<KettuApi>
+  overrides?: (link: HostLink, api: YuyuApi) => Partial<YuyuApi>
   /** Hosted and relay web clients cannot reach a host's direct port and render live artifacts via virtual sandboxed frames instead. */
   virtualFrames?: boolean
   /** Called once `window.kettu` is set, before the app starts. */
@@ -77,6 +78,7 @@ export interface LaunchOptions {
 
 export async function launchApp(options: LaunchOptions, root: HTMLElement): Promise<HostLink> {
   let known = options.known
+  boot.step('connecting', known.name)
   const link = new HostLink({
     dial: options.dial,
     routes:
@@ -92,6 +94,10 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     ...(options.peers ? { peers: options.peers } : {}),
     ...(options.punched ? { punched: options.punched } : {}),
     visible: () => document.visibilityState === 'visible',
+    retryDelay: (failures) => {
+      boot.interrupt()
+      return retryDelay(failures)
+    },
   })
   const dataLane = new WebDataLane({
     link,
@@ -127,7 +133,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     dataLane,
     officialRelayOnly: options.officialRelayOnly === true,
   })
-  const mergedApi: KettuApi = virtualFrames
+  const mergedApi: YuyuApi = virtualFrames
     ? {
         ...api,
         artifacts: {
@@ -160,7 +166,9 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
   }
   let version: string | null = null
   link.onState((state) => {
+    if (state.kind === 'stopped') boot.interrupt()
     if (state.kind === 'connected') {
+      boot.step('connected')
       const now = state.welcome.host.version
       if (version !== null && now !== version) void offerReload()
       version ??= now
@@ -199,6 +207,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     attachRuntimePort(link, url, port, virtualFrames?.host.allowCapability),
   )
   await bootstrap()
+  boot.step('themed')
   renderApp(root)
   push.start()
   return link

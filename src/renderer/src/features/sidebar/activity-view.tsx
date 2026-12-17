@@ -513,7 +513,7 @@ const ActivitySessionItem = memo(function ActivitySessionItem({
   )
 })
 
-/** Bot 主对话活动行：左侧展示 Bot 折纸头像，副标题区分外部渠道或内置 Bot 对话。 */
+/** Bot row with the avatar and a subtitle identifying the conversation channel. */
 const BotMainActivityItem = memo(function BotMainActivityItem({
   item,
   botId,

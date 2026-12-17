@@ -2,6 +2,7 @@
 // format 2 theme package (folder or .zip), then switches in-place to a completion state with a
 // one-click "Publish to Marketplace →" handoff straight into Publish Wizard Step 2.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { useId, useState, type FormEvent } from 'react'
 import { FolderOpenIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -73,7 +74,7 @@ export function SaveThemeDialog({
 }
 
 function defaultExportName(themeId: string, baseTheme: Theme | null): string {
-  if (themeId === BUILTIN_THEME_ID || !baseTheme) return 'My Kettu Theme'
+  if (themeId === BUILTIN_THEME_ID || !baseTheme) return `My ${PRODUCT_NAME} Theme`
   return `${baseTheme.name} Custom`.slice(0, 64)
 }
 

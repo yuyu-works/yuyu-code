@@ -4,8 +4,8 @@
       "layers": [
         {
           "glass": false,
-          "image-name": "fox.png",
-          "name": "fox"
+          "image-name": "fish.png",
+          "name": "fish"
         }
       ],
       "shadow": {

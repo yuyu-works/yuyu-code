@@ -16,7 +16,7 @@ import type {
 } from '@shared/thread'
 import { isPlaceholderSessionCost } from '@shared/turn-usage'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
-import { callsOnlyRowless, listsOnlyRowless } from '../acp/kettu-calls'
+import { callsOnlyRowless, listsOnlyRowless } from '../acp/yuyu-calls'
 import { replayedBlock } from '../acp/mapper'
 import { diffHunks, fenced } from '../codex/mapper'
 import { t } from '../i18n'

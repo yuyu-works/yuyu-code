@@ -1,3 +1,4 @@
+import { CLOUD_SYNC } from '@shared/yuyu/features'
 import type { HostEvent } from '@shared/agent-host'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
 import { botChats } from '@shared/bots'
@@ -11,6 +12,7 @@ import {
   clearReturnedDraft,
   takeReturnedMessages,
 } from '@renderer/app/actions'
+import { boot } from '@renderer/boot/boot'
 import { hasPendingSessions } from '@renderer/stores/pending-sessions'
 import { onAppEvent } from '@renderer/app/events'
 import { launchTarget } from '@renderer/app/restore'
@@ -106,7 +108,7 @@ import {
   marketPluginsChanged,
 } from '@renderer/stores/marketplace'
 import { marketPublishedChanged } from '@renderer/stores/market-published'
-import { loadKettuCommands } from '@renderer/stores/kettu-commands'
+import { loadYuyuCommands } from '@renderer/stores/yuyu-commands'
 import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
 import {
   loadHostSshForwards,
@@ -114,7 +116,7 @@ import {
   receiveSshLeases,
   receiveSshVault,
 } from '@renderer/stores/ssh-vault'
-import { loadKettuRoles } from '@renderer/stores/kettu-roles'
+import { loadYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
@@ -225,8 +227,8 @@ export function refreshHostPlugins(
   hostId: string | null,
   options: { loadSurfaces?: boolean } = {},
 ): void {
-  void loadKettuCommands(hostId)
-  void loadKettuRoles(hostId)
+  void loadYuyuCommands(hostId)
+  void loadYuyuRoles(hostId)
   if (options.loadSurfaces) void loadPluginSurfaces(hostId)
   else pluginSurfacesChanged(hostId)
   void loadPluginRefs(hostId, { retryFailed: true })
@@ -483,7 +485,8 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       marketPluginsChanged()
       break
     case 'market.publishedChanged':
-      marketPublishedChanged(null)
+      if (event.accountChanged) useMarketplaceStore.getState().resetCommunity()
+      marketPublishedChanged(null, event.accountChanged)
       break
     case 'providers.changed':
       receiveProvidersChanged(null)
@@ -1032,7 +1035,7 @@ export function bootstrap(): Promise<unknown> {
     initDevices()
     void initAccount()
     void initRemoteDataServices()
-    void initConfigSync()
+    if (CLOUD_SYNC) void initConfigSync()
     followWindowTitle()
   }
   if (isHosted) void initAccount()
@@ -1062,12 +1065,13 @@ export function bootstrap(): Promise<unknown> {
   void loadGitHubStar()
   // Leaving the launch view waits for the session list, not for the agents or git tools, whose
   // detection and `gh auth status` can take seconds.
-  void Promise.allSettled([settingsReady, sessionState]).then(() =>
-    hydrateSavedLaunchSessions().finally(() => {
+  void Promise.allSettled([settingsReady, sessionState]).then(() => {
+    boot.step('sessions')
+    return hydrateSavedLaunchSessions().finally(() => {
       finishLaunch()
       scheduleMarketplaceWarmup()
-    }),
-  )
+    })
+  })
 
   // 同步页面遮挡/隐藏态到 DOM 属性及主进程，驱动按窗口独立的流式补丁节流。
   followPageVisibility((hidden) => {

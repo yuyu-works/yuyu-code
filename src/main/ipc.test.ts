@@ -1,4 +1,11 @@
 import { EventEmitter } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { AccountApi, isDaemonRequestId } from '@shared/account-api'
+import { grantDaemon } from './account/daemon-grant'
+import { rememberRedemption, takeDaemonRetry, type DaemonRetry } from './daemon-retry'
+import { pairingLink } from '@shared/remote/pairing'
 import type { IpcMainEvent, WebContents } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -8,7 +15,7 @@ const ipcHandlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unk
 const ipcListeners = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>())
 
 vi.mock('electron', () => ({
-  app: {},
+  app: { getPath: () => '/unused' },
   BrowserWindow: class {
     static fromWebContents(contents: object) {
       return windows.get(contents) ?? {}
@@ -54,6 +61,7 @@ const {
   optionalNotificationSoundScenarioArg,
   openSessionBrowserLink,
   openSshConfigFile,
+  registerIpcHandlers,
   registerTrayIpc,
   registerWindowReloadIpc,
   whenSettled,
@@ -77,6 +85,9 @@ interface FakeFrame {
 
 class FakeContents extends EventEmitter {
   id = 1
+  send(channel: string, payload: unknown) {
+    this.emit(channel, payload)
+  }
   mainFrame: FakeFrame = {
     parent: null,
     url: 'http://localhost:5173/',
@@ -123,6 +134,441 @@ function watch(contents: FakeContents, onRestored?: () => void): void {
     onRestored,
   })
 }
+
+describe('desktop daemon pair retry', () => {
+  function setup(accept = true) {
+    const contents = new FakeContents()
+    if (accept)
+      contents.on('hosts:confirm-add', ({ approvalId }) => {
+        void ipcHandlers.get('hosts:answer-add')!(eventFrom(contents), {
+          approvalId,
+          approve: true,
+        })
+      })
+    const page = contents as unknown as WebContents
+    watch(contents)
+    const enter = (isAutoRepeat = false) =>
+      contents.emit('before-input-event', {}, { type: 'keyDown', key: 'Enter', isAutoRepeat })
+    const click = () =>
+      contents.emit('before-mouse-event', {}, { type: 'mouseDown', button: 'left', clickCount: 1 })
+    return { page, contents, enter, click }
+  }
+
+  it.each(['link', 'SSH', 'short code'])(
+    'review boundaries gate %s before network or setup',
+    async (kind) => {
+      const h = setup(false)
+      let calls = 0
+      let challenge: { approvalId: string } | undefined
+      h.contents.on('hosts:confirm-add', (message) => {
+        challenge = message
+      })
+      registerIpcHandlers({
+        account: { signedIn: () => null },
+        settings: { get: () => ({ cloud: { enabled: true } }) },
+        accountFetch: async () => {
+          calls++
+          return new Response(null, { status: 404 })
+        },
+        computerModel: async () => 'test',
+        remoteHost: {
+          daemonEpoch: 1,
+          pairHost: async () => ++calls,
+          addSshHost: async () => ++calls,
+        },
+      } as unknown as Parameters<typeof registerIpcHandlers>[0])
+      const link = pairingLink({
+        version: 1,
+        hostKey: new Uint8Array(32).fill(7),
+        secret: new Uint8Array(32),
+        addresses: [{ host: '127.0.0.1', port: 1234 }],
+      })
+      const event = eventFrom(h.contents)
+      const run =
+        kind === 'link'
+          ? ipcHandlers.get('hosts:pair')!(event, link, null)
+          : kind === 'SSH'
+            ? ipcHandlers.get('hosts:add-ssh')!(event, { target: 'host' })
+            : ipcHandlers.get('remote:short-code-redeem')!(event, 'ABCDEFGH')
+      await Promise.resolve()
+      expect(calls).toBe(0)
+      expect(!!challenge).toBe(true)
+      const respond = ipcHandlers.get('hosts:answer-add')!
+      const answer = { approvalId: challenge!.approvalId, approve: true }
+      expect(await respond(eventFrom(new FakeContents()), answer)).toBe(false)
+      expect(await respond(event, { ...answer, approve: false })).toBe(true)
+      expect(await respond(event, answer)).toBe(false)
+      await run
+      expect(calls).toBe(0)
+    },
+  )
+
+  it.each([
+    ['failed page retry', 'request_revoked', false],
+    ['paste', 'request_revoked', false],
+    ['enter', 'request_revoked', false],
+    ['SSH port', 'request_revoked', false],
+    ['SSH key', 'request_revoked', false],
+    ['SSH alias', 'request_revoked', false],
+    ['redeemed link', 'request_revoked', false],
+    ['failed page retry', 'device_limit', true],
+    ['paste', 'conflict', true],
+    ['SSH port', 'device_limit', true],
+    ['SSH key', 'conflict', true],
+    ['SSH alias', 'device_limit', true],
+    ['redeemed link', 'conflict', false],
+    ['fresh redemption', 'conflict', true],
+  ] as const)('limits %s after %s to the original request', async (source, refusal, retries) => {
+    const h = setup()
+    const dir = await mkdtemp(join(tmpdir(), 'daemon-ipc-'))
+    const ids = new Set<string>()
+    const paths: string[] = []
+    const api = new AccountApi('https://test.invalid', async (url, init) => {
+      paths.push(new URL(url).pathname)
+      const body = JSON.parse(String(init.body))
+      if (body.action === 'deliver')
+        return Response.json({ refresh_token: 'ycr_' + 'b'.repeat(43) })
+      const id = body.client_info?.device_id
+      if (!isDaemonRequestId(id)) throw new Error('Missing daemon request id')
+      ids.add(id)
+      if (paths.length === 1) {
+        const error = refusal === 'device_limit' ? 'device_limit' : 'device_conflict'
+        return Response.json(
+          {
+            error,
+            ...(refusal === 'request_revoked' ? { reason: refusal } : {}),
+          },
+          { status: 409 },
+        )
+      }
+      return Response.json({
+        familyId: '00000000-0000-7000-8000-000000000001',
+        ticket: 'a'.repeat(43),
+        account: { id: 'acct-1', email: 'test@example.invalid' },
+        subscription: { status: 'none' },
+      })
+    })
+    const hostKey = new Uint8Array(32).fill(7)
+    const link = pairingLink({
+      version: 1,
+      hostKey,
+      secret: new Uint8Array(32),
+      addresses: [{ host: '127.0.0.1', port: 1234 }],
+    })
+    const results: string[] = []
+    const pair = async (retry?: DaemonRetry) => {
+      const pairId = results.length + 1
+      const result = await grantDaemon({
+        api,
+        file: join(dir, 'account.json'),
+        accountId: 'acct-1',
+        target: {
+          pairId,
+          epoch: 1,
+          publicKey: Buffer.from(hostKey).toString('base64'),
+          hostId: 'host',
+          clientInfo: { kind: 'daemon', name: 'box', os: 'test', arch: 'arm64', version: '1' },
+        },
+        mode: pairId === 1 ? 'new' : 'existing',
+        signedIn: () => true,
+        ready: async () => true,
+        token: async () => 'synthetic',
+        retry,
+      })
+      results.push(result.ok ? 'ok' : result.reason)
+      return pairId
+    }
+    registerIpcHandlers({
+      settings: { get: () => ({ cloud: { enabled: true } }) },
+      accountFetch: async () => Response.json({ link, expiresAt: Date.now() + 30_000 }),
+      computerModel: async () => 'test',
+      remoteHost: {
+        daemonEpoch: 1,
+        pairHost: (...args: unknown[]) => pair(args[5] as DaemonRetry | undefined),
+        addSshHost: (...args: unknown[]) => pair(args[4] as DaemonRetry | undefined),
+      },
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    const event = eventFrom(h.contents)
+    const addLink = async () => {
+      if (source !== 'fresh redemption')
+        return ipcHandlers.get('hosts:pair')!(event, link, undefined)
+      const code = (await ipcHandlers.get('remote:short-code-redeem')!(event, 'ABCDEFGH')) as {
+        redemptionId: string
+      }
+      return ipcHandlers.get('hosts:pair-redeemed')!(event, link, null, code.redemptionId)
+    }
+    try {
+      await addLink()
+      if (source === 'redeemed link') rememberRedemption(h.page, link)
+      if (source === 'enter') h.enter()
+      else if (source === 'paste') {
+        h.contents.emit('before-input-event', {}, { type: 'keyDown', meta: true, code: 'KeyV' })
+      } else h.click()
+      if (source.startsWith('SSH')) {
+        await ipcHandlers.get('hosts:add-ssh')!(event, {
+          target: 'synthetic',
+          ...(source === 'SSH port' ? { sshPort: 22 } : {}),
+          ...(source === 'SSH key' ? { identityFile: '/unused/key' } : {}),
+        })
+      } else await addLink()
+      const prepare = '/api/v1/me/clients/daemon/prepare'
+      const handoff = '/api/v1/me/clients/daemon/handoff'
+      expect(ids.size).toBe(1)
+      expect(paths).toEqual(retries ? [prepare, prepare, handoff] : [prepare])
+      expect(results).toEqual([refusal, retries ? 'ok' : refusal])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['same page', 'other window', 'expired', 'navigation', 'new login', 'wrong link'])(
+    'only continues a fresh confirmed redemption once on %s',
+    async (kind) => {
+      const h = setup()
+      const other = setup()
+      let epoch = 1
+      const linkFor = (byte: number) =>
+        pairingLink({
+          version: 1,
+          hostKey: new Uint8Array(32).fill(byte),
+          secret: new Uint8Array(32),
+          addresses: [{ host: '127.0.0.1', port: 1234 }],
+        })
+      const link = linkFor(7)
+      const phases: string[] = []
+      h.contents.on('hosts:confirm-add', (message) => {
+        phases.push(message.kind)
+        expect(JSON.stringify(message).includes(link)).toBe(false)
+        expect(JSON.stringify(message).includes('ABCDEFGH')).toBe(false)
+        expect(JSON.stringify(message).includes('alice')).toBe(false)
+      })
+      registerIpcHandlers({
+        settings: { get: () => ({ cloud: { enabled: true } }) },
+        account: { signedIn: () => ({ id: 'test', email: 'alice@example.invalid' }) },
+        accountFetch: async () => {
+          phases.push('redeem')
+          return Response.json({ link, expiresAt: Date.now() + 30_000 })
+        },
+        computerModel: async () => 'test',
+        remoteHost: {
+          get daemonEpoch() {
+            return epoch
+          },
+          pairHost: async (...args: unknown[]) => {
+            phases.push(args[5] ? 'retry' : 'no retry')
+            return 1
+          },
+        },
+      } as unknown as Parameters<typeof registerIpcHandlers>[0])
+      const event = eventFrom(h.contents)
+      const code = (await ipcHandlers.get('remote:short-code-redeem')!(event, 'ABCDEFGH')) as {
+        redemptionId: string
+      }
+      expect(typeof code.redemptionId).toBe('string')
+      if (kind === 'new login') epoch++
+      if (kind === 'navigation')
+        h.contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+      const clock =
+        kind === 'expired' ? vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000) : null
+      try {
+        const pair = () =>
+          ipcHandlers.get('hosts:pair-redeemed')!(
+            kind === 'other window' ? eventFrom(other.contents) : event,
+            kind === 'wrong link' ? linkFor(8) : link,
+            null,
+            code.redemptionId,
+          )
+        await pair()
+        await pair()
+        expect(phases).toEqual(
+          kind === 'same page'
+            ? ['short_code', 'redeem', 'link', 'retry']
+            : ['short_code', 'redeem'],
+        )
+      } finally {
+        clock?.mockRestore()
+      }
+    },
+  )
+
+  it.each(['reload', 'login', 'expiry', 'reject', 'bad decision'])(
+    'stops before setup after %s',
+    async (kind) => {
+      const h = setup(false)
+      const remoteHost = { daemonEpoch: 1, addSshHost: vi.fn(async () => 1) }
+      const computerModel = vi.fn(async () => 'model')
+      registerIpcHandlers({ remoteHost, computerModel } as unknown as Parameters<
+        typeof registerIpcHandlers
+      >[0])
+      const event = eventFrom(h.contents)
+      const respond = ipcHandlers.get('hosts:answer-add')!
+      let approvalId = ''
+      h.contents.on('hosts:confirm-add', (message) => {
+        approvalId = message.approvalId
+      })
+      const running = ipcHandlers.get('hosts:add-ssh')!(event, { target: 'alias' })
+      await Promise.resolve()
+      expect(approvalId.length).toBe(43)
+      if (kind === 'login') remoteHost.daemonEpoch++
+      if (kind === 'reload')
+        h.contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+      if (kind === 'bad decision')
+        expect(await respond(event, { approvalId, approve: 'true' })).toBe(false)
+      const clock =
+        kind === 'expiry' ? vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000) : null
+      try {
+        await respond(event, { approvalId, approve: kind !== 'bad decision' && kind !== 'reject' })
+        expect(await running).toEqual({ kind: 'unavailable' })
+        expect(computerModel).not.toHaveBeenCalled()
+        expect(remoteHost.addSshHost).not.toHaveBeenCalled()
+      } finally {
+        clock?.mockRestore()
+      }
+    },
+  )
+
+  it('routes reapproval only to the initiating page, including an event before the pair id reply', async () => {
+    const h = setup()
+    const approvalId = 'a'.repeat(43)
+    const event = eventFrom(h.contents)
+    const answer = { pairId: 17, approvalId, approve: true }
+    const respond = () => ipcHandlers.get('hosts:answer-reapproval')!
+    const answerReapproval = vi.fn(() => true)
+    const closeHostPairing = vi.fn()
+    registerIpcHandlers({
+      computerModel: async () => 'model',
+      remoteHost: {
+        daemonEpoch: 1,
+        answerReapproval,
+        closeHostPairing,
+        addSshHost: async (
+          _a: unknown,
+          _m: unknown,
+          listener: (id: number, state: unknown) => void,
+        ) => {
+          listener(17, { state: 'reapproval_required', approvalId })
+          expect(await respond()(eventFrom(new FakeContents()), answer)).toBe(false)
+          expect(await respond()(event, { ...answer, approve: 1 })).toBe(false)
+          expect(await respond()(event, answer)).toBe(true)
+          return 17
+        },
+      },
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    await ipcHandlers.get('hosts:add-ssh')!(event, { target: 'alias' })
+    h.contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    expect(await respond()(event, answer)).toBe(false)
+    expect(answerReapproval).toHaveBeenCalledTimes(1)
+    expect(closeHostPairing).toHaveBeenCalledWith(17)
+  })
+
+  it('gives each confirmed SSH list entry its own single-use Add', async () => {
+    const h = setup(false)
+    const approvals: string[] = []
+    h.contents.on('hosts:confirm-add', ({ kind, approvalId }) => {
+      expect(kind).toBe('ssh_batch')
+      approvals.push(approvalId)
+    })
+    const orders = new Set<number>()
+    registerIpcHandlers({
+      computerModel: async () => 'test',
+      remoteHost: {
+        daemonEpoch: 1,
+        addSshHost: async (...args: unknown[]) => {
+          const retry = args[4] as DaemonRetry | undefined
+          expect(retry).toBeDefined()
+          const order = takeDaemonRetry(retry!, 1)
+          expect(order).toBeDefined()
+          expect(takeDaemonRetry(retry!, 1)).toBeUndefined()
+          orders.add(order!)
+          return orders.size
+        },
+      },
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    const event = eventFrom(h.contents)
+    const add = ipcHandlers.get('hosts:add-ssh-queued')!
+    const pending = ['one', 'two', 'three'].map((target) => add(event, { target }))
+    await Promise.resolve()
+    expect(orders.size).toBe(0)
+    expect(approvals).toHaveLength(3)
+    for (const [i, approvalId] of approvals.entries()) {
+      await ipcHandlers.get('hosts:answer-add')!(event, { approvalId, approve: i !== 2 })
+    }
+    await Promise.all(pending)
+    expect(orders.size).toBe(2)
+  })
+
+  it('keeps sender, arity and frame holds on the registered Add handlers', async () => {
+    const h = setup()
+    const retries: boolean[] = []
+    registerIpcHandlers({
+      computerModel: async () => 'test',
+      remoteHost: {
+        daemonEpoch: 1,
+        pairHost: async (...args: unknown[]) => retries.push(!!args[5]),
+        addSshHost: async (...args: unknown[]) => retries.push(!!args[4]),
+      },
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    const pair = ipcHandlers.get('hosts:pair')!
+    const ssh = ipcHandlers.get('hosts:add-ssh')!
+    const event = eventFrom(h.contents)
+    const link = pairingLink({
+      version: 1,
+      hostKey: new Uint8Array(32).fill(7),
+      secret: new Uint8Array(32),
+      addresses: [{ host: '127.0.0.1', port: 1234 }],
+    })
+    const address = { target: 'host', sshPort: 22 }
+    h.click()
+    await expect(ssh({ ...event, senderFrame: null }, address)).rejects.toThrow('untrusted')
+    await expect(ssh(event, address, true)).rejects.toThrow('argument')
+    await ipcHandlers.get('hosts:add-ssh-queued')!(event, {
+      target: 'alias',
+      retry: true,
+      approval: true,
+    })
+    h.enter()
+    await pair(event, link, undefined)
+    await pair(event, link, undefined)
+    h.click()
+    await ssh(event, address)
+    h.click()
+    await ssh(event, { target: 'alias' })
+    const frame = h.contents.addFrame()
+    const waiting = pair(event, link, undefined)
+    h.contents.commit(frame, ARTIFACT)
+    h.click()
+    await waiting
+    expect(retries).toEqual([true, true, true, true, true])
+  })
+
+  it('excludes short-code callbacks even if the dialog closes or the page navigates', async () => {
+    const h = setup()
+    const link = pairingLink({
+      version: 1,
+      hostKey: new Uint8Array(32).fill(7),
+      secret: new Uint8Array(32),
+      addresses: [{ host: '127.0.0.1', port: 1234 }],
+    })
+    const retries: boolean[] = []
+    registerIpcHandlers({
+      computerModel: async () => 'test',
+      remoteHost: {
+        daemonEpoch: 1,
+        pairHost: async (...args: unknown[]) => retries.push(!!args[5]),
+      },
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    rememberRedemption(h.page, link)
+    h.contents.emit('did-start-navigation', {
+      frame: h.contents.mainFrame,
+      url: h.contents.mainFrame.url,
+      isMainFrame: true,
+      isSameDocument: false,
+    })
+    h.click()
+    await ipcHandlers.get('hosts:pair')!(eventFrom(h.contents), link, undefined)
+    expect(retries).toEqual([false])
+  })
+})
 
 describe('isTrusted', () => {
   it("refuses the app's own page once a frame of it was refused, until it loads again", () => {

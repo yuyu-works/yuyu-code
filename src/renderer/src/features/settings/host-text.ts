@@ -84,7 +84,7 @@ export function configuredRelay(
 
 /** Localized short label for a host relay chain item (Official / Community / Self-hosted alias). */
 export function hostChainItemLabel(t: TFunction<'settings'>, item: HostRelayChainItem): string {
-  if (item.kind === 'official') return t('hosts.via.officialRelay')
+  if (item.kind === 'official') return t('remote.relay.combo.officialName')
   if (item.kind === 'community') return t('hosts.via.communityRelay')
   const name = item.name?.trim()
   const host = item.origin ? relayHostLabel(item.origin) : item.slot
@@ -109,7 +109,7 @@ export function routeText(
     if (chain.length === 0) return t('hosts.via.noRelay')
     if (chain.length === 1) {
       const only = chain[0]!
-      if (only.kind === 'official') return t('hosts.via.officialRelay')
+      if (only.kind === 'official') return t('remote.relay.combo.officialName')
       if (only.kind === 'community') return t('hosts.via.communityRelay')
       return t('hosts.via.ownRelayAt', { host: hostChainItemLabel(t, only) })
     }
@@ -132,7 +132,7 @@ export function routeText(
         : localizedRegionName(classified.cloudNode.name, classified.cloudNode.names, locale)
       : null)
   if (classified.kind === 'official') {
-    return region ? t('hosts.via.officialAt', { region }) : t('hosts.via.officialRelay')
+    return region ? t('hosts.via.officialAt', { region }) : t('remote.relay.combo.officialName')
   }
   return region ? t('hosts.via.communityAt', { region }) : t('hosts.via.communityRelay')
 }
@@ -150,7 +150,7 @@ export function routeName(
   if ('relay' in connection) {
     if (connection.own) return t('hosts.via.ownRelay')
     const kind = classifyHostActiveRoute(host, relayNodes, mainRelayOrigin(relayNodes)).kind
-    return t(kind === 'official' ? 'hosts.via.officialRelay' : 'hosts.via.communityRelay')
+    return t(kind === 'official' ? 'remote.relay.combo.officialName' : 'hosts.via.communityRelay')
   }
   return isLocalHost(connection.address.host) ? t('hosts.via.lan') : t('hosts.via.direct')
 }
@@ -208,7 +208,9 @@ export function hostRouteBadge(
       : null)
   if (classified.kind === 'official') {
     return {
-      label: region ? t('hosts.via.officialShort', { region }) : t('hosts.via.officialRelay'),
+      label: region
+        ? t('hosts.via.officialShort', { region })
+        : t('remote.relay.combo.officialName'),
       tone: 'success',
       rtt: classified.rtt,
       isFailover: classified.isFailover,
@@ -242,7 +244,7 @@ export function hostRelayRouteLabel(
   if (route === 'auto') return t('hosts.page.relayPreference.auto')
   if (route === 'prefer:official' || route === 'official') {
     return t('hosts.page.relayPreference.preferTarget', {
-      target: t('hosts.via.officialRelay'),
+      target: t('remote.relay.combo.officialName'),
     })
   }
   if (route === 'prefer:community') {

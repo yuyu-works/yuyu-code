@@ -125,7 +125,6 @@ import zenmuxSvg from '@lobehub/icons-static-svg/icons/zenmux.svg?raw'
 import yiSvg from '@lobehub/icons-static-svg/icons/zeroone-color.svg?raw'
 import zhipuUrl from '@lobehub/icons-static-svg/icons/zhipu-color.svg'
 import type { HarnessId } from '@shared/thread'
-import infistarUrl from '@renderer/assets/providers/infistar.svg'
 import yuyuUrl from '@renderer/assets/providers/yuyu.svg'
 
 export type BrandAsset =
@@ -190,7 +189,6 @@ const BRAND_ASSETS: Readonly<Record<string, BrandAsset>> = {
   ibm: { kind: 'inline', svg: ibmSvg },
   ideogram: { kind: 'inline', svg: ideogramSvg },
   inception: { kind: 'inline', svg: inceptionSvg },
-  infistar: { kind: 'img', src: infistarUrl, tile: true },
   inflection: { kind: 'inline', svg: inflectionSvg },
   internlm: { kind: 'img', src: internlmUrl },
   jimeng: { kind: 'img', src: jimengUrl },
@@ -329,8 +327,6 @@ const BRAND_ALIASES: Readonly<Record<string, string>> = {
   'hugging-face': 'huggingface',
   'ibm-granite': 'ibm',
   inclusionai: 'ling',
-  'infistar-ai': 'infistar',
-  'infistar-cc': 'infistar',
   internvl: 'internlm',
   jev: 'typesafe',
   'jina-ai': 'jina',
@@ -567,7 +563,6 @@ const AGGREGATOR_BRAND_KEYS = new Set([
   'github',
   'groq',
   'hyperbolic',
-  'infistar',
   'leptonai',
   'lmstudio',
   'magpie',

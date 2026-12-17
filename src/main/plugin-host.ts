@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { MessageChannelMain, type MessagePortMain } from 'electron'
 import type { MainToPluginHost, PluginHostToMain } from '@shared/plugin-host'
 import { PluginHostWatch } from '@shared/plugin-host-watch'
@@ -40,7 +41,7 @@ export class PluginHost {
     const host: Host = new UtilityHost<MainToPluginHost, PluginHostToMain>({
       label: 'plugin-host',
       modulePath: pluginHostPath,
-      serviceName: 'Kettu Plugin Host',
+      serviceName: `${PRODUCT_NAME} Plugin Host`,
       execArgv: ['--max-old-space-size=256'],
       initMessage: () => ({ type: 'plugin-host:init', wasmPath }),
       shutdownMessage: { type: 'plugin-host:shutdown' },

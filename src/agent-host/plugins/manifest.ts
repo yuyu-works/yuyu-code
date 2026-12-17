@@ -162,7 +162,7 @@ const BOT_CHANNEL_FIELDS = new Set([
 const BOT_CONNECTION_FIELDS = new Set(['noun', 'help', 'fields', 'ownerIdentity'])
 
 /** Kettu's entry of the manifest, at format 1. */
-export interface KettuEntry {
+export interface YuyuEntry {
   /** The Kettu versions it supports, as a semver range; null when it says none. */
   kettu: string | null
   /** Optional Marketplace category identifier; null when undeclared. */
@@ -217,7 +217,7 @@ export interface PluginManifest {
   locales: PluginLocales
   /** Optional top-level i18n localized metadata map; empty when undeclared. */
   i18n: PluginLocales
-  kettu: KettuEntry | null
+  kettu: YuyuEntry | null
   warnings: string[]
 }
 
@@ -1142,7 +1142,7 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   if (memoryBackend !== null && script === null) {
     throw refusal(t('plugins.memoryBackendNeedsScript', { id: memoryBackend.id }))
   }
-  const entry: KettuEntry = {
+  const entry: YuyuEntry = {
     kettu: range,
     category,
     tags,
@@ -1220,7 +1220,7 @@ export function parseManifest(text: string, appVersion: string): PluginManifest 
   const category = parseCategory(raw, 'category', 'category')
   const locales = parseLocales(raw.locales, 'locales')
   const i18n = parseLocales(raw.i18n, 'i18n')
-  let kettu: KettuEntry | null = null
+  let kettu: YuyuEntry | null = null
   if (raw.extensions !== undefined) {
     if (!isRecord(raw.extensions)) {
       warnings.push(t('plugins.warn.extensions'))

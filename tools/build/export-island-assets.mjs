@@ -1,5 +1,5 @@
 // @ts-check
-// 从 Kettu 渲染层导出 Dynamic Island 所需的静态图标与暗色色板资产快照，
+// 从鱼鱼 Code 渲染层导出 Dynamic Island 所需的静态图标与暗色色板资产快照，
 // 供独立仓库 `plugins/dynamic-island/assets/` 零依赖编译 Swift 原生二进制。
 //
 // 用法：
@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url'
 
 const MARKS_DIR = 'src/renderer/src/components/agents/marks'
 const TOKENS = 'src/renderer/src/styles/tokens.css'
-const BRAND_FOX = 'src/renderer/src/assets/kettu-fox.svg'
+const BRAND_FOX = 'src/renderer/src/assets/yuyu-mark.svg'
 const TEXT_COLOR = '#f2f2f7'
 const AGENT_DOTS = ['teal', 'violet', 'amber', 'rose', 'green', 'slate']
 const TOKENS_USED = [
@@ -194,7 +194,7 @@ function hex(tokens, name) {
 /** @param {string} root @param {Record<string, string>} svgs */
 function rasterize(root, svgs) {
   const electron = createRequire(join(root, 'package.json'))('electron')
-  const work = mkdtempSync(join(tmpdir(), 'kettu-island-export-'))
+  const work = mkdtempSync(join(tmpdir(), 'yuyu-island-export-'))
   try {
     const input = join(work, 'input.json')
     const output = join(work, 'output.json')
@@ -219,20 +219,20 @@ async function main() {
     console.error('Usage: node tools/build/export-island-assets.mjs <output-assets-dir>')
     return 2
   }
-  const kettuRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+  const yuyuRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
   const outDir = resolve(outArg)
   const marksDir = join(outDir, 'marks')
 
-  const { marks, tokens } = await renderMarks(kettuRoot)
+  const { marks, tokens } = await renderMarks(yuyuRoot)
   const vector = Object.entries(marks)
     .filter(([, svg]) => !NEEDS_CHROMIUM.test(svg))
     .sort(([a], [b]) => a.localeCompare(b))
   const needsPng = Object.entries(marks)
     .filter(([, svg]) => NEEDS_CHROMIUM.test(svg))
     .sort(([a], [b]) => a.localeCompare(b))
-  const drawn = rasterize(kettuRoot, {
+  const drawn = rasterize(yuyuRoot, {
     ...Object.fromEntries(needsPng),
-    [FOX_KEY]: readFileSync(join(kettuRoot, BRAND_FOX), 'utf8'),
+    [FOX_KEY]: readFileSync(join(yuyuRoot, BRAND_FOX), 'utf8'),
   })
   const { [FOX_KEY]: foxBase64, ...pngs } = drawn
 

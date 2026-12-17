@@ -153,11 +153,12 @@ class FakeIslandHelper implements HelperProcess {
 describe('按操作系统过滤与最小净化环境变量', () => {
   it('Dynamic Island 仅在 darwin 显示，Windows 和 Linux 下自动过滤且拒绝安装', async () => {
     const baseDir = await makeTempDir()
-    const makeHost = (platform: NodeJS.Platform) =>
+    const makeHost = (platform: NodeJS.Platform, arch = 'x64') =>
       new ClientNativePluginHost({
         baseDir,
         appVersion: '0.1.51',
         platform,
+        arch,
         route: () => ({ downloadSource: 'github', cloudEnabled: true }),
       })
 
@@ -169,6 +170,16 @@ describe('按操作系统过滤与最小净化环境变量', () => {
 
     const winHost = makeHost('win32')
     expect(winHost.list().map((p) => p.id)).toEqual([REMOTE_DESKTOP_PLUGIN_ID])
+    expect(winHost.get(REMOTE_DESKTOP_PLUGIN_ID)?.manifest).toMatchObject({
+      binaryName: 'yuyu-remote-desktop.exe',
+      arches: ['x64'],
+      notarized: false,
+      urls: {
+        github:
+          'https://github.com/yuyu-works/native-plugins/releases/download/remote-desktop-v1.1.2/yuyu-remote-desktop-win32-x64.exe',
+      },
+    })
+    expect(makeHost('win32', 'arm64').list()).toEqual([])
     expect(winHost.get(DYNAMIC_ISLAND_PLUGIN_ID)).toBeNull()
     await expect(winHost.install(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow()
 
@@ -178,6 +189,33 @@ describe('按操作系统过滤与最小净化环境变量', () => {
     expect(linuxHost.get(REMOTE_DESKTOP_PLUGIN_ID)).toBeNull()
     await expect(linuxHost.install(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow()
     await expect(linuxHost.install(REMOTE_DESKTOP_PLUGIN_ID)).rejects.toThrow()
+  })
+
+  it('never falls back to an app release for an independent channel', async () => {
+    const requested: string[] = []
+    const host = new ClientNativePluginHost({
+      baseDir: await makeTempDir(),
+      appVersion: '0.1.0',
+      platform: 'darwin',
+      route: () => ({ downloadSource: 'auto', cloudEnabled: false }),
+      fetcher: async (url) => {
+        requested.push(url)
+        throw new Error('offline')
+      },
+    })
+    const island = createDynamicIslandManifestEntry()
+    host.applySignedManifest({
+      kettuVersion: '0.1.0',
+      releasedAt: '2026-12-17T00:00:00Z',
+      plugins: [{ ...island, version: '0.1.0' }],
+      signature: '',
+    })
+    expect(host.get(DYNAMIC_ISLAND_PLUGIN_ID)?.manifest).toEqual(island)
+    await expect(host.install(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow()
+    expect(requested).toEqual([
+      'https://github.com/yuyu-works/native-plugins/releases/download/dynamic-island-latest/manifest.json',
+    ])
+    await host.dispose()
   })
 
   it('sanitizedNativeEnv 严格剥离用户与 Agent 密钥变量', () => {
@@ -342,8 +380,8 @@ describe('Dynamic Island 首个试点：迁移、卸载删二进制与自动恢�
   it('老用户升级无感迁移、卸载后彻底删二进制且自动恢复系统通知兜底、重装立即可用', async () => {
     const baseDir = await makeTempDir()
     const bundledDir = await makeTempDir()
-    const bundledBinary = join(bundledDir, 'kettu-island')
-    const bundledBytes = Buffer.from('#!/bin/sh\necho kettu-island\n', 'utf8')
+    const bundledBinary = join(bundledDir, 'yuyu-island')
+    const bundledBytes = Buffer.from('#!/bin/sh\necho yuyu-island\n', 'utf8')
     await writeFile(bundledBinary, bundledBytes)
     if (process.platform !== 'win32') await chmod(bundledBinary, 0o755)
 
@@ -490,15 +528,15 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
   it('App 升级时自动同步新版随包二进制、保留 previousVersion 支持回滚并尊重显式回滚与卸载', async () => {
     const baseDir = await makeTempDir()
     const bundledDir = await makeTempDir()
-    const bundledBinary = join(bundledDir, 'kettu-island')
+    const bundledBinary = join(bundledDir, 'yuyu-island')
 
-    const v53Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.53\n', 'utf8')
-    const v63Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.63-IslandPanelLayout\n', 'utf8')
+    const v53Bytes = Buffer.from('#!/bin/sh\necho yuyu-island-0.1.53\n', 'utf8')
+    const v63Bytes = Buffer.from('#!/bin/sh\necho yuyu-island-0.1.63-IslandPanelLayout\n', 'utf8')
     const v63RebuiltBytes = Buffer.from(
-      '#!/bin/sh\necho kettu-island-0.1.63-rebuilt-digest\n',
+      '#!/bin/sh\necho yuyu-island-0.1.63-rebuilt-digest\n',
       'utf8',
     )
-    const v64Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.64\n', 'utf8')
+    const v64Bytes = Buffer.from('#!/bin/sh\necho yuyu-island-0.1.64\n', 'utf8')
 
     await writeFile(bundledBinary, v53Bytes)
     if (process.platform !== 'win32') await chmod(bundledBinary, 0o755)
@@ -593,7 +631,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
 
     // 6. 已安装但被用户关闭（enabled: false）时升级：同步新版二进制但保持禁用状态
     await host64.setEnabled(DYNAMIC_ISLAND_PLUGIN_ID, false)
-    const v65Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.65\n', 'utf8')
+    const v65Bytes = Buffer.from('#!/bin/sh\necho yuyu-island-0.1.65\n', 'utf8')
     await writeFile(bundledBinary, v65Bytes)
     currentTime = 6_000
     const host65 = makeHost('0.1.65')
@@ -605,7 +643,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
 
     // 7. 用户卸载后升级至 0.1.66：严格尊重 uninstalledByUser，绝不重新安装
     await host65.uninstall(DYNAMIC_ISLAND_PLUGIN_ID)
-    const v66Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.66\n', 'utf8')
+    const v66Bytes = Buffer.from('#!/bin/sh\necho yuyu-island-0.1.66\n', 'utf8')
     await writeFile(bundledBinary, v66Bytes)
     const host66 = makeHost('0.1.66')
     await host66.init()
@@ -616,7 +654,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
   it('随包同步校验失败时安全回退保留旧版受管二进制，不破坏现有安装', async () => {
     const baseDir = await makeTempDir()
     const bundledDir = await makeTempDir()
-    const bundledBinary = join(bundledDir, 'kettu-island')
+    const bundledBinary = join(bundledDir, 'yuyu-island')
     const v53Bytes = Buffer.from('#!/bin/sh\necho old-0.1.53\n', 'utf8')
     await writeFile(bundledBinary, v53Bytes)
     if (process.platform !== 'win32') await chmod(bundledBinary, 0o755)
@@ -670,11 +708,9 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
 
     const makeChannel = (version: string, bytes: Buffer) => {
       const sha256 = createHash('sha256').update(bytes).digest('hex')
-      const binSig = cryptoSign(
-        null,
-        updateFileMessage('kettu-island', bytes),
-        privateKey,
-      ).toString('base64')
+      const binSig = cryptoSign(null, updateFileMessage('yuyu-island', bytes), privateKey).toString(
+        'base64',
+      )
       const entry = {
         ...createDynamicIslandManifestEntry(version),
         sizeBytes: bytes.byteLength,
@@ -713,7 +749,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
           body: null,
         }
       }
-      const match = /v(\d+\.\d+\.\d+)\/kettu-island-darwin-universal$/.exec(url)
+      const match = /v(\d+\.\d+\.\d+)\/yuyu-island-darwin-universal$/.exec(url)
       const bytes = match ? binByVersion[match[1]!] : undefined
       if (!bytes) {
         return {
@@ -785,7 +821,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     expect(host.get(DYNAMIC_ISLAND_PLUGIN_ID)?.installedVersion).toBe('1.1.0')
 
     // 重启 Kettu 时即使本地存在更老的随包二进制（1.0.0），绝不降级覆盖已独立升级的 1.1.0
-    const bundledOld = join(await makeTempDir(), 'kettu-island')
+    const bundledOld = join(await makeTempDir(), 'yuyu-island')
     await writeFile(bundledOld, v100Bytes)
     const reopened = new ClientNativePluginHost({
       baseDir,
@@ -806,14 +842,14 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
       'base64url',
     ).toString('base64')
 
-    const rdEntry = createRemoteDesktopManifestEntry('1.0.0', 'darwin', 'arm64')
+    const rdEntry = createRemoteDesktopManifestEntry('1.0.0', 'darwin')
     expect(rdEntry.minProtocolVersion).toBe(4)
     expect(rdEntry.maxProtocolVersion).toBe(4)
 
     const bytes = Buffer.from('#!/bin/sh\nexit 0\n', 'utf8')
     const binSig = cryptoSign(
       null,
-      updateFileMessage('kettu-remote-desktop', bytes),
+      updateFileMessage('yuyu-remote-desktop', bytes),
       privateKey,
     ).toString('base64')
     const unsigned = {
@@ -903,10 +939,10 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     const bundledV1 = join(baseDir, 'bundled-rd-v1')
     await writeFile(bundledV1, v1Bytes, { mode: 0o755 })
 
-    const rdEntry = createRemoteDesktopManifestEntry('1.0.0', 'darwin', 'arm64')
+    const rdEntry = createRemoteDesktopManifestEntry('1.0.0', 'darwin')
     const binSig = cryptoSign(
       null,
-      updateFileMessage('kettu-remote-desktop', v2Bytes),
+      updateFileMessage('yuyu-remote-desktop', v2Bytes),
       privateKey,
     ).toString('base64')
     const unsigned = {
@@ -942,6 +978,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
       arch: 'arm64',
       route: () => ({ downloadSource: 'github', cloudEnabled: true }),
       keys: [rawPubKey],
+      initialCatalog: [rdEntry],
       bundledSource: (id) => (id === REMOTE_DESKTOP_PLUGIN_ID ? bundledV1 : null),
       now: () => nowMs,
       fetcher: async (url) => {

@@ -7,8 +7,9 @@ import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import {
   BUILTIN_GROUP_SKILL,
   BUILTIN_SKILL_GROUP,
-  type KettuBuiltinGroup,
-} from '@shared/kettu-builtin'
+  type YuyuBuiltinGroup,
+} from '@shared/yuyu-builtin'
+import { PRODUCT_NAME, brandText } from '@shared/yuyu/brand-text'
 import { PLAN_TOOL } from '../plan-tool'
 import { REPORT_TOOL } from '../report-tool'
 import { SERVICE_NAME } from '../service-name'
@@ -30,7 +31,7 @@ export type { GuideFlags, GuideTopic }
 export const GUIDE_TOOL = 'read_kettu_guide'
 
 /** A skill Kettu ships, as an agent is handed it. */
-export interface KettuSkill {
+export interface YuyuSkill {
   name: string
   description: string
   /** Its SKILL.md, frontmatter and all. */
@@ -70,7 +71,7 @@ const toolRef: TopicRef = (topic) => `${GUIDE_TOOL} topic \`${topic}\``
 const on = (spec: SkillSpec, flags: GuideFlags): boolean => spec.on?.(flags) ?? true
 
 /** 各 guide 主题所属的内置 MCP 能力组（artifact 子主题一并归属 artifacts）。 */
-const TOPIC_TO_GROUP: Readonly<Record<GuideTopic, KettuBuiltinGroup>> = {
+const TOPIC_TO_GROUP: Readonly<Record<GuideTopic, YuyuBuiltinGroup>> = {
   artifacts: 'artifacts',
   files: 'artifacts',
   canvas: 'artifacts',
@@ -91,7 +92,7 @@ const TOPIC_TO_GROUP: Readonly<Record<GuideTopic, KettuBuiltinGroup>> = {
 }
 
 /** 判断指定内置能力组在当前环境条件与用户裁剪配置下是否处于有效开启状态。 */
-export function isGuideGroupEnabled(group: KettuBuiltinGroup, flags: GuideFlags): boolean {
+export function isGuideGroupEnabled(group: YuyuBuiltinGroup, flags: GuideFlags): boolean {
   if (flags.disabledGroups?.includes(group)) return false
   switch (group) {
     case 'computer':
@@ -133,27 +134,27 @@ function isTopicEnabled(topic: GuideTopic, flags: GuideFlags): boolean {
   return !spec || on(spec, flags)
 }
 
-function buildSkill(spec: SkillSpec, flags: GuideFlags): KettuSkill {
-  const description = spec.description(flags)
+function buildSkill(spec: SkillSpec, flags: GuideFlags): YuyuSkill {
+  const description = brandText(spec.description(flags))
   const front = `---\nname: ${spec.name}\ndescription: ${JSON.stringify(description)}\n---\n\n`
   return {
     name: spec.name,
     description,
-    text: `${front}${spec.body(flags, skillRef)}\n`,
+    text: brandText(`${front}${spec.body(flags, skillRef)}\n`),
     files: (spec.parts ?? []).map((topic) => ({
       name: `${topic}.md`,
-      text: `${partText(topic, skillRef)}\n`,
+      text: brandText(`${partText(topic, skillRef)}\n`),
     })),
   }
 }
 
 /** 当前环境开关下的全量内置技能（忽略用户单独关闭项与 MCP 组关闭项），供 Marketplace 管理页展示与开关。 */
-export function allKettuSkills(flags: GuideFlags): KettuSkill[] {
+export function allYuyuSkills(flags: GuideFlags): YuyuSkill[] {
   return SKILL_SPECS.filter((spec) => on(spec, flags)).map((spec) => buildSkill(spec, flags))
 }
 
 /** 实际向 Agent 注入的内置技能：排除环境不可用、所属 MCP 能力组关闭及用户单独关闭的技能。 */
-export function kettuSkills(flags: GuideFlags): KettuSkill[] {
+export function yuyuSkills(flags: GuideFlags): YuyuSkill[] {
   const disabled = flags.disabledSkills?.length ? new Set(flags.disabledSkills) : null
   return SKILL_SPECS.filter(
     (spec) =>
@@ -168,7 +169,7 @@ export function kettuSkills(flags: GuideFlags): KettuSkill[] {
  * once finds a new one when a text changes. It carries no skill's name: Codex lists each skill as
  * `<root>/<name>/SKILL.md`, and a root that repeats the name was read one level short.
  */
-export function skillSetName(skills: readonly KettuSkill[]): string {
+export function skillSetName(skills: readonly YuyuSkill[]): string {
   const hash = createHash('sha256')
   for (const skill of skills) {
     hash.update(`\0${skill.name}\0${skill.text}`)
@@ -185,8 +186,9 @@ export function guideTopics(flags: GuideFlags): GuideTopic[] {
 /** What read_kettu_guide answers for a topic: a skill's body, or an artifact topic's detail. */
 export function guideText(topic: GuideTopic, flags: GuideFlags): string | null {
   if (!guideTopics(flags).includes(topic)) return null
-  if (isPart(topic)) return partText(topic, toolRef)
-  return specOf(topic)?.body(flags, toolRef) ?? null
+  if (isPart(topic)) return brandText(partText(topic, toolRef))
+  const body = specOf(topic)?.body(flags, toolRef)
+  return body === undefined ? null : brandText(body)
 }
 
 /** 将英文名词短语列表自然拼成 `a, b or c`。 */
@@ -425,7 +427,7 @@ export function serviceInstructions(
   const reach = tieredText ? [tieredText] : []
   const onDemandParts = tieredParts(flags)
   if (skills) {
-    const hasActiveSkills = kettuSkills(flags).length > 0
+    const hasActiveSkills = yuyuSkills(flags).length > 0
     return [
       hasActiveSkills
         ? `${rules} The kettu-* skills explain each part; load the matching one before you first use a part.`
@@ -688,7 +690,7 @@ export function callGuide(input: unknown, flags: GuideFlags): CallToolResult {
     const active = guideTopics(flags)
     return refuse(
       active.length === 0
-        ? 'No Kettu guide topics are currently enabled.'
+        ? `No ${PRODUCT_NAME} guide topics are currently enabled.`
         : `topic must be one of ${active.join(', ')}.`,
     )
   }

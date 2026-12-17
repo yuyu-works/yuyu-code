@@ -40,6 +40,7 @@ import {
 } from '@shared/market-publish'
 import { displayTitle } from '@shared/marketplace'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
+import { siteUrl } from '@shared/yuyu/brand'
 import { isAgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
@@ -80,7 +81,7 @@ import { ItemTile } from './tiles'
 import { useWorkflows } from './workflow-actions'
 import { workflowGroup, workflowName } from './workflow-model'
 
-const DOCS_PUBLISH_URL = 'https://kettu.sh/docs/marketplace/publishing'
+const DOCS_PUBLISH_URL = siteUrl('/docs/marketplace/publishing/')
 
 /** Source handed into Publish Step 2: a local path/draft, a GitHub repo, or an uploaded `.zip`. */
 export type PublishSource =
@@ -922,7 +923,7 @@ function PublishFolderForm({
     const heldFindings = held
       ? (publishedResult.versions.find((v) => v.version === publishedResult.held)?.findings ?? [])
       : []
-    const shareRef = `https://kettu.sh/marketplace/@${publishedResult.handle}/${publishedResult.slug}`
+    const shareRef = siteUrl(`/marketplace/@${publishedResult.handle}/${publishedResult.slug}`)
     return (
       <>
         <SettingsDialogHeader title={title}>

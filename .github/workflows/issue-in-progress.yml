@@ -56,7 +56,7 @@ jobs:
             if [ "$has_label" != "true" ]; then
               args+=(--add-label in-progress)
             fi
-            # 若已合入 dev 后再次返工开新 PR，移除 in-dev 保持两态互斥。
+            # A new pull request can reopen work already merged into main.
             if [ "$has_in_dev" = "true" ]; then
               args+=(--remove-label in-dev)
             fi

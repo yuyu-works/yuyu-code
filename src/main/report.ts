@@ -191,7 +191,7 @@ export class Reports {
     const options: Electron.SaveDialogOptions = {
       title: t('dialogs.saveReport'),
       message: t('dialogs.saveReportWarning'),
-      defaultPath: path.join(app.getPath('downloads'), `kettu-report-${stamp(new Date())}.zip`),
+      defaultPath: path.join(app.getPath('downloads'), `yuyu-report-${stamp(new Date())}.zip`),
       filters: [{ name: 'Zip', extensions: ['zip'] }],
     }
     const result = window

@@ -42,7 +42,7 @@ describe('DaemonSignIn token refresh safety', () => {
   let file: string
 
   beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), 'kettu-daemon-signin-'))
+    dir = await mkdtemp(join(tmpdir(), 'yuyu-daemon-signin-'))
     file = accountFile(dir)
     await writeAccount(file, {
       profile: { id: 'acct-1', email: 'me@example.com', name: null, avatarUrl: null },
@@ -56,6 +56,43 @@ describe('DaemonSignIn token refresh safety', () => {
   afterEach(async () => {
     vi.useRealTimers()
     await rm(dir, { recursive: true, force: true })
+  })
+
+  it.each(['invalid_token', 'unauthorized'])('stops after one report retry on %s', async (code) => {
+    let refreshes = 0
+    let reports = 0
+    const api = new AccountApi('https://www.kettu.test', async (url) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        refreshes++
+        return json({
+          access_token: 'access-' + refreshes,
+          refresh_token: 'next-' + refreshes,
+          expires_in: 3600,
+        })
+      }
+      reports++
+      return json({ error: code }, 401)
+    })
+    const signIn = new DaemonSignIn(api, file, plainCipher, () => {})
+    expect(await signIn.submitReport(sampleUpload)).toEqual({ ok: false, reason: 'unauthorized' })
+    expect(reports).toBe(2)
+    expect(refreshes).toBe(2)
+  })
+
+  it('does not retry a report under a different account on disk', async () => {
+    let reports = 0
+    const api = new AccountApi('https://www.kettu.test', async (url) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        return json({ access_token: 'access-1', refresh_token: 'next', expires_in: 3600 })
+      }
+      reports++
+      const stored = (await readAccount(file, () => {}))!
+      await writeAccount(file, { ...stored, profile: { ...stored.profile, id: 'acct-2' } })
+      return json({ error: 'invalid_token' }, 401)
+    })
+    const signIn = new DaemonSignIn(api, file, plainCipher, () => {})
+    expect(await signIn.submitReport(sampleUpload)).toEqual({ ok: false, reason: 'signed_out' })
+    expect(reports).toBe(1)
   })
 
   it('deduplicates concurrent refreshes and persists the rotated token before returning', async () => {

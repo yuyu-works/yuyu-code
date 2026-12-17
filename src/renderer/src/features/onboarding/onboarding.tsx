@@ -30,6 +30,7 @@ import {
 import type { AgentStatus } from '@shared/agent-host'
 import type { AccountStatus } from '@shared/account'
 import type { OnboardingStep } from '@shared/settings'
+import { CLOUD_SHARING, HOSTED_WEB_APP } from '@shared/yuyu/features'
 import sceneAccountDay from '@renderer/assets/onboarding/scene-account-day.webp'
 import sceneAccountNight from '@renderer/assets/onboarding/scene-account-night.webp'
 import sceneSelfHostedDay from '@renderer/assets/onboarding/scene-self-hosted-day.webp'
@@ -207,7 +208,7 @@ function Welcome({ onStart }: { onStart: () => void }) {
     <Split
       stage={<FoxStage />}
       foot={
-        <div className="kob-lang" aria-label={t('welcome.language')}>
+        <div className="kob-lang ui-as app-region-no-drag" aria-label={t('welcome.language')}>
           <Language />
         </div>
       }
@@ -297,8 +298,8 @@ function Choose({
               items={[
                 [Globe02Icon, t('choose.account.network')],
                 [Notification01Icon, t('choose.account.notifications')],
-                [BrowserIcon, t('choose.account.web')],
-                [Link01Icon, t('choose.account.share')],
+                ...(HOSTED_WEB_APP ? [[BrowserIcon, t('choose.account.web')] as const] : []),
+                ...(CLOUD_SHARING ? [[Link01Icon, t('choose.account.share')] as const] : []),
               ]}
               note={[SquareLock02Icon, t('choose.account.note')]}
             />
@@ -348,7 +349,7 @@ function Option({
   badge?: string
   desc: string
   tint: 'fox' | 'snow'
-  items: [IconData, string][]
+  items: (readonly [IconData, string])[]
   note: [IconData, string]
 }) {
   return (

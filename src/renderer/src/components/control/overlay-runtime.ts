@@ -2,6 +2,7 @@
 // Applies the same DOM attributes and theme tokens as the main window without importing
 // the main settings store, themes store, host RPC client, or full i18n catalogs.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { useSyncExternalStore } from 'react'
 import type { LanguageSetting } from '@shared/locale'
 import type { SettingsFile } from '@shared/settings'
@@ -155,7 +156,7 @@ function resolveOverlayTheme(state: ThemesState): Theme | null {
   const pinned = themePinnedMode(base)
   const merged: Theme = {
     format: THEME_FORMAT,
-    name: base?.name ?? 'Kettu',
+    name: base?.name ?? PRODUCT_NAME,
   }
   if (base?.fonts || tweak.fonts) {
     merged.fonts = { ...(base?.fonts ?? {}), ...(tweak.fonts ?? {}) }

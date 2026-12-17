@@ -27,6 +27,7 @@ import {
   type UserContent,
 } from '@shared/thread'
 import { isPlaceholderSessionCost } from '@shared/turn-usage'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { ModelTokens } from '../connection'
 import { currentLocale, t } from '../i18n'
 import { normalizeLocalPath } from '../paths'
@@ -1280,7 +1281,7 @@ export function mapSessionUpdate(
       out.effects.push({
         kind: 'ignored',
         variant: (update as { sessionUpdate: string }).sessionUpdate,
-        detail: 'not shown by Kettu',
+        detail: `not shown by ${PRODUCT_NAME}`,
       })
   }
   return out

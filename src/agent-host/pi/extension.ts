@@ -9,6 +9,7 @@ import type { McpServer } from '../connection'
 import { ENTRY_MEMORY_TOOLS, REMEMBER_TOOL } from '../memory/tools'
 import { PLAN_TOOL } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 
 /** The oldest pi with `registerMcpServer` and MCP support of its own. */
 export const EXTENSION_SINCE = '1.0.0'
@@ -485,7 +486,7 @@ export default function kettu(pi) {
         return undefined
       }
       if (!held.permissionNonce || !ctx?.hasUI || typeof ctx?.ui?.confirm !== 'function') {
-        return { block: true, reason: 'Tool call blocked: Kettu permission gate is unavailable' }
+        return { block: true, reason: 'Tool call blocked: ${PRODUCT_NAME} permission gate is unavailable' }
       }
       try {
         const payload = JSON.stringify({
@@ -501,10 +502,10 @@ export default function kettu(pi) {
           block: true,
           reason: held.planActive
             ? 'Blocked in Plan mode (read-only): do not modify files or run commands. Use read-only tools and call exit_plan_mode with your Markdown plan when ready for approval.'
-            : 'Tool call denied by Kettu permission policy',
+            : 'Tool call denied by ${PRODUCT_NAME} permission policy',
         }
       } catch {
-        return { block: true, reason: 'Tool call denied by Kettu permission policy' }
+        return { block: true, reason: 'Tool call denied by ${PRODUCT_NAME} permission policy' }
       }
     })
   }

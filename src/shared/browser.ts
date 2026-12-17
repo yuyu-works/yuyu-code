@@ -1,4 +1,6 @@
 import type { ActiveControl, SurfaceControl } from './control'
+import { siteUrl } from './yuyu/brand'
+import { PRODUCT_NAME } from './yuyu/brand-text'
 
 /** The partition every page in the side panel's browser uses, shared by all sessions. */
 export const BROWSER_PARTITION = 'persist:kettu-browser'
@@ -828,15 +830,15 @@ export type BrowserToolErrorCode =
 
 /** What an agent is told when the turn did not come from a desktop app, which has the browser. */
 export const BROWSER_UNAVAILABLE =
-  'The browser is unavailable: it opens in the Kettu desktop app of whoever sent this turn, and ' +
+  `The browser is unavailable: it opens in the ${PRODUCT_NAME} desktop app of whoever sent this turn, and ` +
   'this turn did not come from one. Ask the user to check the page themselves, or to send their ' +
   'next message from the desktop app.'
 
 /** What an agent is told when Kettu has no open desktop window to host the built-in browser. */
 export const BROWSER_NO_WINDOW =
-  'The built-in browser is unavailable because Kettu has no open desktop window right now ' +
+  `The built-in browser is unavailable because ${PRODUCT_NAME} has no open desktop window right now ` +
   '(for example, during a background Routine run or while all desktop windows are closed). ' +
-  'Continue without the browser, or ask the user to open a Kettu desktop window and check the page.'
+  `Continue without the browser, or ask the user to open a ${PRODUCT_NAME} desktop window and check the page.`
 
 /** 单次 `browser_upload_file` 允许上传的最大本地文件数。 */
 export const MAX_UPLOAD_FILES = 20
@@ -1459,13 +1461,12 @@ export interface ExternalBrowserNotice {
 }
 
 /** 官方浏览器扩展下载页地址（英文 / 简体中文）。 */
-export const BROWSER_EXTENSION_DOWNLOAD_URL = 'https://www.kettu.sh/download/#extension'
-export const BROWSER_EXTENSION_DOWNLOAD_URL_ZH = 'https://www.kettu.sh/zh-CN/download/#extension'
+export const BROWSER_EXTENSION_DOWNLOAD_URL = siteUrl('/download/#extension', 'en')
+export const BROWSER_EXTENSION_DOWNLOAD_URL_ZH = siteUrl('/download/#extension', 'zh-CN')
 
 /** 官方浏览器扩展安装与使用指南地址（英文 / 简体中文）。 */
-export const BROWSER_EXTENSION_DOCS_URL = 'https://www.kettu.sh/docs/workbench/browser-extension/'
-export const BROWSER_EXTENSION_DOCS_URL_ZH =
-  'https://www.kettu.sh/zh-CN/docs/workbench/browser-extension/'
+export const BROWSER_EXTENSION_DOCS_URL = siteUrl('/docs/browser-extension/', 'en')
+export const BROWSER_EXTENSION_DOCS_URL_ZH = siteUrl('/docs/browser-extension/', 'zh-CN')
 
 /** 按当前界面语言返回对应的官网浏览器扩展下载页地址。 */
 export function browserExtensionDownloadUrl(language: string): string {

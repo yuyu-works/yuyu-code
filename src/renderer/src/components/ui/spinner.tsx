@@ -2,7 +2,8 @@ import { cn } from 'cn'
 import { useTranslation } from 'react-i18next'
 import { FILL, Turning } from './turning'
 
-// AffectUI's own spinner, a faint ring with a quarter arc turning on it: Hugeicons has none.
+// Inherited from Kettu. The ring and arc match https://www.affectui.com/components/button
+// (MIT, copyright and permission notice in ../affect/LICENSES.txt).
 function Spinner({ className, ...props }: React.ComponentProps<'svg'>) {
   const { t } = useTranslation('common')
   return (

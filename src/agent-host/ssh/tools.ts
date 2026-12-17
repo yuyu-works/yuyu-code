@@ -44,6 +44,7 @@ import type {
   SshExecNodeOutcome,
   SshExecOutcome,
 } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Caller } from '../artifacts/tools'
 import {
   SshClientPool,
@@ -2141,7 +2142,7 @@ export class SshTools {
               `(${elapsedSec}s elapsed${timeoutNote}). The remote command has ALREADY started — ` +
               'do NOT start a duplicate command or retry with different arguments. ' +
               'Call this tool again with the exact same arguments to continue waiting, ' +
-              'or end your turn and Kettu will keep it running and notify you once it completes.',
+              `or end your turn and ${PRODUCT_NAME} will keep it running and notify you once it completes.`,
             {
               status: 'running_in_background',
               approved: true,
@@ -2157,9 +2158,9 @@ export class SshTools {
         }
         if (job.stage === 'awaiting_rollout') {
           return reply(
-            `Canary execution finished on ${job.canaryAlias ?? 'the canary server'}, and Kettu is waiting for the user to confirm rollout to the remaining server(s). ` +
+            `Canary execution finished on ${job.canaryAlias ?? 'the canary server'}, and ${PRODUCT_NAME} is waiting for the user to confirm rollout to the remaining server(s). ` +
               'Do NOT re-run the command. Call this tool again with the exact same arguments to continue waiting, ' +
-              'or end your turn and Kettu will notify you once the user responds.',
+              `or end your turn and ${PRODUCT_NAME} will notify you once the user responds.`,
             {
               status: 'pending_rollout',
               approved: true,
@@ -2173,7 +2174,7 @@ export class SshTools {
           `Still waiting for the user to answer the ${job.kindLabel} card — this action has NOT been approved or executed yet. ` +
             'Do NOT skip this step or move on to subsequent commands assuming it succeeded or failed. ' +
             'Call this tool again with the exact same arguments to continue waiting without showing a second card. ' +
-            'If your turn ends first, the card stays open and Kettu will notify you once the user responds.',
+            `If your turn ends first, the card stays open and ${PRODUCT_NAME} will notify you once the user responds.`,
           { status: 'pending', executed: false, actionRequired: 'retry_same_args' },
         )
       }

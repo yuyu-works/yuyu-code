@@ -18,6 +18,14 @@ import {
 import { SettingsStore } from './settings'
 import { parseSettingsFile } from './settings-schema'
 
+const flags = vi.hoisted(() => ({ pro: true }))
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  get PRO_RELAY() {
+    return flags.pro
+  },
+}))
+
 const cleanups: (() => Promise<void>)[] = []
 
 afterEach(async () => {
@@ -51,6 +59,24 @@ const fakeEncryptedCipher: IdentityCipher = {
 }
 
 describe('multi-relay settings migration, caps, and legacy field sync (#5930)', () => {
+  it('does not start the paid pool from old settings when disabled', ({ onTestFinished }) => {
+    flags.pro = false
+    onTestFinished(() => {
+      flags.pro = true
+    })
+    for (const communityRelay of [false, true]) {
+      const { settings } = parseSettingsFile({
+        version: 1,
+        remote: { relay: true, officialRelay: true, communityRelay },
+      })
+      expect(relayComboInit(settings.remote, true, {})).toMatchObject({
+        enabled: communityRelay,
+        officialEnabled: false,
+        communityEnabled: communityRelay,
+      })
+    }
+  })
+
   it('migrates legacy community-only config to priority mode with communityRelay enabled', () => {
     const { settings } = parseSettingsFile({
       version: 1,

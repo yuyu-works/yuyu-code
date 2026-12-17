@@ -388,6 +388,8 @@ export type MarketCallAnswer = { result: unknown } | { error: MarketFailure }
 
 /** The host's Kettu account while it is signed in with Kettu's services on; else none. */
 export interface MarketAccount {
+  /** Explicit permission from the host's current sign-in. Absent on older hosts. */
+  publishing?: boolean
   name: string | null
   email: string
 }

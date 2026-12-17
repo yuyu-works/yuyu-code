@@ -1,0 +1,575 @@
+# Yuyu Code tools
+
+For prerequisites, installation and desktop development, start with
+[CONTRIBUTING.md](../../CONTRIBUTING.md). Run these commands from the repository root.
+
+## Local development
+
+Run `pnpm dev` and select **Fake agent**. Type `/` to browse scenarios or try `/basic-turn`,
+`/permission` and `/artifacts`. The agent works offline without an account. The desktop app keeps
+development data in `Yuyu Code Dev`.
+
+### Daemon
+
+To test the `yuyu` CLI without installing a system service, build it and start it in the foreground
+with an isolated data folder. The examples below use a POSIX shell.
+
+```sh
+pnpm exec vite build -c vite.daemon.config.mts
+export KETTU_DAEMON_DATA="$(mktemp -d)"
+KETTU_FAKE_AGENT="$PWD/tools/fake-agent/main.ts" node out/daemon/main.cjs run
+```
+
+Use the same `KETTU_DAEMON_DATA` in another shell for `node out/daemon/main.cjs status`. Stop the
+foreground process with Ctrl+C.
+
+### Optional local relay
+
+The [relay](../../services/relay/README.md) can pair clients with an access key. With the Go
+toolchain specified in [go.mod](../../services/relay/go.mod), run:
+
+```sh
+relay_dir="$(mktemp -d)"
+(cd services/relay && go build -o "$relay_dir/yuyu-relay" ./cmd/yuyu-relay)
+KETTU_RELAY_DATA="$relay_dir/data" "$relay_dir/yuyu-relay" run
+```
+
+With default settings the relay listens on loopback. Paste the link it prints on first start into
+**Settings → Remote access → Your own relay** on the same computer. Keep that link private.
+For browser pairing through the relay, see the [deployment guide](../../services/relay/docs/deploy.md).
+Use `pnpm build:web:relay` to build the client into `out/web-relay/`.
+
+### Hosted features
+
+Sign-in and mobile notifications are optional for local development. The account backend and
+website are separate projects. This checkout does not start them. The public sign-in entry point
+is [Yuyu Code](https://code.anzhiyu.com/). Keep endpoint constants in
+[`brand.ts`](../../src/shared/yuyu/brand.ts) and the mobile `YuyuBrand` files. Preserve the
+[relay trust checks](../../src/shared/yuyu/relays.ts) when changing addresses.
+
+## Bot avatars
+
+The 12 geometric monster avatars began as original images generated with AI for Yuyu Code on
+2026-12-17. We selected the designs by hand and traced them into vectors without using any
+third-party artwork. The avatars share the same [license](../../LICENSE) as the repository's code.
+
+Keep the saved preset IDs unchanged. Edit the 512-unit paths in
+[monsters.json](../../src/renderer/src/features/bots/yuyu/monsters.json) and the display names in
+[monster-names.json](../../src/shared/yuyu/monster-names.json). Each path is one closed contour
+with absolute `M`, `L`, `C` and `Z` commands. The eye center and radius also place the closed lids.
+
+Run `node tools/yuyu/bot-monsters.mjs` to regenerate the Swift and Kotlin data and the entries in
+the iOS Yuyu string table. Use `node tools/yuyu/bot-monsters.mjs --check` to verify the results.
+
+## Syncing with Kettu
+
+[`upstream-bases.json`](./upstream-bases.json) records the last imported public release commit
+for each source. Keep the file and the changes it describes in the same commit.
+
+| Key         | Public repository           | Destination              | Optional remote      |
+| ----------- | --------------------------- | ------------------------ | -------------------- |
+| `main`      | `KettuAI/Kettu`             | repository root          | `upstream`           |
+| `ios`       | `KettuAI/ios`               | `apps/ios`               | `upstream-ios`       |
+| `android`   | `KettuAI/android`           | `apps/android`           | `upstream-android`   |
+| `relay`     | `KettuAI/relay`             | `services/relay`         | `upstream-relay`     |
+| `extension` | `KettuAI/browser-extension` | `apps/browser-extension` | `upstream-extension` |
+
+Start with a clean, full checkout on an up-to-date `main` with `origin/main` configured.
+The script uses the named remotes if configured, falling back to the repositories above over HTTPS.
+Each fetch prunes withdrawn tags from that source's dedicated tag namespace. Reserve `kettu/v*`,
+`kettu-ios/v*`, `kettu-android/v*`, `kettu-relay/v*` and `kettu-extension/v*` for the script.
+Only stable `vX.Y.Z` tags, optionally followed by a numeric `+build`, participate.
+
+```sh
+node tools/yuyu/sync-upstream.mjs status
+node tools/yuyu/sync-upstream.mjs merge
+```
+
+- `status` compares releases to the file on `origin/main`. It exits 0 when current, 4 when an
+  update is available and 1 on error.
+- `merge` creates a `sync/<date>` branch from `origin/main` or resumes the current `sync/` branch.
+  It reads that branch's file and visits the sources in table order. For each source, it merges
+  only the latest stable release if it is newer than the recorded base. Missing commits, no
+  stable tags, a diverged release or an unexpected merge base stop the sync. Check the tag
+  source and fetch the complete public release history before retrying.
+- For each update, `rename-upstream.mjs` maps both public commits with the same rules in
+  [`rename/`](./rename/) and places each tree at its destination. If the previous snapshot is
+  absent or its tree differs, a history-only merge attaches the reconstructed base without
+  changing the checkout. A normal three-way merge then applies the release and stages the
+  updated commit ID. This also works after squashing a sync. No mirror branches or setup
+  commits are required.
+- On exit 3, resolve the reported conflicts, stage the resolutions, check the staged base file,
+  run `git commit --no-edit` and repeat `merge`. To cancel the in-progress merge use
+  `git merge --abort`. Earlier completed releases remain on the branch.
+- Our names are shorter than Kettu's, so a renamed line may fit where upstream wrapped it. When
+  `pnpm format:check` lists files the sync changed, run `pnpm exec prettier --write` on them and
+  commit the result on the sync branch.
+- Review the full diff against `origin/main` before pushing. In particular, remove unexpected
+  workflows and inspect changes to triggers, runners, permissions and credentials. Keep the
+  root issue forms and the Yuyu Code build and release policy intact.
+
+### Reviewing upstream changes
+
+- Check new paths and symbols with `git ls-files | grep -i kettu`. Preserve plugin IDs, saved
+  data, IPC fields, protocol labels, environment variables and serialization compatibility.
+- Keep Yuyu Code changes under `src/shared/yuyu/` and `tools/yuyu/`. Retain the contributor
+  instructions and feedback channels in this fork. Review upstream edits to the images and
+  documents marked `merge=ours` in `.gitattributes`. Carry over relevant changes, rebuild
+  artwork as needed and keep the bug form fields `version`, `os` and `logs` compatible.
+- The sync restores upstream mobile catalogs and regenerates them with `ios-strings.mjs` and
+  `android-strings.mjs`. Update the generators for new patterns. Run both with `--check` and
+  check Android serialization compatibility.
+- Review service addresses and provider presets before accepting them. Keep upstream-only
+  partner integrations out. Use CLI credentials only for authorized operations with the
+  original provider, such as checking limits or a user-requested reset. Never share credentials,
+  pool accounts, rotate subscriptions or bypass the official CLI for model traffic.
+- Follow [the project checks](../../CONTRIBUTING.md#project-work), run `go test ./...` in
+  `services/relay` and record results in the pull request. For a full output scan, start with an
+  empty `out/` and run `pnpm build`, `pnpm build:web:relay` and
+  `node tools/yuyu/check-leaks.mjs --out`. The scanner flags new upstream service references
+  against `leaks-baseline.json`. Review removals before refreshing the baseline.
+
+## Releasing
+
+GitHub builds a release and holds no key. One Mac has the Developer ID certificate, the notarization
+profile and the update key, and it signs, notarizes and drafts. `package.json` stays at 0.0.0: the
+version is written in as the builds are made.
+
+1. Run the Release workflow on `main`, and note the run's id and commit once it has passed:
+
+   ```bash
+   gh workflow run release.yml -f version=0.1.0
+   gh run list --workflow release.yml --limit 1 --json databaseId,headSha,conclusion
+   ```
+
+2. On that Mac, in a desktop session, check out the commit the run built, then sign and draft. The
+   notes are Markdown, for the Release and for the app's update window:
+
+   ```bash
+   git fetch origin && git switch --detach <commit>
+   pnpm install --frozen-lockfile --ignore-scripts
+   CSC_NAME=<SHA-1> APPLE_KEYCHAIN_PROFILE=<profile> node tools/yuyu/release.mjs <run id> \
+     ~/yuyu-code-releases/0.1.0 --key ~/.yuyu-code-keys/release-current.pem --notes notes.md
+   ```
+
+   If it stops, also while it waits for Apple, run the same command again. If Apple refused a file,
+   it prints Apple's log, and the next run sends the file again. It refuses a run with two artifacts
+   of one name, left by an upload that broke halfway or by "Re-run all jobs": start a new run.
+
+3. Open the app from `release/` in another macOS account. Try a terminal, a device, computer use,
+   the camera and microphone prompts and the Dock icon after quitting.
+4. Put the contents of `site/` on the download service, without making it the latest version yet.
+5. Publish the draft, which tags the commit:
+
+   ```bash
+   node tools/yuyu/release.mjs publish ~/yuyu-code-releases/0.1.0
+   ```
+
+6. Make it the latest version on the download service, whose large files may lead to the Release on
+   GitHub and so need it public. The commands for this and step 4 are not in this repository.
+
+`node tools/yuyu/release-rehearsal.mjs` goes through steps 2 and 5 on any Mac, with builds that do
+nothing, throwaway keys and stand-ins for GitHub and Apple.
+
+### What release.mjs checks
+
+- `CSC_NAME` is the SHA-1 of the Developer ID Application identity, as
+  `security find-identity -v -p codesigning` lists it, and `APPLE_KEYCHAIN_PROFILE` the profile
+  `xcrun notarytool store-credentials` saved. The update key is read from its file, and reaches only
+  the command that signs.
+- First of all, the key must be the one the app has built in: `release.current` in
+  `src/main/update-keys.json`, which may hold none of Kettu's keys, and in the Mac apps the run
+  built.
+- The run must be a successful one of `release.yml` on `main`, at the commit checked out, which is
+  still on `main`, for a version that is not out. Every artifact has the digest GitHub took of it,
+  and every file the SHA-256 the run recorded. Jobs of a run that failed may be run again.
+- The Mac apps go through the steps of [Signed macOS builds](#signed-macos-builds). The daemon's
+  Mac package and the protocol bridge's Mac builds are signed and notarized too. Node.js's own
+  build lets a debugger attach, which Apple refuses, so it loses that entitlement and no other.
+- A finished step stays in `work/` and is checked, not repeated. What Apple was sent is remembered
+  by its submission id, so it is never sent twice.
+- The draft is read back and compared, name, size and SHA-256, and again before it is published.
+
+### What is downloaded, and from where
+
+`D` is `https://yuyu-code-download.anzhiyu.com` and `G` is
+`https://github.com/yuyu-works/yuyu-code/releases`. Both serve a release's files alike, under
+`/download/v<v>/<file>` and, for the latest one, `/latest/download/<file>`; `/latest` leads to
+`/tag/v<v>`. The app and the install scripts ask `D` first and then `G`, unless the user chose
+GitHub alone. This table is the list in [`release-files.mjs`](./release-files.mjs), which a test
+checks. `<v>` is the app's version, which the daemon and the relay share. "Update key" is
+`release-current`.
+
+| File                                                                                                     | Who downloads it                                                         | Made by                           | Signed by                                  |
+| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | --------------------------------- | ------------------------------------------ |
+| `latest-mac.yml`, `latest.yml`, `latest-linux{,-arm64}.yml`                                              | the app's update check                                                   | `desktop` jobs, joined on the Mac | update key, in the `.sig`                  |
+| `latest-mac.yml.sig`, `latest.yml.sig`, `latest-linux{,-arm64}.yml.sig`                                  | the app, with each of them                                               | `release.mjs`                     |                                            |
+| `Yuyu-Code-<v>-{arm64,x64}.dmg`                                                                          | people, from the site                                                    | `desktop` jobs, again on the Mac  | Developer ID, notarized                    |
+| `Yuyu-Code-<v>-{arm64,x64}-mac.zip{,.blockmap}`                                                          | the app's updater on macOS                                               | `release.mjs`                     | Developer ID, notarized                    |
+| `Yuyu-Code-<v>-{x64,arm64}-setup.exe`                                                                    | people, and the updater on Windows                                       | `desktop` jobs                    | nobody; its hash is in `latest.yml`        |
+| `Yuyu-Code-{x86_64,arm64}.AppImage`                                                                      | people, and the updater on Linux                                         | `desktop` jobs                    | nobody; its hash is in `latest-linux*.yml` |
+| `install.sh`                                                                                             | `yuyu update`, and the app for a computer over SSH                       | `tools/daemon/install.sh`         | update key, in the `.sig`                  |
+| `yuyu-daemon-sha256sums.txt`                                                                             | `install.sh`, `yuyu update`, the app over SSH                            | `release.mjs`                     | update key, in the `.sig`                  |
+| `install.sh.sig`, `yuyu-daemon-sha256sums.txt.sig`                                                       | the same, with each of them                                              | `release.mjs`                     |                                            |
+| `yuyu-daemon-{linux-x64,linux-arm64}.tar.gz`                                                             | the same, and `tools/daemon/Dockerfile`                                  | `desktop` jobs                    | nobody; its hash is in the list above      |
+| `yuyu-daemon-darwin-arm64.tar.gz`                                                                        | the same                                                                 | `desktop` jobs, again on the Mac  | Developer ID, notarized                    |
+| `native-plugins-manifest.json`                                                                           | the app and the daemon, when a provider needs the bridge                 | `release.mjs`                     | update key, inside it                      |
+| `yuyu-protocol-bridge-<bridge>-linux-{arm64,x64}`, `yuyu-protocol-bridge-<bridge>-win32-{arm64,x64}.exe` | the same                                                                 | `protocol-bridge` job             | update key, in the manifest                |
+| `yuyu-protocol-bridge-<bridge>-darwin-{arm64,x64}`                                                       | the same                                                                 | `protocol-bridge` job             | Developer ID, notarized; and update key    |
+| `yuyu-relay-<v>-{linux,darwin}-{amd64,arm64}.tar.gz`                                                     | `services/relay/install.sh`                                              | `relay` job                       | nobody; its hash is in `SHA256SUMS`        |
+| `yuyu-relay-<v>-windows-{amd64,arm64}.zip`                                                               | people, by the relay's guide                                             | `relay` job                       | nobody; its hash is in `SHA256SUMS`        |
+| `SHA256SUMS`                                                                                             | `services/relay/install.sh`, which reads the version from it, and people | `release.mjs`                     | nobody                                     |
+| `yuyu-web-relay.tar.gz`, `yuyu-web-sha256sums.txt`                                                       | a self-hosted relay, for its web client                                  | `web` job, `release.mjs`          | nobody                                     |
+| `yuyu-code-browser-connector-<extension>-{chrome,edge}.zip`                                              | people, from the site                                                    | `extension` job                   | nobody                                     |
+
+Two addresses of `D` lie outside the release's folder, and `site/` has them too: the relay's script
+reads `D/relay/latest/download/SHA256SUMS` and `D/relay/download/v<v>/`, and the extension's
+packages are in `D/extension/<extension>/`, with a `SHA256SUMS` of their own, and not on GitHub.
+
+#### Not part of a release
+
+The app also asks for these, which the release workflow does not make. Where one is missing, or is
+signed with another key, the app logs it and keeps what it has, and nothing shows in a window. It
+asks again only at its next scheduled read. None of what the app bundles is signed, so a release
+has nothing in it to sign again when a key changes.
+
+| File                                                                                   | Asked for                           | Key to sign it with | Without it                                                                    |
+| -------------------------------------------------------------------------------------- | ----------------------------------- | ------------------- | ----------------------------------------------------------------------------- |
+| `D/sources.json`                                                                       | at each update check, hourly        | `sources-current`   | the built-in sources, `D` and then `G`                                        |
+| `D/harnesses.json`                                                                     | every 6 hours                       | `harnesses-current` | the bundled `harness-versions.json`                                           |
+| `D/providers.json`                                                                     | hourly                              | `harnesses-current` | the bundled `presets.json`                                                    |
+| `D/native-plugins/<id>/latest/manifest.json`, or `yuyu-works/native-plugins` on GitHub | at start, and when one is installed | `release-current`   | Dynamic Island and Remote Desktop cannot be installed, which the install says |
+| `D/android/latest.json`                                                                | by the Android app                  | none                | no update is offered                                                          |
+| `G`'s API, for release notes and beta versions                                         | with an update                      | none                | the notes in the update file                                                  |
+
+`kettu-web.tar.gz`, the hosted web client upstream releases, is not made: nothing downloads it while
+`HOSTED_WEB_APP` is off.
+
+## Test packages
+
+Use `pnpm package` for an unpacked desktop build. For an installer, run the manual
+[Package workflow](../../.github/workflows/package.yml) from **Actions**, select a branch and
+choose one target. Available targets are `mac-arm64`, `mac-x64`, `win-x64`, `win-arm64`,
+`linux-x64` and `linux-arm64`.
+
+Download the artifact named for the target and commit within one day. Extract it and run
+`shasum -a 256 -c SHA256SUMS` or `sha256sum -c SHA256SUMS` in the extracted directory.
+These are test builds. The macOS package uses ad hoc signing and has no notarization.
+The workflow does not publish releases.
+
+## Signed macOS builds
+
+[`mac-sign.mjs`](./mac-sign.mjs) signs the Mac's apps for a release and, on its own, a build for a
+few people. The Developer ID certificate and the notarization credentials stay on one Mac, and the
+machines that build never need them.
+
+What the script does:
+
+- `CSC_NAME` is the SHA-1 of the Developer ID Application identity, as
+  `security find-identity -v -p codesigning` lists it, and `APPLE_KEYCHAIN_PROFILE` the profile
+  `xcrun notarytool store-credentials` saved, so neither the team nor a password is written anywhere.
+  Other notarization variables left in the environment are refused, since they would win over it.
+- On its own it downloads the builds itself. It takes only what GitHub says a successful run of
+  `package.yml` on `main` built from this commit, with exactly one artifact and a matching digest.
+  Start a new run for each build. A rerun keeps the same run ID, so the script refuses it. A local
+  dmg is accepted only for rehearsal. The build's own `build-info.json` in `app.asar` must name the
+  same commit and version, not 0.0.0, and the update mode `install`. An app whose links lead out of
+  it, or which lacks a part every package ships, is not signed.
+- The apps are signed as `electron-builder.mac-signed.yml` signs them, through electron-builder's
+  own code and the config's sign hook, then notarized and stapled. `electron-builder --prepackaged`
+  makes the dmg and the zip Squirrel.Mac updates from without signing anything more.
+- The new folder appears only when every check has passed, on the apps as they come out of the dmg
+  and the zip too: each program's signature, the entitlements, the notarization. It holds both
+  architectures' installers, the one `latest-mac.yml` that lists all four, and `SHA256SUMS`.
+- What it prints leaves out certificate names, team ids, email addresses and the home folder's name.
+- It needs the Command Line Tools, the network and a logged-in desktop session, since over SSH the
+  keychain does not open. `pnpm install --frozen-lockfile --ignore-scripts` is enough there.
+
+A private build, for a few people before there are updates, is built with `updates` set to `off` and
+signed with `--private`, for one architecture or both. It gets no `latest-mac.yml`, so it cannot
+join the updates everybody gets:
+
+```bash
+CSC_NAME=<SHA-1> APPLE_KEYCHAIN_PROFILE=<profile> \
+  node tools/yuyu/mac-sign.mjs --private <run id> <new folder>
+```
+
+`CSC_NAME=- node tools/yuyu/mac-sign.mjs <run id or dmg>...` rehearses on any Mac: the same steps
+and checks, signed ad hoc without looking for an identity and without notarizing. It only says what
+a release would refuse of `build-info.json`. It keeps none of the files, so a rehearsal leaves
+nothing to release by mistake.
+
+## Yuyu Code's name
+
+Upstream's text names Kettu about 2,500 times, in catalogs and in what agents read. Rather than edit
+it, `src/shared/yuyu/brand-text.ts` puts Yuyu Code (鱼鱼 Code in Chinese) in its place where the text
+leaves: as catalogs load (`i18nOptions` in `src/shared/locale.ts`, and the tray and overlay windows
+that load theirs later), and where Kettu's MCP server hands agents its title, instructions, tool
+descriptions (listed, or read through the gateway, find_tools and the guide's topics by an agent
+given the short list), the artifact types' guidance, guide and skills. Only Kettu as a word of its
+own changes; links, environment variables, hosts, repository paths and header names keep theirs.
+This layer leaves tool results, errors and the prompts that carry the user's own text alone, since a
+project or workflow may name Kettu itself, except where a result repeats the host's own tool
+definitions or an artifact type's text. The app's own words there name Yuyu Code in the code instead
+(`PRODUCT_NAME`), since people read them in errors, tool cards and the thread, and so do the memory
+files it writes and the native helpers' messages; logs keep upstream's wording.
+`tools/yuyu/check-leaks.mjs` flags a text in the code that says Kettu again, but not in the files
+that define tools, where it cannot tell a result from a description, so read what a sync brings into
+those. find_tools leaves the name out of what it searches, since dozens of the host's tools would
+match "code". Kettu's site, contact address and repository in that text become ours (`ADDRESSES`
+there); links in the code take theirs from `src/shared/yuyu/brand.ts`, the site's pages through
+`siteUrl()`, which puts English under `/en`.
+
+Our own text goes in the `yuyu` catalog namespace, which is not changed. Text written in the code
+uses `PRODUCT_NAME`, or `appName()` in the window for the name in the current language.
+
+Where upstream's text says more than the name, such as the fox that was Kettu's picture,
+`src/shared/yuyu/strings.ts` holds what Yuyu Code says instead, by language, namespace and key. It
+is set over upstream's text as the catalogs load, and a test fails when upstream no longer has one
+of its keys, so a sync that renames one shows.
+
+### The daemon's command
+
+The daemon's command is `yuyu`, so it installs beside Kettu's `kettu` and neither takes the other's
+place: the install script puts it in `~/.local/share/yuyu-code/versions` and links
+`~/.local/bin/yuyu` there, the uninstall script removes only that (and, with `--data`, the folders
+`src/daemon/paths.ts` names), and the app looks for `yuyu` on a machine it adds over SSH.
+`src/remote-host/yuyu-beside-kettu.test.ts` installs and uninstalls ours beside Kettu's.
+
+The daemon's own text still says `kettu pair` and "Kettu daemon". `brandCommand()` makes catalogs
+say `yuyu pair`, and `src/daemon/yuyu-output.ts` does the same for what the command line writes,
+except the JSON of `ssh-setup` and the stdio of `mcp connect`. The phone apps' text gets the same
+rule from `ios-strings.mjs` and `android-strings.mjs`, and where their code writes the command
+itself it takes it from `YuyuBrand.cli` on iOS and `YuyuBrand.CLI` on Android. The `KETTU_*` environment
+variables, the account service's client ID `kettu-daemon` and the markers the app reads from the
+scripts keep upstream's names. The release packages, checksums and temporary folders are
+`yuyu-daemon-*` (a rule in `rename/desktop.mjs`), and the User-Agent of update and catalog requests
+starts with `CLIENT_NAME`: `Yuyu-Code/<version>` from the app, `Yuyu-Code-daemon/<version>` from the
+daemon. `relay kettu` and `sync backend kettu-cloud` still work beside `relay yuyu` and
+`sync backend yuyu-cloud`, which the help shows.
+
+### The relay's program
+
+The relay people run on a server of their own is `yuyu-relay` (`RELAY_COMMAND` in `brand.ts`): its
+program, commands, service, user, settings file and Docker image. Build `cmd/yuyu-relay` in
+`github.com/yuyu-works/yuyu-code/services/relay`. The protocol's labels (`kettu-relay/1`,
+`kettu-relay-token/1`) and the `KETTU_RELAY_*` settings stay, since computers and relays check
+them. `brandCommand()` gives upstream's text that says `kettu-relay` ours, and so do
+`ios-strings.mjs` and `android-strings.mjs` for the phone apps.
+
+See the [relay guide](../../services/relay/README.md) for source builds and the
+[protocol description](../../services/relay/PROTOCOL.md) for interoperability.
+
+### The iOS app
+
+`apps/ios/Packages/YuyuKit/Sources/YuyuKit/Yuyu/YuyuBrand.swift` is the iOS app's `brand.ts`:
+the bundle id `com.anzhiyu.yuyucode.ios` (the extensions add `.widgets`, `.share` and
+`.notifications`), the App Group, the `yuyu` scheme, the site and relay, and the OAuth clients
+`yuyu-ios` and `yuyu-daemon`. Upstream's constants take their values from it; the project file,
+`Info.plist`, the entitlements and `InfoPlist.xcstrings` (Yuyu Code, 鱼鱼 Code in Chinese) carry
+the same ids and names written out, and so do the tests that check them and the pairing links in
+`pairing-codes.json`, which `tools/channel-fixtures/generate.mjs` writes with Kettu's address if
+it runs again. The relay's region list is checked against our own keys, `yr1` and `yr2`, which
+`our-keys.test.ts` holds to the desktop's.
+
+The app's text says Kettu in about 580 strings. `node tools/yuyu/ios-strings.mjs` writes Yuyu
+Code into the string catalogs they come from, by the rules `brand-text.ts` applies to the
+desktop's language packs: Kettu as a word of its own becomes Yuyu Code (鱼鱼 Code in Chinese) and
+Kettu's site, contact address and repository become ours, while links, joined names, paths and
+header names keep theirs. Where an English key says Kettu, English gets a value of its own.
+Changing the text as the app looks it up, as the desktop does, would miss what the system looks
+up by itself (widgets, controls, Siri, Shortcuts) and what `String(localized:)` and
+`LocalizedStringResource` look up, which never calls `Bundle`'s public methods. So the catalogs
+are upstream's with the tool run over them, written again on every sync (see Syncing with Kettu);
+`--check` exits 1 while one still says Kettu. Around it:
+
+- Our own text goes in `YuyuCode/Resources/Yuyu.xcstrings` (the `Yuyu` table), which the tool and
+  syncs leave alone, such as the About page's line on what we changed since when.
+- Text written out in code (`Text(verbatim:)`, a name joined into a string) uses
+  `YuyuBrand.shownName`, `YuyuBrand.host` or `YuyuBrand.repository`.
+- `FoxMark` and the Live Activity's mark draw the fish from `YuyuFish.swift`.
+
+### The Android app
+
+`apps/android/yuyu-kit/src/main/kotlin/com/anzhiyu/yuyucode/kit/yuyu/YuyuBrand.kt` is the Android app's
+`brand.ts`: the application id `com.anzhiyu.yuyucode.android`, the `yuyu` scheme, the site, web
+app, relay, push gateway and downloads, the repository, and the OAuth clients `yuyu-android` and
+`yuyu-daemon`. Upstream's constants take their values from it; `app/build.gradle.kts`, the
+manifest's link hosts and schemes and the macrobenchmark's package carry the same ids written
+out, and so do the tests that check them and the pairing links in `pairing-codes.json`; the app's
+name comes with its text, below. The app namespace matches the application id. The shared `yuyu-kit`
+module uses `com.anzhiyu.yuyucode.kit`. Intent actions and the file provider's authority still
+follow the id. Navigation routes retain their old polymorphic tags. The region list's keys are ours
+too, as on iOS, and so is the app's version in `app/build.gradle.kts`, which a sync keeps.
+
+Links from outside the app arrive as `yuyu://…`, which `AppModel.handleIncomingUri` reads as
+upstream's `kettu://…`, the scheme the app's own links between its screens keep. The update check
+reads `https://yuyu-code-download.anzhiyu.com/android/latest.json`; while the download service has
+no such file, a check finds no update, and one the app runs by itself says nothing when it fails.
+`check-leaks.mjs` reads the app's and the kit's sources too, so an address of Kettu's that a sync
+brings into them shows there.
+
+The app's text says Kettu in about 1,500 strings. `node tools/yuyu/android-strings.mjs` writes
+Yuyu Code into them by the rules of `ios-strings.mjs`, in `YuyuStrings.kt` and in the resources'
+`strings.xml`. Upstream generates `YuyuStrings.kt` with `tools/l10n/generate.mjs` from the iOS
+app's catalogs and Android's own JSON files, then adds to it by hand, so those sources no longer
+give the file it ships; the tool reads the tables out of upstream's file, writes Yuyu Code into
+them and has upstream's generator write them again. They are written again on every sync (see
+Syncing with Kettu); `--check` exits 1 while one still says Kettu. Around it:
+
+- Text written out in Kotlin, outside the table, says Yuyu Code (鱼鱼 Code in Chinese) where
+  upstream's said Kettu, and a name on its own uses `YuyuBrand.shownName(...)`. The tool doesn't
+  see such text, so read what a sync brings in. The copyright line, `© 2026 Kettu`, stays, as on
+  iOS, and so do the demo workspace's made-up projects.
+- Our own text stays out of the table, such as About's line on what we changed since when
+  (`YuyuBasedOn.kt`).
+
+## Icons and pictures
+
+`tools/yuyu/brand/build.mjs` makes Yuyu Code's icons and pictures from the fish in
+`tools/yuyu/brand` (the logo and the 3D mascot) and writes them over the files upstream builds
+with `tools/brand`: the macOS, Windows and Linux icons, the selectable app icons (each the fish,
+and Settings shows no picker), the tray's images and the fish Settings draws for it
+(`src/shared/yuyu/tray-fish.ts`), the renderer's icon and mark, the web app's and the browser
+extension's icons, the onboarding's pictures and the disk image's backgrounds, on iOS the app
+icon, its alternates (each the fish, with no picker either), their previews and the onboarding's
+pictures, and on Android the launcher icon's layers, the older launcher icon and the notification
+icon at each density, the alternates and their previews (the fish again, with no picker), the
+store icon and the onboarding's pictures.
+
+```sh
+pnpm exec electron tools/yuyu/brand/build.mjs                # all of them
+pnpm exec electron tools/yuyu/brand/build.mjs --only=tray    # or icons, onboarding, dmg, ios, widgets, android
+```
+
+`.gitattributes` marks these files `merge=ours`, so a sync keeps ours, and `sync-upstream.mjs
+merge` lists those a release changes or adds. Run the build again when upstream changed what one
+shows, added one, or changed `tools/brand`.
+
+## Hosted web app
+
+Until the web client launches, `HOSTED_WEB_APP` in `src/shared/yuyu/features.ts` keeps the
+desktop pairing dialog on app pairing only and omits the web client from onboarding. Link
+parsing and the domain associations on mobile stay in place.
+
+## Marketplace publishing
+
+The account service grants publishing with a top-level `marketplace.publishing` boolean in
+`GET /api/v1/me`. Only an explicit `true` for the current sign-in enables it. A missing field,
+a failed read or a restart leaves it off until a successful check. Never persist the grant.
+The host reports it in `market.account` and `market.published` for the desktop and paired
+phones. A change refreshes the publishing tools and the host's Marketplace views.
+
+Main and the daemon enforce the grant in `src/main/yuyu/market.ts` for every caller, including
+agents and phones. Keep new publishing operations behind that gate when syncing upstream.
+While publishing is off, personal listings are empty and public browsing still works.
+
+## Update keys
+
+The app takes an update file, a list of download sources or a harness manifest only with an
+Ed25519 signature under a key in `src/main/update-keys.json`. `release` signs each release's
+update files, the daemon's install script and checksums, and the native plugins with their
+manifests; `sources` signs `sources.json`, and `harnesses` signs `harnesses.json` and
+`providers.json`, on the download host. Each has a `current` key and a `next` one. The app takes
+either, while a release is signed with `current` alone.
+
+Make the keys once, on the Mac that signs releases:
+
+```sh
+node tools/yuyu/update-keys.mjs
+```
+
+It writes six private keys to `~/.yuyu-code-keys/`, a PEM file each that only you can open. It
+prints the public keys alone, and keeps them there in `update-keys.json`, as the app's file of that
+name holds them. The folder appears only when it is complete, and no key is ever overwritten. Time
+Machine leaves the folder out, as it would copy the keys in plain text, and it is outside Desktop
+and Documents, which iCloud may sync. A folder named instead may not lie behind a link, where
+others can write, or where new folders inherit an access control list. Should a run be killed,
+delete the `.yuyu-code-keys.partial-` folder it may leave.
+
+- Before the public keys go into the app's `update-keys.json`, back the folder up encrypted, to a
+  drive that is not always connected:
+
+  ```sh
+  hdiutil create -srcfolder ~/.yuyu-code-keys -encryption AES-256 /Volumes/<drive>/yuyu-code-keys.dmg
+  ```
+
+  It asks for a password: keep that in a password manager, not in the keychain.
+
+- Open the backup once to check it. Then delete every PEM but `release-current.pem` from the Mac,
+  since a release needs no other.
+- Install the public keys in the checkout and rebuild the client before signing for the first
+  time. The signer checks the current release key in this file, and the client uses the keys
+  it was built with.
+
+  ```sh
+  cp ~/.yuyu-code-keys/update-keys.json src/main/update-keys.json && pnpm build
+  ```
+
+  Commit only the public table and use that commit to produce the release files you sign below.
+
+- A release takes the key's file from `release.mjs --key` (see [Releasing](#releasing)). To sign
+  files by hand, give the key to the one command that signs:
+
+  ```sh
+  (
+    set +x
+    UPDATE_SIGNING_KEY="$(cat ~/.yuyu-code-keys/release-current.pem)" \
+      node tools/workflow/sign-update-files.mjs release/latest*.yml release/install.sh \
+      release/yuyu-daemon-sha256sums.txt
+  )
+  ```
+
+  A shell that traces its commands (`set -x`) prints the key as it passes it on, so `set +x` stays
+  with the command. Never put a key in the repository, an `.env` file or a command's arguments. The
+  script writes only a `.sig` file beside each file and prints the names it signed.
+
+### Replacing a key
+
+When `release-current` is lost or leaked, `release-next` takes over:
+
+1. Copy `release-next.pem` from the backup into `~/.yuyu-code-keys/`, and replace the key:
+
+   ```sh
+   node tools/yuyu/update-keys.mjs --replace release-current
+   ```
+
+   The next key becomes `release-current.pem`, and a new `release-next.pem` is made. The folder as
+   it was stays beside it, named `.yuyu-code-keys.until-` followed by the time and a unique suffix.
+   If installing the new folder fails, the tool restores the old one or prints its exact path and
+   a recovery command. The other families' keys do not change, and those kept in the backup alone
+   stay there.
+
+2. Put the public keys into the app, commit them, and build the release from that commit:
+
+   ```sh
+   cp ~/.yuyu-code-keys/update-keys.json src/main/update-keys.json
+   ```
+
+3. Sign the release as above. The order matters: `sign-update-files.mjs` refuses a key that is not
+   `release.current` in its checkout. Installed apps take the release, since they know the key as
+   their `next`.
+4. Back up the new folder beside the old backup, which still has the other families' keys. Then
+   delete the `.until-` folder, and again every PEM but `release-current.pem`.
+
+The same goes for the other keys, each by its name:
+
+- `sources-current` and `harnesses-current`: the download host can sign with the old `next` key at
+  once, as installed apps take it already. The next release brings them the new pair.
+- A `next` key: `--replace release-next` makes a new one alone, and the next release, signed with
+  `current` as ever, brings it.
+
+An app that skips the release with a replaced key still takes the one after it, until the `release`
+key is replaced again: then it no longer knows either key. So leave time between the two.
+
+When both keys of a family are lost, replace its `next` key and then its `current` one, so that both
+are new, in the app's next release:
+
+- `release`: installed apps take no more updates, and people have to download that release from the
+  site.
+- `sources`: until people update, installed apps keep the list they have, or the built-in one.
+- `harnesses`: until people update, installed apps keep the versions and providers they have.
+
+A leaked key stays good in every installed app and daemon that knows it until that one updates, so
+release the replacement at once. When both `release` keys have leaked, updates can no longer be
+trusted: ask people to download from the site.

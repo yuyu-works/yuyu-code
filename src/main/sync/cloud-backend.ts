@@ -14,6 +14,7 @@ import {
   type SyncRemoteStatus,
   type SyncStorageBackend,
 } from '@shared/config-sync'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 const DEFAULT_TIMEOUT_MS = 30_000
 
@@ -46,7 +47,7 @@ export class SyncBackendError extends Error {
   }
 }
 
-export interface KettuCloudSyncBackendOptions {
+export interface YuyuCloudSyncBackendOptions {
   /** 可选自定义后端 ID（默认 `'kettu-cloud'`；自建 Relay 使用 `'own-relay'`）。 */
   id?: string
   /** 账号服务基地址，默认 `https://www.kettu.sh`。 */
@@ -113,13 +114,13 @@ function toFetchBody(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   return copy
 }
 
-export class KettuCloudSyncBackend implements SyncStorageBackend {
+export class YuyuCloudSyncBackend implements SyncStorageBackend {
   readonly id: string
   private readonly syncBaseUrl: string
   private readonly fetchImpl: typeof fetch
   private readonly timeoutMs: number
 
-  constructor(private readonly options: KettuCloudSyncBackendOptions) {
+  constructor(private readonly options: YuyuCloudSyncBackendOptions) {
     this.id = options.id ?? 'kettu-cloud'
     if (options.syncBaseUrl) {
       this.syncBaseUrl = options.syncBaseUrl.replace(/\/+$/, '')
@@ -141,7 +142,7 @@ export class KettuCloudSyncBackend implements SyncStorageBackend {
   ): Promise<Response> {
     const token = await this.options.getAccessToken()
     if (!token) {
-      throw new SyncBackendError('unauthorized', 'Missing Kettu account access token', {
+      throw new SyncBackendError('unauthorized', `Missing ${PRODUCT_NAME} account access token`, {
         status: 401,
       })
     }

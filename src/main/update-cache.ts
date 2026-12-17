@@ -4,6 +4,7 @@ import { readdir, readFile, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Platform } from '@shared/platform'
+import { UPDATER_CACHE_FOLDER } from '@shared/yuyu/brand'
 import type { Logger } from './log'
 import {
   cleanupStaleParts,
@@ -12,12 +13,13 @@ import {
 } from './update-range-resume'
 import { compareVersions } from './update-state'
 
-const UPDATER_CACHE_DIR_NAME = 'kettu-updater'
+const UPDATER_CACHE_DIR_NAME = UPDATER_CACHE_FOLDER
 // Matches versioned desktop installer filenames such as Kettu-0.1.49-x64-setup.exe,
 // Kettu-0.1.49-beta.1-x64-setup.exe, Kettu-0.1.49-arm64-mac.zip, and Kettu-0.1.49-arm64.dmg.
+// yuyu: and ours, such as Yuyu-Code-0.1.49-arm64.dmg (electron-builder.yml).
 const VERSION_BEFORE_ARTIFACT_SUFFIX =
-  /Kettu-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)*?)-(?:x64|arm64|ia32|universal|amd64|setup|mac)(?=[-.]|$)/
-const VERSION_IN_FILENAME = /Kettu-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-/
+  /(?:Kettu|Yuyu-Code)-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)*?)-(?:x64|arm64|ia32|universal|amd64|setup|mac)(?=[-.]|$)/
+const VERSION_IN_FILENAME = /(?:Kettu|Yuyu-Code)-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-/
 
 /** 返回当前平台下 electron-updater 使用的缓存目录。 */
 export function updaterCacheDir(

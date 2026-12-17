@@ -239,6 +239,7 @@ export interface ProviderPresetsState {
   pricesAsOf: string
   source: 'bundled' | 'cached'
   presets: readonly ProviderPreset[]
+  sponsoredHidden?: readonly string[] // yuyu: ids `presets` leaves out while sponsored ones are off
 }
 
 /** A configured model provider on one host, safe to expose to clients. */

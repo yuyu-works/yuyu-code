@@ -1,6 +1,7 @@
 // An agent's extension tools reach the host's ThemeStore through whoever keeps the themes folder,
 // the desktop app's main process or the daemon.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { HostThemeSummary, ThemeCallAnswer } from '@shared/host-control'
 import { LISTING_ID } from '@shared/market-publish'
 import {
@@ -56,7 +57,7 @@ export async function answerThemeCall(call: unknown, owner: ThemeOwner): Promise
       const list: HostThemeSummary[] = [
         {
           id: BUILTIN_THEME_ID,
-          name: 'Kettu',
+          name: PRODUCT_NAME,
           active: chosen === BUILTIN_THEME_ID,
           source: 'builtin',
         },

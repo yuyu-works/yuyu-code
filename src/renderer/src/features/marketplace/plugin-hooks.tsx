@@ -3,7 +3,7 @@
 
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { InstalledKettuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
+import type { InstalledYuyuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
 import { pluginItem } from '@shared/plugins'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
@@ -24,7 +24,7 @@ interface Waiting {
   plan: PluginPlan
   meta: PluginMeta
   scope: HostScope
-  onInstalled?: (plugin: InstalledKettuPlugin) => void
+  onInstalled?: (plugin: InstalledYuyuPlugin) => void
 }
 
 /**
@@ -42,7 +42,7 @@ export function usePluginInstall(): PluginInstall {
     options: {
       scope?: HostScope
       meta?: PluginMeta
-      onInstalled?: (plugin: InstalledKettuPlugin) => void
+      onInstalled?: (plugin: InstalledYuyuPlugin) => void
     } = {},
   ): Promise<boolean> => {
     const targetScope = options.scope ?? defaultScope
@@ -93,13 +93,13 @@ export function useSourceReading(source: PluginSource): boolean {
 }
 
 /** The plugins installed on this host; null until it has answered. */
-export function useInstalledPlugins(): InstalledKettuPlugin[] | null {
+export function useInstalledPlugins(): InstalledYuyuPlugin[] | null {
   const { useMarketplaceStore } = useHostScope()
   return useMarketplaceStore((s) => s.plugins)
 }
 
 /** The plugin installed from a listing of the Kettu Marketplace, if there is one. */
-export function usePluginOfListing(listingId: string | null): InstalledKettuPlugin | null {
+export function usePluginOfListing(listingId: string | null): InstalledYuyuPlugin | null {
   const plugins = useInstalledPlugins()
   if (!listingId) return null
   return (
@@ -109,7 +109,7 @@ export function usePluginOfListing(listingId: string | null): InstalledKettuPlug
 }
 
 /** Who a plugin comes from: its listing's publisher, a repository's owner, or its author. */
-export function usePluginPublisher(): (plugin: InstalledKettuPlugin) => string {
+export function usePluginPublisher(): (plugin: InstalledYuyuPlugin) => string {
   const { t } = useTranslation('marketplace')
   return (plugin) => {
     const { source } = plugin
@@ -129,7 +129,7 @@ export function openPlugin(id: string, tab: MarketplaceTab): void {
 }
 
 /** The plugin an item of the skills or servers Kettu keeps came with, by the item's kept id. */
-export function usePluginOfItem(id: string): { plugin: InstalledKettuPlugin | null } | null {
+export function usePluginOfItem(id: string): { plugin: InstalledYuyuPlugin | null } | null {
   const plugins = useInstalledPlugins()
   const item = pluginItem(id)
   if (!item) return null

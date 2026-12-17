@@ -1,10 +1,12 @@
 // The `kettu` command line: one command, `--help` and `--version`, anything else a usage error.
 
+import { CLOUD_SYNC, PRO_RELAY } from '@shared/yuyu/features'
 import { parseArgs } from 'node:util'
 import {
   CONFIG_SYNC_CORE_DOMAINS,
   CONFIG_SYNC_OPTIONAL_KEYS,
   type ConfigSyncDomainKey,
+  OFFICIAL_SYNC_BACKEND_ID,
 } from '@shared/config-sync'
 import type { LogLevel } from '@shared/log/process-log'
 import {
@@ -25,6 +27,7 @@ import { isRelayHostId, isRelayRoutingMode, type RelayRoutingMode } from '@share
 import type { ReportExtra, ReportRangeName } from '@shared/report'
 import { checkCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import type { UpdateChannel } from '@shared/updates'
+import { ACCOUNT_URL, CLI_NAME } from '@shared/yuyu/brand'
 import { ADDRESS_PROBLEM, PORT_PROBLEM } from './control'
 import { LOG_LEVELS } from './logs'
 
@@ -171,9 +174,9 @@ Commands:
   relay list                   List routing mode, slot order, cloud pools and saved self-hosted relays
   relay add <link> [--name <n>] Check and add a self-hosted relay (up to 8 saved, 5 enabled)
   relay remove <id|url>        Remove a saved self-hosted relay and purge its access key
-  relay enable <target>        Enable official (Quality Pool), community (Sponsor Pool), or a saved self-hosted relay (by id or url)
-  relay disable <target>       Disable official (Quality Pool), community (Sponsor Pool), or a saved self-hosted relay (by id or url)
-  relay order <targets...>     Set relay priority slot order (e.g. own:home official community)
+  relay enable <target>        Enable ${PRO_RELAY ? 'official, community,' : 'community'} or a saved self-hosted relay (by id or url)
+  relay disable <target>       Disable ${PRO_RELAY ? 'official, community,' : 'community'} or a saved self-hosted relay (by id or url)
+  relay order <targets...>     Set relay priority slot order (e.g. own:home ${PRO_RELAY ? 'official ' : ''}community)
   relay mode <priority|auto>   Set host relay routing mode (priority failover or auto latency)
   relay use <link>             Check your own relay from the link it printed, then enable it
   relay kettu [on|off]         Enable or disable the Kettu relay
@@ -201,7 +204,9 @@ Commands:
   mcp on|off                   Enable or disable Kettu's built-in MCP for external local agents
   mcp http on|off              Enable or disable the local Streamable HTTP MCP endpoint
   mcp port <port|auto>         Set the local HTTP MCP port (1024-65535, or auto for random)
-  mcp rotate-token             Rotate the bearer token for the local HTTP MCP endpoint
+  mcp rotate-token             Rotate the bearer token for the local HTTP MCP endpoint${
+    CLOUD_SYNC
+      ? `
   sync [status]                Show E2EE cloud sync status, backend, quota and domains
   sync init                    Create a new 256-bit E2EE master key and run initial sync
   sync restore <code>          Restore an existing E2EE master key from a recovery code
@@ -212,7 +217,9 @@ Commands:
   sync backend <id>            Switch sync backend (kettu-cloud, own-relay, or plugin id)
   sync auto-trust on|off       Auto-approve paired device key handoff over Noise
   sync gate on|off             Require explicit approval for synced executable assets
-  sync reset --yes             Reset the encrypted remote sync vault and increment generation
+  sync reset --yes             Reset the encrypted remote sync vault and increment generation`
+      : ''
+  }
 
 Options:
   --debug                      With run or restart: open the daemon's and its hosts' Node.js
@@ -220,8 +227,12 @@ Options:
                                so any program on this computer can run code in the daemon
   -y, --yes                    kettu pair: approve the device for this one-time code without asking;
                                kettu direct port: change the port without asking;
-                               kettu restart / update: skip active terminal and background process confirmation;
-                               kettu sync reset: confirm wiping the remote encrypted sync vault
+                               kettu restart / update: skip active terminal and background process confirmation${
+                                 CLOUD_SYNC
+                                   ? `;
+                               kettu sync reset: confirm wiping the remote encrypted sync vault`
+                                   : ''
+                               }
   --force                      kettu restart / update: restart without prompting even when built-in
                                terminals or Linux kettu.service cgroup background processes run
   --beta                       kettu update: update from the beta channel (shorthand for --channel beta)
@@ -248,14 +259,18 @@ Options:
   -f, --follow                 kettu logs: keep showing new records
   --name <name>                kettu relay add: optional label for the self-hosted relay
   --no-proxy <list>            kettu proxy set: comma-separated hosts/CIDRs that bypass the proxy
-  --mode <mode>                kettu proxy set: proxy mode (custom, environment or off)
-  --accept-reset               kettu sync now: accept a newer remote vault generation after a vault reset
+  --mode <mode>                kettu proxy set: proxy mode (custom, environment or off)${
+    CLOUD_SYNC
+      ? `
+  --accept-reset               kettu sync now: accept a newer remote vault generation after a vault reset`
+      : ''
+  }
   -h, --help                   Show this help
   --version                    Show the version
 
 Environment:
   KETTU_DAEMON_DATA            The data folder to use instead of the default
-  KETTU_ACCOUNT_URL            The account service to sign in to instead of https://www.kettu.sh
+  KETTU_ACCOUNT_URL            The account service to sign in to instead of ${ACCOUNT_URL}
   KETTU_DIRECT_PORT            The port for direct connections, applied at every start; without
                                it the first start picks one at random and keeps it
   KETTU_RELAY_LINK             The link your own relay printed, checked and used at every start
@@ -397,6 +412,9 @@ export function parseCommand(argv: readonly string[]): Command {
       given.set(name, { raw: token.rawName, value: token.value })
     }
   }
+  if (!CLOUD_SYNC && words[0] === 'sync') {
+    return { kind: 'usage', message: 'Cloud sync is not available in this version' }
+  }
   if (given.has('help')) return words[0] === 'proxy' ? { kind: 'proxy-help' } : { kind: 'help' }
   if (given.has('version')) return { kind: 'version' }
 
@@ -422,7 +440,7 @@ export function parseCommand(argv: readonly string[]): Command {
   ) {
     return {
       kind: 'usage',
-      message: `${quote(yesOption.raw)} is only for kettu pair, kettu direct port, kettu restart, kettu update and kettu sync reset`,
+      message: `${quote(yesOption.raw)} is only for kettu pair, kettu direct port, kettu restart and kettu update${CLOUD_SYNC ? ' or kettu sync reset' : ''}`,
     }
   }
   if (force && command.kind !== 'restart' && command.kind !== 'update') {
@@ -689,21 +707,23 @@ function parseWords(words: string[], yes: boolean): Command {
         return extra(2) ?? { kind: 'relay-remove', target: rest[1] }
       }
       if (rest[0] === 'enable' || rest[0] === 'disable') {
-        if (rest[1] === undefined) {
+        if (rest[1] === undefined || (!PRO_RELAY && rest[1].trim().toLowerCase() === 'official')) {
           return {
             kind: 'usage',
-            message: `Name the relay to ${rest[0]} (official, community, or a self-hosted id/URL)`,
+            message: `Name the relay to ${rest[0]} (${PRO_RELAY ? 'official, community,' : 'community'} or a self-hosted id/URL)`,
           }
         }
         return extra(2) ?? { kind: 'relay-toggle', target: rest[1], enabled: rest[0] === 'enable' }
       }
       if (rest[0] === 'order') {
         const targets = rest.slice(1)
-        if (targets.length === 0) {
+        if (
+          targets.length === 0 ||
+          (!PRO_RELAY && targets.some((target) => target.trim().toLowerCase() === 'official'))
+        ) {
           return {
             kind: 'usage',
-            message:
-              'Name one or more relay slots in priority order (e.g. own:home official community)',
+            message: `Name one or more relay slots in priority order (e.g. own:home ${PRO_RELAY ? 'official ' : ''}community)`,
           }
         }
         return { kind: 'relay-order', targets }
@@ -720,7 +740,8 @@ function parseWords(words: string[], yes: boolean): Command {
         }
         return extra(2) ?? { kind: 'relay-mode', mode: rest[1] }
       }
-      if (rest[0] === 'kettu') {
+      // The help says `relay yuyu`, as our command is named; Kettu's word still works.
+      if (rest[0] === 'kettu' || rest[0] === CLI_NAME) {
         if (rest[1] === undefined || rest[1] === 'on') {
           return extra(rest[1] ? 2 : 1) ?? { kind: 'relay-set', official: true }
         }
@@ -948,7 +969,9 @@ function parseSync(rest: string[], yes: boolean): Command {
       return { kind: 'usage', message: 'Name a backend id (kettu-cloud, own-relay, or plugin id)' }
     }
     if (arg2 !== undefined) return { kind: 'usage', message: `Unexpected argument ${quote(arg2)}` }
-    return { kind: 'sync-set-backend', backendId: arg1 }
+    // yuyu: the help calls the account's back end yuyu-cloud; its id stays kettu-cloud
+    const backendId = arg1 === `${CLI_NAME}-cloud` ? OFFICIAL_SYNC_BACKEND_ID : arg1
+    return { kind: 'sync-set-backend', backendId }
   }
   if (action === 'domain') {
     if (arg1 === undefined) {

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { AlertCircleIcon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
@@ -21,6 +22,7 @@ export function FailedRow({
   detail,
   error,
   onRetry,
+  switchAction,
   missingCopy,
   harness,
   report,
@@ -30,6 +32,7 @@ export function FailedRow({
   detail?: string
   error: string | null
   onRetry?: () => void
+  switchAction?: ReactNode
   missingCopy: MissingCopy | null
   /** The agent's status when the failure came from its harness, whose page fixes it. */
   harness: { status: AgentStatus; hostId: string | null } | null
@@ -62,6 +65,7 @@ export function FailedRow({
       actions={
         <>
           {fix}
+          {switchAction}
           {onRetry && (
             <TrayButton variant={fix ? 'quiet' : 'ink'} onClick={onRetry}>
               {t('common:actions.retry')}
@@ -93,6 +97,7 @@ export function AccountMovedRow({
   message,
   error,
   onRetry,
+  switchAction,
   onOpen,
 }: {
   agent: string
@@ -101,6 +106,7 @@ export function AccountMovedRow({
   message: string
   error: string | null
   onRetry?: () => void
+  switchAction?: ReactNode
   onOpen: () => void
 }) {
   const { t } = useTranslation(['session', 'common'])
@@ -116,6 +122,7 @@ export function AccountMovedRow({
       hint={`${title} · ${error ?? message}`}
       actions={
         <>
+          {switchAction}
           {onRetry && (
             <TrayButton variant="ghost" onClick={onRetry}>
               {t('common:actions.retry')}
@@ -137,6 +144,7 @@ export function SignInRow({
   credentialExpired = false,
   error,
   onRetry,
+  switchAction,
   onSignIn,
 }: {
   agent: string
@@ -146,6 +154,7 @@ export function SignInRow({
   credentialExpired?: boolean
   error: string | null
   onRetry?: () => void
+  switchAction?: ReactNode
   onSignIn: () => void
 }) {
   const { t } = useTranslation(['session', 'common'])
@@ -167,6 +176,7 @@ export function SignInRow({
       error={error}
       actions={
         <>
+          {switchAction}
           {onRetry && (
             <TrayButton variant="ghost" onClick={onRetry}>
               {t('common:actions.retry')}

@@ -14,6 +14,7 @@ import { documentType } from './document'
 import { imageInfo } from '@shared/image-info'
 import { sheetType } from './sheet'
 import { slidesType } from './slides'
+import { brandTypeText } from '@shared/yuyu/brand-text' // yuyu: ours
 
 /** A version's files as a type checks them: all its paths, its content's text, what changed. */
 export interface ContentDraft {
@@ -56,7 +57,10 @@ export interface TypePackage {
   exports: readonly ArtifactExportFormat[]
 }
 
-export const BUILT_IN_TYPES: readonly TypePackage[] = [documentType, slidesType, sheetType]
+// yuyu: what agents read about each type says Yuyu Code
+export const BUILT_IN_TYPES: readonly TypePackage[] = [documentType, slidesType, sheetType].map(
+  brandTypeText,
+)
 
 /** The content of a typed artifact does not fit its format; `problems` says where and why. */
 export class ContentError extends Error {

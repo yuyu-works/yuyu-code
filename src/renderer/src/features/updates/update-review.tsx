@@ -1,3 +1,4 @@
+import { appName } from '@renderer/lib/yuyu-name'
 import type { ReactNode } from 'react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -7,6 +8,7 @@ import { Button } from '@renderer/components/ui/button'
 import { PopoverTitle } from '@renderer/components/ui/popover'
 import { RingSpinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
+import { updatesDisabledByBuild } from '@renderer/lib/yuyu-updates'
 import {
   dismissBrowserExtensionUpdate,
   openBrowserExtensionUpdateDialog,
@@ -52,7 +54,7 @@ export function UpdateReview({ items, batch }: { items: UpdateItem[]; batch: Bat
         <PopoverTitle className="flex-1 text-control leading-4 font-semibold">
           {t('review.title')}
         </PopoverTitle>
-        {latest ? (
+        {updatesDisabledByBuild ? null : latest ? (
           <button
             type="button"
             onClick={() =>
@@ -91,7 +93,7 @@ export function UpdateReview({ items, batch }: { items: UpdateItem[]; batch: Bat
         {app?.kind === 'app' && (
           <Row
             agentId={null}
-            name="Kettu"
+            name={appName()}
             versions={appVersions(app.notice, current)}
             note={appUpdateText(app.notice).rowNote}
             action={<AppAction notice={app.notice} />}

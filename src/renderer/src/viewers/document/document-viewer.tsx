@@ -43,7 +43,7 @@ import type { ViewerConfig, ViewerView } from '@shared/artifact-types'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
-import { kettuCodeTheme } from '@renderer/features/session/markdown/kettu-code-theme'
+import { yuyuCodeTheme } from '@renderer/features/session/markdown/yuyu-code-theme'
 import { cn } from '@renderer/lib/utils'
 import { markReady, readSection, settled } from '../common/boot'
 import { drawMark } from './agent-cursor'
@@ -121,14 +121,14 @@ const CALLOUT_ICONS: Record<CalloutKind, IconSvgElement> = {
   caution: AlertDiamondIcon,
 }
 
-const codePlugin = createCodePlugin({ themes: [kettuCodeTheme('light'), kettuCodeTheme('dark')] })
+const codePlugin = createCodePlugin({ themes: [yuyuCodeTheme('light'), yuyuCodeTheme('dark')] })
 type Language = Parameters<typeof codePlugin.highlight>[0]['language']
 const highlight: Highlight = (code, language, done) =>
   codePlugin.highlight(
     {
       code,
       language: language as Language,
-      themes: [kettuCodeTheme('light'), kettuCodeTheme('dark')],
+      themes: [yuyuCodeTheme('light'), yuyuCodeTheme('dark')],
     },
     () => done(),
   ) as ReturnType<Highlight>

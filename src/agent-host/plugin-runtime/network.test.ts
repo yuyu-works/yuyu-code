@@ -71,7 +71,7 @@ describe('network.fetch', () => {
     })
     expect(sent[0]).toMatchObject({ method: 'GET', body: null })
     expect(sent[0]!.url.href).toBe('https://api.example.com/v1/items?limit=2')
-    expect(sent[0]!.headers).toEqual({ 'user-agent': 'Kettu', 'accept-encoding': 'identity' })
+    expect(sent[0]!.headers).toEqual({ 'user-agent': 'Yuyu-Code', 'accept-encoding': 'identity' }) // yuyu: ours
     await run('https://a.b.cdn.example.org/x.js')
     expect(sent).toHaveLength(2)
   })
@@ -211,7 +211,7 @@ describe('network.fetch', () => {
     })
     expect(sent[1]).toMatchObject({ method: 'PROPFIND', body: propfindBody })
     expect(sent[1]!.headers).toEqual({
-      'user-agent': 'Kettu',
+      'user-agent': 'Yuyu-Code', // yuyu: ours
       'accept-encoding': 'identity',
       depth: '1',
       'content-type': 'application/xml; charset=utf-8',
@@ -241,7 +241,7 @@ describe('network.fetch', () => {
     ]) {
       await expect(
         run('https://api.example.com/dav/vault/', { method: 'PROPFIND', headers }),
-      ).rejects.toThrow(/is set by Kettu/)
+      ).rejects.toThrow(/is set by Yuyu Code/)
     }
 
     // 未授权域名与私网/回环/保留内部地址在 MKCOL 与 PROPFIND 下均应被拦截。

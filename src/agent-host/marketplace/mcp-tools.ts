@@ -45,6 +45,7 @@ import type {
   McpCheckSummary,
   McpSwitchItem,
 } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Caller } from '../artifacts/tools'
 import { importedServer } from './mcp-config'
 import { parseMcpPaste } from './mcp-paste'
@@ -413,13 +414,12 @@ const ERROR_WORDS: Record<Extract<McpCheck, { state: 'error' }>['reason'], strin
   exited: 'its process exited',
   timeout: 'it did not answer in time',
   http: 'its server answered with an HTTP error',
-  'cannot-connect': 'Kettu could not connect to it',
+  'cannot-connect': `${PRODUCT_NAME} could not connect to it`,
   'missing-variable': 'an environment variable it references is not set',
 }
 
 /** How a held tool reads to an agent: what it waits for and where. */
-const HELD_WORDS =
-  "held back until the user accepts the change on the server's page in Kettu's Marketplace"
+const HELD_WORDS = `held back until the user accepts the change on the server's page in ${PRODUCT_NAME}'s Marketplace`
 
 function checkText(check: McpCheck | null, mask: (text: string) => string): string {
   if (check === null) return 'not checked yet'
@@ -554,7 +554,7 @@ export class McpTools {
     const server = servers.find((s) => s.id === given) ?? servers.find((s) => s.name === given)
     if (!server) {
       throw new Refusal(
-        `There is no MCP server ${given} in Kettu's library on this computer. Call ` +
+        `There is no MCP server ${given} in ${PRODUCT_NAME}'s library on this computer. Call ` +
           `${LIST_MCP_SERVERS} for their names.`,
       )
     }
@@ -585,7 +585,7 @@ export class McpTools {
         ? `remote (${server.spec.transport})${server.spec.oauth ? ', signs in with OAuth' : ''}`
         : runOf(server).mode === 'agent'
           ? 'a command each agent runs itself'
-          : 'a command Kettu runs'
+          : `a command ${PRODUCT_NAME} runs`
     const projects = server.projects
       ? `${server.projects.mode === 'only' ? 'only in' : 'every project except'} ${
           server.projects.paths.join(', ') || 'none'
@@ -621,11 +621,13 @@ export class McpTools {
   private list(): CallToolResult {
     const servers = this.deps.servers()
     if (servers.length === 0) {
-      return reply("Kettu's MCP library on this computer has no servers.", { servers: [] })
+      return reply(`${PRODUCT_NAME}'s MCP library on this computer has no servers.`, {
+        servers: [],
+      })
     }
     const lines = servers.map((server) => this.describe(server))
     return reply(
-      `${servers.length} MCP server${servers.length === 1 ? '' : 's'} in Kettu's library on this computer:\n` +
+      `${servers.length} MCP server${servers.length === 1 ? '' : 's'} in ${PRODUCT_NAME}'s library on this computer:\n` +
         lines.map((l) => l.line).join('\n'),
       { servers: lines.map((l) => l.data) },
     )
@@ -668,7 +670,7 @@ export class McpTools {
                 `- ${tool.name}${tool.off ? ' (off)' : ''}${tool.held ? ` (${tool.change === 'added' ? 'new' : 'changed'}, ${HELD_WORDS})` : ''}${tool.tags.length ? ` [${tool.tags.join(', ')}]` : ''}: ${tool.summary}`,
             )
             .join('\n')}`
-        : 'Kettu has not listed its tools yet; check_mcp_server lists them.',
+        : `${PRODUCT_NAME} has not listed its tools yet; check_mcp_server lists them.`,
       calls.length
         ? `Failed calls, newest first:\n${calls
             .map(
@@ -903,8 +905,8 @@ export class McpTools {
           : ''
         return {
           text:
-            `The user pressed Add. ${added.name} is in Kettu's library for ` +
-            `${this.agentsText(added.agents)}, and Kettu checks it now; ${CHECK_MCP_SERVER} gives ` +
+            `The user pressed Add. ${added.name} is in ${PRODUCT_NAME}'s library for ` +
+            `${this.agentsText(added.agents)}, and ${PRODUCT_NAME} checks it now; ${CHECK_MCP_SERVER} gives ` +
             `the outcome. Agents get it in their next session.${keys}`,
           data: { server: added.id, name: added.name },
         }
@@ -950,7 +952,7 @@ export class McpTools {
         const path = await this.deps.project(given)
         if (path === null) {
           throw new Refusal(
-            `Nothing was done: ${given} is not one of Kettu's projects on this computer.`,
+            `Nothing was done: ${given} is not one of ${PRODUCT_NAME}'s projects on this computer.`,
           )
         }
         target = { kind: 'project', path }
@@ -960,7 +962,7 @@ export class McpTools {
         const tools = this.deps.insight(base.id)?.tools ?? null
         if (tools === null) {
           throw new Refusal(
-            `Kettu has not listed the tools of ${base.name} yet. Call ${CHECK_MCP_SERVER} first.`,
+            `${PRODUCT_NAME} has not listed the tools of ${base.name} yet. Call ${CHECK_MCP_SERVER} first.`,
           )
         }
         const found = tools.find((t) => t.name === tool)
@@ -1083,7 +1085,7 @@ export class McpTools {
     } catch (error) {
       const message = (error as Error).message
       this.deps.settle(sessionId, entryId, { kind: 'failed', message })
-      throw new Refusal(`The user approved, but Kettu could not do it: ${message}`)
+      throw new Refusal(`The user approved, but ${PRODUCT_NAME} could not do it: ${message}`)
     }
   }
 
@@ -1117,7 +1119,7 @@ export class McpTools {
 function stillWaiting(job: CardJob): CallToolResult {
   const tool = job.action === 'add' ? ADD_MCP_SERVER : SWITCH_MCP_SERVERS
   const text = job.confirmed
-    ? `The user approved and Kettu is doing it. Call ${tool} again with the same arguments for the outcome.`
+    ? `The user approved and ${PRODUCT_NAME} is doing it. Call ${tool} again with the same arguments for the outcome.`
     : `The user has not answered the card to ${job.what} yet, and nothing was done. Call ${tool} again with the same arguments to keep waiting on the same card; it shows no second one.`
   return reply(text, { waiting: true, confirmed: job.confirmed })
 }

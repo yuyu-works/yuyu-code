@@ -3,13 +3,18 @@
 // agent host, takes each other host's session on a port of its own, and relays a pairing's
 // progress to whoever opened Add device or Add host.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { randomBytes } from 'node:crypto'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { BrowserWindow, MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
+import { maskedAccount, type DaemonRetry } from './daemon-retry'
+import { DAEMON_GRANT_TIMEOUT_MS, PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
 import type { DaemonDelegationMode } from '@shared/account-api'
 import type {
   AdminAnswer,
-  DelegateDaemonAnswer,
+  DaemonGrantAnswer,
+  DaemonTarget,
   HostToMain,
   MainToRemoteHost,
   RemoteHostStatus,
@@ -40,12 +45,15 @@ import {
   type ReverseHost,
 } from '@shared/remote/discovery'
 import {
+  deviceId,
+  normalizeDeviceName,
   parsePortDevice,
   type NewDevice,
   type PairedDevice,
   type PortDevice,
 } from '@shared/remote/device'
 import {
+  foldedHost,
   parseClientRelayNodes,
   parseHostPairingState,
   parseHostStatus,
@@ -58,14 +66,18 @@ import {
   type SshManageAction,
   type SshManageResult,
 } from '@shared/remote/hosts'
-import { isPairingState, type PairingState } from '@shared/remote/pairing'
+import { parsePairingLink, isPairingState, type PairingState } from '@shared/remote/pairing'
 import {
   parseJoined,
   type HostAdminEvent,
   type JoinedDevice,
   type JoinedVia,
 } from '@shared/remote/host-admin'
-import type { DirectAddress, WelcomeDaemonClientInfo } from '@shared/remote/protocol'
+import {
+  ACCOUNT_ATTACH_FEATURE,
+  parseWelcomeDaemon,
+  type DirectAddress,
+} from '@shared/remote/protocol'
 import type {
   AddOwnRelayInput,
   OwnRelayCheck,
@@ -226,13 +238,18 @@ export interface RemoteHostDeps {
   }): MessagePortMain | null
   /** Answers an owner's call beyond its sessions, which a device made through the remote host. */
   admin?(deviceId: unknown, method: unknown, params: unknown): Promise<AdminAnswer>
-  /** 以当前登录账号为未登录的 daemon 代签发独立凭证。 */
-  delegateDaemon?(
-    clientInfo: WelcomeDaemonClientInfo,
+  daemonLogin?(): number | null
+  daemonEmail?(): string | undefined
+  grantDaemon?(
+    target: DaemonTarget,
     mode: DaemonDelegationMode,
-  ): Promise<DelegateDaemonAnswer>
-  /** 撤销已代签发但未成功挂载的 daemon 凭证。 */
-  revokeDaemon?(refreshToken: string): Promise<void>
+    connected: () => Promise<boolean>,
+    retry?: DaemonRetry,
+    options?: {
+      deadline: number
+      confirm?: (reason: 'request_revoked' | 'request_expired') => Promise<boolean>
+    },
+  ): Promise<DaemonGrantAnswer>
   /** 触发账号状态与设备额度刷新。 */
   accountCheck?(): void
   /** The state or the report changed, for Settings and the tray. */
@@ -348,6 +365,27 @@ export class RemoteHost {
   private nextCode = 1
   private readonly hostPairings = new Map<number, HostPairingListener>()
   private nextPair = 1
+  private readonly daemonPairs = new Map<
+    number,
+    {
+      epoch: number | null
+      publicKey: string | null
+      active: () => boolean
+      retry?: DaemonRetry
+      claimed?: boolean
+    }
+  >()
+  private readonly reapprovals = new Map<
+    number,
+    {
+      id: string
+      answer(approve: boolean): void
+    }
+  >()
+  private daemonLoginOn: number | null = null
+  private epoch = 0
+  private lastGrant = 0
+  private processGeneration = 0
   private readonly requests = new Map<number, (message: RemoteHostToMain | null) => void>()
   private nextRequest = 1
   /** The device files while the remote host does not serve devices, which leaves them alone. */
@@ -462,7 +500,14 @@ export class RemoteHost {
   /** Forgets a device and ends its sessions; false when it could not. */
   removeDevice(id: string): Promise<boolean> {
     return this.withDevices(
-      () => this.toServer({ type: 'remote-host:remove-device', id }),
+      async () => {
+        const reply = await this.request((requestId) => ({
+          type: 'remote-host:remove-device',
+          requestId,
+          id,
+        }))
+        return reply?.type === 'remote-host:device-removed' && reply.removed === true
+      },
       (stored) => stored.remove(id),
     )
   }
@@ -767,11 +812,21 @@ export class RemoteHost {
     }
   }
 
-  /** Tells the process when the account this computer is signed in to changed; each start reads it. */
+  // Also invalidate pending calls on a same-user login or a cloud off/on cycle.
   accountChanged(): void {
-    const account = this.deps.account?.() ?? null
-    if (account === this.accountOn) return
-    if (this.host?.post({ type: 'remote-host:account', account })) this.accountOn = account
+    const account = this.account
+    const login = this.deps.daemonLogin?.() ?? null
+    if (account === this.accountOn && login === this.daemonLoginOn) return
+    this.accountOn = account
+    this.daemonLoginOn = login
+    this.epoch++
+    for (const pending of this.reapprovals.values()) pending.answer(false)
+    this.host?.post({ type: 'remote-host:account', account, daemonEpoch: this.daemonEpoch })
+  }
+
+  get daemonEpoch(): number | null {
+    if (!this.account || this.deps.daemonLogin?.() == null) return null
+    return this.epoch
   }
 
   /** The account this computer is signed in to, as the running process knows it. */
@@ -856,8 +911,9 @@ export class RemoteHost {
     model: string,
     listener: HostPairingListener,
     group?: PairGroup,
+    active: () => boolean = () => true,
   ): Promise<number | null> {
-    if (!(await this.loadDevice())) return null
+    if (!active() || !(await this.loadDevice()) || !active()) return null
     const pairId = this.nextPair++
     this.hostPairings.set(pairId, listener)
     await this.deps.relayTokenReady?.()
@@ -870,7 +926,7 @@ export class RemoteHost {
       model,
       ...(group ? { group } : {}),
     }
-    if (!this.host?.post(message)) {
+    if (!active() || !this.host?.post(message)) {
       this.finishPairing(pairId, { state: 'failed', reason: 'unreachable' })
     }
     return pairId
@@ -1173,14 +1229,26 @@ export class RemoteHost {
     model: string,
     listener: HostPairingListener,
     hostId?: string,
+    active: () => boolean = () => true,
+    retry?: DaemonRetry,
   ): Promise<number | null> {
-    if (!(await this.loadDevice())) return null
+    const epoch = this.daemonEpoch
+    const payload = parsePairingLink(link)
+    if (!active() || !(await this.loadDevice()) || !active()) return null
     const pairId = this.nextPair++
+    if (payload)
+      this.daemonPairs.set(pairId, {
+        epoch,
+        publicKey: Buffer.from(payload.hostKey).toString('base64'),
+        retry: hostId === undefined ? retry : undefined,
+        active,
+      })
     this.hostPairings.set(pairId, listener)
     await this.deps.relayTokenReady?.()
     await this.reconcile()
     if (!this.hostPairings.has(pairId)) return pairId
     if (
+      !active() ||
       !this.host?.post({
         type: 'remote-host:pair-host',
         pairId,
@@ -1202,13 +1270,20 @@ export class RemoteHost {
     address: SshAddress,
     model: string,
     listener: HostPairingListener,
+    active: () => boolean = () => true,
+    retry?: DaemonRetry,
   ): Promise<number | null> {
-    if (!(await this.loadDevice())) return null
+    const epoch = this.daemonEpoch
+    if (!active() || !(await this.loadDevice()) || !active()) return null
     const pairId = this.nextPair++
+    this.daemonPairs.set(pairId, { epoch, publicKey: null, active, retry })
     this.hostPairings.set(pairId, listener)
     await this.reconcile()
     if (!this.hostPairings.has(pairId)) return pairId
-    if (!this.host?.post({ type: 'remote-host:add-ssh-host', pairId, address, model })) {
+    if (
+      !active() ||
+      !this.host?.post({ type: 'remote-host:add-ssh-host', pairId, address, model })
+    ) {
       this.finishPairing(pairId, { state: 'failed', reason: 'ssh_failed' })
     }
     return pairId
@@ -1217,8 +1292,17 @@ export class RemoteHost {
   /** Add host closed: its pairing ends unless the host was added. */
   closeHostPairing(pairId: number): void {
     if (!this.hostPairings.delete(pairId)) return
+    this.reapprovals.get(pairId)?.answer(false)
+    this.daemonPairs.delete(pairId)
     this.host?.post({ type: 'remote-host:pair-host-close', pairId })
     void this.reconcile()
+  }
+
+  answerReapproval(pairId: number, approvalId: string, approve: boolean): boolean {
+    const pending = this.reapprovals.get(pairId)
+    if (!pending || pending.id !== approvalId) return false
+    pending.answer(approve)
+    return true
   }
 
   /** Renames this computer on a host; false when the host is not connected. */
@@ -1475,7 +1559,7 @@ export class RemoteHost {
     const host = new UtilityHost<MainToRemoteHost, RemoteHostToMain>({
       label: 'remote-host',
       modulePath: remoteHostPath,
-      serviceName: 'Kettu Remote Host',
+      serviceName: `${PRODUCT_NAME} Remote Host`,
       initMessage: () => this.initMessage(),
       startMessages: () => {
         const snapshot = this.deps.pluginPermissions?.()
@@ -1537,6 +1621,7 @@ export class RemoteHost {
       ...(this.present === null ? {} : { present: this.present }),
       discoverable: this.initDiscoverable(),
       account: this.initAccount(),
+      daemonEpoch: this.daemonEpoch,
       reverseHosts: true,
       directWindowEvents: true,
       ...(this.clientPaceMs > 0 ? { clientPaceMs: this.clientPaceMs } : {}),
@@ -1575,6 +1660,8 @@ export class RemoteHost {
   }
 
   private initAccount(): string | null {
+    this.lastGrant = 0
+    this.daemonLoginOn = this.deps.daemonLogin?.() ?? null
     this.accountOn = this.deps.account?.() ?? null
     return this.accountOn
   }
@@ -1671,6 +1758,7 @@ export class RemoteHost {
 
   /** The process is gone: its codes, pairings, ports and unanswered requests with it. */
   private lost(): void {
+    this.processGeneration++
     this.voidCodes()
     for (const pairId of [...this.hostPairings.keys()]) {
       this.finishPairing(pairId, { state: 'failed', reason: 'unreachable' })
@@ -1707,9 +1795,14 @@ export class RemoteHost {
     const listener = this.hostPairings.get(pairId)
     if (!listener) return
     // A host just added is known before its pairing ends, so the process keeps running.
+    if (pairing.state === 'added' && this.reapprovals.has(pairId)) {
+      pairing = { state: 'failed', reason: 'unconfirmed' }
+    }
     if (pairing.state === 'added') this.known = true
     if (pairing.state === 'added' || pairing.state === 'failed') {
       this.hostPairings.delete(pairId)
+      this.reapprovals.get(pairId)?.answer(false)
+      this.daemonPairs.delete(pairId)
       void this.reconcile()
     }
     listener(pairId, pairing)
@@ -1728,36 +1821,152 @@ export class RemoteHost {
     if (this.host === host) host.post({ type: 'remote-host:admin-result', requestId, ...answer })
   }
 
-  /** 响应 remote-host 的代签发 daemon 凭证请求。 */
-  private async answerDelegateDaemon(
+  private async answerDaemonGrant(
     host: UtilityHost<MainToRemoteHost, RemoteHostToMain>,
-    message: Extract<RemoteHostToMain, { type: 'remote-host:delegate-daemon' }>,
+    { grantId, target, deadline }: Extract<RemoteHostToMain, { type: 'remote-host:daemon-grant' }>,
   ): Promise<void> {
-    const { requestId, clientInfo, mode } = message
-    if (!Number.isSafeInteger(requestId)) return
-    const validMode = mode === 'new' || mode === 'existing'
-    const validInfo =
-      typeof clientInfo === 'object' &&
-      clientInfo !== null &&
-      clientInfo.kind === 'daemon' &&
-      typeof clientInfo.name === 'string' &&
-      clientInfo.name.length > 0 &&
-      typeof clientInfo.os === 'string' &&
-      clientInfo.os.length > 0 &&
-      typeof clientInfo.arch === 'string' &&
-      clientInfo.arch.length > 0 &&
-      (clientInfo.version === null || typeof clientInfo.version === 'string') &&
-      (clientInfo.user === undefined || typeof clientInfo.user === 'string')
-    const answer: DelegateDaemonAnswer =
-      validMode && validInfo && this.deps.delegateDaemon
-        ? await this.deps.delegateDaemon(clientInfo, mode).catch((): DelegateDaemonAnswer => ({
-            ok: false,
-            reason: 'failed',
-          }))
-        : { ok: false, reason: 'failed' }
-    if (this.host === host) {
-      host.post({ type: 'remote-host:daemon-delegated', requestId, ...answer })
+    if (!Number.isSafeInteger(grantId) || grantId <= this.lastGrant) return
+    this.lastGrant = grantId
+    const generation = this.processGeneration
+    const reply = (answer: DaemonGrantAnswer): void => {
+      if (this.host === host && this.processGeneration === generation)
+        host.post({ type: 'remote-host:daemon-granted', grantId, answer })
     }
+    const denied: DaemonGrantAnswer = { ok: false, reason: 'failed' }
+    const info = parseWelcomeDaemon({ ownRelayOnly: false, clientInfo: target?.clientInfo })
+    if (
+      !info ||
+      !Number.isSafeInteger(deadline) ||
+      deadline <= Date.now() ||
+      !this.deps.grantDaemon ||
+      typeof target.publicKey !== 'string' ||
+      target.publicKey.length !== 44 ||
+      target.publicKey === this.publicKey
+    )
+      return reply(denied)
+    const { epoch, publicKey, hostId, pairId } = target
+    const key = Buffer.from(publicKey, 'base64')
+    if (
+      key.length !== 32 ||
+      key.toString('base64') !== publicKey ||
+      (await deviceId(key)) !== hostId ||
+      generation !== this.processGeneration ||
+      this.host !== host
+    )
+      return reply(denied)
+    const pair = pairId === undefined ? undefined : this.daemonPairs.get(pairId)
+    if (
+      pairId !== undefined &&
+      (!pair ||
+        pair.claimed ||
+        pair.epoch !== epoch ||
+        (pair.publicKey !== null && pair.publicKey !== publicKey))
+    )
+      return reply(denied)
+    // For SSH the utility owns both the setup report and the Noise handshake. Bind the
+    // first authenticated key to this one Add task. An SSH address cannot identify a host.
+    if (pair) {
+      pair.claimed = true
+      pair.publicKey = publicKey
+    }
+    const known = () => this.knownHosts.find((entry) => entry.id === hostId)
+    const existing = known()
+    const mode =
+      existing && !existing.removed && existing.publicKey === publicKey ? 'existing' : 'new'
+    const current = (): boolean => {
+      if (
+        this.quitting ||
+        this.host !== host ||
+        generation !== this.processGeneration ||
+        !Number.isSafeInteger(epoch) ||
+        this.daemonEpoch !== epoch ||
+        this.account !== this.accountOn ||
+        this.daemonLoginOn !== this.deps.daemonLogin?.()
+      )
+        return false
+      const entry = known()
+      if (entry && (entry.publicKey !== publicKey || foldedHost(entry, this.account))) return false
+      if (entry?.addedAt !== existing?.addedAt || entry?.removed !== existing?.removed) return false
+      if (pairId !== undefined) return this.daemonPairs.get(pairId) === pair && !!pair?.active()
+      return (
+        entry?.connection.state === 'online' &&
+        !entry.removed &&
+        !entry.account &&
+        entry.connection.features?.includes(ACCOUNT_ATTACH_FEATURE) === true
+      )
+    }
+    const verified = { hostId, publicKey, pairId, epoch, clientInfo: info.clientInfo }
+    const connected = async (): Promise<boolean> => {
+      if (!current()) return false
+      const result = await this.request(
+        (requestId) => ({
+          type: 'remote-host:daemon-probe',
+          requestId,
+          grantId,
+          target: verified,
+        }),
+        3000,
+      )
+      return (
+        result?.type === 'remote-host:daemon-ready' &&
+        result.grantId === grantId &&
+        result.ready === true &&
+        current()
+      )
+    }
+    if (!current()) return reply(denied)
+    let asked = false
+    const confirm = async (reason: 'request_revoked' | 'request_expired'): Promise<boolean> => {
+      if (asked || !pair?.retry || pairId === undefined || Date.now() >= deadline) return false
+      asked = true
+      if (!(await connected()) || Date.now() >= deadline) return false
+      const listener = this.hostPairings.get(pairId)
+      const name = normalizeDeviceName(info.clientInfo.name)
+      if (!listener || !name || this.reapprovals.has(pairId)) return false
+      const approvalId = randomBytes(32).toString('base64url')
+      const expiresAt = Date.now() + PAIRING_CONFIRM_TIMEOUT_MS
+      // The original request remains probeable, but the decision uses its own clock.
+      if (
+        !host.post({
+          type: 'remote-host:grant-deadline',
+          grantId,
+          deadline: expiresAt + DAEMON_GRANT_TIMEOUT_MS,
+        })
+      )
+        return false
+      const accepted = await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => answer(false), PAIRING_CONFIRM_TIMEOUT_MS)
+        const answer = (approve: boolean) => {
+          clearTimeout(timer)
+          this.reapprovals.delete(pairId)
+          resolve(approve === true && Date.now() < expiresAt && current())
+        }
+        this.reapprovals.set(pairId, { id: approvalId, answer })
+        try {
+          listener(pairId, {
+            state: 'reapproval_required',
+            reason,
+            approvalId,
+            expiresAt,
+            hostName: name,
+            hostFingerprint: hostId,
+            accountLabel: maskedAccount(this.deps.daemonEmail?.() ?? this.account ?? ''),
+            paired: mode === 'existing',
+            signedIn: false,
+          })
+        } catch {
+          answer(false)
+        }
+      })
+      return accepted && (await connected()) && Date.now() < expiresAt
+    }
+    const answer = await this.deps
+      .grantDaemon(verified, mode, connected, pair?.retry, {
+        deadline: Math.min(deadline, Date.now() + DAEMON_GRANT_TIMEOUT_MS),
+        ...(pair?.retry ? { confirm } : {}),
+      })
+      .catch(() => denied)
+    reply(current() ? answer : denied)
   }
 
   /** Main's end of a host's session port: kept open for the sessions on other hosts. */
@@ -1903,7 +2112,9 @@ export class RemoteHost {
       case 'remote-host:host-pairing': {
         if (this.host !== host) break
         const pairing = parseHostPairingState(message.pairing)
-        if (pairing) this.finishPairing(message.pairId, pairing)
+        // Only main can mint an account decision. Never relay one from a utility.
+        if (pairing && pairing.state !== 'reapproval_required')
+          this.finishPairing(message.pairId, pairing)
         break
       }
       case 'remote-host:pairing': {
@@ -1989,24 +2200,15 @@ export class RemoteHost {
       case 'remote-host:client-ports-result':
       case 'remote-host:sync-handoff-result':
       case 'remote-host:plugin-remote-result':
+      case 'remote-host:device-removed':
+      case 'remote-host:daemon-ready':
         if (this.host === host) this.requests.get(message.requestId)?.(message)
         break
       case 'remote-host:admin-call':
         if (this.host === host) void this.answerAdmin(host, message)
         break
-      case 'remote-host:delegate-daemon':
-        if (this.host === host) void this.answerDelegateDaemon(host, message)
-        break
-      case 'remote-host:revoke-daemon':
-        if (
-          this.host === host &&
-          typeof message.refreshToken === 'string' &&
-          message.refreshToken.length > 0
-        ) {
-          void this.deps.revokeDaemon?.(message.refreshToken).catch((error: unknown) => {
-            log.warn(`Could not revoke delegated daemon token: ${(error as Error).message}`)
-          })
-        }
+      case 'remote-host:daemon-grant':
+        if (this.host === host) void this.answerDaemonGrant(host, message)
         break
       case 'remote-host:account-check':
         if (this.host === host) this.deps.accountCheck?.()

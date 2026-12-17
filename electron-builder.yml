@@ -1,9 +1,10 @@
-appId: sh.kettu.app
-productName: Kettu
+appId: com.anzhiyu.yuyucode
+productName: Yuyu Code
+copyright: Copyright © 2026 Amigoer and the Yuyu Code contributors
 protocols:
-  - name: Kettu
+  - name: Yuyu Code
     schemes:
-      - kettu
+      - yuyu
 directories:
   buildResources: build
   output: dist
@@ -23,7 +24,7 @@ extraResources:
     to: helpers
     filter:
       - '**/*'
-      - '!kettu-protocol-bridge*'
+      - '!yuyu-protocol-bridge*'
   # Cua Driver's program, which computer use runs, as tools/install/cua-driver.mjs fetched it for
   # the target; a build without it has no computer use.
   - from: resources/cua-driver
@@ -52,8 +53,8 @@ electronFuses:
   enableNodeCliInspectArguments: false
 publish:
   provider: github
-  owner: KettuAI
-  repo: Kettu
+  owner: yuyu-works
+  repo: yuyu-code
   releaseType: draft
 
 mac:
@@ -72,7 +73,7 @@ mac:
     NSRemovableVolumesUsageDescription: A command that an agent or the terminal runs wants to access files on a removable volume.
     NSNetworkVolumesUsageDescription: A command that an agent or the terminal runs wants to access files on a network volume.
     # Persists the selected custom Dock icon after Kettu quits without modifying the signed bundle.
-    NSDockTilePlugIn: KettuDockTile.docktileplugin
+    NSDockTilePlugIn: YuyuDockTile.docktileplugin
   # Without a Developer ID the update links to the release, so the dmg is all a release needs.
   # electron-builder.mac-signed.yml adds the zip that Squirrel.Mac installs from.
   target:
@@ -86,7 +87,7 @@ mac:
   identity: '-'
   hardenedRuntime: false
   notarize: false
-  # Un-ignores Contents/PlugIns/KettuDockTile.docktileplugin so both ad-hoc and Developer ID
+  # Un-ignores Contents/PlugIns/YuyuDockTile.docktileplugin so both ad-hoc and Developer ID
   # builds sign it before sealing the outer app bundle.
   sign: ./tools/workflow/mac-sign-app.mjs
   # Placed in Contents/PlugIns before signing so com.apple.dock.extra can load it when Kettu quits.
@@ -94,7 +95,7 @@ mac:
     - from: out/dock-tile
       to: PlugIns
       filter:
-        - 'KettuDockTile.docktileplugin/**/*'
+        - 'YuyuDockTile.docktileplugin/**/*'
   # Chromium's licenses, which the Windows and Linux builds ship beside the app from Electron's own
   # files but the macOS app bundle leaves out.
   extraResources:
@@ -123,7 +124,9 @@ mac:
     - '!out/dock-tile{,/**/*}'
     - '!node_modules/node-pty/prebuilds/win32-*{,/**/*}'
 dmg:
-  artifactName: ${productName}-${version}-${arch}.${ext}
+  # yuyu: no space in file names, though productName has one: the update code finds versions and
+  # installers by names like Kettu's (src/main/yuyu/installer-names.test.ts).
+  artifactName: Yuyu-Code-${version}-${arch}.${ext}
   # The volume and its window carry the name alone; the file name has the version and architecture.
   title: ${productName}
   # electron-builder sizes the window from the background and ignores dmg.window, so the background
@@ -159,7 +162,8 @@ win:
     - '!out/dock-tile{,/**/*}'
     - '!node_modules/node-pty/prebuilds/darwin-*{,/**/*}'
 nsis:
-  artifactName: ${productName}-${version}-${arch}-setup.${ext}
+  # yuyu: no space, as for the dmg
+  artifactName: Yuyu-Code-${version}-${arch}-setup.${ext}
   # The assisted installer, so people can pick the folder; updates skip its pages and install in
   # place. The install mode page stays, defaulting to the current user.
   oneClick: false
@@ -174,10 +178,10 @@ linux:
   # Standard Freedesktop hicolor icon sizes (16..512 px); a lone 1024 px PNG is ignored by desktop
   # loaders whose hicolor index.theme stops at 512x512.
   icon: build/icons
-  # Match Electron's lowercase app_id / WM_CLASS (from desktopName: kettu.desktop) and autostart entry.
+  # Match Electron's lowercase app_id / WM_CLASS (from desktopName: yuyu-code.desktop) and autostart entry.
   desktop:
     entry:
-      StartupWMClass: kettu
+      StartupWMClass: yuyu-code
   files:
     - out/**/*
     - package.json
@@ -197,4 +201,10 @@ linux:
     - '!node_modules/node-pty/prebuilds{,/**/*}'
 appImage:
   # No version in the name: an update replaces the file a launcher already points at.
-  artifactName: ${productName}-${arch}.${ext}
+  # yuyu: no space, as for the dmg
+  artifactName: Yuyu-Code-${arch}.${ext}
+toolsets:
+  # The static AppImage runtime. The legacy arm64 runtime links libz.so, which only zlib's
+  # development package installs, so the AppImage would not start on most systems; the legacy
+  # runtimes also need FUSE 2, which current distributions no longer install.
+  appimage: '1.0.3'

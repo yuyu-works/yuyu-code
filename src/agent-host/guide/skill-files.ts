@@ -4,19 +4,19 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { kettuSkills, skillSetName, type GuideFlags } from './guide'
+import { yuyuSkills, skillSetName, type GuideFlags } from './guide'
 
 const PARTIAL = '.partial-'
 
 /** The folder of the skills an agent gets for these features, one skill folder in it each. */
-export function kettuSkillRoot(root: string, flags: GuideFlags): string {
-  return path.join(root, skillSetName(kettuSkills(flags)))
+export function yuyuSkillRoot(root: string, flags: GuideFlags): string {
+  return path.join(root, skillSetName(yuyuSkills(flags)))
 }
 
 /** The folder of each of those skills, by name, as a plugin links it. */
-export function kettuSkillDirs(root: string, flags: GuideFlags): Map<string, string> {
-  const set = kettuSkillRoot(root, flags)
-  return new Map(kettuSkills(flags).map((skill) => [skill.name, path.join(set, skill.name)]))
+export function yuyuSkillDirs(root: string, flags: GuideFlags): Map<string, string> {
+  const set = yuyuSkillRoot(root, flags)
+  return new Map(yuyuSkills(flags).map((skill) => [skill.name, path.join(set, skill.name)]))
 }
 
 /**
@@ -24,12 +24,12 @@ export function kettuSkillDirs(root: string, flags: GuideFlags): Map<string, str
  * never reads half of them, and removes everything else in `root` but the folders in `keep`, which
  * agents were handed and may still read.
  */
-export async function writeKettuSkills(
+export async function writeYuyuSkills(
   root: string,
   flags: GuideFlags,
   keep: ReadonlySet<string>,
 ): Promise<void> {
-  const skills = kettuSkills(flags)
+  const skills = yuyuSkills(flags)
   await mkdir(root, { recursive: true })
   if (skills.length === 0) {
     for (const entry of await readdir(root)) {

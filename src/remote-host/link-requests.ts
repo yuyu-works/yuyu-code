@@ -92,11 +92,17 @@ export class LinkRequests {
   /** The link's own requests, under negative ids main never uses, by id. */
   private readonly own = new Map<number, (answer: Record<string, unknown>) => void>()
   private nextOwn = -1
+  private once: {
+    id: number
+    finish(answer: { result: unknown } | { error: string }): void
+  } | null = null
 
   constructor(private readonly options: LinkRequestsOptions) {}
 
   private syncWaiting(): void {
-    const waiting = this.wire !== null && (this.outgoing.size > 0 || this.downloads.size > 0)
+    const waiting =
+      this.wire !== null &&
+      (this.outgoing.size > 0 || this.downloads.size > 0 || this.once !== null)
     if (waiting === this.lastWaiting) return
     this.lastWaiting = waiting
     this.options.waitingChanged?.(waiting)
@@ -119,6 +125,28 @@ export class LinkRequests {
     })
   }
 
+  // A delivered credential belongs to this connection only. Keep it out of the resume queue.
+  attachAccount(
+    params: unknown,
+    timeoutMs: number,
+  ): Promise<{ result: unknown } | { error: string }> {
+    const wire = this.wire
+    if (!wire || this.once) return Promise.resolve({ error: 'unavailable' })
+    const id = this.nextWire++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => finish({ error: 'timeout' }), timeoutMs)
+      const finish = (answer: { result: unknown } | { error: string }): void => {
+        clearTimeout(timer)
+        this.once = null
+        this.syncWaiting()
+        resolve(answer)
+      }
+      this.once = { id, finish }
+      this.syncWaiting()
+      wire.send({ type: 'request', method: 'account.attach', id, params })
+    })
+  }
+
   /** Requests waiting for an answer. */
   get waiting(): number {
     return this.outgoing.size
@@ -138,6 +166,7 @@ export class LinkRequests {
    * come; the rest go again.
    */
   attach(wire: RequestWire, read: number): void {
+    this.once?.finish({ error: 'closed' })
     this.wire = wire
     this.syncWaiting()
     for (const outgoing of this.outgoing.values()) {
@@ -148,12 +177,14 @@ export class LinkRequests {
 
   /** The session went for now: requests wait for the next, and uploads under way stop. */
   detach(): void {
+    this.once?.finish({ error: 'closed' })
     this.wire = null
     this.syncWaiting()
   }
 
   /** The host's session is gone: nothing more is answered here. */
   lose(): void {
+    this.once?.finish({ error: 'closed' })
     this.wire = null
     for (const [id, own] of [...this.own]) {
       this.own.delete(id)
@@ -263,6 +294,11 @@ export class LinkRequests {
   }
 
   private answered(value: Record<string, unknown>): void {
+    if (this.once && value.id === this.once.id) {
+      return this.once.finish(
+        value.type === 'response' ? { result: value.result } : { error: 'failed' },
+      )
+    }
     const outgoing = typeof value.id === 'number' ? this.byWire.get(value.id) : undefined
     if (!outgoing) return
     this.byWire.delete(outgoing.wire!)

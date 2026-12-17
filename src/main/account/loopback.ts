@@ -81,14 +81,14 @@ export function listenLoopback({
       return
     }
     if (settled) {
-      send(response, { status: 410, text: 'This sign-in is over. Go back to Kettu.' })
+      send(response, { status: 410, text: 'This sign-in is over. Go back to Yuyu Code.' })
       return
     }
     // Anything else on this computer can reach the port, so only the state counts; the wait goes on.
     if (url.searchParams.get('state') !== state) {
       send(response, {
         status: 400,
-        text: 'This is not the sign-in Kettu is waiting for. Go back to Kettu and sign in again.',
+        text: 'This is not the sign-in Yuyu Code is waiting for. Go back to Yuyu Code and sign in again.',
       })
       return
     }
@@ -133,7 +133,8 @@ export function listenLoopback({
           settle({ kind: 'closed' })
           const response = waiting
           waiting = null
-          if (response) send(response, { status: 410, text: 'Kettu stopped this sign-in.' }, stop)
+          if (response)
+            send(response, { status: 410, text: 'Yuyu Code stopped this sign-in.' }, stop)
           else stop()
         },
       })

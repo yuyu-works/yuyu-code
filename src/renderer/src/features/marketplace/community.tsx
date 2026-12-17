@@ -121,10 +121,11 @@ const KIND = {
 /** A listing's page as the host gave it; `fresh` reads it again even when one was read before. */
 function useCommunityListing(id: string, fresh = false) {
   const { useMarketplaceStore } = useHostScope()
+  const generation = useMarketplaceStore((s) => s.communityGeneration)
   const state = useMarketplaceStore((s) => s.communityListings[id] ?? null)
   useEffect(() => {
     void useMarketplaceStore.getState().loadCommunityListing(id, fresh)
-  }, [id, fresh, useMarketplaceStore])
+  }, [id, fresh, useMarketplaceStore, generation])
   return state ?? { listing: null, error: null }
 }
 

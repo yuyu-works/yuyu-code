@@ -438,6 +438,10 @@ export type HostPairingFailure =
   | 'other_host'
   /** 账号已达到套餐允许的设备数量上限，无法再接入新的 daemon。 */
   | 'device_limit'
+  | 'conflict'
+  | 'request_revoked'
+  | 'unconfirmed'
+  | 'save_failed'
   | SshAddFailure
 
 /** Where adding a machine over SSH is, in order; installing or updating only when needed. */
@@ -449,8 +453,39 @@ export type SshStep =
   /** The encrypted channel, through SSH to the daemon. */
   | { step: 'opening' }
 
+export interface AddConfirmation {
+  approvalId: string
+  expiresAt: number
+  kind: 'link' | 'short_code' | 'ssh' | 'ssh_batch' | 'relay_update' | 'discovery'
+  targetLabel: string
+  accountLabel: string | null
+  hostFingerprint?: string
+}
+
+export interface AddDecision {
+  approvalId: string
+  approve: boolean
+}
+
+export interface ReapprovalDecision extends AddDecision {
+  pairId: number
+}
+
+export interface HostReapproval {
+  state: 'reapproval_required'
+  reason: 'request_revoked' | 'request_expired'
+  approvalId: string
+  expiresAt: number
+  hostName: string
+  hostFingerprint: string
+  accountLabel: string
+  paired: boolean
+  signedIn: false
+}
+
 /** How pairing with a host goes, for the Add host that pasted its link or typed its SSH address. */
 export type HostPairingState =
+  | HostReapproval
   | { state: 'connecting' }
   /** The secret checked out; the host's owner decides. `code` is the 6-digit verification code. */
   | { state: 'confirm'; code?: string }
@@ -468,7 +503,13 @@ export type HostPairingState =
    */
   | { state: 'added'; host: HostStatus; reverse?: ReverseOutcome; updated?: true }
   /** `detail`: output to show beside the reason, as the end of a failed install's. */
-  | { state: 'failed'; reason: HostPairingFailure; detail?: string }
+  | {
+      state: 'failed'
+      reason: HostPairingFailure
+      detail?: string
+      cleanup?: 'removed' | 'preserved' | 'unconfirmed'
+      signedIn?: boolean
+    }
 
 export type ReverseOutcome = 'added' | 'failed' | 'unsupported'
 
@@ -903,6 +944,10 @@ const FAILURES: readonly string[] = [
   'other_account',
   'other_host',
   'device_limit',
+  'conflict',
+  'request_revoked',
+  'unconfirmed',
+  'save_failed',
   'ssh_missing',
   'ssh_unreachable',
   'ssh_auth',
@@ -935,6 +980,36 @@ export function parseHostPairingState(value: unknown): HostPairingState | null {
   if (typeof value !== 'object' || value === null) return null
   const fields = value as Record<string, unknown>
   const { state, host, reason, detail } = fields
+  if (state === 'reapproval_required') {
+    const { approvalId, expiresAt, hostName, hostFingerprint, accountLabel, paired, signedIn } =
+      fields
+    if (
+      (reason !== 'request_revoked' && reason !== 'request_expired') ||
+      typeof approvalId !== 'string' ||
+      !/^[A-Za-z0-9_-]{43}$/.test(approvalId) ||
+      !isTime(expiresAt) ||
+      !Number.isSafeInteger(expiresAt) ||
+      !isDeviceName(hostName) ||
+      !isText(accountLabel, 128) ||
+      ALIAS_CONTROL.test(accountLabel) ||
+      typeof hostFingerprint !== 'string' ||
+      !/^[a-f0-9]{32}$/.test(hostFingerprint) ||
+      typeof paired !== 'boolean' ||
+      signedIn !== false
+    )
+      return null
+    return {
+      state,
+      reason,
+      approvalId,
+      expiresAt,
+      hostName,
+      hostFingerprint,
+      accountLabel,
+      paired,
+      signedIn,
+    }
+  }
   if (state === 'connecting') return { state }
   if (state === 'confirm') {
     const { code } = fields
@@ -968,7 +1043,21 @@ export function parseHostPairingState(value: unknown): HostPairingState | null {
     }
   }
   if (state === 'failed' && FAILURES.includes(reason as string)) {
-    const failed = { state, reason: reason as HostPairingFailure } as const
+    const { cleanup, signedIn } = fields
+    if (
+      cleanup !== undefined &&
+      cleanup !== 'removed' &&
+      cleanup !== 'preserved' &&
+      cleanup !== 'unconfirmed'
+    )
+      return null
+    if (signedIn !== undefined && typeof signedIn !== 'boolean') return null
+    const failed: Extract<HostPairingState, { state: 'failed' }> = {
+      state,
+      reason: reason as HostPairingFailure,
+      ...(cleanup === undefined ? {} : { cleanup }),
+      ...(signedIn === undefined ? {} : { signedIn }),
+    }
     return typeof detail === 'string' && detail.length > 0
       ? { ...failed, detail: detail.slice(-MAX_FAILURE_DETAIL) }
       : failed

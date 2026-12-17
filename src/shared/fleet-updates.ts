@@ -1,6 +1,7 @@
 // Pure state model and policy rules for orchestrating Kettu client updates across this computer
 // and all paired remote hosts (desktop apps, service daemons, and SSH-managed daemons).
 
+import { CLI_NAME } from './yuyu/brand'
 import type { Platform } from './platform'
 import type { HostInfo } from './remote/host-admin'
 import type { HostStatus, SshManageResult } from './remote/hosts'
@@ -12,6 +13,8 @@ import type {
   UpdateHostConfirmation,
   UpdateStatus,
 } from './updates'
+
+export const DAEMON_UPDATE_COMMAND = `${CLI_NAME} update`
 
 export interface FleetVersionByChannel {
   stable: string | null
@@ -697,7 +700,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         phase: 'skipped',
         targetVersion: effectiveFleetLatest,
         skipReason: batchSkipped ? null : 'old_daemon',
-        manualCommand: 'kettu update',
+        manualCommand: DAEMON_UPDATE_COMMAND,
         canTrigger: false,
         inPrimaryList: false,
       }
@@ -723,7 +726,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
       phase: trails ? 'skipped' : 'uptodate',
       targetVersion: trails ? effectiveFleetLatest : null,
       skipReason: trails ? (batchSkipped ? null : 'old_daemon') : 'uptodate',
-      manualCommand: trails ? 'kettu update' : null,
+      manualCommand: trails ? DAEMON_UPDATE_COMMAND : null,
       canTrigger: false,
       inPrimaryList: false,
     }

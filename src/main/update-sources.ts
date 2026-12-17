@@ -5,9 +5,10 @@
 import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto'
 import { compareReleaseVersions, RELEASES_URL, type UpdateChannel } from '@shared/updates'
 import KEYS from './update-keys.json'
+import { CLIENT_NAME, DOWNLOADS_URL as YUYU_DOWNLOADS_URL } from '@shared/yuyu/brand'
 
 /** Kettu's download service, laid out as GitHub's releases. */
-export const DOWNLOADS_URL = 'https://download.kettu.sh'
+export const DOWNLOADS_URL = YUYU_DOWNLOADS_URL
 export const SOURCES_URL = `${DOWNLOADS_URL}/sources.json`
 
 /** A base URL laid out as GitHub's releases: `latest/download/<file>`, `download/v<version>/<file>`. */
@@ -413,7 +414,7 @@ export function highestGitHubReleaseVersion(items: readonly unknown[]): string |
 
 /** What the updater's requests say they are, which tells the service an update from a download. */
 export function updaterUserAgent(version: string, platform: string, arch: string): string {
-  return `Kettu/${version} (${platform}; ${arch})`
+  return `${CLIENT_NAME}/${version} (${platform}; ${arch})` // yuyu: ours
 }
 
 /** A check that no source could answer; `githubUnreachable` when GitHub, the only one, did not. */

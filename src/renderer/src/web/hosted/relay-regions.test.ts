@@ -10,6 +10,11 @@ import vectors from '@shared/remote/relay-vectors.json'
 import { HostedAccount, type AccountEnv } from './account'
 import { HostedRelay, RELAY_PREFERENCE_STORAGE_KEY } from './relay-regions'
 
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  PRO_RELAY: true,
+}))
+
 const MAIN = vectors.regions.main
 const HK = 'https://hk-1.relay.kettu.sh'
 const SH_PINNED = 'https://203.0.113.7:7443'

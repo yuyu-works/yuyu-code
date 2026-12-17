@@ -2,6 +2,7 @@
 // compact live preview, declarative theme options, minimal personal overrides (background, reading
 // font, code colors, conditional theme icons), Agent customization, export, and collapsible CSS.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert02Icon,
@@ -101,7 +102,7 @@ import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { checkCommunityListingUpdate } from './detail-update-check'
-import { useCanPublishNow } from './published-hooks'
+import { useCanPublishNow, useShowsPublished } from './published-hooks'
 import { itemKey, updateFor } from './model'
 import { ListingFrame, Missing } from './parts'
 import { checkPluginUpdate } from './plugin-actions'
@@ -235,6 +236,7 @@ function ThemeHomeInner({
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
   const canPublish = useCanPublishNow()
+  const publishing = useShowsPublished()
   const reason = useReason()
   const [publishSource, setPublishSource] = useState<PublishSource | null>(null)
   const [resolvingPublish, setResolvingPublish] = useState(false)
@@ -243,7 +245,7 @@ function ThemeHomeInner({
   const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
 
   const baseTheme: Theme | null = baseInstalled?.theme ?? null
-  const themeName = baseTheme?.name ?? 'Kettu'
+  const themeName = baseTheme?.name ?? PRODUCT_NAME
   const pinnedMode = useMemo(() => themePinnedMode(baseTheme), [baseTheme])
   const storedRecord = themesState.tweaks?.[id] ?? null
   const isTweaked = hasThemeTweaks(themesState, id)
@@ -1075,17 +1077,19 @@ function ThemeHomeInner({
               {t('marketplace:themes.home.resetDefaults')}
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={resolvingPublish}
-            icon={<Icon icon={Upload01Icon} size={14} />}
-            onClick={() => void handleHeaderPublish()}
-          >
-            {isLocalTheme && !isTweaked
-              ? t('marketplace:themes.home.publishToMarket')
-              : t('marketplace:themes.home.exportAndPublish')}
-          </Button>
+          {publishing && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={resolvingPublish}
+              icon={<Icon icon={Upload01Icon} size={14} />}
+              onClick={() => void handleHeaderPublish()}
+            >
+              {isLocalTheme && !isTweaked
+                ? t('marketplace:themes.home.publishToMarket')
+                : t('marketplace:themes.home.exportAndPublish')}
+            </Button>
+          )}
           {overflowItems.length > 0 && (
             <Dropdown
               align="end"
@@ -1806,7 +1810,7 @@ function ThemeHomeInner({
         themeId={id}
         baseTheme={baseTheme}
         onBeforeExport={runQueue}
-        onPublishExported={launchPublishSource}
+        onPublishExported={publishing ? launchPublishSource : undefined}
       />
 
       {publishSource && (

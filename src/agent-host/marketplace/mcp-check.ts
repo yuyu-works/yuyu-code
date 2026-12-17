@@ -8,6 +8,7 @@ import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
 import { runOf, type MarketServer } from '@shared/marketplace'
 import type { McpCheck } from '@shared/mcp-discovery'
 import { createRedactor, REDACTED } from '@shared/log/redact'
+import { CLIENT_NAME } from '@shared/yuyu/brand'
 import type { Platform } from '@shared/platform'
 import type { NodeRuntime } from '@shared/host-control'
 import { findCommand, isExecutableFile, type Env } from '../find-command'
@@ -69,7 +70,7 @@ export async function checkMcp(
   let step: 'start' | 'initialize' | 'tools' = 'start'
   let timedOut = false
   let timer: ReturnType<typeof setTimeout> | undefined
-  const client = new Client({ name: 'Kettu', version: '1.0.0' })
+  const client = new Client({ name: CLIENT_NAME, version: '1.0.0' }) // yuyu: ours
   try {
     let transport: Transport
     if (spec.type === 'stdio') {

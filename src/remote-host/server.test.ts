@@ -1,7 +1,7 @@
 // The remote host's side of device connections, against an in-process agent host running the
 // fake agent: handshake, pairing, hello and welcome, the session passed through, and what ends it.
 
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rmdir, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -22,6 +22,7 @@ import { pair, type PairProgress } from '@shared/remote/pair'
 import { pairingCode, parsePairingLink, type PairingState } from '@shared/remote/pairing'
 import { BACKGROUND_PACE_MS, PROTOCOL_VERSION } from '@shared/remote/protocol'
 import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
+import { writeFileAtomic, type JsonFileOptions } from '../agent-host/storage'
 import { startTestHost, type TestHost } from '../agent-host/testing/harness'
 import { tempFolder } from '../agent-host/testing/temp'
 import { ActivityLog } from './activity'
@@ -302,6 +303,7 @@ async function setup(
       return agent
     },
     server,
+    dir,
     notifications,
     hostKey,
     signedIn,
@@ -1121,6 +1123,443 @@ describe('hello and welcome', () => {
     const t = await setup()
     const device = await t.connect(undefined, { resume: 'token', model: 'iPhone' })
     expect(await device.first).toMatchObject({ type: 'welcome' })
+  })
+})
+
+describe('durable pairing boundaries', () => {
+  function pauseWrite(t: Awaited<ReturnType<typeof setup>>) {
+    const file = (t.devices as unknown as { file: { flushWritten(): Promise<boolean> } }).file
+    const flush = file.flushWritten.bind(file)
+    const reached = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    vi.spyOn(file, 'flushWritten').mockImplementationOnce(async () => {
+      const result = await flush()
+      reached.resolve()
+      await release.promise
+      return result
+    })
+    return { reached, release }
+  }
+
+  it('does not sweep a replacement while it is committing', async () => {
+    let now = 1
+    const t = await setup({ now: () => now })
+    now += 91 * DAY
+    const { reached, release } = pauseWrite(t)
+    const replacement = t.devices.add({ ...t.phone, name: 'Replacement' })
+    await reached.promise
+    await t.server.sweep()
+    release.resolve()
+    expect((await replacement)?.name).toBe('Replacement')
+    expect(t.devices.get(t.phone.id)?.name).toBe('Replacement')
+  })
+
+  it('does not inherit a new approval between an existing handshake and its hello', async () => {
+    const t = await setup({ now: () => 42 })
+    const device = await t.connect(undefined, null)
+    await device.answered
+    await t.devices.add({ ...t.phone, name: 'Replacement' })
+    await device.send({
+      type: 'hello',
+      protocol: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
+      client: { kind: 'ios', version: '1.0.0', platform: 'ios' },
+    })
+    expect(((await device.first) as { type: string } | null)?.type).toBe('closing')
+    expect(t.agentPorts).toHaveLength(0)
+    expect(t.server.online()).toEqual([])
+  })
+
+  it('applies the same failed removal to controls, pending handshakes, lanes and reconnects', async () => {
+    const t = await setup()
+    const control = await t.connect()
+    await control.first
+    const pending = await t.connect(undefined, null)
+    await pending.answered
+    const lane = await t.connect(undefined, { role: 'data' })
+    await lane.first
+    await t.devices.flush()
+    const blocker = path.join(t.dir, 'remote', 'devices.json.tmp')
+    await mkdir(blocker)
+    try {
+      expect(await t.server.removeDevice(t.phone.id)).toBe(false)
+      const again = await t.connect()
+      const result = await Promise.all([
+        control.closing,
+        pending.closing,
+        lane.closing,
+        again.closing,
+      ])
+      expect((await DeviceStore.load(t.dir, () => {})).get(t.phone.id)?.name).toBe('Phone')
+      expect(result.map((item) => item?.reason)).toEqual(Array(4).fill('unavailable'))
+      expect(t.server.online()).toEqual([])
+    } finally {
+      await rmdir(blocker)
+      await t.devices.flush()
+    }
+    const after = await t.connect()
+    expect((await after.closing)?.reason).toBe('removed')
+  })
+
+  it('does not admit a reapproval removed before its write completes', async () => {
+    const t = await setup()
+    const { reached, release } = pauseWrite(t)
+    const device = await t.pairWith(t.openCode(), t.phoneKey)
+    await t.until(1, 'confirm')
+    t.pairing.answer(1, { add: true, name: 'Again' })
+    await reached.promise
+    const removed = await t.server.removeDevice(t.phone.id)
+    release.resolve()
+    expect(removed).toBe(true)
+    expect(((await device.first) as { type: string } | null)?.type).not.toBe('welcome')
+    expect(t.agentPorts).toHaveLength(0)
+    expect(t.server.online()).toEqual([])
+    expect((await DeviceStore.load(t.dir, () => {})).get(t.phone.id)).toBeNull()
+  })
+
+  it('closes an obsolete agent port when a same-timestamp approval replaced it', async () => {
+    const t = await setup({ now: () => 42 })
+    const open = t.server.options.openAgentPort
+    const reached = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    vi.spyOn(t.server.options, 'openAgentPort').mockImplementationOnce(async (...args) => {
+      const port = await open(...args)
+      reached.resolve()
+      await release.promise
+      return port
+    })
+    const device = await t.connect()
+    await reached.promise
+    await t.server.addDevice({ ...t.phone, name: 'Replacement' }, 'ssh')
+    release.resolve()
+    expect(((await device.first) as { type: string } | null)?.type).not.toBe('welcome')
+    await expect.poll(() => t.agentPorts[0]?.closed).toBe(true)
+    expect(t.server.online()).toEqual([])
+  })
+
+  it('rechecks each unseen record after a preceding removal yields', async () => {
+    let now = 1
+    const t = await setup({ now: () => now })
+    const key = await generateKeyPair()
+    const target = { ...t.phone, publicKey: base64(key.publicKey) }
+    const added = (await t.devices.add(target))!
+    now += 91 * DAY
+    const remove = t.server.removeDevice.bind(t.server)
+    vi.spyOn(t.server, 'removeDevice').mockImplementationOnce(async (...args) => {
+      const result = await remove(...args)
+      await t.devices.add({ ...target, name: 'Replacement' })
+      return result
+    })
+    await t.server.sweep()
+    expect(t.devices.get(added.id)?.name).toBe('Replacement')
+  })
+
+  it('does not let a concurrent rename persist a failed grant', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    const { options } = (t.devices as unknown as { file: { options: JsonFileOptions<unknown> } })
+      .file
+    const reached = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let attempts = 0
+    options.writeFile = async (file, contents) => {
+      if (++attempts === 1) {
+        reached.resolve()
+        await release.promise
+      }
+      // Only the second snapshot succeeds; no later correction can hide a leaked grant.
+      if (attempts !== 2) throw new Error('Synthetic write failure')
+      return writeFileAtomic(file, contents)
+    }
+    try {
+      const grant = t.devices.add({ ...t.phone, publicKey: base64(key.publicKey) })
+      await reached.promise
+      const renamed = t.devices.rename(t.phone.id, 'Renamed')
+      release.resolve()
+      expect(!!(await grant)).toBe(false)
+      await renamed
+      const loaded = await DeviceStore.load(t.dir, () => {})
+      expect(loaded.get(t.phone.id)?.name).toBe('Renamed')
+      expect(!!loaded.withKey(key.publicKey)).toBe(false)
+    } finally {
+      delete options.writeFile
+      await t.devices.flush()
+    }
+  })
+
+  it('does not report or keep a failed device add, even after writes recover', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    const blocker = path.join(t.dir, 'remote', 'devices.json.tmp')
+    await mkdir(blocker)
+    try {
+      const fresh = await t.server.addDevice({ ...t.phone, publicKey: base64(key.publicKey) })
+      const changed = await t.server.addDevice({ ...t.phone, name: 'Replacement' })
+      expect([
+        !!fresh,
+        !!changed,
+        t.joined.length,
+        t.devices.list().length,
+        t.devices.get(t.phone.id)?.name,
+      ]).toEqual([false, false, 0, 1, 'Phone'])
+    } finally {
+      await rmdir(blocker)
+      await t.devices.flush()
+    }
+    const loaded = await DeviceStore.load(t.dir, () => {})
+    expect(loaded.get(t.phone.id)?.name).toBe('Phone')
+    expect(loaded.withKey(key.publicKey)).toBeNull()
+  })
+})
+
+describe('pairing rollback', () => {
+  const feature = 'pairing-rollback-v2'
+  async function grant(t: Awaited<ReturnType<typeof setup>>, key: KeyPair, n: number) {
+    const device = await t.connect(
+      key,
+      {
+        client: { kind: 'ios', version: '1', platform: 'iOS' },
+        device: { name: 'Phone', model: 'iPhone' },
+        features: [feature],
+      },
+      t.openCode(n),
+    )
+    await t.until(n, 'confirm')
+    t.pairing.answer(n, { add: true, name: 'Phone ' + n })
+    return device
+  }
+
+  async function approve(t: Awaited<ReturnType<typeof setup>>, key: KeyPair, n: number) {
+    const device = await grant(t, key, n)
+    expect(await device.first).toMatchObject({
+      type: 'welcome',
+      features: expect.arrayContaining([feature]),
+    })
+    return device
+  }
+
+  it('does not accept v1 as proof of a durable rollback', async () => {
+    const t = await setup()
+    const device = await t.connect(
+      await generateKeyPair(),
+      {
+        device: { name: 'Phone', model: 'iPhone' },
+        features: ['pairing-rollback-v1'],
+      },
+      t.openCode(1),
+    )
+    await t.until(1, 'confirm')
+    t.pairing.answer(1, { add: true, name: 'Phone' })
+    const welcome = (await device.first) as { features: string[] }
+    expect(welcome.features.filter((f) => f.startsWith('pairing-rollback-'))).toEqual([])
+    expect(await call(device)('pairing.rollback', {})).toBe('unknown')
+  })
+
+  it('negotiates durable rollback only for a fresh v2 code session', async () => {
+    const t = await setup()
+    const device = await grant(t, await generateKeyPair(), 1)
+    const welcome = (await device.first) as { features: string[] }
+    expect(welcome.features.includes(feature)).toBe(true)
+    const existing = await t.connect(t.phoneKey, { features: [feature] })
+    const known = (await existing.first) as { features: string[] }
+    expect(known.features.includes(feature)).toBe(false)
+  })
+
+  it('retires rollback authority before dispatching an attach even if its reply is lost', async () => {
+    const t = await setup({
+      admin: async () => {
+        throw new Error('Synthetic lost reply')
+      },
+    })
+    const key = await generateKeyPair()
+    const device = await approve(t, key, 1)
+    const rpc = call(device)
+    await expect(rpc('account.attach', {})).rejects.toMatchObject({ code: 'internal' })
+    const result = await Promise.race([
+      rpc('pairing.rollback', {}).catch(() => 'closed'),
+      device.closing.then((event) => event?.reason),
+    ])
+    expect(result).toBe('unknown')
+    expect(!!(await DeviceStore.load(t.dir, () => {})).withKey(key.publicKey)).toBe(true)
+  })
+
+  it('does not transfer rollback authority to a resumed connection', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    const protocol = { min: 1, max: PROTOCOL_VERSION }
+    const first = await t.connect(
+      key,
+      { protocol, device: { name: 'Phone', model: 'iPhone' }, features: [feature] },
+      t.openCode(1),
+    )
+    await t.until(1, 'confirm')
+    t.pairing.answer(1, { add: true, name: 'Phone' })
+    const welcome = (await first.first) as { resume: string; features: string[] }
+    expect(welcome.features.includes(feature)).toBe(true)
+    const next = await t.connect(key, {
+      protocol,
+      resume: { token: welcome.resume, received: first.received() },
+      features: [feature],
+    })
+    const resumed = (await next.first) as { resumed?: object; features: string[] }
+    expect(!!resumed.resumed).toBe(true)
+    expect(resumed.features.includes(feature)).toBe(false)
+    expect(await call(next)('pairing.rollback', {})).toBe('unknown')
+    expect(t.devices.withKey(key.publicKey)?.name).toBe('Phone')
+  })
+
+  it('never claims stable preservation after all three overlapping sessions abandoned', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    const devices: TestDevice[] = []
+    for (const n of [1, 2, 3]) {
+      const device = await t.connect(
+        key,
+        {
+          device: { name: 'Phone', model: 'iPhone' },
+          features: [feature, 'pairing-rollback-v1'],
+        },
+        t.openCode(n),
+      )
+      await t.until(n, 'confirm')
+      t.pairing.answer(n, { add: true, name: 'Phone ' + n })
+      await device.first
+      devices.push(device)
+    }
+    const answers = []
+    for (const device of devices) answers.push(await call(device)('pairing.rollback', {}))
+    expect(answers).toEqual(['preserved', 'preserved', 'unknown'])
+    expect(await call(devices[2]!)('pairing.rollback', {})).toBe('unknown')
+    expect(t.devices.withKey(key.publicKey)?.name).toBe('Phone 3')
+  })
+
+  it('removes only its own fresh grant and allows a fresh code to retry', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    const id = await deviceId(key.publicKey)
+    const device = await approve(t, key, 1)
+    expect(await call(device)('pairing.rollback', { id: t.phone.id })).toBe('unknown')
+    expect(t.devices.get(id)).not.toBeNull()
+    void call(device)('pairing.rollback', {}).catch(() => {})
+    expect(await device.closing).toMatchObject({ reason: 'removed' })
+    expect(t.devices.get(id)).toBeNull()
+    expect(t.devices.get(t.phone.id)).not.toBeNull()
+    await approve(t, key, 2)
+    expect(t.devices.get(id)?.name).toBe('Phone 2')
+  })
+
+  it('preserves previous trust even when the phone has lost its record', async () => {
+    const t = await setup()
+    const again = await approve(t, t.phoneKey, 1)
+    expect(await call(again)('pairing.rollback', {})).toBe('preserved')
+    expect(t.devices.get(t.phone.id)).not.toBeNull()
+  })
+
+  it('rejects late cleanup after a new approval for the same key, even at the same timestamp', async () => {
+    const t = await setup({ now: () => 10000 })
+    const key = await generateKeyPair()
+    const original = await approve(t, key, 1)
+    const newer = await approve(t, key, 2)
+    expect(await call(original)('pairing.rollback', {})).toBe('preserved')
+    expect(t.devices.get(await deviceId(key.publicKey))?.name).toBe('Phone 2')
+    expect(await call(newer)('pairing.rollback', {})).toBe('unknown')
+    expect(t.devices.get(await deviceId(key.publicKey))?.name).toBe('Phone 2')
+  })
+
+  it('flags two abandoned approvals in reverse order without removing either by id', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    const first = await approve(t, key, 1)
+    const second = await approve(t, key, 2)
+    expect(await call(second)('pairing.rollback', {})).toBe('preserved')
+    expect(await call(second)('pairing.rollback', {})).toBe('preserved')
+    expect(await call(first)('pairing.rollback', {})).toBe('unknown')
+    expect(t.devices.get(await deviceId(key.publicKey))?.name).toBe('Phone 2')
+  })
+
+  it('keeps previously trusted devices after two cancelled approvals', async () => {
+    const t = await setup()
+    const first = await approve(t, t.phoneKey, 1)
+    const second = await approve(t, t.phoneKey, 2)
+    expect(await call(first)('pairing.rollback', {})).toBe('preserved')
+    expect(await call(second)('pairing.rollback', {})).toBe('preserved')
+    expect(t.devices.get(t.phone.id)?.name).toBe('Phone 2')
+  })
+
+  it('does not confirm removal when the old grant still loads after a failed disk write', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    const id = await deviceId(key.publicKey)
+    const device = await approve(t, key, 1)
+    await t.devices.flush()
+    const blocker = path.join(t.dir, 'remote', 'devices.json.tmp')
+    await mkdir(blocker)
+    void call(device)('pairing.rollback', {}).catch(() => {})
+    const closing = await device.closing
+    await expect
+      .poll(() =>
+        t.logs.some((line) => line.includes('Could not write') && line.includes('devices.json')),
+      )
+      .toBe(true)
+    expect(t.devices.get(id)).toBeNull()
+    const restored = await DeviceStore.load(t.dir, () => {})
+    expect(restored.get(id)?.name).toBe('Phone 1')
+    await rmdir(blocker)
+    // The next approval supersedes the failed snapshot, including its scheduled retry.
+    await approve(t, key, 2)
+    await t.devices.flush()
+    expect((await DeviceStore.load(t.dir, () => {})).get(id)?.name).toBe('Phone 2')
+    expect(closing).toMatchObject({ reason: 'unavailable' })
+  })
+
+  it('keeps the device if the transport disconnects before rollback is delivered', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    const device = await approve(t, key, 1)
+    const id = await deviceId(key.publicKey)
+    device.close()
+    await expect.poll(() => t.server.online()).toEqual([])
+    await t.devices.flush()
+    expect((await DeviceStore.load(t.dir, () => {})).get(id)?.name).toBe('Phone 1')
+  })
+
+  it('undoes only fresh grants when the session cannot open after approval', async () => {
+    const t = await setup({ agentDown: true })
+    const key = await generateKeyPair()
+    const fresh = await grant(t, key, 1)
+    expect(await fresh.closing).toMatchObject({ reason: 'unavailable' })
+    const id = await deviceId(key.publicKey)
+    await expect.poll(() => t.devices.get(id)).toBeNull()
+    const prior = await grant(t, t.phoneKey, 2)
+    expect(await prior.closing).toMatchObject({ reason: 'unavailable' })
+    expect(t.devices.get(t.phone.id)).not.toBeNull()
+  })
+
+  it('preserves a later legacy approval when an older client rolls back', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    const original = await approve(t, key, 1)
+    const legacy = await t.pairWith(t.openCode(2), key)
+    await t.until(2, 'confirm')
+    t.pairing.answer(2, { add: true, name: 'Replacement' })
+    expect(await legacy.first).toMatchObject({ type: 'welcome' })
+    expect(await call(original)('pairing.rollback', {})).toBe('preserved')
+    expect(t.devices.get(await deviceId(key.publicKey))?.name).toBe('Replacement')
+  })
+
+  it('never grants a normal connection or a legacy pairing rollback authority', async () => {
+    const t = await setup()
+    const legacy = await t.pairWith(t.openCode(1), await generateKeyPair())
+    await t.until(1, 'confirm')
+    t.pairing.answer(1, { add: true, name: 'Legacy' })
+    const normal = await t.connect()
+    for (const device of [legacy, normal]) {
+      expect(await device.first).toMatchObject({
+        type: 'welcome',
+        features: expect.not.arrayContaining([feature]),
+      })
+      expect(await call(device)('pairing.rollback', {})).toBe('unknown')
+    }
+    expect(t.devices.list()).toHaveLength(2)
   })
 })
 

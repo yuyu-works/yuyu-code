@@ -3,13 +3,13 @@ import type { AppCommand } from '@shared/ipc'
 import {
   createDeepLinkDispatcher,
   registerDeepLinkArgvSecrets,
-  registerKettuProtocolClient,
+  registerYuyuProtocolClient,
 } from './deep-link'
 
-describe('registerKettuProtocolClient', () => {
+describe('registerYuyuProtocolClient', () => {
   it('skips OS registration in development runs', () => {
     const calls: string[] = []
-    const ok = registerKettuProtocolClient({
+    const ok = registerYuyuProtocolClient({
       isPackaged: false,
       setAsDefaultProtocolClient(scheme) {
         calls.push(scheme)
@@ -22,7 +22,7 @@ describe('registerKettuProtocolClient', () => {
 
   it('registers kettu scheme in packaged builds', () => {
     const calls: string[] = []
-    const ok = registerKettuProtocolClient({
+    const ok = registerYuyuProtocolClient({
       isPackaged: true,
       setAsDefaultProtocolClient(scheme) {
         calls.push(scheme)
@@ -30,7 +30,7 @@ describe('registerKettuProtocolClient', () => {
       },
     })
     expect(ok).toBe(true)
-    expect(calls).toEqual(['kettu'])
+    expect(calls).toEqual(['yuyu'])
   })
 })
 
@@ -64,7 +64,7 @@ describe('createDeepLinkDispatcher', () => {
     })
 
     const secretKey = 'sk-super-secret-value-123456'
-    const handled = dispatcher.handle(`kettu://provider/import?preset=deepseek#key=${secretKey}`)
+    const handled = dispatcher.handle(`yuyu://provider/import?preset=deepseek#key=${secretKey}`)
 
     expect(handled).toBe(true)
     expect(secrets).toEqual([secretKey])
@@ -72,7 +72,7 @@ describe('createDeepLinkDispatcher', () => {
     expect(commands).toEqual([])
     expect(JSON.stringify(logs)).not.toContain(secretKey)
     expect(logs[0]?.meta).toEqual({
-      url: 'kettu://provider/import',
+      url: 'yuyu://provider/import',
       mode: 'preset',
       hasKey: true,
     })
@@ -103,7 +103,7 @@ describe('createDeepLinkDispatcher', () => {
     dispatcher.markReady()
 
     const handled = dispatcher.handle(
-      'kettu://provider/import?baseUrl=javascript:alert(1)#key=sk-bad-link-key',
+      'yuyu://provider/import?baseUrl=javascript:alert(1)#key=sk-bad-link-key',
     )
     expect(handled).toBe(true)
     expect(secrets).toEqual(['sk-bad-link-key'])
@@ -121,7 +121,7 @@ describe('createDeepLinkDispatcher', () => {
     })
     dispatcher.markReady()
 
-    expect(dispatcher.handle('kettu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW')).toBe(false)
+    expect(dispatcher.handle('yuyu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW')).toBe(false)
     expect(commands).toEqual([])
   })
 })
@@ -130,7 +130,7 @@ describe('registerDeepLinkArgvSecrets', () => {
   it('registers secrets found in argv deep links', () => {
     const secrets: string[] = []
     registerDeepLinkArgvSecrets(
-      ['Kettu.exe', '--flag', 'kettu://provider/import?preset=kimi#key=sk-argv-secret'],
+      ['Kettu.exe', '--flag', 'yuyu://provider/import?preset=kimi#key=sk-argv-secret'],
       (s) => secrets.push(s),
     )
     expect(secrets).toEqual(['sk-argv-secret'])

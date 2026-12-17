@@ -21,7 +21,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { isProviderKeyQuota } from '@shared/agent-providers'
 import {
-  isKettuDeepLink,
+  isYuyuDeepLink,
   parseProviderImportLink,
   resolveProviderImportTarget,
   summarizeImportTargetHosts,
@@ -71,7 +71,7 @@ import {
   SettingsField,
 } from '../settings-dialog'
 import {
-  PARTNER_APPLY_URL,
+  partnerApplyUrl,
   balanceSpecToDraft,
   catalogGroupOf,
   draftToBalanceSpec,
@@ -92,6 +92,7 @@ import {
   type BalanceSpecDraft,
 } from './helpers'
 import { BalanceSpecFields } from './balance-fields'
+import { useUnknownPresetText } from './yuyu-sponsored' // yuyu: sponsored presets may be off
 import { ModelFamilyPicker } from './model-family-picker'
 import { ProtocolTestTable, ProviderErrorAlert } from './provider-alert'
 
@@ -268,6 +269,7 @@ export function AddProviderDialog({
 }) {
   const { t } = useTranslation(['settings', 'common'])
   const { hostId } = useHostScope()
+  const unknownPresetText = useUnknownPresetText() // yuyu: says when sponsored ones are off
 
   const [screen, setScreen] = useState<ScreenState>(() =>
     start.kind === 'import' ? { kind: 'pick' } : start,
@@ -361,7 +363,7 @@ export function AddProviderDialog({
     if (resolved.kind === 'unknown_preset') {
       resetForScreen({ kind: 'pick' })
       setLinkBarOpen(true)
-      setLinkError(t('providers.add.importLink.errorUnknownPreset', { preset: resolved.presetId }))
+      setLinkError(unknownPresetText(resolved.presetId)) // yuyu: was errorUnknownPreset alone
       return
     }
 
@@ -919,7 +921,7 @@ export function AddProviderDialog({
                 <FindField
                   value={query}
                   onChange={(next) => {
-                    if (isKettuDeepLink(next)) {
+                    if (isYuyuDeepLink(next)) {
                       setQuery('')
                       setLinkInput(next.trim())
                       handleLinkImport(next)
@@ -1040,7 +1042,7 @@ export function AddProviderDialog({
                             <button
                               type="button"
                               className="kmp-link"
-                              onClick={() => openExternalUrl(PARTNER_APPLY_URL)}
+                              onClick={() => openExternalUrl(partnerApplyUrl())}
                             >
                               {t('providers.catalog.becomePartner')}
                             </button>

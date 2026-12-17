@@ -368,6 +368,7 @@ export class MarketCommunityService {
     }
     const group = [
       account?.email ?? '',
+      account?.publishing === true ? 'publishing' : '',
       query.q ?? '',
       query.kind ?? '',
       query.category ?? '',

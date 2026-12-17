@@ -1,8 +1,9 @@
 // The state of Add host's SSH tab: the config's machines, the queue that adds the checked ones
 // at most three at a time, and the form for a machine typed by hand.
 
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
+import { useTranslation } from 'react-i18next'
 import {
   parseIdentityFile,
   parseSshPort,
@@ -15,6 +16,8 @@ import {
   type SshConfigHosts,
   type SshStep,
 } from '@shared/remote/hosts'
+import type { Adding, PairQuestion } from '@shared/yuyu/pair-approvals'
+import { approvals } from '@renderer/stores/pair-approvals'
 
 /** `user@hostname`, the port when it is not 22, and the jump hosts. */
 export function machineLine(t: TFunction<'settings'>, host: SshConfigHost): string {
@@ -117,6 +120,29 @@ export function sshCommand(address: SshAddress): string {
   ].join(' ')
 }
 
+/** A machine as a question names it: the alias or address typed, and where that leads. */
+export interface SshMachine {
+  name: string
+  address: string
+}
+
+/** What main asks before it logs in anywhere, about every machine one Add took. */
+export interface SshQuestion {
+  asked: PairQuestion
+  machines: SshMachine[]
+  adding: Adding
+}
+
+/** The machines one Add took, under one question. */
+interface SshRound {
+  adding: Adding
+  aliases: string[]
+  /** Those being added now. */
+  running: Set<string>
+  /** Its question has a yes; until then the list shows them as before. */
+  agreed: boolean
+}
+
 export interface SshAdding {
   /** The config's machines, or null while they are first read. */
   config: SshConfigHosts | null
@@ -137,26 +163,27 @@ export interface SshAdding {
   startManual: () => void
   /** Something is being added, which a click outside the dialog should not end. */
   busy: boolean
-  /** Takes a pairing's progress when it is one of this tab's; false otherwise. */
-  take: (pairId: number, state: HostPairingState) => boolean
-  /** Add host closed: what is being added ends, and answers on their way are let go. */
-  abandon: () => void
+  /** The question waiting longest for an answer. */
+  question: SshQuestion | null
+  /** A question nobody answered in time, until it is asked again or put away. */
+  expired: { again: () => void; dismiss: () => void } | null
 }
 
 /**
  * The SSH tab's state, kept by Add host so switching tabs leaves it going. The config is read
- * the first time the tab shows, and again only on Refresh. `early` holds the progress of
- * pairings main has not named yet, which Add host keeps for both tabs.
+ * the first time the tab shows, and again only on Refresh. Add host closing ends what is being
+ * added.
  */
 export function useSshAdding({
+  open,
   active,
   prefill,
-  early,
 }: {
+  open: boolean
   active: boolean
   prefill?: SshAddress
-  early: RefObject<Map<number, HostPairingState[]>>
 }): SshAdding {
+  const { t } = useTranslation('settings')
   const [config, setConfig] = useState<SshConfigHosts | null>(null)
   const [checked, setCheckedSet] = useState<ReadonlySet<string>>(new Set())
   const [runs, setRuns] = useState<Readonly<Record<string, SshRun>>>({})
@@ -164,152 +191,183 @@ export function useSshAdding({
   const [draft, setDraftState] = useState(() => draftOf(prefill))
   const [manual, setManual] = useState<SshAddStep>({ kind: 'enter' })
   const [manualAddress, setManualAddress] = useState<SshAddress | null>(null)
+  const [questions, setQuestions] = useState<SshQuestion[]>([])
+  const [askAgain, setAskAgain] = useState<{ run: () => void } | null>(null)
   const readRound = useRef(0)
   const asked = useRef(false)
 
   // One set of handlers for the dialog's life: they reach only these locals and state setters.
   const [engine] = useState(() => {
-    const rows = new Map<number, string>()
-    const queue: string[] = []
+    const rounds = new Set<SshRound>()
+    let queue: { round: SshRound; alias: string }[] = []
     let running = 0
-    let generation = 0
-    let manualPair: number | null = null
-    let manualAttempt = 0
+    let byHand: Adding | null = null
 
-    const setRun = (alias: string, next: (now: SshRun | undefined) => SshRun): void =>
+    const setRun = (alias: string, next: (now: SshRun | undefined) => SshRun): void => {
       setRuns((now) => ({ ...now, [alias]: next(now[alias]) }))
-
-    const caughtUp = (pairId: number, take: (state: HostPairingState) => void): void => {
-      const waiting = early.current.get(pairId) ?? []
-      early.current.delete(pairId)
-      for (const state of waiting) take(state)
+      // A machine that says how its add goes has no checkbox.
+      setCheckedSet((now) => new Set([...now].filter((checked) => checked !== alias)))
     }
 
-    const ended = (): void => {
-      running--
-      pump()
+    /** Starts what main asks about first. `ended` hears a no, and `again` is for one too late. */
+    const begin = (
+      kind: 'ssh' | 'ssh_batch',
+      machines: SshMachine[],
+      { agreed, ended, again }: { agreed?: () => void; ended: () => void; again: () => void },
+    ): Adding => {
+      const adding = approvals.begin(kind, (approval) => {
+        setQuestions((now) => [
+          ...now.filter((question) => question.adding !== adding),
+          ...(approval.state === 'asking' ? [{ asked: approval.asked, machines, adding }] : []),
+        ])
+        if (approval.state === 'agreed') agreed?.()
+        else if (approval.state !== 'asking') ended()
+        if (approval.state === 'expired') setAskAgain({ run: again })
+      })
+      return adding
     }
 
-    const takeRow = (pairId: number, alias: string, state: HostPairingState): void => {
-      if (state.state === 'added') {
-        rows.delete(pairId)
-        setRun(alias, () => ({ kind: 'added', host: state.host }))
-        ended()
-      } else if (state.state === 'failed') {
-        rows.delete(pairId)
-        const { reason } = state
-        const detail = state.detail ?? null
-        setRun(alias, (now) => ({ kind: 'failed', steps: stepsOf(now), reason, detail }))
-        ended()
-      } else if (state.state === 'ssh') {
-        const step = sshStep(state)
-        setRun(alias, (now) => ({ kind: 'working', steps: [...stepsOf(now), step] }))
-      }
-    }
-
-    const startRow = (alias: string): void => {
-      const round = generation
+    const startRow = (round: SshRound, alias: string): void => {
       running++
-      setRun(alias, () => ({ kind: 'working', steps: [] }))
-      const failed = (reason: AddHostFailure): void => {
-        setRun(alias, () => ({ kind: 'failed', steps: [], reason, detail: null }))
-        ended()
+      round.running.add(alias)
+      if (round.agreed) setRun(alias, () => ({ kind: 'working', steps: [] }))
+      const ended = (run: (now: SshRun | undefined) => SshRun): void => {
+        setRun(alias, run)
+        if (round.running.delete(alias)) running--
+        pump()
       }
-      window.kettu.hosts.addSsh({ target: alias }).then(
-        (started) => {
-          if (round !== generation) {
-            if (started.kind === 'pairing') void window.kettu.hosts.closePairing(started.pairId)
-            return
-          }
-          if (started.kind !== 'pairing') {
-            return failed(started.kind === 'unavailable' ? 'unavailable' : 'ssh_failed')
-          }
-          rows.set(started.pairId, alias)
-          caughtUp(started.pairId, (state) => takeRow(started.pairId, alias, state))
-        },
-        () => {
-          if (round === generation) failed('ssh_failed')
-        },
-      )
+      const failed = (reason: AddHostFailure, detail: string | null = null): void =>
+        ended((now) => ({ kind: 'failed', steps: stepsOf(now), reason, detail }))
+      round.adding
+        .pair(
+          alias,
+          () => window.kettu.hosts.addSsh({ target: alias }, 'batch'),
+          (state) => {
+            if (state.state === 'added') ended(() => ({ kind: 'added', host: state.host }))
+            else if (state.state === 'failed') failed(state.reason, state.detail)
+            else if (state.state === 'ssh') {
+              const step = sshStep(state)
+              setRun(alias, (now) => ({ kind: 'working', steps: [...stepsOf(now), step] }))
+            }
+          },
+        )
+        .then(
+          (refused) => {
+            if (refused) failed(refused === 'unavailable' ? 'unavailable' : 'ssh_failed')
+          },
+          () => failed('ssh_failed'),
+        )
     }
 
     function pump(): void {
-      while (running < AT_ONCE && queue.length > 0) startRow(queue.shift()!)
+      while (running < AT_ONCE && queue.length > 0) {
+        const { round, alias } = queue.shift()!
+        startRow(round, alias)
+      }
     }
 
-    const enqueue = (aliases: string[]): void => {
-      for (const alias of aliases) {
-        if (queue.includes(alias)) continue
-        queue.push(alias)
-        setRun(alias, () => ({ kind: 'waiting' }))
+    /** Adds these under one question. */
+    const addAll = (hosts: { alias: string; address: string }[]): void => {
+      const aliases = hosts.map((host) => host.alias)
+      const [first, ...rest] = aliases
+      if (first === undefined) return
+      const round: SshRound = {
+        aliases,
+        running: new Set(),
+        agreed: false,
+        adding: begin(
+          'ssh_batch',
+          hosts.map(({ alias, address }) => ({ name: alias, address })),
+          {
+            agreed: () => {
+              if (round.agreed) return
+              round.agreed = true
+              for (const alias of aliases) {
+                const run: SshRun = round.running.has(alias)
+                  ? { kind: 'working', steps: [] }
+                  : { kind: 'waiting' }
+                setRun(alias, () => run)
+              }
+            },
+            ended: () => drop(round),
+            again: () => addAll(hosts),
+          },
+        ),
       }
+      rounds.add(round)
+      queue.push(...rest.map((alias) => ({ round, alias })))
+      // The first goes at once, however many are being added, as its call is what asks.
+      startRow(round, first)
       pump()
     }
 
-    const takeManual = (state: HostPairingState): void => {
-      if (state.state === 'added' || state.state === 'failed') manualPair = null
-      if (state.state === 'added') setManual({ kind: 'added', host: state.host })
-      else if (state.state === 'failed') {
-        const { reason } = state
-        const detail = state.detail ?? null
-        setManual((now) => ({ kind: 'failed', steps: stepsOf(now), reason, detail }))
-      } else if (state.state === 'ssh') {
-        const step = sshStep(state)
-        setManual((now) => ({ kind: 'working', steps: [...stepsOf(now), step] }))
-      }
-    }
-
-    const closeManual = (): void => {
-      const pairId = manualPair
-      manualPair = null
-      if (pairId !== null) void window.kettu.hosts.closePairing(pairId)
+    /** A no ends the machines of its question still to be added, which can be checked again. */
+    const drop = (round: SshRound): void => {
+      rounds.delete(round)
+      queue = queue.filter((row) => row.round !== round)
+      running -= round.running.size
+      round.running.clear()
+      setRuns((now) =>
+        Object.fromEntries(
+          Object.entries(now).filter(
+            ([alias, run]) =>
+              !round.aliases.includes(alias) || run.kind === 'added' || run.kind === 'failed',
+          ),
+        ),
+      )
+      pump()
     }
 
     const startManual = (address: SshAddress): void => {
-      closeManual()
-      const attempt = ++manualAttempt
+      byHand?.close()
+      const label = address.target + (address.sshPort === undefined ? '' : `:${address.sshPort}`)
       setManualAddress(address)
       setManual({ kind: 'working', steps: [] })
-      const failed = (reason: AddHostFailure): void =>
-        setManual({ kind: 'failed', steps: [], reason, detail: null })
-      window.kettu.hosts.addSsh(address).then(
-        (started) => {
-          if (attempt !== manualAttempt) {
-            if (started.kind === 'pairing') void window.kettu.hosts.closePairing(started.pairId)
-            return
-          }
-          if (started.kind === 'invalid') return setManual({ kind: 'enter' })
-          if (started.kind !== 'pairing') return failed(started.kind)
-          manualPair = started.pairId
-          caughtUp(started.pairId, takeManual)
-        },
-        () => {
-          if (attempt === manualAttempt) failed('ssh_failed')
-        },
-      )
+      const failed = (reason: AddHostFailure, detail: string | null = null): void =>
+        setManual((now) => ({ kind: 'failed', steps: stepsOf(now), reason, detail }))
+      const adding = begin('ssh', [{ name: label, address: label }], {
+        ended: () => setManual({ kind: 'enter' }),
+        again: () => startManual(address),
+      })
+      byHand = adding
+      adding
+        .pair(
+          label,
+          () => window.kettu.hosts.addSsh(address),
+          (state) => {
+            if (state.state === 'added') setManual({ kind: 'added', host: state.host })
+            else if (state.state === 'failed') failed(state.reason, state.detail)
+            else if (state.state === 'ssh') {
+              const step = sshStep(state)
+              setManual((now) => ({ kind: 'working', steps: [...stepsOf(now), step] }))
+            }
+          },
+        )
+        .then(
+          (refused) => {
+            if (refused === 'invalid') setManual({ kind: 'enter' })
+            else if (refused) failed(refused)
+          },
+          () => failed('ssh_failed'),
+        )
     }
 
     return {
-      enqueue,
+      addAll,
       startManual,
-      take: (pairId: number, state: HostPairingState): boolean => {
-        const alias = rows.get(pairId)
-        if (alias !== undefined) takeRow(pairId, alias, state)
-        else if (pairId === manualPair) takeManual(state)
-        else return false
-        return true
-      },
       abandon: (): void => {
-        generation++
-        manualAttempt++
-        queue.length = 0
+        for (const round of rounds) round.adding.close()
+        rounds.clear()
+        queue = []
         running = 0
-        for (const pairId of rows.keys()) void window.kettu.hosts.closePairing(pairId)
-        rows.clear()
-        closeManual()
+        byHand?.close()
       },
     }
   })
+
+  useEffect(() => {
+    if (open) return engine.abandon
+  }, [open, engine])
 
   const read = async (): Promise<void> => {
     const round = ++readRound.current
@@ -330,6 +388,10 @@ export function useSshAdding({
   }, [active])
 
   const listed = config?.state === 'ok' ? config.hosts : []
+  const addAll = (wanted: (host: SshConfigHost) => boolean): void =>
+    engine.addAll(
+      listed.filter(wanted).map((host) => ({ alias: host.alias, address: machineLine(t, host) })),
+    )
   const busy =
     manual.kind === 'working' ||
     Object.values(runs).some((run) => run.kind === 'waiting' || run.kind === 'working')
@@ -345,11 +407,8 @@ export function useSshAdding({
         return next
       }),
     runs,
-    addChecked: () => {
-      engine.enqueue(listed.filter((host) => checked.has(host.alias)).map((host) => host.alias))
-      setCheckedSet(new Set())
-    },
-    retry: (alias) => engine.enqueue([alias]),
+    addChecked: () => addAll((host) => checked.has(host.alias)),
+    retry: (alias) => addAll((host) => host.alias === alias),
     view,
     setView,
     draft,
@@ -365,7 +424,13 @@ export function useSshAdding({
       if (address) engine.startManual(address)
     },
     busy,
-    take: engine.take,
-    abandon: engine.abandon,
+    question: questions[0] ?? null,
+    expired: askAgain && {
+      again: () => {
+        setAskAgain(null)
+        askAgain.run()
+      },
+      dismiss: () => setAskAgain(null),
+    },
   }
 }

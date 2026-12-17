@@ -59,7 +59,7 @@ const AGY_KETTU_PREFIX = `mcp_${KETTU_SERVER}_`
 const SHELL_KETTU_TOOL = new RegExp(`^mcp__?${KETTU_SERVER}__?([a-z0-9_]+)$`)
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 
-export interface KettuGatewayCall {
+export interface YuyuGatewayCall {
   tool: string
   arguments: Record<string, unknown>
 }
@@ -84,7 +84,7 @@ function asObjectRecord(value: unknown): Record<string, unknown> | null {
 }
 
 /** 判断标题是否表示通过 Kettu 内置网关 `call_kettu_tool` 发起的调用。 */
-function isKettuGatewayTitle(title: string): boolean {
+function isYuyuGatewayTitle(title: string): boolean {
   const trimmed = title.trim()
   const single = mcpCallOf(trimmed)
   if (single) return single.server === KETTU_SERVER && single.tool === GATEWAY_TOOL_NAME
@@ -98,8 +98,8 @@ function isKettuGatewayTitle(title: string): boolean {
  * 若工具调用是经 Kettu 内置网关 `call_kettu_tool` 执行 Kettu 自有工具（而非仅查询工具说明或调用第三方 MCP），
  * 解包返回目标工具名与内层参数对象；否则返回 null。
  */
-export function kettuGatewayCallOf(title: string, rawInput?: unknown): KettuGatewayCall | null {
-  if (!isKettuGatewayTitle(title)) return null
+export function yuyuGatewayCallOf(title: string, rawInput?: unknown): YuyuGatewayCall | null {
+  if (!isYuyuGatewayTitle(title)) return null
   const input = asObjectRecord(rawInput)
   if (!input) return null
   const rawServer = input.server
@@ -256,6 +256,6 @@ export function workflowToolOfTitle(title: string): WorkflowCardTool | null {
 export function workflowToolOfCall(title: string, rawInput?: unknown): WorkflowCardTool | null {
   const direct = workflowToolOfTitle(title)
   if (direct) return direct
-  const gateway = kettuGatewayCallOf(title, rawInput)
+  const gateway = yuyuGatewayCallOf(title, rawInput)
   return gateway ? (WORKFLOW_CARD_BY_NAME.get(gateway.tool) ?? null) : null
 }

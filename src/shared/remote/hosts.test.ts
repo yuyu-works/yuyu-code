@@ -447,6 +447,37 @@ describe('foldedHost', () => {
 })
 
 describe('parseHostPairingState', () => {
+  it('review boundaries preserve cleanup and validate reapproval fields', () => {
+    const rejected = {
+      state: 'failed',
+      reason: 'request_revoked',
+      cleanup: 'unconfirmed',
+      signedIn: false,
+    }
+    expect(parseHostPairingState(rejected)).toEqual(rejected)
+    const challenge = {
+      state: 'reapproval_required',
+      reason: 'request_revoked',
+      approvalId: 'a'.repeat(43),
+      expiresAt: 12345,
+      hostName: 'box',
+      hostFingerprint: 'b'.repeat(32),
+      accountLabel: 'a***',
+      paired: true,
+      signedIn: false,
+    }
+    expect(parseHostPairingState(challenge)).toEqual(challenge)
+    for (const bad of [
+      { signedIn: true },
+      { reason: 'conflict' },
+      { approvalId: 'x' },
+      { expiresAt: NaN },
+      { hostFingerprint: '' },
+    ]) {
+      expect(parseHostPairingState({ ...challenge, ...bad })).toBeNull()
+    }
+  })
+
   const host = {
     id: '0123456789abcdef0123456789abcdef',
     publicKey: 'AAAA',

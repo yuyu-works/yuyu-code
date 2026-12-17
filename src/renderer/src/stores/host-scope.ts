@@ -3,13 +3,14 @@
 // encrypted channel and checks them as its own Settings page does. Another host's part is kept in
 // stores of its own, so the rest of the window never mixes it with this computer's.
 
+import { DEFAULT_INBOX_DIR_NAME } from '@shared/settings'
 import { createContext, useContext } from 'react'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import type { GitTools } from '@shared/git'
-import type { AppInfo, KettuApi } from '@shared/ipc'
+import type { AppInfo, YuyuApi } from '@shared/ipc'
 import type { Platform } from '@shared/platform'
 import { normalizeDeviceName } from '@shared/remote/device'
 import {
@@ -77,12 +78,12 @@ import { useWebHostStore } from './web-host'
 /** What the host sections ask of their host beyond its agent host. */
 export interface ScopeApi {
   settings: Pick<
-    KettuApi['settings'],
+    YuyuApi['settings'],
     'addAgent' | 'renameAgent' | 'setAgentColor' | 'setAgentSharedConfig' | 'removeAgent'
   >
-  remote: KettuApi['remote']
+  remote: YuyuApi['remote']
   dialogs: Pick<
-    KettuApi['dialogs'],
+    YuyuApi['dialogs'],
     | 'chooseAgentFolder'
     | 'chooseMcpbFile'
     | 'chooseExtensionFile'
@@ -106,11 +107,11 @@ export interface ScopeApi {
     restartNormally(): Promise<void>
   }
   /** Lossless local storage scanning and safe cleanup on this host. */
-  storage: KettuApi['storage']
+  storage: YuyuApi['storage']
   /** Sets or clears a variable an agent of the host starts with; the value is never read back. */
-  setAgentEnv: KettuApi['marketplace']['setAgentEnv']
+  setAgentEnv: YuyuApi['marketplace']['setAgentEnv']
   /** Host-local Managed SSH Servers vault, shared credentials, import and audit log. */
-  sshVault: KettuApi['sshVault']
+  sshVault: YuyuApi['sshVault']
 }
 
 /** A store the host sections only read. */
@@ -518,7 +519,8 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
       marketConnectionChanged(event, other.scope.useMarketplaceStore)
       break
     case 'market.publishedChanged':
-      marketPublishedChanged(other.scope.hostId)
+      if (event.accountChanged) other.scope.useMarketplaceStore.getState().resetCommunity()
+      marketPublishedChanged(other.scope.hostId, event.accountChanged)
       break
     case 'plugins.changed':
       marketPluginsChanged(other.scope.useMarketplaceStore)
@@ -541,7 +543,11 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
 /** A new session with the host opened: what changed while away is read again. */
 export function hostScopeOpened(hostId: string): void {
   const other = scopes.get(hostId)
-  if (other) void load(other)
+  if (other) {
+    other.scope.useMarketplaceStore.getState().resetCommunity()
+    marketPublishedChanged(hostId, true)
+    void load(other)
+  }
 }
 
 function adminEvent(other: OtherScope, event: HostAdminEvent): void {
@@ -550,7 +556,7 @@ function adminEvent(other: OtherScope, event: HostAdminEvent): void {
     other.remoteSync.rev += 1
     other.remote.setState({ status: event.status })
   } else if (event.type === 'sharing.changed') {
-    other.scope.sharing.useSharingStore.setState({ status: event.status })
+    other.scope.sharing.setStatus(event.status)
   } else if (event.type === 'diagnostics.changed') {
     other.diagnostics.setState({ status: event.status })
   } else if (event.type === 'themes.changed') {
@@ -579,7 +585,7 @@ async function load(other: OtherScope): Promise<void> {
       if (info.sharing) {
         extra.push(
           admin('sharing.status').then((status) => {
-            scope.sharing.useSharingStore.setState({ status })
+            scope.sharing.setStatus(status)
           }),
         )
       }
@@ -760,7 +766,7 @@ function createScope(hostId: string): OtherScope {
     })
   }
 
-  const remoteApi: KettuApi['remote'] = {
+  const remoteApi: YuyuApi['remote'] = {
     status: () => admin('remote.status'),
     pair: () => admin('remote.pair'),
     closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
@@ -850,10 +856,10 @@ function createScope(hostId: string): OtherScope {
     inboxStatus: () =>
       admin('inbox.status').catch(() => {
         const inbox = settings.getState().settings.remote.inbox
-        const resolvedDir = inbox.dir?.trim() || '~/Downloads/Kettu Drop'
+        const resolvedDir = inbox.dir?.trim() || `~/Downloads/${DEFAULT_INBOX_DIR_NAME}`
         return {
           resolvedDir,
-          defaultDir: '~/Downloads/Kettu Drop',
+          defaultDir: `~/Downloads/${DEFAULT_INBOX_DIR_NAME}`,
           isCustomDir: inbox.dir !== null && inbox.dir.trim().length > 0,
           freeBytes: null,
           requireConfirm: inbox.requireConfirm,
@@ -882,7 +888,7 @@ function createScope(hostId: string): OtherScope {
     onTransferEvent: (listener) => window.kettu.remote.onTransferEvent(listener),
     onPairing: (listener) => listen('remote.pairing', (event) => listener(event.event)),
   }
-  const sharingApi: KettuApi['sharing'] = {
+  const sharingApi: YuyuApi['sharing'] = {
     status: () => admin('sharing.status'),
     refresh: () => admin('sharing.refresh'),
     connect: (token, accountId) => admin('sharing.connect', { token, accountId }),

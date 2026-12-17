@@ -1,6 +1,8 @@
 // A problem report: what the user asks for, and the bundle a host builds from it. Shared by the
 // window, main, the hosts and the daemon, so it holds types and checks only.
 
+import { GITHUB_REPOSITORY } from './yuyu/brand'
+
 export const REPORT_RANGES = ['hour', 'today', 'twoDays'] as const
 export type ReportRangeName = (typeof REPORT_RANGES)[number]
 
@@ -273,5 +275,5 @@ export function reportIssueUrl(report: { id: string; version: string; system: st
     os: report.system,
     logs: `Problem report ${report.id}`,
   })
-  return `https://github.com/KettuAI/Kettu/issues/new?${query}`
+  return `https://github.com/${GITHUB_REPOSITORY}/issues/new?${query}`
 }

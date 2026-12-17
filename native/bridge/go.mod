@@ -1,4 +1,4 @@
-module github.com/kettuai/kettu/native/bridge
+module github.com/yuyu-works/yuyu-code/native/bridge
 
 go 1.26.10
 

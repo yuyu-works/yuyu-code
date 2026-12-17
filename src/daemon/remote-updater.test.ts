@@ -30,7 +30,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 async function makeInstalledBundle(version: string): Promise<string> {
-  const root = await makeTempDir('kettu-daemon-updater-bundle-')
+  const root = await makeTempDir('yuyu-daemon-updater-bundle-')
   const bundleDir = path.join(root, 'versions', version, 'daemon')
   await mkdir(bundleDir, { recursive: true })
   return bundleDir
@@ -48,7 +48,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<voi
 describe('DaemonUpdater channel switching and staged artifact cleanup (#6411)', () => {
   it('broadcasts updates.changed and checks immediately on stable -> beta, and broadcasts without downgrading on beta -> stable', async () => {
     const bundleDir = await makeInstalledBundle('0.1.77')
-    const tmpDir = await makeTempDir('kettu-daemon-updater-tmp-')
+    const tmpDir = await makeTempDir('yuyu-daemon-updater-tmp-')
     let channel: UpdateChannel = 'stable'
     const changes: UpdateStatus[] = []
     const { fetch, requests } = releasesFetch({
@@ -111,7 +111,7 @@ describe('DaemonUpdater channel switching and staged artifact cleanup (#6411)', 
 
   it('queues a beta re-check when switching stable -> beta while a stable check is already in flight', async () => {
     const bundleDir = await makeInstalledBundle('0.1.77')
-    const tmpDir = await makeTempDir('kettu-daemon-updater-tmp-')
+    const tmpDir = await makeTempDir('yuyu-daemon-updater-tmp-')
     let channel: UpdateChannel = 'stable'
     const changes: UpdateStatus[] = []
     const requests: string[] = []
@@ -173,7 +173,7 @@ describe('DaemonUpdater channel switching and staged artifact cleanup (#6411)', 
 
   it('transitions cleanly from ready to idle when a re-check finds no newer version and discards the staged package', async () => {
     const bundleDir = await makeInstalledBundle('0.1.77')
-    const tmpDir = await makeTempDir('kettu-daemon-updater-tmp-')
+    const tmpDir = await makeTempDir('yuyu-daemon-updater-tmp-')
     const key = keyPair()
     const pkgName = daemonPackageFile('linux', 'x64')
     const pkgBytes = Buffer.from('verified-beta-daemon-archive-payload')
@@ -192,7 +192,7 @@ describe('DaemonUpdater channel switching and staged artifact cleanup (#6411)', 
             betaVersion,
             {
               'install.sh': '#!/bin/sh\nexit 0\n',
-              'kettu-daemon-sha256sums.txt': checksums,
+              'yuyu-daemon-sha256sums.txt': checksums,
             },
             key.privateKey,
           ),
@@ -242,9 +242,7 @@ describe('DaemonUpdater channel switching and staged artifact cleanup (#6411)', 
     })
 
     // Confirm a staged package directory actually exists under tmpDir before switching back.
-    const stagedBefore = readdirSync(tmpDir).filter((name) =>
-      name.startsWith('kettu-daemon-stage-'),
-    )
+    const stagedBefore = readdirSync(tmpDir).filter((name) => name.startsWith('yuyu-daemon-stage-'))
     expect(stagedBefore).toHaveLength(1)
     const stagedDirPath = path.join(tmpDir, stagedBefore[0]!)
     expect(existsSync(stagedDirPath)).toBe(true)

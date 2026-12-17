@@ -372,7 +372,7 @@ import {
   type BotHandoffEntry,
   type BotWorkRequestEntry,
   type DecisionEntry,
-  type FromKettuEvent,
+  type FromYuyuEvent,
   type InterruptedResumeWaiting,
   type GenUiEntry,
   type ComputerAppEntry,
@@ -867,6 +867,7 @@ import {
   type TurnCostSample,
   type TurnUsage,
 } from '@shared/turn-usage'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
 import { markPageDigested } from './threads/digest'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
@@ -1440,6 +1441,7 @@ export interface SessionManagerDeps {
   botWorkHasUnfinishedRequest?(sessionId: string): boolean
   /** Whether a local `bot_work` session is linked only to superseded `BotRequest` attempts. */
   botWorkSuperseded?(sessionId: string): boolean
+  checkRemoteWorkRetry?(hostId: string, sessionId: string): Promise<boolean>
   /** Whether BotManager already reports completion of local `workSessionId` back to `callerSessionId`. */
   botWorkReportsTo?(workSessionId: string, callerSessionId: string): boolean
   /** 该本地会话是否正处于运行中的工作流步骤（阻止 idle in view 误释放引发失步）。 */
@@ -1898,7 +1900,7 @@ interface Live {
    * Lifecycle callbacks and due-checks for waiting prompts Kettu queued itself (such as workflow
    * round handoffs or step reminders), keyed by queued item id.
    */
-  kettuQueued: Map<string, KettuQueuedMeta>
+  kettuQueued: Map<string, YuyuQueuedMeta>
   /** In-flight steering attempts keyed by queued item id to coordinate removal and delivery. */
   steeringInFlight: Map<
     string,
@@ -2073,7 +2075,7 @@ interface Live {
   unreadSuggestTurnId: string | null
 }
 
-interface KettuQueuedMeta {
+interface YuyuQueuedMeta {
   due?: () => boolean
   wakeInterruptible?: boolean
   onDelivered?: () => void
@@ -2218,7 +2220,7 @@ function interruptedResumeFrom(interrupted: SessionInterrupted, appVersion?: str
       ? 'background'
       : undefined
   const version = appVersion?.trim() || undefined
-  const event: FromKettuEvent = {
+  const event: FromYuyuEvent = {
     kind: 'resumed',
     reason: interrupted.reason,
     ...(waiting !== undefined ? { waiting } : {}),
@@ -2245,24 +2247,24 @@ function fileAccessAllowedFrom(label: string): FromSession {
 /** Builds a side-effect-safe continuation prompt when the user explicitly resumes an interrupted session. */
 function interruptedResumePrompt(interrupted: SessionInterrupted): string {
   if (interrupted.waitingForUser) {
-    return 'Kettu restarted while this session was waiting for user approval or input. Review the current workspace state, avoid repeating any already-completed side effects, and tell me what still needs confirmation or continue from where you left off.'
+    return `${PRODUCT_NAME} restarted while this session was waiting for user approval or input. Review the current workspace state, avoid repeating any already-completed side effects, and tell me what still needs confirmation or continue from where you left off.`
   }
   if (interrupted.waitingBackground) {
     if (interrupted.reason === 'update') {
-      return 'Kettu restarted to install an update while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.'
+      return `${PRODUCT_NAME} restarted to install an update while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
     }
     if (interrupted.reason === 'crash') {
-      return 'Kettu exited unexpectedly while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.'
+      return `${PRODUCT_NAME} exited unexpectedly while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
     }
-    return 'Kettu restarted while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.'
+    return `${PRODUCT_NAME} restarted while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
   }
   if (interrupted.reason === 'update') {
-    return 'Kettu restarted to install an update while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.'
+    return `${PRODUCT_NAME} restarted to install an update while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.`
   }
   if (interrupted.reason === 'crash') {
-    return 'Kettu exited unexpectedly while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.'
+    return `${PRODUCT_NAME} exited unexpectedly while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.`
   }
-  return 'Kettu restarted while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.'
+  return `${PRODUCT_NAME} restarted while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.`
 }
 
 /** When the session's prompt cache expires, from its main thread's latest request, if any. */
@@ -2848,7 +2850,7 @@ interface HeldUnqueuedPrompt {
   afterId: string | null
   queuedBy?: string
   queuedLanguage?: string
-  kettuMeta?: KettuQueuedMeta
+  kettuMeta?: YuyuQueuedMeta
   expiresAt: number
   timer: ReturnType<typeof setTimeout> | null
   restoring?: Promise<{ restored: boolean }>
@@ -3205,6 +3207,8 @@ export class SessionManager {
     string,
     { naming: BranchNaming; values: { type?: string; issue?: string } }
   >()
+  private readonly remoteRetryable = new Set<string>()
+  private readonly checkingRemoteRetry = new Set<string>()
   private readonly lastSummaries = new Map<string, SessionSummary>()
   /** Reports a finished turn owes its starter, between the turn's end and the report's queueing. */
   private readonly reportsOwed = new Map<string, number>()
@@ -3970,6 +3974,24 @@ export class SessionManager {
           null)
         : null
     const rawPrKey = rawPr ? githubReferenceKey(rawPr.url) : null
+    const canRetryBotWorkWithAgent =
+      record.origin === 'bot_work' &&
+      (status === 'failed' ||
+        status === 'auth_required' ||
+        record.lastTurn?.reason === 'failed' ||
+        record.lastTurn?.reason === 'limit') &&
+      record.lastTurn?.reason !== 'cancelled' &&
+      !this.isArchived(record) &&
+      !this.deps.botWorkSuperseded?.(sessionId) &&
+      (!record.bot?.homeHostId || this.remoteRetryable.has(sessionId))
+    const backup =
+      canRetryBotWorkWithAgent &&
+      record.lastTurn?.reason === 'limit' &&
+      !record.provider &&
+      !session?.heldOutside &&
+      typeof this.deps.agents.statuses === 'function'
+        ? this.selectBackup(record, session?.config, new Set([record.agentId]))
+        : null
     const pr = rawPr && (!rawPrKey || !dismissed.has(rawPrKey)) ? rawPr : null
     return {
       id: record.id,
@@ -3988,6 +4010,16 @@ export class SessionManager {
       updatedAt: session?.updatedAt ?? record.updatedAt,
       parentId: record.parentId,
       origin: record.origin,
+      ...(canRetryBotWorkWithAgent ? { canRetryBotWorkWithAgent: true } : {}),
+      ...(backup
+        ? {
+            botWorkBackup: {
+              agentId: backup.agentId,
+              name: backup.name,
+              options: this.scopedStartValues(backup.agentId, backup.options),
+            },
+          }
+        : {}),
       routine: record.routine ?? null,
       task: record.task ?? null,
       bot: record.bot ?? null,
@@ -5106,7 +5138,7 @@ export class SessionManager {
     const owner = await this.resolveOwnerProjectForRepo(resolution.mainRepoPath, caller)
     if (owner === null) {
       throw invalidParams(
-        `"${canonicalTarget}" is a linked Git worktree of "${resolution.mainRepoPath}", which is not a registered project in Kettu. Register "${resolution.mainRepoPath}" as a project first, pass a registered project path, or open "${canonicalTarget}" explicitly as its own project.`,
+        `"${canonicalTarget}" is a linked Git worktree of "${resolution.mainRepoPath}", which is not a registered project in ${PRODUCT_NAME}. Register "${resolution.mainRepoPath}" as a project first, pass a registered project path, or open "${canonicalTarget}" explicitly as its own project.`,
       )
     }
     if (requestedNewWorktree) {
@@ -5128,7 +5160,7 @@ export class SessionManager {
     const branch = resolution.branch ?? (resolution.headOid ? resolution.headOid.slice(0, 8) : '')
     if (branch === '' || !WORKTREE_COMMIT_OID_RE.test(baseOid)) {
       throw invalidParams(
-        `Existing Git worktree "${canonicalTarget}" does not have a committed HEAD or branch that Kettu can bind safely. Commit or check out a branch there first, or pass project "${owner.projectPath}".`,
+        `Existing Git worktree "${canonicalTarget}" does not have a committed HEAD or branch that ${PRODUCT_NAME} can bind safely. Commit or check out a branch there first, or pass project "${owner.projectPath}".`,
       )
     }
 
@@ -5192,6 +5224,31 @@ export class SessionManager {
     return total
   }
 
+  /** A separate Bot home must support rearming too. Older homes never opt in. */
+  private checkRemoteRetry(sessionId: string): void {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    const home = record?.bot?.homeHostId
+    if (
+      !home ||
+      record.origin !== 'bot_work' ||
+      !this.deps.checkRemoteWorkRetry ||
+      this.checkingRemoteRetry.has(sessionId)
+    )
+      return
+    this.checkingRemoteRetry.add(sessionId)
+    void this.deps
+      .checkRemoteWorkRetry(home, sessionId)
+      .catch(() => false)
+      .then((allowed) => {
+        this.checkingRemoteRetry.delete(sessionId)
+        if (this.stopped || !this.has(sessionId) || this.remoteRetryable.has(sessionId) === allowed)
+          return
+        if (allowed) this.remoteRetryable.add(sessionId)
+        else this.remoteRetryable.delete(sessionId)
+        this.touch(sessionId)
+      })
+  }
+
   /** Sends the summary to every port if it changed, after the session's pending patches. */
   private touch(sessionId: string): void {
     if (!this.has(sessionId)) return
@@ -5200,6 +5257,14 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) live.stillShown = summary.stillRunning ?? null
     const prev = this.lastSummaries.get(sessionId)
+    if (
+      summary.origin === 'bot_work' &&
+      summary.bot?.homeHostId &&
+      ((summary.lastTurn?.endedAt !== prev?.lastTurn?.endedAt && summary.lastTurn?.error) ||
+        (summary.status !== prev?.status &&
+          (summary.status === 'auth_required' || summary.status === 'failed')))
+    )
+      this.checkRemoteRetry(sessionId)
     if (!prev || !sameSummaryValue(prev, summary)) {
       if (live) this.flushPatches(live)
       this.lastSummaries.set(sessionId, snapshotSummaryForDiff(summary))
@@ -6546,6 +6611,16 @@ export class SessionManager {
     resolve?.(decision)
   }
 
+  /** A pending confirmation may never publish under a different sign-in. */
+  endMarketRequests(): void {
+    if (this.marketWaits.size === 0) return
+    for (const live of this.live.values()) {
+      for (const [origin, entryId] of live.origins) {
+        if (origin.startsWith('market:')) this.settleMarket(live.id, entryId, { decision: 'ended' })
+      }
+    }
+  }
+
   /**
    * An agent wants to publish to the Kettu Marketplace, or to unlist a listing: a card in the
    * thread that waits for the user as a device's first use does, and settles with their answer,
@@ -7373,7 +7448,7 @@ export class SessionManager {
   async deliverInboxAnswer(
     sessionId: string,
     prompt: string,
-    event: FromKettuEvent,
+    event: FromYuyuEvent,
     portId?: string,
     device?: FromDevice,
   ): Promise<boolean> {
@@ -7850,7 +7925,7 @@ export class SessionManager {
     }
 
     const prompt = formatDecisionResumePrompt(entry, committedAnswer)
-    const event: FromKettuEvent = {
+    const event: FromYuyuEvent = {
       kind: 'decision_answer',
       decisionId: entry.id,
       answer: committedAnswer.kind,
@@ -10123,6 +10198,12 @@ export class SessionManager {
       }
       await this.startNew(live)
     } catch (error) {
+      if (this.keepFailedBotStart(live, error))
+        return {
+          sessionId: live.id,
+          branch: live.record.branch,
+          worktree: hasActiveWorktree(live.record.worktree),
+        }
       if (this.live.get(live.id) === live) {
         this.dropLive(live)
         this.forget(live.id)
@@ -10139,6 +10220,45 @@ export class SessionManager {
       branch: live.record.branch,
       worktree: hasActiveWorktree(live.record.worktree),
     }
+  }
+
+  /** A dispatched first prompt has no draft to return to. Keep it and its worktree retryable. */
+  private keepFailedBotStart(live: Live, error: unknown): boolean {
+    if (
+      live.record.origin !== 'bot_work' ||
+      this.live.get(live.id) !== live ||
+      live.closing ||
+      live.failure?.action !== 'create' ||
+      !live.first
+    )
+      return false
+    const mapped = agentError(error)
+    live.first = null
+    const now = this.now()
+    live.record.lastTurn = this.failedTurn(live, mapped.message, now, {
+      allowLimit: mapped.code !== 'auth_required',
+    })
+    this.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id: this.nextId(live),
+          severity: 'error',
+          cause: 'turn_failed',
+          title: t('notice.turnFailed'),
+          description: mapped.message,
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
+    live.failure = null
+    this.update(live, { status: 'ready', error: null, updatedAt: now })
+    this.save(live)
+    this.planContinue(live.record)
+    this.touch(live.id)
+    this.checkpoint(live)
+    return true
   }
 
   /** Appends an @Bot handoff event row inside a regular user session or Bot main chat. */
@@ -10696,6 +10816,11 @@ export class SessionManager {
   refreshSessionRelease(sessionId: string): void {
     const live = this.live.get(sessionId)
     if (live) this.refreshRelease(live)
+    if (
+      this.lastSummaries.get(sessionId)?.canRetryBotWorkWithAgent &&
+      this.deps.botWorkSuperseded?.(sessionId)
+    )
+      this.touch(sessionId)
   }
 
   /** Every local chat session of a Bot, archived ones included. */
@@ -11160,14 +11285,19 @@ export class SessionManager {
    * 仅允许用户在 `bot_private` 的 `bot_work` 工作会话非运行态且末轮明确处于失败/可重试态时原地点击重试；
    * `project` 态工作会话已开放用户协作，直接放行。
    */
-  async assertUserRetryableBotWork(sessionId: string): Promise<void> {
+  async assertUserRetryableBotWork(sessionId: string, switching = false): Promise<void> {
     this.assertRegistered(sessionId)
     const record = this.recordOf(sessionId)
     if (record.origin !== 'bot_work') return
-    if (!this.isBotWorkReadOnly(sessionId)) return
-    if (this.isArchived(record)) {
+    if (this.deps.botWorkSuperseded?.(sessionId)) {
       throw new HostError('restricted', t('session.botWork.readOnly'))
     }
+    if (!switching && !this.isBotWorkReadOnly(sessionId)) return
+    if (this.isArchived(record) || (switching && record.lastTurn?.reason === 'cancelled')) {
+      throw new HostError('restricted', t('session.botWork.readOnly'))
+    }
+    const retryStopped =
+      switching && (record.lastTurn?.reason === 'failed' || record.lastTurn?.reason === 'limit')
     const live = this.live.get(sessionId)
     if (live) {
       const { status } = live.thread.session
@@ -11184,7 +11314,8 @@ export class SessionManager {
         status === 'failed' ||
         status === 'auth_required' ||
         (canSend(status) &&
-          (retryableTurn(live.thread) !== null || trailingRetryableNotice(live.thread) !== null))
+          (retryableTurn(live.thread, retryStopped) !== null ||
+            trailingRetryableNotice(live.thread, retryStopped) !== null))
       if (!retryable) {
         throw new HostError('restricted', t('session.botWork.readOnly'))
       }
@@ -11197,7 +11328,10 @@ export class SessionManager {
         entries: stored.entries.map((item) => item.entry),
         seq: 0,
       })
-      if (retryableTurn(thread) !== null || trailingRetryableNotice(thread) !== null) {
+      if (
+        retryableTurn(thread, retryStopped) !== null ||
+        trailingRetryableNotice(thread, retryStopped) !== null
+      ) {
         return
       }
       throw new HostError('restricted', t('session.botWork.readOnly'))
@@ -12502,7 +12636,7 @@ export class SessionManager {
     const promptText =
       options.mode === 'copied' && copied?.[0]
         ? `Allowed reading ${primaryName}. Read the read-only copy at "${copied[0].copiedPath}" (edits do not affect the original) and continue the previous task.`
-        : `Full Disk Access is now enabled for Kettu. Retry accessing ${entry.paths.join(', ')} and continue the previous task.`
+        : `Full Disk Access is now enabled for ${PRODUCT_NAME}. Retry accessing ${entry.paths.join(', ')} and continue the previous task.`
 
     const queued = await this.queue(
       sessionId,
@@ -12546,7 +12680,7 @@ export class SessionManager {
         this.clearInterrupted(item.sessionId, { save: false, touch: false })
         this.persist(live)
         const pathList = item.paths.join(', ')
-        const promptText = `Kettu reopened with Full Disk Access enabled. Retry accessing ${pathList} and continue the previous task.`
+        const promptText = `${PRODUCT_NAME} reopened with Full Disk Access enabled. Retry accessing ${pathList} and continue the previous task.`
         await this.queue(
           item.sessionId,
           [{ type: 'text', text: promptText }],
@@ -14502,9 +14636,11 @@ export class SessionManager {
       prepared: null,
       routineMode: null,
       routineScope:
-        record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
-          ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
-          : null,
+        record.origin === 'bot_work' && !record.botModeChosen
+          ? (record.botWorkScope ?? null)
+          : record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
+            ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
+            : null,
       routineReadRoots: [],
       routineTurnStarted: false,
       routineTurnEnded: false,
@@ -14686,7 +14822,7 @@ export class SessionManager {
     const append = runtime?.connection.systemPromptAppend
       ? frozen && frozen.systemPromptAppend !== undefined
         ? frozen.systemPromptAppend
-        : kettuAhead(
+        : yuyuAhead(
             reached
               ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool, record, sessionId) ??
                   null)
@@ -18076,6 +18212,7 @@ export class SessionManager {
       }
       await this.startNew(live)
     } catch (error) {
+      if (this.keepFailedBotStart(live, error)) return this.summary(live.id)
       if (!(error instanceof HostError && error.code === 'auth_required')) {
         // Gone is dropped already; nothing left to show, so its message stays in its draft.
         const removed =
@@ -18298,7 +18435,7 @@ export class SessionManager {
     }
     if (due && !due()) return 'dropped'
     const id = randomUUID()
-    const meta: KettuQueuedMeta = {
+    const meta: YuyuQueuedMeta = {
       ...(due ? { due } : {}),
       ...(options?.wakeInterruptible ? { wakeInterruptible: true } : {}),
       ...(options?.onDelivered ? { onDelivered: options.onDelivered } : {}),
@@ -20120,6 +20257,7 @@ export class SessionManager {
       })
       return
     }
+    if (live.record.origin === 'bot_work') live.record.botWorkScope = scopeOfLevel(level)
     // 无分级且非 Kettu 把关的 Agent：回退至默认询问模式。
     live.routineScope = null
     live.routineMode = askingModeForScope(agentId, scopeLevelOf(level))
@@ -20142,6 +20280,7 @@ export class SessionManager {
     const { agentId, scope, permissionMode, requestedMode } = params
     const harness = harnessOf(agentId)
     if (permissionMode === null) {
+      if (live.record.origin === 'bot_work') live.record.botWorkScope = scope
       live.routineScope = scope
       let asking = askingModeForScope(agentId, scope.level)
       // Allow an explicit narrower mode (e.g. read-only) requested inside a scope-gated dispatch.
@@ -20566,6 +20705,7 @@ export class SessionManager {
     images: ImageMode = 'refs',
     digest = false,
   ): Promise<SessionSnapshot> {
+    this.checkRemoteRetry(sessionId)
     const existing = this.live.get(sessionId)
     if (existing) {
       if (existing.opening) await existing.opening
@@ -22510,8 +22650,15 @@ export class SessionManager {
    * Retries a failed turn on a `bot_work` session in place, allowing recovery of a clean worktree
    * removed on failure. Returns true when a retry turn or reopen actually started.
    */
-  async retryBotWork(sessionId: string, portId?: string): Promise<boolean> {
-    return this.retryInternal(sessionId, portId, { recoverGoneWorktree: true })
+  async retryBotWork(
+    sessionId: string,
+    portId?: string,
+    switchAgent?: RetrySwitchAgentParams,
+  ): Promise<boolean> {
+    if (this.deps.botWorkSuperseded?.(sessionId)) {
+      throw new HostError('restricted', t('session.botWork.readOnly'))
+    }
+    return this.retryInternal(sessionId, portId, { recoverGoneWorktree: true, switchAgent })
   }
 
   private async retryInternal(
@@ -22719,6 +22866,12 @@ export class SessionManager {
 
     const prevStatus = live.thread.session.status
     if (
+      live.record.origin === 'bot_work' &&
+      (live.record.lastTurn?.reason === 'cancelled' || this.deps.botWorkSuperseded?.(sessionId))
+    ) {
+      throw new HostError('restricted', t('session.botWork.readOnly'))
+    }
+    if (
       live.turn ||
       this.hasActiveTransition(live) ||
       this.isTeardownPending(sessionId) ||
@@ -22728,9 +22881,10 @@ export class SessionManager {
       throw busyError(prevStatus)
     }
 
-    const failed = canSend(prevStatus) ? retryableTurn(live.thread) : null
+    const botWork = live.record.origin === 'bot_work'
+    const failed = canSend(prevStatus) ? retryableTurn(live.thread, botWork) : null
     const hasTrailing =
-      !failed && canSend(prevStatus) && trailingRetryableNotice(live.thread) !== null
+      !failed && canSend(prevStatus) && trailingRetryableNotice(live.thread, botWork) !== null
     const hadLimitLastTurn = live.record.lastTurn?.reason === 'limit'
     const prevFailure = live.failure
     if (
@@ -22755,7 +22909,9 @@ export class SessionManager {
         ? prevFailure.interSession === true
         : false
 
-    const roleTransition = await this.resolveRoleTransition(live.record, switchAgent.role)
+    const roleTransition = botWork
+      ? undefined
+      : await this.resolveRoleTransition(live.record, switchAgent.role)
     if (
       !this.isLiveCurrent(sessionId, live) ||
       live.turn ||
@@ -22791,7 +22947,9 @@ export class SessionManager {
         await this.handOver(
           live,
           switchAgent.agentId,
-          switchAgent.options ?? {},
+          botWork
+            ? this.scopedStartValues(switchAgent.agentId, switchAgent.options ?? {})
+            : (switchAgent.options ?? {}),
           switchAgent.summarize === true,
           switchAgent.provider,
           activeHandoff,
@@ -22836,7 +22994,9 @@ export class SessionManager {
         return true
       }
 
-      if (hasTrailing || hadLimitLastTurn) {
+      // Bot work cannot wait for a new message after a load/resume failure. Prefer the
+      // unsent prompt (including auth failures) to a generic continuation after a limit.
+      if (hasTrailing || (botWork ? prevFailure?.action !== 'prompt' : hadLimitLastTurn)) {
         if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
         live.used = true
         delete live.record.cancelledLimit
@@ -24925,6 +25085,81 @@ export class SessionManager {
     })
   }
 
+  /** Carry the dispatch ceiling, including any narrower mode actually chosen on the old agent. */
+  private botWorkTakeoverPolicy(live: Live): TaskPermissionPolicy {
+    const { record } = live
+    const scope = record.botModeChosen ? null : (record.botWorkScope ?? live.routineScope)
+    if (scope) {
+      live.routineScope = scope
+      return { source: 'explicit', level: 'ask' }
+    }
+    const tier = record.permissionPolicy?.level
+    const rank = tier ? workflowPermissionRank(tier) : 1
+    const held = live.startedMode?.wanted
+    const harness = harnessOf(record.agentId)
+    const actual = held && isRanked(harness) ? modeRank(harness, held) : this.starterRank(live.id)
+    return {
+      source: 'explicit',
+      level: workflowPermissionForRank(actual && actual < rank ? actual : rank),
+    }
+  }
+
+  /** Resolve against the actual launch options too: cached modes and remembered defaults can be wider. */
+  private botWorkTakeoverConfig(
+    live: Live,
+    config: readonly ConfigOption[],
+    carry: PendingCarry,
+  ): ConfigOption[] {
+    const { agentId, permissionPolicy } = live.record
+    const scope = live.routineScope
+    const requested = scope ? askingModeForScope(agentId, scope.level) : null
+    const harness = harnessOf(agentId)
+    const policy =
+      requested && isRanked(harness)
+        ? {
+            source: 'explicit' as const,
+            level: workflowPermissionForRank(modeRank(harness, requested) ?? 1),
+          }
+        : (permissionPolicy ?? { source: 'explicit' as const, level: 'ask' as const })
+    const mode = resolveWorkflowStepPermission({
+      policy,
+      targetAgentId: agentId,
+      targetConfig: config,
+      allowFullAccess: this.allowsAgentFullAccess(agentId),
+    }).mode
+    const value = mode?.value ?? requested ?? askingModeForScope(agentId, 'read')
+    return this.takeoverValues(agentId, config, carry).map((option, index) => {
+      if (option.category !== 'mode') return option
+      if (option.type === 'select' && value && isValueOf(option, value)) return { ...option, value }
+      return config[index]!
+    })
+  }
+
+  private assertBotWorkMode(live: Live, config: ConfigOption[]): void {
+    const { agentId, permissionPolicy } = live.record
+    const harness = harnessOf(agentId)
+    const mode = config.find((o) => o.category === 'mode')
+    if (!mode && (!isRanked(harness) || harness === 'pi')) return
+    const scope = live.routineScope
+    const requested = scope ? askingModeForScope(agentId, scope.level) : null
+    if (isRanked(harness)) {
+      const ceiling = scope
+        ? (requested && modeRank(harness, requested)) || 1
+        : workflowPermissionRank(permissionPolicy?.level ?? 'ask')
+      const rank = typeof mode?.value === 'string' ? modeRank(harness, mode.value) : null
+      if (
+        rank &&
+        rank <= ceiling &&
+        (rank < FULL_ACCESS_RANK || this.allowsAgentFullAccess(agentId))
+      )
+        return
+    } else if (mode?.value === (requested ?? askingModeForScope(agentId, 'read'))) return
+    throw new HostError(
+      'restricted',
+      t('session.startedModeFailed', { agent: this.deps.agents.name(agentId) }),
+    )
+  }
+
   /** Returns the session's saved permission mode from `own` config, `record.config`, or task policy. */
   private savedModeOf(live: Live, own: readonly ConfigOption[]): string | undefined {
     const mode = own.find((option) => option.category === 'mode')?.value
@@ -24983,7 +25218,9 @@ export class SessionManager {
           )
         : effectiveOwn
     const baseWanted = takeover
-      ? this.takeoverValues(record.agentId, config, carry!)
+      ? record.origin === 'bot_work'
+        ? this.botWorkTakeoverConfig(live, config, carry!)
+        : this.takeoverValues(record.agentId, config, carry!)
       : carryMode(desiredOwn, config)
     const isAgyResumed = resumed && !takeover && harnessOf(record.agentId) === 'antigravity'
     const attemptedOmitted = new Set<string>()
@@ -25073,10 +25310,14 @@ export class SessionManager {
     if (Object.keys(values).length > 0) {
       config = await this.applyStartOptions(live, connection, values, {
         restore: !takeover,
+        remember: record.origin !== 'bot_work',
         from: config,
         stop: () => gone() || connection.isClosed,
         resend: resumed || !takeover ? resentOnResume(record.agentId, values) : undefined,
       })
+    }
+    if (takeover && record.origin === 'bot_work') {
+      this.assertBotWorkMode(live, config)
     }
     if (!record.provider && harnessOf(record.agentId) === 'antigravity') {
       const modelOption = agyModelOptionOf(config)
@@ -27082,6 +27323,7 @@ export class SessionManager {
       await this.ensureWhole(live)
       assertOwned()
       const from = record.agentId
+      const botPolicy = record.origin === 'bot_work' ? this.botWorkTakeoverPolicy(live) : null
       const isProviderHandoff = provider !== undefined
       const isRoleHandoff = roleTransition !== undefined
       const prevConfig = live.thread.session.config
@@ -27148,6 +27390,16 @@ export class SessionManager {
       }
       this.clearPromptPrefix(record)
       record.agentId = agentId
+      if (botPolicy) {
+        live.taskPermission = record.permissionPolicy = botPolicy
+        live.startedMode = null
+        live.routineMode = null
+        live.sessionAlwaysAllow = false
+        delete record.sessionAlwaysAllow
+        live.startValues = {}
+        if (record.lastTurn?.continuesAt != null)
+          record.lastTurn = { ...record.lastTurn, continuesAt: null }
+      }
       if (roleTransition?.kind === 'set') {
         record.role = sessionRole(roleTransition.role)
         const roleTools = this.deps.commands?.extra(agentId, roleTransition.role.needs)
@@ -27256,7 +27508,9 @@ export class SessionManager {
         acpSessionId: record.acpSessionId,
         role: record.role ? { name: record.role.name, title: record.role.title } : null,
         provider: record.provider ? { ...record.provider } : null,
-        config: chosenConfig(cached, effectiveValues),
+        config: botPolicy
+          ? this.botWorkTakeoverConfig(live, cached, record.carry)
+          : chosenConfig(cached, effectiveValues),
         commands: [],
         // The totals stay the session's; the context is the new agent's, unknown until it reports.
         usage: usage ? { used: 0, size: 0, cost: usage.cost, tokens: usage.tokens } : null,
@@ -27521,7 +27775,7 @@ export class SessionManager {
     const role = record.role ? roleBlock(record.role.title, record.role.instructions) : null
     const workspacePrompt = this.workspacePromptFor(record, runtime)
     const botContext = await this.botMainContextFor(live.id, record)
-    return kettuAhead(
+    return yuyuAhead(
       tools && this.deps.mcp && text ? text : null,
       memory,
       role,
@@ -32129,7 +32383,14 @@ export class SessionManager {
     if (tried && tried.size >= MAX_LIMIT_AUTO_SWITCHES) return null
     const excludeAgentIds = new Set<AgentId>(tried ?? [])
     excludeAgentIds.add(record.agentId)
+    return this.selectBackup(record, config, excludeAgentIds)
+  }
 
+  private selectBackup(
+    record: SessionRecord,
+    config: readonly ConfigOption[] | undefined,
+    excludeAgentIds: ReadonlySet<AgentId>,
+  ): SelectedLimitBackupAccount | null {
     const taskHooks = record.origin === 'task' ? this.deps.task?.current : null
     const checkTaskPool = taskHooks?.allowsAutoFallback
       ? (agentId: AgentId, model: string) =>
@@ -32167,7 +32428,10 @@ export class SessionManager {
         uninstalled: status.uninstalled,
         signIn: status.signIn,
         credentialExpired: status.credentialExpired,
-        startable: status.cli?.installed?.problem?.kind !== 'too-old',
+        startable:
+          status.cli?.installed?.problem?.kind !== 'too-old' &&
+          (record.origin !== 'bot_work' ||
+            !this.deps.agentProviders?.isOfficialDisabled(status.id)),
         config: filteredConfig,
         levels: opts?.levels,
         limits: status.limits,
@@ -32647,6 +32911,8 @@ export class SessionManager {
     if (!this.deps.agents.has(agentId)) return
     const page = await this.readPage(record, (store) => store.page(sessionId, null, null, 'refs'))
     const model = this.modelOptionOf(page?.session.config ?? [], record.model)
+    if (record.lastTurn !== turn || record.agentId !== agentId || this.live.get(sessionId)?.handoff)
+      return
     const held = reachedLimit(this.deps.agents.status(agentId), model, this.now())
     if (held) {
       if (held.resetsAt !== null && held.resetsAt > this.now()) {
@@ -32671,7 +32937,13 @@ export class SessionManager {
       return
     }
     const current = live.record.lastTurn
-    if (current?.reason !== 'limit' || current.continuesAt !== turn.continuesAt) return
+    if (
+      current?.reason !== 'limit' ||
+      current.continuesAt !== turn.continuesAt ||
+      live.record.agentId !== agentId ||
+      live.handoff
+    )
+      return
     if (live.record.origin === 'bot_work' && this.deps.botWorkSuperseded?.(sessionId)) {
       this.dropContinue(sessionId)
       return
@@ -41888,7 +42160,7 @@ export class SessionManager {
     if (plan === null) {
       throw new HostError(
         'restricted',
-        `Kettu cannot hold ${this.deps.agents.name(record.agentId)} to this Bot's level in this session, since its mode goes further than the Bot may. The user can lower the session's mode or widen the Bot's grant.`,
+        `${PRODUCT_NAME} cannot hold ${this.deps.agents.name(record.agentId)} to this Bot's level in this session, since its mode goes further than the Bot may. The user can lower the session's mode or widen the Bot's grant.`,
         { botGrantTooNarrow: true },
       )
     }
@@ -42812,11 +43084,11 @@ export class SessionManager {
     const turnLabel = params.round >= 1 ? `the turn (round ${params.round})` : 'the turn'
     const text =
       params.stopReason === 'cancelled'
-        ? `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+        ? `${PRODUCT_NAME}: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
           `on host "${params.targetHostName}" (${params.targetHostId}) for was stopped (cancelled; partial/incomplete). ` +
           `Do not treat it as completed or start duplicate follow-up work unless needed; inspect with ` +
           `get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}") if relevant.`
-        : `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+        : `${PRODUCT_NAME}: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
           `on host "${params.targetHostName}" (${params.targetHostId}) for ${
             params.stopReason === 'end_turn'
               ? 'has ended'
@@ -44323,6 +44595,7 @@ export class SessionManager {
     this.serializedRecords.delete(sessionId)
     this.dirtySerializedIds.delete(sessionId)
     this.lastSummaries.delete(sessionId)
+    this.remoteRetryable.delete(sessionId)
     this.missing.delete(sessionId)
     this.watchers.delete(sessionId)
     this.seqs.delete(sessionId)
@@ -46053,7 +46326,7 @@ function sessionRole(role: FoundRole): SessionRole {
 }
 
 /** Kettu's guide, marked as such, then its memory, role, multi-directory workspace, and Bot context blocks; null when none. */
-function kettuAhead(
+function yuyuAhead(
   guide: string | null,
   memory: string | null,
   role: string | null = null,

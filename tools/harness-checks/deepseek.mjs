@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { brief, expect, harnessEnv, npmVersions, resultOf, startRpc } from './common.mjs'
-import { rangeOf } from './kettu.mjs'
+import { rangeOf } from './yuyu.mjs'
 
 /** DeepSeek's own route, started on when the listing has it. */
 const OFFICIAL = 'deepseek-official'

@@ -11,6 +11,7 @@ import { lstat, mkdir, realpath, rename, rm, stat, writeFile } from 'node:fs/pro
 import os from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
+import { CLI_NAME } from '@shared/yuyu/brand'
 import type { SessionOptions } from '../connection'
 import { getEnv, type Env } from '../find-command'
 import { canonicalizePath, isAbsolutePath, normalizeLocalPath, samePath } from '../paths'
@@ -251,7 +252,7 @@ export async function trustCursorWorkspace(
     {
       trustedAt: new Date(now()).toISOString(),
       workspacePath: plan.workspacePath,
-      trustMethod: 'kettu',
+      trustMethod: CLI_NAME,
     },
     null,
     2,

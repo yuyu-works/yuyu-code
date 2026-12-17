@@ -1,15 +1,15 @@
-# The Kettu daemon in a container, built from the package of a published release:
+# The Yuyu Code daemon in a container, built from the package of a published release:
 #
 #   docker build --build-arg VERSION=0.1.6 -f tools/daemon/Dockerfile tools/daemon
 #
-# The release's checksums are checked before the package is unpacked. RELEASES_URL names another
-# place to download from, laid out as GitHub's releases. The image is built once a release is
-# published, by .github/workflows/docker.yml.
+# Build the image manually once the daemon package and its checksums are available.
+# The build verifies the package before unpacking it. Set RELEASES_URL to use another
+# download source with the same layout as GitHub releases.
 
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS package
 ARG VERSION
 ARG TARGETARCH
-ARG RELEASES_URL=https://github.com/KettuAI/Kettu/releases
+ARG RELEASES_URL=https://github.com/yuyu-works/yuyu-code/releases
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl \
   && rm -rf /var/lib/apt/lists/*
@@ -21,15 +21,15 @@ RUN set -eu; \
     arm64) arch=arm64 ;; \
     *) echo "The daemon has no package for '${TARGETARCH:-}'; build with BuildKit" >&2; exit 1 ;; \
   esac; \
-  file="kettu-daemon-linux-$arch.tar.gz"; \
+  file="yuyu-daemon-linux-$arch.tar.gz"; \
   from="$RELEASES_URL/download/v$VERSION"; \
   curl -fsSL --retry 3 -o "$file" "$from/$file"; \
-  curl -fsSL --retry 3 -o sums "$from/kettu-daemon-sha256sums.txt"; \
+  curl -fsSL --retry 3 -o sums "$from/yuyu-daemon-sha256sums.txt"; \
   expected="$(awk -v name="$file" '$2 == name || $2 == "*" name { print $1; exit }' sums)"; \
   test -n "$expected" || { echo "The checksums list no $file" >&2; exit 1; }; \
   echo "$expected  $file" | sha256sum -c -; \
-  mkdir /opt/kettu; \
-  tar -xzf "$file" -C /opt/kettu --strip-components=1
+  mkdir /opt/yuyu-code; \
+  tar -xzf "$file" -C /opt/yuyu-code --strip-components=1
 
 # The base brings the Node.js and npm that the agents' installs run on, and glibc, which the
 # daemon needs; git and ps are what its Git features and process control run.
@@ -38,9 +38,9 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     ca-certificates curl git openssh-client procps ripgrep tini \
   && rm -rf /var/lib/apt/lists/*
-# Outside a versions folder, so kettu update leaves it alone: a newer image replaces this one.
-COPY --from=package /opt/kettu /opt/kettu
-RUN ln -s /opt/kettu/bin/kettu /usr/local/bin/kettu \
+# Outside a versions folder, so yuyu update leaves it alone: a newer image replaces this one.
+COPY --from=package /opt/yuyu-code /opt/yuyu-code
+RUN ln -s /opt/yuyu-code/bin/yuyu /usr/local/bin/yuyu \
   && mkdir /workspace \
   && chown node:node /workspace
 
@@ -52,6 +52,6 @@ WORKDIR /workspace
 VOLUME /home/node
 EXPOSE 4567
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-  CMD kettu status > /dev/null
-ENTRYPOINT ["tini", "--", "kettu"]
+  CMD yuyu status > /dev/null
+ENTRYPOINT ["tini", "--", "yuyu"]
 CMD ["run"]

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { EXTERNAL_MCP_STARTER } from '@shared/external-mcp'
-import { KETTU_BUILTIN_GROUPS } from '@shared/kettu-builtin'
+import { YUYU_BUILTIN_GROUPS } from '@shared/yuyu-builtin'
 import { MemoryTools, type MemoryToolsDeps } from '../memory/tools'
 import { ArtifactTools, type ArtifactToolsDeps } from './tools'
 import {
@@ -107,7 +107,7 @@ function connectBridge(
   return new Promise((resolve, reject) => {
     const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
       const lines = [
-        'GET /bridge/kettu HTTP/1.1',
+        'GET /bridge/yuyu HTTP/1.1',
         `Host: 127.0.0.1:${port}`,
         'Connection: Upgrade',
         'Upgrade: kettu-mcp',
@@ -177,7 +177,8 @@ describe('外部 MCP 双通道服务（Streamable HTTP + stdio 桥接）', () =>
       'Kettu-Cwd': '/repo',
     })
     expect(res.status).toBe(403)
-    expect(res.body).toContain('External Kettu MCP is disabled')
+    expect(res.body).toContain('External Yuyu Code MCP is disabled')
+    expect(res.body).toContain('`yuyu mcp on`')
     res.socket.destroy()
   })
 
@@ -258,7 +259,7 @@ describe('外部 MCP 双通道服务（Streamable HTTP + stdio 桥接）', () =>
 
     // 3. 硬调被屏蔽工具必须被服务端拒绝
     await expect(client.callTool({ name: 'change_settings', arguments: {} })).rejects.toThrow(
-      /not available over external Kettu MCP/,
+      /not available over external Yuyu Code MCP/,
     )
 
     // 4. 正常调用工具（list_skills）
@@ -630,7 +631,7 @@ describe('ArtifactTools 与 MemoryTools 外部模式边界校验', () => {
   })
 
   it('对外 MCP 工具列表与 initialize instructions 同步遵循内置 MCP 能力组与单工具裁剪 (#6109)', async () => {
-    const disabledGroups = KETTU_BUILTIN_GROUPS.filter((g) => g !== 'browser')
+    const disabledGroups = YUYU_BUILTIN_GROUPS.filter((g) => g !== 'browser')
     const service = await createService({
       builtinFilter: () => ({ disabledGroups, disabledTools: ['browser_navigate'] }),
       disabledBuiltinSkills: () => ['kettu-browser'],

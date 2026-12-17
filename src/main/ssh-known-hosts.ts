@@ -351,7 +351,7 @@ export async function evaluateKnownHostsTrust(options: {
  * Adds or replaces an entry in Kettu's own `ssh-known-hosts` file (0600, atomic write).
  * Never modifies the user's `~/.ssh/known_hosts`.
  */
-export async function upsertKettuKnownHost(
+export async function upsertYuyuKnownHost(
   kettuFile: string,
   entry: {
     hostPattern: string

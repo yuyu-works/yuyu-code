@@ -20,6 +20,7 @@ import type {
   ToolKind,
   UserContent,
 } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { AuthMethodInfo } from '../../connection'
 import { currentLocale, t } from '../../i18n'
 import { normalizeLocalPath } from '../../paths'
@@ -1264,7 +1265,7 @@ export function mapV2SessionUpdate(
   out.effects.push({
     kind: 'ignored',
     variant: String(update.sessionUpdate),
-    detail: 'not shown by Kettu',
+    detail: `not shown by ${PRODUCT_NAME}`,
   })
   return out
 }

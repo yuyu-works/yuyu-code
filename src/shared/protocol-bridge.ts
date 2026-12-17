@@ -3,7 +3,7 @@
 
 import type { Platform } from './platform'
 
-export const PROTOCOL_BRIDGE_NAME = 'kettu-protocol-bridge'
+export const PROTOCOL_BRIDGE_NAME = 'yuyu-protocol-bridge'
 
 export function protocolBridgeFile(platform: Platform): string {
   return platform === 'win32' ? `${PROTOCOL_BRIDGE_NAME}.exe` : PROTOCOL_BRIDGE_NAME

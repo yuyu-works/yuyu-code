@@ -39,6 +39,7 @@ import {
   sameRegionNames,
 } from './relay-regions'
 import { localDay } from './relay-report'
+import { PRODUCT_NAME } from '../yuyu/brand-text'
 
 /** Why the last try on a relay ended. */
 export type RelayHostError =
@@ -799,7 +800,7 @@ export class RelayHost {
     const { main } = this.options
     try {
       const info = parseRelayInfo(await this.options.fetchInfo(`${main}${relayInfoPath()}`))
-      if (!info) throw new Error('it is not a Kettu relay of this protocol')
+      if (!info) throw new Error(`it is not a ${PRODUCT_NAME} relay of this protocol`)
       if (!this.stopped) {
         // A main relay that takes relay tokens gives its regions in the signed list, which the
         // plan brings with a relay token; the access token goes to the main relay alone.

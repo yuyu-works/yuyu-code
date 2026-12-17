@@ -201,6 +201,7 @@ function remoteDispatchResult(created: SessionSummary): {
   sessionId: string
   branch: string | null
   worktree?: boolean
+  error?: string
 } {
   const wt = created.worktree
   const worktree =
@@ -209,10 +210,12 @@ function remoteDispatchResult(created: SessionSummary): {
       : 'origin' in created
         ? false
         : undefined
+  const error = lastTurnError(created.lastTurn)
   return {
     sessionId: created.id,
     branch: created.branch,
     ...(worktree !== undefined ? { worktree } : {}),
+    ...(error ? { error } : {}),
   }
 }
 
@@ -245,7 +248,7 @@ export async function dispatchRemoteBotSession(params: {
     return {
       ok: false,
       code: 'failed',
-      message: `Remote computer "${hostLabel}" is running an older version of Kettu that does not enforce Bot permission scopes. Upgrade Kettu on "${hostLabel}" before dispatching work there.`,
+      message: `Remote computer "${hostLabel}" is running an older version of Yuyu Code that does not enforce Bot permission scopes. Upgrade Yuyu Code on "${hostLabel}" before dispatching work there.`,
     }
   }
 
@@ -332,7 +335,7 @@ export async function dispatchRemoteBotSession(params: {
       return {
         ok: false,
         code: 'failed',
-        message: `Remote computer "${hostLabel}" rejected Bot scope parameters (${error.message}). Upgrade Kettu on "${hostLabel}" to enforce Bot permissions.`,
+        message: `Remote computer "${hostLabel}" rejected Bot scope parameters (${error.message}). Upgrade Yuyu Code on "${hostLabel}" to enforce Bot permissions.`,
       }
     }
     return botRemoteErrorAnswer(error)
@@ -710,6 +713,7 @@ export function botRemoteSessionUpdateEvent(
 ): Extract<BotRemoteEvent, { kind: 'session_update' }> {
   return {
     kind: 'session_update',
+    ...(summary.origin === 'bot_work' ? { agentId: summary.agentId } : {}),
     hostId,
     sessionId: summary.id,
     status: summary.status,
@@ -758,6 +762,15 @@ export async function handleBotRemoteCall(params: {
       return { ok: false, code: 'offline', message: `Host ${call.hostId} is offline.` }
     }
     switch (call.kind) {
+      case 'work_retry':
+        return {
+          ok: true,
+          data: await callHost(call.hostId, 'bots.workRetry', {
+            sessionId: call.sessionId,
+            action: call.action,
+            ...(call.attempt ? { attempt: call.attempt } : {}),
+          }),
+        }
       case 'dispatch_session': {
         const targetHost = hosts.find((host) => host.id === call.hostId)
         return await dispatchRemoteBotSession({ call, host: targetHost, callHost })

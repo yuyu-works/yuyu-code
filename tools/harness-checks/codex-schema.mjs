@@ -15,7 +15,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { harnessEnv, runProgram } from './common.mjs'
-import { loadKettu, oldestOf, ROOT } from './kettu.mjs'
+import { loadYuyu, oldestOf, ROOT } from './yuyu.mjs'
 
 export const CUT_FILE = path.join(ROOT, 'src/agent-host/codex/app-server.schema.json')
 export const BUNDLE_FILE = 'codex_app_server_protocol.schemas.json'
@@ -328,7 +328,7 @@ export async function saveCut(dir, version) {
 
 /** Writes the committed cut from a Codex version, by default the oldest the mapping accepts. */
 export async function writeCut(version) {
-  const kettu = await loadKettu()
+  const kettu = await loadYuyu()
   const def = kettu.buildCatalog(null).find((entry) => entry.id === 'codex')
   const target = version ?? oldestOf(def)
   if (!target) throw new Error('The catalog names no Codex version to write the cut from')

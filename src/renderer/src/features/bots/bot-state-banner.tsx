@@ -1,6 +1,7 @@
 // What a Bot's page says while it takes no new work: paused, relocated to another computer,
 // or its home computer offline as seen from another computer (with explicit local takeover).
 
+import { CLOUD_SYNC } from '@shared/yuyu/features'
 import { useState } from 'react'
 import {
   ArrowRight01Icon,
@@ -113,10 +114,12 @@ export function BotStateBanner({
             {' · '}
             {t('state.offlineBody', { host: hostName, name: bot.name })}
           </span>
-          <Button type="button" size="sm" variant="outline" onClick={() => setTakeoverOpen(true)}>
-            <HostIcon platform={here.platform} className="size-3.5" />
-            {t('state.takeoverHere')}
-          </Button>
+          {CLOUD_SYNC && (
+            <Button type="button" size="sm" variant="outline" onClick={() => setTakeoverOpen(true)}>
+              <HostIcon platform={here.platform} className="size-3.5" />
+              {t('state.takeoverHere')}
+            </Button>
+          )}
           {home && <HostAwayAction connection={home.connection} />}
         </div>
         <AlertDialog open={takeoverOpen} onOpenChange={setTakeoverOpen}>

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import {
   app,
   MessageChannelMain,
@@ -49,7 +50,7 @@ export class DeviceHost {
       label: 'device-host',
       channel: 'device-host',
       modulePath: deviceHostPath,
-      serviceName: 'Kettu Device Host',
+      serviceName: `${PRODUCT_NAME} Device Host`,
       execArgv: DEVICE_HOST_EXEC_ARGV,
       idleTimeoutMs: DEVICE_HOST_IDLE_MS,
       isIdle: () =>

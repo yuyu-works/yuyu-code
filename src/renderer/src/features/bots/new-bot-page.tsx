@@ -1,6 +1,7 @@
 // New Bot: a page in the main area, as New session is. Identity, role and resources; entries
 // and webhooks are added in its settings once the Bot exists.
 
+import { CLOUD_SYNC } from '@shared/yuyu/features'
 import { useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
@@ -346,41 +347,45 @@ export default function NewBotPage({
                     />
                   </DropdownMenu>
                 )}
-                <span className="kbn-ident__dot" aria-hidden>
-                  ·
-                </span>
-                <Dropdown
-                  className="kbn-sync-menu"
-                  items={[
-                    {
-                      label: t('syncMode.singleHost'),
-                      description: t('syncMode.singleHostHint'),
-                      checked: syncMode === 'single_host',
-                      onSelect: () => setSyncMode('single_host'),
-                    },
-                    {
-                      label: t('syncMode.replica'),
-                      description: t('syncMode.replicaHint'),
-                      checked: syncMode === 'replica',
-                      onSelect: () => setSyncMode('replica'),
-                    },
-                  ]}
-                  title={t('syncMode.title')}
-                  trigger={({ open, toggle }) => (
-                    <button
-                      type="button"
-                      className="kbn-ident__home"
-                      aria-haspopup="menu"
-                      aria-expanded={open}
-                      onClick={toggle}
-                    >
-                      {syncMode === 'replica'
-                        ? t('syncMode.replicaShort')
-                        : t('syncMode.singleHostShort')}
-                      <Icon icon={ArrowDown01Icon} size={12} />
-                    </button>
-                  )}
-                />
+                {CLOUD_SYNC && (
+                  <>
+                    <span className="kbn-ident__dot" aria-hidden>
+                      ·
+                    </span>
+                    <Dropdown
+                      className="kbn-sync-menu"
+                      items={[
+                        {
+                          label: t('syncMode.singleHost'),
+                          description: t('syncMode.singleHostHint'),
+                          checked: syncMode === 'single_host',
+                          onSelect: () => setSyncMode('single_host'),
+                        },
+                        {
+                          label: t('syncMode.replica'),
+                          description: t('syncMode.replicaHint'),
+                          checked: syncMode === 'replica',
+                          onSelect: () => setSyncMode('replica'),
+                        },
+                      ]}
+                      title={t('syncMode.title')}
+                      trigger={({ open, toggle }) => (
+                        <button
+                          type="button"
+                          className="kbn-ident__home"
+                          aria-haspopup="menu"
+                          aria-expanded={open}
+                          onClick={toggle}
+                        >
+                          {syncMode === 'replica'
+                            ? t('syncMode.replicaShort')
+                            : t('syncMode.singleHostShort')}
+                          <Icon icon={ArrowDown01Icon} size={12} />
+                        </button>
+                      )}
+                    />
+                  </>
+                )}
                 {choice && (
                   <>
                     <span className="kbn-ident__dot" aria-hidden>

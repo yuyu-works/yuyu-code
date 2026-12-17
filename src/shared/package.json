@@ -1,8 +1,8 @@
 {
-  "name": "@kettu/shared",
+  "name": "@yuyu/shared",
   "version": "0.0.0",
   "private": true,
-  "description": "What Kettu's processes and clients share: the host contracts, the thread model, and the encrypted channel with the link and pairing a device reaches a host with.",
+  "description": "What Yuyu Code's processes and clients share: the host contracts, the thread model, and the encrypted channel with the link and pairing a device reaches a host with.",
   "license": "AGPL-3.0-only",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

@@ -1,0 +1,6 @@
+/yuyu-relay
+/yuyu-relay.exe
+/dist/
+/data/
+*.test
+*.out

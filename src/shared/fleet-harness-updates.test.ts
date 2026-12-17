@@ -1215,7 +1215,7 @@ describe('deriveFleetCardGroups, popover sections, navigation target, and surfac
     })
     expect(attentionGroups.kettuNodes.map((n) => n.id)).toEqual(['h-paired', 'h-legacy'])
     expect(attentionGroups.kettuTriggerableNodes.map((n) => n.id)).toEqual(['h-paired'])
-    expect(attentionGroups.kettuNodes[1]?.manualCommand).toBe('kettu update')
+    expect(attentionGroups.kettuNodes[1]?.manualCommand).toBe('yuyu update')
     expect(attentionGroups.harnessItems).toHaveLength(1)
     expect(attentionGroups.harnessTriggerableItems).toHaveLength(1)
     expect(attentionGroups.showTopUpdateAll).toBe(true)

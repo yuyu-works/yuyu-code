@@ -16,7 +16,7 @@ import {
   startRpc,
 } from './common.mjs'
 import { compareBundle, generateArgs, readBundle, readCut } from './codex-schema.mjs'
-import { rangeOf } from './kettu.mjs'
+import { rangeOf } from './yuyu.mjs'
 
 export const codex = {
   id: 'codex',

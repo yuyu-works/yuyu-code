@@ -7,9 +7,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { logFolder } from '@shared/log/process-log'
 import { ARTIFACT_RECORDS } from '@shared/remote/host-admin'
-import { AGENTS_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
+import { AGENTS_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { BUILTIN_THEME_ID } from '@shared/themes'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { AgentFolders } from '../main/agent-folders'
 import { Avatars } from '../main/avatars'
 import {
@@ -186,7 +187,7 @@ export async function startDaemonAdmin({
   const removed = path.join(dataPath, 'removed-agent-config')
   const agentFolders = new AgentFolders(
     settings,
-    path.join(home, KETTU_HOME_FOLDER, AGENTS_FOLDER),
+    path.join(home, YUYU_HOME_FOLDER, AGENTS_FOLDER),
     (folder) => setAside(folder, removed),
   )
   await agentFolders.moveCreatedAgents(path.join(dataPath, 'agent-config'))
@@ -238,7 +239,7 @@ export async function startDaemonAdmin({
     info: async () => {
       const logs = logFolder()
       return {
-        name: 'Kettu',
+        name: PRODUCT_NAME,
         version,
         system: await nodeSystemNameForRun(),
         userDataPath: dataPath,

@@ -3,6 +3,7 @@
 
 import { createLogger, describeError } from './log'
 import { readBody } from './read-body'
+import { ACCOUNT_URL } from '@shared/yuyu/brand'
 
 const log = createLogger('avatars')
 
@@ -16,7 +17,7 @@ const GRAVATAR_HOSTS: ReadonlySet<string> = new Set([
 ])
 const GRAVATAR_AVATAR_PATH = /^\/avatar\/([0-9a-f]{64}|[0-9a-f]{32})$/i
 // 官方账号服务等价域名（支持裸域与 www 之间 30x 跳转及互认）。
-const OFFICIAL_ACCOUNT_HOSTS: ReadonlySet<string> = new Set(['www.kettu.sh', 'kettu.sh'])
+const OFFICIAL_ACCOUNT_HOSTS: ReadonlySet<string> = new Set([new URL(ACCOUNT_URL).hostname])
 // 卡片与分支图行内头像为 18-20 px，64 px 在 3x 屏下仍清晰。
 const AVATAR_SIZE = '64'
 /** 头像图片最大允许体积（512 KB）。 */

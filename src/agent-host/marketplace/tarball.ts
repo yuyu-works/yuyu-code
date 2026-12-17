@@ -4,6 +4,7 @@
 
 import { promisify } from 'node:util'
 import { gunzip as gunzipCallback } from 'node:zlib'
+import { CLIENT_NAME } from '@shared/yuyu/brand'
 import { LocalizedError } from '../localized-error'
 
 const gunzip = promisify(gunzipCallback)
@@ -86,7 +87,7 @@ export async function branchHead(
       signal: AbortSignal.timeout(HEAD_TIMEOUT_MS),
       headers: {
         accept: 'application/vnd.github.sha',
-        'user-agent': 'Kettu',
+        'user-agent': CLIENT_NAME, // yuyu: ours
         'x-github-api-version': '2022-11-28',
         ...(etag ? { 'if-none-match': etag } : {}),
       },

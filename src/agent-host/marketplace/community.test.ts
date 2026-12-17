@@ -345,6 +345,16 @@ describe('MarketCommunityService', () => {
     expect(result.yours[0]!.installs).toBeNull()
   })
 
+  it('does not reuse a personal directory after publishing is turned off', async () => {
+    const f = fake({ mine: [mineListing()] })
+    const account = { ...ACCOUNT, publishing: true }
+    const community = service(f, { account })
+    expect((await community.directory({})).yours).toHaveLength(1)
+    account.publishing = false
+    f.mine = []
+    expect((await community.directory({})).yours).toEqual([])
+  })
+
   it('reads a group’s later pages again once its first page is refreshed', async () => {
     const f = fake({ directory: [listing()] })
     const community = service(f)

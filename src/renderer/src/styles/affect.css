@@ -6381,6 +6381,8 @@ li[data-row-exit='dust'] > * {
   font-size: var(--text-caption);
   color: var(--faint);
 }
+/* Inherited from Kettu (e403713c7, same file). The clear button and its enlarged hit area
+   match the search control in https://www.affectui.com/screens/settings-models. */
 .kettu-settings .kettu-settings__clear {
   position: relative;
   display: grid;

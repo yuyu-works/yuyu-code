@@ -1,6 +1,5 @@
-// The check, every 6 hours, of the harness versions the ACP Registry does not check and of the
-// harnesses' preferred interfaces: which new versions to check, the checks, and the results file.
-// See README.md.
+// Manually check harness versions outside ACP Registry coverage and preferred interfaces.
+// See README.md for version selection and the results format.
 //
 //   node tools/harness-checks/check.mjs [--previous <file>] [--out <file>]
 //       [--only <harness>[,<harness>...]] [--version <version>]
@@ -17,7 +16,7 @@ import { codex } from './codex.mjs'
 import { expect, Log } from './common.mjs'
 import { deepseek } from './deepseek.mjs'
 import { beyondCatalog } from './hosted.mjs'
-import { loadKettu, ROOT } from './kettu.mjs'
+import { loadYuyu, ROOT } from './yuyu.mjs'
 import { muse } from './muse.mjs'
 import { opencodeServer } from './opencode-server.mjs'
 import { qoderCn } from './qoder-cn.mjs'
@@ -51,7 +50,7 @@ const { values: options } = parseArgs({
 })
 
 const now = new Date()
-const kettu = await loadKettu()
+const kettu = await loadYuyu()
 const catalog = new Map(kettu.buildCatalog(null).map((def) => [def.id, def]))
 const previous = await readPrevious(options.previous)
 const only = options.only?.split(',').map((id) => id.trim())

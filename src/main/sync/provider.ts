@@ -30,11 +30,11 @@ import {
   type ConfigSyncDomain,
   type SyncOptionalDomains,
 } from '@shared/config-sync'
-import type { KettuBuiltinGroup } from '@shared/kettu-builtin'
+import type { YuyuBuiltinGroup } from '@shared/yuyu-builtin'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
 import type { MarketServer, MarketSkill, McpRun, McpSpec, McpValue } from '@shared/marketplace'
 import type { McpProjects } from '@shared/mcp-insight'
-import type { InstalledKettuPlugin, PluginSettingValue } from '@shared/plugins'
+import type { InstalledYuyuPlugin, PluginSettingValue } from '@shared/plugins'
 import { normalizeMemoryProvidersConfig, type MemoryProvidersConfig } from '@shared/plugin-memory'
 import {
   PROVIDER_PROTOCOLS,
@@ -130,6 +130,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'general.localizeUpstreamTitles',
   'general.sessionTitleConstraints',
   'general.thinkingTranslationModel',
+  'general.sponsoredProviders', // yuyu: a preference, as general.promptSuggestions is
   'appearance.theme',
   'appearance.colorTheme',
   'appearance.themeMix',
@@ -410,7 +411,7 @@ export type PortableMcpItem =
   | {
       kind: 'kettu_builtin'
       off: HarnessId[]
-      disabledGroups: KettuBuiltinGroup[]
+      disabledGroups: YuyuBuiltinGroup[]
       disabledTools: string[]
     }
   | {
@@ -735,7 +736,7 @@ export interface LocalSyncInput {
   mcp?: {
     kettuBuiltin?: {
       off?: AgentId[]
-      disabledGroups?: KettuBuiltinGroup[]
+      disabledGroups?: YuyuBuiltinGroup[]
       disabledTools?: string[]
       external?: unknown
     }
@@ -743,7 +744,7 @@ export interface LocalSyncInput {
   }
   workflows?: LocalWorkflowInput[]
   commandsRoles?: LocalCommandRoleInput[]
-  plugins?: ReadonlyArray<InstalledKettuPlugin | HostSyncInstalledPlugin>
+  plugins?: ReadonlyArray<InstalledYuyuPlugin | HostSyncInstalledPlugin>
   optional?: {
     botPersonas?: LocalBotPersonaInput[]
     botOwner?: LocalBotOwnerIdentity
@@ -1445,7 +1446,7 @@ export function sanitizeCustomSkill(
 
 /** 导出便携插件条目：彻底排除本机开发目录插件与所有密钥设置项。 */
 export function sanitizePluginItem(
-  plugin: InstalledKettuPlugin | HostSyncInstalledPlugin,
+  plugin: InstalledYuyuPlugin | HostSyncInstalledPlugin,
 ): PortablePluginItem | null {
   if (plugin.development || plugin.source.kind === 'local') return null
 

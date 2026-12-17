@@ -24,6 +24,7 @@ import {
   type LaneTarget,
 } from './data-lane'
 import type { StreamCancel, StreamEnd } from './streams'
+import { PRODUCT_NAME } from '../yuyu/brand-text'
 
 const MAX_STREAM_ID = 0xffffffff
 /** 默认等待对端返回 `lane.ack` 的超时时间（毫秒）。 */
@@ -249,7 +250,7 @@ function portErrorOf(error: unknown, fallbackMessage: string): PortError {
 }
 
 function buildUnsupportedLaneOpenMessage(info: InvalidDataLaneMessageInfo): string {
-  const suffix = 'Please update Kettu on both client and host.'
+  const suffix = `Please update ${PRODUCT_NAME} on both client and host.`
   if (info.reason === 'unsupported_core_service') {
     if (info.service && info.service !== '<redacted>') {
       return `Unsupported data lane service "${info.service}". ${suffix}`

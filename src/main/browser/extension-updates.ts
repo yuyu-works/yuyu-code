@@ -59,8 +59,8 @@ export interface BrowserExtensionUpdaterDeps {
   log: (level: 'info' | 'warn' | 'error', message: string) => void
   /** Optional mirror base URL override (defaults to `DOWNLOADS_URL`). */
   mirrorBaseUrl?: string
-  /** Optional GitHub Releases latest API URL override. */
-  githubLatestUrl?: string
+  /** Optional GitHub Releases latest API URL override; null asks GitHub for nothing. */
+  githubLatestUrl?: string | null
   /** Optional clock override for deterministic tests. */
   now?: () => number
   /** Optional timer overrides for tests. */
@@ -109,7 +109,7 @@ async function atomicReplaceFile(tempPath: string, destPath: string): Promise<vo
 
 export class BrowserExtensionUpdater {
   private readonly mirrorBaseUrl: string
-  private readonly githubLatestUrl: string
+  private readonly githubLatestUrl: string | null
   private readonly now: () => number
   private readonly firstCheckMs: number
   private readonly checkIntervalMs: number
@@ -135,7 +135,10 @@ export class BrowserExtensionUpdater {
 
   constructor(private readonly deps: BrowserExtensionUpdaterDeps) {
     this.mirrorBaseUrl = (deps.mirrorBaseUrl ?? DOWNLOADS_URL).replace(/\/+$/, '')
-    this.githubLatestUrl = deps.githubLatestUrl ?? BROWSER_EXTENSION_GITHUB_LATEST_API_URL
+    this.githubLatestUrl =
+      deps.githubLatestUrl === undefined
+        ? BROWSER_EXTENSION_GITHUB_LATEST_API_URL
+        : deps.githubLatestUrl
     this.now = deps.now ?? (() => Date.now())
     this.firstCheckMs = deps.firstCheckMs ?? DEFAULT_FIRST_CHECK_MS
     this.checkIntervalMs = deps.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS
@@ -344,14 +347,19 @@ export class BrowserExtensionUpdater {
           lastError = errorDetail(err)
           this.deps.log(
             'info',
-            `Extension mirror manifest unavailable (${lastError}); falling back to GitHub`,
+            this.githubLatestUrl
+              ? `Extension mirror manifest unavailable (${lastError}); falling back to GitHub`
+              : `Extension manifest unavailable (${lastError})`,
           )
         }
+      } else if (manual && !this.githubLatestUrl) {
+        lastError =
+          'The browser extension updates only from the download service, which the settings turn off'
       }
 
-      if (!release) {
+      if (!release && this.githubLatestUrl) {
         try {
-          release = await this.fetchGitHubLatest()
+          release = await this.fetchGitHubLatest(this.githubLatestUrl)
         } catch (err) {
           lastError = errorDetail(err)
           this.deps.log('warn', `Extension update check failed: ${lastError}`)
@@ -412,7 +420,7 @@ export class BrowserExtensionUpdater {
     return release
   }
 
-  private async fetchGitHubLatest(): Promise<BrowserExtensionReleaseInfo> {
+  private async fetchGitHubLatest(latestUrl: string): Promise<BrowserExtensionReleaseInfo> {
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
@@ -421,7 +429,7 @@ export class BrowserExtensionUpdater {
     if (this.cachedGithubEtag && this.cachedGithubRelease) {
       headers['If-None-Match'] = this.cachedGithubEtag
     }
-    const response = await this.deps.fetch(this.githubLatestUrl, {
+    const response = await this.deps.fetch(latestUrl, {
       method: 'GET',
       headers,
       signal: AbortSignal.timeout(this.requestTimeoutMs),
@@ -501,6 +509,7 @@ export class BrowserExtensionUpdater {
       attempts.push({ source: 'mirror', url: asset.url })
     }
     if (
+      this.githubLatestUrl &&
       isValidExtensionHttpsUrl(asset.githubUrl) &&
       (useMirror || originOfUrl(asset.githubUrl) !== mirrorOrigin)
     ) {

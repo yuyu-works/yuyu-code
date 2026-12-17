@@ -1,6 +1,12 @@
 Kettu
 Copyright (C) 2026 Amigoer
 
+Yuyu Code
+Copyright (C) 2026 Yuyu Code contributors
+
+Yuyu Code is a modified version of Kettu.
+Modifications began on December 15, 2026.
+
 Kettu is free software: you can redistribute it and/or modify it under the
 terms of the GNU Affero General Public License, version 3, as published by
 the Free Software Foundation (see LICENSE).
@@ -15,7 +21,15 @@ additional permission to convey the resulting work. Corresponding Source for
 a non-source form of such a combination shall include the source code for
 the parts of affectUI used as well as that of the covered work.
 
-The affectUI files are in src/renderer/src/components/affect, each marked at
-its top. They are not licensed under the GNU AGPL, and this permission grants
-no rights in them: they remain under the affectUI license and may be used
-only as part of this Program.
+The 27 files marked affectUI Pro in src/renderer/src/components/affect
+retain their individual Pro notices. They are outside the GNU AGPL and
+remain under the affectUI license. This permission grants no rights in
+them. They may be used only as part of this Program.
+
+The 10 free components listed in src/renderer/src/components/affect/LICENSES.txt
+are licensed under the MIT license reproduced there. That file identifies
+both groups and includes the copyright and permission notice.
+
+For the modifications to this Program that they have the right to license,
+the Yuyu Code contributors grant the same additional permission under
+section 7 of the GNU AGPL version 3 as set out above.

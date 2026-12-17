@@ -29,10 +29,12 @@ import { hostOfEndpoints } from './helpers'
 import { UpdateKeyDialog } from './provider-detail-dialogs'
 import { ProviderDetailPage } from './provider-detail-page'
 import { DiscoveredStrip, EmptyProvidersCatalog, ProviderListTable } from './providers-rows'
+import { useSponsoredProvidersRow } from './yuyu-sponsored' // yuyu: Show sponsored providers
 import './providers.css'
 
 export function useProvidersSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const sponsored = useSponsoredProvidersRow() // yuyu: Show sponsored providers
   const onHost = useHostContext()
   const { hostId, request } = useHostScope()
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'providers')
@@ -193,6 +195,7 @@ export function useProvidersSection(): SectionDef {
       ...base,
       rows: [
         { id: 'providers-list', setting: 'providers.list', searchOnly: true, render: () => null },
+        { ...sponsored, searchOnly: true }, // yuyu: found while the list loads
       ],
       footer: (
         <>
@@ -252,6 +255,7 @@ export function useProvidersSection(): SectionDef {
       open: () => openProviderSettings(provider.id),
       render: () => null,
     })),
+    sponsored, // yuyu: under the list, since it changes what Add lists
   ]
 
   return {

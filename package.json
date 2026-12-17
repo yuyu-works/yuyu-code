@@ -1,16 +1,16 @@
 {
-  "name": "kettu",
-  "productName": "Kettu",
-  "desktopName": "kettu.desktop",
+  "name": "yuyu-code",
+  "productName": "Yuyu Code",
+  "desktopName": "yuyu-code.desktop",
   "version": "0.0.0",
   "private": true,
   "description": "A beautifully crafted desktop workbench for terminal coding agents.",
-  "author": "Amigoer",
+  "author": "Yuyu Code",
   "license": "AGPL-3.0-only",
-  "homepage": "https://github.com/KettuAI/Kettu",
+  "homepage": "https://github.com/yuyu-works/yuyu-code",
   "repository": {
     "type": "git",
-    "url": "https://github.com/KettuAI/Kettu.git"
+    "url": "https://github.com/yuyu-works/yuyu-code.git"
   },
   "main": "./out/main/index.js",
   "packageManager": "pnpm@10.11.1",

@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { starKettu, useStarPhase, useStarsInBrowser } from '@renderer/stores/github-star'
+import { starYuyu, useStarPhase, useStarsInBrowser } from '@renderer/stores/github-star'
 import { StarMark } from './star-button'
 
 export function useStarLabel(): string {
@@ -26,6 +26,6 @@ export function useStarMenuItem() {
     icon: <StarMark size={16} />,
     tone: phase === 'starred' ? ('quiet' as const) : undefined,
     note: inBrowser && phase === 'idle' ? '↗' : undefined,
-    onSelect: () => void starKettu(),
+    onSelect: () => void starYuyu(),
   }
 }

@@ -1,10 +1,12 @@
 // Registers the app to start at login and decides how such a start opens its window.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, posix } from 'node:path'
 import { app } from 'electron'
 import type { LoginItemStatus } from '@shared/ipc'
 import { createLogger } from './log'
+import { LINUX_DESKTOP_FILE } from '@shared/yuyu/brand'
 
 const log = createLogger('login-item')
 
@@ -36,7 +38,7 @@ export function isOpenedAtLogin(
 
 /** The autostart file's path, always in Linux's own form, whichever platform writes it. */
 export function autostartPath(home: string): string {
-  return posix.join(home.replaceAll('\\', '/'), '.config', 'autostart', 'kettu.desktop')
+  return posix.join(home.replaceAll('\\', '/'), '.config', 'autostart', LINUX_DESKTOP_FILE)
 }
 
 /** The AppImage's own path when running from one: the desktop entry must start that file. */
@@ -54,7 +56,7 @@ export function autostartEntry(execPath: string): string {
   return [
     '[Desktop Entry]',
     'Type=Application',
-    'Name=Kettu',
+    `Name=${PRODUCT_NAME}`,
     `Exec=${execArgument(execPath)} ${OPENED_AT_LOGIN_FLAG}`,
     'Terminal=false',
     'X-GNOME-Autostart-enabled=true',

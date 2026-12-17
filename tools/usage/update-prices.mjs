@@ -1,7 +1,6 @@
-// Takes a fresh LiteLLM price snapshot for the usage page, cut to the chat models and the prices
-// Kettu counts with. The Release workflow runs it before the build, so every release carries
-// its day's prices; the app never fetches anything. `--if-changed` leaves the file alone when no
-// price changed. A failed fetch keeps the committed snapshot and warns in the run.
+// Run `node tools/usage/update-prices.mjs --if-changed` to refresh the bundled LiteLLM
+// chat prices for the usage page. The app reads the committed snapshot offline.
+// Unchanged prices or a failed fetch leave the snapshot intact.
 
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'

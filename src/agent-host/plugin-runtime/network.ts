@@ -16,6 +16,8 @@ import type { Platform } from '@shared/platform'
 import { PLUGIN_DOWNLOAD_TIMEOUT_MS } from '@shared/plugin-host'
 import { customUrlOrigin } from '@shared/plugin-bot-channels'
 import { domainCovers } from '@shared/plugins'
+import { CLIENT_NAME } from '@shared/yuyu/brand'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Env } from '../find-command'
 import { t } from '../i18n'
 import {
@@ -821,7 +823,7 @@ function sentHeaders(value: unknown): Record<string, string> {
       throw new Error(`The header "${name.slice(0, 100)}" is not a name and a string`)
     }
     if (FORBIDDEN_HEADERS.has(name.toLowerCase())) {
-      throw new Error(`The header "${name}" is set by Kettu`)
+      throw new Error(`The header "${name}" is set by ${PRODUCT_NAME}`)
     }
     out[name.toLowerCase()] = text
   }
@@ -900,7 +902,7 @@ export function networkFetch(
       }
       const timeoutMs = readTimeout(options.timeoutMs, FETCH_TIMEOUT_MS)
       const headers = {
-        'user-agent': 'Kettu',
+        'user-agent': CLIENT_NAME, // yuyu: ours
         'accept-encoding': 'identity',
         ...sentHeaders(options.headers),
       }
@@ -948,7 +950,7 @@ export function networkDownload(
       if (given.body !== undefined) throw new Error('A download has no body')
       const timeoutMs = readTimeout(given.timeoutMs, PLUGIN_DOWNLOAD_TIMEOUT_MS)
       const headers = {
-        'user-agent': 'Kettu',
+        'user-agent': CLIENT_NAME, // yuyu: ours
         'accept-encoding': 'identity',
         ...sentHeaders(given.headers),
       }

@@ -1,8 +1,8 @@
 // @ts-check
 // Custom macOS sign hook for electron-builder.
 // electron-builder ignores everything under Contents/PlugIns by default and @electron/osx-sign only
-// signs .app and .framework bundles, leaving Contents/PlugIns/KettuDockTile.docktileplugin unsigned
-// and failing outer app signing. This hook un-ignores KettuDockTile.docktileplugin, adds the bundle
+// signs .app and .framework bundles, leaving Contents/PlugIns/YuyuDockTile.docktileplugin unsigned
+// and failing outer app signing. This hook un-ignores YuyuDockTile.docktileplugin, adds the bundle
 // to binaries, and strips app-level entitlements from it before delegating to electron-builder's
 // standard macOS signer (for both ad-hoc and Developer ID + notarized builds).
 
@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
-const DOCK_TILE_PLUGIN_REL = path.join('Contents', 'PlugIns', 'KettuDockTile.docktileplugin')
+const DOCK_TILE_PLUGIN_REL = path.join('Contents', 'PlugIns', 'YuyuDockTile.docktileplugin')
 
 const rootRequire = createRequire(import.meta.url)
 

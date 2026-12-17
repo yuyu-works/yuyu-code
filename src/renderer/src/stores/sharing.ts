@@ -1,5 +1,6 @@
+import { CLOUD_SHARING } from '@shared/yuyu/features'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
-import type { KettuApi } from '@shared/ipc'
+import type { YuyuApi } from '@shared/ipc'
 import type {
   PublishedArtifact,
   ShareAccess,
@@ -14,10 +15,13 @@ import { errorMessage } from '@renderer/lib/host'
 export interface SharingStore {
   /** What main has: the accounts and every published page; null until the first read. */
   status: SharingStatus | null
+  /** Older hosts update existing pages even when asked for a different target. */
+  hostedIds: ReadonlySet<string>
 }
 
 /** A host's sharing: what it has, and the calls that change it. */
 export interface Sharing {
+  setStatus(status: SharingStatus): void
   useSharingStore: UseBoundStore<StoreApi<SharingStore>>
   connect(token: string, accountId: string | null): Promise<SharingConnectResult>
   remove(): Promise<SharingResult>
@@ -45,10 +49,31 @@ function failure(error: unknown): SharingResult {
 }
 
 /** The sharing of the host `api` reaches: this computer's main, or another host's parent. */
-export function createSharing(api: () => KettuApi['sharing']): Sharing {
-  const useSharingStore = create<SharingStore>()(() => ({ status: null }))
+export function createSharing(api: () => YuyuApi['sharing']): Sharing {
+  const useSharingStore = create<SharingStore>()(() => ({
+    status: null,
+    hostedIds: new Set<string>(),
+  }))
+  // An older paired host can still advertise hosted pages, visitors and auto-publishing.
+  const setStatus = (status: SharingStatus): void => {
+    useSharingStore.setState({
+      hostedIds: new Set(
+        status.published
+          .filter((page) => !CLOUD_SHARING && page.target === 'kettu')
+          .map((page) => page.id),
+      ),
+      status: CLOUD_SHARING
+        ? status
+        : {
+            ...status,
+            kettu: { account: null, storage: null },
+            auto: { enabled: false, notice: false, blocked: [] },
+            published: status.published.filter((page) => page.target === 'cloudflare'),
+          },
+    })
+  }
   const take = (result: SharingResult): SharingResult => {
-    if ('status' in result) useSharingStore.setState({ status: result.status })
+    if ('status' in result) setStatus(result.status)
     return result
   }
   const call = async (run: () => Promise<SharingResult>): Promise<SharingResult> => {
@@ -60,6 +85,7 @@ export function createSharing(api: () => KettuApi['sharing']): Sharing {
   }
   return {
     useSharingStore,
+    setStatus,
     connect: async (token, accountId) => {
       try {
         const result = await api().connect(token, accountId)
@@ -71,7 +97,9 @@ export function createSharing(api: () => KettuApi['sharing']): Sharing {
     remove: () => call(async () => ({ status: await api().remove() })),
     refresh: () => call(async () => ({ status: await api().refresh() })),
     publish: (id, version, target, access) =>
-      call(() => api().publish(id, version, target, access)),
+      (!CLOUD_SHARING && target === 'kettu') || useSharingStore.getState().hostedIds.has(id)
+        ? Promise.resolve<SharingResult>({ failed: 'not_found', message: null })
+        : call(() => api().publish(id, version, target, access)),
     update: (id, version) => call(() => api().update(id, version)),
     setAccess: (id, access) => call(() => api().setAccess(id, access)),
     newCode: (id) => call(() => api().newCode(id)),
@@ -103,9 +131,9 @@ export const useSharingStore = localSharing.useSharingStore
 
 /** Reads the status and follows main's changes; called once at bootstrap. */
 export async function initSharing(): Promise<void> {
-  window.kettu.sharing.onChanged((status) => useSharingStore.setState({ status }))
+  window.kettu.sharing.onChanged(localSharing.setStatus)
   try {
-    useSharingStore.setState({ status: await window.kettu.sharing.status() })
+    localSharing.setStatus(await window.kettu.sharing.status())
   } catch (error) {
     console.error('Could not read the sharing status', error)
   }

@@ -511,7 +511,7 @@ export class ExtensionServer {
 
   async close(): Promise<void> {
     for (const conn of this.connections.values()) {
-      conn.close('Kettu desktop shutting down')
+      conn.close('Yuyu Code desktop shutting down')
     }
     this.connections.clear()
     this.defaultInstanceId = null

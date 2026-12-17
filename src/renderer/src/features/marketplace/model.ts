@@ -2,6 +2,7 @@
 // catalogs, a search, or what Kettu and the agents keep; and the names, lists and command lines
 // its pages build.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import {
   displayTitle,
   MARKET_NAME,
@@ -163,7 +164,7 @@ export function listingTitle(scope: HostScope, key: string): string | null {
   const ref = parseItem(key)
   if (!ref) return null
   if (ref.kind === 'theme') {
-    if (ref.id === BUILTIN_THEME_ID) return 'Kettu'
+    if (ref.id === BUILTIN_THEME_ID) return PRODUCT_NAME
     return (
       useThemesStore.getState().state.installed.find((item) => item.id === ref.id)?.theme.name ??
       null

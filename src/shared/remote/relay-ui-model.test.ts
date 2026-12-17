@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { presentRows } from '../settings-catalog'
 import type { ClientRelayNodes, HostStatus } from './hosts'
 import {
   buildHostRelayChain,
@@ -6,6 +7,7 @@ import {
   buildRoutePreview,
   classifyHostActiveRoute,
   groupClientCloudRelays,
+  hasRelayRegionChoice,
   hostHasMultiRelay,
   hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
@@ -17,6 +19,14 @@ import {
   multiRelayDisableWarning,
   parseHostRelayRouteUi,
 } from './relay-ui-model'
+
+const flags = vi.hoisted(() => ({ pro: true }))
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  get PRO_RELAY() {
+    return flags.pro
+  },
+}))
 
 const MAIN = 'https://relay.kettu.sh'
 const PRO_HK = 'https://hk-pro.relay.kettu.sh'
@@ -36,6 +46,52 @@ const NODES: ClientRelayNodes = {
     { id: 'office', name: 'Office', origin: OWN_B, rtt: 28, inUse: false },
   ],
 }
+
+afterEach(() => {
+  flags.pro = true
+})
+
+it.each([false, true])(
+  'filters relay settings, region choices and Remote Desktop routes with PRO_RELAY=%s',
+  (pro) => {
+    flags.pro = pro
+    const entries = buildRelayChainEntries({
+      relayOrder: ['official', 'community', 'own:home'],
+      relayMode: 'priority',
+      officialRelay: true,
+      communityRelay: true,
+      ownRelays: [{ id: 'home', name: null, url: OWN_A, pin: null, enabled: true }],
+      cloudOff: false,
+      signedIn: true,
+    })
+    expect(entries.map((e) => e.slot)).toEqual(
+      pro ? ['official', 'community', 'own:home'] : ['community', 'own:home'],
+    )
+    expect(buildRoutePreview(entries, 'priority').remoteDesktop.map((e) => e.slot)).toEqual(
+      pro ? ['official', 'own:home'] : ['own:home'],
+    )
+    expect(hasRelayRegionChoice(NODES.official.filter((n) => n.id === 'main'))).toBe(pro)
+    expect(hasRelayRegionChoice(NODES.official.filter((n) => n.group !== 'community'))).toBe(pro)
+    expect(hasRelayRegionChoice(NODES.official)).toBe(true)
+
+    const rows = (hasChoice: boolean) =>
+      presentRows({
+        platform: 'darwin',
+        desktop: true,
+        cloud: true,
+        hasRelayRegions: hasChoice,
+        hasRelayNodes: hasChoice,
+        agents: [],
+        harnesses: [],
+        modes: {},
+        plugins: [],
+      }).map(({ id }) => id)
+    for (const id of ['remote.relay-regions', 'hosts.relay-nodes'] as const) {
+      expect(rows(false).includes(id)).toBe(pro)
+      expect(rows(true)).toContain(id)
+    }
+  },
+)
 
 describe('relay-ui-model: host chain & route preview', () => {
   it('ranks enabled slots in priority mode and omits ranks in auto mode', () => {

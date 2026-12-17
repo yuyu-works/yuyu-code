@@ -1,3 +1,4 @@
+import { BETA_VERIFICATION } from '@shared/yuyu/features'
 import { create } from 'zustand'
 import type { FleetHarnessBatchEntry } from '@shared/fleet-harness-updates'
 import type { AgentId } from '@shared/thread'
@@ -307,6 +308,7 @@ function updatedNoticeDismissed(status: UpdateStatus): boolean {
 export async function refreshBetaStatus(
   revalidate = false,
 ): Promise<BetaVerificationSnapshot | null> {
+  if (!BETA_VERIFICATION) return null
   try {
     const beta = await window.kettu.updates.betaStatus(revalidate)
     useUpdatesStore.setState({ beta })

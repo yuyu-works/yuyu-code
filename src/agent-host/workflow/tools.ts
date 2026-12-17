@@ -28,6 +28,7 @@ import {
 } from '@shared/workflow'
 import { kettuId } from '@shared/market-community'
 import type { AgentId } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Caller } from '../artifacts/tools'
 import { HostError } from '../errors'
 import { currentLocale } from '../i18n'
@@ -712,9 +713,9 @@ export class WorkflowTools {
     const listed = { library, marketplace, marketplace_status: status }
     const why =
       status === 'signed_out'
-        ? 'Sign in to the Kettu Marketplace on this host to list its workflows.'
+        ? `Sign in to the ${PRODUCT_NAME} Marketplace on this host to list its workflows.`
         : status === 'unavailable'
-          ? 'The Kettu Marketplace workflow catalog is unavailable.'
+          ? `The ${PRODUCT_NAME} Marketplace workflow catalog is unavailable.`
           : ''
     return result(why ? `${why}\n${JSON.stringify(listed)}` : JSON.stringify(listed), listed)
   }
@@ -758,7 +759,7 @@ export class WorkflowTools {
     const suggestionId = text(o, 'suggestion_id', ID_CHARS, false)?.trim() || null
     const reason = text(o, 'reason', PICK_REASON_CHARS, false)?.trim() || null
     if (!this.deps.agentOf(sessionId)) {
-      throw new WorkflowToolError('not_found', 'Kettu does not have this session.')
+      throw new WorkflowToolError('not_found', `${PRODUCT_NAME} does not have this session.`)
     }
     if (suggestionId !== null) {
       const card = await this.deps.suggestions.revoke(suggestionId, 'agent', {
@@ -791,7 +792,7 @@ export class WorkflowTools {
       throw new WorkflowToolError('invalid', 'keep must be true or false.')
     }
     if (!this.deps.agentOf(sessionId)) {
-      throw new WorkflowToolError('not_found', 'Kettu does not have this session.')
+      throw new WorkflowToolError('not_found', `${PRODUCT_NAME} does not have this session.`)
     }
     const refused = (problems: WorkflowProblem[]) => {
       const lines = problems.map((p) => `- ${p.at ? `${p.at}: ` : ''}${p.message}`)
@@ -855,7 +856,7 @@ export class WorkflowTools {
             ? `\nCall ${PICK_TOOL} for: ${answer.next.steps.join(', ')}.`
             : ''
       return result(
-        `Kettu refused the report:\n${checksText(answer.checks)}${hint}`,
+        `${PRODUCT_NAME} refused the report:\n${checksText(answer.checks)}${hint}`,
         structured,
         true,
       )
@@ -878,7 +879,7 @@ export class WorkflowTools {
           'Report accepted, but this arrow back was taken as often as it may be; the task waits for the user. You are done for now.'
         break
       default:
-        message = 'Report accepted. Kettu moves the task on; you are done.'
+        message = `Report accepted. ${PRODUCT_NAME} moves the task on; you are done.`
     }
     return result(message, structured)
   }
@@ -915,7 +916,7 @@ export class WorkflowTools {
       .join('\n')
     if (answer.next.kind === 'stuck') {
       return result(
-        `Kettu refused the picks too often; the task waits for the user.\n${refused}`,
+        `${PRODUCT_NAME} refused the picks too often; the task waits for the user.\n${refused}`,
         structured,
         true,
       )
@@ -926,6 +927,6 @@ export class WorkflowTools {
     if (answer.next.kind === 'pick') {
       return result(`Picked. Still to pick: ${answer.next.steps.join(', ')}.`, structured)
     }
-    return result('Picked. Kettu moves the task on; you are done.', structured)
+    return result(`Picked. ${PRODUCT_NAME} moves the task on; you are done.`, structured)
   }
 }

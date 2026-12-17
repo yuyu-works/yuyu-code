@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { AnimatePresence, motion, type TargetAndTransition } from 'motion/react'
 import { Cancel01Icon, GithubIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { GITHUB_REPOSITORY } from '@shared/yuyu/brand'
 import { Button as AffectButton } from '@renderer/components/affect/button'
 import { GradientFloor } from '@renderer/components/affect/gradient-floor'
 import { GradientText } from '@renderer/components/affect/gradient-text'
@@ -10,7 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
   dismissGitHubStar,
-  starKettu,
+  starYuyu,
   useGitHubStarStore,
   useStarPhase,
   useStarsInBrowser,
@@ -99,7 +100,7 @@ function StarCardView() {
       <div className="relative flex flex-col gap-2 px-2.5 pt-2 pb-2.5">
         <span className="flex items-center gap-1.5 text-small font-medium text-(--shell-muted)">
           <Glyph icon={GithubIcon} size={13} />
-          KettuAI/Kettu
+          {GITHUB_REPOSITORY}
         </span>
         <span className="text-control font-medium text-pretty text-(--shell-ink)">
           {done ? (
@@ -202,7 +203,7 @@ export function AboutStarButton() {
     <AffectButton
       variant="secondary"
       size="md"
-      onClick={() => void starKettu()}
+      onClick={() => void starYuyu()}
       disabled={phase !== 'idle'}
       icon={<StarMark size={14} />}
       iconRight={inBrowser && phase === 'idle' ? <BrowserMark className="ml-0" /> : undefined}

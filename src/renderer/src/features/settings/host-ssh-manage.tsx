@@ -1,6 +1,7 @@
 // What the page of a host added over SSH does to it there, over SSH: update Kettu to this
 // computer's version, change the SSH address, reconnect now, and uninstall it while removing it.
 
+import { CLI_NAME, DAEMON_FOLDER, DAEMON_XDG_FOLDER } from '@shared/yuyu/brand'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ArrowLeft01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
@@ -122,7 +123,10 @@ function failureText(
         />
       )
     case 'uninstall_foreign':
-      return t('hosts.page.uninstall.foreign', { ...values, path: detail ?? '~/.local/bin/kettu' })
+      return t('hosts.page.uninstall.foreign', {
+        ...values,
+        path: detail ?? `~/.local/bin/${CLI_NAME}`,
+      })
     case 'uninstall_running':
       return t('hosts.page.uninstall.running', values)
     case 'uninstall_failed':
@@ -268,7 +272,7 @@ function WorkList({ items }: { items: string[] }) {
  * older, which names what the restart stops before it goes on; the update's step and how it
  * failed show here.
  */
-export function KettuRow({
+export function YuyuRow({
   host,
   version,
 }: {
@@ -403,7 +407,7 @@ export function KettuRow({
 }
 
 /** How the last update of the host failed, under the Connection group's rows. */
-export function KettuUpdateFailure({ host }: { host: HostStatus & { ssh: SshAddress } }) {
+export function YuyuUpdateFailure({ host }: { host: HostStatus & { ssh: SshAddress } }) {
   const { t } = useTranslation(['settings', 'common'])
   const update = useHostsStore((s) => s.sshUpdates[host.id] ?? null)
   if (update?.state !== 'failed') return null
@@ -705,8 +709,8 @@ function PickRow({
 /** Where the daemon keeps its sessions and settings there, as it names the folder by default. */
 function dataFolder(platform: string): string {
   return platform === 'darwin'
-    ? '~/Library/Application Support/Kettu Daemon'
-    : '~/.local/share/kettu'
+    ? `~/Library/Application Support/${DAEMON_FOLDER}`
+    : `~/.local/share/${DAEMON_XDG_FOLDER}`
 }
 
 /**

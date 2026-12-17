@@ -2,6 +2,7 @@
 // talks to the target, so the renderer never names a URL and never sees a token. Pages go to
 // Kettu's own sharing service with the host's Kettu account, or to the user's Cloudflare account.
 
+import { CLOUD_SHARING } from '@shared/yuyu/features'
 import { readFile } from 'node:fs/promises'
 import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
 import { CANVAS_FILE } from '@shared/canvas-doc'
@@ -42,7 +43,7 @@ import { isInside } from '../artifacts/protocol'
 import { createLogger } from '../log'
 import { planAuto, type AutoStep } from './auto'
 import { accountSubdomain, Cloudflare, findAccounts, type Fetch } from './cloudflare'
-import { KettuShare, type KettuAccess as PageAccess } from './kettu'
+import { YuyuShare, type YuyuAccess as PageAccess } from './yuyu'
 import { pageHeaders, withMeta } from './page'
 import { SharingError, type PageFile, type SharingProvider } from './provider'
 import {
@@ -53,6 +54,7 @@ import {
   type PublishedPage,
   type TokenCipher,
 } from './store'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 const log = createLogger('sharing')
 
@@ -71,7 +73,7 @@ export interface ViewerFile {
 }
 
 /** The Kettu account the host is signed in to, which publishes to Kettu. */
-export interface KettuAccess {
+export interface YuyuAccess {
   /** The sharing API's base, the account service's: `<base>/api/v1/shares`. */
   base: string
   /** The signed-in account; null when signed out. */
@@ -88,7 +90,7 @@ export interface SharingDeps {
   /** `artifacts/content/` in the data folder. */
   contentDir: string
   host: SharingHost
-  kettu: KettuAccess
+  kettu: YuyuAccess
   cipher: TokenCipher
   /** Whether the system can encrypt the token; false on a machine without a secret store. */
   encryptionAvailable(): Promise<boolean>
@@ -200,6 +202,7 @@ export class Sharing {
 
   /** Whether `page` is visible and manageable under the currently signed-in Kettu account. */
   private isPageVisible(page: PublishedPage): boolean {
+    if (!CLOUD_SHARING && page.target === 'kettu') return false
     const owner = this.pageOwner(page)
     if (owner === null) return true
     const current = this.deps.kettu.account()?.id ?? null
@@ -222,7 +225,7 @@ export class Sharing {
   /** What the interface shows; the tokens stay in main. */
   status(): SharingStatus {
     const cloudflare = this.store.account()
-    const kettu = this.deps.kettu.account()
+    const kettu = CLOUD_SHARING ? this.deps.kettu.account() : null
     const storage = kettu && this.storage?.accountId === kettu.id ? this.storage : null
     return {
       kettu: {
@@ -270,9 +273,9 @@ export class Sharing {
     this.storage = null
     this.skipped.clear()
     this.autoHeld = false
-    this.followAccount(id)
+    if (CLOUD_SHARING) this.followAccount(id)
     this.deps.changed?.(this.status())
-    if (id !== null) void this.refresh().then(() => this.scheduleAuto())
+    if (CLOUD_SHARING && id !== null) void this.refresh().then(() => this.scheduleAuto())
   }
 
   /**
@@ -281,7 +284,7 @@ export class Sharing {
    */
   async refresh(): Promise<SharingStatus> {
     try {
-      if (await this.listKettu()) this.deps.changed?.(this.status())
+      if (await this.listYuyu()) this.deps.changed?.(this.status())
     } catch (error) {
       log.warn(`Could not list the pages published to Kettu: ${(error as Error).message}`)
     }
@@ -388,17 +391,26 @@ export class Sharing {
   ): Promise<SharingResult> {
     const wanted = target(rawId, rawVersion)
     if (!wanted) return failed('failed', 'Not an artifact id and version.')
+    if (!CLOUD_SHARING && rawTarget === 'kettu') return failed('signed_out')
     if (!isTarget(rawTarget)) return failed('failed', 'Not a place to publish to.')
     if (!isAccess(rawAccess)) return failed('failed', 'Not a level a page can have.')
     const page = this.store.page(wanted.id)
-    if (page) {
+    // Only an explicit Cloudflare publish by the same owner may replace a hidden hosted page.
+    const replacing = !CLOUD_SHARING && rawTarget === 'cloudflare' && page?.target === 'kettu'
+    if (page && !replacing) {
       if (!this.isPageVisible(page)) return failed('not_found', 'This artifact is not published.')
       return this.deploy(page, wanted.version)
     }
+    if (replacing && page.accountId !== this.deps.kettu.account()?.id) return failed('not_found')
     const owner = this.owner(rawTarget)
     if (!owner) return failed(rawTarget === 'kettu' ? 'signed_out' : 'no_account')
     try {
       const content = await this.readFiles(wanted.id, wanted.version)
+      if (replacing) {
+        if (content.ownerAccountId != null && content.ownerAccountId !== page.accountId)
+          return failed('not_found')
+        content.ownerAccountId = page.accountId
+      }
       const published = await this.at(rawTarget, owner.id, (provider) =>
         provider.publish(content.files, pageHeaders(), rawAccess),
       )
@@ -466,7 +478,7 @@ export class Sharing {
     if (page.target !== 'kettu' || page.access === 'public') return { url: page.url }
     try {
       return {
-        url: await this.atKettu(page.accountId, (share) => share.openLink(page.ref, page.url)),
+        url: await this.atYuyu(page.accountId, (share) => share.openLink(page.ref, page.url)),
       }
     } catch (error) {
       return this.failure(error)
@@ -482,7 +494,7 @@ export class Sharing {
     const page = this.store.page(rawId)
     if (!page || page.target !== 'kettu' || !this.isPageVisible(page)) return null
     try {
-      const counts = await this.atKettu(page.accountId, (share) => share.visitors([page.ref]))
+      const counts = await this.atYuyu(page.accountId, (share) => share.visitors([page.ref]))
       this.visitorsFailed = null
       return counts.get(page.ref) ?? null
     } catch (error) {
@@ -519,6 +531,7 @@ export class Sharing {
    * as that answer only while the notice shows, so the switch alone never lets an upload through.
    */
   setAuto(raw: unknown): SharingResult {
+    if (!CLOUD_SHARING) return failed('signed_out')
     if (typeof raw !== 'boolean') return failed('failed', 'Not a switch position.')
     const auto = this.autoState()
     const owner = this.deps.kettu.account()
@@ -587,6 +600,7 @@ export class Sharing {
   }
 
   private autoStatus(): AutoPublish {
+    if (!CLOUD_SHARING) return { enabled: false, notice: false, blocked: [] }
     const auto = this.autoState()
     const blocked: AutoPublish['blocked'] = []
     for (const [id, entry] of this.skipped) {
@@ -631,6 +645,7 @@ export class Sharing {
 
   /** Looks at the artifacts once the changes have settled, or sooner than a pending look if asked. */
   private scheduleAuto(delay: number = AUTO_SETTLE_MS): void {
+    if (!CLOUD_SHARING) return
     const due = this.now() + delay
     if (this.autoTimer && this.autoDue <= due) return
     if (this.autoTimer) clearTimeout(this.autoTimer)
@@ -741,7 +756,7 @@ export class Sharing {
     }
     if (page.target !== 'kettu') return failed('failed', 'Pages on Cloudflare are always public.')
     try {
-      const given = await this.atKettu(page.accountId, (share) => share.setAccess(page.ref, change))
+      const given = await this.atYuyu(page.accountId, (share) => share.setAccess(page.ref, change))
       // Unpublished while the change was on its way: the entry stays gone.
       const current = this.store.page(page.id)
       if (current) this.store.put({ ...current, access: given.access, code: given.code })
@@ -809,7 +824,7 @@ export class Sharing {
       }
     }
     try {
-      if (await this.listKettu()) changed = true
+      if (await this.listYuyu()) changed = true
     } catch (error) {
       log.warn(`Could not list the pages published to Kettu: ${(error as Error).message}`)
     }
@@ -852,11 +867,11 @@ export class Sharing {
    * Reads the signed-in Kettu account's pages: takes the address the service gives each one now,
    * forgets the ones it no longer has and keeps its storage. Whether anything changed.
    */
-  private async listKettu(): Promise<boolean> {
+  private async listYuyu(): Promise<boolean> {
     const owner = this.owner('kettu')
     if (!owner) return false
     const started = this.now()
-    const listed = await this.deps.kettu.withToken((token) => this.kettuShare(token).list())
+    const listed = await this.deps.kettu.withToken((token) => this.yuyuShare(token).list())
     if (this.owner('kettu')?.id !== owner.id) return false
     const before = this.storage
     this.storage = { accountId: owner.id, used: listed.used, limit: listed.limit }
@@ -893,7 +908,7 @@ export class Sharing {
 
   /** The account a target publishes with now, or null when it has none. */
   private owner(target: SharingTarget): { id: string; email: string | null } | null {
-    if (target === 'kettu') return this.deps.kettu.account()
+    if (target === 'kettu') return CLOUD_SHARING ? this.deps.kettu.account() : null
     const account = this.store.account()
     return account ? { id: account.accountId, email: null } : null
   }
@@ -907,7 +922,7 @@ export class Sharing {
     accountId: string,
     call: (provider: SharingProvider) => Promise<T>,
   ): Promise<T> {
-    if (target === 'kettu') return this.atKettu(accountId, call)
+    if (target === 'kettu') return this.atYuyu(accountId, call)
     this.checkOwner(target, accountId)
     const account = this.store.account()!
     return call(
@@ -922,9 +937,9 @@ export class Sharing {
   }
 
   /** Runs `call` with Kettu's sharing service for the account a page belongs to. */
-  private async atKettu<T>(accountId: string, call: (share: KettuShare) => Promise<T>): Promise<T> {
+  private async atYuyu<T>(accountId: string, call: (share: YuyuShare) => Promise<T>): Promise<T> {
     this.checkOwner('kettu', accountId)
-    return this.deps.kettu.withToken((token) => call(this.kettuShare(token)))
+    return this.deps.kettu.withToken((token) => call(this.yuyuShare(token)))
   }
 
   /** Refuses a page whose account is not the one the target publishes with now. */
@@ -932,7 +947,7 @@ export class Sharing {
     const owner = this.owner(target)
     if (!owner) {
       throw target === 'kettu'
-        ? new SharingError('signed_out', 'Not signed in to a Kettu account.')
+        ? new SharingError('signed_out', `Not signed in to a ${PRODUCT_NAME} account.`)
         : new SharingError('no_account', 'No Cloudflare account is connected.')
     }
     if (owner.id !== accountId) {
@@ -940,15 +955,15 @@ export class Sharing {
     }
   }
 
-  private kettuShare(token: string): KettuShare {
-    return new KettuShare({ base: this.deps.kettu.base, token, fetch: this.deps.fetch })
+  private yuyuShare(token: string): YuyuShare {
+    return new YuyuShare({ base: this.deps.kettu.base, token, fetch: this.deps.fetch })
   }
 
   /** The status after a change at `target`; Kettu's storage is read again, as the change moved it. */
   private async changedAt(target: SharingTarget): Promise<SharingResult> {
     if (target === 'kettu') {
       try {
-        await this.listKettu()
+        await this.listYuyu()
       } catch (error) {
         log.warn(`Could not list the pages published to Kettu: ${(error as Error).message}`)
       }

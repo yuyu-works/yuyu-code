@@ -20,7 +20,7 @@ import {
 import { compareVersions, isVersion } from './versions'
 
 /** A version Kettu keeps itself, for a harness the Registry does not list as Kettu installs it. */
-export interface KettuRelease {
+export interface YuyuRelease {
   version: string
   /** Each platform's file by `<platform>-<arch>`, for a harness installed from an archive. */
   archives?: Record<string, ArchiveEntry>
@@ -31,7 +31,7 @@ export interface BundledVersions {
   /** The Registry's listing as the release run read it. */
   registry: RegistryAgents
   /** By harness id. */
-  kettu: ReadonlyMap<string, KettuRelease>
+  kettu: ReadonlyMap<string, YuyuRelease>
   /** The compatibility manifest as the release run read it, still to be verified. */
   manifest: SignedManifest | null
 }
@@ -70,7 +70,7 @@ function archiveOf(value: unknown): ArchiveEntry | null {
 /** The bundled versions as the release run wrote them; what does not parse is left out. */
 export function parseBundled(data: unknown): BundledVersions {
   const file = isObject(data) ? data : {}
-  const kettu = new Map<string, KettuRelease>()
+  const kettu = new Map<string, YuyuRelease>()
   for (const [id, entry] of Object.entries(isObject(file.kettu) ? file.kettu : {})) {
     if (!isObject(entry) || !isVersion(entry.version)) continue
     if (entry.archives === undefined) {
@@ -137,9 +137,9 @@ export function acceptsVersion(
 }
 
 /** The release `kettu` names, as the harness installs it on this platform. */
-function kettuRelease(
+function yuyuRelease(
   def: VersionDef,
-  own: KettuRelease,
+  own: YuyuRelease,
   platform: Platform,
   arch: string,
 ): RegistryRelease | null {
@@ -166,7 +166,7 @@ export function bundledRelease(
 ): TargetRelease | null {
   const own = bundled.kettu.get(def.id)
   const found = own
-    ? kettuRelease(def, own, platform, arch)
+    ? yuyuRelease(def, own, platform, arch)
     : followsRegistry(def)
       ? registryRelease(bundled.registry, def, platform, arch, { unhashed: true })
       : null

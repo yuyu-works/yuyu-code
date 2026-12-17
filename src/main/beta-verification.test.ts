@@ -14,9 +14,18 @@ import { NotSignedIn } from './account'
 import { AppStateStore } from './app-state'
 import { BetaVerificationService, parseBetaVoteRequest } from './beta-verification'
 
+const flags = vi.hoisted(() => ({ enabled: true }))
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  get BETA_VERIFICATION() {
+    return flags.enabled
+  },
+}))
+
 const tempDirs: string[] = []
 
 afterEach(async () => {
+  flags.enabled = true
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -184,6 +193,17 @@ describe('BetaVerificationService', () => {
       onChanged: (snap) => changes.push(snap),
     })
 
+    flags.enabled = false
+    cloudEnabled = true
+    service.start()
+    service.onAccountOrCloudChanged()
+    const hidden = await service.getStatus(true)
+    expect(isBetaPromptEligible(hidden)).toBe(false)
+    await expect(service.vote({ verdict: 'approve' })).rejects.toThrow()
+    expect(fetchStatus).not.toHaveBeenCalled()
+    expect(submitVote).not.toHaveBeenCalled()
+    flags.enabled = true
+    cloudEnabled = false
     const localSnap = await service.getStatus(true)
     expect(localSnap.cloudEnabled).toBe(false)
     expect(localSnap.signedIn).toBe(false)

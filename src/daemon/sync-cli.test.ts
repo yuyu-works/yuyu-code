@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ConfigSyncState } from '@shared/config-sync'
 import { HELP, parseCommand } from './args'
 import { formatSyncBytes, syncInitReport, syncStatusReport } from './sync-cli'
+
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  CLOUD_SYNC: true,
+}))
 
 function makeState(overrides: Partial<ConfigSyncState> = {}): ConfigSyncState {
   return {

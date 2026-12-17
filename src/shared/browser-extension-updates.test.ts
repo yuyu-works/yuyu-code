@@ -16,6 +16,7 @@ import {
   parseMirrorExtensionManifest,
   type BrowserExtensionUpdateStatus,
 } from './browser-extension-updates'
+import { RELEASES_URL } from './yuyu/brand'
 
 const SHA_CHROME = 'a'.repeat(64)
 const SHA_EDGE = 'b'.repeat(64)
@@ -108,7 +109,7 @@ describe('manifest and GitHub release parsing', () => {
     expect(valid?.version).toBe('0.1.3')
     expect(valid?.assets.chrome?.sha256).toBe(SHA_CHROME)
     expect(valid?.assets.edge?.githubUrl).toBe(
-      'https://github.com/KettuAI/browser-extension/releases/download/v0.1.3/kettu-browser-connector-0.1.3-edge.zip',
+      `${RELEASES_URL}/download/v0.1.3/kettu-browser-connector-0.1.3-edge.zip`,
     )
 
     // Non-HTTPS URL must be rejected.

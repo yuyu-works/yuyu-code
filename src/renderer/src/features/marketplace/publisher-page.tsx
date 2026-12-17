@@ -1,4 +1,4 @@
-// Public publisher profile page (e.g. @kettu-labs): avatar, name + verified badge, stats,
+// Public publisher profile page: avatar, name + verified badge, stats,
 // kind filter chips, and the unified 3-column card grid backed by market.community({ publisher }).
 
 import { useEffect, useMemo, useState } from 'react'
@@ -54,20 +54,20 @@ export function PublisherPage({
   const ownPublisher = publishedStore((s) => s.published?.mine?.publisher ?? null)
   const scope = useMemo(() => ({ publisher: handle }), [handle])
   const scopeKey = communityScopeKey(scope)
+  const generation = useMarketplaceStore((s) => s.communityGeneration)
   const page = useMarketplaceStore((s) => s.communityPages[scopeKey])
   const [kindFilter, setKindFilter] = useState<PublisherKindFilter>('all')
 
   useEffect(() => {
     useMarketplaceStore.getState().ensureCommunity(scope)
-  }, [useMarketplaceStore, scope])
+  }, [useMarketplaceStore, scope, generation])
 
   // Exclude legacy harness plugins (`plugin`), which are closed and not installable.
   const items = useMemo(
     () => (page?.items ?? []).filter((item) => item.kind !== 'plugin'),
     [page?.items],
   )
-  const isOfficial =
-    handle === 'kettu-labs' || items.some((item) => item.official && item.handle === handle)
+  const isOfficial = items.some((item) => item.official && item.handle === handle)
   const displayName = formatPublisherLabel(handle, isOfficial)
   const totalInstalls = useMemo(
     () => items.reduce((sum, item) => sum + (item.installs ?? 0), 0),

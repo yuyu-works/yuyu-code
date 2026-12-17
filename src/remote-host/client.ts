@@ -5,10 +5,10 @@
 // acknowledges what it receives, resumes with the welcome's token, keeps main's port, and sends
 // again the requests the host did not read.
 
+import { PRO_RELAY } from '@shared/yuyu/features'
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
-import type { DaemonDelegationMode } from '@shared/account-api'
 import type { BrowserForward } from '@shared/browser'
-import type { DelegateDaemonAnswer } from '@shared/host-control'
+import type { DaemonGrantAnswer, DaemonTarget } from '@shared/host-control'
 import { portError } from '@shared/hosts-text'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
@@ -152,7 +152,6 @@ import {
   type Hello,
   type Pace,
   type Welcome,
-  type WelcomeDaemonClientInfo,
 } from '@shared/remote/protocol'
 import { AsideConnection } from '@shared/remote/standby'
 import { BYTES_FEATURE } from '@shared/remote/streams'
@@ -210,6 +209,7 @@ import {
   type SshRun,
   type SshSetupReport,
 } from './ssh'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 /** How long a known host has from the handshake to its welcome. */
 const WELCOME_TIMEOUT_MS = 15_000
@@ -252,11 +252,8 @@ const REVERSE_TIMEOUT_MS = 20_000
 /** 为未登录的 daemon 挂载账号凭证时的加密 RPC 超时时间。 */
 const ACCOUNT_ATTACH_TIMEOUT_MS = 20_000
 
-/** 新增设备满额/拒绝后尽力在 daemon 侧清理本机临时配对记录的超时时间。 */
-const CLEANUP_REMOVE_TIMEOUT_MS = 5_000
-
-/** 存量未登录 daemon 后台静默补登失败后的指数退避间隔（毫秒）。 */
-const DAEMON_BACKFILL_RETRY_MS: readonly number[] = [30_000, 120_000, 600_000, 3_600_000]
+const PAIRING_ROLLBACK = 'pairing-rollback-v2'
+const PAIRING_ROLLBACK_TIMEOUT_MS = 5_000
 
 /** Host protocol messages kept for main's port while it is on its way; more are dropped. */
 const MAX_QUEUED = 1000
@@ -419,13 +416,9 @@ export interface HostClientOptions {
    * host's device here, false when it could not be.
    */
   reverse?: { own(): ReverseHost | null; grant(grant: ReverseGrant): Promise<boolean> }
-  /** 代签发、撤销与刷新 daemon 账号凭证的父进程桥接（仅桌面端客户端提供）。 */
   daemonAccount?: {
-    delegate(
-      info: WelcomeDaemonClientInfo,
-      mode: DaemonDelegationMode,
-    ): Promise<DelegateDaemonAnswer>
-    revoke(refreshToken: string): void
+    epoch(): number | null
+    grant(target: DaemonTarget, ready: () => boolean): Promise<DaemonGrantAnswer>
     check(): void
   }
   log: LogFn
@@ -506,6 +499,14 @@ interface SessionHandlers {
 /** One connection to a host past its handshake: its welcome, then the host protocol around it. */
 class HostSession {
   welcome: Welcome | null = null
+  private closing = false
+  private attachAllowed = false
+  daemonEpoch?: number
+  skipDaemonBackfill = false
+
+  canAttach(welcome: Welcome): boolean {
+    return this.attachAllowed && this.open && !this.closing && this.welcome === welcome
+  }
   private handlers: SessionHandlers = IGNORED
   private reason: ClosingReason | null = null
   private readonly waiting: ChannelMessage[] = []
@@ -536,6 +537,10 @@ class HostSession {
 
   get open(): boolean {
     return this.welcome !== null && !this.over
+  }
+
+  get removedOnClose(): boolean {
+    return this.over && this.reason === 'removed'
   }
 
   /** True while a keepalive ping is outstanding with no traffic heard since it was sent. */
@@ -586,12 +591,9 @@ class HostSession {
     return count
   }
 
-  /**
-   * 在会话尚未交接给 HostLink 时发起单次管理 RPC（使用 id=0，不影响后续 LinkRequests 的正整数 id）。
-   * 仅串行调用，用于新加设备时的 `account.attach` 与满额回滚时的 `remote.removeDevice`。
-   */
+  /** One pre-adoption request at a time. Id 0 stays outside the link's request sequence. */
   callBeforeAdopt(
-    method: string,
+    method: 'account.attach' | 'pairing.rollback',
     params: unknown,
     timeoutMs: number,
   ): Promise<{ result: unknown } | { error: string }> {
@@ -611,6 +613,7 @@ class HostSession {
 
   send(value: unknown): void {
     this.channel.send(value).catch((error: unknown) => {
+      if ((value as { method?: unknown } | null)?.method === 'account.attach') return
       this.log('warn', `A message for a host could not be sent: ${(error as Error).message}`)
     })
   }
@@ -628,6 +631,7 @@ class HostSession {
   }
 
   close(): void {
+    this.closing = true
     this.channel.close()
   }
 
@@ -663,6 +667,7 @@ class HostSession {
     }
     const type = (value as { type?: unknown } | null)?.type
     if (type === 'closing') {
+      this.closing = true
       this.reason = parseClosing(value)?.reason ?? null
       return
     }
@@ -673,6 +678,11 @@ class HostSession {
         this.log('warn', 'A host answered the hello with something that is no welcome')
         return this.channel.close()
       }
+      // parseWelcome tolerates older peers and ignores malformed optional account fields.
+      // Require an explicit owner welcome with neither account nor client for delegation.
+      const raw = value as Record<string, unknown>
+      this.attachAllowed =
+        raw.role === 'owner' && raw.account === undefined && raw.clientId === undefined
       this.welcome = welcome
       if (this.timer) clearTimeout(this.timer)
       if (welcome.protocol >= KEEPALIVE_VERSION) {
@@ -816,11 +826,8 @@ class HostLink {
   private joining = false
   private readonly compares = new CompareTimer(() => void this.compare())
   private joinTimer: ReturnType<typeof setTimeout> | null = null
-  /** 存量未登录 daemon 后台静默补登的单飞锁与退避状态。 */
   private daemonAttaching = false
-  private daemonAttachFailures = 0
-  private daemonAttachNextAt = 0
-  private daemonAttachTimer: ReturnType<typeof setTimeout> | null = null
+  private lastDaemonAttempt?: number
   /** Active P2P offers awaiting answers/candidates on this Control Lane session, keyed by offer id. */
   private readonly p2pOffers = new Map<string, PeerOffer>()
   /** Reusable established RTCPeerConnection for dual-channel (`kettu` / `kettu-data`) sharing. */
@@ -896,8 +903,6 @@ class HostLink {
    */
   accountChanged(): void {
     if (this.closed || this.host?.removed) return
-    // 账号切换后重置存量 daemon 补登退避状态，以便新登录账号立即执行静默补登。
-    this.resetDaemonAttachBackoff()
     if (this.folded()) {
       if (this.stoppedFor('other_account')) return
       this.cancel()
@@ -956,6 +961,7 @@ class HostLink {
 
   /** Takes a pairing's welcomed session in place of the one it had, if any. */
   adopt(session: HostSession): void {
+    if (session.skipDaemonBackfill) this.lastDaemonAttempt = session.daemonEpoch
     this.cancel()
     this.drop()
     this.lastRelay = 'relay' in session.via ? session.via.relay : null
@@ -1061,7 +1067,6 @@ class HostLink {
     if (this.joinTimer) clearTimeout(this.joinTimer)
     this.joinTimer = null
     this.clearFailbackTimer()
-    this.clearDaemonAttachTimer()
     this.drop()
     this.lose()
   }
@@ -1098,6 +1103,7 @@ class HostLink {
     const resume = this.resumeToken
       ? { token: this.resumeToken, received: this.acks.received }
       : null
+    const epoch = options.daemonAccount?.epoch()
     const hello = { ...this.client.hello(), ...(resume ? { resume } : {}) }
     const route = host.ssh ?? null
     const forward = route ? new SshForward(this.client.ssh, route) : null
@@ -1126,6 +1132,7 @@ class HostLink {
     if ('relay' in result.via) this.lastRelay = result.via.relay
     this.times.sample(pathKey(result.via), result.channel.handshakeMs)
     const session = this.newSession(result.channel, result.via)
+    session.daemonEpoch = epoch ?? undefined
     this.session = session
     session.start(this.handlersFor(session, resume !== null), WELCOME_TIMEOUT_MS)
   }
@@ -1605,6 +1612,8 @@ class HostLink {
     this.keepAside = keep
     if ('relay' in via) this.lastRelay = via.relay
     const session = this.newSession(channel, via)
+    session.daemonEpoch = from?.daemonEpoch
+    session.skipDaemonBackfill = from?.skipDaemonBackfill ?? false
     this.session = session
     this.taking = session
     session.start(this.handlersFor(session, true), WELCOME_TIMEOUT_MS)
@@ -1632,6 +1641,8 @@ class HostLink {
     this.acks.pause()
     this.requests.detach()
     const session = this.newSession(aside.promote(this.acks.received), aside.via)
+    session.daemonEpoch = from?.daemonEpoch
+    session.skipDaemonBackfill = from?.skipDaemonBackfill ?? false
     this.session = session
     this.taking = session
     session.start(this.handlersFor(session, true), PROMOTE_TIMEOUT_MS, true)
@@ -1862,7 +1873,6 @@ class HostLink {
     }
     // 对存量未登录且非纯自建中继的 daemon 执行后台静默补登，不阻塞也不踢掉既有连接。
     if (this.client.needsDaemonAttach(welcome)) {
-      if (!resumed) this.resetDaemonAttachBackoff()
       this.scheduleDaemonAttach(session, welcome)
     }
   }
@@ -1912,51 +1922,41 @@ class HostLink {
     this.failbackTimer.unref?.()
   }
 
-  private clearDaemonAttachTimer(): void {
-    if (this.daemonAttachTimer) clearTimeout(this.daemonAttachTimer)
-    this.daemonAttachTimer = null
-  }
-
-  private resetDaemonAttachBackoff(): void {
-    this.clearDaemonAttachTimer()
-    this.daemonAttachFailures = 0
-    this.daemonAttachNextAt = 0
-  }
-
   private scheduleDaemonAttach(session: HostSession, welcome: Welcome): void {
-    if (this.closed || this.daemonAttaching || this.session !== session || !session.open) return
-    if (this.daemonAttachNextAt === Infinity) return
-    const now = (this.client.options.now ?? Date.now)()
-    const wait = this.daemonAttachNextAt - now
-    if (wait <= 0) {
-      void this.backfillDaemon(session, welcome)
-      return
-    }
-    if (this.daemonAttachTimer) return
-    this.daemonAttachTimer = setTimeout(() => {
-      this.daemonAttachTimer = null
-      const current = this.session
-      if (current === session && current.open && current.welcome) {
-        if (this.client.needsDaemonAttach(current.welcome)) {
-          void this.backfillDaemon(current, current.welcome)
-        }
-      }
-    }, wait)
+    if (this.closed || this.daemonAttaching || this.session !== session) return
+    if (session.skipDaemonBackfill || !session.canAttach(welcome)) return
+    // Resuming a link may create a new HostSession. A transport change is not
+    // approval to repeat a grant whose first result may have been lost.
+    const epoch = this.client.options.daemonAccount?.epoch()
+    if (epoch == null || this.lastDaemonAttempt === epoch) return
+    if (session.daemonEpoch !== undefined && session.daemonEpoch !== epoch) return
+    this.lastDaemonAttempt = epoch
+    session.skipDaemonBackfill = true
+    void this.backfillDaemon(session, welcome)
   }
 
-  /** 对存量已配对的未登录 daemon 静默执行 existing 模式补登，失败按退避重试且不断连。 */
   private async backfillDaemon(session: HostSession, welcome: Welcome): Promise<void> {
-    if (this.closed || this.daemonAttaching || this.session !== session || !session.open) return
     this.daemonAttaching = true
     try {
-      const outcome = await this.client.attachDaemonWith(
-        (method, params, timeoutMs) => this.call(method, params, timeoutMs),
+      const host = this.host
+      if (!host || host.removed || this.folded()) return
+      const outcome = await this.client.attachDaemon(
+        session,
         welcome,
-        'existing',
+        this.id,
+        host.publicKey,
+        undefined,
+        () =>
+          !this.closed &&
+          this.session === session &&
+          this.connection.state === 'online' &&
+          this.host?.addedAt === host.addedAt &&
+          !this.host?.removed &&
+          !this.folded(),
+        (params) => this.requests.attachAccount(params, ACCOUNT_ATTACH_TIMEOUT_MS),
       )
-      if (this.closed || this.session !== session) return
+      if (this.closed || this.session !== session || !session.canAttach(welcome)) return
       if (outcome.kind === 'attached' || outcome.kind === 'already_signed_in') {
-        this.resetDaemonAttachBackoff()
         const updatedWelcome: Welcome = {
           ...welcome,
           account: outcome.account,
@@ -1972,7 +1972,6 @@ class HostLink {
         return
       }
       if (outcome.kind === 'other_account') {
-        this.daemonAttachNextAt = Infinity
         const currentAccount = this.client.account()
         this.client.options.hosts.update(this.id, {
           ...(outcome.accountId ? { account: outcome.accountId } : {}),
@@ -1981,22 +1980,6 @@ class HostLink {
         this.accountChanged()
         return
       }
-      if (
-        outcome.kind === 'device_limit' ||
-        outcome.kind === 'unsupported' ||
-        outcome.kind === 'signed_out'
-      ) {
-        // 存量达到硬顶或超出迁移窗口期时，本连接周期内停止重复请求，但保持既有连接不断开。
-        this.daemonAttachNextAt = Infinity
-        return
-      }
-      const delay =
-        DAEMON_BACKFILL_RETRY_MS[
-          Math.min(this.daemonAttachFailures, DAEMON_BACKFILL_RETRY_MS.length - 1)
-        ]!
-      this.daemonAttachFailures++
-      this.daemonAttachNextAt = (this.client.options.now ?? Date.now)() + delay
-      this.scheduleDaemonAttach(session, welcome)
     } finally {
       this.daemonAttaching = false
     }
@@ -2531,8 +2514,12 @@ function merged(answered: Via, told: DirectAddress[], kept: DirectAddress[]): Di
   return 'address' in answered ? [answered.address, ...rest] : rest
 }
 
+type PairingCleanup = NonNullable<Extract<HostPairingState, { state: 'failed' }>['cleanup']>
+
 /** Pairing with the host of a pasted link, until it is added or the pairing ends. */
 class Pairing {
+  private rollbackWelcome: Welcome | null = null
+  private finishing?: Promise<void>
   private readonly aborting = new AbortController()
   private session: HostSession | null = null
   private done = false
@@ -2540,19 +2527,23 @@ class Pairing {
   constructor(
     private readonly client: HostClient,
     readonly pairId: number,
+    private readonly expectedHostId?: string,
+    private readonly epoch = client.options.daemonAccount?.epoch(),
   ) {}
 
-  async run(payload: PairingPayload, model: string, expectedHostId?: string): Promise<void> {
+  async run(payload: PairingPayload, model: string): Promise<void> {
+    const { expectedHostId } = this
     const { options } = this.client
     const publicKey = Buffer.from(payload.hostKey).toString('base64')
     const hostId = await deviceId(payload.hostKey)
     if (this.done) return
+    if (this.epoch !== options.daemonAccount?.epoch()) return this.finish('signed_out')
     const existing = options.hosts.get(hostId)
     if (
       expectedHostId !== undefined &&
       (hostId !== expectedHostId || !existing || existing.publicKey !== publicKey)
     ) {
-      return this.fail('other_host')
+      return this.finish('other_host')
     }
     this.say({ state: 'connecting' })
     const relay = this.client.relayRoute(payload.relay, null, undefined, undefined, {
@@ -2566,6 +2557,15 @@ class Pairing {
       const outcome = await this.tryKnown(payload, publicKey, relay)
       if (outcome === 'done' || this.done) return
     }
+    if (this.epoch !== options.daemonAccount?.epoch()) return this.finish('signed_out')
+    // Only a code handshake can bind rollback to this particular approval.
+    const hello = this.client.hello(model)
+    const offerRollback =
+      expectedHostId === undefined &&
+      options.client.kind === 'desktop' &&
+      !!options.daemonAccount &&
+      hello.account !== undefined
+    if (offerRollback) hello.features = [...(hello.features ?? []), PAIRING_ROLLBACK]
     const result = await dial({
       addresses: payload.addresses,
       connect: this.client.connect,
@@ -2578,7 +2578,7 @@ class Pairing {
           psk: payload.secret,
           hello: null,
         }),
-      hello: this.client.hello(model),
+      hello,
       timeoutMs: this.client.timeoutMs,
       signal: this.aborting.signal,
     })
@@ -2587,11 +2587,11 @@ class Pairing {
       if (result.kind === 'open') result.channel.close()
       return
     }
-    if (result.kind === 'dropped') return this.fail('void')
+    if (result.kind === 'dropped') return this.finish('void')
     if (result.kind === 'unreachable') {
       const problem = result.relay ?? (typeof relay === 'string' ? relay : null)
-      if (problem === 'wrong_account' || problem === 'signed_out') return this.fail(problem)
-      return this.fail('unreachable')
+      if (problem === 'wrong_account' || problem === 'signed_out') return this.finish(problem)
+      return this.finish('unreachable')
     }
     const code = await pairingCode(result.channel.handshakeHash)
     if (this.done) {
@@ -2603,12 +2603,12 @@ class Pairing {
     this.session = session
     session.start(
       {
-        welcomed: (welcome) => void this.added(session, publicKey, payload, welcome),
+        welcomed: (welcome) => void this.added(session, publicKey, payload, welcome, offerRollback),
         addresses: () => {},
         renamed: () => {},
         hostRenamed: () => {},
         ended: ({ reason }) =>
-          this.fail(
+          this.finish(
             reason === 'rejected' ||
               reason === 'update_client' ||
               reason === 'update_host' ||
@@ -2656,8 +2656,8 @@ class Pairing {
     if (result.kind === 'dropped') return 'fallback'
     if (result.kind === 'unreachable') {
       const problem = result.relay ?? (typeof relay === 'string' ? relay : null)
-      if (problem === 'wrong_account' || problem === 'signed_out') this.fail(problem)
-      else this.fail('unreachable')
+      if (problem === 'wrong_account' || problem === 'signed_out') this.finish(problem)
+      else this.finish('unreachable')
       return 'done'
     }
     const session = new HostSession(result.channel, result.via, options.log, options.keepalive)
@@ -2677,7 +2677,7 @@ class Pairing {
       )
     })
     if (answer.kind === 'welcomed') {
-      await this.added(session, publicKey, payload, answer.welcome)
+      await this.added(session, publicKey, payload, answer.welcome, false)
       return 'done'
     }
     if (this.session === session) this.session = null
@@ -2688,40 +2688,77 @@ class Pairing {
       answer.reason === 'update_host' ||
       answer.reason === 'other_account'
     ) {
-      this.fail(answer.reason)
+      this.finish(answer.reason)
       return 'done'
     }
-    this.fail('unreachable')
+    this.finish('unreachable')
     return 'done'
   }
 
-  /** Add host closed: a pairing the host has not added ends, and the host frees its code. */
-  close(): void {
-    if (this.done) return
-    this.done = true
-    this.aborting.abort()
-    if (!this.session?.welcome) this.session?.close()
-    this.client.ended(this)
+  close(): Promise<void> {
+    return this.finish()
   }
 
-  /** The host added this computer: it is kept, even when Add host closed meanwhile. */
+  /** Only a v2 code handshake can release the approval owned by this connection. */
+  private async rollback(session: HostSession, welcome: Welcome): Promise<PairingCleanup> {
+    if (!welcome.features.includes(PAIRING_ROLLBACK) || !session.canAttach(welcome))
+      return 'unconfirmed'
+    try {
+      const answer = await session.callBeforeAdopt(
+        'pairing.rollback',
+        {},
+        PAIRING_ROLLBACK_TIMEOUT_MS,
+      )
+      if ('error' in answer)
+        return answer.error === 'closed' && session.removedOnClose ? 'removed' : 'unconfirmed'
+      return answer.result === 'preserved' ? 'preserved' : 'unconfirmed'
+    } catch {
+      return 'unconfirmed'
+    }
+  }
+
   private async added(
     session: HostSession,
     publicKey: string,
     payload: PairingPayload,
     welcome: Welcome,
+    rollbackOffered: boolean,
   ): Promise<void> {
-    // 收到 welcome 后先接管会话事件，避免清理临时配对调用 remote.removeDevice 触发服务端断连时被旧 ended 回调误报 void。
+    // Claim cleanup before yielding. Close and a grant failure share this one attempt.
     session.handOver(IGNORED)
+    // A targeted relay update is connection-only, including after a code fallback
+    // and when the live link adopts this session.
+    const relayUpdate = this.expectedHostId !== undefined
+    const needsAttach = !relayUpdate && this.client.needsDaemonAttach(welcome, rollbackOffered)
+    if (relayUpdate) session.daemonEpoch = this.epoch ?? undefined
+    session.skipDaemonBackfill = relayUpdate || needsAttach
+    if (rollbackOffered && needsAttach) this.rollbackWelcome = welcome
     let effectiveWelcome = welcome
     const key = publicKeyBytes(publicKey)
     const id = key ? await deviceId(key) : null
-    const existing = id ? this.client.options.hosts.get(id) : null
-    const updating =
-      existing !== null && !existing.removed && !existing.ssh && existing.publicKey === publicKey
-    if (this.client.needsDaemonAttach(welcome)) {
-      const mode: DaemonDelegationMode = updating ? 'existing' : 'new'
-      const outcome = await this.client.attachDaemonOnSession(session, welcome, mode)
+    if (this.done && welcome.daemon) return
+    // Logout can otherwise turn a required grant into a connection-only success.
+    if (welcome.daemon && this.epoch !== this.client.options.daemonAccount?.epoch())
+      return this.finish('signed_out')
+    if (needsAttach) {
+      const outcome = await this.client.attachDaemon(
+        session,
+        welcome,
+        id,
+        publicKey,
+        this.pairId,
+        () =>
+          !this.done &&
+          this.session === session &&
+          this.epoch === this.client.options.daemonAccount?.epoch(),
+        (params) => {
+          // Once sent, even a dropped response can mean the daemon is signed in.
+          this.rollbackWelcome = null
+          return session.callBeforeAdopt('account.attach', params, ACCOUNT_ATTACH_TIMEOUT_MS)
+        },
+      )
+      if (this.done) return
+      if (outcome.kind === 'unconfirmed') this.rollbackWelcome = null
       if (outcome.kind === 'attached' || outcome.kind === 'already_signed_in') {
         effectiveWelcome = {
           ...welcome,
@@ -2730,43 +2767,25 @@ class Pairing {
         }
         session.welcome = effectiveWelcome
       } else if (outcome.kind === 'device_limit') {
-        if (!updating) {
-          await session
-            .callBeforeAdopt(
-              'remote.removeDevice',
-              { id: welcome.device.id },
-              CLEANUP_REMOVE_TIMEOUT_MS,
-            )
-            .catch(() => undefined)
-        }
-        return this.fail('device_limit', outcome.detail)
-      } else if (outcome.kind === 'other_account') {
-        if (!updating) {
-          await session
-            .callBeforeAdopt(
-              'remote.removeDevice',
-              { id: welcome.device.id },
-              CLEANUP_REMOVE_TIMEOUT_MS,
-            )
-            .catch(() => undefined)
-        }
-        return this.fail('other_account')
-      } else if (outcome.kind === 'failed' && mode === 'new') {
-        await session
-          .callBeforeAdopt(
-            'remote.removeDevice',
-            { id: welcome.device.id },
-            CLEANUP_REMOVE_TIMEOUT_MS,
-          )
-          .catch(() => undefined)
-        return this.fail('unreachable')
+        return this.finish('device_limit', outcome.detail)
+      } else {
+        return this.finish(
+          outcome.kind === 'failed' || outcome.kind === 'stale' ? 'unreachable' : outcome.kind,
+        )
       }
     }
-    const kept = await keepHost(this.client, session, effectiveWelcome, publicKey, {
-      addresses: payload.addresses,
-      relay: payload.relay,
-    })
-    if (!kept) return this.fail('void')
+    const kept = await keepHost(
+      this.client,
+      session,
+      effectiveWelcome,
+      publicKey,
+      {
+        addresses: payload.addresses,
+        relay: payload.relay,
+      },
+      () => !this.done || !effectiveWelcome.daemon,
+    )
+    if (!kept) return this.finish('save_failed', undefined, !!effectiveWelcome.account)
     if (this.done) return
     this.done = true
     this.client.ended(this)
@@ -2777,12 +2796,34 @@ class Pairing {
     })
   }
 
-  private fail(reason: HostPairingFailure, detail?: string): void {
-    if (this.done) return
+  private finish(reason?: HostPairingFailure, detail?: string, signedIn?: boolean): Promise<void> {
+    if (this.done) return this.finishing ?? Promise.resolve()
     this.done = true
-    this.session?.close()
+    this.aborting.abort()
+    this.finishing = this.complete(reason, detail, signedIn)
+    return this.finishing
+  }
+
+  private async complete(
+    reason?: HostPairingFailure,
+    detail?: string,
+    signedIn?: boolean,
+  ): Promise<void> {
+    const session = this.session
+    const cleanup =
+      session && this.rollbackWelcome
+        ? await this.rollback(session, this.rollbackWelcome)
+        : undefined
+    if (reason || !session?.welcome || session.welcome.daemon) session?.close()
     this.client.ended(this)
-    this.say({ state: 'failed', reason, ...(detail ? { detail } : {}) })
+    if (reason)
+      this.say({
+        state: 'failed',
+        reason,
+        ...(detail ? { detail } : {}),
+        ...(cleanup ? { cleanup } : {}),
+        ...(signedIn !== undefined ? { signedIn } : {}),
+      })
   }
 
   private say(state: HostPairingState): void {
@@ -2821,6 +2862,7 @@ async function keepHost(
   welcome: Welcome,
   publicKey: string,
   paired: { addresses: DirectAddress[]; relay: HostRelay | undefined },
+  active: () => boolean = () => true,
 ): Promise<{ status: HostStatus; updated: boolean } | null> {
   // Its end until the link takes it is the link's to handle, as it reconnects.
   session.handOver(IGNORED)
@@ -2838,7 +2880,7 @@ async function keepHost(
     const clearDisplayName =
       existing.displayName !== undefined &&
       (welcome.host.name !== existing.name || welcome.host.name === existing.displayName)
-    host = client.options.hosts.update(existing.id, {
+    host = await client.options.hosts.updatePairing(existing.id, {
       name: welcome.host.name,
       ...(systemName !== undefined ? { systemName } : {}),
       ...(clearDisplayName ? { displayName: undefined } : {}),
@@ -2854,7 +2896,6 @@ async function keepHost(
       aliases: identity.aliases,
       otherAccount: undefined,
     })
-    if (host) await client.options.hosts.flush()
   } else {
     const identity = welcomeIdentity(welcome)
     host = await client.options.hosts.add({
@@ -2876,6 +2917,7 @@ async function keepHost(
     session.close()
     return null
   }
+  if (!active()) return null
   return { status: client.adopt(host, session), updated: updating }
 }
 
@@ -3098,6 +3140,7 @@ class SshAdding {
   constructor(
     private readonly client: HostClient,
     readonly pairId: number,
+    private readonly epoch = client.options.daemonAccount?.epoch(),
   ) {}
 
   async run(address: SshAddress, model: string): Promise<void> {
@@ -3105,7 +3148,7 @@ class SshAdding {
     const wanted = options.client.version
     const device: SshDevice = {
       publicKey: Buffer.from(options.key.publicKey).toString('base64'),
-      name: normalizeDeviceName(options.name()) ?? 'Kettu',
+      name: normalizeDeviceName(options.name()) ?? PRODUCT_NAME,
       kind: options.client.kind,
       platform: options.client.platform,
       model: isDeviceModel(model) ? model : '',
@@ -3113,6 +3156,7 @@ class SshAdding {
     this.say({ state: 'ssh', step: 'connecting' })
     let setup = await this.setup(address, device)
     if (!setup) return
+    if (this.epoch !== options.daemonAccount?.epoch()) return this.fail('signed_out')
     const unsupported = unsupportedSystem(setup.report.system)
     if (unsupported) return this.fail('ssh_unsupported', unsupported)
     const installed = setup.report.version
@@ -3216,7 +3260,7 @@ class SshAdding {
     if (this.done) return
     this.done = true
     this.aborting.abort()
-    if (!this.session?.welcome) this.session?.close()
+    if (!this.session?.welcome || this.session.welcome.daemon) this.session?.close()
     this.client.ended(this)
   }
 
@@ -3263,16 +3307,27 @@ class SshAdding {
     let effectiveWelcome = welcome
     const key = publicKeyBytes(info.publicKey)
     const hostId = key ? await deviceId(key) : null
-    const existingById = hostId ? this.client.options.hosts.get(hostId) : null
+    if (this.done && welcome.daemon) return session.close()
+    if (welcome.daemon && this.epoch !== this.client.options.daemonAccount?.epoch())
+      return this.fail('signed_out')
     const previousSameSsh = this.client.options.hosts
       .list()
       .find((kept) => kept.ssh && sameSshAddress(kept.ssh, address))
-    const isExisting = Boolean(
-      (existingById && !existingById.removed) || (previousSameSsh && !previousSameSsh.removed),
-    )
     if (this.client.needsDaemonAttach(welcome)) {
-      const mode: DaemonDelegationMode = isExisting ? 'existing' : 'new'
-      const outcome = await this.client.attachDaemonOnSession(session, welcome, mode)
+      session.skipDaemonBackfill = true
+      const outcome = await this.client.attachDaemon(
+        session,
+        welcome,
+        hostId,
+        info.publicKey,
+        this.pairId,
+        () =>
+          !this.done &&
+          this.session === session &&
+          this.epoch === this.client.options.daemonAccount?.epoch(),
+        (params) => session.callBeforeAdopt('account.attach', params, ACCOUNT_ATTACH_TIMEOUT_MS),
+      )
+      if (this.done) return session.close()
       if (outcome.kind === 'attached' || outcome.kind === 'already_signed_in') {
         effectiveWelcome = {
           ...welcome,
@@ -3281,36 +3336,12 @@ class SshAdding {
         }
         session.welcome = effectiveWelcome
       } else if (outcome.kind === 'device_limit') {
-        if (!isExisting) {
-          await session
-            .callBeforeAdopt(
-              'remote.removeDevice',
-              { id: welcome.device.id },
-              CLEANUP_REMOVE_TIMEOUT_MS,
-            )
-            .catch(() => undefined)
-        }
+        // SSH setup provides no proof that it created a new pairing.
         return this.fail('device_limit', outcome.detail)
-      } else if (outcome.kind === 'other_account') {
-        if (!isExisting) {
-          await session
-            .callBeforeAdopt(
-              'remote.removeDevice',
-              { id: welcome.device.id },
-              CLEANUP_REMOVE_TIMEOUT_MS,
-            )
-            .catch(() => undefined)
-        }
-        return this.fail('other_account')
-      } else if (outcome.kind === 'failed' && mode === 'new') {
-        await session
-          .callBeforeAdopt(
-            'remote.removeDevice',
-            { id: welcome.device.id },
-            CLEANUP_REMOVE_TIMEOUT_MS,
-          )
-          .catch(() => undefined)
-        return this.fail('ssh_failed')
+      } else {
+        return this.fail(
+          outcome.kind === 'failed' || outcome.kind === 'stale' ? 'ssh_failed' : outcome.kind,
+        )
       }
     }
     // The key the handshake was made to, as the daemon printed it over the login.
@@ -3336,8 +3367,9 @@ class SshAdding {
     if (!host) {
       this.client.options.log('warn', 'A host added over SSH could not be kept')
       session.close()
-      return this.fail('ssh_failed')
+      return this.fail('save_failed', undefined, !!effectiveWelcome.account)
     }
+    if (this.done && welcome.daemon) return session.close()
     // The login reaches one daemon, so a host kept at this address is it before it reset its key.
     for (const kept of this.client.options.hosts.list()) {
       if (kept.id !== host.id && kept.ssh && sameSshAddress(kept.ssh, address)) {
@@ -3351,13 +3383,18 @@ class SshAdding {
     this.say({ state: 'added', host: status })
   }
 
-  private fail(reason: HostPairingFailure, detail?: string): void {
+  private fail(reason: HostPairingFailure, detail?: string, signedIn?: boolean): void {
     if (this.done) return
     this.done = true
     this.aborting.abort()
     this.session?.close()
     this.client.ended(this)
-    this.say({ state: 'failed', reason, ...(detail ? { detail } : {}) })
+    this.say({
+      state: 'failed',
+      reason,
+      ...(detail ? { detail } : {}),
+      ...(signedIn !== undefined ? { signedIn } : {}),
+    })
   }
 
   private say(state: HostPairingState): void {
@@ -3544,6 +3581,10 @@ interface LiveHostRelayState {
   owns: LiveOwnRelayEntry[]
   groups?: RelayGroup[]
   policy?: RelayPolicy
+}
+
+function permittedRelayGroups(groups?: RelayGroup[]): RelayGroup[] | undefined {
+  return PRO_RELAY ? groups : groups?.filter((group) => group !== 'official')
 }
 
 export class HostClient {
@@ -3832,8 +3873,7 @@ export class HostClient {
       return slots
     }
 
-    const rawRoute = hostId ? this.options.hosts.get(hostId)?.relayRoute : undefined
-    const route = normalizeHostRelayRoute(rawRoute) ?? 'follow'
+    const route = this.hostRelayRoutePreference(hostId)
 
     if (route === 'auto') {
       return { mode: 'auto', order: defaultOrder(), hasHostPolicy: hostPolicy !== undefined }
@@ -3924,6 +3964,7 @@ export class HostClient {
 
   /** Sets the per-host relay route override (`'follow'`, `'auto'`, `'prefer:*'`, or legacy `'own'`/`'official'`). */
   setHostRelayRoute(id: string, route: HostRelayRoute): boolean {
+    if (!PRO_RELAY && route === 'prefer:official') return false
     const host = this.options.hosts.get(id)
     if (!host) return false
     const next = route === 'follow' ? undefined : route
@@ -3936,7 +3977,8 @@ export class HostClient {
 
   private hostRelayRoutePreference(hostId: string | undefined): HostRelayRoute {
     if (!hostId) return 'follow'
-    return normalizeHostRelayRoute(this.options.hosts.get(hostId)?.relayRoute) ?? 'follow'
+    const route = normalizeHostRelayRoute(this.options.hosts.get(hostId)?.relayRoute) ?? 'follow'
+    return !PRO_RELAY && route === 'prefer:official' ? 'follow' : route
   }
 
   /**
@@ -4022,7 +4064,7 @@ export class HostClient {
     }
     if (!client.token()) return null
     const live = this.ownRelays.get(hostId)
-    const activeGroups = live?.groups ?? relay.groups
+    const activeGroups = permittedRelayGroups(live?.groups ?? relay.groups)
     const cloudAllowedByGroups = activeGroups === undefined || activeGroups.length > 0
     const hasCloud =
       cloudAllowedByGroups &&
@@ -4281,7 +4323,7 @@ export class HostClient {
     const owns = this.ownRelaysFor(relay, hostId, client.main)
     const token = client.token()
     const live = hostId ? this.ownRelays.get(hostId) : undefined
-    const activeGroups = live?.groups ?? relay.groups
+    const activeGroups = permittedRelayGroups(live?.groups ?? relay.groups)
     const cloudAllowedByGroups = activeGroups === undefined || activeGroups.length > 0
     const hasOfficial =
       cloudAllowedByGroups &&
@@ -4296,7 +4338,7 @@ export class HostClient {
       own: boolean
     }[] = []
     const groupPermitted = (url: string): boolean => {
-      if (!activeGroups) return true
+      if (!activeGroups) return PRO_RELAY || this.cloudRelayGroup(url, hostId) !== 'official'
       const group = this.cloudRelayGroup(url, hostId)
       if (group === 'official') return activeGroups.includes('official')
       return activeGroups.includes('community')
@@ -4430,14 +4472,14 @@ export class HostClient {
     if (!relay || !client) return []
     const token = client.token()
     const live = this.ownRelays.get(hostId)
-    const activeGroups = live?.groups ?? relay.groups
+    const activeGroups = permittedRelayGroups(live?.groups ?? relay.groups)
     const cloudAllowedByGroups = activeGroups === undefined || activeGroups.length > 0
     const hasOfficial =
       cloudAllowedByGroups &&
       (relay.urls.some((url) => trustedRelay(url, client.main)) ||
         (activeGroups !== undefined && activeGroups.length > 0))
     const groupPermitted = (url: string): boolean => {
-      if (!activeGroups) return true
+      if (!activeGroups) return PRO_RELAY || this.cloudRelayGroup(url, hostId) !== 'official'
       const group = this.cloudRelayGroup(url, hostId)
       if (group === 'official') return activeGroups.includes('official')
       return activeGroups.includes('community')
@@ -4836,10 +4878,11 @@ export class HostClient {
   }
 
   /** 判断当前 welcome 是否属于一台需要代签发挂载账号的未登录 daemon（豁免纯自建中继）。 */
-  needsDaemonAttach(welcome: Welcome): boolean {
+  needsDaemonAttach(welcome: Welcome, offeredAtHello = false): boolean {
     return (
+      this.options.client.kind === 'desktop' &&
       this.options.daemonAccount !== undefined &&
-      this.account() !== null &&
+      (offeredAtHello || this.account() !== null) &&
       welcome.account === undefined &&
       welcome.daemon !== undefined &&
       !welcome.daemon.ownRelayOnly &&
@@ -4847,94 +4890,110 @@ export class HostClient {
     )
   }
 
-  /** 在配对/SSH 新加阶段（尚未交接给 HostLink）向未登录 daemon 代签发并挂载账号凭证。 */
-  attachDaemonOnSession(
+  async attachDaemon(
     session: HostSession,
     welcome: Welcome,
-    mode: DaemonDelegationMode,
-  ): Promise<DaemonAttachOutcome> {
-    return this.attachDaemonWith(
-      (method, params, timeoutMs) => session.callBeforeAdopt(method, params, timeoutMs),
-      welcome,
-      mode,
-    )
-  }
-
-  /**
-   * 核心代签发与挂载编排：
-   * 1) 向父进程申请独立 kettu-daemon 凭证；
-   * 2) 经加密通道发送 `account.attach`；
-   * 3) 若挂载失败、超额、并发撞车或遇他账号，立即调用 revoke 回收已签发凭证，杜绝僵尸占用。
-   */
-  async attachDaemonWith(
-    call: (
-      method: string,
-      params: unknown,
-      timeoutMs: number,
-    ) => Promise<{ result: unknown } | { error: string }>,
-    welcome: Welcome,
-    mode: DaemonDelegationMode,
+    hostId: string | null,
+    publicKey: string,
+    pairId: number | undefined,
+    active: () => boolean,
+    attach: (params: unknown) => Promise<{ result: unknown } | { error: string }>,
   ): Promise<DaemonAttachOutcome> {
     const bridge = this.options.daemonAccount
-    if (!bridge || !welcome.daemon) return { kind: 'unsupported' }
-    let delegated: DelegateDaemonAnswer
+    const epoch = bridge?.epoch()
+    const account = this.account()
+    const key = publicKeyBytes(publicKey)
+    if (!bridge || epoch == null || !account || !hostId || !key || !welcome.daemon)
+      return { kind: 'stale' }
+    session.daemonEpoch ??= epoch
+    const original = this.options.hosts.get(hostId)
+    const current = (): boolean => {
+      const known = this.options.hosts.get(hostId)
+      return (
+        !this.stopped &&
+        active() &&
+        session.canAttach(welcome) &&
+        this.needsDaemonAttach(welcome) &&
+        account === this.account() &&
+        epoch === bridge.epoch() &&
+        session.daemonEpoch === epoch &&
+        known?.addedAt === original?.addedAt &&
+        known?.removed === original?.removed &&
+        (!known || (known.publicKey === publicKey && !foldedHost(known, account)))
+      )
+    }
+    let sent = false
     try {
-      delegated = await bridge.delegate(welcome.daemon.clientInfo, mode)
-    } catch {
-      return { kind: 'failed' }
-    }
-    if (!delegated.ok) {
-      if (delegated.reason === 'device_limit') {
-        const detail =
-          delegated.devices !== undefined && delegated.maxDevices !== undefined
-            ? `${delegated.devices}/${delegated.maxDevices}`
-            : undefined
-        return detail ? { kind: 'device_limit', detail } : { kind: 'device_limit' }
+      if (!current() || (await deviceId(key)) !== hostId) return { kind: 'stale' }
+      const localDeviceId = await deviceId(this.options.key.publicKey)
+      if (localDeviceId !== welcome.device.id || !current()) return { kind: 'stale' }
+      const grant = await bridge.grant(
+        {
+          hostId,
+          publicKey,
+          pairId,
+          epoch,
+          clientInfo: welcome.daemon.clientInfo,
+        },
+        current,
+      )
+      if (grant?.ok === false && grant.reason === 'unconfirmed') return { kind: 'unconfirmed' }
+      if (!current()) return { kind: 'stale' }
+      if (grant?.ok === false) {
+        if (grant.reason === 'device_limit') {
+          const detail =
+            grant.devices !== undefined && grant.maxDevices !== undefined
+              ? String(grant.devices) + '/' + String(grant.maxDevices)
+              : undefined
+          return { kind: 'device_limit', detail }
+        }
+        if (grant.reason === 'conflict' || grant.reason === 'request_revoked')
+          return { kind: grant.reason }
+        return { kind: 'failed' }
       }
-      if (delegated.reason === 'signed_out') return { kind: 'signed_out' }
-      return { kind: 'failed' }
-    }
-    const answer = await call(
-      'account.attach',
-      {
-        account: delegated.account,
-        subscription: delegated.subscription,
-        refreshToken: delegated.refreshToken,
-      },
-      ACCOUNT_ATTACH_TIMEOUT_MS,
-    )
-    if ('error' in answer) {
-      bridge.revoke(delegated.refreshToken)
-      this.options.log('warn', `Could not attach account to daemon: ${answer.error}`)
-      return answer.error === 'unknown_method' ? { kind: 'unsupported' } : { kind: 'failed' }
-    }
-    const parsed = parseAccountAttachResult(answer.result)
-    if (!parsed) {
-      bridge.revoke(delegated.refreshToken)
-      this.options.log('warn', 'Daemon answered account.attach with an unreadable result')
-      return { kind: 'failed' }
-    }
-    if (parsed.status === 'attached') {
+      if (grant?.ok !== true || !isClientId(grant.familyId)) return { kind: 'failed' }
+      const { id, email, name, avatarUrl } = grant.account ?? {}
+      if (
+        id !== account ||
+        !isAccountId(id) ||
+        typeof email !== 'string' ||
+        !email.trim() ||
+        email.length > 320 ||
+        (name !== null && (typeof name !== 'string' || name.length > 100)) ||
+        (avatarUrl !== null && (typeof avatarUrl !== 'string' || avatarUrl.length > 2048)) ||
+        typeof grant.subscription !== 'string' ||
+        !grant.subscription.trim() ||
+        grant.subscription.length > 64 ||
+        typeof grant.refreshToken !== 'string' ||
+        !/^ycr_[A-Za-z0-9_-]{43}$/.test(grant.refreshToken)
+      )
+        return { kind: 'failed' }
+      sent = true
+      const answer = await attach({
+        account: { id, email, name, avatarUrl },
+        subscription: grant.subscription,
+        refreshToken: grant.refreshToken,
+      })
+      if (!current() || 'error' in answer) return { kind: 'unconfirmed' }
+      const result = parseAccountAttachResult(answer.result)
+      if (result?.status === 'other_account' && result.accountId && result.accountId !== account) {
+        return { kind: 'other_account', accountId: result.accountId }
+      }
+      if (!result || result.accountId !== account) return { kind: 'unconfirmed' }
+      if (result.status === 'already_signed_in') {
+        return { kind: 'already_signed_in', account, clientId: result.clientId ?? undefined }
+      }
+      if (
+        result.status !== 'attached' ||
+        (result.clientId !== null && result.clientId !== grant.familyId)
+      ) {
+        return { kind: 'unconfirmed' }
+      }
       bridge.check()
-      return {
-        kind: 'attached',
-        account: delegated.account.id,
-        clientId: delegated.familyId,
-      }
+      return { kind: 'attached', account, clientId: grant.familyId }
+    } catch {
+      return { kind: sent ? 'unconfirmed' : 'failed' }
     }
-    // 只要不是本次新建写入，立即撤销本次多签发的 token，归还设备额度。
-    bridge.revoke(delegated.refreshToken)
-    if (parsed.status === 'already_signed_in') {
-      return {
-        kind: 'already_signed_in',
-        account: parsed.accountId ?? delegated.account.id,
-        ...(parsed.clientId ? { clientId: parsed.clientId } : {}),
-      }
-    }
-    if (parsed.status === 'other_account') {
-      return { kind: 'other_account', accountId: parsed.accountId }
-    }
-    return { kind: 'unsupported' }
   }
 
   /** Current outbound patch pace (ms) requested from connected remote hosts. */
@@ -4971,19 +5030,19 @@ export class HostClient {
     const account = this.account()
     if (account !== null) hello.account = account
     if (model === undefined) return hello
-    const name = normalizeDeviceName(this.options.name()) ?? 'Kettu'
+    const name = normalizeDeviceName(this.options.name()) ?? PRODUCT_NAME
     return { ...hello, device: { name, model: isDeviceModel(model) ? model : '' } }
   }
 
   /**
    * Pairs with the host a link names; its progress goes to `options.pairing` under `pairId`.
-   * When `expectedHostId` is given, rejects links belonging to any other host.
+   * With `expectedHostId`, update only the route for that host without requesting a login.
    */
   pair(pairId: number, payload: PairingPayload, model: string, expectedHostId?: string): void {
     if (this.stopped || this.pairings.has(pairId)) return
-    const pairing = new Pairing(this, pairId)
+    const pairing = new Pairing(this, pairId, expectedHostId)
     this.pairings.set(pairId, pairing)
-    void pairing.run(payload, model, expectedHostId)
+    void pairing.run(payload, model)
   }
 
   /**
@@ -5457,7 +5516,7 @@ export class HostClient {
    */
   async addReverseHost(host: ReverseHost): Promise<ReverseGrant | null> {
     if (this.stopped) return null
-    const name = normalizeDeviceName(this.options.name()) ?? 'Kettu'
+    const name = normalizeDeviceName(this.options.name()) ?? PRODUCT_NAME
     const kept = await this.options.hosts.add({
       publicKey: host.publicKey,
       name: host.name,
@@ -5697,10 +5756,11 @@ export class HostClient {
     if (this.networkTimer) clearInterval(this.networkTimer)
     this.networkTimer = null
     this.dataLanes.closeAll()
-    for (const pairing of [...this.pairings.values()]) pairing.close()
+    const finishing = [...this.pairings.values()].map((pairing) => pairing.close())
     for (const aborting of this.managing.values()) aborting.abort()
     for (const link of this.links.values()) link.close()
     this.links.clear()
+    await Promise.all(finishing)
     await this.options.hosts.flush()
   }
 
@@ -5724,7 +5784,7 @@ export class HostClient {
     const owns = this.ownRelaysFor(relay, hostId, client.main)
     const token = client.token()
     const live = this.ownRelays.get(hostId)
-    const activeGroups = live?.groups ?? relay.groups
+    const activeGroups = permittedRelayGroups(live?.groups ?? relay.groups)
     const cloudAllowedByGroups = activeGroups === undefined || activeGroups.length > 0
     const hasOfficial =
       cloudAllowedByGroups &&
@@ -5742,7 +5802,7 @@ export class HostClient {
     let excludedBlockedRelay = false
 
     const groupPermittedByHost = (url: string): boolean => {
-      if (!activeGroups) return true
+      if (!activeGroups) return PRO_RELAY || this.cloudRelayGroup(url, hostId) !== 'official'
       const group = this.cloudRelayGroup(url, hostId)
       if (group === 'official') return activeGroups.includes('official')
       return activeGroups.includes('community')
@@ -6338,9 +6398,7 @@ type DaemonAttachOutcome =
   | { kind: 'already_signed_in'; account: string; clientId?: string }
   | { kind: 'other_account'; accountId: string | null }
   | { kind: 'device_limit'; detail?: string }
-  | { kind: 'signed_out' }
-  | { kind: 'unsupported' }
-  | { kind: 'failed' }
+  | { kind: 'stale' | 'failed' | 'request_revoked' | 'conflict' | 'unconfirmed' }
 
 /** 校验并解析 daemon 对 `account.attach` 的返回值。 */
 function parseAccountAttachResult(value: unknown): AccountAttachResult | null {

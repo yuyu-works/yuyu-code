@@ -199,6 +199,7 @@ describe('Account.signIn', () => {
           return json({
             account: { id: 'acct-1', email: 'pro@example.com', name: 'Pro', avatarUrl: null },
             subscription: { status: 'active' },
+            marketplace: { publishing: true },
             relayGroups: ['official', 'community'],
           })
         case '/api/v1/relay/token':
@@ -227,6 +228,7 @@ describe('Account.signIn', () => {
       expect(account.status().state).toBe('signed-in')
     })
 
+    expect(account.marketAccount()?.publishing).toBe(true)
     // keep() must preserve me.relayGroups instead of wiping relayGroupsCache back to null.
     expect(account.knownRelayGroups()).toEqual(['official', 'community'])
     expect(account.relayGroups()).toEqual(['official', 'community'])
@@ -238,6 +240,7 @@ describe('Account.signIn', () => {
     // After restart from disk, status() omits relayGroups and knownRelayGroups() stays null until
     // learned, while relayGroups() remains backward-compatible for non-null callers.
     const restarted = await load()
+    expect(restarted.marketAccount()?.publishing).toBe(false)
     expect(restarted.knownRelayGroups()).toBeNull()
     expect(restarted.relayGroups()).toEqual(['community'])
     const restartedStatus = restarted.status()
@@ -271,6 +274,62 @@ describe('Account.signIn', () => {
     const reloadedStatus = restarted.status()
     expect(reloadedStatus.state).toBe('signed-in')
     expect(reloadedStatus.state === 'signed-in' ? reloadedStatus.relayGroups : null).toBeUndefined()
+  })
+
+  it('requires a current, explicit publishing grant and drops it on a failed check', async () => {
+    expect((await load()).marketAccount()).toBeNull()
+    const profile = { id: 'acct-1', email: 'me@example.com', name: 'Me', avatarUrl: null }
+    await writeAccount(file, {
+      profile,
+      subscription: 'active',
+      token: 'refresh-1',
+      encrypted: false,
+      plainText: true,
+    })
+    const account = await load()
+    const me = (publishing?: unknown) =>
+      json({
+        account: profile,
+        subscription: { status: 'active' },
+        feedback: { enabled: true },
+        ...(publishing === undefined ? {} : { marketplace: { publishing } }),
+      })
+    await account.check()
+    expect(account.marketAccount()?.publishing).toBe(false)
+    for (const denied of [me(false), me(), me('true'), new Response(null, { status: 503 })]) {
+      fetchMock.mockResolvedValueOnce(me(true))
+      await account.check()
+      expect(account.marketAccount()?.publishing).toBe(true)
+      const changes = statuses.length
+      fetchMock.mockResolvedValueOnce(denied)
+      await account.check()
+      expect(account.marketAccount()?.publishing).toBe(false)
+      expect(statuses.length).toBeGreaterThan(changes)
+    }
+
+    const stale = deferred<Response>()
+    fetchMock.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(me(false))
+    const first = account.check()
+    await vi.waitFor(() => expect(fetchMock.mock.results.at(-1)?.value).toBe(stale.promise))
+    await account.check()
+    stale.resolve(me(true))
+    await first
+    expect(account.marketAccount()?.publishing).toBe(false)
+    fetchMock.mockResolvedValueOnce(me(true))
+    await account.check()
+    expect(account.marketAccount()?.publishing).toBe(true)
+    cloud = false
+    expect(account.marketAccount()).toBeNull()
+    account.clearMarketPublishing()
+    cloud = true
+    expect(account.marketAccount()?.publishing).toBe(false)
+    fetchMock.mockResolvedValueOnce(me(true))
+    await account.check()
+    expect(account.marketAccount()?.publishing).toBe(true)
+    const signingOut = account.signOut()
+    expect(account.marketAccount()).toBeNull()
+    await signingOut
+    expect(account.marketAccount()).toBeNull()
   })
 
   it('hydrates status().relayGroups from /api/v1/me on startup without falsely downgrading unhydrated accounts', async () => {

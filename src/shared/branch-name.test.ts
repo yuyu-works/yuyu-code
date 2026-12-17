@@ -16,7 +16,7 @@ describe('splitBranchTemplatePrefix', () => {
     })
     expect(splitBranchTemplatePrefix('')).toEqual({
       editable: true,
-      prefix: 'kettu',
+      prefix: 'yuyu',
       dynamicPrefix: false,
       rest: '{slug}',
       literalBeforeSlug: '',

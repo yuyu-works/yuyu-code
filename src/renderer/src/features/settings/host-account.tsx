@@ -12,7 +12,8 @@ import {
   type DiscoveredHosts,
   type PairTranscript,
 } from '@shared/remote/discovery'
-import type { HostPairingFailure, HostPairingState, HostStatus } from '@shared/remote/hosts'
+import type { HostPairingFailure, HostStatus } from '@shared/remote/hosts'
+import type { Adding, Approval, PairProgress } from '@shared/yuyu/pair-approvals'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { Dialog } from '@renderer/components/ui/dialog'
@@ -23,10 +24,13 @@ import { signIn } from '@renderer/stores/account'
 import { relayOrigin } from '@shared/remote/relay'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { connectTo, loadDiscovered, useHostsStore } from '@renderer/stores/hosts'
+import { approvals } from '@renderer/stores/pair-approvals'
 import { Pill, SetButton } from './controls'
 import { Added } from './host-added'
 import { platformName } from './host-text'
 import { closeRequest } from './pair-close'
+import { isOwnFailure } from './pair-failure'
+import { OwnFailureText, PairExpiredStep, PairQuestionStep } from './pair-steps'
 import { relayHostName } from './relay-text'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { useRereadDiscovered } from './use-discovered'
@@ -278,6 +282,10 @@ type AccountPairStep =
   | { kind: 'added'; host: HostStatus }
   | { kind: 'failed'; reason: AccountPairFailure }
 
+const accountFailure = (reason: HostPairingFailure): AccountPairFailure =>
+  // Only adding over SSH fails for ssh.
+  reason.startsWith('ssh_') ? 'unreachable' : (reason as AccountPairFailure)
+
 /** Failures worth trying again at once, rather than after something changes. */
 const RETRY: ReadonlySet<AccountPairFailure> = new Set([
   'void',
@@ -290,9 +298,9 @@ const RETRY: ReadonlySet<AccountPairFailure> = new Set([
 const OWN_TEXT: ReadonlySet<AccountPairFailure> = new Set(['void', 'rejected', 'unreachable'])
 
 /**
- * Pairing with one of the account's hosts, inside a dialog: connecting, then the code both screens
- * show, which this computer's user says matches, then waiting for Add on the host, and how it went.
- * Leaving it ends a pairing the host has not added.
+ * Pairing with one of the account's hosts, inside a dialog: main's question whether to, connecting,
+ * then the code both screens show, which this computer's user says matches, then waiting for Add on
+ * the host, and how it went. Leaving it ends a pairing the host has not added.
  */
 export function AccountPairFlow({
   host,
@@ -311,75 +319,51 @@ export function AccountPairFlow({
   onBack?: () => void
 }) {
   const { t } = useTranslation(['settings', 'common'])
+  const [approval, setApproval] = useState<Approval | null>(null)
   const [step, setStep] = useState<AccountPairStep>({ kind: 'connecting' })
+  const adding = useRef<Adding | null>(null)
   const pairing = useRef<number | null>(null)
-  const attempt = useRef(0)
-  // Progress of a pairing main has not named yet, as an event may beat the answer to the call.
-  const early = useRef(new Map<number, HostPairingState[]>())
   const name = host.name
 
-  const take = (state: HostPairingState): void => {
-    if (state.state === 'added' || state.state === 'failed') pairing.current = null
+  const take = (state: PairProgress, pairId: number): void => {
+    pairing.current = state.state === 'added' || state.state === 'failed' ? null : pairId
     if (state.state === 'compare') {
       setStep({ kind: 'compare', code: state.code, matched: state.matched })
     } else if (state.state === 'added') {
       setStep({ kind: 'added', host: state.host })
     } else if (state.state === 'failed') {
-      const reason = state.reason.startsWith('ssh_') ? 'unreachable' : state.reason
-      setStep({ kind: 'failed', reason: reason as AccountPairFailure })
+      setStep({ kind: 'failed', reason: accountFailure(state.reason) })
     } else if (state.state === 'confirm') {
       setStep((now) => (now.kind === 'compare' ? { ...now, matched: true } : now))
     }
   }
 
-  const close = (): void => {
-    const pairId = pairing.current
-    pairing.current = null
-    if (pairId !== null) void window.kettu.hosts.closePairing(pairId)
-  }
-
-  /** The dialog closed: the pairing ends, and an answer still on its way to main is let go. */
+  /** The dialog closed: the question is answered no and the pairing ends. */
   const abandon = (): void => {
-    attempt.current++
-    close()
+    adding.current?.close()
+    pairing.current = null
   }
 
   const pair = (): void => {
-    close()
-    const run = ++attempt.current
-    window.kettu.hosts.pairDiscovered(host.relayId, {}).then(
-      (started) => {
-        if (run !== attempt.current) {
-          if (started.kind === 'pairing') void window.kettu.hosts.closePairing(started.pairId)
-          return
-        }
-        if (started.kind !== 'pairing') {
+    abandon()
+    const started = approvals.begin('discovery', setApproval)
+    adding.current = started
+    started
+      .pair(host.relayId, () => window.kettu.hosts.pairDiscovered(host.relayId, {}), take)
+      .then(
+        (refused) => {
           // A host no longer listed is as gone as one off the relay.
-          const reason = started.kind === 'unavailable' ? 'unavailable' : 'host_offline'
-          return setStep({ kind: 'failed', reason })
-        }
-        pairing.current = started.pairId
-        const waiting = early.current.get(started.pairId) ?? []
-        early.current.delete(started.pairId)
-        for (const state of waiting) take(state)
-      },
-      () => {
-        if (run === attempt.current) setStep({ kind: 'failed', reason: 'unreachable' })
-      },
-    )
+          const reason = refused === 'unavailable' ? 'unavailable' : 'host_offline'
+          if (refused) setStep({ kind: 'failed', reason })
+        },
+        () => setStep({ kind: 'failed', reason: 'unreachable' }),
+      )
   }
 
   useEffect(() => {
     if (!open) return
-    const off = window.kettu.hosts.onPairing(({ pairId, pairing: state }) => {
-      if (pairId === pairing.current) take(state)
-      else early.current.set(pairId, [...(early.current.get(pairId) ?? []), state])
-    })
     pair()
-    return () => {
-      off()
-      abandon()
-    }
+    return abandon
     // One pairing for each opening; the handlers reach only refs and state setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
@@ -393,6 +377,7 @@ export function AccountPairFlow({
   }, [active, activeRef])
 
   const retry = (): void => {
+    setApproval(null)
     setStep({ kind: 'connecting' })
     pair()
   }
@@ -415,6 +400,19 @@ export function AccountPairFlow({
     else onDone(null)
   }
 
+  const leave = onBack ?? (() => onDone(null))
+  if (step.kind === 'connecting' && approval?.state !== 'agreed') {
+    return approval?.state === 'expired' ? (
+      <PairExpiredStep onAgain={retry} onClose={leave} />
+    ) : (
+      <PairQuestionStep
+        asked={approval?.state === 'asking' ? approval.asked : null}
+        about={{ kind: 'computers', hosts: [host] }}
+        onAgree={() => adding.current?.agree()}
+        onDecline={cancel}
+      />
+    )
+  }
   if (step.kind === 'added') {
     return (
       <Added
@@ -435,12 +433,13 @@ export function AccountPairFlow({
       : matched
         ? t('hosts.account.pair.waiting', { name })
         : null
-  const leave = onBack ?? (() => onDone(null))
   return (
     <>
       <SettingsDialogHeader title={t('hosts.account.pair.title', { name })} />
       <SettingsDialogBody>
-        {failure ? (
+        {failure && isOwnFailure(failure) ? (
+          <OwnFailureText reason={failure} />
+        ) : failure ? (
           <p role="alert" className="kettu-sd__error" data-selectable="">
             {failure === 'unavailable'
               ? t('hosts.keyFailed')
@@ -448,7 +447,7 @@ export function AccountPairFlow({
                 ? t(`hosts.account.failed.${failure as 'void' | 'rejected' | 'unreachable'}`, {
                     name,
                   })
-                : t(`hosts.add.${failure as Exclude<AccountPairFailure, 'unavailable'>}`)}
+                : t(`hosts.add.${failure}`)}
           </p>
         ) : (
           <>
@@ -523,10 +522,11 @@ interface BatchHost {
 }
 
 /**
- * Connecting to several of the account's hosts at once: every exchange starts together, under
- * one batch, and both the batch's code and each computer's own show. Codes match under the batch's
- * code confirms every computer still waiting; each computer's own button confirms only it, for
- * one asked on its own window or by a device that cannot use them all.
+ * Connecting to several of the account's hosts at once, after one question about them all: every
+ * exchange starts together, under one batch, and both the batch's code and each computer's own
+ * show. Codes match under the batch's code confirms every computer still waiting; each computer's
+ * own button confirms only it, for one asked on its own window or by a device that cannot use them
+ * all.
  */
 export function AccountPairAllFlow({
   hosts,
@@ -547,13 +547,14 @@ export function AccountPairAllFlow({
   )
   const [group] = useState(() => newPairGroup(hosts.map((host) => host.relayId)))
   const [code, setCode] = useState<string | null>(null)
-  const early = useRef(new Map<number, HostPairingState[]>())
-  const pairIds = useRef(new Map<number, string>())
+  const [approval, setApproval] = useState<Approval | null>(null)
+  const adding = useRef<Adding | null>(null)
 
-  const update = (relayId: string, state: HostPairingState): void =>
+  const update = (relayId: string, state: PairProgress, named?: number): void =>
     setBatch((now) =>
-      now.map((entry) => {
-        if (entry.host.relayId !== relayId) return entry
+      now.map((was) => {
+        if (was.host.relayId !== relayId) return was
+        const entry = { ...was, pairId: named ?? was.pairId }
         if (state.state === 'compare') {
           return {
             ...entry,
@@ -565,12 +566,8 @@ export function AccountPairAllFlow({
           return { ...entry, pairId: null, step: { kind: 'added', host: state.host } }
         }
         if (state.state === 'failed') {
-          const reason = state.reason.startsWith('ssh_') ? 'unreachable' : state.reason
-          return {
-            ...entry,
-            pairId: null,
-            step: { kind: 'failed', reason: reason as AccountPairFailure },
-          }
+          const reason = accountFailure(state.reason)
+          return { ...entry, pairId: null, step: { kind: 'failed', reason } }
         }
         if (state.state === 'confirm' && entry.step.kind === 'compare') {
           return { ...entry, step: { ...entry.step, matched: true } }
@@ -581,40 +578,24 @@ export function AccountPairAllFlow({
 
   useEffect(() => {
     if (!open) return
-    let live = true
-    const started = pairIds.current
-    const off = window.kettu.hosts.onPairing(({ pairId, pairing: state }) => {
-      const relayId = started.get(pairId)
-      if (relayId) update(relayId, state)
-      else early.current.set(pairId, [...(early.current.get(pairId) ?? []), state])
-    })
+    const begun = approvals.begin('discovery', setApproval)
+    adding.current = begun
     for (const { relayId } of hosts) {
-      window.kettu.hosts.pairDiscovered(relayId, { group }).then(
-        (begun) => {
-          if (begun.kind !== 'pairing') {
-            const reason = begun.kind === 'unavailable' ? 'unavailable' : 'host_offline'
-            return update(relayId, { state: 'failed', reason: reason as HostPairingFailure })
-          }
-          if (!live) return void window.kettu.hosts.closePairing(begun.pairId)
-          started.set(begun.pairId, relayId)
-          setBatch((now) =>
-            now.map((entry) =>
-              entry.host.relayId === relayId ? { ...entry, pairId: begun.pairId } : entry,
-            ),
-          )
-          const waiting = early.current.get(begun.pairId) ?? []
-          early.current.delete(begun.pairId)
-          for (const state of waiting) update(relayId, state)
-        },
-        () => update(relayId, { state: 'failed', reason: 'unreachable' }),
-      )
+      begun
+        .pair(
+          relayId,
+          () => window.kettu.hosts.pairDiscovered(relayId, { group }),
+          (state, pairId) => update(relayId, state, pairId),
+        )
+        .then(
+          (refused) => {
+            const reason = refused === 'unavailable' ? 'unavailable' : 'host_offline'
+            if (refused) update(relayId, { state: 'failed', reason: reason as HostPairingFailure })
+          },
+          () => update(relayId, { state: 'failed', reason: 'unreachable' }),
+        )
     }
-    return () => {
-      live = false
-      off()
-      for (const pairId of started.keys()) void window.kettu.hosts.closePairing(pairId)
-      started.clear()
-    }
+    return () => begun.close()
     // One batch for each opening; the handlers reach only refs and state setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
@@ -671,11 +652,23 @@ export function AccountPairAllFlow({
     else onDone(null)
   }
 
+  const connecting = batch.some((entry) => entry.step.kind === 'connecting')
+  if (connecting && approval?.state !== 'agreed') {
+    return approval?.state === 'expired' ? (
+      <PairExpiredStep onAgain={() => connectTo([...hosts])} onClose={() => onDone(null)} />
+    ) : (
+      <PairQuestionStep
+        asked={approval?.state === 'asking' ? approval.asked : null}
+        about={{ kind: 'computers', hosts }}
+        onAgree={() => adding.current?.agree()}
+        onDecline={cancel}
+      />
+    )
+  }
+
   const hasHeadless = hosts.some((host) => host.kind === 'daemon' || host.platform === 'linux')
   const added = batch.filter((entry) => entry.step.kind === 'added').length
-  const status = batch.some((entry) => entry.step.kind === 'connecting')
-    ? t('hosts.account.pair.connecting')
-    : null
+  const status = connecting ? t('hosts.account.pair.connecting') : null
   return (
     <>
       <SettingsDialogHeader
@@ -758,7 +751,7 @@ export function AccountPairAllFlow({
 
 /** One computer of a batch: its own code with its own Codes match, or how it went. */
 function BatchRow({ entry, onMatch }: { entry: BatchHost; onMatch: () => void }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'yuyu'])
   const { host, step } = entry
   const line =
     step.kind === 'compare'
@@ -766,9 +759,11 @@ function BatchRow({ entry, onMatch }: { entry: BatchHost; onMatch: () => void })
       : step.kind === 'added'
         ? null
         : step.kind === 'failed'
-          ? t(
-              `hosts.account.pairAll.failed.${OWN_TEXT.has(step.reason) ? (step.reason as 'void') : 'other'}`,
-            )
+          ? isOwnFailure(step.reason)
+            ? t(`yuyu:pair.failed.short.${step.reason}`)
+            : t(
+                `hosts.account.pairAll.failed.${OWN_TEXT.has(step.reason) ? (step.reason as 'void') : 'other'}`,
+              )
           : t('hosts.account.pairAll.state.connecting')
   return (
     <li className="kettu-sd__row">

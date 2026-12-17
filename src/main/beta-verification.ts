@@ -3,6 +3,7 @@
 // coordinates authenticated GET /api/v1/beta/status and POST /api/v1/beta/vote requests when
 // signed in and cloud services are enabled.
 
+import { BETA_VERIFICATION } from '@shared/yuyu/features'
 import {
   BETA_VOTE_REASON_MAX,
   BETA_VOTING_CLOSED_ERROR_CODE,
@@ -117,7 +118,7 @@ export class BetaVerificationService {
 
   /** Starts the 1-minute active-usage ticker and schedules the lazy initial beta status fetch. */
   start(): void {
-    if (this.started || this.stopped) return
+    if (!BETA_VERIFICATION || this.started || this.stopped) return
     this.started = true
     this.ensureCurrentVersionMinutes()
     this.tickTimer = setInterval(() => {
@@ -211,7 +212,7 @@ export class BetaVerificationService {
   snapshot(): BetaVerificationSnapshot {
     const version = this.deps.currentVersion()
     const activeMinutes = this.ensureCurrentVersionMinutes()
-    const cloudEnabled = this.deps.isCloudEnabled()
+    const cloudEnabled = BETA_VERIFICATION && this.deps.isCloudEnabled()
     const signedIn = cloudEnabled && this.deps.isSignedIn()
     const dismissedPrompt = this.deps.appState.get().dismissedBetaPromptVersion === version
     const status =
@@ -234,7 +235,7 @@ export class BetaVerificationService {
   async getStatus(revalidate = false): Promise<BetaVerificationSnapshot> {
     const version = this.deps.currentVersion()
     this.ensureCurrentVersionMinutes()
-    if (!this.deps.isCloudEnabled() || !this.deps.isSignedIn()) {
+    if (!BETA_VERIFICATION || !this.deps.isCloudEnabled() || !this.deps.isSignedIn()) {
       this.cached = null
       this.lastError = null
       return this.snapshot()
@@ -288,7 +289,7 @@ export class BetaVerificationService {
   /** Submits or updates the user's beta verification verdict, optionally attaching a report. */
   async vote(rawInput: unknown): Promise<BetaVerificationSnapshot> {
     const input = parseBetaVoteRequest(rawInput)
-    if (!this.deps.isCloudEnabled()) {
+    if (!BETA_VERIFICATION || !this.deps.isCloudEnabled()) {
       throw new Error('Beta verification is unavailable in Local mode')
     }
     if (!this.deps.isSignedIn()) {
@@ -372,6 +373,7 @@ export class BetaVerificationService {
   }
 
   private ensureCurrentVersionMinutes(): number {
+    if (!BETA_VERIFICATION) return 0
     const version = this.deps.currentVersion()
     const stored = this.deps.appState.get().versionActiveMinutes
     if (!stored || stored.version !== version) {

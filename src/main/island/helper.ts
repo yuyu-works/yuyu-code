@@ -11,14 +11,9 @@ import { app } from 'electron'
 import { sanitizedNativeEnv } from '../native-plugins/host'
 import type { HelperProcess } from './bridge'
 
-const NAME = 'kettu-island'
+const NAME = 'yuyu-island'
 
-/**
- * 解析本地开发或历史遗留随包 `kettu-island` 路径：
- * - 非打包开发态：优先 `KETTU_ISLAND_BIN`，其次同级独立插件仓 `../plugins/dynamic-island/out/kettu-island`，
- *   最后回退历史 `out/helpers/kettu-island`；
- * - 打包正式版：灵动岛已迁至独立发版通道，仅在存在历史随包文件时返回以支持老用户迁移，否则返回 null。
- */
+/** Development builds can use the helper built in a sibling market or native-plugins checkout. */
 export function bundledIslandHelperFile(): string | null {
   if (app.isPackaged) {
     const legacy = join(process.resourcesPath, 'helpers', NAME)
@@ -26,8 +21,10 @@ export function bundledIslandHelperFile(): string | null {
   }
   const explicit = process.env.KETTU_ISLAND_BIN?.trim()
   if (explicit) return resolve(explicit)
-  const siblingPlugins = resolve(app.getAppPath(), '..', 'plugins', 'dynamic-island', 'out', NAME)
-  if (existsSync(siblingPlugins)) return siblingPlugins
+  for (const root of ['market/plugins', 'native-plugins', 'plugins']) {
+    const helper = resolve(app.getAppPath(), '..', root, 'dynamic-island', 'out', NAME)
+    if (existsSync(helper)) return helper
+  }
   const legacyDev = join(app.getAppPath(), 'out', 'helpers', NAME)
   return existsSync(legacyDev) ? legacyDev : null
 }

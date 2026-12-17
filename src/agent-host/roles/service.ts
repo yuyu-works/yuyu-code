@@ -6,7 +6,7 @@ import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:
 import path from 'node:path'
 import type {
   EditableKettuRole,
-  KettuRole,
+  YuyuRole,
   RoleSuggests,
   SaveKettuRoleParams,
 } from '@shared/agent-host'
@@ -147,7 +147,7 @@ export class RolesService {
     return shared ? `${commandQualifier(entry.origin)}:${entry.name}` : entry.name
   }
 
-  private describe(entry: Entry, all: readonly Entry[]): KettuRole {
+  private describe(entry: Entry, all: readonly Entry[]): YuyuRole {
     return {
       ref: this.refOf(entry, all),
       title: entry.definition.title ?? entry.name,
@@ -158,7 +158,7 @@ export class RolesService {
   }
 
   /** The roles for New session and the tools. */
-  async list(): Promise<KettuRole[]> {
+  async list(): Promise<YuyuRole[]> {
     const all = await this.entries()
     return all.map((entry) => this.describe(entry, all))
   }
@@ -347,7 +347,7 @@ export class RolesService {
   }
 
   /** What a reference names, without its instructions; null when no role has it. */
-  async get(ref: string): Promise<KettuRole | null> {
+  async get(ref: string): Promise<YuyuRole | null> {
     const found = await this.lookup(ref)
     return found ? this.describe(found.entry, found.all) : null
   }

@@ -4,9 +4,9 @@ Guidance for coding agents working in this repository. `CLAUDE.md` imports this 
 
 ## Project
 
-Kettu is an Electron desktop GUI for terminal coding agents: Claude Code, Codex CLI, opencode and Pi. It is in early development; [README.md](./README.md) has the product vision and features, and [ROADMAP.md](./ROADMAP.md) the plans.
+Yuyu Code is an Electron desktop GUI for terminal coding agents: Claude Code, Codex CLI, opencode and Pi. It is in early development. See [README.md](./README.md) for the product vision and features.
 
-Kettu is only a GUI: it implements no agent. It drives Claude Code through the Claude Agent SDK, Codex through `codex app-server`, DeepSeek Harness through its SDK interface, Pi through its RPC mode, OpenCode through its own server and Cline through Cline's SDK, the last two with the Agent Client Protocol (ACP) as their fallback, and every other agent over ACP.
+Yuyu Code is only a GUI: it implements no agent. It drives Claude Code through the Claude Agent SDK, Codex through `codex app-server`, DeepSeek Harness through its SDK interface, Pi through its RPC mode, OpenCode through its own server and Cline through Cline's SDK, the last two with the Agent Client Protocol (ACP) as their fallback, and every other agent over ACP.
 
 ## Engineering rules
 
@@ -81,7 +81,7 @@ src/
 ├── terminal-host/     Utility process: the terminal's shells through node-pty
 ├── plugin-host/       Utility process: plugins' scripts, each in a QuickJS engine of its own
 ├── remote-host/       Utility process: paired devices' encrypted connections to the agent host
-├── daemon/            The `kettu` CLI: runs the hosts under Node.js on a computer without the app
+├── daemon/            The `yuyu` CLI: runs the hosts under Node.js on a computer without the app
 ├── renderer/src/      React UI
 │   ├── app/           Bootstrap, actions, shortcuts, menu commands
 │   ├── features/      One folder per area: session, sidebar, settings, git, terminal, ...
@@ -93,18 +93,18 @@ src/
                        model, the encrypted channel and the host link
 tools/
 ├── fake-agent/        Scripted ACP agent for development and tests
-└── workflow/          The release run's signing steps: macOS and the update files
+└── workflow/          Signing helpers for macOS and update files
 ```
 
 ### Adding an IPC call
 
-1. Declare the channel in `IpcInvokeContract` and the method in `KettuApi`, both in `src/shared/ipc.ts`. Channel names are `domain:action` in kebab-case, e.g. `app:get-info`.
+1. Declare the channel in `IpcInvokeContract` and the method in `YuyuApi`, both in `src/shared/ipc.ts`. Channel names are `domain:action` in kebab-case, e.g. `app:get-info`.
 2. Register the handler in `src/main/ipc.ts` with `handle()`, which rejects senders outside the app.
 3. Expose the method in `src/preload/index.ts` through `invoke()`.
 
 ### Security rules
 
-Kettu drives agents that run shell commands, so these are not negotiable:
+Yuyu Code drives agents that run shell commands, so these are not negotiable:
 
 - Keep `sandbox: true`, `contextIsolation: true` and `nodeIntegration: false`.
 - Never expose `ipcRenderer` or Node APIs to the renderer; expose narrow, typed methods only.
@@ -132,13 +132,15 @@ Kettu drives agents that run shell commands, so these are not negotiable:
 | `pnpm package`          | Build an unpacked app into `dist/`                        |
 | `pnpm shadcn add x`     | Add a shadcn/ui component                                 |
 
-`pnpm dev` keeps its data in a folder of its own, `Kettu Dev`, so it never touches the installed app's sessions and can run beside it. To run several worktrees at once, give each its own folder and debugging port, such as `KETTU_USER_DATA=/tmp/kettu-feature-x REMOTE_DEBUGGING_PORT=9223 pnpm dev` (set the variables as your shell does on Windows). Electron's `--user-data-dir` is not needed.
+`pnpm dev` keeps its data in a folder of its own, `Yuyu Code Dev`, so it never touches the installed app's sessions and can run beside it. To run several worktrees at once, give each its own folder and debugging port, such as `KETTU_USER_DATA=/tmp/kettu-feature-x REMOTE_DEBUGGING_PORT=9223 pnpm dev` (set the variables as your shell does on Windows). Electron's `--user-data-dir` is not needed.
+
+For isolated macOS tests and screenshots, run `YUYU_ISOLATED_USER_DATA="$(mktemp -d)" pnpm dev` with your normal `HOME`. A temporary `HOME` can leave macOS without a login keychain and interrupt the user with a creation prompt. This disposable profile uses Chromium's mock keychain, so never use it with real credentials or an existing profile.
 
 ## Definition of done
 
 - `pnpm format:check`, `pnpm lint`, `pnpm typecheck` and `pnpm test` pass. Also run `pnpm build` when you touch config, the main process or the preload.
 - Tests cover only the core: the security boundaries (IPC and request validation, permissions, the artifact guards, command safety, the encrypted channel, pairing, the relay and push, where secrets and sign-ins may go, and what the logs and reports mask), the stored data (the thread database and the host files) and the agent protocols (the Claude Code, Codex and ACP mapping and the thread model). Add or change tests only there, where a bug fix starts with a test that fails. UI, styling, layout, copy, desktop chrome, store view-models, vendor quota scrapers, harness installers, request inspectors, wiring, tooling and feature behavior a user would notice in use get none. `pnpm lint` enforces these rules via `tools/lint/test-hygiene.mjs`: keep `src/agent-host/` root tests paired 1:1 with root modules (put host integration tests in `src/agent-host/integration/` and domain tests in their subdirectory), never use coarse directory wildcards in `INTEGRATION_TESTS`, and declare any unit test that mutates mocks, globals or `process.env` in `tools/testing/projects.mjs`.
-- CI on a pull request only type-checks, lints, checks formatting and runs those tests, on Linux; it only lints and checks formatting when just styles or docs changed, and skips them all when nothing they check did. A push to `dev` only type-checks and lints, which saves the caches every pull request into `dev` starts from. Building and packaging every platform is the gate of the release run.
+- CI runs on pull requests into `main` on GitHub-hosted Linux. It checks formatting and lint for code, styles and documentation, adds type checks and tests for code changes, and runs the protocol bridge tests for Go or bridge changes.
 - For UI changes, run the app and look at the result in light and dark themes before reporting the work as done. In development, `REMOTE_DEBUGGING_PORT=9222 pnpm dev` exposes the renderer over the Chrome DevTools Protocol for inspection and screenshots.
 
 ## Conventions
@@ -148,9 +150,9 @@ Kettu drives agents that run shell commands, so these are not negotiable:
 - **Shared code**: `src/shared` is a workspace package that clients outside the browser and Node.js run too. It uses only the globals `src/shared/runtime.d.ts` declares, and `pnpm typecheck` checks it against them; its Node.js-only and page-only files are listed in its `tsconfig.json`.
 - **Comments**: English and ASCII only, and only when they say what the code cannot, such as the reason for a workaround or an edge case. No commented-out code.
 - **Dependencies**: ask the maintainer before adding any. Renderer-only libraries go in `devDependencies` because Vite bundles them; only modules a process loads at runtime instead of from the bundle, such as `node-pty` and `electron-updater`, go in `dependencies`. `pnpm shadcn add` installs into `dependencies`, so move what it adds.
-- **Docs**: `README.md` and `README.zh-CN.md` are kept in sync, and so are `ROADMAP.md` and `ROADMAP.zh-CN.md`; change both of a pair together. The README is for users; setup and commands live in `CONTRIBUTING.md`, and plans in the roadmap.
+- **Docs**: Keep `README.md` and `README.zh-CN.md` in sync. The READMEs are for users. Setup and commands live in `CONTRIBUTING.md`.
 - **Git**: Conventional Commits 1.0.0 in English, with an imperative subject of at most 50 characters and a body that explains why. No tool-generated trailers or attribution lines. Branches are `<type>/<issue>-<slug>` in kebab-case, such as `fix/123-model-menu-close`. A pull request's title follows the same subject rules, because the squash merge makes it the commit on `main`; its description is a sentence or two, `Closes #N` and how it was checked, with no headings.
-- **Language**: everything written into the repository is English (code, comments, commits, pull requests), except Chinese product copy, `README.zh-CN.md` and `ROADMAP.zh-CN.md`.
+- **Language**: everything written into the repository is English (code, comments, commits, pull requests), except Chinese product copy and `README.zh-CN.md`.
 
 ## Gotchas
 

@@ -41,6 +41,8 @@ import {
   type SourceChoice,
   type UpdateSource,
 } from '../update-sources'
+import { PLUGINS_RELEASES_URL } from '@shared/yuyu/brand'
+import { PRODUCT_NAME_ZH } from '@shared/yuyu/brand-text' // yuyu: ours
 
 /** 随 Kettu 发版上传到下载服务与 GitHub Release 的原生插件清单文件名。 */
 export const NATIVE_PLUGINS_MANIFEST_FILE = 'native-plugins-manifest.json'
@@ -52,7 +54,7 @@ const MANIFEST_SIGNING_DOMAIN = 'kettu-native-plugins-manifest-v1\n'
 export const CHANNEL_MANIFEST_SIGNING_DOMAIN = 'kettu-native-plugin-channel-v1\n'
 
 /** 官方独立插件仓库的 GitHub Releases 根地址。 */
-export const PLUGINS_GITHUB_RELEASES_URL = 'https://github.com/KettuAI/plugins/releases'
+export const PLUGINS_GITHUB_RELEASES_URL = PLUGINS_RELEASES_URL
 
 /** 单个原生插件二进制最大允许体积（256 MiB）。 */
 export const MAX_NATIVE_BINARY_BYTES = 256 * 1024 * 1024
@@ -105,7 +107,7 @@ export interface DownloadRouteOptions {
   downloadSource: SourceChoice
   /** 关闭云服务（本地自托管模式）时禁止触达 Kettu 下载服务，只走 GitHub。 */
   cloudEnabled: boolean
-  /** 可选自定义镜像基地址列表（默认使用 `download.kettu.sh`）。 */
+  /** 可选自定义镜像基地址列表（默认使用 `yuyu-code-download.anzhiyu.com`）。 */
   mirrorSources?: readonly UpdateSource[]
 }
 
@@ -142,7 +144,7 @@ export interface InstallBinaryOptions {
   keys?: readonly string[]
   /** 可选保留的上一可用版本号，清理冗余旧版时绝不删除它。 */
   keepPreviousVersion?: string | null
-  /** 可选本地随包 / 开发产物路径（如 `out/helpers/kettu-island` 或 `resources/helpers/kettu-island`）。 */
+  /** 可选本地随包 / 开发产物路径（如 `out/helpers/yuyu-island` 或 `resources/helpers/yuyu-island`）。 */
   bundledSourcePath?: string | null
   /**
    * 仅用于本地开发期动态生成的内置条目：当从受信任随包目录安装且清单没有远端签名哈希时，
@@ -452,7 +454,7 @@ export function verifyReleaseManifest(
     return {
       ok: false,
       reason: 'version_mismatch',
-      message: `清单版本 ${raw.kettuVersion} 与当前 Kettu 版本 ${options.expectedKettuVersion} 不匹配`,
+      message: `清单版本 ${raw.kettuVersion} 与当前${PRODUCT_NAME_ZH} 版本 ${options.expectedKettuVersion} 不匹配`,
     }
   }
 
@@ -716,14 +718,14 @@ export function selectCompatibleChannelRelease(
   return compatible[0] ?? null
 }
 
-/** 将插件 ID 映射为 `KettuAI/plugins` 仓库中独立发布频道的 rolling latest tag。 */
+/** 将插件 ID 映射为 `yuyu-works/native-plugins` 仓库中独立发布频道的 rolling latest tag。 */
 export function pluginChannelLatestTag(pluginId: NativePluginId): string {
   if (pluginId === DYNAMIC_ISLAND_PLUGIN_ID) return 'dynamic-island-latest'
   const slug = pluginId.replace(/^sh\.kettu\./, '').replace(/[^a-z0-9-]/gi, '-')
   return `${slug}-latest`
 }
 
-/** 按双线路策略解析独立原生插件频道清单的尝试顺序（镜像优先，回退 GitHub `KettuAI/plugins`）。 */
+/** 按双线路策略解析独立原生插件频道清单的尝试顺序（镜像优先，回退 GitHub `yuyu-works/native-plugins`）。 */
 export function resolveChannelManifestUrls(
   pluginId: NativePluginId,
   route: DownloadRouteOptions,

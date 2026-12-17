@@ -4,12 +4,12 @@ import {
   PROVIDER_IMPORT_LINK_MAX_CHARS,
   buildProviderImportLink,
   extractDeepLinkSecrets,
-  findKettuDeepLinkInArgv,
-  isKettuDeepLink,
+  findYuyuDeepLinkInArgv,
+  isYuyuDeepLink,
   parseProviderImportLink,
-  redactKettuDeepLink,
+  redactYuyuDeepLink,
   resolveProviderImportTarget,
-  stripKettuDeepLinksFromArgv,
+  stripYuyuDeepLinksFromArgv,
   summarizeImportTargetHosts,
 } from './provider-links'
 
@@ -37,7 +37,7 @@ const SAMPLE_PRESET: ProviderPreset = {
 describe('parseProviderImportLink', () => {
   it('parses a preset import link with optional fragment API key', () => {
     const res = parseProviderImportLink(
-      'kettu://provider/import?preset=deepseek#key=sk-test+abc/123=',
+      'yuyu://provider/import?preset=deepseek#key=sk-test+abc/123=',
     )
     expect(res).toEqual({
       ok: true,
@@ -50,7 +50,7 @@ describe('parseProviderImportLink', () => {
 
   it('prefers fragment key over query key and supports key aliases', () => {
     const res = parseProviderImportLink(
-      'kettu://provider/import?preset=deepseek&key=sk-from-query#apiKey=sk-from-hash',
+      'yuyu://provider/import?preset=deepseek&key=sk-from-query#apiKey=sk-from-hash',
     )
     expect(res).toEqual({
       ok: true,
@@ -71,7 +71,7 @@ describe('parseProviderImportLink', () => {
       }),
     )
     const url =
-      `KETTU://Provider/Import/?name=My+Relay&anthropic=https://relay.example.com/anthropic/` +
+      `YUYU://Provider/Import/?name=My+Relay&anthropic=https://relay.example.com/anthropic/` +
       `&chat=https://relay.example.com/v1&responses=https://relay.example.com/v1` +
       `&auth=x-api-key&models=claude-sonnet-4-6,gpt-5.4,claude-sonnet-4-6` +
       `&currency=usd&headers=${headers}#key=sk-relay-999`
@@ -125,7 +125,7 @@ describe('parseProviderImportLink', () => {
   })
 
   it('rejects non-provider paths, missing targets, bad auth, and invalid endpoints', () => {
-    expect(parseProviderImportLink('kettu://artifact/art_123')).toEqual({
+    expect(parseProviderImportLink('yuyu://artifact/art_123')).toEqual({
       ok: false,
       reason: 'not_provider_import',
     })
@@ -133,39 +133,39 @@ describe('parseProviderImportLink', () => {
       ok: false,
       reason: 'not_provider_import',
     })
-    expect(parseProviderImportLink('kettu://provider/import?name=Empty')).toEqual({
+    expect(parseProviderImportLink('yuyu://provider/import?name=Empty')).toEqual({
       ok: false,
       reason: 'missing_target',
     })
-    expect(parseProviderImportLink('kettu://provider/import?baseUrl=javascript:alert(1)')).toEqual({
+    expect(parseProviderImportLink('yuyu://provider/import?baseUrl=javascript:alert(1)')).toEqual({
       ok: false,
       reason: 'invalid_endpoint',
     })
-    expect(parseProviderImportLink('kettu://provider/import?chat=file:///etc/passwd')).toEqual({
+    expect(parseProviderImportLink('yuyu://provider/import?chat=file:///etc/passwd')).toEqual({
       ok: false,
       reason: 'invalid_endpoint',
     })
     expect(
-      parseProviderImportLink('kettu://provider/import?baseUrl=https://user:pass@evil.example/v1'),
+      parseProviderImportLink('yuyu://provider/import?baseUrl=https://user:pass@evil.example/v1'),
     ).toEqual({
       ok: false,
       reason: 'invalid_endpoint',
     })
-    expect(parseProviderImportLink('kettu://provider/import?preset=deepseek&auth=magic')).toEqual({
+    expect(parseProviderImportLink('yuyu://provider/import?preset=deepseek&auth=magic')).toEqual({
       ok: false,
       reason: 'invalid_auth',
     })
-    expect(parseProviderImportLink('kettu://provider/import?data=not-valid-base64!!!')).toEqual({
+    expect(parseProviderImportLink('yuyu://provider/import?data=not-valid-base64!!!')).toEqual({
       ok: false,
       reason: 'invalid_data',
     })
-    expect(parseProviderImportLink('kettu://provider/import?preset=deepseek\nInjected')).toEqual({
+    expect(parseProviderImportLink('yuyu://provider/import?preset=deepseek\nInjected')).toEqual({
       ok: false,
       reason: 'invalid_url',
     })
     expect(
       parseProviderImportLink(
-        `kettu://provider/import?preset=deepseek&name=${'a'.repeat(PROVIDER_IMPORT_LINK_MAX_CHARS)}`,
+        `yuyu://provider/import?preset=deepseek&name=${'a'.repeat(PROVIDER_IMPORT_LINK_MAX_CHARS)}`,
       ),
     ).toEqual({
       ok: false,
@@ -251,7 +251,7 @@ describe('resolveProviderImportTarget', () => {
     }
 
     const byRouteParam = parseProviderImportLink(
-      'kettu://provider/import?preset=yuyu&route=cf#key=sk-route',
+      'yuyu://provider/import?preset=yuyu&route=cf#key=sk-route',
     )
     expect(byRouteParam.ok).toBe(true)
     if (byRouteParam.ok) {
@@ -284,11 +284,11 @@ describe('resolveProviderImportTarget', () => {
 })
 
 describe('redaction, secret extraction, and argv helpers', () => {
-  it('redacts query and fragment secrets from kettu:// URLs', () => {
+  it('redacts query and fragment secrets from yuyu:// URLs', () => {
     expect(
-      redactKettuDeepLink('kettu://provider/import?preset=deepseek&key=sk-secret#key=sk-fragment'),
-    ).toBe('kettu://provider/import')
-    expect(redactKettuDeepLink('https://example.com/?key=sk-secret')).toBe('[non-kettu-url]')
+      redactYuyuDeepLink('yuyu://provider/import?preset=deepseek&key=sk-secret#key=sk-fragment'),
+    ).toBe('yuyu://provider/import')
+    expect(redactYuyuDeepLink('https://example.com/?key=sk-secret')).toBe('[non-kettu-url]')
   })
 
   it('extracts secrets from fragment, query, and data payloads', () => {
@@ -296,16 +296,16 @@ describe('redaction, secret extraction, and argv helpers', () => {
       'base64url',
     )
     const secrets = extractDeepLinkSecrets(
-      `kettu://provider/import?data=${data}&api_key=sk-in-query#key=sk-in-hash`,
+      `yuyu://provider/import?data=${data}&api_key=sk-in-query#key=sk-in-hash`,
     )
     expect(secrets).toEqual(['sk-in-hash', 'sk-in-query', 'sk-in-data'])
   })
 
-  it('finds and strips kettu:// deep links from process argv', () => {
-    const argv = ['Kettu.exe', '--debug', 'kettu://provider/import?preset=deepseek#key=sk-123']
-    expect(isKettuDeepLink(argv[2]!)).toBe(true)
-    expect(findKettuDeepLinkInArgv(argv)).toBe(argv[2])
-    expect(stripKettuDeepLinksFromArgv(argv)).toEqual(['Kettu.exe', '--debug'])
+  it('finds and strips yuyu:// deep links from process argv', () => {
+    const argv = ['Kettu.exe', '--debug', 'yuyu://provider/import?preset=deepseek#key=sk-123']
+    expect(isYuyuDeepLink(argv[2]!)).toBe(true)
+    expect(findYuyuDeepLinkInArgv(argv)).toBe(argv[2])
+    expect(stripYuyuDeepLinksFromArgv(argv)).toEqual(['Kettu.exe', '--debug'])
   })
 
   it('summarizes distinct target hosts from endpoints, baseUrl, and custom balanceUrl', () => {
@@ -352,7 +352,7 @@ describe('redaction, secret extraction, and argv helpers', () => {
     }
 
     const badPath = parseProviderImportLink(
-      'kettu://provider/import?baseUrl=https://api.relay.example/v1&balanceReader=custom&balanceUrl=https://api.relay.example/bal&balancePath=data.__proto__.x',
+      'yuyu://provider/import?baseUrl=https://api.relay.example/v1&balanceReader=custom&balanceUrl=https://api.relay.example/bal&balancePath=data.__proto__.x',
     )
     expect(badPath).toEqual({ ok: false, reason: 'invalid_data' })
   })

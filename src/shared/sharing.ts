@@ -1,6 +1,8 @@
 // Artifacts shared online: where main publishes, the accounts it publishes with and the pages it
 // published.
 
+import { PRODUCT_NAME } from './yuyu/brand-text'
+
 /** Where a page is published: Kettu's own sharing service, or the user's Cloudflare account. */
 export type SharingTarget = 'kettu' | 'cloudflare'
 
@@ -28,10 +30,9 @@ export const CLOUDFLARE_TOKEN = /^[\x21-\x7e]{1,256}$/
 
 /**
  * Where to create the API token: Cloudflare's form for a new one, with Workers Scripts Edit on every
- * account and the name Kettu filled in, so the user only creates it and copies it.
+ * account and the product name filled in, so the user only creates it and copies it.
  */
-export const CLOUDFLARE_TOKENS_URL =
-  'https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=%2A&zoneId=all&name=Kettu'
+export const CLOUDFLARE_TOKENS_URL = `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=%2A&zoneId=all&name=${encodeURIComponent(PRODUCT_NAME)}`
 
 /** Where an account picks its `workers.dev` subdomain. */
 export const CLOUDFLARE_DASHBOARD_URL = 'https://dash.cloudflare.com/'
@@ -77,7 +78,7 @@ export interface SharingStorage {
 }
 
 /** Publishing to Kettu: the Kettu account the host is signed in to, and its storage. */
-export interface KettuSharing {
+export interface YuyuSharing {
   /** Null when the host is signed out. */
   account: { email: string } | null
   /** Null until the service answered for the account signed in. */
@@ -110,7 +111,7 @@ export interface AutoPublish {
 
 /** What `sharing:status` and `sharing:changed` carry; the token never leaves main. */
 export interface SharingStatus {
-  kettu: KettuSharing
+  kettu: YuyuSharing
   cloudflare: CloudflareAccount | null
   published: PublishedArtifact[]
   auto: AutoPublish

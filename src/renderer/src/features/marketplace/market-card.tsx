@@ -65,6 +65,7 @@ import {
   kettuPublisher,
   workflowName,
 } from './workflow-model'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 /** Blue verified badge shown beside a verified publisher's item name. */
 export function VerifiedBadge() {
@@ -451,11 +452,10 @@ function WorkflowDiscoverCard({
     communityListingId,
     isMultiHost && Boolean(communityListingId),
   )
-  const publisher = kettu
-    ? 'Kettu'
-    : entry.origin?.kind === 'community'
-      ? formatPublisherLabel(entry.origin.handle, false)
-      : t('workflow.by.you')
+  const publisher =
+    entry.origin?.kind === 'community'
+      ? formatPublisherLabel(entry.origin.handle, entry.origin.official)
+      : (kettu ?? t('workflow.by.you'))
   const open = () =>
     isMultiHost && communityListingId
       ? openMarketplace({ item: itemKey({ kind: 'community', id: communityListingId }), tab })
@@ -985,7 +985,9 @@ function NativePluginDiscoverCard({
         tile={<NativePluginIcon id={plugin.id} size="row" />}
         name={text.title}
         verified={plugin.manifest.official}
-        publisher={plugin.manifest.official ? 'Kettu' : plugin.manifest.publisher}
+        publisher={
+          plugin.manifest.publisher.trim() || (plugin.manifest.official ? PRODUCT_NAME : '')
+        }
         kindLabel={hideKind ? null : t('kind.plugin')}
         description={text.summary ?? text.description ?? null}
         onOpen={open}

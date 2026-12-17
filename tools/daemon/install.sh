@@ -1,28 +1,28 @@
 #!/bin/sh
-# Installs the Kettu daemon for this user, without root:
+# Installs the Yuyu Code daemon for this user, without root:
 #
-#   curl -fsSL https://kettu.sh/install | sh
+#   curl -fsSL https://code.anzhiyu.com/install | sh
 #
-# It downloads the package for this system from Kettu's download service, or from Kettu's GitHub
+# It downloads the package for this system from Yuyu Code's download service, or from its GitHub
 # releases when that fails, checks it against the checksums from the same place, unpacks it into
-# ~/.local/share/kettu/versions/<version>, links ~/.local/bin/kettu to it and sets up the daemon's
-# service. `kettu update` runs it again for a newer release. Pass options after `sh -s --`:
+# ~/.local/share/yuyu-code/versions/<version>, links ~/.local/bin/yuyu to it and sets up the
+# daemon's service. `yuyu update` runs it again for a newer release. Pass options after `sh -s --`:
 #
 #   --version <version>       Install that release instead of the latest
 #   --channel <stable|beta>   Release channel to install from (default: stable)
 #   --beta                    Shorthand for --channel beta
-#   --no-service              Do not set up the service, as in a container; run `kettu run` instead
+#   --no-service              Do not set up the service, as in a container; run `yuyu run` instead
 #   --local-archive <path>    Install from a local package archive verified against KETTU_CHECKSUMS
 #
 # KETTU_RELEASES_URL names the one place to download releases from, laid out as GitHub's.
-# KETTU_CHECKSUMS holds the text of kettu-daemon-sha256sums.txt that the caller has already
+# KETTU_CHECKSUMS holds the text of yuyu-daemon-sha256sums.txt that the caller has already
 # verified; the checksums are then not downloaded, and the package must match them.
 # KETTU_PACKAGE_FILE names a pre-downloaded package archive to verify against KETTU_CHECKSUMS and
 # install locally without re-downloading; if missing or invalid, it falls back to remote download.
 set -eu
 
-downloads=https://download.kettu.sh
-github=https://github.com/KettuAI/Kettu/releases
+downloads=https://yuyu-code-download.anzhiyu.com
+github=https://github.com/yuyu-works/yuyu-code/releases
 wanted=''
 channel='stable'
 service=1
@@ -30,7 +30,7 @@ local_archive=''
 
 say() { printf '%s\n' "$*"; }
 fail() {
-  printf 'kettu install: %s\n' "$*" >&2
+  printf 'yuyu install: %s\n' "$*" >&2
   exit 1
 }
 
@@ -72,7 +72,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,/^set -eu$/s/^# \{0,1\}//p' "$0" 2>/dev/null || say 'See https://kettu.sh/install'
+      sed -n '2,/^set -eu$/s/^# \{0,1\}//p' "$0" 2>/dev/null || say 'See https://code.anzhiyu.com/install'
       exit 0
       ;;
     *) fail "Unknown option $1" ;;
@@ -92,24 +92,24 @@ esac
 case $(uname -s) in
   Linux) os=linux ;;
   Darwin) os=darwin ;;
-  *) fail 'The Kettu daemon runs on Linux and macOS' ;;
+  *) fail 'The Yuyu Code daemon runs on Linux and macOS' ;;
 esac
 case $(uname -m) in
   x86_64 | amd64) arch=x64 ;;
   aarch64 | arm64) arch=arm64 ;;
-  *) fail "The Kettu daemon has no package for $(uname -m) processors" ;;
+  *) fail "The Yuyu Code daemon has no package for $(uname -m) processors" ;;
 esac
 if [ "$os" = darwin ] && [ "$arch" = x64 ]; then
   # A shell under Rosetta reports x86_64 on Apple silicon.
   if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
     arch=arm64
   else
-    fail 'The Kettu daemon runs on Macs with Apple silicon'
+    fail 'The Yuyu Code daemon runs on Macs with Apple silicon'
   fi
 fi
 if [ "$os" = linux ]; then
   case $(ldd --version 2>&1 || true) in
-    *musl*) fail 'The Kettu daemon needs glibc; systems with musl, such as Alpine, are not supported' ;;
+    *musl*) fail 'The Yuyu Code daemon needs glibc; systems with musl, such as Alpine, are not supported' ;;
   esac
 fi
 
@@ -148,20 +148,20 @@ case $share in
   /*) ;;
   *) share=$HOME/.local/share ;;
 esac
-versions=$share/kettu/versions
+versions=$share/yuyu-code/versions
 bin=$HOME/.local/bin
-link=$bin/kettu
+link=$bin/yuyu
 
-# A link of ours, or nothing: another program's kettu stays where it is.
+# A link of ours, or nothing: another program's yuyu stays where it is.
 previous=''
 if [ -L "$link" ]; then
   previous=$(readlink "$link")
   case $previous in
-    "$versions"/*/bin/kettu) previous=${previous%/bin/kettu} ;;
-    *) fail "$link links to $previous, not to a Kettu daemon; move it and run this again" ;;
+    "$versions"/*/bin/yuyu) previous=${previous%/bin/yuyu} ;;
+    *) fail "$link links to $previous, not to a Yuyu Code daemon; move it and run this again" ;;
   esac
 elif [ -e "$link" ]; then
-  fail "$link is not the Kettu daemon's; move it and run this again"
+  fail "$link is not the Yuyu Code daemon's; move it and run this again"
 fi
 
 mkdir -p "$versions"
@@ -184,7 +184,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-file=kettu-daemon-$os-$arch.tar.gz
+file=yuyu-daemon-$os-$arch.tar.gz
 # Set, even to nothing, the checksums are the caller's, who verified them; an empty list names no
 # package, so the install fails instead of falling back to downloaded ones.
 given=0
@@ -258,9 +258,9 @@ fetch() {
     why="Could not download $from/$file"
     return 1
   fi
-  if [ "$given" = 0 ] && ! download "$from/kettu-daemon-sha256sums.txt" "$work/sums" "$has_fallback"; then
+  if [ "$given" = 0 ] && ! download "$from/yuyu-daemon-sha256sums.txt" "$work/sums" "$has_fallback"; then
     rm -f "$work/$file"
-    why="Could not download $from/kettu-daemon-sha256sums.txt"
+    why="Could not download $from/yuyu-daemon-sha256sums.txt"
     return 1
   fi
   expected=$(expected_checksum)
@@ -295,12 +295,12 @@ fi
 
 tar -xzf "$archive" -C "$work"
 if [ "$archive" = "$work/$file" ]; then rm -f "$work/$file"; fi
-package=$work/kettu-daemon-$os-$arch
-[ -x "$package/bin/kettu" ] || fail "$file holds no bin/kettu; nothing was installed"
-if ! version=$("$package/bin/kettu" --version 2>&1); then
+package=$work/yuyu-daemon-$os-$arch
+[ -x "$package/bin/yuyu" ] || fail "$file holds no bin/yuyu; nothing was installed"
+if ! version=$("$package/bin/yuyu" --version 2>&1); then
   printf '%s\n' "$version" >&2
-  if [ "$os" = linux ]; then say 'The Kettu daemon needs glibc 2.28 or later.' >&2; fi
-  fail 'This computer cannot run the Kettu daemon; nothing was installed'
+  if [ "$os" = linux ]; then say 'The Yuyu Code daemon needs glibc 2.28 or later.' >&2; fi
+  fail 'This computer cannot run the Yuyu Code daemon; nothing was installed'
 fi
 case $version in
   [0-9]*.[0-9]*.[0-9]*) ;;
@@ -312,7 +312,7 @@ fi
 
 activate() {
   mkdir -p "$bin"
-  ln -s "$target/bin/kettu" "$work/link"
+  ln -s "$target/bin/yuyu" "$work/link"
   mv -f "$work/link" "$link"
   staged=0
   # The version before stays, to go back to; older ones go.
@@ -327,7 +327,7 @@ activate() {
 }
 
 say_installed() {
-  say "Installed the Kettu daemon $version in $target"
+  say "Installed the Yuyu Code daemon $version in $target"
   case :$PATH: in
     *:"$bin":*) ;;
     *)
@@ -362,21 +362,21 @@ if [ "$service" = 1 ]; then
       export DBUS_SESSION_BUS_ADDRESS
     fi
   fi
-  # Set up the service before switching ~/.local/bin/kettu so a failed upgrade rolls back cleanly.
-  if "$target/bin/kettu" service install; then
+  # Set up the service before switching ~/.local/bin/yuyu so a failed upgrade rolls back cleanly.
+  if "$target/bin/yuyu" service install; then
     activate
     say_installed
     say 'Next steps:'
-    say '  • Connect from your phone (Linux-only): run `kettu login`, then `kettu pair`.'
-    say '  • Connect from Kettu Desktop: open Settings › Computers › Add computer › SSH.'
+    say '  • Connect from your phone (Linux-only): run `yuyu login`, then `yuyu pair`.'
+    say '  • Connect from the Yuyu Code app: open Settings › Computers › Add computer › SSH.'
   else
     after_status=''
     if [ -n "$previous" ]; then
-      after_status=$("$target/bin/kettu" status 2>/dev/null | sed -n '1p' || true)
+      after_status=$("$target/bin/yuyu" status 2>/dev/null | sed -n '1p' || true)
     fi
     # service install may exit non-zero after starting the new service, e.g. when enable-linger fails.
     case $after_status in
-      "Kettu daemon $version is running as a service"*)
+      "Yuyu Code daemon $version is running as a service"*)
         if [ "$after_status" != "$before_status" ]; then
           activate
           say_installed
@@ -391,8 +391,8 @@ if [ "$service" = 1 ]; then
           case $after_status in
             *' is running as a service'*) ;;
             *)
-              if [ -x "$previous/bin/kettu" ]; then
-                "$previous/bin/kettu" service install >/dev/null 2>&1 || true
+              if [ -x "$previous/bin/yuyu" ]; then
+                "$previous/bin/yuyu" service install >/dev/null 2>&1 || true
               fi
               ;;
           esac
@@ -402,10 +402,10 @@ if [ "$service" = 1 ]; then
     fi
     activate
     say_installed
-    fail 'The daemon is installed, but its service is not set up; run kettu service install again, or kettu run in the foreground'
+    fail 'The daemon is installed, but its service is not set up; run yuyu service install again, or yuyu run in the foreground'
   fi
 else
   activate
   say_installed
-  say 'Start it with kettu run, or set up its service with kettu service install.'
+  say 'Start it with yuyu run, or set up its service with yuyu service install.'
 fi

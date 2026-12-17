@@ -1,5 +1,5 @@
 // Host-side security gate, single-controller mutex, Computer Use coordinator, and dual-path
-// transport (RPC + raw binary Data Lane) for Kettu Remote Desktop (`sh.kettu.remote-desktop`).
+// transport (RPC + raw binary Data Lane) for Yuyu Code Remote Desktop (`sh.kettu.remote-desktop`).
 
 import { randomUUID } from 'node:crypto'
 import {
@@ -1155,11 +1155,15 @@ export class RemoteDesktopHostService {
         dataListeners.add(listener)
       },
       (listener) => {
-        closeListeners.add(listener)
+        // The port may have closed while the standalone viewer was opening.
+        if (closed) listener()
+        else closeListeners.add(listener)
       },
     ).then(
-      () => {
-        if (!closed) port.send({ type: 'lane.ack', ok: true })
+      (afterAccept) => {
+        if (closed) return
+        port.send({ type: 'lane.ack', ok: true })
+        afterAccept()
       },
       (error) => {
         const portErr = toPortError(error)
@@ -1591,7 +1595,7 @@ export class RemoteDesktopHostService {
     }
 
     try {
-      await this.attachDataLane(
+      const afterAccept = await this.attachDataLane(
         caller,
         channel,
         request.meta,
@@ -1613,11 +1617,14 @@ export class RemoteDesktopHostService {
       acceptedStream.onClose(() => {
         for (const listener of [...closeListeners]) listener()
       })
+      afterAccept()
     } catch (error) {
       request.reject(toPortError(error))
     }
   }
 
+  // The caller must acknowledge the lane before writing any initial frames. A microtask
+  // scheduled here can run before the caller resumes from awaiting this method.
   private async attachDataLane(
     caller: RemoteDesktopCaller,
     channel: typeof REMOTE_DESKTOP_CONTROL_CHANNEL | typeof REMOTE_DESKTOP_VIDEO_CHANNEL,
@@ -1625,7 +1632,7 @@ export class RemoteDesktopHostService {
     sink: DataLaneOutputSink,
     onData: (listener: (chunk: Uint8Array) => void) => void,
     onClose: (listener: () => void) => void,
-  ): Promise<void> {
+  ): Promise<() => void> {
     this.assertAuthorizedCaller(caller)
     this.assertHostReadyForStreaming()
 
@@ -1652,14 +1659,13 @@ export class RemoteDesktopHostService {
         }
       })
       // Replay cached avcC config (if available) and request a fresh keyframe once accepted.
-      queueMicrotask(() => {
+      return () => {
         if (viewer.closing || viewer.dataLaneVideo !== sink) return
         if (viewer.lastConfigPacket !== null) {
           void sink.write(encodeRemoteDesktopVideoFrame(viewer.lastConfigPacket)).catch(() => {})
         }
         void viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
-      })
-      return
+      }
     }
 
     // `rd/control`: attach to an existing viewer if owned, or open a fresh standalone viewer session.
@@ -1699,7 +1705,7 @@ export class RemoteDesktopHostService {
 
     // Emit initial session metadata on `rd/control` right after `lane.ack` so standalone Data Lane
     // viewers immediately learn their `viewerId`, mode, displays, and controller state.
-    queueMicrotask(() => {
+    const sendReady = () => {
       if (targetViewer.closing || targetViewer.dataLaneControl !== sink) return
       const displays =
         this.pluginState.displays.length > 0
@@ -1728,7 +1734,7 @@ export class RemoteDesktopHostService {
         activeController: this.activeControllerInfo(),
         agentOperator: this.currentAgentOperator(),
       })
-    })
+    }
 
     onData((chunk) => {
       const decoded = controlDecoder.push(chunk)
@@ -1753,6 +1759,7 @@ export class RemoteDesktopHostService {
         }
       }
     })
+    return sendReady
   }
 
   private async handleDataLaneControlMessage(

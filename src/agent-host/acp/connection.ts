@@ -32,6 +32,8 @@ import type { PlanLimit } from '@shared/agent-host'
 import type { ContextBreakdown, ContextEstimates } from '@shared/context'
 import { clampConfigThoughtLevel } from '@shared/effort'
 import type { Platform } from '@shared/platform'
+import { CLIENT_NAME } from '@shared/yuyu/brand'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import {
   harnessOf,
   parseAgyInlineWarning,
@@ -344,7 +346,7 @@ import {
   sessionMeta,
   type Removal,
 } from './hidden-sessions'
-import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './kettu-calls'
+import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './yuyu-calls'
 import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
 import { formatRpcErrorMessage } from './rpc-error'
@@ -1127,7 +1129,7 @@ export class AcpConnection implements AgentConnection {
     private readonly transport: AcpTransport,
     private readonly hooks: AcpHooks,
   ) {
-    const app = client({ name: 'Kettu' })
+    const app = client({ name: CLIENT_NAME }) // yuyu: ours
       .onNotification(methods.client.session.update, (ctx) => {
         this.openAsks.ended(ctx.params.sessionId, ctx.params.update)
         this.deliver(ctx.params.sessionId, ctx.params.update)
@@ -2905,7 +2907,7 @@ export class AcpConnection implements AgentConnection {
         methods.agent.initialize,
         {
           protocolVersion: PROTOCOL_VERSION,
-          clientInfo: { name: 'Kettu', title: 'Kettu', version: appVersion },
+          clientInfo: { name: CLIENT_NAME, title: PRODUCT_NAME, version: appVersion }, // yuyu: ours
           clientCapabilities: v1ClientCapabilities(this.hooks.agentId),
         },
         signal ? { cancellationSignal: signal } : undefined,

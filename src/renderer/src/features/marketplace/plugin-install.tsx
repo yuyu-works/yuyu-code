@@ -2,6 +2,7 @@
 // connects and what its script may do; the card of an update that asks for more; and the dialog
 // that adds a plugin from a GitHub address. Nothing is installed or run before the user agrees.
 
+import { CLOUD_SYNC } from '@shared/yuyu/features'
 import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   Alert02Icon,
@@ -26,7 +27,7 @@ import { useTranslation } from 'react-i18next'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
   settingTitle,
-  type InstalledKettuPlugin,
+  type InstalledYuyuPlugin,
   type PluginContents,
   type PluginPlan,
   type PluginSource,
@@ -80,7 +81,7 @@ export interface PluginInstall {
     options?: {
       scope?: HostScope
       meta?: PluginMeta
-      onInstalled?: (plugin: InstalledKettuPlugin) => void
+      onInstalled?: (plugin: InstalledYuyuPlugin) => void
     },
   ) => Promise<boolean>
   dialogs: ReactNode
@@ -295,7 +296,7 @@ function AddsLines({ contents }: { contents: PluginContents }) {
       />,
     )
   }
-  if (contents.syncBackend) {
+  if (CLOUD_SYNC && contents.syncBackend) {
     const locale = currentLocale()
     const sb = contents.syncBackend
     const title = languageText(sb.title, locale) || sb.id
@@ -415,7 +416,7 @@ export function PluginConsent({
 }: {
   plan: PluginPlan
   meta: PluginMeta
-  onInstalled?: (plugin: InstalledKettuPlugin) => void
+  onInstalled?: (plugin: InstalledYuyuPlugin) => void
   onClose: () => void
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
@@ -539,7 +540,7 @@ export function PluginConsent({
 }
 
 /** The permissions an update would have that the installed version does not, and the rest. */
-function updateSplit(plugin: InstalledKettuPlugin): { added: string[]; unchanged: string[] } {
+function updateSplit(plugin: InstalledYuyuPlugin): { added: string[]; unchanged: string[] } {
   const held = plugin.held
   const added = held?.permissions ?? []
   const declared = held?.declared ?? [...plugin.contents.permissions, ...added]
@@ -552,7 +553,7 @@ export function PluginUpdateDialog({
   open,
   onOpenChange,
 }: {
-  plugin: InstalledKettuPlugin
+  plugin: InstalledYuyuPlugin
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {

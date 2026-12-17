@@ -22,6 +22,7 @@ import type { NeedItem } from './item-page-model'
 import { VerifiedBadge } from './market-card'
 import { flowGroups, waitsForYou } from './workflow-model'
 import { FlowChart } from './workflow-flow'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 export { ItemHostsSection } from './multi-host-ui'
 
@@ -171,7 +172,7 @@ export function PublisherBox({
           {avatar ?? (
             <span
               className="mx-av"
-              data-tone={verified && name === 'Kettu' ? 'kettu' : 'plain'}
+              data-tone={verified && name === PRODUCT_NAME ? 'kettu' : 'plain'}
               aria-hidden="true"
             >
               {initial}
@@ -190,7 +191,7 @@ export function PublisherBox({
           {avatar ?? (
             <span
               className="mx-av"
-              data-tone={verified && name === 'Kettu' ? 'kettu' : 'plain'}
+              data-tone={verified && name === PRODUCT_NAME ? 'kettu' : 'plain'}
               aria-hidden="true"
             >
               {initial}

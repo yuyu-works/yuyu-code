@@ -2,7 +2,7 @@
 // light and the agent's pointer around the real window, and the label at the top of the screen.
 
 import type { ComputerAct, ComputerControl } from './computer-use'
-import type { KettuApi } from './ipc'
+import type { YuyuApi } from './ipc'
 import type { Locale } from './locale'
 import type { RemoteDesktopIndicatorState } from './remote-desktop'
 import type { SettingsFile } from './settings'
@@ -53,7 +53,7 @@ export function isComputerOverlayAction(value: unknown): value is ComputerOverla
  * the window does, so the shared settings, theme and language code runs unchanged, and its state.
  */
 export interface ComputerOverlayApi {
-  platform: KettuApi['platform']
+  platform: YuyuApi['platform']
   client: 'desktop'
   systemLocale: Locale
   part: ComputerOverlayPart

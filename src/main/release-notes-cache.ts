@@ -5,6 +5,7 @@ import {
   releaseUrl,
   type ReleaseNotes,
 } from '@shared/updates'
+import { GITHUB_REPOSITORY } from '@shared/yuyu/brand'
 import { readJsonFile, writeFileAtomic } from './json-file'
 import { createLogger, describeError, type Logger } from './log'
 
@@ -50,7 +51,7 @@ export function safeReleaseHtmlUrl(value: unknown, version: string): string {
     parsed.hostname !== 'github.com' ||
     parsed.username ||
     parsed.password ||
-    !parsed.pathname.startsWith('/KettuAI/Kettu/releases/')
+    !parsed.pathname.startsWith(`/${GITHUB_REPOSITORY}/releases/`)
   ) {
     return releaseUrl(version)
   }

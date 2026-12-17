@@ -19,6 +19,7 @@ import {
   type StepTools,
 } from '@shared/workflow'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { ModelNote } from '../catalog'
 import type { TaskRecord } from './model'
 
@@ -466,7 +467,11 @@ export function checkPick(
     // Allow Auto to explicitly reuse the starting session's custom/gateway model.
     line('model', true)
   } else if (agent.models === null) {
-    line('model', false, `Kettu does not know ${agent.name}'s models yet; leave model out.`)
+    line(
+      'model',
+      false,
+      `${PRODUCT_NAME} does not know ${agent.name}'s models yet; leave model out.`,
+    )
   } else {
     const listed = agent.models.map((m) => m.value)
     line(

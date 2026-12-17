@@ -386,6 +386,7 @@ import { watchSettings } from './prepared'
 import { QUIT_REASON, type ToolOptions } from './process-tree'
 import { proxyFetch, type Fetch } from './proxy-fetch'
 import { shellKindForPath } from '@shared/windows-shell'
+import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
 import { formatCommand, formatCommandForShell, type CommandLine, type ShellKind } from './quote'
 import {
   fetchRegistry,
@@ -3372,7 +3373,7 @@ export class AgentManager {
 
   /** The manifest's rule for the harness at this version of Kettu; null when it has none. */
   private rule(h: Harness): HarnessRule | null {
-    return ruleFor(this.manifest(), h.def.id, this.deps.appVersion)
+    return ruleFor(this.manifest(), h.def.id, KETTU_VERSION)
   }
 
   /**
@@ -3386,7 +3387,7 @@ export class AgentManager {
     const own = detection?.state === 'available' && !!detection.release
     if (h.def.launch.kind === 'binary') return own ? null : this.rule(h)
     if (h.def.cli?.manifestId) {
-      return ruleFor(this.manifest(), h.def.cli.manifestId, this.deps.appVersion)
+      return ruleFor(this.manifest(), h.def.cli.manifestId, KETTU_VERSION)
     }
     return this.replacesInstall(h) ? this.rule(h) : null
   }

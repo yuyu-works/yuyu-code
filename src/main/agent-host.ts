@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { McpInstallEntry } from '@shared/mcp-discovery'
 import type { DeviceCall, DeviceCallAnswer } from '@shared/device-agent'
 import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
@@ -575,7 +576,7 @@ export class AgentHost {
       label: 'agent-host',
       channel: 'agent-host',
       modulePath: agentHostPath,
-      serviceName: 'Kettu Agent Host',
+      serviceName: `${PRODUCT_NAME} Agent Host`,
       env: {
         UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || '16',
       },
@@ -1091,7 +1092,7 @@ export class AgentHost {
     answer: (answer: RuntimeAnswer) => void,
   ): () => void {
     const gone = (): void =>
-      answer(errorAnswer(messageHeader(message), 'failed', 'Kettu cannot answer right now.'))
+      answer(errorAnswer(messageHeader(message), 'failed', 'Yuyu Code cannot answer right now.'))
     if (this.host.state !== 'ready') {
       gone()
       return () => {}
@@ -1656,7 +1657,7 @@ export class AgentHost {
                   code: 'unavailable',
                   status: null,
                   message: call
-                    ? 'This build reaches no Kettu Marketplace.'
+                    ? 'This build reaches no Yuyu Code Marketplace.'
                     : 'Not a Marketplace call.',
                 },
               })
@@ -1851,7 +1852,7 @@ export class AgentHost {
         if (isRuntimeAnswer(message.answer)) deliver(message.answer)
         else {
           log.warn('The host answered a page with something that is not an answer')
-          deliver(errorAnswer({ v: 1, id: '' }, 'failed', 'Kettu could not answer.'))
+          deliver(errorAnswer({ v: 1, id: '' }, 'failed', 'Yuyu Code could not answer.'))
         }
         break
       }
@@ -2036,7 +2037,7 @@ export class AgentHost {
     for (const resolve of this.listRequests.values()) resolve(null)
     this.listRequests.clear()
     for (const deliver of [...this.runtimeRequests.values()]) {
-      deliver(errorAnswer({ v: 1, id: '' }, 'failed', 'Kettu stopped before it answered.'))
+      deliver(errorAnswer({ v: 1, id: '' }, 'failed', 'Yuyu Code stopped before it answered.'))
     }
     this.runtimeRequests.clear()
     this.deps.onMediaRevoke(null)

@@ -83,6 +83,8 @@ import {
 } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
 import type { Platform } from '@shared/platform'
+import { CLIENT_NAME } from '@shared/yuyu/brand'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { HELD_MODE, mergePreservedConfig, offersFullAccess, SESSION_FLAG_META } from '../agy-access'
 import {
   agyModelOptionOf,
@@ -574,7 +576,7 @@ export class AcpV2Connection implements AgentConnection {
               })
             : null
     }
-    const app = client({ name: 'Kettu' })
+    const app = client({ name: CLIENT_NAME }) // yuyu: ours
       .onNotification(methods.client.session.update, (ctx) => {
         this.deliver(ctx.params.sessionId, ctx.params.update)
       })
@@ -1419,7 +1421,7 @@ export class AcpV2Connection implements AgentConnection {
         methods.agent.initialize,
         {
           protocolVersion: PROTOCOL_VERSION,
-          info: { name: 'Kettu', title: 'Kettu', version: appVersion },
+          info: { name: CLIENT_NAME, title: PRODUCT_NAME, version: appVersion }, // yuyu: ours
           capabilities: v2ClientCapabilities(this.hooks.agentId),
         },
         signal ? { cancellationSignal: signal } : undefined,

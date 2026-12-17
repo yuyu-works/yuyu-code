@@ -37,7 +37,7 @@ export function fullDiskAccessStatus(): Promise<FileAccessStatus> {
 }
 
 /** Resolves the outermost `.app` bundle path for this running Kettu process on macOS. */
-export function kettuAppBundlePath(): string | null {
+export function yuyuAppBundlePath(): string | null {
   if (process.platform !== 'darwin') return null
   const normalized = normalizeMacAppPath(process.execPath)
   return normalized.toLowerCase().endsWith('.app') ? normalized : null
@@ -47,7 +47,7 @@ function loadDragIcon(): Electron.NativeImage {
   const iconDir = app.isPackaged
     ? join(process.resourcesPath, 'app-icons')
     : join(app.getAppPath(), 'resources', 'app-icons')
-  const file = join(iconDir, 'kettu.png')
+  const file = join(iconDir, 'yuyu.png')
   const image = nativeImage.createFromPath(file)
   if (!image.isEmpty()) {
     return image.resize({ width: 32, height: 32, quality: 'best' })
@@ -59,9 +59,9 @@ function loadDragIcon(): Electron.NativeImage {
  * Starts a native OS file drag carrying Kettu's `.app` bundle so the user can drop it directly
  * into macOS System Settings › Full Disk Access when Kettu is not yet in the list.
  */
-export async function startKettuAppDrag(sender: WebContents): Promise<boolean> {
+export async function startYuyuAppDrag(sender: WebContents): Promise<boolean> {
   if (process.platform !== 'darwin' || sender.isDestroyed()) return false
-  const bundlePath = kettuAppBundlePath()
+  const bundlePath = yuyuAppBundlePath()
   if (!bundlePath) return false
   const exists = await access(bundlePath).then(
     () => true,

@@ -1,12 +1,13 @@
 import type { AgentAccount } from '@shared/agent-host'
 import { amountLimit, number, object, percentLimit, time, type VendorUsage } from './common'
 import { isInvalidParamsError, isMethodNotFoundError, requestBatchOverStdio } from './stdio-rpc'
+import { CLIENT_NAME } from '@shared/yuyu/brand'
 
 /** 官方 Copilot SDK 启动 stdio JSON-RPC 服务所需的无头参数。 */
 export const COPILOT_RPC_ARGS = ['--headless', '--no-auto-update', '--stdio'] as const
 
 const DEFAULT_COPILOT_TIMEOUT_MS = 20_000
-const COPILOT_CLIENT_NAME = 'Kettu'
+const COPILOT_CLIENT_NAME = CLIENT_NAME // yuyu: ours
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const STDERR_SECRET_PATTERN =

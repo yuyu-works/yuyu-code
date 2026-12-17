@@ -7,6 +7,7 @@ import type { ExternalExtensionInstance } from '@shared/browser'
 import type { BrowserExtensionUpdateStatus } from '@shared/browser-extension-updates'
 import { DEV_BROWSER_EXTENSION_ID } from '@shared/browser-host'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
+import { DOWNLOADS_URL } from '@shared/yuyu/brand'
 import type { AppState } from '../app-state'
 import { BrowserExtensionUpdater } from './extension-updates'
 
@@ -52,6 +53,8 @@ function makeHarness(options?: {
   dismissed?: string | null
   downloadsDir?: string
   now?: () => number
+  /** The addresses Yuyu Code's app uses, rather than upstream's two. */
+  ownSources?: boolean
   fetch: (url: string, init?: RequestInit) => Promise<Response>
 }) {
   let instances = options?.instances ?? [makeInstance()]
@@ -99,6 +102,12 @@ function makeHarness(options?: {
     firstCheckMs: 60_000,
     checkIntervalMs: 3_600_000,
     connectStaleMs: 15 * 60 * 1000,
+    ...(options?.ownSources
+      ? {}
+      : {
+          mirrorBaseUrl: 'https://download.kettu.sh',
+          githubLatestUrl: 'https://api.github.com/repos/KettuAI/browser-extension/releases/latest',
+        }),
   })
 
   return {
@@ -120,6 +129,57 @@ function makeHarness(options?: {
 }
 
 describe('BrowserExtensionUpdater', () => {
+  it('asks only the download service for the extension, and never GitHub', async () => {
+    const zip = makeZipBytes('edge-0.1.4')
+    const manifest = `${DOWNLOADS_URL}/browser-extension/latest.json`
+    const asset = `${DOWNLOADS_URL}/browser-extension/v0.1.4/edge.zip`
+    const requested: string[] = []
+    let published = false
+    let serveAsset = false
+    const downloadsDir = await mkdtemp(join(tmpdir(), 'yuyu-ext-own-'))
+    tempDirs.push(downloadsDir)
+    const { updater, setSource } = makeHarness({
+      ownSources: true,
+      downloadsDir,
+      fetch: async (url) => {
+        requested.push(url)
+        if (url === manifest && published) {
+          return Response.json({
+            version: '0.1.4',
+            assets: { edge: { name: 'edge.zip', url: asset, sha256: sha256(zip) } },
+          })
+        }
+        if (url === asset && serveAsset) return new Response(new Uint8Array(zip))
+        return new Response('missing', { status: 404 })
+      },
+    })
+
+    // Nothing is published yet: no offer, and no request to GitHub, whose releases are the app's.
+    expect((await updater.check({ manual: true })).latest).toBeNull()
+    expect(requested).toEqual([manifest])
+
+    published = true
+    const status = await updater.check({ manual: true })
+    expect(status.latest?.version).toBe('0.1.4')
+    expect(status.outdatedInstances).toHaveLength(1)
+
+    requested.length = 0
+    expect((await updater.downloadUpdate()).download.state).toBe('error')
+    expect(requested).toEqual([asset])
+    serveAsset = true
+    expect((await updater.downloadUpdate()).download).toMatchObject({
+      state: 'downloaded',
+      source: 'mirror',
+      sha256Verified: true,
+    })
+
+    // The settings keep the app off the download service, and nothing else has the extension.
+    setSource('github')
+    requested.length = 0
+    expect((await updater.check({ manual: true })).error).toContain('download service')
+    expect(requested).toEqual([])
+  })
+
   it('makes zero network requests when no offline extension is connected', async () => {
     const requested: string[] = []
     const { updater } = makeHarness({

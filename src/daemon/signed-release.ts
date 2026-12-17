@@ -5,9 +5,10 @@
 // run a script of its own or take a package of its own.
 
 import { RELEASE_KEYS, verifyUpdateFile } from '../main/update-sources'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 
 export const INSTALL_SCRIPT = 'install.sh'
-export const CHECKSUMS = 'kettu-daemon-sha256sums.txt'
+export const CHECKSUMS = 'yuyu-daemon-sha256sums.txt'
 
 /** A release's install script and its packages' checksums, both with a signature that held. */
 export interface SignedRelease {
@@ -122,6 +123,6 @@ export async function signedChecksums(
     }
   }
   throw new SignedReleaseError(
-    `No place served signed checksums for the Kettu daemon ${version}: ${reasons.join('; ')}`,
+    `No place served signed checksums for the ${PRODUCT_NAME} daemon ${version}: ${reasons.join('; ')}`,
   )
 }

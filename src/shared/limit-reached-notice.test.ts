@@ -506,6 +506,45 @@ describe('evaluateSwitchAgentAvailability', () => {
     })
   })
 
+  it('only offers a direct Bot work retry for a current failure on a capable host', () => {
+    const work = baseSwitchInput({
+      origin: 'bot_work',
+      canRetryBotWorkWithAgent: true,
+      retryableFailure: true,
+      lastTurnReason: 'limit',
+    })
+    expect(evaluateSwitchAgentAvailability(work).available).toBe(true)
+    for (const status of ['failed', 'auth_required'] as const) {
+      expect(
+        evaluateSwitchAgentAvailability(
+          baseSwitchInput({
+            origin: 'bot_work',
+            status,
+            canRetryBotWorkWithAgent: true,
+          }),
+        ).available,
+      ).toBe(true)
+    }
+    for (const override of [
+      { canRetryBotWorkWithAgent: false },
+      { canRetryBotWorkWithAgent: undefined },
+      { retryableFailure: false },
+      { lastTurnReason: 'cancelled' as const },
+      { status: 'running' as const, waitingBackground: true },
+      { status: 'starting' as const },
+      { heldOutside: true },
+      { archived: true },
+      { away: true },
+      { unreadableWorktree: true },
+      { candidates: [{ id: 'codex' as const, startable: false }] },
+    ]) {
+      expect(evaluateSwitchAgentAvailability({ ...work, ...override }).available).toBe(false)
+    }
+    expect(evaluateSwitchAgentAvailability(baseSwitchInput({ origin: 'bot_main' })).available).toBe(
+      true,
+    )
+  })
+
   it('blocks switching on non-interactive or unavailable sessions', () => {
     for (const overrides of [
       { origin: 'subagent' as const },

@@ -1,11 +1,8 @@
-// Writes the harness versions a release bundles, src/agent-host/harness-versions.json: the ACP
-// Registry's listing cut to what Kettu reads of it, each agent's version and distribution, beside
-// `kettu`, the versions Kettu keeps itself for the harnesses the Registry does not list as Kettu
-// installs them, which this tool leaves as they are, and `manifest`, Kettu's signed harness
-// compatibility manifest as the download service sends it, checked with the app's own keys. The
-// Release workflow runs it before the build, so every release starts new installs on the day's
-// versions; run it again when a harness is added. A failed fetch keeps the committed part and
-// warns in the run.
+// Run `node tools/harnesses/update-versions.mjs` when adding a harness or refreshing
+// src/agent-host/harness-versions.json. The tool extracts versions and distributions
+// from the ACP Registry and verifies our compatibility manifest with the app's keys,
+// which Kettu's own is not signed with. It preserves the manually maintained `kettu` entries and keeps the
+// previous data for any source it cannot fetch.
 
 import { createPublicKey, verify } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -13,7 +10,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const SOURCE = 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json'
-export const MANIFEST = 'https://download.kettu.sh/harnesses.json'
+export const MANIFEST = 'https://yuyu-code-download.anzhiyu.com/harnesses.json'
 export const TARGET = resolve(import.meta.dirname, '../../src/agent-host/harness-versions.json')
 const KEYS = resolve(import.meta.dirname, '../../src/main/update-keys.json')
 

@@ -35,6 +35,7 @@ import type updates from './locales/en/updates.json'
 import type usage from './locales/en/usage.json'
 import type viewers from './locales/en/viewers.json'
 import type web from './locales/en/web.json'
+import type yuyu from './locales/en/yuyu.json'
 
 declare module 'i18next' {
   interface CustomTypeOptions {
@@ -75,6 +76,7 @@ declare module 'i18next' {
       usage: typeof usage
       viewers: typeof viewers
       web: typeof web
+      yuyu: typeof yuyu
     }
   }
 }

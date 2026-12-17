@@ -46,6 +46,11 @@ import { RemoteServer, type AcceptVia } from './server'
 import { connectDevice, type TestDevice } from './testing/device'
 import { memoryPorts, memoryTransports } from './testing/memory'
 
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  PRO_RELAY: true,
+}))
+
 const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64')
 
 const cleanups: (() => Promise<void>)[] = []

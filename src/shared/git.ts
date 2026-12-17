@@ -1,6 +1,7 @@
 // Repository status and pull requests, as the git service in the agent host reports them.
 
 import type { Platform } from './platform'
+import { BRANCH_PREFIX } from './yuyu/brand'
 import {
   DEFAULT_PROJECT_NEW_SESSION_WORKSPACE,
   isProjectNewSessionWorkspace,
@@ -985,7 +986,7 @@ export interface ProjectWorktreeSettings {
   defaultWorkspace?: ProjectNewSessionWorkspace
 }
 
-export const DEFAULT_BRANCH_TEMPLATE = 'kettu/{slug}'
+export const DEFAULT_BRANCH_TEMPLATE = `${BRANCH_PREFIX}/{slug}`
 
 export const DEFAULT_WORKTREE_SETTINGS: ProjectWorktreeSettings = {
   branchTemplate: DEFAULT_BRANCH_TEMPLATE,

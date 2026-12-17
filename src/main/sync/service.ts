@@ -7,6 +7,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { access, mkdir, rename } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { AccountStatus } from '@shared/account'
+import { CLOUD_SYNC } from '@shared/yuyu/features'
 import { ACCOUNT_URL } from '@shared/account-api'
 import { DEFAULT_BOT_LIMITS } from '@shared/bots'
 import {
@@ -49,7 +50,7 @@ import type {
 import { computeHandoffSasCode } from '../../remote-host/sync-relay'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
-import { KettuCloudSyncBackend } from './cloud-backend'
+import { YuyuCloudSyncBackend } from './cloud-backend'
 import {
   encodeRecoveryCode,
   masterKeyFingerprint,
@@ -57,6 +58,7 @@ import {
   type SyncKeyStore,
 } from './crypto'
 import { ConfigSyncManager, type LocalSyncAdapter, type SyncRunOptions } from './manager'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { DesktopBotSyncContext } from './local-adapter'
 import type { LocalBotOwnerIdentity } from './provider'
 
@@ -394,6 +396,13 @@ const MASTER_KEY_EXISTS_MESSAGE =
  * 配置 E2EE 云同步主进程编排服务。
  */
 export class ConfigSyncService {
+  // Keep even the local adapter and device identity lazy when sync is unavailable.
+  static async create(
+    load: () => Promise<ConfigSyncServiceDeps>,
+  ): Promise<ConfigSyncService | null> {
+    return CLOUD_SYNC ? new ConfigSyncService(await load()) : null
+  }
+
   private readonly syncDir: string
   private readonly configPath: string
   private readonly keyStore: SyncKeyStore
@@ -671,7 +680,7 @@ export class ConfigSyncService {
       const plan = resolveConfigSyncPlan(this.deps.getAccountStatus(), this.deps.isCloudEnabled())
       if (this.config.backendId === OFFICIAL_BACKEND_ID && plan === 'signedOut') {
         throw new Error(
-          'Sign in to your Kettu account or choose a self-hosted / plugin sync backend',
+          `Sign in to your ${PRODUCT_NAME} account or choose a self-hosted / plugin sync backend`,
         )
       }
       if (await this.keyStore.hasKey(this.storageAccountId())) {
@@ -750,7 +759,7 @@ export class ConfigSyncService {
     await this.ensureLoaded()
     const accountId = this.storageAccountId()
     if (this.config.backendId === OFFICIAL_BACKEND_ID && accountId === LOCAL_ACCOUNT_FALLBACK) {
-      throw new Error('Sign in to your Kettu account before requesting a key handoff')
+      throw new Error(`Sign in to your ${PRODUCT_NAME} account before requesting a key handoff`)
     }
     const peers = this.deps.listOnlinePeers?.() ?? []
     const chosen = targetHostId ? peers.find((p) => p.hostId === targetHostId) : peers[0]
@@ -1175,7 +1184,7 @@ export class ConfigSyncService {
   private listAvailableBackends(): ConfigSyncBackendOption[] {
     const official: ConfigSyncBackendOption = {
       id: OFFICIAL_BACKEND_ID,
-      name: 'Kettu Cloud',
+      name: `${PRODUCT_NAME} Cloud`,
       kind: 'official',
       requiresPro: false,
     }
@@ -1351,7 +1360,7 @@ export class ConfigSyncService {
       const backend: SyncStorageBackend = this.deps.createBackend
         ? this.deps.createBackend(backendId, accountId)
         : targetsOwnRelay && ownRelay?.supportsSync
-          ? new KettuCloudSyncBackend({
+          ? new YuyuCloudSyncBackend({
               id: backendId,
               syncBaseUrl: `${ownRelay.url.replace(/\/+$/, '')}/v1/sync`,
               getAccessToken: () => ownRelay.getAccessKey(),
@@ -1360,7 +1369,7 @@ export class ConfigSyncService {
                 ? { fetch: ownRelay.fetch ?? this.deps.fetch }
                 : {}),
             })
-          : new KettuCloudSyncBackend({
+          : new YuyuCloudSyncBackend({
               accountUrl: this.deps.accountBaseUrl ?? ACCOUNT_URL,
               getAccessToken: () => this.deps.getAccessToken(),
               deviceId: this.deps.getDeviceId(),

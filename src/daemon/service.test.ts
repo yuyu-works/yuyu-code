@@ -263,7 +263,7 @@ describeUnix('Linux systemd service operations', () => {
   it('installService restores and reloads the previous unit when restart fails after daemon-reload', async () => {
     const { deps, calls } = makeDeps({}, ({ command, args }) => {
       if (command === 'systemctl' && args.includes('restart')) {
-        return { code: 1, stdout: '', stderr: 'Job for kettu.service failed.\n' }
+        return { code: 1, stdout: '', stderr: 'Job for yuyu-code.service failed.\n' }
       }
       return OK
     })
@@ -273,7 +273,7 @@ describeUnix('Linux systemd service operations', () => {
     await writeFile(unit, oldContent)
 
     await expect(installService(deps, COMMAND, path.join(root, 'data'))).rejects.toThrow(
-      /systemctl --user restart kettu\.service failed with 1: Job for kettu\.service failed/,
+      /systemctl --user restart yuyu-code\.service failed with 1: Job for yuyu-code\.service failed/,
     )
     expect(await readFile(unit, 'utf8')).toBe(oldContent)
     // Non-bus failure must not try --machine, and rollback reloads the restored unit.
@@ -315,7 +315,7 @@ describeUnix('Linux systemd service operations', () => {
       command === 'systemctl' ? BUS_ERR : OK,
     )
     await expect(restartService(failing.deps)).rejects.toThrow(
-      /systemctl --user restart kettu\.service failed with 1/,
+      /systemctl --user restart yuyu-code\.service failed with 1/,
     )
     expect(failing.calls.map((call) => call.args)).toEqual([
       ['--user', 'restart', SYSTEMD_UNIT],

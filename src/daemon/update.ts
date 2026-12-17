@@ -10,11 +10,13 @@ import { readBody } from '../main/read-body'
 import { normalizeEtag } from '../main/release-notes-cache'
 import { highestGitHubReleaseVersion } from '../main/update-sources'
 import { signedRelease, type SignedRelease } from './signed-release'
+import { CLIENT_NAME, DOWNLOADS_URL, RELEASES_URL } from '@shared/yuyu/brand'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 
 /** Names the one place to download releases from, laid out as GitHub's, as for install.sh. */
 export const RELEASES_ENV = 'KETTU_RELEASES_URL'
-export const DOWNLOADS = 'https://download.kettu.sh'
-export const RELEASES = 'https://github.com/KettuAI/Kettu/releases'
+export const DOWNLOADS = DOWNLOADS_URL
+export const RELEASES = RELEASES_URL
 /** Holds the checksums `kettu update` verified, which the install script then takes as they are. */
 export const CHECKSUMS_ENV = 'KETTU_CHECKSUMS'
 /** 指向调用方预下载并校验通过的本地安装包路径，供 install.sh 本地解压安装。 */
@@ -63,9 +65,9 @@ export function daemonPackageFile(platform: NodeJS.Platform, arch: string): stri
     (platform === 'linux' && (arch === 'x64' || arch === 'arm64')) ||
     (platform === 'darwin' && arch === 'arm64')
   if (!supported) {
-    throw new UpdateError(`The Kettu daemon has no package for ${platform}-${arch}`)
+    throw new UpdateError(`The ${PRODUCT_NAME} daemon has no package for ${platform}-${arch}`)
   }
-  return `kettu-daemon-${platform}-${arch}.tar.gz`
+  return `yuyu-daemon-${platform}-${arch}.tar.gz`
 }
 
 /** 从已验签的 checksums 文本中提取目标文件对应的 64 位小写 SHA-256 摘要，缺失或格式非法返回 null。 */
@@ -86,7 +88,7 @@ export function checksumForFile(checksums: string, fileName: string): string | n
 
 /** What `kettu update`'s requests say they are, which tells the service an update from a download. */
 export function daemonUserAgent(version: string, platform: string, arch: string): string {
-  return `Kettu-daemon/${version} (${platform}; ${arch})`
+  return `${CLIENT_NAME}-daemon/${version} (${platform}; ${arch})` // yuyu: ours
 }
 
 /**

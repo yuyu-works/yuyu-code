@@ -12,6 +12,15 @@ vi.mock('@renderer/lib/platform', () => ({
   formatShortcut: (shortcut: string) => shortcut,
 }))
 
+const flags = vi.hoisted(() => ({ sharing: true }))
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  get CLOUD_SHARING() {
+    return flags.sharing
+  },
+}))
+
+import { createSharing } from './sharing'
 import { canShow } from '@renderer/app/history'
 import {
   attachArtifactToDraft,
@@ -119,4 +128,41 @@ describe('renderer artifact account isolation state', () => {
     expect(canShow({ kind: 'artifact', id: ART_A, back: { kind: 'artifacts' } })).toBe(true)
     expect(draftArtifactAttachments('s1').map((a) => a.id)).toEqual([ART_A, ART_LOCAL])
   })
+})
+
+it('does not send a Cloudflare publish that an older host would redirect to a hosted page', async () => {
+  const api = vi.fn((): never => {
+    throw new Error('unexpected request')
+  })
+  const sharing = createSharing(api)
+  for (const enabled of [true, false]) {
+    flags.sharing = enabled
+    sharing.setStatus({
+      kettu: { account: { email: 'demo@example.com' }, storage: null },
+      cloudflare: null,
+      auto: { enabled: true, notice: true, blocked: [] },
+      published: [
+        {
+          id: ART_A,
+          url: 'https://example.com/',
+          version: 1,
+          publishedAt: 1,
+          target: 'kettu',
+          otherAccount: false,
+          accountEmail: null,
+          access: 'public',
+          code: null,
+          codeLocked: false,
+        },
+      ],
+    })
+    const { status } = sharing.useSharingStore.getState()
+    expect(status?.auto.notice).toBe(enabled)
+    expect(status?.published).toHaveLength(enabled ? 1 : 0)
+  }
+  expect(await sharing.publish(ART_A, 2, 'cloudflare', 'public')).toMatchObject({
+    failed: 'not_found',
+  })
+  expect(api).not.toHaveBeenCalled()
+  flags.sharing = true
 })

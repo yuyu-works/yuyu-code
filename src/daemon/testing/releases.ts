@@ -1,5 +1,4 @@
-// Release places for tests: keys that sign as the release workflow does, and a fetch that serves
-// releases laid out as GitHub's from memory.
+// Test keys for release signatures and an in-memory fetch with the GitHub releases layout.
 
 import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
 
@@ -15,7 +14,7 @@ export function keyPair(): TestKey {
   return { privateKey, raw: Buffer.from(x!, 'base64url').toString('base64') }
 }
 
-/** A `<file>.sig` as the release workflow writes it: the signature of the name, a newline and the file. */
+/** A `<file>.sig` signs the name, a newline and the file contents. */
 export function signatureOf(name: string, body: string, key: KeyObject): string {
   const message = Buffer.concat([Buffer.from(`${name}\n`), Buffer.from(body)])
   return `${sign(null, message, key).toString('base64')}\n`

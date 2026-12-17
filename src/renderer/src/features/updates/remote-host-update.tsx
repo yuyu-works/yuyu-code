@@ -6,6 +6,7 @@ import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { FLEET_UPDATE_ROW } from '@shared/fleet-harness-updates'
 import {
+  DAEMON_UPDATE_COMMAND,
   FLEET_RESTART_INCOMPLETE_ERROR,
   needsRemoteUpdateCheck,
   type FleetNodeSnapshot,
@@ -38,10 +39,10 @@ const MINUTE = 60_000
 
 /**
  * Interactive Kettu version & update row for a paired remote host detail page (and the remote
- * Settings update card). Mirrors SSH KettuRow capabilities with check, update, progress, and
+ * Settings update card). Mirrors SSH YuyuRow capabilities with check, update, progress, and
  * inline manual command guidance for legacy daemons.
  */
-export function PairedHostKettuRow({
+export function PairedHostYuyuRow({
   host,
   standalone = false,
 }: {
@@ -83,7 +84,8 @@ export function PairedHostKettuRow({
   const isRestarting = phase === 'restarting'
   const isOldDaemon = skipReason === 'old_daemon'
   const isForeground = phase === 'failed' && node?.error === 'update_foreground'
-  const inlineCommand = isOldDaemon || isForeground ? (node?.manualCommand ?? 'kettu update') : null
+  const inlineCommand =
+    isOldDaemon || isForeground ? (node?.manualCommand ?? DAEMON_UPDATE_COMMAND) : null
   const canCheckRemote =
     online &&
     !isDownloading &&
@@ -387,7 +389,7 @@ export function RemoteHostUpdateCard({ hostId }: { hostId: string }) {
       data-pulse-focus={flashed || undefined}
       className="ui-sg-card k-fleet-card"
     >
-      <PairedHostKettuRow host={host} standalone />
+      <PairedHostYuyuRow host={host} standalone />
     </div>
   )
 }

@@ -28,6 +28,7 @@ import {
   type StoredWebPush,
   type WebPushSubscription,
 } from './web-push'
+import { PUSH_URL as YUYU_PUSH_URL } from '@shared/yuyu/brand'
 
 /** The first protocol version in which a device may ask the host for notifications. */
 export const PUSH_VERSION = 4
@@ -36,7 +37,7 @@ export const PUSH_VERSION = 4
 export const PUSH_FEATURE = 'push'
 
 /** The project's push gateway. */
-export const PUSH_URL = 'https://push.kettu.sh'
+export const PUSH_URL = YUYU_PUSH_URL
 
 /** Points a development run at another push gateway. */
 export const PUSH_URL_ENV = 'KETTU_PUSH_URL'

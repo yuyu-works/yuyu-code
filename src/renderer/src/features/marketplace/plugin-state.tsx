@@ -2,7 +2,7 @@
 // what is missing, Off, or Error once its script was stopped.
 
 import { useTranslation } from 'react-i18next'
-import { missingSettings, pluginState, type InstalledKettuPlugin } from '@shared/plugins'
+import { missingSettings, pluginState, type InstalledYuyuPlugin } from '@shared/plugins'
 import { missingWords } from './plugin-model'
 import './plugin-state.css'
 
@@ -11,7 +11,7 @@ export function PluginStateMark({
   plugin,
   long = false,
 }: {
-  plugin: InstalledKettuPlugin
+  plugin: InstalledYuyuPlugin
   /** Says what is missing in place of Needs setup, as an Installed row does. */
   long?: boolean
 }) {

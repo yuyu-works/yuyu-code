@@ -36,6 +36,7 @@ import {
   type WorkflowSuggestion,
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import type { WorkflowCatalog } from '../marketplace/community'
@@ -650,9 +651,9 @@ export class WorkflowSuggestions {
     if (!listingId || !item || !item.version) {
       const why =
         catalog.status === 'signed_out'
-          ? ' This host is not signed in to the Kettu Marketplace.'
+          ? ` This host is not signed in to the ${PRODUCT_NAME} Marketplace.`
           : catalog.status === 'unavailable'
-            ? ' The Kettu Marketplace is unavailable.'
+            ? ` The ${PRODUCT_NAME} Marketplace is unavailable.`
             : ''
       throw new SuggestionRefused(
         'not_found',
@@ -725,7 +726,7 @@ export class WorkflowSuggestions {
       else {
         problems.push({
           at: 'tools',
-          message: `${kind === 'mcp' ? 'MCP server' : 'Skill'} "${ref}" is neither installed in Kettu nor one the Kettu Marketplace installs`,
+          message: `${kind === 'mcp' ? 'MCP server' : 'Skill'} "${ref}" is neither installed in ${PRODUCT_NAME} nor one the ${PRODUCT_NAME} Marketplace installs`,
         })
       }
     }

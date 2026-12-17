@@ -28,6 +28,8 @@ import { RadioGroup } from '@renderer/components/ui/radio-group'
 import { PANEL } from '@renderer/features/session/entries/helpers'
 import { useAccountStore } from '@renderer/stores/account'
 import { FindField, IconAction, LinkButton, LoadingDots, SetButton, Skel } from './controls'
+import { isOwnFailure } from './pair-failure'
+import { OwnFailureText } from './pair-steps'
 import {
   Choice,
   DIALOG_MONO_FIELD,
@@ -599,6 +601,7 @@ function SshFailure({
   const accountStatus = useAccountStore((s) => s.status)
   const devicesUrl =
     accountStatus?.state === 'signed-in' ? `${accountStatus.manageUrl}devices/` : null
+  if (isOwnFailure(reason)) return <OwnFailureText reason={reason} />
   let text: ReactNode
   if (reason === 'unavailable') text = t('hosts.keyFailed')
   else if (reason === 'ssh_unsupported') {
@@ -614,7 +617,7 @@ function SshFailure({
         components={{ code: <code className="k-code" /> }}
       />
     )
-  } else text = t(`hosts.add.${reason as Exclude<AddHostFailure, SshAddFailure | 'unavailable'>}`)
+  } else text = t(`hosts.add.${reason as Exclude<typeof reason, SshAddFailure>}`)
   const output = detail && WITH_OUTPUT.has(reason) ? detail : null
   const pre = output && (
     <pre data-selectable="" aria-label={t('hosts.add.ssh.output')} className="kettu-sd__output">

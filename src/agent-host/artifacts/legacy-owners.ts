@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { ARTIFACT_ID } from '@shared/artifacts'
 
-const KETTU_ACCOUNT = /^[A-Za-z0-9-]{1,64}$/
+const YUYU_ACCOUNT = /^[A-Za-z0-9-]{1,64}$/
 
 export interface LegacyArtifactOwner {
   id: string
@@ -33,7 +33,7 @@ export function parseLegacyKettuOwners(raw: unknown): LegacyArtifactOwner[] {
     if (!isRecord(entry) || entry.target !== 'kettu') continue
     const { id, accountId } = entry
     if (typeof id !== 'string' || !ARTIFACT_ID.test(id) || seen.has(id)) continue
-    if (typeof accountId !== 'string' || !KETTU_ACCOUNT.test(accountId)) continue
+    if (typeof accountId !== 'string' || !YUYU_ACCOUNT.test(accountId)) continue
     seen.add(id)
     owners.push({ id, accountId })
   }

@@ -1,9 +1,10 @@
 // Kettu's own repository through the user's gh: whether they starred it, and starring it on their
 // click. The repository is fixed, so no caller can star another one or run another gh command.
 
+import { GITHUB_REPOSITORY } from '@shared/yuyu/brand'
 import { GH_TIMEOUT_MS, type Exec } from './exec'
 
-export const KETTU_REPOSITORY = 'KettuAI/Kettu'
+export const KETTU_REPOSITORY = GITHUB_REPOSITORY
 
 export const STAR_CHECK_ARGS: readonly string[] = ['api', `user/starred/${KETTU_REPOSITORY}`]
 export const STAR_ARGS: readonly string[] = [

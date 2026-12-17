@@ -20,6 +20,8 @@ import { runningFor } from '@renderer/lib/format'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
+import { LOCAL_SCOPE, hostScope } from '@renderer/stores/host-scope'
+import { publishedStore, useMarketPublishing } from '@renderer/stores/market-published'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openTask } from '@renderer/stores/view'
@@ -122,6 +124,8 @@ function Written({
 }) {
   const { t } = useTranslation('session')
   const { view } = useTaskView(entry.taskId)
+  const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
+  const publishing = useMarketPublishing(publishedStore(hostId, scope.request))
   const waits = useThreadsStore((s) => publishWaits(s.replicas[sessionId]?.state, entry))
   const { entries } = useHostWorkflows(hostId)
   const [busy, setBusy] = useState<'save' | 'publish' | null>(null)
@@ -168,17 +172,19 @@ function Written({
           <Glyph icon={saved ? BookmarkCheck01Icon : Bookmark01Icon} size={14} />
           {saved ? t('workflow.delivery.saved') : t('workflow.delivery.save')}
         </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy !== null}
-          onClick={() => void run('publish')}
-        >
-          <Glyph icon={Store01Icon} size={14} />
-          {t('workflow.delivery.publish')}
-        </Button>
+        {publishing && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy !== null}
+            onClick={() => void run('publish')}
+          >
+            <Glyph icon={Store01Icon} size={14} />
+            {t('workflow.delivery.publish')}
+          </Button>
+        )}
       </div>
-      {waits && (
+      {publishing && waits && (
         <p className="text-hint text-(--thread-faint)">
           {t('workflow.delivery.publishAsked', { agent })}
         </p>

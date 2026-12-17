@@ -109,7 +109,7 @@ describe('HostedAccount sign-in', () => {
     await account.load()
     await account.signIn('/pair#code')
     const url = new URL(assigned[0]!)
-    expect(`${url.origin}${url.pathname}`).toBe(`${SITE}/signin/app/`)
+    expect(`${url.origin}${url.pathname}`).toBe(`${SITE}/en/signin/app/`)
     const pending = JSON.parse([...session.values()][0]!) as Record<string, string>
     expect(pending.back).toBe('/pair#code')
     expect(url.searchParams.get('client_id')).toBe(WEB_CLIENT)
@@ -169,7 +169,7 @@ describe('HostedAccount sign-in', () => {
     expect(back.account.status()).toMatchObject({
       state: 'signed-out',
       failure: 'device-limit',
-      devicesUrl: `${SITE}/account/devices/`,
+      devicesUrl: `${SITE}/en/account/devices/`,
     })
   })
 })

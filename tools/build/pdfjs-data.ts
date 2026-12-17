@@ -39,7 +39,7 @@ export function pdfjsData(): Plugin {
   const root = path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'))
   const files = listFiles(root)
   return {
-    name: 'kettu:pdfjs-data',
+    name: 'yuyu:pdfjs-data',
     configureServer(server) {
       server.middlewares.use(`/${PDFJS_DATA_DIR}`, (request, response, next) => {
         const file = files.get(decodeURIComponent((request.url ?? '').split('?')[0]!.slice(1)))

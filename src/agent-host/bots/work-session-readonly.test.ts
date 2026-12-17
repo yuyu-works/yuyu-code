@@ -234,6 +234,10 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     onSummary?: (summary: SessionSummary) => void
     onBotWorkVisibilityChanged?: (sessionId: string, visibility: BotWorkVisibility) => void
     cancelStopReason?: StopReason
+    superseded?: () => boolean
+    failInitialStart?: boolean
+    narrowBackup?: boolean
+    checkRemoteWorkRetry?: () => Promise<boolean>
   }) {
     let acpSeq = 1
     const targets = new Map<string, SessionTarget>()
@@ -283,6 +287,13 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       newSession: async () => {
         const sessionId = `acp-${acpSeq++}`
         const config = makeClaudeConfig()
+        if (options?.narrowBackup && acpSeq > 2) {
+          const mode = config[0]!
+          if (mode.type === 'select') {
+            mode.value = 'bypassPermissions'
+            mode.choices = mode.choices?.filter((choice) => choice.value !== 'auto')
+          }
+        }
         configs.set(sessionId, config)
         return {
           sessionId,
@@ -369,7 +380,10 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
         status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
         whileOpening: (_agentId: string, start: Promise<unknown>) => start,
         runtime: () => runtime,
-        ensureReady: async () => runtime,
+        ensureReady: async (id: string) => {
+          if (options?.failInitialStart && id === 'claude-code') throw new Error('Failed to start')
+          return runtime
+        },
         name: () => 'Claude Code',
         signedIn: () => {},
         authRequired: () => {},
@@ -396,7 +410,9 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       diagnostics: new Diagnostics(),
       git: () => null,
       events,
-      settings: () => ({ startModes: {} }) as never,
+      settings: () => ({ startModes: {}, continueAfterLimit: true }) as never,
+      botWorkSuperseded: options?.superseded,
+      checkRemoteWorkRetry: options?.checkRemoteWorkRetry,
       botWorkHasActiveRequest: () => activeWorkRequest,
       botWorkHasUnfinishedRequest: () => unfinishedWorkSession,
       botWorkFrom: (bot, level = 'commands') => ({
@@ -660,6 +676,109 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     expect(h.addedProjects).toEqual([])
   })
 
+  it('keeps an unsent Bot prompt on startup failure and hands it to a different agent in place', async () => {
+    const h = createSessionHarness({ failInitialStart: true })
+    await h.sessions.load()
+    const { sessionId } = await h.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Compile',
+      title: 'Compile',
+      level: 'read',
+      bot: { botId: 'dev', role: 'work', sourceKind: 'main' },
+    })
+    expect(h.sessions.summary(sessionId).lastTurn?.reason).toBe('failed')
+    await h.sessions.assertUserRetryableBotWork(sessionId, true)
+    await h.sessions.retryBotWork(sessionId, undefined, {
+      agentId: 'claude-code~backup',
+      options: { mode: 'bypassPermissions' },
+    })
+    await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+    const snapshot = await h.sessions.snapshot(sessionId)
+    expect(snapshot.entries.filter((entry) => entry.kind === 'user')).toHaveLength(1)
+    expect(snapshot.session.config.find((option) => option.category === 'mode')?.value).toBe(
+      'default',
+    )
+    h.finishPrompt()
+  })
+
+  it('cancels limit continuation, clamps a missing tier and prevents superseded retries', async () => {
+    let superseded = false
+    const h = createSessionHarness({ superseded: () => superseded, narrowBackup: true })
+    await h.sessions.load()
+    const { sessionId } = await h.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Compile',
+      title: 'Compile',
+      level: 'commands',
+      bot: { botId: 'dev', role: 'work', sourceKind: 'main' },
+    })
+    await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+    h.failPrompt(new Error('Usage limit reached'))
+    await vi.waitFor(() => expect(h.sessions.summary(sessionId).lastTurn?.reason).toBe('failed'))
+    const resetsAt = Date.now() + 100000
+    h.sessions.turnLimited(sessionId, fakeAgent('claude-code', 'A'), {
+      window: 'seven_day',
+      state: 'reached',
+      label: 'Weekly',
+      usedPercent: 100,
+      observedAt: Date.now(),
+      resetsAt,
+    })
+    expect(h.sessions.summary(sessionId).lastTurn?.continuesAt).toBe(resetsAt)
+    superseded = true
+    expect(h.sessions.summary(sessionId).canRetryBotWorkWithAgent).toBeUndefined()
+    await expect(h.sessions.assertUserRetryableBotWork(sessionId, true)).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    const target = {
+      agentId: 'claude-code~backup',
+      options: { mode: 'bypassPermissions' },
+    } as const
+    await expect(h.sessions.retryBotWork(sessionId, undefined, target)).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    superseded = false
+    expect(h.sessions.summary(sessionId).canRetryBotWorkWithAgent).toBe(true)
+    await h.sessions.retryBotWork(sessionId, undefined, target)
+    await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+    const snapshot = await h.sessions.snapshot(sessionId)
+    expect(snapshot.session.config.find((option) => option.category === 'mode')?.value).toBe(
+      'acceptEdits',
+    )
+    expect(h.sessions.summary(sessionId).lastTurn).toBeNull()
+    expect(h.sessions['continues'].has(sessionId)).toBe(false)
+    h.finishPrompt()
+  })
+
+  it('hides switching until a separate Bot home confirms support', async () => {
+    let supported = false
+    const h = createSessionHarness({ checkRemoteWorkRetry: async () => supported })
+    await h.sessions.load()
+    const { sessionId } = await h.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Compile',
+      title: 'Compile',
+      level: 'read',
+      bot: { botId: 'dev', role: 'work', sourceKind: 'main', homeHostId: 'home' },
+    })
+    await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+    h.failPrompt(new Error('Failure'))
+    await vi.waitFor(() => expect(h.sessions.summary(sessionId).lastTurn?.reason).toBe('failed'))
+    await h.sessions.open(sessionId)
+    expect(h.sessions.summary(sessionId).canRetryBotWorkWithAgent).toBeUndefined()
+    supported = true
+    await h.sessions.open(sessionId)
+    await vi.waitFor(() =>
+      expect(h.sessions.summary(sessionId).canRetryBotWorkWithAgent).toBe(true),
+    )
+  })
+
   it('allows in-place retry of a failed bot_work turn, re-arms its BotRequest, and rejects non-failed bot_work retries (KR-115C3T)', async () => {
     const h = createSessionHarness()
     await h.sessions.load()
@@ -788,6 +907,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       onSummary: (summary) => {
         void botManagerRef.current?.onLocalSessionUpdate({
           sessionId: summary.id,
+          agentId: summary.agentId,
           status: summary.status,
           permissionCount: summary.permissionCount,
           error: summary.lastTurn?.error ?? null,
@@ -956,6 +1076,31 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       const finished = (await botManager.workOf(bot.id)).find((r) => r.id === request.id)!
       expect(finished.status).toBe('delivered')
       expect(finished.summary).toBe('Turn 3 completed cleanly')
+
+      await botManager.rearmForRework(null, workId)
+      await h.sessions.sendFromTool(workId, 'Turn 4', undefined, false)
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+      h.failPrompt(new Error('Usage limit reached'))
+      await vi.waitFor(async () =>
+        expect((await botManager.workOf(bot.id))[0]?.status).toBe('failed'),
+      )
+      await h.sessions.assertUserRetryableBotWork(workId, true)
+      await botManager.rearmForRework(null, workId)
+      await h.sessions.retryBotWork(workId, undefined, { agentId: 'claude-code~backup' })
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+      expect(await botManager.workOf(bot.id)).toMatchObject([
+        { id: request.id, sessionId: workId, status: 'running', agentId: 'claude-code~backup' },
+      ])
+      latestReply = 'Recovered on backup'
+      h.finishPrompt()
+      await vi.waitFor(() =>
+        expect(
+          mainMessages.filter((m) => m.kettu && m.text.includes('Recovered on backup')),
+        ).toHaveLength(1),
+      )
+      expect(await botManager.workOf(bot.id)).toMatchObject([
+        { id: request.id, status: 'delivered' },
+      ])
     } finally {
       await botManager.dispose()
     }

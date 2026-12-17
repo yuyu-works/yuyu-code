@@ -113,8 +113,8 @@ describe('the artifact tools', () => {
   })
 
   it.each([
-    ['_kettu/runtime.js', 'Kettu keeps'],
-    ['_kettuish.css', 'Kettu keeps'],
+    ['_kettu/runtime.js', 'Yuyu Code keeps'],
+    ['_kettuish.css', 'Yuyu Code keeps'],
     ['/abs.css', 'relative'],
     ['a/../b.css', '..'],
     ['a\\b.css', 'backslash'],

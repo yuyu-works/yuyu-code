@@ -8,7 +8,7 @@ import { PLUGIN_NOTICE_KINDS, type PluginNoticeKind } from '@shared/plugin-chann
 import {
   settingDescription,
   settingTitle,
-  type InstalledKettuPlugin,
+  type InstalledYuyuPlugin,
   type PluginSetting,
   type PluginSettingValue,
 } from '@shared/plugins'
@@ -27,7 +27,7 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { settingRow } from './plugin-model'
 
-type Channel = NonNullable<InstalledKettuPlugin['contents']['channels']>[number]
+type Channel = NonNullable<InstalledYuyuPlugin['contents']['channels']>[number]
 
 const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
   event.nativeEvent.isComposing || event.keyCode === 229
@@ -35,7 +35,7 @@ const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
 /** Runs one change on the host and keeps the plugin it answers with; the error when it fails. */
 async function put(
   scope: HostScope,
-  run: () => Promise<InstalledKettuPlugin>,
+  run: () => Promise<InstalledYuyuPlugin>,
 ): Promise<string | null> {
   try {
     scope.useMarketplaceStore.getState().putPlugin(await run())
@@ -51,7 +51,7 @@ export function PluginSettingRow({
   setting,
   focus = false,
 }: {
-  plugin: InstalledKettuPlugin
+  plugin: InstalledYuyuPlugin
   setting: PluginSetting
   focus?: boolean
 }) {
@@ -173,7 +173,7 @@ function SecretField({
   setting,
   focus,
 }: {
-  plugin: InstalledKettuPlugin
+  plugin: InstalledYuyuPlugin
   setting: PluginSetting
   focus: boolean
 }) {
@@ -256,7 +256,7 @@ export function ChannelRows({
   plugin,
   channel,
 }: {
-  plugin: InstalledKettuPlugin
+  plugin: InstalledYuyuPlugin
   channel: Channel
 }) {
   const { t } = useTranslation('settings')

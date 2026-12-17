@@ -72,6 +72,7 @@ import {
   type SshTransport,
   type SshTransportContext,
 } from './transport'
+import { YUYU_HOME_FOLDER } from '@shared/storage'
 
 const CONTROL_PERSIST_SEC = 120
 const IDLE_CLOSE_MS = CONTROL_PERSIST_SEC * 1000
@@ -199,7 +200,7 @@ export class SystemSshTransport implements SshTransport {
       options.knownHostsFile ??
       (options.dataPath
         ? sshKnownHostsFile(options.dataPath)
-        : path.join(this.home, '.kettu', 'ssh-known-hosts'))
+        : path.join(this.home, YUYU_HOME_FOLDER, 'ssh-known-hosts'))
   }
 
   private get supportsControlMaster(): boolean {

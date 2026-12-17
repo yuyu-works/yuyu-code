@@ -3,6 +3,7 @@
 // on a device. A folder belongs to one agent, and an agent keeps its folder; only main, or the
 // daemon, writes the paths into the settings.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { randomBytes } from 'node:crypto'
 import { chmod, cp, mkdir, open, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
@@ -243,7 +244,7 @@ export class AgentFolders {
       }
     }
     if (harness === 'claude-code' && wanted === (await resolved(this.root))) {
-      throw new SettingsError(t('agents.folderTaken', { agent: 'Kettu' }))
+      throw new SettingsError(t('agents.folderTaken', { agent: PRODUCT_NAME }))
     }
     // An Antigravity agent's files go in `.gemini` of its folder, the default agent's in the home's.
     if (harness === 'antigravity' && wanted === (await resolved(this.homeDir))) {

@@ -1,18 +1,19 @@
+import { BETA_VERIFICATION, ACCOUNT_POINTS } from '@shared/yuyu/features'
 import { useState, type ReactNode } from 'react'
 import {
   ArrowRight01Icon,
   Clock01Icon,
   GithubIcon,
   InformationCircleIcon,
-  NewTwitterIcon,
   RefreshIcon,
   Tick02Icon,
-  WechatIcon,
+  UserGroupIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AppInfo } from '@shared/ipc'
 import type { SettingsFile } from '@shared/settings'
 import { deriveAboutUpdatesSummary, type UpdateStatus } from '@shared/updates'
+import { CONTACT_EMAIL, REPOSITORY_URL, siteUrl } from '@shared/yuyu/brand'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BrandIcon } from '@renderer/components/brand'
 import { useRefresh } from '@renderer/components/refresh'
@@ -21,6 +22,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isWeb, webMode, webVersion } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
+import { updatesDisabledByBuild } from '@renderer/lib/yuyu-updates'
 import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
@@ -56,14 +58,14 @@ import { BlockLine, FlashMark, PageHeader, RowText } from './rows'
 import { useApply } from './use-apply'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { useGitHubOnly } from './use-github-only'
+import { appName } from '@renderer/lib/yuyu-name'
+import { YuyuBasedOn } from './yuyu-based-on'
 
-const SOURCE_URL = 'https://github.com/KettuAI/Kettu'
+const SOURCE_URL = REPOSITORY_URL
 const NEW_ISSUE_URL = `${SOURCE_URL}/issues/new/choose`
-const CONTACT_EMAIL = 'hello@kettu.sh'
-const X_URL = 'https://x.com/KettuAI'
-// The group's QR code expires weekly, so it lives on the website, replaced there without a release.
-const WECHAT_URL = 'https://www.kettu.sh/community/'
-const WECHAT_URL_ZH = 'https://www.kettu.sh/zh-CN/community/'
+// The QQ group's code lives on the website, replaced there without a release.
+const WECHAT_URL = siteUrl('/#community', 'en')
+const WECHAT_URL_ZH = siteUrl('/#community', 'zh-CN')
 
 /**
  * The top of the About page: its title, then a card with Kettu's icon, name, line, version and
@@ -80,7 +82,7 @@ export function AboutHero({ info }: { info: AppInfo | null }) {
       <div className="k-about">
         <BrandIcon size={48} />
         <span className="ui-sg-label">
-          <b>Kettu</b>
+          <b>{appName()}</b>
           <small>{t('about.version.description')}</small>
           {isWeb && webVersion && webMode && (
             <small data-selectable="" className="k-num">
@@ -108,6 +110,7 @@ export function AboutHero({ info }: { info: AppInfo | null }) {
           ) : (
             <Skel width={176} className="mt-1" />
           )}
+          <YuyuBasedOn />
         </span>
         <span data-setting-row="github" className="k-row">
           <FlashMark id="github" />
@@ -151,7 +154,7 @@ export function UpdateRow({
   hideCheck?: boolean
   showBeta?: boolean
 }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'updates'])
   const justChecked = useUpdatesStore((s) => s.justChecked)
   const isLocalBeta = useIsLocalBetaBuild()
   const now = useNow()
@@ -162,6 +165,13 @@ export function UpdateRow({
   const run = (action: () => Promise<unknown>) => {
     setError(null)
     action().catch((e: unknown) => setError(errorMessage(e)))
+  }
+  if (updatesDisabledByBuild) {
+    return (
+      <div className="k-line">
+        <RowText name={t('about.updates.name')} description={t('updates:fleet.nodeBuild')} />
+      </div>
+    )
   }
   if (!status) {
     return (
@@ -365,7 +375,7 @@ export function UpdateRow({
 
 /** Compact summary line in Settings › About linking cleanly to the dedicated Settings › Updates page. */
 export function AboutUpdatesSummaryRow({ status }: { status?: UpdateStatus | null }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'updates'])
   const storeStatus = useUpdatesStore((s) => (status === undefined ? s.status : null))
   const justChecked = useUpdatesStore((s) => s.justChecked)
   const resolvedStatus = status === undefined ? storeStatus : status
@@ -435,7 +445,11 @@ export function AboutUpdatesSummaryRow({ status }: { status?: UpdateStatus | nul
       ? t('about.updates.checkedAgo', { ago: mediumAgo(summary.checkedAt, now) })
       : null,
   ].filter(Boolean)
-  const detail = detailParts.length > 0 ? detailParts.join(' · ') : null
+  let detail = detailParts.length > 0 ? detailParts.join(' · ') : null
+  if (updatesDisabledByBuild) {
+    title = t('about.updates.name')
+    detail = t('updates:fleet.nodeBuild')
+  }
 
   return (
     <div className="k-line">
@@ -447,7 +461,7 @@ export function AboutUpdatesSummaryRow({ status }: { status?: UpdateStatus | nul
         {detail && <small className="k-num">{detail}</small>}
       </span>
       <span className="ui-sg-control">
-        {current && (
+        {!updatesDisabledByBuild && current && (
           <SetButton
             onClick={() =>
               openReleaseNotes({
@@ -541,7 +555,7 @@ export function ReleaseChannelRow() {
           <span className="ui-sg-label">
             <b className="k-row-title">
               <span>{t('about.channel.name')}</span>
-              {!cloudOff && (
+              {BETA_VERIFICATION && ACCOUNT_POINTS && !cloudOff && (
                 <span className="ui-ss-badge k-beta-points-pill">
                   {t('about.channel.pointsTag')}
                 </span>
@@ -564,7 +578,7 @@ export function ReleaseChannelRow() {
         />
       </BlockLine>
 
-      {!cloudOff && (
+      {BETA_VERIFICATION && ACCOUNT_POINTS && !cloudOff && (
         <div className="k-beta-callout">
           <span className="k-beta-callout__icon" aria-hidden="true">
             <Icon icon={Clock01Icon} size={15} />
@@ -695,21 +709,12 @@ export function CopyContactEmail() {
   return <CopyAction text={CONTACT_EMAIL} label={t('about.email.copy')} />
 }
 
-export function FollowOnX() {
-  const { t } = useTranslation('settings')
-  return (
-    <LinkButton href={X_URL} icon={<Icon icon={NewTwitterIcon} size={14} />}>
-      {t('about.x.open')}
-    </LinkButton>
-  )
-}
-
 export function JoinWeChat() {
   const { t, i18n } = useTranslation('settings')
   return (
     <LinkButton
       href={i18n.language.startsWith('zh') ? WECHAT_URL_ZH : WECHAT_URL}
-      icon={<Icon icon={WechatIcon} size={14} />}
+      icon={<Icon icon={UserGroupIcon} size={14} />}
     >
       {t('about.wechat.open')}
     </LinkButton>

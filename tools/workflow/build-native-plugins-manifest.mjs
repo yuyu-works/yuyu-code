@@ -1,7 +1,7 @@
 // @ts-check
 // 在发版 publish 阶段生成并签名 Tier 3 客户端原生插件发版清单 `native-plugins-manifest.json`。
 // 复用与客户端 `src/main/native-plugins/manifest.ts` 完全一致的规范化 JSON 与 Ed25519 签名规则：
-//   - 条目二进制签名：sign("kettu-island\n" + binaryBytes, UPDATE_SIGNING_KEY)
+//   - 条目二进制签名：sign("yuyu-island\n" + binaryBytes, UPDATE_SIGNING_KEY)
 //   - 清单顶层签名：sign("kettu-native-plugins-manifest-v1\n" + canonicalJson(unsigned), UPDATE_SIGNING_KEY)
 // 并用 `src/main/update-keys.json` 内置的 `release.current` 公钥反向验签自检后落盘。
 // 零第三方依赖。
@@ -10,11 +10,12 @@ import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'nod
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { AD_HOC_IDENTITY, MAC_SIGNING_IDENTITY } from './sign-native-plugin-mac.mjs'
 
 export const NATIVE_PLUGINS_MANIFEST_FILE = 'native-plugins-manifest.json'
 export const MANIFEST_SIGNING_DOMAIN = 'kettu-native-plugins-manifest-v1\n'
 export const DYNAMIC_ISLAND_PLUGIN_ID = 'sh.kettu.dynamic-island'
-export const DYNAMIC_ISLAND_ASSET_NAME = 'kettu-island-darwin-universal'
+export const DYNAMIC_ISLAND_ASSET_NAME = 'yuyu-island-darwin-universal'
 export const PROTOCOL_BRIDGE_PLUGIN_ID = 'sh.kettu.protocol-bridge'
 /** Every target the protocol bridge is built for, as Node names the platform and architecture. */
 export const PROTOCOL_BRIDGE_TARGETS = /** @type {const} */ ([
@@ -25,10 +26,18 @@ export const PROTOCOL_BRIDGE_TARGETS = /** @type {const} */ ([
   ['win32', 'arm64'],
   ['win32', 'x64'],
 ])
-export const DOWNLOADS_BASE_URL = 'https://download.kettu.sh'
-export const GITHUB_RELEASES_BASE_URL = 'https://github.com/KettuAI/Kettu/releases'
-const DEFAULT_SIGNING_IDENTITY = 'KettuAI · Team 5PY8L3B2PV'
+export const DOWNLOADS_BASE_URL = 'https://yuyu-code-download.anzhiyu.com'
+export const GITHUB_RELEASES_BASE_URL = 'https://github.com/yuyu-works/yuyu-code/releases'
+const NATIVE_PLUGINS_RELEASES_URL = 'https://github.com/yuyu-works/native-plugins/releases'
 const SAFE_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/
+
+/** @param {string} label */
+function publicSigningIdentity(label) {
+  if (label !== MAC_SIGNING_IDENTITY && label !== AD_HOC_IDENTITY) {
+    throw new Error('Only public Yuyu Code signing labels may appear in a manifest')
+  }
+  return label
+}
 
 /**
  * 递归按字典序规范化序列化 JSON，与 `src/main/native-plugins/manifest.ts` 保持字节级一致。
@@ -95,7 +104,7 @@ export function readProtocolBridgeVersion(versionFilePath) {
  * @returns {string}
  */
 export function protocolBridgeAssetName(version, platform, arch) {
-  return `kettu-protocol-bridge-${version}-${platform}-${arch}${platform === 'win32' ? '.exe' : ''}`
+  return `yuyu-protocol-bridge-${version}-${platform}-${arch}${platform === 'win32' ? '.exe' : ''}`
 }
 
 /**
@@ -198,25 +207,26 @@ export function buildAndSignNativePluginsManifest(options) {
   if (options.islandBinaryPath) {
     const islandProtocol = options.islandProtocol ?? readIslandProtocolVersion()
     const assetName = options.assetName ?? DYNAMIC_ISLAND_ASSET_NAME
+    const islandReleases = options.githubBaseUrl ?? NATIVE_PLUGINS_RELEASES_URL
     const binaryBytes = readFileSync(options.islandBinaryPath)
     if (binaryBytes.length === 0) {
       throw new Error(`原生插件二进制为空: ${options.islandBinaryPath}`)
     }
     const sha256 = createHash('sha256').update(binaryBytes).digest('hex')
-    const binaryName = 'kettu-island'
+    const binaryName = 'yuyu-island'
 
     // 条目级二进制签名按 `binaryName\n + bytes` 签名，与客户端 verifyEntryBinarySignature 完全一致。
     const binaryMessage = Buffer.concat([Buffer.from(`${binaryName}\n`, 'utf8'), binaryBytes])
     const binarySignature = sign(null, binaryMessage, privateKey)
     if (!verify(null, binaryMessage, publicKey, binarySignature)) {
-      throw new Error('当前内置 release 公钥无法验证 kettu-island 二进制签名，请检查密钥配对')
+      throw new Error('当前内置 release 公钥无法验证 yuyu-island 二进制签名，请检查密钥配对')
     }
 
     islandEntries.push({
       id: DYNAMIC_ISLAND_PLUGIN_ID,
       name: 'Dynamic Island',
       version,
-      publisher: '@kettu-labs',
+      publisher: '@yuyu-works',
       official: true,
       runtimeTier: 3,
       category: 'desktop',
@@ -226,15 +236,15 @@ export function buildAndSignNativePluginsManifest(options) {
       sizeBytes: binaryBytes.length,
       sha256,
       urls: {
-        mirror: releaseAssetUrl(mirrorBase, version, assetName),
-        github: releaseAssetUrl(githubBase, version, assetName),
+        mirror: `${mirrorBase}/native-plugins/${DYNAMIC_ISLAND_PLUGIN_ID}/v${encodeURIComponent(version)}/${encodeURIComponent(assetName)}`,
+        github: `${islandReleases}/download/dynamic-island-v${encodeURIComponent(version)}/${encodeURIComponent(assetName)}`,
       },
       minProtocolVersion: islandProtocol,
       maxProtocolVersion: islandProtocol,
       signature: binarySignature.toString('base64'),
-      signingIdentity: options.signingIdentity ?? DEFAULT_SIGNING_IDENTITY,
+      signingIdentity: publicSigningIdentity(options.signingIdentity ?? MAC_SIGNING_IDENTITY),
       license: 'AGPL-3.0',
-      notarized: options.notarized ?? true,
+      notarized: options.notarized ?? false,
       locales: {
         en: {
           title: 'Dynamic Island',
@@ -260,7 +270,7 @@ export function buildAndSignNativePluginsManifest(options) {
     const assetPath = join(options.protocolBridgeDir, asset)
     const bytes = readFileSync(assetPath)
     if (bytes.length === 0) throw new Error(`Protocol bridge build is empty: ${assetPath}`)
-    const name = platform === 'win32' ? 'kettu-protocol-bridge.exe' : 'kettu-protocol-bridge'
+    const name = platform === 'win32' ? 'yuyu-protocol-bridge.exe' : 'yuyu-protocol-bridge'
     const message = Buffer.concat([Buffer.from(`${name}\n`, 'utf8'), bytes])
     const signature = sign(null, message, privateKey)
     if (!verify(null, message, publicKey, signature)) {
@@ -274,7 +284,7 @@ export function buildAndSignNativePluginsManifest(options) {
       id: PROTOCOL_BRIDGE_PLUGIN_ID,
       name: 'Protocol converter',
       version: bridgeVersion,
-      publisher: '@kettu-labs',
+      publisher: '@yuyu-works',
       official: true,
       runtimeTier: 3,
       category: 'automation',
@@ -292,7 +302,7 @@ export function buildAndSignNativePluginsManifest(options) {
       maxProtocolVersion: 1,
       signature: signature.toString('base64'),
       ...(typeof meta.signingIdentity === 'string' && meta.signingIdentity.trim()
-        ? { signingIdentity: meta.signingIdentity.trim() }
+        ? { signingIdentity: publicSigningIdentity(meta.signingIdentity.trim()) }
         : {}),
       license: 'AGPL-3.0',
       notarized: platform === 'darwin' && meta.notarized === true,

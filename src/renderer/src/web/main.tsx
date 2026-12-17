@@ -6,12 +6,13 @@
 import '@shared/url-parse-polyfill'
 import './web.css'
 
-import type { KettuApi } from '@shared/ipc'
+import type { YuyuApi } from '@shared/ipc'
 import { matchLocale } from '@shared/locale'
 import { isLocalHost } from '@shared/remote/address'
 import { generateKeyPair } from '@shared/remote/noise'
 import type { PairingPayload } from '@shared/remote/pairing'
 import { loadPlatformPrimitives } from '@shared/remote/primitives'
+import { boot, bootStyles, startBoot } from '@renderer/boot/boot'
 import { devicePlatform, pageAddress } from './browser-env'
 import { installStaleChunkReload, stripRefreshQueryParam } from './cache-refresh'
 import { browserDevice, deviceName } from './device-name'
@@ -41,6 +42,15 @@ const browser = browserDevice(navigator.userAgent)
 const client = { kind: 'web', version: __KETTU_VERSION__, platform: browser.platform }
 const root = document.getElementById('root')!
 
+const kept = settings.current()
+startBoot({
+  client: 'web',
+  systemLocale: matchLocale(navigator.languages),
+  language: kept.general.language,
+  theme: kept.appearance.theme,
+  storage: storage('localStorage'),
+})
+
 window.kettu = {
   platform: devicePlatform(navigator),
   client: 'web',
@@ -53,7 +63,7 @@ window.kettu = {
     update: async (patch) => settings.update(patch),
     onChanged: (listener) => settings.onChanged(listener),
   },
-} as KettuApi
+} as YuyuApi
 
 const dial = dialWebSocket(channelUrl(location))
 
@@ -114,9 +124,11 @@ async function showPairing(device: WebDevice | null, notice: PairingNotice): Pro
       onPair={onPair}
     />,
   )
+  boot.leave()
 }
 
 async function showApp(device: WebDevice, paired: Paired | null): Promise<void> {
+  boot.step('found')
   const { launchApp } = await import('./launch')
   let host = device.host!
   await launchApp(
@@ -157,7 +169,7 @@ async function showApp(device: WebDevice, paired: Paired | null): Promise<void> 
 }
 
 async function start(): Promise<void> {
-  await loadPlatformPrimitives()
+  await Promise.all([loadPlatformPrimitives(), bootStyles()])
   // A constant of the build, so the served page carries none of the hosted code.
   if (__KETTU_HOSTED__) {
     const { startHosted } = await import('./hosted/start')
@@ -179,4 +191,8 @@ async function start(): Promise<void> {
   return showPairing(device, notice)
 }
 
-void start()
+// A start that fails leaves the page to what it has.
+void start().catch((error: unknown) => {
+  boot.leave()
+  throw error
+})

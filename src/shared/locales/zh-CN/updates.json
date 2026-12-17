@@ -1,4 +1,5 @@
 {
+  "buildUpdateDisabled": "这个版本不会自动更新",
   "whatsNew": "更新内容",
   "close": "关闭",
   "app": {
@@ -347,6 +348,7 @@
     "nodeUpdated": "已更新到 {{version}}",
     "nodeUpdatedFrom": "已从 {{from}} 更新到 {{to}}",
     "nodeDev": "开发版本，无法自动更新",
+    "nodeBuild": "这个版本不会自动更新。有新版本时，请到官网下载安装包，覆盖安装。",
     "nodePackageManager": "通过包管理器安装，需手动更新",
     "nodeOldDaemon": "旧版后台服务不支持远程更新",
     "nodeLinkOnly": "需要手动下载安装包更新",

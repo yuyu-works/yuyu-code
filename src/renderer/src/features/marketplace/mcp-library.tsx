@@ -5,6 +5,8 @@
 // 3. Terminal & apps（终端 CLI 与外部应用同步）
 // 行尾槽位严格固定对齐（#4043）：[条件操作] -> [Agent 标志组] -> [开关] -> [>]
 
+import { appName } from '@renderer/lib/yuyu-name'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { useEffect, useState } from 'react'
 import {
   ArrowRight01Icon,
@@ -13,7 +15,7 @@ import {
   RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { isBuiltinToolDisabled, type KettuBuiltinGroup } from '@shared/kettu-builtin'
+import { isBuiltinToolDisabled, type YuyuBuiltinGroup } from '@shared/yuyu-builtin'
 import type { McpCheck, McpDiscoveryRow } from '@shared/mcp-discovery'
 import { tokensOf } from '@shared/mcp-insight'
 import type { MarketServer, McpSpec } from '@shared/marketplace'
@@ -34,7 +36,7 @@ import {
   useAgentName,
   useChoosableAgents,
   useKeptServers,
-  useKettuSwitches,
+  useYuyuSwitches,
   useMcpState,
   useMcpToolChanges,
   useTransportName,
@@ -163,11 +165,11 @@ export function McpSignIn({ server }: { server: MarketServer }) {
   )
 }
 
-const EMPTY_DISABLED_GROUPS: readonly KettuBuiltinGroup[] = []
+const EMPTY_DISABLED_GROUPS: readonly YuyuBuiltinGroup[] = []
 const EMPTY_DISABLED_TOOLS: readonly string[] = []
 
 /** Kettu 内置 MCP 置顶第一行（严格对齐行尾四槽位）。 */
-function KettuBuiltinRow() {
+function YuyuBuiltinRow() {
   const { t } = useTranslation('marketplace')
   const tokenUnit = useTokenUnit()
   const { useMcpStore, useSettingsStore } = useHostScope()
@@ -181,7 +183,7 @@ function KettuBuiltinRow() {
   )
   const [retrying, setRetrying] = useState(false)
   const server = status?.servers.find((s) => s.builtIn) ?? null
-  const { agents, off } = useKettuSwitches()
+  const { agents, off } = useYuyuSwitches()
   const agentName = useAgentName()
   const enabledAgents = agents.filter((agent) => !off.includes(agent.id))
   const open = () => openMarketplace({ item: KETTU_ITEM, tab: 'installed' })
@@ -435,7 +437,8 @@ export function McpLibrary({
   const [target, setTarget] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
   const kept = useKeptServers(query)
-  const showKettu = !query.trim() || matchesText(['Kettu', t('kettu.builtIn')], query)
+  const showKettu =
+    !query.trim() || matchesText([appName(), PRODUCT_NAME, t('kettu.builtIn')], query)
   const all = discovery?.servers ?? []
   const needle = query.trim().toLocaleLowerCase()
   const matches = all.filter(
@@ -464,7 +467,7 @@ export function McpLibrary({
           )}
         </div>
         <div className="k-v2-mgmt-list">
-          {showKettu && <KettuBuiltinRow />}
+          {showKettu && <YuyuBuiltinRow />}
           {kept.map(({ server, listing }) => (
             <LibraryRow key={server.id} server={server} listing={listing} />
           ))}

@@ -85,7 +85,7 @@ class MockExtensionClient {
       ...(overrides?.browserId ? { browserId: overrides.browserId } : {}),
       browserVersion: '144.0.7500.12',
       extensionVersion: '0.1.0',
-      extensionId: 'icabonnjfbldjdjdlidaagfclkhgakhe',
+      extensionId: 'nelbkkdgehbchfekkgjeclholjdkanop',
     })
   }
 
@@ -1317,7 +1317,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       browserId: 'dia',
       browserName: 'Dia',
       probeDir: diaUserData,
-      manifestPath: join(diaUserData, 'NativeMessagingHosts', 'sh.kettu.browser.json'),
+      manifestPath: join(diaUserData, 'NativeMessagingHosts', 'com.anzhiyu.yuyucode.browser.json'),
     })
 
     const res = await registerNativeMessagingHosts({ sourceBinaryPath: sourceBin, env })
@@ -1328,7 +1328,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       path: string
       type: string
     }
-    expect(manifest.name).toBe('sh.kettu.browser')
+    expect(manifest.name).toBe('com.anzhiyu.yuyucode.browser')
     expect(manifest.type).toBe('stdio')
     expect(manifest.path).toBe(res.hostPath)
   })

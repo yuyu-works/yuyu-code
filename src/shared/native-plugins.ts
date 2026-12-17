@@ -69,7 +69,7 @@ export interface NativePluginManifestEntry {
   id: NativePluginId
   name: string
   version: string
-  /** Publisher handle, for example `@kettu-labs`. */
+  /** Publisher handle, for example `@yuyu-works`. */
   publisher: string
   /** Whether this plugin is officially published. */
   official: boolean

@@ -5,6 +5,7 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import path from 'node:path'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { SERVICE_NAME } from '../service-name'
 import { GATEWAY_TOOL } from '../tool-gateway'
 import {
@@ -217,7 +218,7 @@ const KETTU_GATEWAY_TOOL = mcpToolName(SERVICE_NAME, GATEWAY_TOOL)
  * Unwraps a `kettu__call_kettu_tool` call targeting Kettu's own server so permission checks evaluate
  * the actual built-in tool (and auto-allow read-only schema lookups without `arguments`).
  */
-function kettuGatewayTarget(
+function yuyuGatewayTarget(
   session: Session,
   toolName: string,
   input: unknown,
@@ -467,7 +468,7 @@ export class Host {
     try {
       const tools = await this.mcpTools(session)
       const systemPrompt = sdk.getClineDefaultSystemPrompt({
-        ide: 'Kettu',
+        ide: PRODUCT_NAME,
         workspaceRoot: session.cwd,
         workspaceName: path.basename(session.cwd),
         metadata: await sdk.buildWorkspaceMetadata(session.cwd),
@@ -867,7 +868,7 @@ export class Host {
     const core = await this.sdk.ClineCore.create({ clientName: 'kettu', backendMode: 'local' })
     try {
       const systemPrompt = this.sdk.getClineDefaultSystemPrompt({
-        ide: 'Kettu',
+        ide: PRODUCT_NAME,
         workspaceRoot: cwd,
         workspaceName: path.basename(cwd),
         metadata: await this.sdk.buildWorkspaceMetadata(cwd),
@@ -1001,7 +1002,7 @@ export class Host {
     request: SdkApprovalRequest,
   ): Promise<{ approved: boolean; reason?: string }> {
     const { toolName } = request
-    const gatewayTarget = kettuGatewayTarget(session, toolName, request.input)
+    const gatewayTarget = yuyuGatewayTarget(session, toolName, request.input)
     const autoApproved =
       session.settings.autoApprove ||
       session.allowed.has(toolName) ||

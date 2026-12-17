@@ -23,9 +23,9 @@ export function installOnQuit({
 }
 
 /**
- * Install replaces the app; Link downloads the release's disk image and opens it. The release
- * workflow sets MAIN_VITE_UPDATE_MODE; without it, macOS builds link because unsigned builds
- * cannot install.
+ * Install replaces the app. Link downloads the release's disk image and opens it.
+ * Set MAIN_VITE_UPDATE_MODE at build time to override the platform default.
+ * macOS defaults to link because unsigned builds cannot install updates.
  */
 export function updateMode(platform: Platform, configured: string | undefined): UpdateMode {
   if (configured === 'install' || configured === 'link') return configured

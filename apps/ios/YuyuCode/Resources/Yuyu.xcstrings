@@ -1,0 +1,757 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Switching signs you out first. Delete account opens the website.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换账号会先退出当前账号。删除账号时会打开官网。"
+          }
+        }
+      }
+    },
+    "Device limit reached. Remove an unused device to add this computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备数量已达上限。请先移除一台不用的设备，再添加这台电脑。"
+          }
+        }
+      }
+    },
+    "Connect a Cloudflare account in Settings › Sharing to publish.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在「设置」的「分享」中连接 Cloudflare 账号后发布。"
+          }
+        }
+      }
+    },
+    "Remote Desktop requires a direct connection, VPN, peer-to-peer connection or a self-hosted relay.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程桌面需要直连、VPN、点对点连接或自建中继。"
+          }
+        }
+      }
+    },
+    "Scan a new code": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫描新配对码"
+          }
+        }
+      }
+    },
+    "Device conflict": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备冲突"
+          }
+        }
+      }
+    },
+    "Get a new pairing code from your computer to retry the same sign-in request.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在电脑上获取新的配对码，再重试原来的登录申请。"
+          }
+        }
+      }
+    },
+    "Request revoked": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "申请已撤销"
+          }
+        }
+      }
+    },
+    "Get a new pairing code from your computer. Check the computer and account before approving a new request.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在电脑上获取新的配对码。核对电脑和账号后，再批准新的登录申请。"
+          }
+        }
+      }
+    },
+    "Update required": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要更新"
+          }
+        }
+      }
+    },
+    "Update the computer or account service to finish signing in.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新电脑端或账号服务，再完成登录。"
+          }
+        }
+      }
+    },
+    "Sign-in required": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要登录"
+          }
+        }
+      }
+    },
+    "Sign in again, then start a new pairing.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请重新登录，然后重新发起配对。"
+          }
+        }
+      }
+    },
+    "Check devices": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请核对设备"
+          }
+        }
+      }
+    },
+    "Sign-in could not be confirmed. Check your computer and account devices before trying again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法确认登录结果。请核对电脑和账号设备列表，再重试。"
+          }
+        }
+      }
+    },
+    "Pairing didn’t finish. In your computer’s device list, remove this device only if you just added it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配对未完成。请在电脑的设备列表中核对，只有确认这台设备是本次新增时，才将它移除。"
+          }
+        }
+      }
+    },
+    "Check devices on your computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在电脑上核对设备"
+          }
+        }
+      }
+    },
+    "Key fingerprint": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密钥指纹"
+          }
+        }
+      }
+    },
+    "Modified from [Kettu](https://github.com/KettuAI/Kettu) since December 15, 2026 · [AGPL-3.0](https://github.com/yuyu-works/yuyu-code/blob/main/LICENSE)": {
+      "comment": "About: a modified version says so and since when (AGPL section 5)",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自 2026 年 12 月 15 日起基于 [Kettu](https://github.com/KettuAI/Kettu) 修改 · [AGPL-3.0](https://github.com/yuyu-works/yuyu-code/blob/main/LICENSE)"
+          }
+        }
+      }
+    },
+    "Monsters": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "几何小怪"
+          }
+        }
+      }
+    },
+    "No address in this link": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此链接未提供地址"
+          }
+        }
+      }
+    },
+    "Pair with this computer?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和这台电脑配对？"
+          }
+        }
+      }
+    },
+    "Partners · Sponsored": {
+      "comment": "Model providers: the heading of the sponsored presets",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合作伙伴 · 赞助"
+          }
+        }
+      }
+    },
+    "Third-party notices": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第三方许可声明"
+          }
+        }
+      }
+    },
+    "bot.avatar.bat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fang"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小单牙"
+          }
+        }
+      }
+    },
+    "bot.avatar.bear": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Giggle Cloud"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "笑云"
+          }
+        }
+      }
+    },
+    "bot.avatar.elephant": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trio"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "三眼砖"
+          }
+        }
+      }
+    },
+    "bot.avatar.fox": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Orb"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "独眼橘"
+          }
+        }
+      }
+    },
+    "bot.avatar.lamb": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dozy Peak"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "困困山"
+          }
+        }
+      }
+    },
+    "bot.avatar.lion": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jolt"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "惊惊刺"
+          }
+        }
+      }
+    },
+    "bot.avatar.owl": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bloom"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "瞳花"
+          }
+        }
+      }
+    },
+    "bot.avatar.penguin": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wobble"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "歪歪团"
+          }
+        }
+      }
+    },
+    "bot.avatar.rabbit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sulky Ears"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "闷闷耳"
+          }
+        }
+      }
+    },
+    "bot.avatar.snail": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Peekaboo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "望望豆"
+          }
+        }
+      }
+    },
+    "bot.avatar.turtle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prickle"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仙掌"
+          }
+        }
+      }
+    },
+    "bot.avatar.whale": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ripple"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浪尖"
+          }
+        }
+      }
+    },
+    "Looking for your computer…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在寻找你的电脑…"
+          }
+        }
+      }
+    },
+    "Connecting to %@…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在连接 %@…"
+          }
+        }
+      }
+    },
+    "Loading sessions…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在载入会话…"
+          }
+        }
+      }
+    },
+    "Pair with these %lld computers?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和这 %lld 台电脑配对？"
+          }
+        }
+      }
+    },
+    "Pair only with your own computers.\nIf you did not start this, choose Cancel.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只和自己的电脑配对。\n不是你发起的，就点取消。"
+          }
+        }
+      }
+    },
+    "The pairing window on your computer shows the same fingerprint, so you can compare them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑的配对窗口里有同一串指纹，可以对一下。"
+          }
+        }
+      }
+    },
+    "Once connected, your computer asks whether to add this device.\nKeep the screen on: locking it cancels this pairing.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连上以后，电脑上会弹出确认窗口。\n先别锁屏，锁屏会取消这次配对。"
+          }
+        }
+      }
+    },
+    "Compare these 6 digits": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核对这 6 位数字"
+          }
+        }
+      }
+    },
+    "If your computer shows the same digits, agree there.\nIf not, cancel.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和电脑上的数字一样，就在电脑上点同意。\n不一样就取消。"
+          }
+        }
+      }
+    },
+    "Waiting for you to agree on the computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等电脑那边点同意"
+          }
+        }
+      }
+    },
+    "Not paired": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没配上"
+          }
+        }
+      }
+    },
+    "Could not reach this computer.\nCheck that it is on, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连不上这台电脑。\n看看它是不是开着，再试一次。"
+          }
+        }
+      }
+    },
+    "Could not reach the account service, so no address was found.\nCheck your network, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没连上账号服务，没查到地址。\n看看网络，再试一次。"
+          }
+        }
+      }
+    },
+    "If Local Network is off for Yuyu Code, turn it on in Settings.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要是没允许鱼鱼 Code 访问本地网络，去设置里打开。"
+          }
+        }
+      }
+    },
+    "Try again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再试一次"
+          }
+        }
+      }
+    },
+    "Find a computer with this code?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用这个配对码找电脑？"
+          }
+        }
+      }
+    },
+    "The code goes to the Yuyu Code account service to look up the address.\nYou will be asked again before pairing.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配对码会发给鱼鱼 Code 账号服务查地址。\n配对前还会让你再确认一次。"
+          }
+        }
+      }
+    },
+    "Look it up": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "联网查询"
+          }
+        }
+      }
+    },
+    "Looking up the address…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查地址…"
+          }
+        }
+      }
+    },
+    "Once it is found, you will be asked again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查到以后，会让你再确认一次。"
+          }
+        }
+      }
+    },
+    "Let this computer sign in again?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让这台电脑重新登录？"
+          }
+        }
+      }
+    },
+    "You removed this computer from your account, so you are asked once more.\nIf you choose Allow, it signs in to your account again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你在账号里移除过这台电脑，所以再问你一次。\n点「同意」，它会重新登录你的账号。"
+          }
+        }
+      }
+    },
+    "The last request expired, so you are asked once more.\nIf you choose Allow, it signs in to your account again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次的申请过期了，所以再问你一次。\n点「同意」，它会重新登录你的账号。"
+          }
+        }
+      }
+    },
+    "Allow": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同意"
+          }
+        }
+      }
+    },
+    "%lld more addresses": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还有 %lld 个"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld more"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

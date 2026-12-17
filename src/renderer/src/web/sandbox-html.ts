@@ -2,7 +2,7 @@
 // `data-kettu-src` offsets against the host's source HTML, then inlines or rewrites same-version
 // stylesheets, scripts, ES modules, and media before injecting the VFS bootstrap shim.
 
-import sandboxShimScript from 'virtual:kettu-sandbox-shim'
+import sandboxShimScript from 'virtual:yuyu-sandbox-shim'
 import { ARTIFACT_ENTRY, artifactFileType } from '@shared/artifact-files'
 import { servedHtml, type CanvasPage } from '@shared/artifact-page'
 import { SANDBOX_VIEWER_PREFIX } from '@shared/artifact-policy'

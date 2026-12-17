@@ -1,5 +1,5 @@
-# The macOS build signed with the Developer ID, which the Release workflow uses when the signing
-# secrets are set. Everything else is electron-builder.yml.
+# For a manual Developer ID build with signing and notarization credentials configured,
+# pass --config electron-builder.mac-signed.yml to electron-builder.
 extends: electron-builder.yml
 mac:
   # Squirrel.Mac installs updates from the zip.
@@ -7,7 +7,8 @@ mac:
     - dmg
     - zip
   # Names the zip by architecture, as the dmg is; the dmg keeps its own artifactName.
-  artifactName: ${productName}-${version}-${arch}-mac.${ext}
+  # yuyu: no space, as for the dmg in electron-builder.yml
+  artifactName: Yuyu-Code-${version}-${arch}-mac.${ext}
   # Empty instead of '-': electron-builder signs with the Developer ID Application identity it
   # imports from CSC_LINK.
   identity: ''

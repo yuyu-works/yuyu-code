@@ -11,6 +11,7 @@ import {
   type PluginLinkCard,
   type WebLinkPreviewResult,
 } from '@shared/plugin-refs'
+import { ACCOUNT_URL } from '@shared/yuyu/brand'
 import { CardImageProxy } from './plugin-runtime/card-images'
 import { isPublicHost, type BinaryHttpTransport } from './plugin-runtime/network'
 
@@ -344,7 +345,7 @@ export class WebPreviewService {
         response = await this.deps.transport({
           url: current,
           headers: {
-            'user-agent': 'Mozilla/5.0 (compatible; Kettu/1.0; +https://kettu.sh)',
+            'user-agent': `Mozilla/5.0 (compatible; YuyuCode/1.0; +${ACCOUNT_URL})`,
             accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
             'accept-encoding': 'gzip, deflate, identity',
             'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',

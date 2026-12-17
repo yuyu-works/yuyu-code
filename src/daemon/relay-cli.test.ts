@@ -1,13 +1,42 @@
 // Unit tests for daemon multi-relay CLI argument parsing and multi-own-relay NO_PROXY bypass (#5930).
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { RELAY_LINKS_ENV, RELAY_MODE_ENV } from '@shared/remote/own-relay'
 import { applyProxy } from '../agent-host/shell-env'
 import { HELP, parseCommand } from './args'
 import { ownRelayBypassUrls } from './proxy'
 import { buildProxyReport, formatProxyReport } from './proxy-cli'
 
+const flags = vi.hoisted(() => ({ pro: true }))
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  get PRO_RELAY() {
+    return flags.pro
+  },
+}))
+
+it('hides sync from help and rejects it as a usage error', () => {
+  expect(HELP).not.toMatch(/\bsync\b/)
+  expect(parseCommand(['sync', 'reset', '--yes'])).toEqual({
+    kind: 'usage',
+    message: 'Cloud sync is not available in this version',
+  })
+})
+
 describe('daemon multi-relay CLI argument parsing (#5930)', () => {
+  it('rejects the hidden pool without disabling the free or self-hosted relays', ({
+    onTestFinished,
+  }) => {
+    flags.pro = false
+    onTestFinished(() => {
+      flags.pro = true
+    })
+    expect(parseCommand(['relay', 'enable', 'official']).kind).toBe('usage')
+    expect(parseCommand(['relay', 'order', 'Official', 'community']).kind).toBe('usage')
+    expect(parseCommand(['relay', 'enable', 'community']).kind).toBe('relay-toggle')
+    expect(parseCommand(['relay', 'order', 'own:home', 'community']).kind).toBe('relay-order')
+  })
+
   it('parses legacy and new relay subcommands cleanly', () => {
     expect(parseCommand(['relay'])).toEqual({ kind: 'relay' })
     expect(parseCommand(['relay', 'status'])).toEqual({ kind: 'relay' })

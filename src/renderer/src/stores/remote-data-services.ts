@@ -1,6 +1,7 @@
 // Port tunnels, discovered ports, built-in local tunnels, and file inbox state store.
 // Supports both the local host and paired remote hosts that advertise `remoteDataControl`.
 
+import { DEFAULT_INBOX_DIR_NAME } from '@shared/settings'
 import { create } from 'zustand'
 import type { HostInboxStatus } from '@shared/remote/inbox'
 import type { ClientForwardTunnel } from '@shared/remote/transfers'
@@ -115,7 +116,7 @@ export function formatStorageBytes(bytes: number | null | undefined): string {
 /** Compacts a home-directory prefix to `~` for compact display. */
 export function formatInboxDirDisplay(dir: string): string {
   const normalized = dir.trim()
-  if (!normalized) return '~/Downloads/Kettu Drop'
+  if (!normalized) return `~/Downloads/${DEFAULT_INBOX_DIR_NAME}`
   const unixHome = normalized.match(/^\/(?:Users|home)\/[^/]+(\/.*)?$/)
   if (unixHome) return `~${unixHome[1] ?? ''}`
   return normalized
@@ -175,7 +176,7 @@ export function resolveRemoteDataSnapshot(params: {
     }
   }
   const customDir = params.inboxSetting.dir?.trim() || null
-  const defaultDir = '~/Downloads/Kettu Drop'
+  const defaultDir = `~/Downloads/${DEFAULT_INBOX_DIR_NAME}`
   return {
     userForwards: {
       enabled: params.allowUserForwardsSetting,

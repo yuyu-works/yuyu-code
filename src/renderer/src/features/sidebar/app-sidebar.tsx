@@ -1,3 +1,4 @@
+import { BETA_VERIFICATION } from '@shared/yuyu/features'
 import {
   memo,
   useCallback,
@@ -2421,7 +2422,7 @@ export function SidebarNotices() {
   const idleBots = useIdleBots()
   const beta = useUpdatesStore((s) => s.beta)
   const hasUpdateCard = Boolean(fleet || card)
-  const betaEligible = !isWeb && isBetaPromptEligible(beta)
+  const betaEligible = BETA_VERIFICATION && !isWeb && isBetaPromptEligible(beta)
   return (
     <>
       {insecure && <InsecureCard />}
@@ -2433,7 +2434,7 @@ export function SidebarNotices() {
       ) : card ? (
         <UpdateCardView card={card} items={items} batch={batch} />
       ) : (
-        <BetaVerifyCard />
+        BETA_VERIFICATION && <BetaVerifyCard />
       )}
       <StarCard
         blocked={

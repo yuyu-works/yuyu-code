@@ -134,6 +134,9 @@ function AntigravityLoginDialogBody({
 
   useEffect(() => {
     if (unsupported) return
+    const invalidateStart = (): void => {
+      startSeqRef.current++
+    }
     // Defer by a tick so React StrictMode's instant mount/cleanup cycle does not spawn and kill
     // an extra `agy acp --login` child process before the real mount runs.
     let started = false
@@ -143,7 +146,7 @@ function AntigravityLoginDialogBody({
     }, 0)
     return () => {
       clearTimeout(timer)
-      startSeqRef.current++
+      invalidateStart()
       if (started) cancelActive()
     }
   }, [unsupported, runStart, cancelActive])

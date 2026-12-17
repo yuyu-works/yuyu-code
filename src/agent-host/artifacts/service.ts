@@ -64,10 +64,10 @@ import type { Duplex } from 'node:stream'
 import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
 import {
   isBuiltinToolDisabled,
-  KETTU_BUILTIN_GROUPS,
+  YUYU_BUILTIN_GROUPS,
   type BuiltinMcpFilter,
-  type KettuBuiltinGroup,
-} from '@shared/kettu-builtin'
+  type YuyuBuiltinGroup,
+} from '@shared/yuyu-builtin'
 import type { MarketServer } from '@shared/marketplace'
 import {
   isMarketToolName,
@@ -242,6 +242,8 @@ import {
   type SkillToolsDeps,
 } from '../marketplace/skill-tools'
 import { isPluginToolName } from '@shared/plugins'
+import { CLI_NAME } from '@shared/yuyu/brand'
+import { brandText, brandTools, PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { PluginTools } from '../plugin-runtime/tools'
 import { artifactWrite, type ArtifactWrite } from './entries'
 import type { ArtifactData } from './runtime/data'
@@ -1249,12 +1251,12 @@ export class ArtifactService {
   }
 
   /** 计算当前实际关闭的内置能力组集合（含显式整组关闭以及组内工具已被单工具项全关的分组）。 */
-  private effectiveDisabledGroups(): KettuBuiltinGroup[] {
+  private effectiveDisabledGroups(): YuyuBuiltinGroup[] {
     const filter = this.deps.builtinFilter?.()
-    const explicit = new Set<KettuBuiltinGroup>(filter?.disabledGroups ?? [])
+    const explicit = new Set<YuyuBuiltinGroup>(filter?.disabledGroups ?? [])
     if (filter?.disabledTools?.length) {
       const disabledTools = new Set(filter.disabledTools)
-      const byGroup = new Map<KettuBuiltinGroup, string[]>()
+      const byGroup = new Map<YuyuBuiltinGroup, string[]>()
       for (const tool of this.availableTools(undefined, undefined, false)) {
         if (INFRA_TOOLS.has(tool.name) || this.deps.plugins?.has(tool.name)) continue
         const group = TOOL_GROUPS.get(tool.name)
@@ -1269,12 +1271,12 @@ export class ArtifactService {
         }
       }
     }
-    return KETTU_BUILTIN_GROUPS.filter((group) => explicit.has(group))
+    return YUYU_BUILTIN_GROUPS.filter((group) => explicit.has(group))
   }
 
   /** 计算指定会话的受保护能力组集合（步骤会话保护 workflows；Bot 会话保护 bots 与 sessions）。 */
-  private protectedGroupsFor(sessionId: string | null): ReadonlySet<KettuBuiltinGroup> {
-    const groups = new Set<KettuBuiltinGroup>()
+  private protectedGroupsFor(sessionId: string | null): ReadonlySet<YuyuBuiltinGroup> {
+    const groups = new Set<YuyuBuiltinGroup>()
     if (sessionId === null) return groups
     if (this.workflowTools?.isStep(sessionId) === true) groups.add('workflows')
     const { origin, routineAllowSubsessions, isBotRoutine } = this.sessionRoleOf(sessionId)
@@ -1385,11 +1387,13 @@ export class ArtifactService {
       (resolvedSessionId !== null
         ? Boolean(this.skillTools?.listed(resolvedSessionId))
         : this.skillTools !== null)
-    const text = guidePrompt(flags, skills, listing, {
-      hasTools,
-      hasGatewayTools,
-      hasSkillsTool,
-    })
+    const text = brandText(
+      guidePrompt(flags, skills, listing, {
+        hasTools,
+        hasGatewayTools,
+        hasSkillsTool,
+      }),
+    )
     // set_plan 的描述不再携带规则，所以凡是列出它的会话都在这里收到完整的 plan 规则（plan 组或 set_plan 关闭时同步省略）。
     const planActive = plan && !this.isToolDisabledForSession(PLAN_TOOL, resolvedSessionId)
     const withPlan = planActive ? `${text}\n\n${PLAN_PROMPT}` : text
@@ -1588,6 +1592,16 @@ export class ArtifactService {
     ]
   }
 
+  // yuyu: the tools as agents and the Marketplace's page read them, through the gateway, find_tools
+  // and the guide's topics as well as tools/list, with Yuyu Code's name
+  private brandedTools(
+    grant?: Grant,
+    callerSessionId?: string | null,
+    includeGuide = true,
+  ): Tool[] {
+    return brandTools(this.availableTools(grant, callerSessionId, includeGuide))
+  }
+
   /**
    * Every tool the session may use now; a step's session alone gets the step's tools.
    * 当已知具体调用方 `callerSessionId`（`tools/call` 阶段）时严格按该会话解析；
@@ -1612,7 +1626,7 @@ export class ArtifactService {
         }
       }
     }
-    return this.availableTools(grant, callerSessionId, hasGuideTopics).filter((tool) => {
+    return this.brandedTools(grant, callerSessionId, hasGuideTopics).filter((tool) => {
       if (folderSessions !== null) {
         // 共享目录授权下只要目录内任一活跃会话对该工具受保护（或全局未禁用），就保留在清单中，调用阶段再按具体会话把关。
         if (!this.isToolDisabledForSession(tool.name, null)) return true
@@ -1627,7 +1641,7 @@ export class ArtifactService {
 
   /** 返回主机全量可用内置工具摘要（含字节数、开关状态与加载层级标注），供市场详情页管理。 */
   toolSummaries(): McpToolSummary[] {
-    return this.availableTools().map((tool) => {
+    return this.brandedTools().map((tool) => {
       const locked = INFRA_TOOLS.has(tool.name)
       const isPlugin = this.deps.plugins?.has(tool.name) === true
       const group: McpToolGroup = isPlugin ? 'plugins' : (TOOL_GROUPS.get(tool.name) ?? 'sessions')
@@ -2078,12 +2092,12 @@ export class ArtifactService {
       if (name === EXTERNAL_MCP_SERVER_NAME) {
         if (req.headers[BRIDGE_SESSION_HEADER] !== undefined) {
           if (this.deps.router) return this.deps.router.upgradeEmpty(socket, head, name)
-          return deny(403, 'Kettu is already provided inside Kettu sessions')
+          return deny(403, `${PRODUCT_NAME} is already provided inside ${PRODUCT_NAME} sessions`)
         }
         if (!this.externalConfig.enabled) {
           return deny(
             403,
-            'External Kettu MCP is disabled. Enable it in Kettu (Marketplace -> Installed -> Kettu) or run `kettu mcp on`.',
+            `External ${PRODUCT_NAME} MCP is disabled. Enable it in ${PRODUCT_NAME} (Marketplace -> Installed -> ${PRODUCT_NAME}) or run \`${CLI_NAME} mcp on\`.`,
           )
         }
         void this.upgradeExternalBridge(
@@ -2111,7 +2125,7 @@ export class ArtifactService {
     const router = this.deps.router
     if (!router) return deny(404, 'Not found')
     const caller = this.routerCaller(req.headers.authorization)
-    if (!caller) return deny(401, 'Kettu does not know this token; reconnect the server')
+    if (!caller) return deny(401, `${PRODUCT_NAME} does not know this token; reconnect the server`)
     router.upgrade(socket, head, caller, name)
   }
 
@@ -2191,7 +2205,7 @@ export class ArtifactService {
     const path = (req.url ?? '').split('?')[0]!
     if (path !== SERVICE_PATH) return refuse(res, 404, 'Not found')
     if (!this.externalConfig.enabled || !this.externalConfig.httpEnabled) {
-      return refuse(res, 403, 'External Kettu MCP HTTP endpoint is disabled')
+      return refuse(res, 403, `External ${PRODUCT_NAME} MCP HTTP endpoint is disabled`)
     }
     if (!this.isExternalToken(req.headers.authorization)) {
       return refuse(res, 401, 'A valid external MCP bearer token is required', {
@@ -2442,14 +2456,14 @@ export class ArtifactService {
   private externalMcpServer(sdk: Sdk, caller: Caller): Server {
     const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
     const server = new sdk.Server(
-      { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
+      { name: SERVICE_NAME, title: PRODUCT_NAME, version: this.deps.appVersion },
       {
         capabilities: { tools: { listChanged: true } },
-        instructions: externalInstructions(this.guideFlags),
+        instructions: brandText(externalInstructions(this.guideFlags)),
       },
     )
     server.setRequestHandler(ListToolsRequestSchema, () => {
-      const tools = this.externalTools()
+      const tools = brandTools(this.externalTools())
       return {
         tools: isGeminiSchemaClient(server.getClientVersion()?.name)
           ? tools.map(toGeminiCompatibleTool)
@@ -2458,7 +2472,10 @@ export class ArtifactService {
     })
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       if (!this.externalConfig.enabled) {
-        throw new McpError(ErrorCode.InvalidRequest, 'External Kettu MCP has been turned off.')
+        throw new McpError(
+          ErrorCode.InvalidRequest,
+          `External ${PRODUCT_NAME} MCP has been turned off.`,
+        )
       }
       const flags = this.guideFlags
       const { name, arguments: input } = request.params
@@ -2466,7 +2483,7 @@ export class ArtifactService {
       if (!allowed.has(name)) {
         throw new McpError(
           ErrorCode.MethodNotFound,
-          `Tool "${name}" is not available over external Kettu MCP.`,
+          `Tool "${name}" is not available over external ${PRODUCT_NAME} MCP.`,
         )
       }
       const signal = this.combineRequestSignal(extra.signal)
@@ -2508,7 +2525,7 @@ export class ArtifactService {
       return refuse(res, 401, 'A session token is required', { 'WWW-Authenticate': 'Bearer' })
     }
     const { key: grantKey, grant } = entry
-    if (!grant.own) return refuse(res, 403, "Kettu's own server is off for this agent")
+    if (!grant.own) return refuse(res, 403, `${PRODUCT_NAME}'s own server is off for this agent`)
     const sessionId = req.headers['mcp-session-id']
     if (typeof sessionId === 'string') {
       const held = this.mcpSessions.get(sessionId)
@@ -2675,11 +2692,11 @@ export class ArtifactService {
       sessionScopeNote,
     })
     const server = new sdk.Server(
-      { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
-      { capabilities: { tools: { listChanged: true } }, instructions },
+      { name: SERVICE_NAME, title: PRODUCT_NAME, version: this.deps.appVersion },
+      { capabilities: { tools: { listChanged: true } }, instructions: brandText(instructions) },
     )
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: await this.answeredTools(grant),
+      tools: brandTools(await this.answeredTools(grant)),
     }))
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const { name, arguments: input, _meta: meta } = request.params
@@ -2899,17 +2916,10 @@ export class ArtifactService {
     const { ErrorCode, McpError } = sdk
     if (name === GUIDE_TOOL) return this.guideCall(grant, caller.sessionId, input, flags)
     if (this.isToolDisabledForSession(name, caller.sessionId)) {
+      const message = `Tool "${name}" is disabled in ${PRODUCT_NAME} built-in MCP settings.`
       return {
-        content: [
-          {
-            type: 'text',
-            text: `Tool "${name}" is disabled in Kettu built-in MCP settings.`,
-          },
-        ],
-        structuredContent: {
-          code: 'disabled',
-          message: `Tool "${name}" is disabled in Kettu built-in MCP settings.`,
-        },
+        content: [{ type: 'text', text: message }],
+        structuredContent: { code: 'disabled', message },
         isError: true,
       }
     }
@@ -3162,8 +3172,7 @@ export class ArtifactService {
     const computer = this.deps.computer
     if (computer && isComputerToolName(name)) {
       if (!this.computerOn) {
-        const message =
-          'Computer use is disabled in Kettu settings. Turn on “Allow agents to use this computer” in Settings › Permissions › Computer use first.'
+        const message = `Computer use is disabled in ${PRODUCT_NAME} settings. Turn on “Allow agents to use this computer” in Settings › Permissions › Computer use first.`
         return {
           content: [{ type: 'text', text: message }],
           structuredContent: { code: 'unavailable', message },

@@ -70,6 +70,7 @@ import {
   TASK_FOLDER_CONCURRENCY,
   taskFolderNameFor,
 } from './task-folder'
+import { YUYU_HOME_FOLDER } from '@shared/storage'
 
 /** Checking out a large repository takes a while. */
 export const WORKTREE_ADD_TIMEOUT_MS = 300_000
@@ -244,7 +245,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     // 2. 位于 Kettu 默认托管的工作树根目录下（旁置 `<project>-worktrees` 或 `~/.kettu/worktrees`）
     const repoName = folderName(canonicalRepo, platform)
     const besideRoot = p.join(p.dirname(canonicalRepo), `${repoName}-worktrees`)
-    const homeRoot = p.join(homeDir, '.kettu', 'worktrees')
+    const homeRoot = p.join(homeDir, YUYU_HOME_FOLDER, 'worktrees')
     if (
       isInside(canonicalTarget, besideRoot, platform) ||
       isInside(canonicalTarget, homeRoot, platform)
@@ -598,7 +599,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       .update(pathKey(projectPath, platform))
       .digest('hex')
       .slice(0, 8)
-    const fallback = p.join(homeDir, '.kettu', 'worktrees', `${name}-${hash}`)
+    const fallback = p.join(homeDir, YUYU_HOME_FOLDER, 'worktrees', `${name}-${hash}`)
     await mkdir(fallback, { recursive: true })
     return canonical(fallback)
   }

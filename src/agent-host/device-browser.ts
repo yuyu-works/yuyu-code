@@ -19,6 +19,7 @@ import {
   type BrowserUploadFileInfo,
 } from '@shared/browser'
 import type { PortDevice } from '@shared/remote/device'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { TurnSender } from './sessions'
 
 const ERROR_CODES = new Set([
@@ -36,7 +37,7 @@ const ERROR_CODES = new Set([
 
 /** What an agent is told when the desktop app that sent the turn is no longer connected. */
 export const BROWSER_GONE =
-  'The browser is unavailable: the Kettu desktop app that sent this turn is not connected to ' +
+  `The browser is unavailable: the ${PRODUCT_NAME} desktop app that sent this turn is not connected to ` +
   'this host now. Ask the user to check the page themselves, or try again once they are back.'
 
 /** What main or a desktop app answered a browser call: its result, or the error that refused it. */
@@ -197,7 +198,7 @@ export class DeviceBrowserCalls {
       return Promise.resolve({
         error: {
           code: 'not_allowed',
-          message: 'That port is Kettu’s own service on this host, which pages may not open.',
+          message: `That port is ${PRODUCT_NAME}’s own service on this host, which pages may not open.`,
         },
       })
     }
@@ -210,7 +211,7 @@ export class DeviceBrowserCalls {
           return Promise.resolve({
             error: {
               code: 'not_allowed',
-              message: 'That port is Kettu’s own service on this host, which pages may not open.',
+              message: `That port is ${PRODUCT_NAME}’s own service on this host, which pages may not open.`,
             },
           })
         }

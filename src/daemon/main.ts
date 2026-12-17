@@ -1,5 +1,6 @@
 // Entry of the `kettu` CLI under Node.js, built into out/daemon/main.cjs beside the hosts' bundles.
 
+import { PRO_RELAY } from '@shared/yuyu/features'
 import { logProcessFailures, openProcessLog } from '@shared/log/process-log'
 import { spawn } from 'node:child_process'
 import { constants } from 'node:fs'
@@ -83,6 +84,7 @@ import {
   type ServiceDeps,
 } from './service'
 import { daemonUserAgent, RELEASES_ENV, resolveReleaseSources, update, UpdateError } from './update'
+import { brandWrites } from './yuyu-output'
 
 const SUPPORTED: readonly NodeJS.Platform[] = ['darwin', 'linux']
 const START_WAIT_MS = 20_000
@@ -474,8 +476,8 @@ function relayLine(report: RelayReport): string {
     const state = report.relays[0]?.connection.state ?? 'connecting'
     const connected = report.relays.some(({ connection }) => connection.state === 'connected')
     const pools: string[] = []
-    if (report.officialEnabled) pools.push('Quality Pool')
-    if (report.communityEnabled !== false) pools.push('Sponsor Pool')
+    if (PRO_RELAY && report.officialEnabled) pools.push('dedicated')
+    if (PRO_RELAY && report.communityEnabled !== false) pools.push('official')
     const poolSuffix = pools.length > 0 ? ` (${pools.join(', ')})` : ''
     lines.push(`The Kettu relay${poolSuffix}: ${connected ? 'connected' : state}.`)
   }
@@ -499,8 +501,9 @@ function relayListText(report: RelayReport): string {
   const lines: string[] = []
   const mode = report.mode ?? 'priority'
   lines.push(`Mode: ${mode}`)
-  if (report.order && report.order.length > 0) {
-    lines.push(`Order: ${report.order.join(' > ')}`)
+  const order = report.order?.filter((slot) => PRO_RELAY || slot !== 'official')
+  if (order && order.length > 0) {
+    lines.push(`Order: ${order.join(' > ')}`)
   }
   const officialStatus = !report.officialEnabled
     ? 'off'
@@ -523,8 +526,8 @@ function relayListText(report: RelayReport): string {
             ? 'connected'
             : ((report.communityRelays ?? report.relays)[0]?.connection.state ?? 'connecting')
           : 'off'
-  lines.push(`Quality Relay Pool (official): ${officialStatus}`)
-  lines.push(`Sponsor Relay Pool (community): ${communityStatus}`)
+  if (PRO_RELAY) lines.push(`Dedicated relay (official): ${officialStatus}`)
+  lines.push(`Official relay (community): ${communityStatus}`)
   const savedOwn = report.ownRelays ?? (report.own ? [report.own] : [])
   if (savedOwn.length === 0) {
     lines.push('Self-hosted relays: none')
@@ -747,7 +750,7 @@ async function report(
     } catch (error) {
       throw new Failure((error as Error).message, 2)
     }
-    const output = path.resolve(command.output ?? `kettu-report-${stamp(new Date())}.zip`)
+    const output = path.resolve(command.output ?? `yuyu-report-${stamp(new Date())}.zip`)
     let from: string
     try {
       // A bundle with recent messages or crash dumps takes a while to pack.
@@ -759,7 +762,7 @@ async function report(
       process.stderr.write(
         'kettu: the daemon is not running, so the report holds the logs and settings alone\n',
       )
-      scratch = await mkdtemp(path.join(os.tmpdir(), 'kettu-report-'))
+      scratch = await mkdtemp(path.join(os.tmpdir(), 'yuyu-report-'))
       from = scratch
       built = await logsOnlyReport(
         request,
@@ -1348,6 +1351,9 @@ function mcpBridge(args: string[]): Promise<number> {
 
 async function main(argv: string[]): Promise<number> {
   const command = parseCommand(argv)
+  brandWrites(process.stderr)
+  // ssh-setup prints JSON for the app to read, and mcp connect is an MCP client's own stdio.
+  if (command.kind !== 'ssh-setup' && command.kind !== 'mcp') brandWrites(process.stdout)
   if (command.kind === 'help') {
     out(HELP)
     return 0

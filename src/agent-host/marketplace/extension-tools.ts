@@ -23,7 +23,7 @@ import {
   missingSettings,
   permissionRisk,
   pluginState,
-  type InstalledKettuPlugin,
+  type InstalledYuyuPlugin,
   type PluginPlan,
   type PluginSource,
 } from '@shared/plugins'
@@ -38,6 +38,7 @@ import type {
   ExtensionSwitchItem,
   ExtensionTrust,
 } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Caller } from '../artifacts/tools'
 import { githubSource } from './tarball'
 
@@ -279,19 +280,19 @@ export interface ExtensionToolsDeps {
   mcpServers(): readonly MarketServer[]
 
   /** Installed Kettu plugins. */
-  listPlugins(): Promise<InstalledKettuPlugin[]>
+  listPlugins(): Promise<InstalledYuyuPlugin[]>
   /** Pre-inspects a plugin package without writing to disk or running code. */
   inspectPlugin(source: PluginSource): Promise<PluginPlan>
   /** Installs a previously inspected plugin plan token. */
-  installPlugin(token: string): Promise<InstalledKettuPlugin>
+  installPlugin(token: string): Promise<InstalledYuyuPlugin>
   /** Discards a pending plugin plan token (on decline, timeout, or error). */
   discardPlugin(token: string): void
   /** Removes a plugin (used only by Undo of a newly installed plugin). */
   uninstallPlugin(id: string): Promise<void>
   /** Enables or disables an installed plugin (never applies held updates). */
-  setPluginEnabled(id: string, enabled: boolean): Promise<InstalledKettuPlugin>
+  setPluginEnabled(id: string, enabled: boolean): Promise<InstalledYuyuPlugin>
   /** Sets the agents a plugin's tools go to. */
-  setPluginToolAgents(id: string, agents: 'all' | readonly AgentId[]): Promise<InstalledKettuPlugin>
+  setPluginToolAgents(id: string, agents: 'all' | readonly AgentId[]): Promise<InstalledYuyuPlugin>
 
   /** Installed managed skills from settings. */
   listSkills(): readonly MarketSkill[]
@@ -533,15 +534,15 @@ function communityTrust(
 function formatThemeInstallError(code: string): string {
   switch (code) {
     case 'cloud-off':
-      return 'Kettu cloud services are turned off, so Marketplace themes cannot be downloaded.'
+      return `${PRODUCT_NAME} cloud services are turned off, so Marketplace themes cannot be downloaded.`
     case 'signed-out':
-      return 'Sign in to a Kettu account to install this Marketplace theme.'
+      return `Sign in to a ${PRODUCT_NAME} account to install this Marketplace theme.`
     case 'not-found':
-      return 'Theme listing was not found on the Kettu Marketplace.'
+      return `Theme listing was not found on the ${PRODUCT_NAME} Marketplace.`
     case 'taken-down':
-      return 'This theme listing has been taken down from the Kettu Marketplace.'
+      return `This theme listing has been taken down from the ${PRODUCT_NAME} Marketplace.`
     case 'unreachable':
-      return 'Could not reach the Kettu Marketplace to download this theme.'
+      return `Could not reach the ${PRODUCT_NAME} Marketplace to download this theme.`
     case 'mismatch':
       return 'Downloaded theme files failed integrity verification.'
     default:
@@ -944,7 +945,7 @@ export class ExtensionTools {
 
     for (const dir of communityResults) {
       if (dir.error) {
-        notes.push(`Kettu Marketplace directory unavailable: ${dir.error}`)
+        notes.push(`${PRODUCT_NAME} Marketplace directory unavailable: ${dir.error}`)
       }
       const pool: CommunityItem[] = source === 'mine' ? dir.yours : [...dir.yours, ...dir.items]
       for (const entry of pool) {
@@ -1098,7 +1099,7 @@ export class ExtensionTools {
     const wantThemes = kind === undefined || kind === 'theme'
 
     const [rawPlugins, themeState] = await Promise.all([
-      wantPlugins ? this.deps.listPlugins() : Promise.resolve([] as InstalledKettuPlugin[]),
+      wantPlugins ? this.deps.listPlugins() : Promise.resolve([] as InstalledYuyuPlugin[]),
       wantThemes
         ? this.deps
             .listThemes()
@@ -1292,7 +1293,7 @@ export class ExtensionTools {
       const extracted = extractListingId(id)
       if (!extracted) {
         throw new Refusal(
-          `Not a Kettu Marketplace plugin listing id: ${id}. Use search_marketplace to find its id, ` +
+          `Not a ${PRODUCT_NAME} Marketplace plugin listing id: ${id}. Use search_marketplace to find its id, ` +
             'or pass a GitHub URL / local folder path in source.',
         )
       }
@@ -1301,7 +1302,7 @@ export class ExtensionTools {
         throw new Refusal(
           found.state === 'taken-down'
             ? `Plugin listing ${extracted} has been taken down.`
-            : `Plugin listing ${extracted} was not found on the Kettu Marketplace.`,
+            : `Plugin listing ${extracted} was not found on the ${PRODUCT_NAME} Marketplace.`,
         )
       }
       if (found.listing.kind !== 'agent-plugin') {
@@ -1539,7 +1540,7 @@ export class ExtensionTools {
           throw new Refusal(
             found.state === 'taken-down'
               ? `Skill listing ${listingId} has been taken down.`
-              : `Skill listing ${listingId} was not found on the Kettu Marketplace.`,
+              : `Skill listing ${listingId} was not found on the ${PRODUCT_NAME} Marketplace.`,
           )
         }
         if (found.listing.kind !== 'skill') {
@@ -1677,13 +1678,13 @@ export class ExtensionTools {
   ): Promise<Plan> {
     if (source !== undefined) {
       throw new Refusal(
-        'Themes can only be installed from the Kettu Marketplace by listing id (use id, not source).',
+        `Themes can only be installed from the ${PRODUCT_NAME} Marketplace by listing id (use id, not source).`,
       )
     }
     const listingId = extractListingId(id!)
     if (!listingId) {
       throw new Refusal(
-        `Not a Kettu Marketplace theme listing id: ${id}. Use ${SEARCH_MARKETPLACE} with kind "theme".`,
+        `Not a ${PRODUCT_NAME} Marketplace theme listing id: ${id}. Use ${SEARCH_MARKETPLACE} with kind "theme".`,
       )
     }
     const themeState = await this.deps.listThemes()
@@ -1700,7 +1701,7 @@ export class ExtensionTools {
       throw new Refusal(
         found.state === 'taken-down'
           ? `Theme listing ${listingId} has been taken down.`
-          : `Theme listing ${listingId} was not found on the Kettu Marketplace.`,
+          : `Theme listing ${listingId} was not found on the ${PRODUCT_NAME} Marketplace.`,
       )
     }
     if (found.listing.kind !== 'theme') {
@@ -1792,8 +1793,8 @@ export class ExtensionTools {
     const disabledBuiltin = new Set(this.deps.disabledBuiltinSkills())
 
     type Op =
-      | { kind: 'plugin_enabled'; plugin: InstalledKettuPlugin; to: boolean }
-      | { kind: 'plugin_agents'; plugin: InstalledKettuPlugin; to: 'all' | AgentId[] }
+      | { kind: 'plugin_enabled'; plugin: InstalledYuyuPlugin; to: boolean }
+      | { kind: 'plugin_agents'; plugin: InstalledYuyuPlugin; to: 'all' | AgentId[] }
       | { kind: 'skill_enabled'; skill: MarketSkill; to: boolean }
       | { kind: 'skill_agents'; skill: MarketSkill; to: 'all' | AgentId[] }
       | { kind: 'builtin_skill_enabled'; skill: BuiltinSkillInfo; to: boolean }
@@ -1938,7 +1939,7 @@ export class ExtensionTools {
           }
           if (builtin.disabledByGroup) {
             throw new Refusal(
-              `Built-in skill "${builtin.name}" is disabled because its Kettu built-in MCP group is turned off.`,
+              `Built-in skill "${builtin.name}" is disabled because its ${PRODUCT_NAME} built-in MCP group is turned off.`,
             )
           }
           const dedup = `builtin_skill:${builtin.name}:enabled`
@@ -2025,7 +2026,7 @@ export class ExtensionTools {
 
         const livePlugins = hasPluginOp
           ? new Map((await this.deps.listPlugins()).map((p) => [p.id, p]))
-          : new Map<string, InstalledKettuPlugin>()
+          : new Map<string, InstalledYuyuPlugin>()
         const liveSkills = hasSkillOp
           ? new Map(this.deps.listSkills().map((s) => [s.id, s]))
           : new Map<string, MarketSkill>()

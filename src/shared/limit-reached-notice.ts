@@ -81,6 +81,10 @@ export interface SwitchAgentAvailabilityInput {
   status: SessionStatus
   waitingBackground?: boolean
   origin: LimitNoticeSessionOrigin
+  /** Bot work only exposes direct handoff on its current failure, and only on an opted-in host. */
+  canRetryBotWorkWithAgent?: boolean
+  retryableFailure?: boolean
+  lastTurnReason?: LastTurn['reason']
   currentAgentId: AgentId
   candidates: readonly SwitchAgentCandidate[]
   /** False while this host's agents have not finished loading yet. */
@@ -149,6 +153,7 @@ export function resolveLimitReachedNotice(
   ) {
     return null
   }
+  // Bot work has no composer. Its actions live inline on the failed turn instead of this card.
   if (input.origin === 'subagent' || input.origin === 'bot_work') return null
   if (!isIdleStatus(input.status, input.waitingBackground)) return null
   // Sessions routed through a custom model provider are not blocked by official subscription limits.
@@ -252,7 +257,14 @@ export function evaluateSwitchAgentAvailability(
 ): SwitchAgentAvailability {
   if (
     input.origin === 'subagent' ||
-    input.origin === 'bot_work' ||
+    (input.origin === 'bot_work' &&
+      (!input.canRetryBotWorkWithAgent ||
+        input.lastTurnReason === 'cancelled' ||
+        !(
+          input.retryableFailure ||
+          input.status === 'failed' ||
+          input.status === 'auth_required'
+        ))) ||
     input.archived ||
     input.away ||
     input.unreadableWorktree ||
@@ -263,7 +275,11 @@ export function evaluateSwitchAgentAvailability(
   if (input.heldOutside) {
     return { available: false, reason: 'held_outside', alternativeCount: 0 }
   }
-  if (!isIdleStatus(input.status, input.waitingBackground)) {
+  const stopped =
+    input.origin === 'bot_work'
+      ? ['ready', 'closed', 'failed', 'auth_required'].includes(input.status)
+      : isIdleStatus(input.status, input.waitingBackground)
+  if (!stopped) {
     return { available: false, reason: 'running', alternativeCount: 0 }
   }
 

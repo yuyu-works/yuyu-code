@@ -43,7 +43,7 @@ async function tempDir(prefix: string): Promise<string> {
 
 describe('daemon plugin host', () => {
   it('passes wasmPath and socketPath to the forked process, re-announces when ready, and stops cleanly', async () => {
-    const dir = await tempDir('kettu-daemon-plugin-host-')
+    const dir = await tempDir('yuyu-daemon-plugin-host-')
     const probeModule = path.join(dir, 'probe-plugin-host.mjs')
     const probeOut = path.join(dir, 'init.json')
     const wasmPath = path.join(dir, 'bundle with spaces', 'quickjs.wasm')
@@ -105,7 +105,7 @@ describe('daemon plugin host', () => {
   })
 
   it('loads quickjs.wasm from a bundle path with spaces and runs a plugin over the daemon socket port', async () => {
-    const dir = await tempDir('kettu-daemon-quickjs-')
+    const dir = await tempDir('yuyu-daemon-quickjs-')
     const bundleDir = path.join(dir, 'bundle with spaces')
     await mkdir(bundleDir, { recursive: true })
     const sourceWasm = createRequire(import.meta.url).resolve(

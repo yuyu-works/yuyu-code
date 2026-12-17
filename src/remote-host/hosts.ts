@@ -51,6 +51,7 @@ export function uniqueAddresses(addresses: DirectAddress[]): DirectAddress[] {
 
 export class HostStore {
   private readonly byId = new Map<string, KnownHost>()
+  private readonly staging = new Map<string, { host: KnownHost; failed: boolean }>()
 
   private constructor(
     private readonly file: JsonFile<HostsFile>,
@@ -58,6 +59,16 @@ export class HostStore {
     private readonly now: () => number,
   ) {
     for (const host of hosts) this.byId.set(host.id, host)
+    // The writer retries failed snapshots in order. Every later snapshot
+    // includes this change until an edit, removal or newer Add supersedes it.
+    file.onWrite(({ ok }) => {
+      if (!ok) return
+      for (const [id, pending] of this.staging) {
+        if (!pending.failed) continue
+        this.byId.set(id, pending.host)
+        this.staging.delete(id)
+      }
+    })
   }
 
   static async load(userDataPath: string, log: LogFn, now = Date.now): Promise<HostStore> {
@@ -93,7 +104,7 @@ export class HostStore {
 
   /**
    * Keeps a host that just welcomed this computer from a pairing, replacing the entry of the same
-   * key; null when there is no room for another.
+   * key; null if the entry was invalid or could not be kept on disk.
    */
   async add(
     host: Omit<KnownHost, 'id' | 'addedAt' | 'lastOnlineAt' | 'removed'>,
@@ -102,7 +113,7 @@ export class HostStore {
     if (!key) return null
     const id = await deviceId(key)
     const existing = this.byId.get(id)
-    if (!existing && this.byId.size >= MAX_HOSTS) return null
+    if (!existing && !this.staging.has(id) && this.snapshot().length >= MAX_HOSTS) return null
     const now = this.now()
     const displayName = host.displayName !== undefined ? host.displayName : existing?.displayName
     const added: KnownHost = {
@@ -116,22 +127,52 @@ export class HostStore {
     }
     const checked = parseKnownHost(added)
     if (!checked) return null
-    this.byId.set(id, checked)
-    this.save()
-    await this.file.flush()
-    return checked
+    return this.persistPairing(checked)
   }
 
-  /** Changes what a host's welcome or messages said; null when it is not known. */
-  update(id: string, change: Partial<Omit<KnownHost, 'id' | 'publicKey'>>): KnownHost | null {
+  private async persistPairing(host: KnownHost): Promise<KnownHost | null> {
+    if (this.file.readOnly) return null
+    const pending = { host, failed: false }
+    this.staging.set(host.id, pending)
+    this.save()
+    const written = await this.file.flushWritten()
+    if (this.staging.get(host.id) !== pending) return null
+    if (!written) {
+      pending.failed = true
+      return null
+    }
+    this.staging.delete(host.id)
+    this.byId.set(host.id, host)
+    return host
+  }
+
+  /** A repeat Add must not publish its new metadata before it is durable. */
+  async updatePairing(
+    id: string,
+    change: Partial<Omit<KnownHost, 'id' | 'publicKey'>>,
+  ): Promise<KnownHost | null> {
+    const next = this.changed(id, change)
+    return next && this.persistPairing(next)
+  }
+
+  private changed(
+    id: string,
+    change: Partial<Omit<KnownHost, 'id' | 'publicKey'>>,
+  ): KnownHost | null {
     const host = this.byId.get(id)
     if (!host) return null
-    const next = parseKnownHost({
+    return parseKnownHost({
       ...host,
       ...change,
       ...(change.addresses ? { addresses: uniqueAddresses(change.addresses) } : {}),
     })
+  }
+
+  /** Changes what a host's welcome or messages said; null when it is not known. */
+  update(id: string, change: Partial<Omit<KnownHost, 'id' | 'publicKey'>>): KnownHost | null {
+    const next = this.changed(id, change)
     if (!next) return null
+    this.staging.delete(id)
     this.byId.set(id, next)
     this.save()
     return next
@@ -143,7 +184,8 @@ export class HostStore {
   }
 
   async remove(id: string): Promise<boolean> {
-    if (!this.byId.delete(id)) return false
+    const staged = this.staging.delete(id)
+    if (!this.byId.delete(id) && !staged) return false
     this.save()
     await this.file.flush()
     return true
@@ -153,7 +195,14 @@ export class HostStore {
     return this.file.flush()
   }
 
+  private snapshot(): KnownHost[] {
+    if (!this.staging.size) return this.list()
+    const hosts = new Map(this.byId)
+    for (const [id, { host }] of this.staging) hosts.set(id, host)
+    return [...hosts.values()]
+  }
+
   private save(): void {
-    this.file.save({ version: 1, hosts: this.list() })
+    this.file.save({ version: 1, hosts: this.snapshot() })
   }
 }

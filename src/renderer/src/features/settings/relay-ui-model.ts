@@ -1,11 +1,13 @@
 // Pure UI state helpers for client official relay routing and host-side relay disable warnings.
 
+import { PRO_RELAY } from '@shared/yuyu/features'
 import type { TFunction } from 'i18next'
 import type { ClientRelayNodes, ClientRelayOfficialNode } from '@shared/remote/hosts'
 import type { RelayRegionStatus } from '@shared/remote/relay-host'
 import {
   localizedRegionName,
   parseRelayPreference,
+  regionGroupOf,
   resolveOfficialRelaySelection,
   serializeRelayPreference,
   type OfficialRelaySelection,
@@ -65,7 +67,10 @@ export function summarizeOfficialRelay(
   nodes: ClientRelayNodes,
   preference?: string,
 ): OfficialRelaySummaryInfo {
-  return resolveOfficialRelaySelection(nodes.official, preference ?? nodes.preference)
+  const available = PRO_RELAY
+    ? nodes.official
+    : nodes.official.filter((node) => regionGroupOf(node) !== 'official')
+  return resolveOfficialRelaySelection(available, preference ?? nodes.preference)
 }
 
 /** Localized label for an official relay region; never falls back to hostnames or IPs. */

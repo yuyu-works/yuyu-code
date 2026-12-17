@@ -43,8 +43,8 @@ const currentSystem = (() => {
     supported,
     unameOs: os === 'linux' ? 'Linux' : 'Darwin',
     unameArch: arch === 'arm64' ? (os === 'linux' ? 'aarch64' : 'arm64') : 'x86_64',
-    name: os && arch ? `kettu-daemon-${os}-${arch}` : '',
-    file: os && arch ? `kettu-daemon-${os}-${arch}.tar.gz` : '',
+    name: os && arch ? `yuyu-daemon-${os}-${arch}` : '',
+    file: os && arch ? `yuyu-daemon-${os}-${arch}.tar.gz` : '',
   }
 })()
 
@@ -85,7 +85,7 @@ function makeArchiveFixture(version = '0.2.0', kettuScript?: string) {
       'esac',
       '',
     ].join('\n')
-  writeFileSync(path.join(binDir, 'kettu'), script, { mode: 0o755 })
+  writeFileSync(path.join(binDir, 'yuyu'), script, { mode: 0o755 })
 
   const archivePath = path.join(root, currentSystem.file)
   const tar = spawnSync('tar', ['-czf', archivePath, '-C', pkgRoot, currentSystem.name])
@@ -168,7 +168,7 @@ describe('SSH local-relay install fallback detection and helpers (#5158)', () =>
       isRemoteDownloadFailure(
         run({
           stdout:
-            'curl: (35) OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443\nkettu install: Could not download https://download.kettu.sh/download/v0.2.0/kettu-daemon-linux-x64.tar.gz\n',
+            'curl: (35) OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443\nyuyu install: Could not download https://download.kettu.sh/download/v0.2.0/yuyu-daemon-linux-x64.tar.gz\n',
         }),
       ),
     ).toBe(true)
@@ -183,7 +183,7 @@ describe('SSH local-relay install fallback detection and helpers (#5158)', () =>
       ),
     ).toBe(true)
     expect(
-      isRemoteDownloadFailure(run({ stderr: 'kettu install: Downloading needs curl or wget' })),
+      isRemoteDownloadFailure(run({ stderr: 'yuyu install: Downloading needs curl or wget' })),
     ).toBe(true)
     expect(
       isRemoteDownloadFailure(run({ stdout: 'Failed to connect to download.kettu.sh port 443' })),
@@ -192,7 +192,7 @@ describe('SSH local-relay install fallback detection and helpers (#5158)', () =>
 
   it('does NOT trigger fallback on success, SSH failures, or non-download install errors', () => {
     expect(
-      isRemoteDownloadFailure(run({ code: 0, stdout: 'kettu install: Could not download' })),
+      isRemoteDownloadFailure(run({ code: 0, stdout: 'yuyu install: Could not download' })),
     ).toBe(false)
     expect(isRemoteDownloadFailure(run({ code: 255, stderr: 'Connection timed out' }))).toBe(false)
     expect(
@@ -200,34 +200,34 @@ describe('SSH local-relay install fallback detection and helpers (#5158)', () =>
     ).toBe(false)
     expect(
       isRemoteDownloadFailure(
-        run({ stdout: 'kettu install: The Kettu daemon does not support systems with musl' }),
+        run({ stdout: 'yuyu install: The Yuyu Code daemon does not support systems with musl' }),
       ),
     ).toBe(false)
     expect(
       isRemoteDownloadFailure(
         run({
           stdout:
-            'Installed the Kettu daemon 0.2.0\nkettu install: The daemon is installed, but its service is not set up',
+            'Installed the Yuyu Code daemon 0.2.0\nyuyu install: The daemon is installed, but its service is not set up',
         }),
       ),
     ).toBe(false)
     expect(
       isRemoteDownloadFailure(
-        run({ stdout: "kettu install: /home/u/.local/bin/kettu is not the Kettu daemon's" }),
+        run({ stdout: "yuyu install: /home/u/.local/bin/yuyu is not the Yuyu Code daemon's" }),
       ),
     ).toBe(false)
   })
 
   it('maps probed remote OS/arch (including macOS Rosetta) to package filenames', () => {
-    expect(remotePackageFile({ os: 'Linux', arch: 'x86_64' })).toBe('kettu-daemon-linux-x64.tar.gz')
+    expect(remotePackageFile({ os: 'Linux', arch: 'x86_64' })).toBe('yuyu-daemon-linux-x64.tar.gz')
     expect(remotePackageFile({ os: 'Linux', arch: 'aarch64' })).toBe(
-      'kettu-daemon-linux-arm64.tar.gz',
+      'yuyu-daemon-linux-arm64.tar.gz',
     )
     expect(remotePackageFile({ os: 'Darwin', arch: 'arm64' })).toBe(
-      'kettu-daemon-darwin-arm64.tar.gz',
+      'yuyu-daemon-darwin-arm64.tar.gz',
     )
     expect(remotePackageFile({ os: 'Darwin', arch: 'x86_64' }, true)).toBe(
-      'kettu-daemon-darwin-arm64.tar.gz',
+      'yuyu-daemon-darwin-arm64.tar.gz',
     )
     expect(remotePackageFile({ os: 'Darwin', arch: 'x86_64' }, false)).toBeNull()
     expect(remotePackageFile({ os: 'FreeBSD', arch: 'x86_64' })).toBeNull()
@@ -250,7 +250,7 @@ describe('SSH local-relay install fallback detection and helpers (#5158)', () =>
 
   it('builds a shell-portable transferArchiveCommand and validates archive names and digests', () => {
     const hash = 'a'.repeat(64)
-    const cmd = transferArchiveCommand('kettu-daemon-linux-x64.tar.gz', hash)
+    const cmd = transferArchiveCommand('yuyu-daemon-linux-x64.tar.gz', hash)
     expect(cmd.startsWith("sh -c '")).toBe(true)
     expect(cmd.endsWith("'")).toBe(true)
     const inner = cmd.slice("sh -c '".length, -1)
@@ -263,18 +263,18 @@ describe('SSH local-relay install fallback detection and helpers (#5158)', () =>
     expect(inner).toContain(hash)
 
     expect(() => transferArchiveCommand('../evil.tar.gz', hash)).toThrow()
-    expect(() => transferArchiveCommand('kettu-daemon-linux-x64.tar.gz', 'short')).toThrow()
+    expect(() => transferArchiveCommand('yuyu-daemon-linux-x64.tar.gz', 'short')).toThrow()
 
     expect(
       parseTransferredArchive(
-        'banner\nkettu-ssh archive /tmp/kettu-ssh-install.abc123/kettu-daemon-linux-x64.tar.gz\n',
+        'banner\nkettu-ssh archive /tmp/kettu-ssh-install.abc123/yuyu-daemon-linux-x64.tar.gz\n',
       ),
-    ).toBe('/tmp/kettu-ssh-install.abc123/kettu-daemon-linux-x64.tar.gz')
+    ).toBe('/tmp/kettu-ssh-install.abc123/yuyu-daemon-linux-x64.tar.gz')
     expect(
-      parseTransferredArchive('kettu-ssh archive relative/kettu-daemon-linux-x64.tar.gz\n'),
+      parseTransferredArchive('kettu-ssh archive relative/yuyu-daemon-linux-x64.tar.gz\n'),
     ).toBeNull()
     expect(
-      parseTransferredArchive('kettu-ssh archive /tmp/../etc/kettu-daemon-linux-x64.tar.gz\n'),
+      parseTransferredArchive('kettu-ssh archive /tmp/../etc/yuyu-daemon-linux-x64.tar.gz\n'),
     ).toBeNull()
     expect(
       parseTransferredArchive('kettu-ssh archive /tmp/kettu-ssh-install.abc/other.tar.gz\n'),
@@ -284,8 +284,8 @@ describe('SSH local-relay install fallback detection and helpers (#5158)', () =>
   it('constructs localArchiveInstallRun with subshell isolation and cleanup trap', () => {
     const script = localArchiveInstallRun(
       '0.2.0',
-      `${'b'.repeat(64)}  kettu-daemon-linux-x64.tar.gz\n`,
-      '/tmp/kettu-ssh-install.123/kettu-daemon-linux-x64.tar.gz',
+      `${'b'.repeat(64)}  yuyu-daemon-linux-x64.tar.gz\n`,
+      '/tmp/kettu-ssh-install.123/yuyu-daemon-linux-x64.tar.gz',
       '/tmp/kettu-ssh-install.123',
     )
     expect(script).toContain('trap cleanup_relay_dir EXIT INT TERM')
@@ -355,8 +355,8 @@ describe.skipIf(!currentSystem.supported)(
       )
       expect(ok.status).toBe(0)
       expect(ok.stdout).toContain(`Using verified local package ${currentSystem.file}`)
-      expect(ok.stdout).toContain('Installed the Kettu daemon 0.2.0')
-      expect(existsSync(path.join(fixture.home, '.local', 'bin', 'kettu'))).toBe(true)
+      expect(ok.stdout).toContain('Installed the Yuyu Code daemon 0.2.0')
+      expect(existsSync(path.join(fixture.home, '.local', 'bin', 'yuyu'))).toBe(true)
 
       // Missing KETTU_CHECKSUMS must fail cleanly.
       const noChecksums = spawnSync(
@@ -463,8 +463,8 @@ describe.skipIf(!currentSystem.supported)(
 
       expect(result).not.toBeNull()
       expect(result!.code).toBe(0)
-      expect(result!.stdout).toContain('Installed the Kettu daemon 0.2.0')
-      expect(existsSync(path.join(fixture.home, '.local', 'bin', 'kettu'))).toBe(true)
+      expect(result!.stdout).toContain('Installed the Yuyu Code daemon 0.2.0')
+      expect(existsSync(path.join(fixture.home, '.local', 'bin', 'yuyu'))).toBe(true)
 
       // Both remote temp dir and local staging dir must be completely cleaned up.
       expect(readdirSync(fixture.remoteTmp)).toEqual([])

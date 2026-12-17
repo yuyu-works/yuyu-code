@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ComputerHold } from '@shared/computer-use'
+import { portError } from '@shared/hosts-text'
 import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRunState } from '@shared/native-plugins'
 import {
   decodeOpenPayload,
@@ -1352,7 +1353,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
 const REAL_RD_BIN = process.env.KETTU_RD_BIN?.trim() || ''
 const describeRealBinary = REAL_RD_BIN && existsSync(REAL_RD_BIN) ? describe : describe.skip
 
-describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desktop binary', () => {
+describeRealBinary('Remote Desktop cross-repo E2E against real yuyu-remote-desktop binary', () => {
   it('completes v4 handshake, Stream Bus v1, H.264 Data Lane + JPEG RPC streaming, takeOver, input, and clean stop', async () => {
     const socketDir = await makeTempDir()
     const realBridge = new LocalRemoteDesktopPluginBridge({
@@ -1552,8 +1553,10 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       await realBridge.dispose()
     }
   }, 20_000)
+})
 
-  it('rejects rd/video and rd/control Data Lane requests arriving over any official relay (primary or regional)', async () => {
+describe('Remote Desktop Data Lane', () => {
+  it('rejects rd/video and rd/control on main and community relays', async () => {
     const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
     const service = new RemoteDesktopHostService({
       supported: true,
@@ -1577,12 +1580,13 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       account: null,
     }
 
-    const officialCases = [
+    const blockedCases = [
       { acceptVia: 'main-relay' as const, viaMainRelay: true, viaOfficialRelay: true },
-      { acceptVia: 'official-relay' as const, viaMainRelay: false, viaOfficialRelay: true },
+      { acceptVia: 'community-relay' as const, viaMainRelay: false, viaOfficialRelay: true },
+      { acceptVia: undefined, viaMainRelay: false, viaOfficialRelay: true },
     ]
 
-    for (const c of officialCases) {
+    for (const c of blockedCases) {
       for (const channel of [
         REMOTE_DESKTOP_VIDEO_CHANNEL,
         REMOTE_DESKTOP_CONTROL_CHANNEL,
@@ -1604,10 +1608,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
             rejected = err
           },
         })
-        expect(rejected).toMatchObject({
-          code: 'restricted',
-          key: 'remoteDesktop.officialRelayRestricted',
-        })
+        expect(rejected).toEqual(portError('restricted', 'remoteDesktop.officialRelayRestricted'))
       }
     }
 
@@ -1724,6 +1725,29 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       },
     })
 
+    const handle = bridge.viewerHandles.get('rd_p2p_1')!
+    expect(handle).toBeDefined()
+    expect(handle.sentControls[0]).toMatchObject({ type: 'session.start', localCursor: true })
+
+    // A plugin can send the decoder configuration before the viewer opens its video lane.
+    const emitRaw = (kind: 'config' | 'key' | 'delta', seq: number): void => {
+      handle.emitVideo(
+        encodeRemoteDesktopVideoFrame({
+          kind,
+          displayIndex: 0,
+          cursorIncluded: false,
+          hardwareEncoded: true,
+          seq,
+          timestampUs: seq * 16_667,
+          width: 1920,
+          height: 1080,
+          payload: new Uint8Array([0xaa, seq]),
+        }),
+      )
+    }
+
+    emitRaw('config', 0)
+
     await router.dispatch({
       streamId: 2,
       device,
@@ -1741,11 +1765,10 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       },
     })
 
-    await new Promise((r) => setTimeout(r, 15))
-
-    const handle = bridge.viewerHandles.get('rd_p2p_1')!
-    expect(handle).toBeDefined()
-    expect(handle.sentControls[0]).toMatchObject({ type: 'session.start', localCursor: true })
+    expect(decodeRemoteDesktopVideoFrame(vidMock.written[0])).toMatchObject({
+      kind: 'config',
+      seq: 0,
+    })
 
     // Verify viewer control -> plugin forwarding (video.ack, session.setLocalCursor, session.ping).
     ctrlMock.pushInbound(
@@ -1817,28 +1840,10 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       ),
     ).toBe(true)
 
-    // Raw binary video packets flow end-to-end without base64, and SCTP overflow drops whole delta cleanly.
-    const emitRaw = (kind: 'config' | 'key' | 'delta', seq: number): void => {
-      handle.emitVideo(
-        encodeRemoteDesktopVideoFrame({
-          kind,
-          displayIndex: 0,
-          cursorIncluded: false,
-          hardwareEncoded: true,
-          seq,
-          timestampUs: seq * 16_667,
-          width: 1920,
-          height: 1080,
-          payload: new Uint8Array([0xaa, seq]),
-        }),
-      )
-    }
-
-    emitRaw('config', 0)
     emitRaw('key', 1)
     emitRaw('delta', 2)
 
-    // Simulate SCTP backpressure overflow: delta 3 is dropped cleanly and requests IDR once, then key 4 resumes.
+    // Backpressure drops deltas 3 and 4. Replay the cached avcC before resuming at key 5.
     sctpBuffered = REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES + 1
     emitRaw('delta', 3)
     sctpBuffered = 0
@@ -1856,11 +1861,46 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       ['config', 0],
       ['key', 1],
       ['delta', 2],
+      ['config', 0],
       ['key', 5],
     ])
 
     offLane()
     await service.dispose()
+  })
+
+  it('closes the standalone viewer if its control port disconnects while opening', async () => {
+    const bridge = new MockPluginBridge()
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      bridge,
+    })
+    let disconnect: () => void = () => {}
+    const send = vi.fn()
+    try {
+      service.connectDataLanePort(
+        { deviceId: 'early-close', deviceName: 'Viewer', via: 'p2p', role: 'owner' },
+        REMOTE_DESKTOP_CONTROL_CHANNEL,
+        { viewerId: 'rd_early_close', mode: 'view' },
+        {
+          send,
+          onMessage: () => {},
+          onClose: (fn) => {
+            disconnect = fn
+          },
+          close: () => {},
+        },
+      )
+      disconnect()
+      await vi.waitFor(() => expect(bridge.viewerHandles.has('rd_early_close')).toBe(true))
+      expect(bridge.disconnectAllCalls).toBe(1)
+      expect(send).not.toHaveBeenCalled()
+    } finally {
+      await service.dispose()
+    }
   })
 
   it('forwards transportHint in session.start on both legacy RPC and binary Data Lane paths', async () => {
@@ -1913,19 +1953,20 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       pair.client.close()
     }
 
-    // 2. Binary Data Lane paths via DataLaneRouter: direct, p2p (acceptVia), and own-relay.
+    // 2. Binary Data Lane paths via DataLaneRouter, including the paid relay tier.
     const router = new DataLaneRouter()
     const offLane = service.registerDataLane(router)
 
     const laneCases: Array<{
       viewerId: string
       via: 'direct' | 'relay'
-      acceptVia?: 'p2p'
+      acceptVia?: 'p2p' | 'official-relay'
       expected: 'direct' | 'p2p' | 'relay'
     }> = [
       { viewerId: 'rd_lane_direct', via: 'direct', expected: 'direct' },
       { viewerId: 'rd_lane_p2p', via: 'direct', acceptVia: 'p2p', expected: 'p2p' },
       { viewerId: 'rd_lane_relay', via: 'relay', expected: 'relay' },
+      { viewerId: 'rd_paid', via: 'relay', acceptVia: 'official-relay', expected: 'relay' },
     ]
 
     for (const [idx, tc] of laneCases.entries()) {
@@ -1969,7 +2010,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
         via: tc.via,
         ...(tc.acceptVia ? { acceptVia: tc.acceptVia } : {}),
         viaMainRelay: false,
-        viaOfficialRelay: false,
+        viaOfficialRelay: tc.acceptVia === 'official-relay',
         target,
         meta: { viewerId: tc.viewerId, mode: 'view', quality: 'auto' },
         initWindow: 262_144,
@@ -1992,11 +2033,11 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
     }
 
     // 3. Cross-process binary Data Lane port bridge (`connectDataLanePort`).
-    const lanePortAcks: unknown[] = []
+    const lanePortMessages: unknown[] = []
     let closeLanePort: (() => void) | null = null
     const bridgePort: PortChannel<import('./host-service').RemoteDesktopLanePortMessage> = {
       send: (msg) => {
-        if (msg.type === 'lane.ack') lanePortAcks.push(msg)
+        lanePortMessages.push(msg)
       },
       onMessage: () => {},
       onClose: (cb) => {
@@ -2013,7 +2054,10 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
       bridgePort,
     )
     await new Promise((r) => setTimeout(r, 15))
-    expect(lanePortAcks).toEqual([{ type: 'lane.ack', ok: true }])
+    expect(lanePortMessages.slice(0, 2)).toEqual([
+      { type: 'lane.ack', ok: true },
+      { type: 'lane.data', data: expect.any(Uint8Array) },
+    ])
     expect(bridge.viewerHandles.get('rd_port_p2p')!.sentControls[0]).toMatchObject({
       type: 'session.start',
       viewerId: 'rd_port_p2p',

@@ -41,8 +41,8 @@ function signatureFile(file: Buffer, key: KeyObject, name = NAME): Buffer {
 const LIST = {
   serial: 3,
   sources: [
-    { id: 'kettu', url: 'https://download.kettu.sh' },
-    { id: 'github', url: 'https://github.com/KettuAI/Kettu/releases' },
+    { id: 'kettu', url: 'https://yuyu-code-download.anzhiyu.com' },
+    { id: 'github', url: 'https://github.com/yuyu-works/yuyu-code/releases' },
   ],
   connectTimeoutSeconds: 10,
   stallSeconds: 15,
@@ -169,19 +169,22 @@ describe('the source list', () => {
     const first = read({
       ...LIST,
       sources: [
-        { id: 'gh', url: 'https://github.com/KettuAI/Kettu/releases' },
-        { id: 'kettu', url: 'https://download.kettu.sh' },
+        { id: 'gh', url: 'https://github.com/yuyu-works/yuyu-code/releases' },
+        { id: 'kettu', url: 'https://yuyu-code-download.anzhiyu.com' },
         { id: 'vps', url: 'https://mirror.example.com/kettu' },
       ],
     })
     expect(first.ok && first.list.sources).toEqual([
-      { id: 'kettu', url: 'https://download.kettu.sh' },
+      { id: 'kettu', url: 'https://yuyu-code-download.anzhiyu.com' },
       { id: 'vps', url: 'https://mirror.example.com/kettu' },
       GITHUB_SOURCE,
     ])
-    const without = read({ ...LIST, sources: [{ id: 'kettu', url: 'https://download.kettu.sh' }] })
+    const without = read({
+      ...LIST,
+      sources: [{ id: 'kettu', url: 'https://yuyu-code-download.anzhiyu.com' }],
+    })
     expect(without.ok && without.list.sources).toEqual([
-      { id: 'kettu', url: 'https://download.kettu.sh' },
+      { id: 'kettu', url: 'https://yuyu-code-download.anzhiyu.com' },
       GITHUB_SOURCE,
     ])
     expect(withGitHubLast([])).toEqual([GITHUB_SOURCE])
@@ -190,17 +193,17 @@ describe('the source list', () => {
 
   it('takes only https sources without a query, fragment, credentials or trailing slash', () => {
     for (const url of [
-      'http://download.kettu.sh',
-      'https://download.kettu.sh/',
-      'https://download.kettu.sh?from=app',
-      'https://download.kettu.sh#latest',
-      'https://user:secret@download.kettu.sh',
-      'https://user@download.kettu.sh',
-      'ftp://download.kettu.sh',
-      'https://download.kettu.sh/a b',
-      ' https://download.kettu.sh',
-      'https:\\\\download.kettu.sh',
-      'download.kettu.sh',
+      'http://yuyu-code-download.anzhiyu.com',
+      'https://yuyu-code-download.anzhiyu.com/',
+      'https://yuyu-code-download.anzhiyu.com?from=app',
+      'https://yuyu-code-download.anzhiyu.com#latest',
+      'https://user:secret@yuyu-code-download.anzhiyu.com',
+      'https://user@yuyu-code-download.anzhiyu.com',
+      'ftp://yuyu-code-download.anzhiyu.com',
+      'https://yuyu-code-download.anzhiyu.com/a b',
+      ' https://yuyu-code-download.anzhiyu.com',
+      'https:\\\\yuyu-code-download.anzhiyu.com',
+      'yuyu-code-download.anzhiyu.com',
       '',
       42,
     ]) {
@@ -218,7 +221,9 @@ describe('the source list', () => {
     expect(read({ ...LIST, sources: nine }).ok).toBe(false)
     expect(read({ ...LIST, sources: nine.slice(0, 8) }).ok).toBe(true)
     for (const id of ['Kettu', 'kettu_1', '', 'a'.repeat(33), 7, undefined]) {
-      expect(read({ ...LIST, sources: [{ id, url: 'https://download.kettu.sh' }] }).ok).toBe(false)
+      expect(
+        read({ ...LIST, sources: [{ id, url: 'https://yuyu-code-download.anzhiyu.com' }] }).ok,
+      ).toBe(false)
     }
     expect(read({ ...LIST, sources: 'kettu' }).ok).toBe(false)
   })
@@ -238,11 +243,11 @@ describe('the source list', () => {
     const result = read({
       ...LIST,
       region: 'CN',
-      sources: [{ id: 'kettu', url: 'https://download.kettu.sh', weight: 2 }],
+      sources: [{ id: 'kettu', url: 'https://yuyu-code-download.anzhiyu.com', weight: 2 }],
     })
     expect(result.ok && result.list.sources[0]).toEqual({
       id: 'kettu',
-      url: 'https://download.kettu.sh',
+      url: 'https://yuyu-code-download.anzhiyu.com',
     })
   })
 

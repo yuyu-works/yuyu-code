@@ -332,7 +332,7 @@ export function useCommunityLine(id: string, installed: string | null): string |
 }
 
 /** The agents that may get Kettu's tools, those turned off, and the switch that changes one. */
-export function useKettuSwitches() {
+export function useYuyuSwitches() {
   const { useAgentsStore, useSettingsStore } = useHostScope()
   const agents = useAgentsStore(useShallow((s) => usableAgents(s.order, s.byId)))
   const off = useSettingsStore((s) => s.settings.mcp.kettu.off)

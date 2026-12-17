@@ -1,7 +1,8 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { HOST_METHODS, type AgentsApi, type HostEvent } from '@shared/agent-host'
+import type { AddConfirmation } from '@shared/remote/hosts'
 import type { GrantedAttachment } from '@shared/attachments'
-import type { AppCommand, KettuApi, QuitRequest } from '@shared/ipc'
+import type { AppCommand, YuyuApi, QuitRequest } from '@shared/ipc'
 import { isLocale, type Locale } from '@shared/locale'
 import { TERMINAL_METHODS, type TerminalEvent, type TerminalsApi } from '@shared/terminal-host'
 import { DEVICE_METHODS, type DeviceEvent } from '@shared/device-host'
@@ -262,6 +263,16 @@ const onRemotePairing = subscribe('remote:pairing')
 const onRemoteDiscovery = subscribe('remote:discovery')
 const onRemoteOffer = subscribe('remote:offer')
 const onHostsChanged = subscribe('hosts:changed')
+const addListeners = new Set<(request: AddConfirmation) => void>()
+ipcRenderer.on('hosts:confirm-add', (_, request: AddConfirmation) => {
+  if (!addListeners.size) {
+    void invoke('hosts:answer-add', { approvalId: request.approvalId, approve: false }).catch(
+      () => {},
+    )
+    return
+  }
+  for (const listener of addListeners) listener(request)
+})
 const onHostPairing = subscribe('hosts:pairing')
 const onBrowserState = subscribe('browser:state')
 const onBrowserExternalState = subscribe('browser:external-state')
@@ -289,7 +300,7 @@ async function fromFiles(files: File[]): Promise<(GrantedAttachment | null)[]> {
   return paths.map((path) => (path === '' ? null : (granted[next++] ?? null)))
 }
 
-const api: KettuApi = {
+const api: YuyuApi = {
   platform: process.platform,
   client: 'desktop',
   hostPlatform: () => process.platform,
@@ -442,9 +453,21 @@ const api: KettuApi = {
   },
   hosts: {
     status: () => invoke('hosts:status'),
-    pair: (link, hostId) => invoke('hosts:pair', link, hostId ?? null),
+    onConfirmAdd: (listener) => {
+      addListeners.add(listener)
+      return () => {
+        addListeners.delete(listener)
+      }
+    },
+    answerAdd: (answer) => invoke('hosts:answer-add', answer),
+    answerReapproval: (answer) => invoke('hosts:answer-reapproval', answer),
+    pair: (link, hostId, redemptionId) =>
+      redemptionId === undefined
+        ? invoke('hosts:pair', link, hostId ?? null)
+        : invoke('hosts:pair-redeemed', link, hostId ?? null, redemptionId),
     sshConfig: () => invoke('hosts:ssh-config'),
-    addSsh: (address) => invoke('hosts:add-ssh', address),
+    addSsh: (address, source) =>
+      invoke(source === 'batch' ? 'hosts:add-ssh-queued' : 'hosts:add-ssh', address),
     chooseKeyFile: () => invoke('hosts:choose-key-file'),
     closePairing: (pairId) => invoke('hosts:pair-close', pairId),
     discover: () => invoke('hosts:discover'),
@@ -839,13 +862,13 @@ const api: KettuApi = {
     restart: () => invoke('device-host:restart'),
     onOpened: onDeviceOpened,
     saveCapture: (device, kind, data) => invoke('devices:save-capture', device, kind, data),
-  } as KettuApi['devices'],
+  } as YuyuApi['devices'],
   remoteDesktop: {
     request: (method, params) => remoteDesktop.request(method, params),
     onEvent: (listener) => remoteDesktop.onEvent(listener),
     onConnection: (listener) => remoteDesktop.onConnection(listener),
     openBinaryViewer: (hostId, params) => openRemoteDesktopBinaryViewer(hostId, params),
-  } as KettuApi['remoteDesktop'],
+  } as YuyuApi['remoteDesktop'],
 }
 
 contextBridge.exposeInMainWorld('kettu', api)

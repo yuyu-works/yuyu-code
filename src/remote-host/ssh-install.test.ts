@@ -22,10 +22,10 @@ import { installRun, verifiedInstallRun } from './ssh'
 const release = keyPair()
 const stranger = keyPair()
 
-const DOWNLOADS = 'https://download.kettu.sh'
-const GITHUB = 'https://github.com/KettuAI/Kettu/releases'
+const DOWNLOADS = 'https://yuyu-code-download.anzhiyu.com'
+const GITHUB = 'https://github.com/yuyu-works/yuyu-code/releases'
 
-const SUMS = `${'c'.repeat(64)}  kettu-daemon-linux-x64.tar.gz\n`
+const SUMS = `${'c'.repeat(64)}  yuyu-daemon-linux-x64.tar.gz\n`
 const signed = (key = release.privateKey) =>
   signedFiles('0.2.0', { [INSTALL_SCRIPT]: '#!/bin/sh\n', [CHECKSUMS]: SUMS }, key)
 const place = (files: Record<string, string>): TestPlace => ({ latest: '0.2.0', files })
@@ -102,7 +102,7 @@ const system = (() => {
     arch !== null &&
     // The script refuses Intel Macs.
     !(os === 'darwin' && arch === 'x64')
-  return { supported, name: `kettu-daemon-${os}-${arch}` }
+  return { supported, name: `yuyu-daemon-${os}-${arch}` }
 })()
 
 const folders: string[] = []
@@ -126,7 +126,7 @@ function setup(
   mkdirSync(home)
   const source = path.join(root, 'package', system.name, 'bin')
   mkdirSync(source, { recursive: true })
-  writeFileSync(path.join(source, 'kettu'), kettuScript, { mode: 0o755 })
+  writeFileSync(path.join(source, 'yuyu'), kettuScript, { mode: 0o755 })
   const folder = path.join(root, 'releases', 'download', `v${version}`)
   mkdirSync(folder, { recursive: true })
   const file = `${system.name}.tar.gz`
@@ -141,37 +141,37 @@ function setup(
   const hash = createHash('sha256')
     .update(spawnSync('cat', [path.join(folder, file)], { maxBuffer: 1 << 26 }).stdout)
     .digest('hex')
-  if (sums) writeFileSync(path.join(folder, 'kettu-daemon-sha256sums.txt'), sums(hash))
+  if (sums) writeFileSync(path.join(folder, 'yuyu-daemon-sha256sums.txt'), sums(hash))
   return {
     root,
     home,
     hash,
     file,
     releases: `file://${path.join(root, 'releases')}`,
-    versionsDir: path.join(home, '.local', 'share', 'kettu', 'versions'),
-    linkPath: path.join(home, '.local', 'bin', 'kettu'),
-    linked: () => existsSync(path.join(home, '.local', 'bin', 'kettu')),
+    versionsDir: path.join(home, '.local', 'share', 'yuyu-code', 'versions'),
+    linkPath: path.join(home, '.local', 'bin', 'yuyu'),
+    linked: () => existsSync(path.join(home, '.local', 'bin', 'yuyu')),
   }
 }
 
-/** Places an already-installed Kettu version under `home` and links `~/.local/bin/kettu` to it. */
+/** Places an already-installed Yuyu Code version under `home` and links `~/.local/bin/yuyu` to it. */
 function installPrevious(
   home: string,
   version: string,
   script: string,
   extraVersions: string[] = [],
 ) {
-  const versionsDir = path.join(home, '.local', 'share', 'kettu', 'versions')
+  const versionsDir = path.join(home, '.local', 'share', 'yuyu-code', 'versions')
   for (const extra of extraVersions) {
     mkdirSync(path.join(versionsDir, extra, 'bin'), { recursive: true })
   }
   const prevBin = path.join(versionsDir, version, 'bin')
   mkdirSync(prevBin, { recursive: true })
-  const prevExe = path.join(prevBin, 'kettu')
+  const prevExe = path.join(prevBin, 'yuyu')
   writeFileSync(prevExe, script, { mode: 0o755 })
   const binDir = path.join(home, '.local', 'bin')
   mkdirSync(binDir, { recursive: true })
-  symlinkSync(prevExe, path.join(binDir, 'kettu'))
+  symlinkSync(prevExe, path.join(binDir, 'yuyu'))
   return { prevExe }
 }
 
@@ -192,7 +192,7 @@ describe.skipIf(!system.supported)('the install script with checksums given', ()
     const script = installRun('0.2.0', given, { [RELEASES_ENV]: t.releases })
     const run = sh(script, [], t.home, {})
     expect(run.status).toBe(0)
-    expect(run.stdout).toContain('Installed the Kettu daemon 0.2.0')
+    expect(run.stdout).toContain('Installed the Yuyu Code daemon 0.2.0')
     expect(t.linked()).toBe(true)
   })
 
@@ -226,7 +226,7 @@ describe.skipIf(!system.supported)('the install script with checksums given', ()
     })
     expect(run.status).toBe(0)
     expect(run.stdout).toContain(`Using verified local package ${t.file}`)
-    expect(run.stdout).toContain('Installed the Kettu daemon 0.2.0')
+    expect(run.stdout).toContain('Installed the Yuyu Code daemon 0.2.0')
     expect(t.linked()).toBe(true)
   })
 
@@ -244,8 +244,8 @@ describe.skipIf(!system.supported)('the install script with checksums given', ()
       })
       expect(run.status).toBe(0)
       expect(run.stderr).toContain('falling back to download')
-      expect(run.stdout).toContain('Installed the Kettu daemon 0.2.0')
-      expect(existsSync(path.join(home, '.local', 'bin', 'kettu'))).toBe(true)
+      expect(run.stdout).toContain('Installed the Yuyu Code daemon 0.2.0')
+      expect(existsSync(path.join(home, '.local', 'bin', 'yuyu'))).toBe(true)
     }
   })
 
@@ -287,8 +287,8 @@ describe.skipIf(!system.supported)('the install script rollback when service ins
       '#!/bin/sh',
       'case $1 in',
       '  --version) echo 0.2.0 ;;',
-      "  status) echo 'Kettu daemon 0.1.37 is running in the foreground (pid 42)' ;;",
-      "  service) echo 'kettu: A Kettu daemon runs in the foreground on this data folder (pid 42)' >&2; exit 1 ;;",
+      "  status) echo 'Yuyu Code daemon 0.1.37 is running in the foreground (pid 42)' ;;",
+      "  service) echo 'yuyu: A Yuyu Code daemon runs in the foreground on this data folder (pid 42)' >&2; exit 1 ;;",
       'esac',
       '',
     ].join('\n')
@@ -296,7 +296,7 @@ describe.skipIf(!system.supported)('the install script rollback when service ins
       '#!/bin/sh',
       'case $1 in',
       '  --version) echo 0.1.37 ;;',
-      "  status) echo 'Kettu daemon 0.1.37 is running in the foreground (pid 42)' ;;",
+      "  status) echo 'Yuyu Code daemon 0.1.37 is running in the foreground (pid 42)' ;;",
       'esac',
       '',
     ].join('\n')
@@ -317,7 +317,7 @@ describe.skipIf(!system.supported)('the install script rollback when service ins
       '#!/bin/sh',
       'case $1 in',
       '  --version) echo 0.2.0 ;;',
-      "  status) echo 'Kettu daemon 0.2.0 is running as a service (pid 42)' ;;",
+      "  status) echo 'Yuyu Code daemon 0.2.0 is running as a service (pid 42)' ;;",
       '  service) exit 1 ;;',
       'esac',
       '',
@@ -327,7 +327,7 @@ describe.skipIf(!system.supported)('the install script rollback when service ins
       '# original-0.2.0',
       'case $1 in',
       '  --version) echo 0.2.0 ;;',
-      "  status) echo 'Kettu daemon 0.2.0 is running as a service (pid 42)' ;;",
+      "  status) echo 'Yuyu Code daemon 0.2.0 is running as a service (pid 42)' ;;",
       'esac',
       '',
     ].join('\n')
@@ -347,8 +347,8 @@ describe.skipIf(!system.supported)('the install script rollback when service ins
       '#!/bin/sh',
       'case $1 in',
       '  --version) echo 0.2.0 ;;',
-      "  status) echo 'Kettu daemon 0.2.0 is running as a service (pid 99)' ;;",
-      "  service) echo 'kettu: loginctl enable-linger failed' >&2; exit 1 ;;",
+      "  status) echo 'Yuyu Code daemon 0.2.0 is running as a service (pid 99)' ;;",
+      "  service) echo 'yuyu: loginctl enable-linger failed' >&2; exit 1 ;;",
       'esac',
       '',
     ].join('\n')
@@ -356,7 +356,7 @@ describe.skipIf(!system.supported)('the install script rollback when service ins
       '#!/bin/sh',
       'case $1 in',
       '  --version) echo 0.1.37 ;;',
-      "  status) echo 'Kettu daemon 0.1.37 is running as a service (pid 42)' ;;",
+      "  status) echo 'Yuyu Code daemon 0.1.37 is running as a service (pid 42)' ;;",
       'esac',
       '',
     ].join('\n')
@@ -367,7 +367,7 @@ describe.skipIf(!system.supported)('the install script rollback when service ins
 
     expect(run.status).toBe(1)
     expect(run.stdout).toContain('service setup reported a warning')
-    expect(readlinkSync(t.linkPath)).toBe(path.join(t.versionsDir, '0.2.0', 'bin', 'kettu'))
+    expect(readlinkSync(t.linkPath)).toBe(path.join(t.versionsDir, '0.2.0', 'bin', 'yuyu'))
     expect(existsSync(path.join(t.versionsDir, '0.2.0'))).toBe(true)
   })
 
@@ -378,7 +378,7 @@ describe.skipIf(!system.supported)('the install script rollback when service ins
         '#!/bin/sh',
         'case $1 in',
         '  --version) echo 0.2.0 ;;',
-        "  status) echo 'Kettu daemon is not running'; exit 3 ;;",
+        "  status) echo 'Yuyu Code daemon is not running'; exit 3 ;;",
         '  service) exit 1 ;;',
         'esac',
         '',
@@ -389,7 +389,7 @@ describe.skipIf(!system.supported)('the install script rollback when service ins
       '#!/bin/sh',
       'case $1 in',
       '  --version) echo 0.1.37 ;;',
-      "  status) echo 'Kettu daemon 0.1.37 is running as a service (pid 42)' ;;",
+      "  status) echo 'Yuyu Code daemon 0.1.37 is running as a service (pid 42)' ;;",
       `  service) printf '%s\\n' "$*" > '${restoredFlag}' ;;`,
       'esac',
       '',

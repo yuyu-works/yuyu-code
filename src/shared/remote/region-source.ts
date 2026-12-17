@@ -4,6 +4,7 @@
 // regions each host is signed in to with the host's leg, ranked by the whole path. Shared by the
 // remote host, the web client and their tests; the caller brings the network.
 
+import { PRO_RELAY } from '@shared/yuyu/features'
 import { PathTimes } from './paths'
 import { pingPath, regionsPath, type RelayRegion } from './relay'
 import {
@@ -17,6 +18,7 @@ import {
   fastestRegions,
   parseSignedRegionList,
   rankRegions,
+  regionGroupOf,
   serializeRelayPreference,
   verifyRegionList,
   type HostLegRegion,
@@ -108,8 +110,7 @@ export class RegionSource {
     this.serial.take(saved.serial)
     const list = await verifyRegionList(saved.signed, this.main, this.options.keys)
     if (!list || list.serial < this.serial.current || this.list) return
-    this.recordVerified(list)
-    this.list = list
+    this.list = this.recordVerified(list)
     this.signed = saved.signed
     this.etag = saved.etag
   }
@@ -149,18 +150,22 @@ export class RegionSource {
   async verify(value: unknown): Promise<RegionList | null> {
     const list = await verifyRegionList(value, this.main, this.options.keys)
     if (!list || !this.serial.take(list.serial)) return null
-    this.recordVerified(list)
     if (this.list && list.serial > this.list.serial) this.failed()
-    return list
+    return this.recordVerified(list)
   }
 
-  /** Records regions from an already-verified official signed list for metadata lookup. */
-  recordVerified(list: RegionList): void {
+  /** Remember all verified tiers to reject stale endpoints, and return only usable regions. */
+  recordVerified(list: RegionList): RegionList {
     for (const region of list.regions) {
       const previous = this.known.get(region.url)
       if (!previous || list.serial >= previous.serial) {
         this.known.set(region.url, { region, serial: list.serial })
       }
+    }
+    if (PRO_RELAY) return list
+    return {
+      ...list,
+      regions: list.regions.filter((region) => regionGroupOf(region) !== 'official'),
     }
   }
 
@@ -238,8 +243,7 @@ export class RegionSource {
     }
     const same =
       this.signed?.payload === signed.payload && this.signed.signature === signed.signature
-    this.recordVerified(list)
-    this.list = list
+    this.list = this.recordVerified(list)
     this.signed = signed
     // Keep main's ETag on primary fetches; clear stale ETag when updated from a fallback node.
     const nextEtag = isMain ? answer.etag : same ? this.etag : null

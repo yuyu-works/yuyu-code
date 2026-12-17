@@ -3,6 +3,7 @@
 // reaching minActiveMinutes, never steals focus, supports inline issue submission with logs, and
 // auto-closes after recording feedback.
 
+import { ACCOUNT_POINTS } from '@shared/yuyu/features'
 import { useEffect, useRef, useState } from 'react'
 import { Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -168,16 +169,18 @@ export function BetaVerifyCard() {
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.25 text-[12.5px] leading-snug font-semibold text-(--shell-ink)">
                 <span>{t('updates:beta.cardThanksTitle')}</span>
-                <span className="inline-flex h-4.5 items-center rounded-full bg-subtle px-1.75 text-[10.5px] leading-none font-medium text-secondary">
-                  {t('updates:beta.pendingSettlement')}
-                </span>
+                {ACCOUNT_POINTS && (
+                  <span className="inline-flex h-4.5 items-center rounded-full bg-subtle px-1.75 text-[10.5px] leading-none font-medium text-secondary">
+                    {t('updates:beta.pendingSettlement')}
+                  </span>
+                )}
               </div>
               <p className="mt-0.5 text-[11.5px] leading-snug text-(--shell-muted)">
                 {thanksMeta?.verdict === 'block'
-                  ? thanksMeta.points > 0
+                  ? ACCOUNT_POINTS && thanksMeta.points > 0
                     ? t('updates:beta.cardThanksBlockedPoints', { points: thanksMeta.points })
                     : t('updates:beta.cardThanksBlocked')
-                  : (thanksMeta?.points ?? 0) > 0
+                  : ACCOUNT_POINTS && (thanksMeta?.points ?? 0) > 0
                     ? t('updates:beta.cardThanksApprovedPoints', {
                         points: thanksMeta?.points ?? approvePoints,
                       })
@@ -257,7 +260,7 @@ export function BetaVerifyCard() {
                 </div>
                 <p className="mt-0.5 text-[11.5px] leading-snug text-(--shell-muted)">
                   {t('updates:beta.cardMetaPrefix', { minutes: activeMinutes })}
-                  {maxPoints > 0 && (
+                  {ACCOUNT_POINTS && maxPoints > 0 && (
                     <>
                       {' · '}
                       {t('updates:beta.cardMetaPointsPrefix')}

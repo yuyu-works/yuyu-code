@@ -49,7 +49,7 @@ import {
   weekdayLabel,
   windowLabel,
 } from './format'
-import { t } from './i18n'
+import { panelI18n, t } from './i18n'
 import { Mark, TrayColorDot, TrayDot } from './mark'
 import {
   buildTrayUsageView,
@@ -68,6 +68,7 @@ import {
 } from './model'
 import { ControllerContext, PanelApiContext, useTip } from './context'
 import { useTrayStore } from './store'
+import { productName } from '@shared/yuyu/brand-text'
 
 const cx = (...parts: (string | false | null | undefined)[]): string =>
   parts.filter(Boolean).join(' ')
@@ -154,7 +155,7 @@ function NewSessionWidget({ size, editing }: { size: TrayWidgetSize; editing: bo
   )
 }
 
-function OpenKettuWidget({ size, editing }: { size: TrayWidgetSize; editing: boolean }) {
+function OpenYuyuWidget({ size, editing }: { size: TrayWidgetSize; editing: boolean }) {
   const api = useContext(PanelApiContext)!
   const onClick = () => {
     if (!editing) api.tray.open({ kind: 'app' })
@@ -165,7 +166,7 @@ function OpenKettuWidget({ size, editing }: { size: TrayWidgetSize; editing: boo
         <span className="tray-sw-icon">
           <Glyph icon={ComputerIcon} size={16} />
         </span>
-        <span className="tray-mini-label">Kettu</span>
+        <span className="tray-mini-label">{productName(panelI18n.language)}</span>
       </button>
     )
   }
@@ -1419,7 +1420,7 @@ export function TrayWidgetView({
     case 'new-session':
       return <NewSessionWidget size={item.size} editing={editing} />
     case 'open-kettu':
-      return <OpenKettuWidget size={item.size} editing={editing} />
+      return <OpenYuyuWidget size={item.size} editing={editing} />
     case 'pages':
       return <QuickPagesWidget editing={editing} />
     case 'remote':

@@ -305,6 +305,7 @@ import { MAX_WORKTREE_COPY_PATHS, MAX_WORKTREE_REPOSITORIES } from './storage'
 import { checkIncludeEntry } from './worktrees/copy'
 import { branchFromTemplate, checkWorktreeBranch } from './worktrees/names'
 import { SHEET_LIMITS, type SheetResults } from '@shared/artifact-sheet'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import {
   validateApiKeyValue,
   validateProviderCreate,
@@ -2513,7 +2514,7 @@ function marketServerId(o: Fields): string {
     !/^manual:[0-9a-f-]{36}$/.test(id) &&
     !(id.startsWith('kettu:') && LISTING_ID.test(id.slice('kettu:'.length)))
   ) {
-    throw invalidParams('serverId is not a server Kettu keeps')
+    throw invalidParams(`serverId is not a server ${PRODUCT_NAME} keeps`)
   }
   return id
 }
@@ -2561,7 +2562,8 @@ function probeHeaders(raw: unknown): { name: string; value: string }[] {
 /** A listing of the Kettu Marketplace, by its opaque id. */
 function listingId(o: Fields): string {
   const id = string(o, 'id', ID_CHARS)
-  if (!LISTING_ID.test(id)) throw invalidParams('id is not a listing of the Kettu Marketplace')
+  if (!LISTING_ID.test(id))
+    throw invalidParams(`id is not a listing of the ${PRODUCT_NAME} Marketplace`)
   return id
 }
 
@@ -5225,6 +5227,17 @@ export function createValidators(platform: Platform): Validators {
           : {
               sourceHostId: o.sourceHostId === null ? null : string(o, 'sourceHostId', ID_CHARS),
             }),
+      }
+    },
+    'bots.workRetry': (params) => {
+      const o = fields(params)
+      const action = o.action
+      if (action !== 'check' && action !== 'begin' && action !== 'rollback')
+        throw invalidParams('Invalid work retry action')
+      return {
+        sessionId: sessionId(o),
+        action,
+        ...(action === 'check' ? {} : { attempt: string(o, 'attempt', ID_CHARS) }),
       }
     },
     'bots.retryPending': (params) => ({ requestId: string(fields(params), 'requestId', ID_CHARS) }),

@@ -1,4 +1,4 @@
 interface ImportMetaEnv {
-  /** Set by the release workflow: `install` or `link`. */
+  /** Optional build-time override for the update mode (`install` or `link`). */
   readonly MAIN_VITE_UPDATE_MODE?: string
 }

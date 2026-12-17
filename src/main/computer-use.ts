@@ -14,6 +14,7 @@ import type {
   ComputerUseStatus,
 } from '@shared/computer-use'
 import { probeFullDiskAccess } from '../agent-host/file-access/probe'
+import { APP_ID } from '@shared/yuyu/brand'
 
 const execFileAsync = promisify(execFile)
 
@@ -78,7 +79,7 @@ export function computerHostOptions(): { driverPath: string; selfPid: number; se
     driverPath: computerDriverPath(),
     selfPid: process.pid,
     // The bundle id on macOS, the executable's name elsewhere, as the host names apps.
-    selfIds: ['sh.kettu.app', basename(process.execPath).toLowerCase()],
+    selfIds: [APP_ID, basename(process.execPath).toLowerCase()],
   }
 }
 

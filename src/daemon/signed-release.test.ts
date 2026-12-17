@@ -15,7 +15,7 @@ const stranger = keyPair()
 const keys = [release.raw, nextRelease.raw]
 
 const SCRIPT = '#!/bin/sh\necho installing\n'
-const SUMS = `${'a'.repeat(64)}  kettu-daemon-linux-x64.tar.gz\n`
+const SUMS = `${'a'.repeat(64)}  yuyu-daemon-linux-x64.tar.gz\n`
 const DOWNLOADS = 'https://download.example'
 const GITHUB = 'https://github.example/releases'
 

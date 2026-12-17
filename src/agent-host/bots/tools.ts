@@ -65,6 +65,8 @@ import {
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
 import type { BotChangeEntry, BotTargetAccessEntry, QuestionAnswer } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import monsterNames from '@shared/yuyu/monster-names.json'
 import type { Caller } from '../artifacts/tools'
 import { MAX_REPLY_LIMIT, sliceReply } from '../session-tools'
 import { resolveBotAgentSwitchSelection } from './agent-switch'
@@ -284,7 +286,12 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
   avatarPreset: {
     type: 'string',
     enum: [...BOT_AVATAR_PRESETS],
-    description: 'Built-in Bot avatar: one of twelve origami animals.',
+    description:
+      'Built-in geometric monster avatar. Use the saved preset ID for each character: ' +
+      BOT_AVATAR_PRESETS.map(
+        (id) => `${id} = ${monsterNames[id].en} (${monsterNames[id].zh})`,
+      ).join(', ') +
+      '.',
   },
   avatarPalette: {
     type: 'string',
@@ -2975,7 +2982,7 @@ export class BotTools {
         return okResult(
           `Still waiting for the user to answer the confirmation card for "${job.name}". ` +
             'Call this tool again with the exact same arguments to keep waiting without creating a second card. ' +
-            'If your turn ends first, the card stays open and Kettu will tell you once the user answers.',
+            `If your turn ends first, the card stays open and ${PRODUCT_NAME} will tell you once the user answers.`,
           { outcome: 'waiting' },
         )
       }

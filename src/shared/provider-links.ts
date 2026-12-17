@@ -22,10 +22,11 @@ import {
   type ProviderPresetRoute,
   type ProviderProtocol,
 } from './providers'
+import { URL_SCHEME } from '@shared/yuyu/brand'
 
-export const KETTU_URL_SCHEME = 'kettu'
-export const KETTU_URL_PREFIX = `${KETTU_URL_SCHEME}://`
-export const PROVIDER_IMPORT_LINK_PREFIX = `${KETTU_URL_PREFIX}provider/import`
+export const YUYU_URL_SCHEME = URL_SCHEME
+export const YUYU_URL_PREFIX = `${YUYU_URL_SCHEME}://`
+export const PROVIDER_IMPORT_LINK_PREFIX = `${YUYU_URL_PREFIX}provider/import`
 
 /** Hard cap on incoming deep-link length to prevent oversized URLs or payloads. */
 export const PROVIDER_IMPORT_LINK_MAX_CHARS = 16_384
@@ -125,14 +126,14 @@ export type ResolvedProviderImport =
     }
 
 /** True when `raw` starts with the `kettu://` custom URL scheme (case-insensitive). */
-export function isKettuDeepLink(raw: string): boolean {
-  return raw.trim().toLowerCase().startsWith(KETTU_URL_PREFIX)
+export function isYuyuDeepLink(raw: string): boolean {
+  return raw.trim().toLowerCase().startsWith(YUYU_URL_PREFIX)
 }
 
 /** Finds the first `kettu://` argument in a process `argv` array, or null when none is present. */
-export function findKettuDeepLinkInArgv(argv: readonly string[]): string | null {
+export function findYuyuDeepLinkInArgv(argv: readonly string[]): string | null {
   for (const arg of argv) {
-    if (typeof arg === 'string' && isKettuDeepLink(arg)) {
+    if (typeof arg === 'string' && isYuyuDeepLink(arg)) {
       return arg.trim()
     }
   }
@@ -140,24 +141,24 @@ export function findKettuDeepLinkInArgv(argv: readonly string[]): string | null 
 }
 
 /** Strips `kettu://` deep-link arguments before relaunching the app. */
-export function stripKettuDeepLinksFromArgv(argv: readonly string[]): string[] {
-  return argv.filter((arg) => !isKettuDeepLink(arg))
+export function stripYuyuDeepLinksFromArgv(argv: readonly string[]): string[] {
+  return argv.filter((arg) => !isYuyuDeepLink(arg))
 }
 
 /**
  * Returns a log-safe summary of a `kettu://` URL containing only scheme, host, and path.
  * Never includes query parameters, fragments, or embedded secrets.
  */
-export function redactKettuDeepLink(raw: string): string {
+export function redactYuyuDeepLink(raw: string): string {
   const trimmed = raw.trim()
-  if (!isKettuDeepLink(trimmed)) return '[non-kettu-url]'
+  if (!isYuyuDeepLink(trimmed)) return '[non-kettu-url]'
   try {
     const parsed = new URL(trimmed)
     const host = parsed.hostname.toLowerCase()
     const pathname = parsed.pathname.replace(/\/+$/, '') || ''
-    return `${KETTU_URL_PREFIX}${host}${pathname}`
+    return `${YUYU_URL_PREFIX}${host}${pathname}`
   } catch {
-    return `${KETTU_URL_PREFIX}[invalid]`
+    return `${YUYU_URL_PREFIX}[invalid]`
   }
 }
 
@@ -229,7 +230,7 @@ function readKeyFromRecord(record: Record<string, unknown>): string | null {
  */
 export function extractDeepLinkSecrets(raw: string): string[] {
   const trimmed = raw.trim()
-  if (!trimmed || !isKettuDeepLink(trimmed) || trimmed.length > PROVIDER_IMPORT_LINK_MAX_CHARS) {
+  if (!trimmed || !isYuyuDeepLink(trimmed) || trimmed.length > PROVIDER_IMPORT_LINK_MAX_CHARS) {
     return []
   }
   const secrets = new Set<string>()
@@ -358,7 +359,7 @@ function sanitizeCurrency(raw: string | null | undefined): string | undefined {
 }
 
 function isProviderImportUrl(parsed: URL): boolean {
-  if (parsed.protocol !== `${KETTU_URL_SCHEME}:`) return false
+  if (parsed.protocol !== `${YUYU_URL_SCHEME}:`) return false
   const host = parsed.hostname.toLowerCase()
   const path = parsed.pathname.toLowerCase().replace(/\/+$/, '')
   return host === 'provider' && path === '/import'
@@ -367,7 +368,7 @@ function isProviderImportUrl(parsed: URL): boolean {
 /** Parses and validates a `kettu://provider/import` deep link. */
 export function parseProviderImportLink(raw: string): ProviderImportLinkParseResult {
   const trimmed = raw.trim()
-  if (!isKettuDeepLink(trimmed)) {
+  if (!isYuyuDeepLink(trimmed)) {
     return { ok: false, reason: 'not_provider_import' }
   }
   if (trimmed.length > PROVIDER_IMPORT_LINK_MAX_CHARS) {

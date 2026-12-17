@@ -11,7 +11,7 @@ import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { SetButton } from '../controls'
 import {
-  PARTNER_APPLY_URL,
+  partnerApplyUrl,
   catalogGroupOf,
   enabledModelsCount,
   formatCurrencyAmount,
@@ -246,7 +246,7 @@ export function EmptyProvidersCatalog({
               <button
                 type="button"
                 className="kmp-link"
-                onClick={() => openExternalUrl(PARTNER_APPLY_URL)}
+                onClick={() => openExternalUrl(partnerApplyUrl())}
               >
                 {t('providers.catalog.becomePartner')}
               </button>

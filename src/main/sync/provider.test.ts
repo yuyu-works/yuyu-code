@@ -7,7 +7,7 @@ import {
   isValidSyncItemId,
 } from '@shared/config-sync'
 import type { MarketServer } from '@shared/marketplace'
-import type { InstalledKettuPlugin } from '@shared/plugins'
+import type { InstalledYuyuPlugin } from '@shared/plugins'
 import type { ModelProvider } from '@shared/providers'
 import type { Routine } from '@shared/routines'
 import type { ManagedSshServer } from '@shared/ssh-vault'
@@ -30,7 +30,7 @@ import {
   type LocalSyncInput,
 } from './provider'
 
-function makeSamplePlugin(overrides: Partial<InstalledKettuPlugin> = {}): InstalledKettuPlugin {
+function makeSamplePlugin(overrides: Partial<InstalledYuyuPlugin> = {}): InstalledYuyuPlugin {
   return {
     id: 'p0123456789ab',
     source: { kind: 'kettu', id: 'publisher/demo-plugin' },

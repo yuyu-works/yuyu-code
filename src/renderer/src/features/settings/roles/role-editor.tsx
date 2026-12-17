@@ -25,7 +25,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { loadKettuRoles } from '@renderer/stores/kettu-roles'
+import { loadYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { settingsBack } from '@renderer/stores/view'
 import {
   CONFIRM,
@@ -336,7 +336,7 @@ export function RoleEditorPage({
   const refreshHostRoles = async () => {
     await onChanged()
     await Promise.allSettled([
-      loadKettuRoles(hostId),
+      loadYuyuRoles(hostId),
       scope.useMarketplaceStore.getState().loadCommandsAndRoles(),
     ])
   }

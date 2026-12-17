@@ -21,7 +21,7 @@ func main() {
 }
 
 func run(args []string) int {
-	fs := flag.NewFlagSet("kettu-protocol-bridge", flag.ContinueOnError)
+	fs := flag.NewFlagSet("yuyu-protocol-bridge", flag.ContinueOnError)
 	showVersion := fs.Bool("version", false, "print version and exit")
 	host := fs.String("host", "127.0.0.1", "loopback listen host")
 	port := fs.Int("port", 0, "loopback listen port (0 for random)")

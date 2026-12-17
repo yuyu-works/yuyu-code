@@ -263,6 +263,7 @@ export function GeneralSwitch({
     | 'documentProjectFiles'
     | 'background'
     | 'trayIcon'
+    | 'sponsoredProviders' // yuyu: Settings > Model providers
   label: string
   disabled?: boolean
 }) {

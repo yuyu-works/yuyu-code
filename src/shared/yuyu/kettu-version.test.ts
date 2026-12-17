@@ -1,0 +1,28 @@
+// Plugins and the harness manifest are matched against KETTU_VERSION, so a sync that moves
+// upstream-bases.json without it would refuse plugins this app runs, or take ones it does not.
+
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import { KETTU_COMMIT, KETTU_VERSION } from './kettu-version'
+
+const bases = JSON.parse(
+  readFileSync(new URL('../../../tools/yuyu/upstream-bases.json', import.meta.url), 'utf8'),
+) as Record<string, string>
+
+describe('the Kettu release this app is built on', () => {
+  it('is the one upstream-bases.json records', () => {
+    expect(KETTU_VERSION).toMatch(/^\d+\.\d+\.\d+(\+\d+)?$/)
+    expect(KETTU_COMMIT, 'update src/shared/yuyu/kettu-version.ts with the base').toBe(bases.main)
+  })
+
+  it('has the version of its tag, in a clone that fetched upstream', () => {
+    const tags = execFileSync('git', ['tag', '-l', 'kettu/v*', '--points-at', KETTU_COMMIT], {
+      cwd: import.meta.dirname,
+      encoding: 'utf8',
+      // A shallow clone, as in CI, has neither the commit nor the tag.
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    if (tags) expect(tags.split('\n')).toContain(`kettu/v${KETTU_VERSION}`)
+  })
+})

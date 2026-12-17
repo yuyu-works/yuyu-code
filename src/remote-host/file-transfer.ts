@@ -141,7 +141,7 @@ export function defaultArchiveFilename(paths: readonly string[]): string {
     const safe = sanitizeInboxFilename(base || 'archive')
     if (safe) return `${safe}.zip`
   }
-  return 'kettu-archive.zip'
+  return 'yuyu-archive.zip'
 }
 
 export class HostFileTransferService {

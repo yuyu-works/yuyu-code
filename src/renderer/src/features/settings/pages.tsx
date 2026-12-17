@@ -14,7 +14,7 @@ import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { openSettingsItem, type SettingsSection } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
-import type { SettingId } from '@shared/settings-catalog'
+import { showSyncSettings, type SettingId } from '@shared/settings-catalog'
 import { useAdvancedSection } from './advanced-section'
 import { ArtifactsBuiltinMcpControl } from './artifacts-section'
 import { useComputerUseSection } from './computer-section'
@@ -201,13 +201,13 @@ export function useClientParts() {
   const notifications = useNotificationsSection()
   const shortcuts = useShortcutsSection()
   const account = useAccountSection()
-  const sync = useSyncSection()
+  const showSync = showSyncSettings(!isWeb || webHasConfigSync)
+  const sync = useSyncSection(showSync)
   const browser = useBrowserSection()
   const hosts = useHostsSection()
   const devices = useDevicesSection()
   const updates = useUpdatesSection()
   const about = useAboutSection()
-  const showSync = !isWeb || webHasConfigSync
   return useMemo(
     () => ({
       cloudOff,

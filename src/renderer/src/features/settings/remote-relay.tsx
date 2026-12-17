@@ -11,7 +11,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { RelayRegionStatus } from '@shared/remote/relay-host'
-import { localizedRegionName } from '@shared/remote/relay-regions'
+import { PRO_RELAY } from '@shared/yuyu/features'
+import { localizedRegionName, regionGroupOf } from '@shared/remote/relay-regions'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -208,10 +209,11 @@ export function RelayRegions() {
   if (relay?.state !== 'on') {
     return <span className="text-hint text-tertiary">{t('remote.relay.regionsNone')}</span>
   }
-  const nodes: RelayRegionStatus[] =
+  const listed: RelayRegionStatus[] =
     relay.available && relay.available.length > 0
       ? relay.available
       : relay.relays.map((entry) => ({ ...entry, rtt: entry.rtt ?? null }))
+  const nodes = PRO_RELAY ? listed : listed.filter((node) => regionGroupOf(node) !== 'official')
   if (nodes.length === 0) {
     return <span className="text-hint text-tertiary">{t('remote.relay.regionsNone')}</span>
   }

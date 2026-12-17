@@ -334,7 +334,7 @@ describe('planCursorWorkspaceTrust & trustCursorWorkspace', () => {
     expect(raw).toEqual({
       trustedAt: '2026-12-17T12:00:00.000Z',
       workspacePath: await realpath(repo),
-      trustMethod: 'kettu',
+      trustMethod: 'yuyu',
     })
 
     // Second call preserves the original marker without overwriting it.

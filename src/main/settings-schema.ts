@@ -1,8 +1,8 @@
 import {
-  isKettuBuiltinGroup,
-  KETTU_BUILTIN_GROUPS,
-  type KettuBuiltinGroup,
-} from '@shared/kettu-builtin'
+  isYuyuBuiltinGroup,
+  YUYU_BUILTIN_GROUPS,
+  type YuyuBuiltinGroup,
+} from '@shared/yuyu-builtin'
 import type { McpConfigSource } from '@shared/mcp-discovery'
 // Pure validation and merging of settings.json and of the renderer's patches.
 
@@ -661,6 +661,7 @@ const SECTION_FIELDS = {
     openAtLogin: isBoolean,
     background: isBoolean,
     trayIcon: isBoolean,
+    sponsoredProviders: isBoolean, // yuyu: sponsored provider presets, shown by default
     sessionTitles: isBoolean,
     promptSuggestions: isBoolean,
     continueAfterLimit: isBoolean,
@@ -975,17 +976,17 @@ function checkExternalMcp(value: unknown, path: string): string | null {
   return null
 }
 
-function parseDisabledGroups(raw: unknown, path: string): KettuBuiltinGroup[] | string {
+function parseDisabledGroups(raw: unknown, path: string): YuyuBuiltinGroup[] | string {
   if (!Array.isArray(raw)) return `"${path}" must be an array`
-  if (raw.length > KETTU_BUILTIN_GROUPS.length) {
-    return `"${path}" must hold at most ${KETTU_BUILTIN_GROUPS.length} groups`
+  if (raw.length > YUYU_BUILTIN_GROUPS.length) {
+    return `"${path}" must hold at most ${YUYU_BUILTIN_GROUPS.length} groups`
   }
-  const seen = new Set<KettuBuiltinGroup>()
-  const out: KettuBuiltinGroup[] = []
+  const seen = new Set<YuyuBuiltinGroup>()
+  const out: YuyuBuiltinGroup[] = []
   for (let i = 0; i < raw.length; i++) {
     const item = raw[i]
-    if (!isKettuBuiltinGroup(item)) {
-      return `"${path}[${i}]" must be a known Kettu built-in group`
+    if (!isYuyuBuiltinGroup(item)) {
+      return `"${path}[${i}]" must be a known Yuyu Code built-in group`
     }
     if (!seen.has(item)) {
       seen.add(item)
@@ -3540,7 +3541,7 @@ function readMcp(raw: Record<string, unknown>): SettingsFile['mcp'] {
   const off = readAgentIds(Array.isArray(kettu.off) ? kettu.off : [])
   const external = readExternalMcp(kettu.external)
   const disabledGroups = Array.isArray(kettu.disabledGroups)
-    ? [...new Set(kettu.disabledGroups.filter(isKettuBuiltinGroup))]
+    ? [...new Set(kettu.disabledGroups.filter(isYuyuBuiltinGroup))]
     : []
   const disabledTools = Array.isArray(kettu.disabledTools)
     ? [
@@ -3667,6 +3668,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     sessionTitles: settings.general.sessionTitles,
     promptSuggestions: settings.general.promptSuggestions,
     continueAfterLimit: settings.general.continueAfterLimit,
+    sponsoredProviders: settings.general.sponsoredProviders, // yuyu: the host filters its presets
     autoResumeAfterUpdate: settings.general.autoResumeAfterUpdate,
     autoSwitchAccountOnLimit: settings.general.autoSwitchAccountOnLimit,
     autoArchiveFinishedSessions: settings.general.autoArchiveFinishedSessions,

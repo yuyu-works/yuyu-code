@@ -48,7 +48,7 @@ function makeMessages(locale: 'en' | 'zh-CN'): LockedFilesMessages {
 describe('isPathInsideWindowsDir & displayLockedFilePath', () => {
   it('matches nested Windows paths case-insensitively while respecting directory boundaries', () => {
     expect(
-      isPathInsideWindowsDir('C:\\Program Files\\Kettu\\Kettu.exe', 'C:\\Program Files\\Kettu'),
+      isPathInsideWindowsDir('C:\\Program Files\\Kettu\\Yuyu Code.exe', 'C:\\Program Files\\Kettu'),
     ).toBe(true)
     expect(
       isPathInsideWindowsDir(
@@ -63,14 +63,14 @@ describe('isPathInsideWindowsDir & displayLockedFilePath', () => {
         'C:\\Program Files\\Kettu',
       ),
     ).toBe(false)
-    expect(isPathInsideWindowsDir('C:\\Kettu.exe', 'C:\\')).toBe(true)
+    expect(isPathInsideWindowsDir('C:\\Yuyu Code.exe', 'C:\\')).toBe(true)
     expect(isPathInsideWindowsDir('', 'C:\\Program Files\\Kettu')).toBe(false)
   })
 
   it('displays relative paths inside installDir and preserves external paths', () => {
     expect(
-      displayLockedFilePath('C:\\Program Files\\Kettu\\Kettu.exe', 'C:\\Program Files\\Kettu'),
-    ).toBe('Kettu.exe')
+      displayLockedFilePath('C:\\Program Files\\Kettu\\Yuyu Code.exe', 'C:\\Program Files\\Kettu'),
+    ).toBe('Yuyu Code.exe')
     expect(
       displayLockedFilePath(
         'C:\\Program Files\\Kettu\\resources\\app.asar',
@@ -152,12 +152,12 @@ describe('parseRestartManagerOutput & filterExternalFileLocks', () => {
   it('parses clean JSON, BOM-prefixed JSON, and warning-wrapped JSON while ignoring invalid items', () => {
     const wrapped = [
       'WARNING: Some non-fatal PowerShell diagnostic',
-      '\uFEFF[{"file":"C:\\\\Program Files\\\\Kettu\\\\Kettu.exe","pid":27028,"processName":"DeltaForceClient-Win64-Shipping.exe","appName":"DeltaForce","serviceName":null,"executablePath":"D:\\\\WeGameApps\\\\DeltaForceClient-Win64-Shipping.exe"},{"file":"","pid":1},{"file":"x","pid":-2}]',
+      '\uFEFF[{"file":"C:\\\\Program Files\\\\Kettu\\\\Yuyu Code.exe","pid":27028,"processName":"DeltaForceClient-Win64-Shipping.exe","appName":"DeltaForce","serviceName":null,"executablePath":"D:\\\\WeGameApps\\\\DeltaForceClient-Win64-Shipping.exe"},{"file":"","pid":1},{"file":"x","pid":-2}]',
     ].join('\r\n')
 
     expect(parseRestartManagerOutput(wrapped)).toEqual([
       {
-        file: 'C:\\Program Files\\Kettu\\Kettu.exe',
+        file: 'C:\\Program Files\\Kettu\\Yuyu Code.exe',
         pid: 27028,
         processName: 'DeltaForceClient-Win64-Shipping.exe',
         appName: 'DeltaForce',
@@ -170,29 +170,29 @@ describe('parseRestartManagerOutput & filterExternalFileLocks', () => {
     expect(parseRestartManagerOutput('{"not":"an array"}')).toEqual([])
   })
 
-  it('filters out Kettu own PIDs and in-directory processes, keeps protected external processes, deduplicates handles, and prioritizes Kettu.exe', () => {
+  it('filters out Kettu own PIDs and in-directory processes, keeps protected external processes, deduplicates handles, and prioritizes Yuyu Code.exe', () => {
     const installDir = 'C:\\Program Files\\Kettu'
     const raw: WindowsFileLock[] = [
       // Kettu main & utility processes (excluded by PID and by installDir).
       {
-        file: 'C:\\Program Files\\Kettu\\Kettu.exe',
+        file: 'C:\\Program Files\\Kettu\\Yuyu Code.exe',
         pid: 1001,
-        processName: 'Kettu.exe',
+        processName: 'Yuyu Code.exe',
         appName: 'Kettu',
         serviceName: null,
-        executablePath: 'C:\\Program Files\\Kettu\\Kettu.exe',
+        executablePath: 'C:\\Program Files\\Kettu\\Yuyu Code.exe',
       },
       {
         file: 'C:\\Program Files\\Kettu\\resources\\app.asar',
         pid: 1002,
-        processName: 'Kettu.exe',
+        processName: 'Yuyu Code.exe',
         appName: 'Kettu',
         serviceName: null,
-        executablePath: 'c:/program files/kettu/Kettu.exe',
+        executablePath: 'c:/program files/kettu/Yuyu Code.exe',
       },
-      // Duplicate handles from third-party game client on Kettu.exe.
+      // Duplicate handles from third-party game client on Yuyu Code.exe.
       {
-        file: 'C:\\Program Files\\Kettu\\Kettu.exe',
+        file: 'C:\\Program Files\\Kettu\\Yuyu Code.exe',
         pid: 27028,
         processName: 'DeltaForceClient-Win64-Shipping.exe',
         appName: null,
@@ -200,7 +200,7 @@ describe('parseRestartManagerOutput & filterExternalFileLocks', () => {
         executablePath: null,
       },
       {
-        file: 'C:\\Program Files\\Kettu\\Kettu.exe',
+        file: 'C:\\Program Files\\Kettu\\Yuyu Code.exe',
         pid: 27028,
         processName: null,
         appName: 'DeltaForce',
@@ -234,7 +234,7 @@ describe('parseRestartManagerOutput & filterExternalFileLocks', () => {
 
     expect(filtered).toEqual([
       {
-        file: 'C:\\Program Files\\Kettu\\Kettu.exe',
+        file: 'C:\\Program Files\\Kettu\\Yuyu Code.exe',
         pid: 27028,
         processName: 'DeltaForceClient-Win64-Shipping.exe',
         appName: 'DeltaForce',
@@ -262,14 +262,14 @@ describe('parseRestartManagerOutput & filterExternalFileLocks', () => {
 })
 
 describe('collectWindowsUpdateTargetFiles', () => {
-  it('prioritizes Kettu.exe and resources/app.asar and collects binary files only', async () => {
+  it('prioritizes Yuyu Code.exe and resources/app.asar and collects binary files only', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-win-locks-'))
     try {
       await mkdir(join(dir, 'resources', 'app.asar.unpacked', 'node_modules', 'node-pty'), {
         recursive: true,
       })
       await mkdir(join(dir, 'resources', 'cua-driver'), { recursive: true })
-      await writeFile(join(dir, 'Kettu.exe'), 'exe')
+      await writeFile(join(dir, 'Yuyu Code.exe'), 'exe')
       await writeFile(join(dir, 'ffmpeg.dll'), 'dll')
       await writeFile(join(dir, 'LICENSE.txt'), 'text')
       await writeFile(join(dir, 'resources', 'app.asar'), 'asar')
@@ -284,8 +284,8 @@ describe('collectWindowsUpdateTargetFiles', () => {
         'md',
       )
 
-      const files = await collectWindowsUpdateTargetFiles(dir, join(dir, 'Kettu.exe'))
-      expect(files[0]).toBe(join(dir, 'Kettu.exe'))
+      const files = await collectWindowsUpdateTargetFiles(dir, join(dir, 'Yuyu Code.exe'))
+      expect(files[0]).toBe(join(dir, 'Yuyu Code.exe'))
       expect(files[1]).toBe(join(dir, 'resources', 'app.asar'))
       expect(files).toContain(join(dir, 'ffmpeg.dll'))
       expect(files).toContain(join(dir, 'resources', 'elevate.exe'))
@@ -323,15 +323,15 @@ describe('detectWindowsLockedFiles', () => {
       return {
         stdout: JSON.stringify([
           {
-            file: 'C:\\Program Files\\Kettu\\Kettu.exe',
+            file: 'C:\\Program Files\\Kettu\\Yuyu Code.exe',
             pid: 4242,
-            processName: 'Kettu.exe',
+            processName: 'Yuyu Code.exe',
             appName: 'Kettu',
             serviceName: null,
-            executablePath: 'C:\\Program Files\\Kettu\\Kettu.exe',
+            executablePath: 'C:\\Program Files\\Kettu\\Yuyu Code.exe',
           },
           {
-            file: 'C:\\Program Files\\Kettu\\Kettu.exe',
+            file: 'C:\\Program Files\\Kettu\\Yuyu Code.exe',
             pid: 27028,
             processName: 'DeltaForceClient-Win64-Shipping.exe',
             appName: 'DeltaForce',
@@ -345,12 +345,12 @@ describe('detectWindowsLockedFiles', () => {
 
     const result = await detectWindowsLockedFiles({
       installDir: 'C:\\Program Files\\Kettu',
-      execPath: 'C:\\Program Files\\Kettu\\Kettu.exe',
+      execPath: 'C:\\Program Files\\Kettu\\Yuyu Code.exe',
       excludePids: [4242, 4243],
       platform: 'win32',
       env: { SystemRoot: 'C:\\Windows' },
       collectFiles: async () => [
-        'C:\\Program Files\\Kettu\\Kettu.exe',
+        'C:\\Program Files\\Kettu\\Yuyu Code.exe',
         'C:\\Program Files\\Kettu\\resources\\app.asar',
       ],
       execFile,
@@ -367,12 +367,12 @@ describe('detectWindowsLockedFiles', () => {
     expect(calls[0]!.env?.KETTU_RM_INSTALL_DIR).toBe('C:\\Program Files\\Kettu')
     expect(calls[0]!.env?.KETTU_RM_EXCLUDE_PIDS).toBe('4242,4243')
     expect(calls[0]!.env?.KETTU_RM_FILES).toBe(
-      'C:\\Program Files\\Kettu\\Kettu.exe\nC:\\Program Files\\Kettu\\resources\\app.asar',
+      'C:\\Program Files\\Kettu\\Yuyu Code.exe\nC:\\Program Files\\Kettu\\resources\\app.asar',
     )
     expect(result.probeError).toBeUndefined()
     expect(result.locks).toEqual([
       {
-        file: 'C:\\Program Files\\Kettu\\Kettu.exe',
+        file: 'C:\\Program Files\\Kettu\\Yuyu Code.exe',
         pid: 27028,
         processName: 'DeltaForceClient-Win64-Shipping.exe',
         appName: 'DeltaForce',
@@ -389,12 +389,12 @@ describe('detectWindowsLockedFiles', () => {
     const result = await detectWindowsLockedFiles({
       installDir: 'C:\\Program Files\\Kettu',
       platform: 'win32',
-      collectFiles: async () => ['C:\\Program Files\\Kettu\\Kettu.exe'],
+      collectFiles: async () => ['C:\\Program Files\\Kettu\\Yuyu Code.exe'],
       execFile,
     })
 
     expect(result.locks).toEqual([])
-    expect(result.checkedFiles).toEqual(['C:\\Program Files\\Kettu\\Kettu.exe'])
+    expect(result.checkedFiles).toEqual(['C:\\Program Files\\Kettu\\Yuyu Code.exe'])
     expect(result.probeError).toContain('ConstrainedLanguage')
   })
 
@@ -424,7 +424,7 @@ describe('formatLockedFilesSummary', () => {
   it('formats a single locked file clearly in both English and Simplified Chinese', () => {
     const locks: WindowsFileLock[] = [
       {
-        file: 'C:\\Program Files\\Kettu\\Kettu.exe',
+        file: 'C:\\Program Files\\Kettu\\Yuyu Code.exe',
         pid: 27028,
         processName: 'DeltaForceClient-Win64-Shipping.exe',
         appName: 'DeltaForce',
@@ -435,24 +435,24 @@ describe('formatLockedFilesSummary', () => {
 
     const en = formatLockedFilesSummary(locks, 'C:\\Program Files\\Kettu', enMessages)
     expect(en.summary).toBe(
-      'Cannot update Kettu because Kettu.exe is in use by DeltaForce (DeltaForceClient-Win64-Shipping.exe, PID 27028). Close it and try again.',
+      'Cannot update Yuyu Code because Yuyu Code.exe is in use by DeltaForce (DeltaForceClient-Win64-Shipping.exe, PID 27028). Close it and try again.',
     )
     expect(en.detail).toContain(
-      'C:\\Program Files\\Kettu\\Kettu.exe — DeltaForce (DeltaForceClient-Win64-Shipping.exe, PID 27028)',
+      'C:\\Program Files\\Kettu\\Yuyu Code.exe — DeltaForce (DeltaForceClient-Win64-Shipping.exe, PID 27028)',
     )
 
     const zh = formatLockedFilesSummary(locks, 'C:\\Program Files\\Kettu', zhMessages)
     expect(zh.summary).toBe(
-      '无法更新 Kettu，文件 Kettu.exe 正被 DeltaForce (DeltaForceClient-Win64-Shipping.exe, PID 27028) 占用。请关闭该进程后重试。',
+      '无法更新鱼鱼 Code，文件 Yuyu Code.exe 正被 DeltaForce (DeltaForceClient-Win64-Shipping.exe, PID 27028) 占用。请关闭该进程后重试。',
     )
     expect(zh.detail).toContain('被占用的文件：')
-    expect(zh.detail).toContain('C:\\Program Files\\Kettu\\Kettu.exe')
+    expect(zh.detail).toContain('C:\\Program Files\\Kettu\\Yuyu Code.exe')
   })
 
   it('formats multiple locked files and truncates overflow beyond five files', () => {
     const locks: WindowsFileLock[] = [
       {
-        file: 'C:\\Program Files\\Kettu\\Kettu.exe',
+        file: 'C:\\Program Files\\Kettu\\Yuyu Code.exe',
         pid: 27028,
         processName: 'DeltaForceClient-Win64-Shipping.exe',
         appName: null,
@@ -478,7 +478,7 @@ describe('formatLockedFilesSummary', () => {
     ]
 
     const en = formatLockedFilesSummary(locks, 'C:\\Program Files\\Kettu', enMessages)
-    expect(en.summary).toContain('Kettu.exe (DeltaForceClient-Win64-Shipping.exe (PID 27028))')
+    expect(en.summary).toContain('Yuyu Code.exe (DeltaForceClient-Win64-Shipping.exe (PID 27028))')
     expect(en.summary).toContain('resources\\app.asar (antivirus.exe (PID 9012))')
     expect(en.summary).toContain('… and 2 more')
     expect(en.detail).toContain('… and 2 more')

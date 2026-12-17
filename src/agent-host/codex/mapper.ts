@@ -3,7 +3,7 @@
 
 import path from 'node:path'
 import { CARRIED_MEDIA_BYTES, type MediaImageType } from '@shared/media'
-import { kettuGatewayCallOf } from '@shared/mcp-call'
+import { yuyuGatewayCallOf } from '@shared/mcp-call'
 import { resetTimeText } from '@shared/plan-limits'
 import {
   cutToolOutput,
@@ -18,6 +18,7 @@ import {
   type UserContent,
 } from '@shared/thread'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { replayedBlock } from '../acp/mapper'
 import { currentLocale, hasMessage, t } from '../i18n'
 import { isSleepMcpTool, isSleepToolName } from '../interruptible-wait'
@@ -676,7 +677,7 @@ export class ThreadMapper {
         const own =
           done && item.server === SERVICE_NAME
             ? workflowToolStructured(
-                kettuGatewayCallOf(`mcp__${SERVICE_NAME}__${item.tool}`, item.arguments)?.tool ??
+                yuyuGatewayCallOf(`mcp__${SERVICE_NAME}__${item.tool}`, item.arguments)?.tool ??
                   item.tool,
                 item.result?.structuredContent,
               )
@@ -795,7 +796,7 @@ export class ThreadMapper {
         out.effects.push({
           kind: 'ignored',
           variant: `item ${(item as { type: string }).type}`,
-          detail: 'not shown by Kettu',
+          detail: `not shown by ${PRODUCT_NAME}`,
         })
     }
   }

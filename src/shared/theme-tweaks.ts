@@ -1,5 +1,6 @@
 // Per-theme user tweak schema, validation, merging, overlay contrast fix, and format 2 export.
 
+import { PRODUCT_NAME } from './yuyu/brand-text'
 import {
   findNodeAtLocation,
   parse as parseJsonc,
@@ -1523,7 +1524,7 @@ function applyThemePatchLayer(base: Theme | null, patch: ThemeTweak): Theme {
   const pinned = themePinnedMode(base)
   const merged: Theme = {
     format: THEME_FORMAT,
-    name: base?.name ?? 'Kettu',
+    name: base?.name ?? PRODUCT_NAME,
     ...(base?.author ? { author: base.author } : {}),
     ...(base?.version ? { version: base.version } : {}),
     ...(base?.license ? { license: base.license } : {}),
@@ -1825,7 +1826,7 @@ export function resolveEffectiveTheme(
   const hasTweakData = !isEmptyThemeTweak(record.tweak)
   if (hasTweakData) return mergeThemeWithTweak(base, record.tweak)
   if (id === BUILTIN_THEME_ID && record.hasCss) {
-    return { format: THEME_FORMAT, name: 'Kettu', light: { colors: {} }, dark: { colors: {} } }
+    return { format: THEME_FORMAT, name: PRODUCT_NAME, light: { colors: {} }, dark: { colors: {} } }
   }
   return applyThemeOptions(base, undefined)
 }

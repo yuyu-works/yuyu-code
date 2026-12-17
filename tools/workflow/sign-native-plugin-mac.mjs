@@ -10,6 +10,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
+const TEAM_ID = '6HR7NG45WU'
+export const MAC_SIGNING_IDENTITY = `Yuyu Code · Team ${TEAM_ID}`
+export const AD_HOC_IDENTITY = 'Ad-hoc (unsigned)'
+
 /**
  * 从 `security find-identity -v -p codesigning` 输出中解析 Developer ID Application 身份。
  *
@@ -27,16 +31,15 @@ export function parseDeveloperIdIdentity(output) {
 }
 
 /**
- * 将 `Developer ID Application: Name (TEAMID)` 规范为清晰可读的签名方展示标签。
+ * Keep the certificate holder's name out of metadata and logs.
  *
  * @param {string} identityName
  * @returns {string}
  */
 export function formatSigningIdentity(identityName) {
-  const trimmed = identityName.replace(/^Developer ID Application:\s*/i, '').trim()
-  const match = /^(.+?)\s*\(([A-Z0-9]{10})\)$/.exec(trimmed)
-  if (match) return `${match[1].trim()} · Team ${match[2]}`
-  return trimmed || identityName
+  const team = /^Developer ID Application: .+ \(([A-Z0-9]{10})\)$/.exec(identityName.trim())?.[1]
+  if (team !== TEAM_ID) throw new Error('Expected a Yuyu Code Developer ID Application identity')
+  return MAC_SIGNING_IDENTITY
 }
 
 /**
@@ -139,7 +142,7 @@ function signAndNotarizeBinary(binaryPath, env) {
     console.log(
       `[native-plugin-mac] MAC_SIGNED != true，跳过 Developer ID 签名与公证: ${basename(binaryPath)}`,
     )
-    return { notarized: false, signingIdentity: 'Ad-hoc (unsigned)' }
+    return { notarized: false, signingIdentity: AD_HOC_IDENTITY }
   }
 
   const cscLink = env.CSC_LINK ?? ''
@@ -148,7 +151,7 @@ function signAndNotarizeBinary(binaryPath, env) {
     throw new Error('MAC_SIGNED=true 时必须提供 CSC_LINK 与 CSC_KEY_PASSWORD')
   }
 
-  const workDir = mkdtempSync(join(tmpdir(), 'kettu-native-sign-'))
+  const workDir = mkdtempSync(join(tmpdir(), 'yuyu-native-sign-'))
   const keychainPath = join(workDir, 'signing.keychain-db')
   const keychainPass = randomBytes(24).toString('hex')
   const p12Path = join(workDir, 'cert.p12')
@@ -189,6 +192,7 @@ function signAndNotarizeBinary(binaryPath, env) {
     if (!identity) {
       throw new Error('临时 keychain 中未找到 Developer ID Application 证书身份')
     }
+    const signingIdentity = formatSigningIdentity(identity.name)
 
     // 对独立 Mach-O 二进制签 hardened runtime + 安全时间戳，满足公证与 Gatekeeper 要求。
     run('codesign', [
@@ -237,7 +241,6 @@ function signAndNotarizeBinary(binaryPath, env) {
       throw new Error(`Apple notarytool 未返回 Accepted:\n${notaryOut}`)
     }
 
-    const signingIdentity = formatSigningIdentity(identity.name)
     console.log(
       `[native-plugin-mac] 已完成 Developer ID 签名与 Apple 公证: ${basename(binaryPath)} (${signingIdentity})`,
     )

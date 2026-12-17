@@ -3,7 +3,9 @@ import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
+import { bootScreen } from './tools/build/boot-screen'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
+import { buildInfo, desktopUpdateOverride } from './tools/build/desktop-updates'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
@@ -74,10 +76,12 @@ function isMainVendorIcon(id: string): boolean {
   return !LIGHTWEIGHT_ENTRY_ICONS.has(name)
 }
 
+const updateOverride = desktopUpdateOverride()
+
 export default defineConfig({
   main: {
     resolve: { alias: sharedAlias },
-    plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime()],
+    plugins: [ssh2PureJs(), csstreeInlineData(), notices(), runtime(), buildInfo(updateOverride)],
   },
   preload: {
     resolve: { alias: sharedAlias },
@@ -96,6 +100,7 @@ export default defineConfig({
     },
   },
   renderer: {
+    define: { 'import.meta.env.YUYU_UPDATES_DISABLED_BY_BUILD': updateOverride === 'off' },
     resolve: {
       alias: [
         { find: '@shared', replacement: resolve('src/shared') },
@@ -114,6 +119,7 @@ export default defineConfig({
       runtime(),
       pdfjsData(),
       noCircularChunks(),
+      bootScreen('window'),
     ],
     build: {
       minify: true,

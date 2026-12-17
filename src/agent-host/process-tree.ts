@@ -6,6 +6,7 @@
 import { execFile } from 'node:child_process'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { t } from './i18n'
 
 export interface ProcessRow {
@@ -146,7 +147,7 @@ export interface ToolOptions {
 }
 
 /** What a quit aborts a tool's run with, so that the run's stop gets the quit's limits too. */
-export const QUIT_REASON = new Error('Kettu is quitting')
+export const QUIT_REASON = new Error(`${PRODUCT_NAME} is quitting`)
 
 export interface ProcessControl {
   platform: Platform

@@ -1,7 +1,7 @@
 // Marketplace › Published's hooks and menus: the host's Published store, whether it shows the
 // tab, picking a folder, and a listing's New version and ⋯ items.
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import {
   Delete02Icon,
   Folder01Icon,
@@ -21,7 +21,11 @@ import { isWeb } from '@renderer/lib/platform'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { publishedStore, type PublishedStoreHook } from '@renderer/stores/market-published'
+import {
+  publishedStore,
+  useMarketPublishing,
+  type PublishedStoreHook,
+} from '@renderer/stores/market-published'
 import { openMarketplace } from '@renderer/stores/view'
 import type { ListingDialog } from './publish-dialogs'
 import { previewItem } from './published-keys'
@@ -39,17 +43,9 @@ export function usePublishedIcon(id: string | null | undefined): string | null {
   return store((s) => (id ? (s.published?.icons?.[id] ?? null) : null))
 }
 
-/**
- * Whether the host's Kettu account shows the Published tab: signed in with Kettu's services on.
- * Asked once the page shows; the host says when it changes.
- */
+/** The selected host, including a paired computer, decides whether publishing is available. */
 export function useShowsPublished(): boolean {
-  const store = usePublishedStore()
-  const account = store((s) => s.account)
-  useEffect(() => {
-    if (store.getState().account === undefined) void store.getState().loadAccount()
-  }, [store])
-  return !!account
+  return useMarketPublishing(usePublishedStore())
 }
 
 /** Whether this host can open the publish wizard right away (signed in with cloud services on). */

@@ -44,6 +44,7 @@ import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-m
 import { useCloseAllTerminalsQuestion } from '@renderer/features/terminal/close-all-terminals-model'
 import { useWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { useWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
+import { AddApprovalDialog } from '@renderer/features/settings/add-approval-dialog'
 import { DiscoveryRequestDialog } from '@renderer/features/settings/discovery-request'
 import { useReportNotices } from '@renderer/features/report/report-notices'
 import { hasBand, isWeb } from '@renderer/lib/platform'
@@ -405,6 +406,7 @@ export function App() {
         )}
         {/* Mount unconditionally so local-mode own-relay account-free discovery prompts work too. */}
         <DiscoveryRequestDialog />
+        {!isWeb && <AddApprovalDialog />}
         {pathPicker && (
           <Suspense fallback={null}>
             <HostPathDialog />

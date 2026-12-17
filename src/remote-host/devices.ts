@@ -123,6 +123,16 @@ async function withTrueIds<T extends { id: string; publicKey: string }>(
 
 export class DeviceStore {
   private readonly byId = new Map<string, PairedDevice>()
+  // Never include an uncommitted grant in an unrelated snapshot. The store has
+  // one writer, so later mutations only need to wait for the current approval.
+  private pendingAdd: { device: PairedDevice; write: Promise<boolean> } | null = null
+  private deferredSave = false
+  // Updating a name or last-seen time keeps the generation. A new approval never does.
+  private readonly grants = new WeakMap<PairedDevice, symbol>()
+  // Only groups that started without stable trust need tracking. A later approval
+  // invalidates exclusive ownership even when all approvals end up abandoned.
+  private readonly pairings = new Map<string, { owner?: symbol; active: Set<symbol> }>()
+  private readonly removalWrites = new Map<RemovedDevice, Promise<boolean> | false>()
   private readonly byKey = new Map<string, PairedDevice>()
   /** Each device's notifications, kept apart so they never leave with the device list. */
   private readonly pushById = new Map<string, DevicePush>()
@@ -140,6 +150,15 @@ export class DeviceStore {
       if (push) this.pushById.set(device.id, push)
     }
     for (const entry of removed) this.removedByKey.set(entry.publicKey, entry)
+    // Writes are serialized. Once a removal failed, the next successful snapshot
+    // including that exact tombstone makes the subsequent reconnect answer durable.
+    file.onWrite(({ ok }) => {
+      if (!ok) return
+      for (const [entry, write] of this.removalWrites) {
+        if (write === false && this.pendingAdd?.device.id !== entry.id)
+          this.removalWrites.delete(entry)
+      }
+    })
   }
 
   static async load(userDataPath: string, log: LogFn, now = Date.now): Promise<DeviceStore> {
@@ -169,6 +188,27 @@ export class DeviceStore {
     return this.byId.get(id) ?? null
   }
 
+  isCurrent(device: PairedDevice): boolean {
+    const current = this.get(device.id)
+    return current !== null && this.grants.get(current) === this.grants.get(device)
+  }
+
+  /** A pending approval or even a new last-seen time invalidates a sweep candidate. */
+  canSweep(device: PairedDevice): boolean {
+    return this.get(device.id) === device && this.pendingAdd?.device.id !== device.id
+  }
+
+  async removalWritten(publicKey: string): Promise<boolean> {
+    const entry = this.removedByKey.get(publicKey)
+    if (!entry) return false
+    const result = this.removalWrites.get(entry)
+    return (
+      (result === undefined || (await result)) &&
+      this.removedByKey.get(publicKey) === entry &&
+      this.pendingAdd?.device.id !== entry.id
+    )
+  }
+
   /** The paired device with this public key, or null for a key the host does not know. */
   withKey(publicKey: Uint8Array): PairedDevice | null {
     return this.byKey.get(Buffer.from(publicKey).toString('base64')) ?? null
@@ -183,14 +223,20 @@ export class DeviceStore {
    * Pairs a device, replacing the entry of the same key and taking the key off the removed list;
    * null when the device is not valid.
    */
-  async add(device: NewDevice): Promise<PairedDevice | null> {
+  async add(device: NewDevice, owner?: symbol): Promise<PairedDevice | null> {
     const key = publicKeyBytes(device.publicKey)
     if (!key || !isDeviceName(device.name)) return null
     if (!isDeviceField(device.kind) || !isDeviceField(device.platform)) return null
     if (!isDeviceModel(device.model)) return null
     const account = device.account ?? null
     if (account !== null && !isAccountId(account)) return null
+    if (this.file.readOnly) return null
+    const before = this.byKey.get(device.publicKey)
+    const removedBefore = this.removedByKey.get(device.publicKey)
     const id = await deviceId(key)
+    while (this.pendingAdd) await this.pendingAdd.write
+    if (before && !this.isCurrent(before)) return null
+    if (this.removedByKey.get(device.publicKey) !== removedBefore) return null
     if (!this.byId.has(id) && this.byId.size >= MAX_DEVICES) return null
     const added: PairedDevice = {
       id,
@@ -203,38 +249,89 @@ export class DeviceStore {
       lastConnectedAt: null,
       account,
     }
-    this.put(added)
-    // Paired again, it starts over and sets its notifications anew.
+    // Approval is not visible to handshakes or the owner until the write commits.
+    // A removal can still invalidate the candidate synchronously.
+    this.save(added)
+    const write = this.file.flushWritten()
+    this.pendingAdd = { device: added, write }
+    const written = await write
+    if (this.pendingAdd?.device !== added) return null
+    this.pendingAdd = null
+    if (!written) {
+      // Supersede the failed snapshot before JsonFile's automatic retry.
+      this.save()
+      await this.file.flushWritten()
+      return null
+    }
+    const group = this.pairings.get(id)
+    if (!owner) this.pairings.delete(id)
+    else if (!this.byId.has(id)) this.pairings.set(id, { owner, active: new Set([owner]) })
+    else if (group) {
+      group.owner = undefined
+      group.active.add(owner)
+    }
+    this.put(added, true)
     this.pushById.delete(id)
+    const removed = this.removedByKey.get(added.publicKey)
+    if (removed) this.removalWrites.delete(removed)
     this.removedByKey.delete(added.publicKey)
-    this.save()
-    await this.file.flush()
+    if (this.deferredSave) this.save()
     return added
+  }
+
+  ownsPairing(id: string, owner: symbol): boolean {
+    return this.pendingAdd?.device.id !== id && this.pairings.get(id)?.owner === owner
+  }
+
+  abandonPairing(id: string, owner: symbol): 'preserved' | 'unknown' {
+    const group = this.pairings.get(id)
+    group?.active.delete(owner)
+    if (group?.owner === owner) group.owner = undefined
+    return !this.byId.has(id) || this.pendingAdd?.device.id === id || group?.active.size === 0
+      ? 'unknown'
+      : 'preserved'
+  }
+
+  /** A session that ended without requesting rollback leaves stable trust. */
+  finishPairing(id: string, owner: symbol): void {
+    if (this.pairings.get(id)?.active.has(owner)) this.pairings.delete(id)
   }
 
   /** Forgets a device and puts its key on the removed list, dropping the oldest past the cap. */
   async remove(id: string): Promise<boolean> {
-    const device = this.byId.get(id)
+    const device = this.pendingAdd?.device.id === id ? this.pendingAdd.device : this.byId.get(id)
     if (!device) return false
+    if (this.pendingAdd?.device === device) this.pendingAdd = null
+    this.pairings.delete(id)
     this.byId.delete(id)
     this.byKey.delete(device.publicKey)
     this.pushById.delete(id)
     const { publicKey } = device
-    this.removedByKey.set(publicKey, { id, publicKey, removedAt: this.now() })
-    for (const key of this.removedByKey.keys()) {
+    const entry = { id, publicKey, removedAt: this.now() }
+    const previous = this.removedByKey.get(publicKey)
+    if (previous) this.removalWrites.delete(previous)
+    this.removedByKey.set(publicKey, entry)
+    for (const [key, old] of this.removedByKey) {
       if (this.removedByKey.size <= MAX_REMOVED) break
       this.removedByKey.delete(key)
+      this.removalWrites.delete(old)
     }
     this.save()
-    await this.file.flush()
-    return true
+    const write = this.file.readOnly ? Promise.resolve(false) : this.flushWritten()
+    this.removalWrites.set(entry, write)
+    const written = await write
+    if (this.removedByKey.get(publicKey) !== entry) return false
+    if (written) this.removalWrites.delete(entry)
+    else this.removalWrites.set(entry, false)
+    return written && this.pendingAdd?.device.id !== id
   }
 
   /** Empties the removed list, as a reset does: a new identity is a new host to every device. */
   async clearRemoved(): Promise<void> {
     this.removedByKey.clear()
+    this.removalWrites.clear()
     this.save()
-    await this.file.flush()
+    await this.flush()
   }
 
   /** The device under its new name, or null when there is no such device or the name is not one. */
@@ -244,7 +341,7 @@ export class DeviceStore {
     const renamed = { ...device, name }
     this.put(renamed)
     this.save()
-    await this.file.flush()
+    await this.flush()
     return renamed
   }
 
@@ -288,24 +385,43 @@ export class DeviceStore {
     if (push) this.pushById.set(id, push)
     else this.pushById.delete(id)
     this.save()
-    await this.file.flush()
+    await this.flush()
     return true
   }
 
-  flush(): Promise<void> {
-    return this.file.flush()
+  async flush(): Promise<void> {
+    await this.flushWritten()
   }
 
-  private put(device: PairedDevice): void {
+  private async flushWritten(): Promise<boolean> {
+    while (this.pendingAdd) await this.pendingAdd.write
+    return this.file.flushWritten()
+  }
+
+  private put(device: PairedDevice, approved = false): void {
+    const previous = this.byId.get(device.id)
+    this.grants.set(
+      device,
+      (!approved && previous ? this.grants.get(previous) : undefined) ?? Symbol(),
+    )
     this.byId.set(device.id, device)
     this.byKey.set(device.publicKey, device)
   }
 
-  private save(): void {
-    const devices = this.list().map((device): StoredDevice => {
-      const push = this.pushById.get(device.id)
-      return push ? { ...device, push } : device
-    })
-    this.file.save({ version: 1, devices, removed: [...this.removedByKey.values()] })
+  private save(adding?: PairedDevice): void {
+    if (this.pendingAdd) {
+      this.deferredSave = true
+      return
+    }
+    this.deferredSave = false
+    const devices = this.list()
+      .filter((device) => adding?.id !== device.id)
+      .map((device): StoredDevice => {
+        const push = this.pushById.get(device.id)
+        return push ? { ...device, push } : device
+      })
+    if (adding) devices.push(adding)
+    const removed = [...this.removedByKey.values()].filter((entry) => adding?.id !== entry.id)
+    this.file.save({ version: 1, devices, removed })
   }
 }

@@ -1,4 +1,4 @@
-// Bot avatar picker: twelve origami animals or a 1-2 character monogram, either in one of eight
+// Bot avatar picker: twelve geometric monsters or a 1-2 character monogram, either in one of eight
 // palettes, or a center-cropped local image of at most 64 KB.
 
 import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react'
@@ -182,7 +182,7 @@ export function AvatarPicker({
 
       <div className="kbe-subblock">
         {tab === 'preset' && (
-          <div className="kbe-origami-grid">
+          <div className="kbe-preset-grid">
             {BOT_AVATAR_PRESETS.map((preset) => {
               const active = value.kind === 'preset' && currentPreset === preset
               return (
@@ -193,16 +193,14 @@ export function AvatarPicker({
                   aria-pressed={active}
                   data-active={active ? 'true' : undefined}
                   onClick={() => onChange({ kind: 'preset', preset, palette: currentPalette })}
-                  className="kbe-origami-btn"
+                  className="kbe-preset-btn"
                 >
                   <BotPresetGlyph
                     preset={preset}
                     palette={currentPalette}
-                    className="kbe-origami-btn__img"
+                    className="kbe-preset-btn__img"
                   />
-                  <span className="kbe-origami-btn__name">
-                    {t(`avatar.shortPresets.${preset}`)}
-                  </span>
+                  <span className="kbe-preset-btn__name">{t(`avatar.shortPresets.${preset}`)}</span>
                 </button>
               )
             })}

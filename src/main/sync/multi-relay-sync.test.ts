@@ -5,7 +5,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   isOwnRelaySyncBackendId,
   OWN_RELAY_SYNC_BACKEND_ID,
@@ -23,6 +23,29 @@ import { InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncManager } from './manager'
 import { ConfigSyncService, resolveOwnRelaySyncConfigs } from './service'
+
+const flags = vi.hoisted(() => ({ sync: true }))
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  PRO_RELAY: true,
+  get CLOUD_SYNC() {
+    return flags.sync
+  },
+}))
+
+it('does not initialize sync dependencies when the build disables sync', async ({
+  onTestFinished,
+}) => {
+  flags.sync = false
+  onTestFinished(() => {
+    flags.sync = true
+  })
+  const load = vi.fn(async () => {
+    throw new Error('Sync must stay dormant')
+  })
+  expect(await ConfigSyncService.create(load)).toBeNull()
+  expect(load).not.toHaveBeenCalled()
+})
 
 const cleanups: (() => Promise<void>)[] = []
 
@@ -82,7 +105,7 @@ describe('multi-relay config sync backend IDs and per-ID sync adapter (#5930)', 
       })
 
     const createdFor: string[] = []
-    const service = new ConfigSyncService({
+    const service = await ConfigSyncService.create(async () => ({
       userDataPath: dir,
       getDeviceId: () => 'dev-1',
       getDeviceName: () => 'Mac',
@@ -122,7 +145,8 @@ describe('multi-relay config sync backend IDs and per-ID sync adapter (#5930)', 
           reset: async () => ({ vaultGeneration: 2, usedBytes: 0 }),
         }
       },
-    })
+    }))
+    if (!service) throw new Error('Expected sync to be enabled')
 
     const state = await service.getState()
     const ownOptions = state.availableBackends.filter((b) => b.kind === 'own-relay')

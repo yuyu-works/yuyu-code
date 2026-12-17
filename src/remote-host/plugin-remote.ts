@@ -27,6 +27,7 @@ import { computeBytesSha256, InboxTransferError, sendBytesToInbox } from './inbo
 import { PluginForwardsManager } from './plugin-forwards'
 import type { PluginPermissionChecker, PluginStreamBus } from './plugin-stream-bus'
 import { discoverRemoteLoopbackPorts } from './user-forwards'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 /** `stream.send` 在发送端半关闭后等待对端流结束的保护超时（毫秒）。 */
 const STREAM_SEND_CLOSE_WAIT_MS = 10_000
@@ -74,7 +75,7 @@ export interface PluginRemoteBridgeDeps {
 /** 将本机收件箱绝对路径中的用户主目录前缀折叠为 `~` 以便安全脱敏展示。 */
 export function formatDisplayInboxDir(dir: string): string {
   const normalized = dir.trim()
-  if (!normalized) return '~/Downloads/Kettu Drop'
+  if (!normalized) return `~/Downloads/${PRODUCT_NAME} Drop`
   const home = os.homedir()
   if (home && normalized === home) return '~'
   if (home && (normalized.startsWith(`${home}/`) || normalized.startsWith(`${home}\\`))) {

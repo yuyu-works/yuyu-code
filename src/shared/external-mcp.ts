@@ -1,7 +1,9 @@
 // 对外开放 Kettu 内置 MCP 的共享契约：配置、状态、归属标识与端口校验常量。
 
+import { MCP_SERVER_NAME } from '@shared/yuyu/brand'
+
 /** 外部 MCP 客户端通过 `kettu mcp connect kettu` 连接时使用的保留服务器名。 */
-export const EXTERNAL_MCP_SERVER_NAME = 'kettu'
+export const EXTERNAL_MCP_SERVER_NAME = MCP_SERVER_NAME
 
 /** 跨连接稳定的归属标识，写入外部 MCP 创建会话的 `startedBy`，用于严格归属校验。 */
 export const EXTERNAL_MCP_STARTER = 'external:mcp'

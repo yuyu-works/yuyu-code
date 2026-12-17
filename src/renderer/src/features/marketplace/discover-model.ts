@@ -40,6 +40,7 @@ import {
   workflowMatches,
   workflowName,
 } from './workflow-model'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 export type DiscoverKind = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes'
 
@@ -214,10 +215,11 @@ export function isVerifiedPublisher(entry: DiscoverEntry): boolean {
   }
 }
 
-/** Readable publisher name: Kettu's official publisher reads "Kettu", community handles read "@handle". */
+/** Only an unsigned official listing needs a fallback name. */
 export function formatPublisherLabel(handle: string, official: boolean): string {
-  if (official && (handle === 'kettu-labs' || handle === 'kettu')) return 'Kettu'
-  return handle.startsWith('@') ? handle : `@${handle}`
+  const name = handle.trim()
+  if (!name) return official ? PRODUCT_NAME : ''
+  return name.startsWith('@') ? name : `@${name}`
 }
 
 /** Maps a catalog MCP server's section id to one of the Discover use groups. */

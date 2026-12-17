@@ -1,6 +1,7 @@
 import { useRef, useState, type PointerEvent } from 'react'
 import { Menu as MenuPrimitive } from '@base-ui/react/menu'
 import { ArrowUp02Icon, Clock01Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import {
@@ -53,26 +54,8 @@ export function SendButton({
   )
 }
 
-/** The Chat Composer's own arrow, so Send reads the same on every composer. */
 function ArrowUpGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path
-        d="M12 5.5V19"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M18 11C18 11 13.5811 5.00001 12 5C10.4188 4.99999 6 11 6 11"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
+  return <HugeiconsIcon icon={ArrowUp02Icon} size={16} strokeWidth={1.8} aria-hidden />
 }
 
 /** Stop while a turn runs and the box is empty, in ink; Esc does the same. */

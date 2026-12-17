@@ -15,6 +15,8 @@ import type {
 } from '@modelcontextprotocol/sdk/shared/auth.js'
 import { addLogSecret } from '@shared/log/process-log'
 import type { McpOAuth } from '@shared/marketplace'
+import { CLIENT_NAME } from '@shared/yuyu/brand'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { t } from '../i18n'
 import { LocalizedError } from '../localized-error'
 import {
@@ -292,7 +294,7 @@ export async function probe(
         params: {
           protocolVersion: PROTOCOL_VERSION,
           capabilities: {},
-          clientInfo: { name: 'Kettu', version: '1' },
+          clientInfo: { name: CLIENT_NAME, version: '1' }, // yuyu: ours
         },
       }),
       redirect: 'manual',
@@ -401,7 +403,7 @@ export function isCancelled(error: unknown): boolean {
 /** The page the browser lands on after the service, which says where to go next. */
 function landing(ok: boolean): string {
   const said = ok ? t('marketConnect.landing.done') : t('marketConnect.landing.failed')
-  return `<!doctype html><meta charset="utf-8"><title>Kettu</title><body style="font:16px system-ui;margin:4rem">${said}</body>`
+  return `<!doctype html><meta charset="utf-8"><title>${PRODUCT_NAME}</title><body style="font:16px system-ui;margin:4rem">${said}</body>`
 }
 
 /** Waits for the service to send the browser back to a loopback port, for one sign-in. */
@@ -517,7 +519,7 @@ export async function browserLogin(options: BrowserOptions): Promise<BrowserLogi
   const back = await callback()
   try {
     const clientMetadata: OAuthClientMetadata & { application_type: string } = {
-      client_name: 'Kettu',
+      client_name: PRODUCT_NAME, // yuyu: the sign-in page asks the user to let Yuyu Code in
       redirect_uris: [back.redirectUrl],
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
@@ -790,7 +792,7 @@ async function accountOf(issuer: string, token: string, fetcher: Fetch): Promise
       headers: {
         Accept: 'application/vnd.github+json',
         Authorization: `Bearer ${token}`,
-        'User-Agent': 'Kettu',
+        'User-Agent': CLIENT_NAME,
       },
     })
     const body = (await response.json().catch(() => null)) as unknown

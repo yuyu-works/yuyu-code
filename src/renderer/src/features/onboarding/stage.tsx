@@ -20,6 +20,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
+import { ACCOUNT_URL, WEB_APP_URL } from '@shared/yuyu/brand'
+import { CLOUD_SHARING, HOSTED_WEB_APP } from '@shared/yuyu/features'
 import driftDay from '@renderer/assets/onboarding/snow-drift-day.webp'
 import driftNight from '@renderer/assets/onboarding/snow-drift-night.webp'
 import foxLookingUp from '@renderer/assets/onboarding/fox-looking-up.webp'
@@ -225,7 +227,7 @@ export function BrowserStage({ page }: { page: 'sign-in' | 'confirm' | 'devices'
           <i />
           <span className="kob-pic__url">
             <Icon icon={SquareLock02Icon} size={11} />
-            kettu.sh
+            {new URL(ACCOUNT_URL).host}
           </span>
         </div>
         <div className="kob-pic__page">
@@ -319,38 +321,49 @@ function Node({
 export function CloudDiagram({ signedIn }: { signedIn: string }) {
   const { t } = useTranslation('onboarding')
   const computer = useThisComputerName()
+  const phoneX = HOSTED_WEB_APP ? 128 : CLOUD_SHARING ? 222 : BOARD.width / 2
+  const pageX = BOARD.width - phoneX
+  const width = HOSTED_WEB_APP ? 196 : 236
   return (
     <Board>
       <svg className="kob-wires" viewBox={`0 0 ${BOARD.width} ${BOARD.height}`} aria-hidden>
-        <path d="M128 222 C128 290 330 282 330 340" />
-        <path d="M360 222 L360 340" />
-        <path d="M592 222 C592 290 390 282 390 340" />
+        {!CLOUD_SHARING && !HOSTED_WEB_APP ? (
+          <path d="M360 222 L360 340" />
+        ) : (
+          <path d={`M${phoneX} 222 C${phoneX} 290 330 282 330 340`} />
+        )}
+        {HOSTED_WEB_APP && <path d="M360 222 L360 340" />}
+        {CLOUD_SHARING && <path d={`M${pageX} 222 C${pageX} 290 390 282 390 340`} />}
         <path d="M360 392 L360 502" />
       </svg>
       <Node
-        left={30}
+        left={phoneX - width / 2}
         top={162}
-        width={196}
+        width={width}
         icon={SmartPhone01Icon}
         name={t('stage.phone')}
         hint={t('stage.phoneHint')}
       />
-      <Node
-        left={262}
-        top={162}
-        width={196}
-        icon={BrowserIcon}
-        name={t('stage.browser')}
-        hint="app.kettu.sh"
-      />
-      <Node
-        left={494}
-        top={162}
-        width={196}
-        icon={Link01Icon}
-        name={t('stage.page')}
-        hint={t('stage.pageHint')}
-      />
+      {HOSTED_WEB_APP && (
+        <Node
+          left={262}
+          top={162}
+          width={196}
+          icon={BrowserIcon}
+          name={t('stage.browser')}
+          hint={new URL(WEB_APP_URL).host}
+        />
+      )}
+      {CLOUD_SHARING && (
+        <Node
+          left={pageX - width / 2}
+          top={162}
+          width={width}
+          icon={Link01Icon}
+          name={t('stage.page')}
+          hint={t('stage.pageHint')}
+        />
+      )}
       <div className="kob-relay" style={at(242, 340, { width: 236 })}>
         <BrandIcon size={30} />
         <span>

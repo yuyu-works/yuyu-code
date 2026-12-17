@@ -3971,6 +3971,49 @@ describe('BotManager & BotTools', () => {
     expect((await manager.get(bot.id)).unread).toBe(false)
   })
 
+  it('only lets the executing host rearm a remote failure and rolls back the matching attempt', async () => {
+    const bot = await manager.create({
+      name: 'Ops',
+      handle: 'ops',
+      agentId: 'claude-code',
+      authorizedHosts: [{ hostId: 'host-linux', projectMode: 'all_projects', projects: [] }],
+    })
+    remoteTargets[0]!.online = true
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-linux',
+      projectPath: '/srv/api',
+      title: 'Test',
+      prompt: 'Run tests',
+    })
+    const sessionId = req.sessionId!
+    const update = {
+      kind: 'session_update' as const,
+      hostId: 'host-linux',
+      sessionId,
+      permissionCount: 0,
+    }
+    await manager.onRemoteEvent({ ...update, status: 'failed', error: 'Quota' })
+    const begin = { sessionId, action: 'begin' as const, attempt: 'one' }
+    expect(await manager.remoteWorkRetry('other', begin)).toBe(false)
+    expect(await manager.remoteWorkRetry('host-linux', begin)).toBe(true)
+    expect(
+      await manager.remoteWorkRetry('host-linux', {
+        ...begin,
+        action: 'rollback',
+        attempt: 'stale',
+      }),
+    ).toBe(false)
+    expect(await manager.remoteWorkRetry('host-linux', { ...begin, action: 'rollback' })).toBe(true)
+    expect((await manager.workOf(bot.id))[0]?.status).toBe('failed')
+    expect(await manager.remoteWorkRetry('host-linux', { ...begin, attempt: 'two' })).toBe(true)
+    await manager.onRemoteEvent({ ...update, status: 'running', agentId: 'codex' })
+    await manager.onRemoteEvent({ ...update, status: 'ready', lastTurnReason: 'end_turn' })
+    expect(await manager.workOf(bot.id)).toMatchObject([
+      { id: req.id, agentId: 'codex', status: 'delivered' },
+    ])
+  })
+
   it('marks a Bot unread when dispatched work (local, remote, or Routine) finishes in background and clears on open (#3473)', async () => {
     const bot = await manager.create({
       name: 'Ops Bot',
@@ -5691,6 +5734,20 @@ describe('Bot topics and grouped retries (#3696)', () => {
     const second = await manager.sendMain({ botId: bot.id, text: 'Anything new?' })
     expect(second.sessionId).not.toBe(first.sessionId)
     expect((await manager.get(bot.id)).mainSessionId).toBe(second.sessionId)
+  })
+
+  it('retires the old session when retryPending replaces it on the same ledger row', async () => {
+    const bot = await makeBot()
+    const req = await manager.dispatch({ botId: bot.id, ...work('Run checks') })
+    const sessionId = req.sessionId!
+    sessions.bridge.botRefOf = () => ({ botId: bot.id, role: 'work', requestId: req.id })
+    await manager.onLocalSessionUpdate({ sessionId, status: 'failed', permissionCount: 0 })
+    const next = await manager.retryPending(req.id)
+    expect(next.id).toBe(req.id)
+    expect(next.sessionId).not.toBe(sessionId)
+    expect(manager.isWorkSessionSuperseded(sessionId)).toBe(true)
+    expect(manager.isWorkSessionSuperseded(next.sessionId!)).toBe(false)
+    expect(sessions.cancelledContinues).toContain(sessionId)
   })
 
   it('groups retries under one task and marks the earlier attempts superseded', async () => {

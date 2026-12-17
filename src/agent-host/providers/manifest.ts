@@ -27,8 +27,9 @@ import KEYS from '../../main/update-keys.json'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 import bundledPresets from './presets.json'
+import { DOWNLOADS_URL } from '@shared/yuyu/brand'
 
-export const PROVIDERS_MANIFEST_URL = 'https://download.kettu.sh/providers.json'
+export const PROVIDERS_MANIFEST_URL = `${DOWNLOADS_URL}/providers.json`
 
 const keyBag = KEYS as Record<string, { current: string; next: string } | undefined>
 const signingPair = keyBag.providers ?? keyBag.harnesses!

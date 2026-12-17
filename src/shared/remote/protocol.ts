@@ -530,7 +530,7 @@ export function parseAddresses(value: unknown): DirectAddress[] {
 }
 
 /** 解析 welcome 中的 daemon 附带信息；字段不完整或类型非法时忽略以兼容旧版本。 */
-function parseWelcomeDaemon(value: unknown): WelcomeDaemon | null {
+export function parseWelcomeDaemon(value: unknown): WelcomeDaemon | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
   const { ownRelayOnly, clientInfo } = value as Record<string, unknown>
   if (typeof ownRelayOnly !== 'boolean') return null

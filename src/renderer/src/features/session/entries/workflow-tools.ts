@@ -4,7 +4,7 @@
 import type { SessionSummary } from '@shared/agent-host'
 import { isWorktreeUnreadable, type SessionWorktree } from '@shared/git'
 import type { CheckLine, CheckNext, PickCheck, ReportCheck } from '@shared/workflow'
-import { kettuGatewayCallOf, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
+import { yuyuGatewayCallOf, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
 import { hasToolDigest, toolContentItems, type ThreadState, type ToolEntry } from '@shared/thread'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 
@@ -24,7 +24,7 @@ const text = (value: unknown): string | null =>
 
 /** The call's arguments, as the host kept them as JSON text (unwrapping `call_kettu_tool` when used). */
 function inputOf(entry: ToolEntry): Fields {
-  const gateway = kettuGatewayCallOf(entry.title, entry.rawInput)
+  const gateway = yuyuGatewayCallOf(entry.title, entry.rawInput)
   if (gateway) return gateway.arguments
   if (!entry.rawInput) return {}
   try {

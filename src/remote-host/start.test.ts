@@ -19,10 +19,19 @@ import {
   newRelaySeed,
   relayHostId,
 } from '@shared/remote/relay'
-import { REGION_KEYS_ENV } from '@shared/remote/relay-regions'
+import { RegionSource } from '@shared/remote/region-source'
+import { REGION_KEYS_ENV, verifyRegionList } from '@shared/remote/relay-regions'
 import vectors from '@shared/remote/relay-vectors.json'
 
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  get PRO_RELAY() {
+    return mockState.pro
+  },
+}))
+
 const mockState = vi.hoisted(() => ({
+  pro: true,
   relays: null as FakeRelays | null,
   signedList: null as unknown,
   infoRequests: [] as string[],
@@ -120,6 +129,7 @@ const cleanups: (() => Promise<void> | void)[] = []
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  mockState.pro = true
   mockState.relays = null
   mockState.signedList = null
   mockState.infoRequests.length = 0
@@ -254,6 +264,14 @@ async function createHarness(options?: {
 }
 
 describe('startRemoteHost relay switch cold start and token transitions', () => {
+  it('returns a correlated failure if removal cannot reach a running store', async () => {
+    const { harness } = await createHarness({ deferInit: true })
+    harness.send({ type: 'remote-host:remove-device', id: 'synthetic', requestId: 38 })
+    expect(harness.messages.filter((m) => m.type === 'remote-host:device-removed')).toEqual([
+      { type: 'remote-host:device-removed', requestId: 38, removed: false },
+    ])
+  })
+
   it('waits for credentials on cold start and connects communitySwitch on the first token', async () => {
     const { harness } = await createHarness()
 
@@ -409,6 +427,31 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
       .poll(() => harness.relays.relay(MAIN).hosts.has(harness.relayId), { timeout: 10_000 })
       .toBe(false)
     expect(harness.relays.relay(OWN).hosts.has(harness.relayId)).toBe(true)
+  })
+
+  it('filters cached paid nodes before probing while retaining the original signed payload', async () => {
+    mockState.pro = false
+    const base = { name: 'Test', country: 'US', state: 'active' } as const
+    const signed = signedRegionsList([
+      { ...base, id: 'main', url: MAIN, group: 'community' },
+      { ...base, id: 'off-1', url: OFFICIAL_NODE, group: 'official' },
+      { ...base, id: 'com-1', url: COMMUNITY_NODE, group: 'community' },
+    ])
+    const keys = { [vectors.regions.key.id]: vectors.regions.key.publicKey }
+    const source = new RegionSource({
+      main: MAIN,
+      keys,
+      saved: { signed, etag: null, serial: 1 },
+      fetchList: vi.fn(),
+      log: vi.fn(),
+      changed: vi.fn(),
+    })
+    await source.load()
+    expect(source.list?.regions.map((r) => r.id)).toEqual(['main', 'com-1'])
+    expect(source.regionByUrl(OFFICIAL_NODE)?.group).toBe('official')
+    expect((await verifyRegionList(source.signed, MAIN, keys))?.regions).toHaveLength(3)
+    mockState.pro = true
+    expect((await source.verify(signed))?.regions).toHaveLength(3)
   })
 
   it('connects officialSwitch once an entitled relay token arrives on cold start', async () => {

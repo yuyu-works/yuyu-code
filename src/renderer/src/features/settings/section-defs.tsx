@@ -1,3 +1,4 @@
+import { ACCOUNT_POINTS, CLOUD_SHARING, CLOUD_SYNC } from '@shared/yuyu/features'
 import { useEffect, useMemo, useState } from 'react'
 import {
   AiBrain01Icon,
@@ -27,6 +28,7 @@ import { isHarnessInstalled } from '@shared/harness-install-state'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { updatePreferenceAccess } from '@shared/yuyu/update-preferences'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, mediumAgo } from '@renderer/lib/format'
@@ -43,6 +45,7 @@ import {
   platform,
 } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
+import { updatesDisabledByBuild } from '@renderer/lib/yuyu-updates'
 import { agentName, harnessStatuses, usableAgents } from '@renderer/stores/agents'
 import {
   BrowserDefaultEngine,
@@ -77,14 +80,12 @@ import {
   ContactEmailText,
   CopyContactEmail,
   DownloadSource,
-  FollowOnX,
   JoinWeChat,
   NewIssue,
   RefreshWebCache,
   ReleaseChannelRow,
 } from './about-section'
 import { UpdatesHero, UpdatesOverview } from './updates-section'
-import { AppIconTiles } from './app-icon-section'
 import { EffortStyleSection } from './effort-style-section'
 import { TrayIconSection } from './tray-icon-section'
 import { useIdleSessionRows } from './idle-sessions'
@@ -138,11 +139,12 @@ import {
   SelfRowFromStore,
   ThisComputerNameChoice,
 } from './hosts-section'
+import { hasRelayRegionChoice } from '@shared/remote/relay-ui-model'
 import { ClientRelayNodesSummary, ClientRelayNodesSummaryFromStore } from './client-relay-nodes'
 import {
   AutoPublishSwitch,
-  KettuSharingAccount,
-  KettuStorage,
+  YuyuSharingAccount,
+  YuyuStorage,
   NoSharing,
   PublishedRow,
   SharingAccount,
@@ -321,17 +323,21 @@ export function useGeneralSection(): SectionDef {
           <GeneralSwitch field="restoreLastSession" label={t('general.restore.name')} />
         ),
       },
-      {
-        id: 'auto-resume-after-update',
-        setting: 'general.auto-resume-after-update',
-        group: sessions,
-        render: () => (
-          <GeneralSwitch
-            field="autoResumeAfterUpdate"
-            label={t('general.autoResumeAfterUpdate.name')}
-          />
-        ),
-      },
+      ...(updatesDisabledByBuild
+        ? []
+        : ([
+            {
+              id: 'auto-resume-after-update',
+              setting: 'general.auto-resume-after-update',
+              group: sessions,
+              render: () => (
+                <GeneralSwitch
+                  field="autoResumeAfterUpdate"
+                  label={t('general.autoResumeAfterUpdate.name')}
+                />
+              ),
+            },
+          ] satisfies RowDef[])),
       {
         id: 'confirm-quit',
         setting: 'general.confirm-quit',
@@ -568,13 +574,6 @@ export function useAppearanceSection(): SectionDef {
     : sidebarOrder.filter((page) => page !== 'remoteDesktop')
   const toolbarLeft = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarLeft)
   const toolbarRight = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarRight)
-  const appIconDescription = t(
-    isMac
-      ? 'appearance.appIcon.description'
-      : isWindows
-        ? 'appearance.appIcon.descriptionWindows'
-        : 'appearance.appIcon.descriptionLinux',
-  )
   const trayIconGroupLabel = t(
     isMac
       ? 'appearance.groups.trayIconMac'
@@ -633,16 +632,7 @@ export function useAppearanceSection(): SectionDef {
         searchOnly: true,
         render: () => null,
       },
-      {
-        id: 'app-icon',
-        setting: 'appearance.app-icon',
-        group: group('app-icon', t('appearance.groups.appIcon'), {
-          description: appIconDescription,
-          plain: true,
-        }),
-        layout: 'custom',
-        render: () => <AppIconTiles />,
-      },
+      // Yuyu Code ships one icon, the fish, so there is no picker (AppIconTiles).
       {
         id: 'tray-icon-style',
         setting: 'appearance.tray-icon-style',
@@ -934,23 +924,23 @@ export function useAccountSection(): SectionDef {
     })
   }
   if (plan && usage) {
-    rows.push(
-      {
-        id: 'devices',
-        setting: 'account.devices',
-        group: card,
-        render: () => <DeviceUsage plan={plan} usage={usage} />,
-      },
-      {
-        id: 'storage',
-        setting: 'account.storage',
-        group: card,
-        render: () => <StorageUsage plan={plan} usage={usage} />,
-      },
-    )
+    rows.push({
+      id: 'devices',
+      setting: 'account.devices',
+      group: card,
+      render: () => <DeviceUsage plan={plan} usage={usage} />,
+    })
+  }
+  if ((CLOUD_SYNC || CLOUD_SHARING) && plan && usage && plan.storageBytes > 0) {
+    rows.push({
+      id: 'storage',
+      setting: 'account.storage',
+      group: card,
+      render: () => <StorageUsage plan={plan} usage={usage} />,
+    })
   }
   const points = signedIn?.points
-  if (signedIn && points != null) {
+  if (ACCOUNT_POINTS && signedIn && points != null) {
     rows.push({
       id: 'points',
       setting: 'account.points',
@@ -1617,6 +1607,11 @@ export function useUpdatesSection(): SectionDef {
       plain: true,
     })
     const preferences = group('updates-preferences', t('settings:about.groups.preferences'))
+    const access = updatePreferenceAccess({
+      disabledByBuild: updatesDisabledByBuild,
+      updatable,
+      statusKind,
+    })
 
     return {
       id: 'updates',
@@ -1641,7 +1636,7 @@ export function useUpdatesSection(): SectionDef {
           layout: 'custom',
           render: () => <UpdatesOverview />,
         },
-        ...(updatable === false || statusKind === 'off'
+        ...(!access.releases
           ? []
           : ([
               {
@@ -1657,6 +1652,10 @@ export function useUpdatesSection(): SectionDef {
                 group: preferences,
                 render: () => <AutomaticUpdates />,
               },
+            ] satisfies RowDef[])),
+        ...(!access.source
+          ? []
+          : ([
               {
                 id: 'source',
                 setting: 'about.source',
@@ -1720,7 +1719,7 @@ export function useAboutSection(): SectionDef {
           group: contact,
           render: () => <CopyContactEmail />,
         },
-        { id: 'x', setting: 'about.x', group: contact, render: () => <FollowOnX /> },
+        // Yuyu Code has no X account, so Kettu's row (FollowOnX) is left out.
         { id: 'wechat', setting: 'about.wechat', group: contact, render: () => <JoinWeChat /> },
         {
           id: 'github',
@@ -1764,7 +1763,8 @@ function useWebHostsSection(): SectionDef {
   const measureRelays = useWebHostStore((s) => s.measureRelays)
   const name = host?.name ?? ''
   const online = host?.connection.state === 'online'
-  const showRelayNodes = isHosted && relayNodes !== null && relayNodes.official.length > 0
+  const showRelayNodes =
+    isHosted && relayNodes !== null && hasRelayRegionChoice(relayNodes.official)
   const relayNodesGroup = showRelayNodes
     ? group('relay-nodes', t('hosts.relayNodes.group'), {
         note: <GroupNote>{t('hosts.relayNodes.note')}</GroupNote>,
@@ -1876,7 +1876,7 @@ function useDesktopHostsSection(): SectionDef {
       st.self.systemName ?? '',
       st.self.version ?? '',
       String(st.otherAccount ?? 0),
-      st.relayNodes && st.relayNodes.official.length > 0 ? '1' : '0',
+      st.relayNodes && hasRelayRegionChoice(st.relayNodes.official) ? '1' : '0',
       hostsPart,
     ].join('\0')
   })
@@ -2104,7 +2104,7 @@ export function useSharingSection(): SectionDef {
   // 仅在分享设置页激活时请求产物标题列表。
   const titles = usePublishedTitles(active && hostId === null && pages.length > 0)
   const shares = useHostHas('sharing')
-  const cloudOff = useCloudOffHere()
+  const cloudOff = useCloudOffHere() || !CLOUD_SHARING
   const base = {
     id: 'sharing' as const,
     title: t('sections.sharing'),
@@ -2141,7 +2141,7 @@ export function useSharingSection(): SectionDef {
         description: kettu ? null : undefined,
         group: kettuGroup,
         layout: 'custom',
-        render: () => <KettuSharingAccount />,
+        render: () => <YuyuSharingAccount />,
       },
       {
         id: 'auto',
@@ -2160,7 +2160,7 @@ export function useSharingSection(): SectionDef {
         id: 'kettu-storage',
         setting: 'sharing.kettu-storage',
         group: kettuGroup,
-        render: () => <KettuStorage />,
+        render: () => <YuyuStorage />,
       })
     }
   }

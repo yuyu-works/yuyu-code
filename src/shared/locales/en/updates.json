@@ -1,4 +1,5 @@
 {
+  "buildUpdateDisabled": "This build doesn't update itself.",
   "whatsNew": "What’s new",
   "close": "Close",
   "app": {
@@ -378,6 +379,7 @@
     "nodeUpdated": "Updated to {{version}}",
     "nodeUpdatedFrom": "Updated from {{from}} to {{to}}",
     "nodeDev": "Development build · update manually",
+    "nodeBuild": "This build doesn't update itself. When a new version is out, download it from our website and install it over this one.",
     "nodePackageManager": "Installed via package manager · update manually",
     "nodeOldDaemon": "Older background service can’t update remotely",
     "nodeLinkOnly": "Manual download required",

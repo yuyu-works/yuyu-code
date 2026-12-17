@@ -1,0 +1,49 @@
+name: CI
+
+# 仅在拉取请求上运行：合并到 main 的提交已在 PR 中完成校验。
+on:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # 拉取 merge commit 及其基准父提交，用于判断本次 PR 是否需要执行 Gradle 校验。
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      # 纯文档、issue 模板与 issue 自动流转 workflow 改动跳过 Gradle，同时保持必填的 CI 检查绿灯。
+      - name: 检查是否需要执行 Gradle 校验
+        id: changes
+        run: |
+          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            echo "gradle=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only HEAD^1 HEAD)"
+          if printf '%s\n' "$changed" | grep -qvE '^([^/]+\.md|docs/.*\.md|LICENSE|\.github/ISSUE_TEMPLATE/.*|\.github/workflows/issue-[^/]+\.ya?ml)$'; then
+            echo "gradle=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "gradle=false" >> "$GITHUB_OUTPUT"
+            echo "仅包含文档或 issue 自动流转 workflow 改动，跳过 Gradle 校验。"
+          fi
+      - if: steps.changes.outputs.gradle == 'true'
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      # 独立串行执行核心协议单测，避免 2 核 runner 上与 :app Kotlin 编译争抢 CPU 引发协程超时。
+      - if: steps.changes.outputs.gradle == 'true'
+        name: 核心协议单元测试
+        run: ./gradlew :yuyu-kit:test --no-parallel
+      # 单测通过后再执行 Android Debug 构建与 Lint，复用已预热的 Gradle daemon 与模块产物。
+      - if: steps.changes.outputs.gradle == 'true'
+        name: Android 构建与 Lint 检查
+        run: ./gradlew :app:assembleDebug :app:lintDebug

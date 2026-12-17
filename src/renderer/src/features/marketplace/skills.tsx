@@ -1,6 +1,7 @@
 // Skills Kettu keeps on the host and hands to the agents it is given to: their rows, the install
 // form and their listing.
 
+import { appName } from '@renderer/lib/yuyu-name'
 import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
 import {
   Alert02Icon,
@@ -16,7 +17,7 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { BUILTIN_SKILL_GROUP, type KettuBuiltinGroup } from '@shared/kettu-builtin'
+import { BUILTIN_SKILL_GROUP, type YuyuBuiltinGroup } from '@shared/yuyu-builtin'
 import type {
   BuiltinSkill,
   CatalogSkill,
@@ -67,7 +68,7 @@ import { MultiHostInstallAction } from './multi-host-ui'
 import { requestQuickAgents } from './quick-agents'
 import { BUILTIN_SKILL_PREFIX, catalogSkill, itemKey, keptItemKey } from './model'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
-import type { FolderChoice } from './published-hooks'
+import { useShowsPublished, type FolderChoice } from './published-hooks'
 
 const PublishFolderDialog = lazy(() =>
   import('./publish-dialogs').then((module) => ({ default: module.PublishFolderDialog })),
@@ -265,7 +266,7 @@ function SkillFilesPreview({ id, kind }: { id: string; kind: 'installed' | 'buil
 
 // 避免缺省配置或技能列表尚未加载时 selector 每次返回新数组引用，触发 React #185 无限更新循环。
 const EMPTY_DISABLED_BUILTIN_SKILLS: readonly string[] = []
-const EMPTY_DISABLED_MCP_GROUPS: readonly KettuBuiltinGroup[] = []
+const EMPTY_DISABLED_MCP_GROUPS: readonly YuyuBuiltinGroup[] = []
 const EMPTY_BUILTIN_SKILLS: readonly BuiltinSkill[] = []
 
 /** 内置 kettu-* 技能专属详情页：可浏览 SKILL.md 与文件树，并可独立开关（#3002）及与内置 MCP 能力组联动。 */
@@ -300,7 +301,7 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
             {disabledByGroup && <span className="k-v2-tag">{t('skills.disabledByMcp')}</span>}
           </span>
           <span className="k-mkt-head__pub">
-            Kettu
+            {appName()}
             <OfficialBadge />
             <span className="k-mkt-head__trust" aria-hidden>
               {t('listing.official')}
@@ -747,11 +748,13 @@ export function KeptSkillControls({
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
   const [dialog, setDialog] = useState<'agents' | 'remove' | null>(null)
+  const publishing = useShowsPublished()
   const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const fromPlugin = isPluginItem(skill.id)
   const pluginOff = usePluginItemOff(skill.id)
-  const canPublish = !isWeb && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
+  const canPublish =
+    publishing && !isWeb && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
   const handleCheckUpdates = async () => {
     if (checkingUpdates) return
     setCheckingUpdates(true)
@@ -839,7 +842,7 @@ export function KeptSkillControls({
         open={dialog === 'agents'}
         onOpenChange={(open) => !open && setDialog(null)}
       />
-      {publishChoice !== null && (
+      {canPublish && publishChoice !== null && (
         <Suspense fallback={null}>
           <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
         </Suspense>

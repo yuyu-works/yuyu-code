@@ -28,6 +28,7 @@ import {
 import { appIconPath } from './app-icon'
 import { isDebugRun } from './debug-mode'
 import { t } from './i18n'
+import { appUpdatesDisabled } from './yuyu/update-policy'
 import { createLogger } from './log'
 import { buildAppIconTrayImage, buildTintedNativeImage } from './tray-image'
 import {
@@ -250,7 +251,7 @@ export interface TrayDeps {
   disposePanel?(): void
 }
 
-export class KettuTray {
+export class YuyuTray {
   private readonly platform: NodeJS.Platform
   private tray: Tray | null = null
   private counts: BusyCounts = { running: 0, waiting: 0 }
@@ -430,7 +431,9 @@ export class KettuTray {
       ...(isDebugRun()
         ? [{ label: t('tray.debugMode'), click: () => this.deps.openDebugMode() }]
         : []),
-      { label: t('tray.checkForUpdates'), click: () => this.deps.checkForUpdates() },
+      ...(appUpdatesDisabled(this.platform)
+        ? []
+        : [{ label: t('tray.checkForUpdates'), click: () => this.deps.checkForUpdates() }]),
       {
         label: t('tray.quit', { name: app.name }),
         ...key('CmdOrCtrl+Q'),

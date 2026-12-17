@@ -70,6 +70,7 @@ import {
 } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import type { AgentId, SessionProviderView } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import { isInside, pathKey, samePath } from '../paths'
@@ -3866,7 +3867,7 @@ export class TaskEngine implements TaskSessionHooks {
       return
     }
     try {
-      const coordinatorName = remote.selfHostName() || remote.selfHostId() || 'Kettu'
+      const coordinatorName = remote.selfHostName() || remote.selfHostId() || PRODUCT_NAME
       const where = {
         hostName,
         coordinatorName,

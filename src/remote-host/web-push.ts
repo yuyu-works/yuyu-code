@@ -14,6 +14,7 @@ import {
 } from 'node:crypto'
 import { decodeRelayBytes, encodeRelayBytes } from '@shared/remote/relay'
 import type { StoredWebPush, WebPushSubscription } from '@shared/remote/web-push'
+import { ACCOUNT_URL } from '@shared/yuyu/brand'
 
 const CURVE = 'prime256v1'
 const SALT_BYTES = 16
@@ -25,7 +26,7 @@ const TAG_BYTES = 16
 const LAST_RECORD = 0x02
 
 /** Who runs the application server, which a push service may contact: the project. */
-export const VAPID_SUBJECT = 'https://kettu.sh'
+export const VAPID_SUBJECT = ACCOUNT_URL
 /** How long a VAPID token holds; RFC 8292 allows up to a day. */
 const VAPID_LIFETIME_S = 12 * 60 * 60
 

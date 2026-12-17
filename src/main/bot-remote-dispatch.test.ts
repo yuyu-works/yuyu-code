@@ -129,7 +129,7 @@ describe('dispatchRemoteBotSession', () => {
       expect(res.ok).toBe(false)
       if (!res.ok) {
         expect(res.code).toBe('failed')
-        expect(res.message).toMatch(/upgrade kettu/i)
+        expect(res.message).toMatch(/upgrade yuyu code/i)
         expect(res.message).toContain('Linux Build Box')
       }
     }
@@ -158,7 +158,7 @@ describe('dispatchRemoteBotSession', () => {
     expect(res.ok).toBe(false)
     if (!res.ok) {
       expect(res.code).toBe('failed')
-      expect(res.message).toMatch(/upgrade kettu/i)
+      expect(res.message).toMatch(/upgrade yuyu code/i)
     }
   })
 
@@ -447,7 +447,7 @@ describe('dispatchRemoteBotSession', () => {
     expect(errRes.ok).toBe(false)
     if (!errRes.ok) {
       expect(errRes.message).toContain('repositories')
-      expect(errRes.message).not.toContain('Upgrade Kettu')
+      expect(errRes.message).not.toContain('Upgrade Yuyu Code')
     }
   })
 })
@@ -1027,7 +1027,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     requests: [],
   }
 
-  it('覆盖全部 16 种 BotRemoteCall 分支并正确路由到对应远端 RPC 与结果形态', async () => {
+  it('覆盖全部 17 种 BotRemoteCall 分支并正确路由到对应远端 RPC 与结果形态', async () => {
     const onlineHost = makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE])
     const accountContext: BotAccountContextData = {
       hostId: 'home-host',
@@ -1089,6 +1089,8 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
           return { permissionResult: { optionId: 'allow', kind: 'allow_once' } }
         case 'sessions.copyBotWork':
           return { session: { id: 'copy-1', title: 'Copied' } }
+        case 'bots.workRetry':
+          return true
         case 'sessions.botWorkDelivery':
           return { delivery: null }
         default:
@@ -1106,6 +1108,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       })
 
     const allCalls: Record<BotRemoteCall['kind'], BotRemoteCall> = {
+      work_retry: { kind: 'work_retry', hostId: HOST_ID, sessionId: 'work-1', action: 'check' },
       account_context: { kind: 'account_context' },
       list_targets: { kind: 'list_targets' },
       dispatch_session: makeCall({ hostId: HOST_ID }),
@@ -1137,7 +1140,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(16)
+    expect(kinds).toHaveLength(17)
 
     const results = {} as Record<BotRemoteCall['kind'], Awaited<ReturnType<typeof run>>>
     for (const kind of kinds) {

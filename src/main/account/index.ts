@@ -2,6 +2,7 @@
 // and PKCE (RFC 8252), refreshing tokens when needed, and signing out. Main alone holds the tokens:
 // the access token only in memory, the refresh token as `store.ts` keeps it.
 
+import { ACCOUNT_POINTS } from '@shared/yuyu/features'
 import type {
   AccountPlan,
   AccountRefreshProblem,
@@ -10,7 +11,12 @@ import type {
   SignedOutReason,
   SignInFailure,
 } from '@shared/account'
+import type { DaemonGrantAnswer, DaemonTarget } from '@shared/host-control'
+import type { DaemonRetry } from '../daemon-retry'
+import { grantDaemon, type DaemonGrantOptions } from './daemon-grant'
 import type { Locale } from '@shared/locale'
+import type { MarketAccount } from '@shared/market-publish'
+import { sitePrefix } from '@shared/yuyu/brand'
 import { parseAccountRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
 import type { ReportSubmitFailure } from '@shared/report'
 import type { BetaVerificationStatus, BetaVoteInput } from '@shared/updates'
@@ -20,9 +26,9 @@ import { listenLoopback, type Loopback } from './loopback'
 import {
   AccountNetworkError,
   AccountServiceError,
-  DAEMON_CLIENT,
   DESKTOP_CLIENT,
   DEVICE_LIMIT,
+  isReportTokenRefused,
   isRevokedRefreshError,
   isTransientRefreshError,
   newPkce,
@@ -40,7 +46,6 @@ import {
   type AccountClient,
   type ClientInfo,
   type DaemonDelegationMode,
-  type DelegatedDaemon,
   type Me,
   type ReportUpload,
   type TokenSet,
@@ -82,6 +87,7 @@ export interface AccountOptions {
   /** Whether Kettu's services are on for this computer; while off, nothing here reaches them. */
   cloud: () => boolean
   changed: (status: AccountStatus) => void
+  daemonLoginChanged?: () => void
   log: Logger
   timeoutMs?: number
   now?: () => number
@@ -156,7 +162,7 @@ interface ReportedClientState {
 /** A call that needs the Kettu account found the client signed out, or the service ended it. */
 export class NotSignedIn extends Error {
   constructor() {
-    super('Not signed in to a Kettu account')
+    super('Not signed in to a Yuyu Code account')
     this.name = 'NotSignedIn'
   }
 }
@@ -203,8 +209,13 @@ export class Account {
     { plan: null, usage: null, points: null }
   /** Entitled cloud relay pools learned from `/api/v1/me` or `/api/v1/relay/token`. */
   private relayGroupsCache: RelayGroup[] | null = null
+  // Never persist a grant or restore it from the sign-in file.
+  private marketPublishing = false
+  private checkSequence = 0
   /** Changes whenever the stored sign-in is replaced or forgotten, so late answers are dropped. */
   private generation = 0
+  private daemonInvalidations = 0
+  private signingOut = false
   private stopped = false
   /** Last client metadata confirmed by PATCH for the active sign-in generation. */
   private syncedClientMetadata: ClientMetadataTarget | null = null
@@ -262,7 +273,8 @@ export class Account {
       subscription: stored.subscription,
       ...this.limits,
       manageUrl: this.page('/account/'),
-      pointsUrl: this.page('/account/points/'),
+      points: ACCOUNT_POINTS ? this.limits.points : null,
+      pointsUrl: ACCOUNT_POINTS ? this.page('/account/points/') : '',
       plainText: stored.plainText,
       ...(this.relayGroupsCache ? { relayGroups: [...this.relayGroupsCache] } : {}),
       ...(this.refreshProblem ? { refreshProblem: this.refreshProblem } : {}),
@@ -282,6 +294,20 @@ export class Account {
   knownRelayGroups(): RelayGroup[] | null {
     if (!this.stored || !this.options.cloud()) return null
     return this.relayGroupsCache ? [...this.relayGroupsCache] : null
+  }
+
+  /** Also invalidate any in-flight grant when the daemon's cloud setting changes. */
+  clearMarketPublishing(): void {
+    this.checkSequence++
+    if (!this.marketPublishing) return
+    this.marketPublishing = false
+    this.emit()
+  }
+
+  marketAccount(): MarketAccount | null {
+    if (!this.stored || this.signingIn || this.signingOut || !this.options.cloud()) return null
+    const { name, email } = this.stored.profile
+    return { name, email, publishing: this.marketPublishing }
   }
 
   /** The signed-in account's id and email, for what it publishes; null when signed out. */
@@ -386,12 +412,14 @@ export class Account {
    * when it shows. A sign-in the service ended signs out here and says why.
    */
   async check(): Promise<AccountStatus> {
-    if (!this.stored || this.signingIn || !this.options.cloud()) return this.status()
+    if (!this.stored || this.signingIn || this.signingOut || !this.options.cloud())
+      return this.status()
     const generation = this.generation
+    const check = ++this.checkSequence
     let forceAvatar = false
     try {
       const me = await this.withToken((token) => this.options.api.me(token))
-      if (generation === this.generation) {
+      if (generation === this.generation && check === this.checkSequence) {
         const recovered = this.lastCheckFailed || this.refreshProblem !== null
         const avatarChanged = this.stored?.profile.avatarUrl !== me.account.avatarUrl
         this.lastCheckFailed = false
@@ -400,9 +428,9 @@ export class Account {
         if (this.options.deviceName) void this.syncClientName()
       }
     } catch (error) {
-      if (generation === this.generation) {
-        this.lastCheckFailed = true
-      }
+      if (generation !== this.generation || check !== this.checkSequence) return this.status()
+      this.lastCheckFailed = true
+      this.clearMarketPublishing()
       await this.failed(error)
     }
     this.loadAvatar(forceAvatar)
@@ -529,6 +557,19 @@ export class Account {
       this.cancelSignIn()
       return this.status()
     }
+    this.signingOut = true
+    this.clearMarketPublishing()
+    this.daemonInvalidations++
+    this.options.daemonLoginChanged?.()
+    try {
+      return await this.finishSignOut()
+    } finally {
+      this.signingOut = false
+      this.options.daemonLoginChanged?.()
+    }
+  }
+
+  private async finishSignOut(): Promise<AccountStatus> {
     // Stop any scheduled retry backoff immediately, then wait for an in-flight HTTP refresh or
     // reload so the token revoked is the newest.
     this.refreshBackoffAbort?.abort()
@@ -665,18 +706,55 @@ export class Account {
     }
   }
 
-  /** 以当前已登录账号为未登录的 daemon 代签发独立凭证；未登录时抛出 `NotSignedIn`。 */
-  delegateDaemon(info: ClientInfo, mode: DaemonDelegationMode = 'new'): Promise<DelegatedDaemon> {
-    return this.withAccessToken(
-      (token) => this.options.api.delegateDaemon(token, info, mode),
-      (error) => error instanceof AccountServiceError && error.code === 'invalid_token',
-    )
+  get daemonLogin(): number | null {
+    return this.client === DESKTOP_CLIENT &&
+      this.stored &&
+      !this.stopped &&
+      !this.signingIn &&
+      !this.signingOut &&
+      this.options.cloud()
+      ? this.generation + this.daemonInvalidations
+      : null
   }
 
-  /** 撤销已代签发但未成功挂载的 daemon 凭证，立即归还设备额度。 */
-  async revokeDaemon(refreshToken: string): Promise<void> {
-    if (!this.options.cloud()) return
-    await this.options.api.revoke(DAEMON_CLIENT, refreshToken)
+  async grantDaemon(
+    target: DaemonTarget,
+    mode: DaemonDelegationMode,
+    connected: () => Promise<boolean>,
+    retry?: DaemonRetry,
+    options?: DaemonGrantOptions,
+  ): Promise<DaemonGrantAnswer> {
+    const login = this.daemonLogin
+    const accountId = this.stored?.profile.id
+    if (login === null || !accountId) return { ok: false, reason: 'signed_out' }
+    const signedIn = () =>
+      login === this.daemonLogin &&
+      this.stored?.profile.id === accountId &&
+      !this.reloadPending &&
+      this.lastPersistedToken === this.stored.token
+    const { api, file } = this.options
+    return grantDaemon({
+      api,
+      file,
+      accountId,
+      target,
+      mode,
+      retry,
+      options,
+      now: this.now,
+      signedIn,
+      token: (refused) => this.serviceToken(refused),
+      ready: async () => {
+        const disk = await peekAccount(file)
+        return (
+          signedIn() &&
+          disk.kind === 'ok' &&
+          disk.account.profile.id === accountId &&
+          disk.account.token === this.lastPersistedToken &&
+          connected()
+        )
+      },
+    }).catch(() => ({ ok: false, reason: 'failed' }))
   }
 
   /** Reads the stored sign-in again, as after `kettu login` or `kettu logout` wrote it. */
@@ -710,6 +788,7 @@ export class Account {
         this.lastCheckFailed = false
         this.refreshProblem = null
         this.relayGroupsCache = null
+        this.marketPublishing = false
         this.resetRefreshCooldown()
         this.resetClientNameSync()
         this.emit()
@@ -819,8 +898,7 @@ export class Account {
 
   /** A page of the website, in the app's language. */
   private page(path: string): string {
-    const prefix = this.options.locale() === 'zh-CN' ? '/zh-CN' : ''
-    return `${this.options.api.base}${prefix}${path}`
+    return `${this.options.api.base}${sitePrefix(this.options.locale())}${path}`
   }
 
   private async keep(tokens: TokenSet, me: Me): Promise<void> {
@@ -835,6 +913,7 @@ export class Account {
     this.lastPersistedToken = stored.token
     this.limits = { plan: me.plan, usage: me.usage, points: me.points }
     this.relayGroupsCache = parseAccountRelayGroups(me.relayGroups) ?? null
+    this.marketPublishing = me.marketPublishing === true
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
     if (this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
     this.avatarLoading = null
@@ -853,6 +932,8 @@ export class Account {
     const { profile, subscription } = stored
     const limits = { plan: me.plan, usage: me.usage, points: me.points }
     const limitsChanged = JSON.stringify(limits) !== JSON.stringify(this.limits)
+    const publishingChanged = this.marketPublishing !== (me.marketPublishing === true)
+    this.marketPublishing = me.marketPublishing === true
     const nextGroups = parseAccountRelayGroups(me.relayGroups)
     const groupsChanged = nextGroups !== undefined && this.setRelayGroups(nextGroups)
     const problemCleared = this.refreshProblem !== null
@@ -865,7 +946,7 @@ export class Account {
       profile.avatarUrl === me.account.avatarUrl &&
       subscription === me.subscription
     ) {
-      if (limitsChanged || groupsChanged || problemCleared) this.emit()
+      if (limitsChanged || groupsChanged || publishingChanged || problemCleared) this.emit()
       return
     }
     if (profile.avatarUrl !== me.account.avatarUrl) {
@@ -900,18 +981,24 @@ export class Account {
     upload: ReportUpload,
   ): Promise<{ ok: true; id: string } | { ok: false; reason: ReportSubmitFailure }> {
     if (!this.stored || !this.options.cloud()) return { ok: false, reason: 'signed_out' }
-    const submit = (token: string): Promise<string> => this.options.api.submitReport(token, upload)
+    const generation = this.generation
+    const submit = (token: string): Promise<string> => {
+      if (generation !== this.generation) throw new SignedOut()
+      return this.options.api.submitReport(token, upload)
+    }
     try {
       const token = await this.accessToken(null)
       try {
         return { ok: true, id: await submit(token) }
       } catch (error) {
-        // Reports name a token the service does not take `unauthorized`; a fresh one may do.
-        if (!(error instanceof AccountServiceError) || error.code !== 'unauthorized') throw error
+        if (generation !== this.generation) throw new SignedOut()
+        if (!isReportTokenRefused(error)) throw error
         return { ok: true, id: await submit(await this.accessToken(token)) }
       }
     } catch (error) {
-      if (error instanceof SignedOut) return { ok: false, reason: 'signed_out' }
+      if (error instanceof SignedOut || generation !== this.generation) {
+        return { ok: false, reason: 'signed_out' }
+      }
       const ended = error instanceof TokenUnreadable || isRevokedRefreshError(error)
       if (ended) await this.failed(error)
       else this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
@@ -1015,6 +1102,9 @@ export class Account {
       if (disk.token !== this.lastPersistedToken && disk.token !== this.stored.token) {
         this.stored = disk
         this.lastPersistedToken = disk.token
+        // A different process may have logged in again as the same user.
+        this.daemonInvalidations++
+        this.options.daemonLoginChanged?.()
       }
     }
     try {
@@ -1177,6 +1267,7 @@ export class Account {
     this.lastCheckFailed = false
     this.limits = { plan: null, usage: null, points: null }
     this.relayGroupsCache = null
+    this.marketPublishing = false
     this.signedOut = { reason, failure: null }
     this.emit()
     await this.enqueuePersist(() =>

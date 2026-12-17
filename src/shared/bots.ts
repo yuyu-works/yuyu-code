@@ -1,4 +1,4 @@
-// Shared domain contracts for Kettu Bots: coordinator definitions, origami/monogram/image
+// Shared domain contracts for 鱼鱼 Code Bots cover coordinator definitions, preset/monogram/image
 // avatars, cross-computer targets, plugin-provided external channels, Routines,
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
@@ -40,8 +40,10 @@ import type {
   SessionInterrupted,
   StopReason,
 } from './thread'
+import { HOME_FOLDER } from '@shared/yuyu/brand'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
-/** The twelve flat origami animals a preset avatar draws (never an agent vendor's logo). */
+/** Stable preset IDs for the twelve geometric monsters (never an agent vendor's logo). */
 export const BOT_AVATAR_PRESETS = [
   'whale',
   'fox',
@@ -82,7 +84,7 @@ export const BOT_AVATAR_PALETTES = [
 ] as const
 export type BotAvatarPalette = (typeof BOT_AVATAR_PALETTES)[number]
 
-/** Bot avatar descriptor: flagship origami preset, monogram tile, or cropped local image. */
+/** Bot avatar descriptor: built-in preset, monogram tile, or cropped local image. */
 export type BotAvatar =
   | { kind: 'preset'; preset: BotAvatarPreset; palette: BotAvatarPalette }
   | { kind: 'monogram'; text: string; palette: BotAvatarPalette }
@@ -2412,6 +2414,13 @@ export type BotWorkPermissionAnswer =
 
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
+  | {
+      kind: 'work_retry'
+      hostId: string
+      sessionId: string
+      action: 'check' | 'begin' | 'rollback'
+      attempt?: string
+    }
   | { kind: 'list_targets' }
   | { kind: 'account_context' }
   | {
@@ -2580,6 +2589,7 @@ export type BotRemoteEvent =
   | { kind: 'host_renamed'; hostId: string; hostName: string }
   | {
       kind: 'session_update'
+      agentId?: AgentId
       hostId: string
       sessionId: string
       status: string
@@ -3571,11 +3581,11 @@ export function checkBotExtraFolderSafety(
       }
     }
     const lowerSegs = normSegments.map((s) => normalizeSegmentKey(s, platform))
-    if (lowerSegs.includes('.kettu')) {
+    if (lowerSegs.includes('.kettu') || lowerSegs.includes(HOME_FOLDER)) {
       return {
         ok: false,
         code: 'kettu_data_directory',
-        reason: 'Cannot authorize Kettu internal configuration or data directories.',
+        reason: `Cannot authorize ${PRODUCT_NAME} internal configuration or data directories.`,
       }
     }
     for (const seg of lowerSegs) {
@@ -3661,11 +3671,11 @@ export function checkBotExtraFolderSafety(
   const lowerSegments = segments.map((s) => normalizeSegmentKey(s, platform))
 
   // Check Kettu internal data directory first.
-  if (lowerSegments.includes('.kettu')) {
+  if (lowerSegments.includes('.kettu') || lowerSegments.includes(HOME_FOLDER)) {
     return {
       ok: false,
       code: 'kettu_data_directory',
-      reason: 'Cannot authorize Kettu internal configuration or data directories.',
+      reason: `Cannot authorize ${PRODUCT_NAME} internal configuration or data directories.`,
     }
   }
   if (options?.userDataPath) {
@@ -3674,7 +3684,7 @@ export function checkBotExtraFolderSafety(
       return {
         ok: false,
         code: 'kettu_data_directory',
-        reason: 'Cannot authorize Kettu application data directory or its parent.',
+        reason: `Cannot authorize ${PRODUCT_NAME} application data directory or its parent.`,
       }
     }
   }
@@ -4538,7 +4548,7 @@ export function buildBotMentionGuidance(
   const firstActive = targets.find((bot) => !bot.paused)
   const firstHandle = targets[0]!.handle
   const anyPaused = targets.some((bot) => bot.paused === true)
-  const body: string[] = ['The user mentioned existing Kettu Bot(s):', ...lines]
+  const body: string[] = [`The user mentioned existing ${PRODUCT_NAME} Bot(s):`, ...lines]
   if (mode === 'enabled') {
     if (firstActive) {
       body.push(
@@ -4575,7 +4585,7 @@ export function buildBotMentionGuidance(
     )
   } else {
     body.push(
-      '`handoff_to_bot` is unavailable in this session because Kettu MCP tools are not connected.',
+      `\`handoff_to_bot\` is unavailable in this session because ${PRODUCT_NAME} MCP tools are not connected.`,
     )
     body.push(
       'NEVER call `start_session` or `invoke_subagent` to impersonate a Bot or recreate its persona as an ordinary sub-session.',

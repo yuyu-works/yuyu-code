@@ -11,6 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { carriedEffort } from '@shared/effort'
 import type { ConfigOption, QuestionAnswer, StopReason, TokenTotals } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import {
   AgentRequestError,
   optionAnswer,
@@ -1847,7 +1848,7 @@ export class DshConnection implements AgentConnection {
       case 'user-question/ask':
         return this.ask(session, proc, params as QuestionRequest, signal)
       default:
-        throw new RpcError(-32601, `Kettu does not answer ${method}`)
+        throw new RpcError(-32601, `${PRODUCT_NAME} does not answer ${method}`)
     }
   }
 

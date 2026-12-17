@@ -12,7 +12,11 @@ import {
   FLEET_UPDATE_ROW,
   type FleetHarnessItem,
 } from '@shared/fleet-harness-updates'
-import { FLEET_RESTART_INCOMPLETE_ERROR, type FleetNodeSnapshot } from '@shared/fleet-updates'
+import {
+  DAEMON_UPDATE_COMMAND,
+  FLEET_RESTART_INCOMPLETE_ERROR,
+  type FleetNodeSnapshot,
+} from '@shared/fleet-updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { CommandLine } from '@renderer/components/command-line'
 import {
@@ -418,7 +422,7 @@ export function FleetUpdateCard() {
               const isOldDaemon = node.skipReason === 'old_daemon'
               const isForeground = node.phase === 'failed' && node.error === 'update_foreground'
               const inlineCommand =
-                isOldDaemon || isForeground ? (node.manualCommand ?? 'kettu update') : null
+                isOldDaemon || isForeground ? (node.manualCommand ?? DAEMON_UPDATE_COMMAND) : null
               const commandOpen = Boolean(inlineCommand && expandedCommands[key])
 
               return (
@@ -812,7 +816,7 @@ export function FleetTaskDialog({
   if (shown.kind === 'manual-command') {
     const { node, variant } = shown
     const host = node.isSelf ? t('fleet.thisComputer') : node.name
-    const command = node.manualCommand ?? 'kettu update'
+    const command = node.manualCommand ?? DAEMON_UPDATE_COMMAND
     return (
       <AlertDialog open={open} onOpenChange={(next) => !next && onClose()}>
         <AlertDialogContent className="gap-0 px-5.5 pt-5 pb-4.5 data-[size=default]:sm:max-w-[460px]">

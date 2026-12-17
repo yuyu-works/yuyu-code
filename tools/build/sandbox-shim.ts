@@ -1,8 +1,8 @@
-// Bundles the sandbox virtual filesystem bootstrap shim as an IIFE string for `virtual:kettu-sandbox-shim`.
+// Bundles the sandbox virtual filesystem bootstrap shim as an IIFE string for `virtual:yuyu-sandbox-shim`.
 
 import { build, type Plugin, type Rolldown } from 'vite'
 
-const ID = 'virtual:kettu-sandbox-shim'
+const ID = 'virtual:yuyu-sandbox-shim'
 const RESOLVED = `\0${ID}`
 /** Temporary global exposed by the bundled shim and deleted right after execution. */
 export const SANDBOX_SHIM_GLOBAL = '__kettuSandboxShim'
@@ -10,7 +10,7 @@ export const SANDBOX_SHIM_GLOBAL = '__kettuSandboxShim'
 /** `entry` exports `start(config)` for the sandbox bootstrap module. */
 export function sandboxShim(entry: string): Plugin {
   return {
-    name: 'kettu:sandbox-shim',
+    name: 'yuyu:sandbox-shim',
     resolveId(id) {
       return id === ID ? RESOLVED : null
     },

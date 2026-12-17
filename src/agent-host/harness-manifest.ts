@@ -11,8 +11,9 @@ import { verifySignature } from '../main/update-sources'
 import KEYS from '../main/update-keys.json'
 import type { Fetch } from './proxy-fetch'
 import { readLimited } from './registry'
+import { DOWNLOADS_URL } from '@shared/yuyu/brand'
 
-export const MANIFEST_URL = 'https://download.kettu.sh/harnesses.json'
+export const MANIFEST_URL = `${DOWNLOADS_URL}/harnesses.json`
 
 /** A signature under either key is accepted, so the key can be replaced without stranding anyone. */
 export const MANIFEST_KEYS: readonly string[] = [KEYS.harnesses.current, KEYS.harnesses.next]

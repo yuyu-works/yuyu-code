@@ -75,7 +75,7 @@ import { useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
 import { MarketAway } from './parts'
 import { usePluginInstall } from './plugin-hooks'
 import type { ZipPublishChoice } from './publish-dialogs'
-import { useCanPublishNow, type FolderChoice } from './published-hooks'
+import { useCanPublishNow, useShowsPublished, type FolderChoice } from './published-hooks'
 import { QuietNote, SkeletonSection } from './rows'
 import { addWorkflowFromFile, retryWorkflows, useWorkflows } from './workflow-actions'
 
@@ -237,8 +237,9 @@ export function Directory({
     [discovery, skillsData?.own, keptSkills, agentName, t, locale],
   )
 
+  const publishing = useShowsPublished()
   const space: MarketSpace =
-    tab === 'installed' ? 'installed' : tab === 'published' ? 'you' : 'discover'
+    tab === 'installed' ? 'installed' : tab === 'published' && publishing ? 'you' : 'discover'
   const discoverKind: DiscoverKind =
     tab === 'plugins' || tab === 'skills' || tab === 'mcp' || tab === 'workflow' || tab === 'themes'
       ? tab
@@ -309,15 +310,17 @@ export function Directory({
     void store.find(registry)
   }, [registry, useMarketplaceStore])
 
+  const generation = useMarketplaceStore((s) => s.communityGeneration)
   const communityKey =
     space === 'discover' ? communityScopeKey(communityScopeFor(tab, filter)) : null
   useEffect(() => {
     const store = useMarketplaceStore.getState()
     if (!filter) store.clearCommunitySearch()
+    store.ensureCommunity({})
     if (communityKey !== null) store.ensureCommunity(communityScopeFor(tab, filter))
     // communityKey tracks tab and filter together.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [communityKey, useMarketplaceStore])
+  }, [communityKey, useMarketplaceStore, generation])
 
   // Refresh community pages when account sign-in or cloud toggle changes.
   const accountState = useAccountStore((s) => s.status?.state ?? null)
@@ -330,7 +333,7 @@ export function Directory({
       (page) => !page.loading && page.signedIn !== expected,
     )
     if (stale) {
-      useMarketplaceStore.setState({ communityPages: {} })
+      store.resetCommunity()
       void store.loadCommunity({}, true)
       if (communityKey !== null && communityKey !== communityScopeKey({})) {
         void store.loadCommunity(communityScopeFor(tab, filter), true)
@@ -612,7 +615,7 @@ export function Directory({
       <MarketShellHeader
         space={space}
         end={barEnd}
-        onPublish={() => openPublishWizard()}
+        onPublish={publishing ? () => openPublishWizard() : undefined}
         publishHintOpen={publishHintOpen}
         onPublishHintOpenChange={setPublishHintOpen}
         onPrefetchInstalled={prefetchInstalled}
@@ -638,7 +641,11 @@ export function Directory({
                     setImportHostId(targetHostId !== undefined ? targetHostId : scope.hostId)
                   }
                   onOpenDiscover={() => setMarketplaceTab('all')}
-                  onPublishPath={(path) => openPublishWizard({ choice: { path, draftId: null } })}
+                  onPublishPath={
+                    publishing
+                      ? (path) => openPublishWizard({ choice: { path, draftId: null } })
+                      : undefined
+                  }
                 />
               </Suspense>
             </div>
@@ -650,7 +657,7 @@ export function Directory({
               expandedSectionId={expandedSectionId}
               onExpandSection={onExpandSection}
               onOpenSmartAdd={() => setSmartAddTab('github')}
-              onOpenPublish={() => openPublishWizard()}
+              onOpenPublish={publishing ? () => openPublishWizard() : undefined}
             />
           )}
         </div>
@@ -666,7 +673,9 @@ export function Directory({
               importAgentsText={importAgentsText}
               onInstallGithubItems={handleInstallGithubItems}
               onInstallLocalItems={handleInstallLocalItems}
-              onSwitchToPublishGithub={(url) => openPublishWizard({ githubUrl: url })}
+              onSwitchToPublishGithub={
+                publishing ? (url) => openPublishWizard({ githubUrl: url }) : undefined
+              }
               onOpenMcpPaste={(initialText) => setMcpDialog({ open: true, initialText })}
               onOpenImport={() => setImportHostId(scope.hostId)}
               onPickWebTheme={
@@ -772,7 +781,7 @@ function DiscoverBody({
   expandedSectionId: string | null
   onExpandSection: (id: string | null) => void
   onOpenSmartAdd: () => void
-  onOpenPublish: () => void
+  onOpenPublish?: () => void
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
@@ -933,17 +942,19 @@ function DiscoverBody({
                   onSeeAll={() => onExpandSection(section.id)}
                 />
               ))}
-              <div className="mx-quiet-banner mx-discover-cta">
-                <span>{t('redesign.discover.creatorBanner')}</span>
-                <div className="mx-quiet-banner__acts">
-                  <Button size="sm" variant="secondary" onClick={onOpenSmartAdd}>
-                    {t('redesign.discover.creatorAdd')}
-                  </Button>
-                  <Button size="sm" variant="primary" onClick={onOpenPublish}>
-                    {t('redesign.discover.creatorPublish')}
-                  </Button>
+              {onOpenPublish && (
+                <div className="mx-quiet-banner mx-discover-cta">
+                  <span>{t('redesign.discover.creatorBanner')}</span>
+                  <div className="mx-quiet-banner__acts">
+                    <Button size="sm" variant="secondary" onClick={onOpenSmartAdd}>
+                      {t('redesign.discover.creatorAdd')}
+                    </Button>
+                    <Button size="sm" variant="primary" onClick={onOpenPublish}>
+                      {t('redesign.discover.creatorPublish')}
+                    </Button>
+                  </div>
                 </div>
-              </div>
+              )}
             </>
           )}
         </>

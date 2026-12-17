@@ -1,0 +1,306 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import {
+  brandCatalog,
+  brandCommand,
+  brandResources,
+  brandText,
+  brandTools,
+  brandTypeText,
+  OWN_NAMESPACE,
+} from './brand-text'
+import { YUYU_STRINGS } from './strings'
+
+/** The value at a key path such as `appearance.trayIcon.options.brand`. */
+function at(catalog: unknown, path: string): unknown {
+  return path
+    .split('.')
+    .reduce<unknown>((value, key) => (value as Record<string, unknown> | undefined)?.[key], catalog)
+}
+
+function upstream(locale: string, namespace: string): unknown {
+  const file = new URL(`../locales/${locale}/${namespace}.json`, import.meta.url)
+  return JSON.parse(readFileSync(file, 'utf8'))
+}
+
+describe('brandText', () => {
+  it('names Yuyu Code where English text says Kettu', () => {
+    expect(brandText("Kettu's servers")).toBe("Yuyu Code's servers")
+    expect(brandText('Use Kettu cloud. Kettu keeps it.')).toBe(
+      'Use Yuyu Code cloud. Yuyu Code keeps it.',
+    )
+  })
+
+  it('leaves links, variables, hosts, paths and joined names alone', () => {
+    const text =
+      'kettu://session/1 KETTU_DEBUG https://relay.kettu.sh KettuAI/ios ~/Kettu/x openKettu @Kettu'
+    expect(brandText(text)).toBe(text)
+    expect(brandText('sh.kettu.browser')).toBe('sh.kettu.browser')
+    expect(brandText('download.kettu.sh and kettu.page')).toBe('download.kettu.sh and kettu.page')
+  })
+
+  it("gives our site, contact address and repository for Kettu's", () => {
+    expect(brandText('Contact hello@kettu.sh for help.')).toBe('Contact yu@anzhiyu.com for help.')
+    expect(brandText('Opens www.kettu.sh in your browser')).toBe(
+      'Opens code.anzhiyu.com in your browser',
+    )
+    expect(brandText('K7M9-P4X2 or https://kettu.sh/pair#…')).toBe(
+      'K7M9-P4X2 or https://code.anzhiyu.com/pair#…',
+    )
+    expect(brandText('Stars KettuAI/Kettu with your GitHub CLI')).toBe(
+      'Stars yuyu-works/yuyu-code with your GitHub CLI',
+    )
+    expect(brandText('https://github.com/KettuAI/relay/blob/main/docs/deploy.zh-CN.md')).toBe(
+      'https://github.com/yuyu-works/yuyu-code/blob/main/services/relay/docs/deploy.zh-CN.md',
+    )
+    expect(brandText('Kettu Cloud Connectors (connectors.kettu.sh)')).toBe(
+      'Yuyu Code Cloud Connectors (yuyu-code-connectors.anzhiyu.com)',
+    )
+    expect(brandText('在 kettu.sh 上撤下', 'zh-CN')).toBe('在 code.anzhiyu.com 上撤下')
+  })
+
+  it('leaves header names alone but brands a hyphenated word', () => {
+    const headers = 'Sign with X-Kettu-Timestamp and X-Kettu-Signature; Kettu-Host-Key'
+    expect(brandText(headers)).toBe(headers)
+    expect(brandText('同一 X-Kettu-Key 会并进', 'zh-CN')).toBe('同一 X-Kettu-Key 会并进')
+    expect(brandText('Kettu-managed modes')).toBe('Yuyu Code-managed modes')
+  })
+
+  it('writes 鱼鱼 Code in Chinese without the space after a Han character', () => {
+    expect(brandText('你在 Kettu 里说', 'zh-CN')).toBe('你在鱼鱼 Code 里说')
+    expect(brandText('Kettu 装的', 'zh-CN')).toBe('鱼鱼 Code 装的')
+    expect(brandText('回帖留在 Kettu，进「需要你的」', 'zh-CN')).toBe(
+      '回帖留在鱼鱼 Code，进「需要你的」',
+    )
+    expect(brandText('{{name}} 和 Kettu', 'zh-CN')).toBe('{{name}} 和鱼鱼 Code')
+  })
+
+  it('returns text without Kettu as it is', () => {
+    const text = 'Nothing to change'
+    expect(brandText(text)).toBe(text)
+  })
+})
+
+describe('brandCommand', () => {
+  it("names Yuyu Code's command where text says Kettu's", () => {
+    expect(brandCommand('Run `kettu pair`, then kettu login.')).toBe(
+      'Run `yuyu pair`, then yuyu login.',
+    )
+    expect(brandCommand('pass "kettu" to connect')).toBe('pass "yuyu" to connect')
+    expect(brandCommand('运行 kettu status 查看')).toBe('运行 yuyu status 查看')
+    expect(brandCommand('kettu: not running. Then run kettu.')).toBe(
+      'yuyu: not running. Then run yuyu.',
+    )
+  })
+
+  it("gives the install script's folders and the service's name in full", () => {
+    expect(brandCommand('~/.local/bin/kettu links into ~/.local/share/kettu/versions')).toBe(
+      '~/.local/bin/yuyu links into ~/.local/share/yuyu-code/versions',
+    )
+    expect(brandCommand('On Linux, kettu.service keeps KillMode=mixed')).toBe(
+      'On Linux, yuyu-code.service keeps KillMode=mixed',
+    )
+  })
+
+  it("names the app's folder in the home folder and the default branch", () => {
+    expect(brandCommand('Kettu creates it under .kettu/agents in your home folder')).toBe(
+      'Kettu creates it under .yuyu/agents in your home folder',
+    )
+    expect(brandCommand('`~/.kettu/harnesses` holds them')).toBe('`~/.yuyu/harnesses` holds them')
+    expect(brandCommand('The default is kettu/{slug}.')).toBe('The default is yuyu/{slug}.')
+    expect(brandCommand('默认是 kettu/{slug}。')).toBe('默认是 yuyu/{slug}。')
+  })
+
+  it("names Yuyu Code's relay where text says Kettu's", () => {
+    expect(brandCommand('On the relay, kettu-relay link prints the link.')).toBe(
+      'On the relay, yuyu-relay link prints the link.',
+    )
+    expect(brandCommand('Run `kettu-relay link` on your server.')).toBe(
+      'Run `yuyu-relay link` on your server.',
+    )
+    expect(brandCommand('部署自建 kettu-relay，获得远程桌面转发')).toBe(
+      '部署自建 yuyu-relay，获得远程桌面转发',
+    )
+  })
+
+  it('leaves names, ids, paths, links and variables alone', () => {
+    const kept = [
+      'kettu-cloud',
+      'yuyu-daemon-linux-x64.tar.gz',
+      'x-kettu-project',
+      '/work/kettu/src',
+      'kettu://open',
+      'kettu:open',
+      'kettu.page',
+      '$kettu status',
+      'mcp.kettu.external',
+      'KETTU_DAEMON_DATA',
+      '@kettu',
+      'kettuai',
+      'sh.kettu/skills',
+      '/work/.kettu/notes',
+      'www.kettu.sh/docs',
+      'kettu/fix-login',
+      'origin/kettu/{slug}',
+      'kettu-relay/1',
+      'kettu-relay-token/1',
+      'cmd/kettu-relay',
+    ]
+    for (const text of kept) expect(brandCommand(text)).toBe(text)
+  })
+})
+
+describe('brandResources', () => {
+  it('brands every string of every catalog but our own', () => {
+    const resources = {
+      en: {
+        common: { title: 'Kettu', nested: { list: ['Open Kettu', 2] } },
+        [OWN_NAMESPACE]: { basedOn: 'Based on Kettu' },
+      },
+      'zh-CN': { common: { title: '打开 Kettu' } },
+    }
+    expect(brandResources(resources)).toEqual({
+      en: {
+        common: { title: 'Yuyu Code', nested: { list: ['Open Yuyu Code', 2] } },
+        [OWN_NAMESPACE]: { basedOn: 'Based on Kettu' },
+      },
+      'zh-CN': { common: { title: '打开鱼鱼 Code' } },
+    })
+  })
+
+  it('brands a catalog loaded on its own', () => {
+    expect(brandCatalog({ open: '打开 Kettu' }, 'zh-CN')).toEqual({ open: '打开鱼鱼 Code' })
+    expect(brandCatalog({ hint: '运行 kettu pair' }, 'zh-CN')).toEqual({ hint: '运行 yuyu pair' })
+  })
+
+  it('leaves the catalogs it was given unchanged', () => {
+    const resources = { en: { common: { title: 'Kettu' } } }
+    brandResources(resources)
+    expect(resources.en.common.title).toBe('Kettu')
+  })
+})
+
+describe('brandTools', () => {
+  const tool = {
+    name: 'read_kettu_guide',
+    title: 'Kettu guide',
+    description: "Reads Kettu's guide; call_kettu_tool runs the rest.",
+    annotations: { title: 'Kettu guide', readOnlyHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        topic: { type: 'string', enum: ['Kettu'], default: 'Kettu', description: 'A Kettu part.' },
+        link: {
+          type: 'string',
+          description: 'A kettu:// link or KETTU_HOME, sent as X-Kettu-Key.',
+        },
+      },
+      required: ['topic'],
+    },
+  }
+
+  it('names Yuyu Code in titles and descriptions at any depth, and nothing else', () => {
+    const [branded] = brandTools([tool])
+    expect(branded).toEqual({
+      ...tool,
+      title: 'Yuyu Code guide',
+      description: "Reads Yuyu Code's guide; call_kettu_tool runs the rest.",
+      annotations: { title: 'Yuyu Code guide', readOnlyHint: true },
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: {
+          topic: { ...tool.inputSchema.properties.topic, description: 'A Yuyu Code part.' },
+          link: tool.inputSchema.properties.link,
+        },
+      },
+    })
+    expect(tool.description).toBe("Reads Kettu's guide; call_kettu_tool runs the rest.")
+  })
+
+  it('gives the same copy each time for the same definition', () => {
+    const [first] = brandTools([tool])
+    const [second] = brandTools([tool])
+    expect(second).toBe(first)
+    expect(brandTools([first])[0]).toBe(first)
+    expect(brandTools([{ ...tool }])[0]).not.toBe(first)
+  })
+})
+
+describe('brandTypeText', () => {
+  const check = (): string[] => []
+  const type = {
+    name: 'document',
+    title: 'Document',
+    summary: 'A document Kettu shows.',
+    formats: { 1: { check } },
+    guidance: 'Kettu shows it; see kettu://artifact/1.',
+    references: { tables: { title: 'Kettu tables', text: 'Kettu converts it.' } },
+    capabilities: ['files'],
+    exports: ['docx'],
+  }
+
+  it('names Yuyu Code in what agents read about the type, and keeps the rest', () => {
+    const branded = brandTypeText(type)
+    expect(branded).toEqual({
+      ...type,
+      summary: 'A document Yuyu Code shows.',
+      guidance: 'Yuyu Code shows it; see kettu://artifact/1.',
+      references: { tables: { title: 'Yuyu Code tables', text: 'Yuyu Code converts it.' } },
+    })
+    expect(branded.formats[1].check).toBe(check)
+    expect(type.guidance).toBe('Kettu shows it; see kettu://artifact/1.')
+  })
+})
+
+describe('the official relay', () => {
+  it('takes the place of the Kettu relay', () => {
+    expect(brandText('Connecting to the Kettu relay')).toBe('Connecting to the official relay')
+    expect(brandText('Kettu relay · Tokyo')).toBe('Official relay · Tokyo')
+    expect(brandText('经 Kettu 中继连接', 'zh-CN')).toBe('经官方中继连接')
+  })
+
+  it('leaves a relay of its kind with the product name', () => {
+    expect(brandText('It does not answer as a Kettu relay')).toBe(
+      'It does not answer as a Yuyu Code relay',
+    )
+  })
+
+  it('is the only pool the relay text names', () => {
+    for (const [locale, pool] of [
+      ['en', /(quality|sponsor) relay pool/i],
+      ['zh-CN', /(优质|赞助)中继池/],
+    ] as const) {
+      const namespaces = ['hosts', 'remoteDesktop', 'session', 'settings']
+      const branded = brandResources({
+        [locale]: Object.fromEntries(namespaces.map((name) => [name, upstream(locale, name)])),
+      } as Parameters<typeof brandResources>[0])
+      expect(JSON.stringify(branded)).not.toMatch(pool)
+    }
+  })
+})
+
+describe('YUYU_STRINGS', () => {
+  it('replaces only strings upstream still has', () => {
+    for (const [locale, namespaces] of Object.entries(YUYU_STRINGS)) {
+      for (const [namespace, strings] of Object.entries(namespaces)) {
+        const catalog = upstream(locale, namespace)
+        for (const path of Object.keys(strings)) {
+          expect(typeof at(catalog, path), `${locale} ${namespace}:${path}`).toBe('string')
+        }
+      }
+    }
+  })
+
+  it('says it in place of upstream as the catalogs load', () => {
+    const resources = {
+      en: { settings: upstream('en', 'settings') },
+      'zh-CN': { settings: upstream('zh-CN', 'settings') },
+    } as Parameters<typeof brandResources>[0]
+    const branded = brandResources(resources)
+    const brand = 'appearance.trayIcon.options.brand'
+    expect(at(branded.en.settings, brand)).toBe('Colored fish')
+    expect(at(branded['zh-CN'].settings, brand)).toBe('彩色鱼鱼')
+    expect(at(branded.en.settings, 'appearance.trayIcon.options.white')).toBe('White')
+    expect(at(resources.en.settings, brand)).toBe('Colored fox')
+  })
+})

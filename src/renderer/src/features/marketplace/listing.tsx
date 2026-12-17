@@ -68,6 +68,7 @@ import { FromPlugin } from './plugin-ui'
 import { PluginHome } from './plugin-home'
 import { usePluginItemOff, usePluginOfListing } from './plugin-hooks'
 import { isPluginItem } from './plugin-model'
+import { useShowsPublished } from './published-hooks'
 import { PublishedListingPage } from './published-listing'
 import { PublisherPage } from './publisher-page'
 import { KETTU_ITEM, previewIdOf, publishedIdOf, publisherHandleOf } from './published-keys'
@@ -123,13 +124,14 @@ export function ListingPage({
   from?: SessionView
 }) {
   const { t } = useTranslation('marketplace')
+  const publishing = useShowsPublished()
   const ref = parseItem(item)
   const back = () => leave(tab, subtab)
   if (item === KETTU_ITEM) return <BuiltinServerPage tab={tab} back={back} />
   const publishedId = publishedIdOf(item)
-  if (publishedId) return <PublishedListingPage id={publishedId} back={back} />
+  if (publishedId && publishing) return <PublishedListingPage id={publishedId} back={back} />
   const previewId = previewIdOf(item)
-  if (previewId) return <CommunityPreviewPage id={previewId} tab={tab} />
+  if (previewId && publishing) return <CommunityPreviewPage id={previewId} tab={tab} />
   const pubHandle = publisherHandleOf(item)
   if (pubHandle) return <PublisherPage handle={pubHandle} tab={tab} back={back} />
   const nativeId = parseNativePluginItemKey(item)

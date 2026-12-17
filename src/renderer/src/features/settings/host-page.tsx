@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react'
 import {
   Cancel01Icon,
   CloudIcon,
@@ -16,13 +24,11 @@ import {
   hostDisplayName,
   hostOriginalName,
   MAX_HOST_ADDRESSES,
-  type HostPairingState,
   type HostRelayRoute,
   type HostStatus,
   type SshAddress,
   type SshRoute,
 } from '@shared/remote/hosts'
-import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pairing'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -48,7 +54,7 @@ import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
 import { HostFileBrowserDialog } from '@renderer/features/files/host-file-browser'
 import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-desktop-entry'
-import { PairedHostKettuRow } from '@renderer/features/updates/remote-host-update'
+import { PairedHostYuyuRow } from '@renderer/features/updates/remote-host-update'
 import { uploadHostFiles } from '@renderer/stores/transfers'
 import {
   CONFIRM,
@@ -60,11 +66,11 @@ import {
   SetButton,
   SetInput,
 } from './controls'
-import { AddHostBody, AddHostDialog, type AddHostStep } from './host-add'
+import { AddHostBody, AddHostDialog } from './host-add'
 import {
   ChangeSshAddress,
-  KettuRow,
-  KettuUpdateFailure,
+  YuyuRow,
+  YuyuUpdateFailure,
   ReconnectNow,
   RemoveSshHost,
 } from './host-ssh-manage'
@@ -81,6 +87,8 @@ import {
   routeName,
   routeText,
 } from './host-text'
+import { closeGuarded, UNGUARDED, useLinkAdding, type PairGuard } from './link-adding'
+import { LinkAddingStep } from './pair-steps'
 import { relayLatencyTier } from './relay-latency'
 import {
   buildHostRelayChain,
@@ -233,7 +241,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                 >
                   <ChangeSshAddress host={sshHost} />
                 </RowFrame>
-                {version && <KettuRow host={sshHost} version={version} />}
+                {version && <YuyuRow host={sshHost} version={version} />}
               </>
             ) : (
               <>
@@ -334,11 +342,11 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                 >
                   <EditAddresses host={host} />
                 </RowFrame>
-                {!isWeb && <PairedHostKettuRow host={host} />}
+                {!isWeb && <PairedHostYuyuRow host={host} />}
               </>
             )}
           </RowGroup>
-          {sshHost && <KettuUpdateFailure host={sshHost} />}
+          {sshHost && <YuyuUpdateFailure host={sshHost} />}
           <GroupNote>
             {host.ssh
               ? t('hosts.page.sshNote', { name, target: host.ssh.target })
@@ -767,6 +775,7 @@ function UpdateHostRelay({ host }: { host: HostStatus }) {
   const [open, setOpen] = useState(false)
   const [round, setRound] = useState(0)
   const trigger = useRef<HTMLButtonElement>(null)
+  const guard = useRef(UNGUARDED)
   const onOpenChange = (next: boolean): void => {
     if (next) setRound((n) => n + 1)
     setOpen(next)
@@ -776,9 +785,23 @@ function UpdateHostRelay({ host }: { host: HostStatus }) {
       <SetButton ref={trigger} onClick={() => onOpenChange(true)}>
         {t('hosts.page.updateRelay.button')}
       </SetButton>
-      <Dialog open={open} onOpenChange={onOpenChange}>
+      <Dialog
+        protected
+        surface="sign-in"
+        open={open}
+        onOpenChange={(next, details) => {
+          if (next) onOpenChange(true)
+          else closeGuarded(guard.current, details.reason, () => onOpenChange(false))
+        }}
+      >
         <SettingsDialogContent finalFocus={trigger}>
-          <UpdateHostRelayFlow key={round} host={host} open={open} onDone={() => setOpen(false)} />
+          <UpdateHostRelayFlow
+            key={round}
+            host={host}
+            open={open}
+            guardRef={guard}
+            onDone={() => setOpen(false)}
+          />
         </SettingsDialogContent>
       </Dialog>
     </>
@@ -788,131 +811,28 @@ function UpdateHostRelay({ host }: { host: HostStatus }) {
 function UpdateHostRelayFlow({
   host,
   open,
+  guardRef,
   onDone,
 }: {
   host: HostStatus
   open: boolean
+  guardRef: RefObject<PairGuard>
   onDone: () => void
 }) {
   const { t } = useTranslation('settings')
-  const [step, setStep] = useState<AddHostStep>({ kind: 'paste', invalid: false })
-  const [draft, setDraft] = useState('')
-  const [link, setLink] = useState('')
-  const pairRef = useRef<number | null>(null)
-  const attempt = useRef(0)
-  const early = useRef(new Map<number, HostPairingState[]>())
-  const input = useRef<HTMLInputElement>(null)
-
-  const take = (state: HostPairingState): void => {
-    if (state.state === 'added' || state.state === 'failed') pairRef.current = null
-    if (state.state === 'added') {
-      setStep({ kind: 'added', host: state.host, updated: state.updated })
-    } else if (state.state === 'failed') {
-      const reason = state.reason.startsWith('ssh_') ? 'unreachable' : state.reason
-      setStep({
-        kind: 'failed',
-        reason: reason as Extract<AddHostStep, { kind: 'failed' }>['reason'],
-      })
-    } else if (state.state === 'connecting') {
-      setStep({ kind: 'connecting' })
-    } else if (state.state === 'confirm') {
-      setStep({ kind: 'confirm', ...(state.code ? { code: state.code } : {}) })
-    }
-  }
-
-  const closeCurrent = (): void => {
-    const pairId = pairRef.current
-    pairRef.current = null
-    if (pairId !== null) void window.kettu.hosts.closePairing(pairId)
-  }
-
-  useEffect(() => {
-    if (!open) return
-    const off = window.kettu.hosts.onPairing(({ pairId, pairing: state }) => {
-      if (pairId === pairRef.current) take(state)
-      else early.current.set(pairId, [...(early.current.get(pairId) ?? []), state])
-    })
-    return () => {
-      off()
-      // A counter, not a node: the cleanup is meant to bump its latest value.
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-      attempt.current++
-      closeCurrent()
-    }
-    // One subscription for each opening.
-  }, [open])
-
-  const start = (text: string): void => {
-    const trimmed = text.trim()
-    const directLink = parsePairingLink(trimmed) ? trimmed : null
-    const shortCode = directLink ? null : normalizeShortPairingCode(trimmed)
-    if (!directLink && !shortCode) {
-      setStep({ kind: 'paste', invalid: true })
-      return
-    }
-    closeCurrent()
-    const run = ++attempt.current
-    setLink(shortCode ?? trimmed)
-    setStep({ kind: 'connecting' })
-    const startPair = (resolvedLink: string): void => {
-      window.kettu.hosts.pair(resolvedLink, host.id).then(
-        (started) => {
-          if (run !== attempt.current) {
-            if (started.kind === 'pairing') void window.kettu.hosts.closePairing(started.pairId)
-            return
-          }
-          if (started.kind === 'invalid') return setStep({ kind: 'paste', invalid: true })
-          if (started.kind !== 'pairing') return setStep({ kind: 'failed', reason: started.kind })
-          pairRef.current = started.pairId
-          const waiting = early.current.get(started.pairId) ?? []
-          early.current.delete(started.pairId)
-          for (const state of waiting) take(state)
-        },
-        () => {
-          if (run === attempt.current) setStep({ kind: 'failed', reason: 'unreachable' })
-        },
-      )
-    }
-    if (directLink) {
-      startPair(directLink)
-      return
-    }
-    window.kettu.remote.redeemShortCode(shortCode!).then(
-      (redeemed) => {
-        if (run !== attempt.current) return
-        if (!redeemed.ok) {
-          if (redeemed.reason === 'invalid') return setStep({ kind: 'paste', invalid: true })
-          if (redeemed.reason === 'not_found') {
-            return setStep({ kind: 'failed', reason: 'code_not_found' })
-          }
-          if (redeemed.reason === 'rate_limited') {
-            return setStep({ kind: 'failed', reason: 'code_rate_limited' })
-          }
-          return setStep({ kind: 'failed', reason: 'unreachable' })
-        }
-        startPair(redeemed.link)
-      },
-      () => {
-        if (run === attempt.current) setStep({ kind: 'failed', reason: 'unreachable' })
-      },
-    )
-  }
-
-  const again = (): void => {
-    attempt.current++
-    setDraft('')
-    setStep({ kind: 'paste', invalid: false })
-    requestAnimationFrame(() => input.current?.focus())
-  }
-
+  const adding = useLinkAdding(open, host.id)
+  const { step, decline } = adding
   const name = hostDisplayName(host)
-
+  useEffect(() => {
+    guardRef.current = { active: false, decline: step.kind === 'asking' ? decline : null }
+  })
+  if (step.kind !== 'form' && step.kind !== 'added') {
+    return <LinkAddingStep adding={adding} name={name} onClose={onDone} />
+  }
   return (
     <AddHostBody
       step={step}
-      draft={draft}
-      link={link}
-      inputRef={input}
+      draft={adding.draft}
       title={t('hosts.page.updateRelay.title', { name })}
       hint={
         <Trans
@@ -924,13 +844,8 @@ function UpdateHostRelayFlow({
       }
       submitLabel={t('hosts.page.updateRelay.submit')}
       targetName={name}
-      onDraft={(text) => {
-        setDraft(text)
-        if (step.kind === 'paste' && step.invalid) setStep({ kind: 'paste', invalid: false })
-      }}
-      onSubmit={start}
-      onRetry={() => start(link)}
-      onAgain={again}
+      onDraft={adding.setDraft}
+      onSubmit={adding.submit}
       onDone={onDone}
     />
   )

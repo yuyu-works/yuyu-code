@@ -1,6 +1,7 @@
 // Pairing codes: what a code carries to the device, as the fragment of a link, and how the host
 // reports a code's progress to whoever opened Add device. The fragment never reaches a server.
 
+import { HOSTED_WEB_APP } from '@shared/yuyu/features'
 import type { PairedDevice } from './device'
 import { currentPrimitives } from './primitives'
 import type { DirectAddress } from './protocol'
@@ -13,6 +14,7 @@ import {
   type RelayGroup,
   type RelayPolicy,
 } from './relay'
+import { PAIRING_URL as YUYU_PAIRING_URL, WEB_APP_URL } from '@shared/yuyu/brand'
 
 /**
  * The version of a code with the relay: 2 adds the host's relay id and relays, and is made only
@@ -45,7 +47,7 @@ export const MULTI_RELAY_PAIRING_VERSION = 5
 export const DIRECT_PAIRING_VERSION = 1
 
 /** The page that opens a code, in the app where it is installed or in the web client. */
-export const PAIRING_URL = 'https://kettu.sh/pair'
+export const PAIRING_URL = YUYU_PAIRING_URL
 
 /**
  * Unambiguous uppercase alphabet for 8-character short pairing codes (excludes 0, O, 1, I, L),
@@ -539,11 +541,11 @@ export function parsePairingLink(link: string): PairingPayload | null {
 export const BROWSER_PAIRING_PATH = '/pair'
 
 /** The hosted web client, which reaches hosts through the Kettu relay from any network. */
-export const HOSTED_WEB_URL = 'https://app.kettu.sh'
+export const HOSTED_WEB_URL = WEB_APP_URL
 
 /** The link a browser opens a code with on any network: the hosted web client, for a relay code. */
 export function hostedPairingLink(payload: PairingPayload): string | null {
-  if (!payload.relay) return null
+  if (!HOSTED_WEB_APP || !payload.relay) return null
   return `${HOSTED_WEB_URL}${BROWSER_PAIRING_PATH}#${encodePairing(payload)}`
 }
 

@@ -19,7 +19,7 @@ const SESSION_ENV: &str = "KETTU_MCP_SESSION";
 const CONNECT_FILE: &str = "mcp-bridge.txt";
 const CONNECT_HEADER: &str = "kettu-mcp-bridge 1";
 const CONNECT_LIMIT: u64 = 4 * 1024;
-const NOT_RUNNING: &str = "Kettu is not running. Open Kettu, then reconnect this server.";
+const NOT_RUNNING: &str = "Yuyu Code is not running. Open Yuyu Code, then reconnect this server.";
 const UPGRADE: &str = "kettu-mcp";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HEAD_LIMIT: usize = 16 * 1024;
@@ -28,9 +28,9 @@ const BODY_LIMIT: usize = 4 * 1024;
 const USAGE: &str =
     "Usage: kettu-mcp-bridge mcp connect <server> [--agent <agent>] [--data <folder>]
 
-Connects an MCP client that speaks stdio to a server Kettu runs. Kettu writes this command into
-the client's configuration. Its own sessions start it with KETTU_MCP_URL and KETTU_MCP_TOKEN; a
-terminal finds where to connect in Kettu's data folder, which --data names when it is not the
+Connects an MCP client that speaks stdio to a server Yuyu Code runs. Yuyu Code writes this command
+into the client's configuration. Its own sessions start it with KETTU_MCP_URL and KETTU_MCP_TOKEN; a
+terminal finds where to connect in Yuyu Code's data folder, which --data names when it is not the
 desktop app's own.";
 
 struct Args {
@@ -71,23 +71,25 @@ fn parse(args: &[String]) -> Result<Option<Args>, String> {
 }
 
 /// Where the desktop app keeps its data by default, as Electron names its folder.
+// yuyu: our data folder (APP_DATA_FOLDER in src/shared/yuyu/brand.ts), not Kettu's, which
+// would connect a terminal's agent to Kettu while it runs too
 fn default_data() -> Option<PathBuf> {
     let home = env::var_os("HOME").map(PathBuf::from);
     if cfg!(target_os = "macos") {
         return home.map(|home| {
             home.join("Library")
                 .join("Application Support")
-                .join("Kettu")
+                .join("Yuyu Code")
         });
     }
     if cfg!(windows) {
-        return env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("Kettu"));
+        return env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("Yuyu Code"));
     }
     let config = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .or_else(|| home.map(|home| home.join(".config")))?;
-    Some(config.join("Kettu"))
+    Some(config.join("Yuyu Code"))
 }
 
 /// Where a terminal connects: the URL and key Kettu wrote at its start.
@@ -138,7 +140,7 @@ fn read_connect(folder: &Path) -> Result<Target, String> {
         Err(error) => return Err(format!("cannot read {}: {error}", file.display())),
     };
     if !meta.is_file() || meta.len() > CONNECT_LIMIT {
-        return Err(format!("{} is not Kettu's file", file.display()));
+        return Err(format!("{} is not Yuyu Code's file", file.display()));
     }
     if !private_file(&meta) {
         return Err(format!(
@@ -148,23 +150,23 @@ fn read_connect(folder: &Path) -> Result<Target, String> {
     }
     let text = fs::read_to_string(&file)
         .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
-    parse_connect(&text).ok_or_else(|| format!("{} is not Kettu's file", file.display()))
+    parse_connect(&text).ok_or_else(|| format!("{} is not Yuyu Code's file", file.display()))
 }
 
 /// The port of a loopback `http://` URL; the token never goes anywhere else.
 fn loopback_port(url: &str) -> Result<u16, String> {
     let rest = url
         .strip_prefix("http://")
-        .ok_or("Kettu's URL must be an http:// URL")?;
+        .ok_or("Yuyu Code's URL must be an http:// URL")?;
     let authority = rest.split('/').next().unwrap_or("");
     let (host, port) = authority
         .rsplit_once(':')
-        .ok_or("Kettu's URL has no port")?;
+        .ok_or("Yuyu Code's URL has no port")?;
     if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
-        return Err("Kettu's URL must be on this computer".into());
+        return Err("Yuyu Code's URL must be on this computer".into());
     }
     port.parse::<u16>()
-        .map_err(|_| "Kettu's URL has no valid port".to_string())
+        .map_err(|_| "Yuyu Code's URL has no valid port".to_string())
 }
 
 /// Percent-encoding of everything but the unreserved characters, for a path or a header.
@@ -201,7 +203,7 @@ fn read_head(stream: &mut TcpStream) -> io::Result<String> {
         if stream.read(&mut byte)? == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                "Kettu closed the connection",
+                "Yuyu Code closed the connection",
             ));
         }
         head.push(byte[0]);
@@ -235,17 +237,17 @@ fn target(args: &Args) -> Result<(Target, bool), String> {
     match (env::var(URL_ENV), env::var(TOKEN_ENV)) {
         (Ok(url), Ok(key)) => Ok((Target { url, key }, false)),
         (Ok(_), Err(_)) => Err(format!(
-            "{TOKEN_ENV} is not set; Kettu starts this command with it"
+            "{TOKEN_ENV} is not set; Yuyu Code starts this command with it"
         )),
         (Err(_), Ok(_)) => Err(format!(
-            "{URL_ENV} is not set; Kettu starts this command with it"
+            "{URL_ENV} is not set; Yuyu Code starts this command with it"
         )),
         (Err(_), Err(_)) => {
             let folder = args
                 .data
                 .clone()
                 .or_else(default_data)
-                .ok_or("cannot tell where Kettu keeps its data; pass --data")?;
+                .ok_or("cannot tell where Yuyu Code keeps its data; pass --data")?;
             Ok((read_connect(&folder)?, true))
         }
     }
@@ -255,13 +257,13 @@ fn connect(args: &Args) -> Result<TcpStream, String> {
     let (Target { url, key: token }, terminal) = target(args)?;
     let port = loopback_port(&url)?;
     if !header_safe(&token) || token.is_empty() {
-        return Err("Kettu's key is not a token".into());
+        return Err("Yuyu Code's key is not a token".into());
     }
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).map_err(|error| {
         match error.kind() {
             io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut => NOT_RUNNING.to_string(),
-            _ => format!("cannot reach Kettu: {error}"),
+            _ => format!("cannot reach Yuyu Code: {error}"),
         }
     })?;
     let _ = stream.set_nodelay(true);
@@ -283,8 +285,8 @@ fn connect(args: &Args) -> Result<TcpStream, String> {
     request.push_str("\r\n");
     stream
         .write_all(request.as_bytes())
-        .map_err(|error| format!("cannot reach Kettu: {error}"))?;
-    let head = read_head(&mut stream).map_err(|error| format!("cannot reach Kettu: {error}"))?;
+        .map_err(|error| format!("cannot reach Yuyu Code: {error}"))?;
+    let head = read_head(&mut stream).map_err(|error| format!("cannot reach Yuyu Code: {error}"))?;
     match status_of(&head) {
         Some(101) => Ok(stream),
         status => {
@@ -298,7 +300,7 @@ fn connect(args: &Args) -> Result<TcpStream, String> {
                 reason
             };
             Err(format!(
-                "Kettu refused the connection to {}: {reason}",
+                "Yuyu Code refused the connection to {}: {reason}",
                 args.server
             ))
         }
@@ -357,7 +359,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("kettu-mcp-bridge: the connection to Kettu ended: {error}");
+            eprintln!("kettu-mcp-bridge: the connection to Yuyu Code ended: {error}");
             ExitCode::from(1)
         }
     }

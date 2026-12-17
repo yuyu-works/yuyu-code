@@ -22,6 +22,8 @@ import {
   type ProviderPresetRoute,
   type ProviderProtocol,
 } from '@shared/providers'
+import { siteUrl } from '@shared/yuyu/brand'
+import { byServedCount } from '@shared/yuyu/sponsored-presets'
 import { brandKeyForModelFamily, resolveBrandKey } from '@renderer/components/providers/brand-icons'
 import { money } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -39,7 +41,10 @@ export const QUICK_AGENT_PRESET_IDS: readonly string[] = [
   'siliconflow',
 ]
 
-export const PARTNER_APPLY_URL = 'https://kettu.sh/partners'
+/** Where a provider applies to be a partner: advertising with us, in the interface's language. */
+export function partnerApplyUrl(): string {
+  return siteUrl('/advertise/', currentLocale())
+}
 
 export function isZhLocale(): boolean {
   return currentLocale().toLowerCase().startsWith('zh')
@@ -168,13 +173,7 @@ export function searchCatalogPresets(
     modelMatches.push({ preset, count })
   }
 
-  // Sort model matches with partners first, then higher counts first.
-  modelMatches.sort((a, b) => {
-    const aPartner = a.preset.category === 'partner' ? 0 : 1
-    const bPartner = b.preset.category === 'partner' ? 0 : 1
-    if (aPartner !== bPartner) return aPartner - bPartner
-    return (b.count ?? 0) - (a.count ?? 0)
-  })
+  modelMatches.sort(byServedCount) // yuyu: by count alone, never partners first
 
   return { nameMatches, modelMatches }
 }

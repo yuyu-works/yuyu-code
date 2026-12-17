@@ -7,7 +7,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { lackingFields } from './claude-fields.mjs'
 import { brief, CheckFailure, expect, harnessEnv, npmVersions } from './common.mjs'
-import { rangeOf } from './kettu.mjs'
+import { rangeOf } from './yuyu.mjs'
 
 const INITIALIZE_MS = 120_000
 

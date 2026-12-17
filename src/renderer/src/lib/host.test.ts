@@ -1660,6 +1660,7 @@ describe('synced Bots sharing botId across hosts', () => {
         },
         {
           id: 'sess-host-a-bot-work-on-b',
+          canRetryBotWorkWithAgent: true,
           agentId: 'codex',
           projectPath: '/remote/repo2',
           origin: 'bot_work',
@@ -1669,6 +1670,19 @@ describe('synced Bots sharing botId across hosts', () => {
       expect(remoteSessions[0]?.bot?.botId).toBe(remoteKeyB)
       expect(remoteSessions[1]?.bot?.botId).toBe(sharedId)
       expect(remoteSessions[2]?.bot?.botId).toBe(botKey(HOST_A, sharedId))
+
+      // A Bot living on A dispatched work to B. The session menu and retry both belong to B.
+      expect(remoteSessions[1]).not.toHaveProperty('canRetryBotWorkWithAgent')
+      expect(remoteSessions[2]).toMatchObject({
+        projectPath: onHost(HOST_B, '/remote/repo2'),
+        canRetryBotWorkWithAgent: true,
+      })
+      const retry = {
+        sessionId: 'sess-host-a-bot-work-on-b',
+        switchAgent: { agentId: 'claude-code', options: { model: 'sonnet' }, provider: null },
+      }
+      expect(routeOf('sessions.retry', retry)).toBe(HOST_B)
+      expect(toHost('sessions.retry', retry, 0)).toEqual(retry)
 
       // Local work session dispatched by HOST_B's synced Bot links to HOST_B's Bot key.
       const localSessions = fromLocalHost('sessions.list', [

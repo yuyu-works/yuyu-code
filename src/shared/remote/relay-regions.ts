@@ -31,8 +31,8 @@ export const REGION_LIST_CONTEXT = 'kettu-regions/1\n'
 
 /** The keys a list may be signed with, the current and the next: raw Ed25519, base64url. */
 export const REGION_KEYS: Readonly<Record<string, string>> = {
-  r1: 'KzQciiotgrhYBuE9ORd809wCrytrmi_fp-zqZkpjS90',
-  r2: 'IhKnOcq-e_NDb-mUBQywPg89-eHA5YXBAjwo4M06kIA',
+  yr1: 'bscvyVUY8GEopL8QxLJMETsdxs_PCAF50QjATaDXLuc',
+  yr2: 'NwEZA0APaUpf7VqW38aLFSOHIdmLbKbj8SBc9TpBW0I',
 }
 
 /** Adds keys for a development relay: `id=key` pairs, comma separated. */

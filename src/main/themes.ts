@@ -2,6 +2,7 @@
 // before anything is written, installing from a file, zip, folder or the Marketplace, replacing and
 // removing them, per-theme sources, plugin themes, and sync reads/writes.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix, sep } from 'node:path'
@@ -1389,7 +1390,7 @@ export class ThemeStore {
     if (!entry) return applyThemeOptions(base, undefined)
     if (!isEmptyThemeTweak(entry.tweak)) return mergeThemeWithTweak(base, entry.tweak)
     if (id === BUILTIN_THEME_ID && entry.cssText !== null) {
-      return { format: 2, name: 'Kettu', light: { colors: {} }, dark: { colors: {} } }
+      return { format: 2, name: PRODUCT_NAME, light: { colors: {} }, dark: { colors: {} } }
     }
     return applyThemeOptions(base, undefined)
   }

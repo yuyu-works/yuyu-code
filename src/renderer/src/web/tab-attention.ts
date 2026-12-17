@@ -3,12 +3,13 @@
 // Notifications, and unlike the browser's notifications needs no permission, so it works on plain
 // http too.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { ATTENTION_SETTING, attentionTarget } from '@shared/attention'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
-import icon from '@renderer/assets/kettu-icon.svg'
+import icon from '@renderer/assets/yuyu-icon.svg'
 
-const TITLE = 'Kettu'
+const TITLE = PRODUCT_NAME
 const ICON_SIZE = 64
 const DOT_RING = 18
 const DOT = 14

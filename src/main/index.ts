@@ -1,3 +1,5 @@
+import { ACCOUNT_POINTS, CLOUD_SHARING, CLOUD_SYNC } from '@shared/yuyu/features'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { mkdir, statfs } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -26,7 +28,7 @@ import { BROWSER_PARTITION, isDraftBrowserSession, sessionBrowserTabsOf } from '
 import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
 import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
-import { guardKettuFetch } from '@shared/kettu-hosts'
+import { guardYuyuFetch } from '@shared/yuyu-hosts'
 import { matchLocale, resolveLocale, type Locale } from '@shared/locale'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import {
@@ -67,23 +69,16 @@ import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import {
   DEFAULT_INBOX_DIR_NAME,
+  DEFAULT_SETTINGS,
   orderedEnabledOwnRelays,
   resolveEffectiveBrowserProxy,
   stepZoom,
   type SettingsFile,
   type ZoomStep,
 } from '@shared/settings'
-import { AGENTS_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
+import { AGENTS_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
 import { Account, NotSignedIn } from './account'
-import {
-  ACCOUNT_URL,
-  AccountApi,
-  AccountNetworkError,
-  AccountServiceError,
-  accountBaseUrl,
-  clientInfo,
-  DEVICE_LIMIT,
-} from './account/service'
+import { ACCOUNT_URL, AccountApi, accountBaseUrl, clientInfo } from './account/service'
 import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
 import { AgentHost } from './agent-host'
@@ -96,6 +91,7 @@ import { AppStateStore } from './app-state'
 import { BetaVerificationService } from './beta-verification'
 import {
   APP_USER_MODEL_ID,
+  appIconPath,
   applyAppIcon,
   applyThemeAppIcon,
   flushAppIconSync,
@@ -127,9 +123,9 @@ import {
 import {
   createDeepLinkDispatcher,
   registerDeepLinkArgvSecrets,
-  registerKettuProtocolClient,
+  registerYuyuProtocolClient,
 } from './deep-link'
-import { findKettuDeepLinkInArgv } from '@shared/provider-links'
+import { findYuyuDeepLinkInArgv } from '@shared/provider-links'
 import { broadcast, sendCommand } from './events'
 import { GlobalToggleShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
@@ -193,7 +189,7 @@ import {
   sessionProxy,
 } from './proxy'
 import { Sharing } from './sharing'
-import { KettuUnauthorized } from './sharing/kettu'
+import { YuyuUnauthorized } from './sharing/yuyu'
 import { restrictPermissions } from './permissions'
 import { QuitFlow } from './quit'
 import { loadStoredDevices } from './remote-devices'
@@ -221,6 +217,7 @@ import {
   sameRelayFeatureList,
 } from './webhook-route'
 import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
+import { hasRelayRegionChoice } from '@shared/remote/relay-ui-model'
 import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
 import { readJsonFile } from './json-file'
@@ -231,13 +228,15 @@ import { SshVault, sshVaultFile } from './ssh-vault'
 import { formatDisplayInboxDir } from '../remote-host/plugin-remote'
 import {
   ConfigSyncService,
+  type ConfigSyncServiceDeps,
   DesktopLocalSyncAdapter,
-  KettuCloudSyncBackend,
+  YuyuCloudSyncBackend,
   PluginSyncStorageBackend,
   resolveOwnRelaySyncConfigs,
 } from './sync'
 import { installDiscoveredMcp } from './mcp-install'
-import { MarketUnauthorized, runMarketCall } from './market-api'
+import { MarketUnauthorized } from './market-api'
+import { guardedMarketCall } from './yuyu/market'
 import { computerModelForRun } from './system-model'
 import { ComputerOverlay } from './computer-overlay'
 import { computerAppIcon, computerUseStatus, serveComputerCapture } from './computer-use'
@@ -268,13 +267,13 @@ import {
 import { collectAllowedThemeIds, readThemeMix, resolveMixOwner } from '@shared/theme-mix'
 import { BUILTIN_THEME_ID, resolveThemeIcons } from '@shared/themes'
 import type { PowerState } from '@shared/ipc'
-import { KettuTray } from './tray'
+import { YuyuTray } from './tray'
 import { TrayHostAgentsFeed } from './tray-host-agents'
 import { openTrayTarget, TrayPanel } from './tray-panel'
 import { TRAY_HOST_EVENTS } from '@shared/tray'
 import { Updater } from './updater'
 import { clearUpdateResume, saveUpdateResume } from './update-resume'
-import { devUserDataPath } from './user-data'
+import { configureMacKeychain, devUserDataPath } from './user-data'
 import {
   applyVerbose,
   cancelPendingSessionEnd,
@@ -336,13 +335,30 @@ if (process.platform === 'linux') {
 // Set before anything reads the data folder and before the single-instance lock, which Electron
 // keys on it.
 const userDataSwitch = app.commandLine.getSwitchValue('user-data-dir')
+// Existing KETTU_USER_DATA profiles can already contain system-encrypted secrets.
+const isolatedData = app.isPackaged ? undefined : process.env['YUYU_ISOLATED_USER_DATA']?.trim()
 const devUserData = devUserDataPath({
   isPackaged: app.isPackaged,
   switchValue: userDataSwitch,
   appData: app.getPath('appData'),
-  override: process.env['KETTU_USER_DATA'],
+  override: isolatedData || process.env['KETTU_USER_DATA'],
   cwd: process.cwd(),
 })
+if (process.platform === 'darwin') {
+  // Update the Launch Services display name without changing Electron's storage identity.
+  if (!app.isPackaged) process.title = PRODUCT_NAME
+  const configured = configureMacKeychain(app.commandLine, {
+    isPackaged: app.isPackaged,
+    isolatedData,
+    userData: devUserData ?? app.getPath('userData'),
+  })
+  if (!configured) {
+    console.error(
+      'Conflicting development paths. Use a fresh YUYU_ISOLATED_USER_DATA directory without --user-data-dir.',
+    )
+    app.exit(1)
+  }
+}
 if (devUserData) {
   app.setPath('userData', devUserData)
   log.info(`Development run: data in ${devUserData}`)
@@ -373,7 +389,7 @@ async function start(): Promise<void> {
     sendCommand,
     log,
   })
-  const initialDeepLink = findKettuDeepLinkInArgv(process.argv)
+  const initialDeepLink = findYuyuDeepLinkInArgv(process.argv)
   if (initialDeepLink) deepLinks.handle(initialDeepLink)
   app.on('open-url', (event, url) => {
     event.preventDefault()
@@ -384,7 +400,7 @@ async function start(): Promise<void> {
   app.on('second-instance', (_event, argv, _cwd, data) => {
     cancelPendingSessionEnd()
     registerDeepLinkArgvSecrets(argv, addLogSecret)
-    const deepLinkUrl = findKettuDeepLinkInArgv(argv)
+    const deepLinkUrl = findYuyuDeepLinkInArgv(argv)
     log.info('Second instance activated existing app')
     if (isAppQuitting()) return
     if (ready && hasSafeThemeFlag(argv)) {
@@ -400,6 +416,18 @@ async function start(): Promise<void> {
   })
 
   await app.whenReady()
+  // Electron has now fixed the data paths and macOS Safe Storage service name.
+  if (!app.isPackaged) {
+    app.setName(PRODUCT_NAME)
+    if (process.platform === 'darwin') {
+      // Show the brand while settings load, even when launched by the main file directly.
+      app.dock?.setIcon(
+        appIconPath(DEFAULT_SETTINGS.appearance.appIcon, 'darwin', {
+          appPath: join(__dirname, '../..'),
+        }),
+      )
+    }
+  }
   const relaunchGuard = await checkWindowsUpdateRelaunchGuard()
   if (relaunchGuard.action === 'defer-exit') {
     log.info('Deferring relaunch while Windows update installer is active', {
@@ -411,7 +439,7 @@ async function start(): Promise<void> {
     app.quit()
     return
   }
-  registerKettuProtocolClient(app, log)
+  registerYuyuProtocolClient(app, log)
   watchProcesses()
   void markRunning().catch((error: unknown) => log.error('Could not mark the run', error))
   electronApp.setAppUserModelId(APP_USER_MODEL_ID)
@@ -516,7 +544,7 @@ async function start(): Promise<void> {
   // The Kettu account's requests and avatars, on a session of their own for the same reasons.
   const accountSession = session.fromPartition('kettu-account')
   let accountProxy = accountSession.setProxy(sessionProxy(settings.get().proxy))
-  const accountFetch = guardKettuFetch(
+  const accountFetch = guardYuyuFetch(
     async (url, init) => {
       await accountProxy
       return accountSession.fetch(url, init) as unknown as Promise<Response>
@@ -530,7 +558,9 @@ async function start(): Promise<void> {
   // Account loads later in startup; Marketplace calls read it lazily once signed in.
   let accountRef: Account | null = null
   const callMarket = (call: MarketCall) =>
-    runMarketCall(call, {
+    guardedMarketCall(call, {
+      account: marketAccount,
+      revokePublishing: () => accountRef?.clearMarketPublishing(),
       base: accountBase,
       fetch: accountFetch,
       withToken: (run) =>
@@ -545,7 +575,7 @@ async function start(): Promise<void> {
   // The overlays follow the themes as the window does; they are made after them.
   const browserViewsRef: { current: BrowserViews | null } = { current: null }
   const computerOverlayRef: { current: ComputerOverlay | null } = { current: null }
-  const trayRef: { current: KettuTray | null } = { current: null }
+  const trayRef: { current: YuyuTray | null } = { current: null }
   const themeSafeGuard = new ThemeSafeModeGuard({ file: themeHealthFile(userDataPath) })
   let themeStabilityTimer: ReturnType<typeof setTimeout> | null = null
   const clearThemeStabilityTimer = (): void => {
@@ -746,7 +776,7 @@ async function start(): Promise<void> {
           onHidden: () => trayHostAgents?.deactivate(),
         })
       : null
-  const tray = new KettuTray({
+  const tray = new YuyuTray({
     open: () => {
       if (!isAppQuitting()) showMainWindow()
     },
@@ -1727,6 +1757,7 @@ async function start(): Promise<void> {
     )
   const account = await Account.load({
     file: accountFile(userDataPath),
+    daemonLoginChanged: () => remoteHostRef?.accountChanged(),
     api: new AccountApi(accountBase, accountFetch),
     cipher: identityCipher,
     clientInfo: async () => {
@@ -1771,12 +1802,8 @@ async function start(): Promise<void> {
   function activeAccountId(): string | null {
     return cloudOn() ? (account.signedIn()?.id ?? null) : null
   }
-  /** The account the Marketplace tools publish with: a sign-in with Kettu's services on. */
   function marketAccount(): MarketAccount | null {
-    const status = account.status()
-    return cloudOn() && status.state === 'signed-in'
-      ? { name: status.account.name, email: status.account.email }
-      : null
+    return accountRef?.marketAccount() ?? null
   }
   // What the relay, push and the account's hosts go by: a sign-in with Kettu's services on.
   const accountInUse = (): boolean => cloudOn() && signedIn()
@@ -1917,8 +1944,11 @@ async function start(): Promise<void> {
       facts['account.account'] = status.account.email
       facts['account.plan'] = status.plan?.name ?? null
       facts['account.subscription'] = status.subscription
-      facts['account.points'] = status.points
+      if (ACCOUNT_POINTS) facts['account.points'] = status.points
       if (status.plan && status.usage) {
+        if (status.plan.storageBytes > 0) {
+          facts['account.storage'] = `${status.usage.storageBytes} / ${status.plan.storageBytes} B`
+        }
         facts['account.devices'] =
           `${status.usage.devices} / ${status.plan.maxDevices === null ? '∞' : status.plan.maxDevices}`
       }
@@ -1928,14 +1958,20 @@ async function start(): Promise<void> {
     facts['hosts.hosts'] = remoteHost.hosts?.length ?? null
     facts['hosts.this-computer'] = hostName()
     facts['remote.devices'] = remoteHost.devices.length
+    const regions = remoteHost.status?.availableRelays ?? remoteHost.status?.relays ?? []
+    if (hasRelayRegionChoice(regions)) facts['remote.relay-regions'] = regions.length
+    const nodes = remoteHost.relayNodes?.official ?? []
+    if (hasRelayRegionChoice(nodes)) facts['hosts.relay-nodes'] = nodes.length
     const shared = sharing.status()
-    facts['sharing.kettu'] = shared.kettu.account?.email ?? null
-    facts['sharing.auto'] = shared.auto.enabled
+    if (CLOUD_SHARING) {
+      facts['sharing.kettu'] = shared.kettu.account?.email ?? null
+      facts['sharing.auto'] = shared.auto.enabled
+    }
     facts['sharing.published'] = shared.published.length
     facts['sharing.cloudflare'] = shared.cloudflare !== null
     const shown = themes.state()
     const chosen = shown.installed.find((theme) => theme.id === shown.chosen)
-    facts['appearance.theme'] = chosen?.theme.name ?? 'Kettu'
+    facts['appearance.theme'] = chosen?.theme.name ?? PRODUCT_NAME
     const update = updater.getStatus()
     facts['about.update'] =
       update.state.kind === 'available' || update.state.kind === 'ready'
@@ -2352,34 +2388,10 @@ async function start(): Promise<void> {
       hostAdmin
         ? hostAdmin.answer(deviceId, method, params)
         : { error: { code: 'unavailable', message: t('hostAdmin.starting') } },
-    delegateDaemon: async (info, mode) => {
-      if (!accountInUse() || account.status().state !== 'signed-in') {
-        return { ok: false, reason: 'signed_out' }
-      }
-      try {
-        const delegated = await account.delegateDaemon(info, mode)
-        return {
-          ok: true,
-          familyId: delegated.familyId,
-          account: delegated.account,
-          subscription: delegated.subscription,
-          refreshToken: delegated.refreshToken,
-        }
-      } catch (error) {
-        if (error instanceof NotSignedIn) return { ok: false, reason: 'signed_out' }
-        if (error instanceof AccountNetworkError) return { ok: false, reason: 'network' }
-        if (error instanceof AccountServiceError && error.code === DEVICE_LIMIT) {
-          return {
-            ok: false,
-            reason: 'device_limit',
-            ...(error.deviceLimit ?? {}),
-          }
-        }
-        remoteLog.warn(`Could not delegate daemon sign-in: ${(error as Error).message}`)
-        return { ok: false, reason: 'failed' }
-      }
-    },
-    revokeDaemon: (refreshToken) => account.revokeDaemon(refreshToken),
+    daemonLogin: () => account.daemonLogin,
+    daemonEmail: () => account.signedIn()?.email,
+    grantDaemon: (target, mode, connected, retry, options) =>
+      account.grantDaemon(target, mode, connected, retry, options),
     accountCheck: () => void account.check(),
     changed: remoteChanged,
     hostsChanged,
@@ -2447,7 +2459,7 @@ async function start(): Promise<void> {
     const failed = await shell.openPath(targetDir)
     if (failed) log.warn(`无法打开文件收件箱目录 ${targetDir}: ${failed}`)
   }
-  const resolvedAccountDeviceId = (await accountDeviceId()) ?? hostname()
+  const resolvedAccountDeviceId = CLOUD_SYNC ? ((await accountDeviceId()) ?? hostname()) : ''
   const configSyncLog = createLogger('config-sync')
   const configSyncFetch = ((input: string | URL | Request, init?: RequestInit) => {
     const url =
@@ -2475,7 +2487,7 @@ async function start(): Promise<void> {
     const relayId = parseOwnRelaySyncBackendId(backendId)
     return relayId ? (configs.find((cfg) => (cfg.id ?? 'default') === relayId) ?? null) : null
   }
-  const configSync = new ConfigSyncService({
+  const configSyncDeps = async (): Promise<ConfigSyncServiceDeps> => ({
     userDataPath,
     getDeviceId: () => resolvedAccountDeviceId,
     getDeviceName: hostName,
@@ -2586,7 +2598,7 @@ async function start(): Promise<void> {
       })),
     createBackend: (backendId) => {
       if (backendId === 'kettu-cloud') {
-        return new KettuCloudSyncBackend({
+        return new YuyuCloudSyncBackend({
           accountUrl: accountBase,
           getAccessToken: configSyncAccessToken,
           deviceId: resolvedAccountDeviceId,
@@ -2598,7 +2610,7 @@ async function start(): Promise<void> {
         if (!own || !own.supportsSync) {
           throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
         }
-        return new KettuCloudSyncBackend({
+        return new YuyuCloudSyncBackend({
           id: backendId,
           syncBaseUrl: `${own.url.replace(/\/+$/, '')}/v1/sync`,
           getAccessToken: own.getAccessKey,
@@ -2629,12 +2641,13 @@ async function start(): Promise<void> {
     fetch: configSyncFetch,
     log: configSyncLog,
   })
+  const configSync = await ConfigSyncService.create(configSyncDeps)
   configSyncRef = configSync
-  configSync.onChange((state) => {
+  configSync?.onChange((state) => {
     broadcast('config-sync:changed', state)
     hostAdmin?.syncChanged(state)
   })
-  void configSync.start().catch((error: unknown) => {
+  void configSync?.start().catch((error: unknown) => {
     configSyncLog.warn(`配置云同步初始化失败: ${String(error)}`)
   })
   const artifacts = new Artifacts({
@@ -2698,7 +2711,7 @@ async function start(): Promise<void> {
       base: accountBase,
       account: () => (cloudOn() ? account.signedIn() : null),
       withToken: (call) =>
-        account.withAccessToken(call, (error) => error instanceof KettuUnauthorized),
+        account.withAccessToken(call, (error) => error instanceof YuyuUnauthorized),
     },
     viewerFiles: (type, languages) => artifacts.viewers.forPage(type, languages),
     locale: currentLocale,
@@ -2711,7 +2724,7 @@ async function start(): Promise<void> {
     plainText: () =>
       process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text',
     // Kettu's hosts alone: the same session publishes to the user's own Cloudflare account.
-    fetch: guardKettuFetch(
+    fetch: guardYuyuFetch(
       (url, init) => sharingSession.fetch(url, init) as unknown as Promise<Response>,
       cloudOn,
       [accountBase],
@@ -2799,7 +2812,7 @@ async function start(): Promise<void> {
       browserTabsReporter.dispose()
       clockJump?.stop()
       betaVerificationRef?.stop()
-      configSync.stop()
+      configSync?.stop()
       account.stop()
       relayToken.stop()
       // Devices hear that Kettu is stopping before their sessions' agent host goes.
@@ -2866,7 +2879,7 @@ async function start(): Promise<void> {
   checkForUpdates = () => void updater.check()
   const agentFolders = new AgentFolders(
     settings,
-    join(homedir(), KETTU_HOME_FOLDER, AGENTS_FOLDER),
+    join(homedir(), YUYU_HOME_FOLDER, AGENTS_FOLDER),
     (folder) => shell.trashItem(folder),
     (message) => log.warn(message),
   )
@@ -3017,7 +3030,7 @@ async function start(): Promise<void> {
       sshVault: true,
       avatars: true,
       remoteDataControl: true,
-      configSync: true,
+      configSync: Boolean(configSync),
       storage: true,
     }),
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
@@ -3207,7 +3220,7 @@ async function start(): Promise<void> {
       remoteChanged()
       void remoteOffers.check()
       agentHost.pushMarketAccount(marketAccount())
-      void configSync.onAccountChanged()
+      void configSync?.onAccountChanged()
       betaVerification.onAccountOrCloudChanged()
     }
     if (changed.has('terminal')) {

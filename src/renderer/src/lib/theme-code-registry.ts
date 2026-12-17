@@ -23,15 +23,15 @@ import {
   type ThemesState,
 } from '@shared/themes'
 import {
-  KETTU_CODE_THEMES,
-  type KettuCodeTheme,
-} from '@renderer/features/session/markdown/kettu-code-theme'
+  YUYU_CODE_THEMES,
+  type YuyuCodeTheme,
+} from '@renderer/features/session/markdown/yuyu-code-theme'
 
-export { KETTU_CODE_THEMES, type KettuCodeTheme }
-export type CodeTheme = BundledTheme | KettuCodeTheme | (string & {})
+export { YUYU_CODE_THEMES, type YuyuCodeTheme }
+export type CodeTheme = BundledTheme | YuyuCodeTheme | (string & {})
 export type CodeThemes = Record<ThemeMode, CodeTheme>
 
-export const DEFAULT_CODE_THEMES: CodeThemes = KETTU_CODE_THEMES
+export const DEFAULT_CODE_THEMES: CodeThemes = YUYU_CODE_THEMES
 
 const BUNDLED: ReadonlySet<string> = new Set(bundledThemesInfo.map((info) => info.id))
 

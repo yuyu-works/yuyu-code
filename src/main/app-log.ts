@@ -14,6 +14,7 @@ import {
   writeLog,
 } from '@shared/log/process-log'
 import { createLogger } from './log'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { readPendingUpdateVersion, updaterCacheDir } from './update-cache'
 import {
   clearUpdateHandoff,
@@ -186,7 +187,7 @@ export function openAppLog(ownUserData: string | null, debug: boolean): void {
   logProcessFailures({ rejections: true })
   // Dumps stay on this computer; Kettu sends nothing anywhere by itself.
   crashReporter.start({ uploadToServer: false, compress: true })
-  log.info(`Kettu ${app.getVersion()} on ${process.platform} ${process.arch}`, {
+  log.info(`${PRODUCT_NAME} ${app.getVersion()} on ${process.platform} ${process.arch}`, {
     electron: process.versions.electron,
     packaged: app.isPackaged,
     verbose: verboseRun,

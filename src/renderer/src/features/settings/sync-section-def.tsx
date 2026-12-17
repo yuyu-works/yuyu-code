@@ -104,7 +104,7 @@ const OPTIONAL_DOMAIN_LIST = [
 ] as const
 
 /** 设置 › 云同步 分区定义 Hook。 */
-export function useSyncSection(): SectionDef {
+export function useSyncSection(visible: boolean): SectionDef {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
@@ -113,8 +113,8 @@ export function useSyncSection(): SectionDef {
   const setBotPersonasBackupOnly = useConfigSyncStore((s) => s.setBotPersonasBackupOnly)
 
   useEffect(() => {
-    void refresh()
-  }, [refresh])
+    if (visible) void refresh()
+  }, [visible, refresh])
 
   const mode = resolveSyncPageMode(state)
   const base = {

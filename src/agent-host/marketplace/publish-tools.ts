@@ -37,6 +37,7 @@ import {
 } from '@shared/market-publish'
 import type { Platform } from '@shared/platform'
 import type { PluginConverted } from '@shared/plugin-convert'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import type { MarketPublishAsk, MarketPublishChange, MarketPublishOutcome } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
@@ -428,7 +429,7 @@ function targetOf(o: Record<string, unknown>): Target {
   const given = text(o, 'path', PATH_CHARS, false)
   const fromTask = text(o, 'from_task', TASK_ID_CHARS, false)
   if (fromTask !== null && !TASK_ID.test(fromTask)) {
-    throw invalid('from_task must be a task id as Kettu gave it.')
+    throw invalid(`from_task must be a task id as ${PRODUCT_NAME} gave it.`)
   }
   const workflow = o.workflow
   if (workflow === undefined || workflow === null) {
@@ -442,7 +443,8 @@ function targetOf(o: Record<string, unknown>): Target {
   if (Buffer.byteLength(workflow, 'utf8') > WORKFLOW_FILE_BYTES) {
     throw invalid(`workflow must be at most ${WORKFLOW_FILE_BYTES / 1024} KB.`)
   }
-  if (fromTask === null) throw invalid('workflow needs from_task, the task Kettu asked about.')
+  if (fromTask === null)
+    throw invalid(`workflow needs from_task, the task ${PRODUCT_NAME} asked about.`)
   return { path: null, workflow, fromTask }
 }
 
@@ -587,8 +589,8 @@ export class MarketTools {
       if (!this.deps.account()) {
         throw new Refusal(
           'signed_out',
-          'The Kettu Marketplace needs this computer signed in to a Kettu account with Kettu’s ' +
-            'cloud services on. Ask the user to sign in in Settings › Account.',
+          'Marketplace publishing requires permission for the signed-in account on this computer. ' +
+            'Check Settings › Account.',
         )
       }
       switch (name) {
@@ -793,7 +795,7 @@ export class MarketTools {
     if (!folder) {
       throw new Refusal(
         'not_found',
-        `Kettu has no workflow of task ${target.fromTask} to publish. Pass the task id Kettu gave ` +
+        `${PRODUCT_NAME} has no workflow of task ${target.fromTask} to publish. Pass the task id ${PRODUCT_NAME} gave ` +
           'when it asked you to publish.',
       )
     }
@@ -941,7 +943,7 @@ export class MarketTools {
       } else if (plan.mine) {
         lines.push('It would be a new listing.')
       } else if (plan.mineError) {
-        lines.push(`Kettu could not read the user’s listings: ${plan.mineError}`)
+        lines.push(`${PRODUCT_NAME} could not read the user’s listings: ${plan.mineError}`)
       }
     }
     if (problems.length > 0) {
@@ -949,7 +951,7 @@ export class MarketTools {
     }
     if (check.convertible) {
       lines.push(
-        'Call marketplace_convert with this path for a Kettu plugin made from it, written to a ' +
+        `Call marketplace_convert with this path for a ${PRODUCT_NAME} plugin made from it, written to a ` +
           'new folder next to this one, which stays as it is. Then check that folder.',
       )
     }
@@ -1034,7 +1036,7 @@ export class MarketTools {
     if (!plan.mine) {
       throw new Refusal(
         'refused',
-        `Nothing was uploaded: ${plan.mineError ?? 'Kettu could not read the user’s listings.'}`,
+        `Nothing was uploaded: ${plan.mineError ?? `${PRODUCT_NAME} could not read the user’s listings.`}`,
       )
     }
     const ask = await this.askOf(plan, args.visibility, args.notes, args)
@@ -1100,7 +1102,7 @@ export class MarketTools {
       throw new Refusal(
         'refused',
         [
-          `The Kettu Marketplace refused it, and it is kept as a draft: ${message}`,
+          `The ${PRODUCT_NAME} Marketplace refused it, and it is kept as a draft: ${message}`,
           ...problems.map(problemLine),
         ].join('\n'),
         problems,
@@ -1425,7 +1427,7 @@ export class MarketTools {
     }))
     const lines =
       listings.length === 0
-        ? ['The user has published nothing to the Kettu Marketplace yet.']
+        ? [`The user has published nothing to the ${PRODUCT_NAME} Marketplace yet.`]
         : listings.flatMap((l, i) => {
             const raw = mine.listings[i]!
             const head = `${l.listing} (${l.id}): ${l.name}, ${l.kind}, ${l.visibility}, version ${l.current ?? 'none live'}, ${l.installs.total} installs${l.takenDown ? ', taken down' : ''}${reviewText(raw)}`
@@ -1552,7 +1554,7 @@ export class MarketTools {
         message: userText(error.failure),
         problems: [],
       })
-      throw new Refusal('refused', `The Kettu Marketplace did not unlist it: ${message}`)
+      throw new Refusal('refused', `The ${PRODUCT_NAME} Marketplace did not unlist it: ${message}`)
     }
     this.deps.settle(caller.sessionId, entryId, { kind: 'unlisted' })
     this.deps.changed()
@@ -1664,7 +1666,7 @@ export class MarketTools {
         message: userText(error.failure),
         problems: [],
       })
-      throw new Refusal('refused', `The Kettu Marketplace did not delete it: ${message}`)
+      throw new Refusal('refused', `The ${PRODUCT_NAME} Marketplace did not delete it: ${message}`)
     }
     await this.deps.drafts.forget(listing.id)
     this.deps.settle(caller.sessionId, entryId, { kind: 'deleted' })
@@ -1801,7 +1803,10 @@ function stillWaiting(job: CardJob): CallToolResult {
         : `The user has not answered the card to unlist ${job.name} yet, and it stays listed. ${again} to keep waiting on the same card; it shows no second one.`
   return {
     content: [
-      { type: 'text', text: `${text} If your turn ends first, Kettu tells you the outcome.` },
+      {
+        type: 'text',
+        text: `${text} If your turn ends first, ${PRODUCT_NAME} tells you the outcome.`,
+      },
     ],
     structuredContent: { waiting: true, confirmed: job.confirmed },
   }
@@ -1857,7 +1862,7 @@ function pluginLines(plugin: NonNullable<FolderCheck['plugin']>): string[] {
 
 /** What a conversion made, carried over and left out, for the agent. */
 function convertedLines({ path: folder, name, conversion }: PluginConverted): string[] {
-  const lines = [`Converted to the Kettu plugin "${name}", written to ${folder}.`]
+  const lines = [`Converted to the ${PRODUCT_NAME} plugin "${name}", written to ${folder}.`]
   const carried = conversion.carried.map((group) => `${group.items.length} ${group.label}`)
   lines.push(
     carried.length > 0 ? `Carried over: ${carried.join(', ')}.` : 'Nothing was carried over.',
@@ -1938,7 +1943,7 @@ function serviceText(failure: MarketFailure): string {
   switch (failure.code) {
     case 'signed_out':
     case 'unauthorized':
-      return 'This computer is not signed in to a Kettu account, or Kettu’s cloud services are off.'
+      return `This computer is not signed in to a ${PRODUCT_NAME} account, or ${PRODUCT_NAME}’s cloud services are off.`
     case 'storage_full':
       return 'The account’s cloud storage is full, which a listing for only the user counts against.'
     case 'too_many_listings':

@@ -1,6 +1,8 @@
 // Marketplace › Published of each host: whether the host's Kettu account shows the tab, and what
 // it published, its drafts and where each came from, read again whenever the host says so.
 
+import { useEffect } from 'react'
+import { canPublish } from '@shared/yuyu/features'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import type { MarketAccount, MarketPublished } from '@shared/market-publish'
 import { errorCode, errorMessage, type HostRequest } from '@renderer/lib/host'
@@ -10,7 +12,7 @@ export interface PublishedStore {
   account: MarketAccount | null | undefined
   /** What the host last answered; null until it has. */
   published: MarketPublished | null
-  /** Why the host could not be asked; what it answered before stays. */
+  /** Why the host could not be asked. */
   error: string | null
   loading: boolean
   /** Asks whether the tab shows. */
@@ -22,8 +24,7 @@ export interface PublishedStore {
 export type PublishedStoreHook = UseBoundStore<StoreApi<PublishedStore>>
 
 function createPublishedStore(request: HostRequest): PublishedStoreHook {
-  // Each read answers only if no later one of its kind started meanwhile.
-  let accountRead = 0
+  // A changed account invalidates listings still on their way from the previous one.
   let read = 0
   return create<PublishedStore>()((set) => ({
     account: undefined,
@@ -31,26 +32,34 @@ function createPublishedStore(request: HostRequest): PublishedStoreHook {
     error: null,
     loading: false,
     async loadAccount() {
-      const id = ++accountRead
+      const id = ++read
+      set({ loading: true })
       try {
         const { account } = await request('market.account', undefined)
-        if (id === accountRead) set({ account })
+        if (id === read) set({ account, published: null, loading: false })
       } catch (error) {
         // A host from before Published, or one away, shows no tab.
-        if (id !== accountRead) return
-        if (errorCode(error) === 'unknown_method') set({ account: null })
-        else console.warn(`Could not read the Marketplace account: ${errorMessage(error)}`)
+        if (id !== read) return
+        const unsupported = errorCode(error) === 'unknown_method'
+        set({ account: unsupported ? null : undefined, published: null, loading: false })
+        if (!unsupported)
+          console.warn(`Could not read the Marketplace account: ${errorMessage(error)}`)
       }
     },
     async load() {
       const id = ++read
-      accountRead++
       set({ loading: true, error: null })
       try {
         const published = await request('market.published', undefined)
-        if (id === read) set({ published, account: published.account, loading: false })
+        if (id === read)
+          set({
+            published: canPublish(published.account) ? published : null,
+            account: published.account,
+            loading: false,
+          })
       } catch (error) {
-        if (id === read) set({ error: errorMessage(error), loading: false })
+        if (id === read)
+          set({ error: errorMessage(error), loading: false, account: undefined, published: null })
       }
     },
   }))
@@ -68,13 +77,21 @@ export function publishedStore(hostId: string | null, request: HostRequest): Pub
   return store
 }
 
-/**
- * The host says the account, the listings or the drafts changed: a store that read them reads
- * them again, one that only asked for the account asks again.
- */
-export function marketPublishedChanged(hostId: string | null): void {
-  const state = stores.get(hostId)?.getState()
-  if (!state) return
+export function useMarketPublishing(store: PublishedStoreHook): boolean {
+  const publishing = store((s) => canPublish(s.account))
+  useEffect(() => {
+    const state = store.getState()
+    if (state.account === undefined && !state.loading) void state.loadAccount()
+  }, [store])
+  return publishing
+}
+
+/** Drop the old account immediately, before asking for its replacement. */
+export function marketPublishedChanged(hostId: string | null, accountChanged = false): void {
+  const store = stores.get(hostId)
+  if (!store) return
+  if (accountChanged) store.setState({ account: null, published: null, loading: false })
+  const state = store.getState()
   if (state.published !== null || state.loading) void state.load()
   else void state.loadAccount()
 }

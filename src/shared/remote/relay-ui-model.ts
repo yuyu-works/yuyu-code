@@ -2,6 +2,7 @@
 // host-detail route classification, Remote Desktop data-path summaries, and cloud relay tiers.
 // Imports nothing of React, DOM, or i18n so desktop, web, and unit tests share one source of truth.
 
+import { PRO_RELAY } from '@shared/yuyu/features'
 import type { OwnRelayConfig } from '../settings'
 import { normalizeRelayOrder } from '../settings'
 import type { PairedDevice } from './device'
@@ -18,6 +19,22 @@ import {
 import type { RelayConnection, RelayRegionStatus, RelayStatus } from './relay-host'
 import { regionGroupOf } from './relay-regions'
 import type { OwnRelayReport, RelayReport } from './status'
+
+/** A single free relay has no alternative to select. */
+export function hasRelayRegionChoice(
+  nodes: readonly Pick<ClientRelayOfficialNode, 'id' | 'group'>[],
+): boolean {
+  return PRO_RELAY
+    ? nodes.length > 0
+    : nodes.filter((node) => regionGroupOf(node) !== 'official').length > 1
+}
+
+export function showRelayRegions(report: RelayReport | undefined): boolean {
+  return (
+    report?.state === 'on' &&
+    hasRelayRegionChoice(report.available?.length ? report.available : report.relays)
+  )
+}
 
 export type RelaySlotKind = 'official' | 'community' | 'own'
 
@@ -187,6 +204,7 @@ export function buildRelayChainEntries(input: {
 
   for (const slot of order) {
     if (slot === 'official') {
+      if (!PRO_RELAY) continue
       const enabled = officialLock === null && officialRelay
       const connectedNodes = officialActive.filter((r) => r.connection.state === 'connected')
       const connected = enabled && connectedNodes.length > 0
@@ -527,6 +545,8 @@ export function buildHostRelayChain(
     else hasCommunity = true
   }
 
+  if (!PRO_RELAY) hasOfficial = false
+
   // Add active own relay if not present in `host.relay` (e.g. partial older state).
   if (activeRelayUrl && activeIsOwn) {
     const origin = relayOrigin(activeRelayUrl) ?? activeRelayUrl
@@ -769,6 +789,7 @@ export function parseHostRelayRouteUi(
     return { mode: 'auto', preferredSlot: null }
   }
   if (route === 'prefer:official') {
+    if (!PRO_RELAY) return { mode: 'follow', preferredSlot: null }
     return { mode: 'prefer', preferredSlot: 'official' }
   }
   if (route === 'prefer:community') {

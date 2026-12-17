@@ -1,0 +1,78 @@
+import Foundation
+
+/// Yuyu Code's identity on iOS: the ids and addresses that set this fork apart from Kettu, so both
+/// apps can live on one phone and this one never reaches Kettu's services. Upstream's constants
+/// take their values from here, which keeps each of those files a line away from upstream when a
+/// sync merges it, as `src/shared/yuyu/brand.ts` does for the desktop.
+public enum YuyuBrand {
+  /// The app's name, which the string catalogs say for Kettu (tools/yuyu/ios-strings.mjs), and in
+  /// Chinese.
+  public static let name = "Yuyu Code"
+  public static let chineseName = "鱼鱼 Code"
+  /// The name in the language the interface shows, for text the code writes itself.
+  public static var shownName: String { showsChinese ? chineseName : name }
+  /// A page of the site in the language the interface shows, without the scheme: Chinese at the
+  /// root and English under /en, the other way round from Kettu's site.
+  public static func sitePage(_ path: String) -> String { "\(host)\(showsChinese ? "" : "/en")\(path)" }
+  private static var showsChinese: Bool {
+    (ShownLanguage.code ?? Bundle.main.preferredLocalizations.first ?? "en").hasPrefix("zh")
+  }
+  /// The app's bundle id; the extensions' ids add `.widgets`, `.share` and `.notifications`.
+  public static let bundleId = "com.anzhiyu.yuyucode.ios"
+  /// The App Group the app shares with its extensions.
+  public static let appGroup = "group.\(bundleId)"
+  /// The scheme of the app's own links, as on the desktop.
+  public static let urlScheme = "yuyu"
+  /// The daemon's command, as in `yuyu pair`, which installs beside Kettu's `kettu`.
+  public static let cli = "yuyu"
+  /// The website and its account API, which also serves the pairing page.
+  public static let host = "code.anzhiyu.com"
+  public static let site = "https://\(host)"
+  /// The main relay.
+  public static let relay = "https://yuyu-code-relay.anzhiyu.com"
+  /// The code repository on GitHub, as owner/name, and its page.
+  public static let repository = "yuyu-works/yuyu-code"
+  public static let repositoryURL = "https://github.com/\(repository)"
+  /// The hosts of this project's own services, with the hosts under each: the site, the relay,
+  /// push, the downloads, the web app and the connectors. Not anzhiyu.com, the domain they are
+  /// named under, which has other sites on it too.
+  public static let serviceDomains = [
+    host,
+    "yuyu-code-relay.anzhiyu.com",
+    "yuyu-code-push.anzhiyu.com",
+    "yuyu-code-download.anzhiyu.com",
+    "yuyu-code-app.anzhiyu.com",
+    "yuyu-code-connectors.anzhiyu.com",
+  ]
+  /// The domain the services are named under, which has other sites on it too: a relay on it
+  /// vouches only for the relays named after it, not for the rest of the domain (`Relay.isTrusted`).
+  public static let sharedDomain = "anzhiyu.com"
+  /// What a relay calls itself in its answer to `GET /v1`: the project's relays say yuyu, and
+  /// Kettu's own relay program, which people may run for themselves, says kettu. The app takes
+  /// either (`RelayInfo`).
+  public static let relayNames: Set<String> = ["yuyu", "kettu"]
+  /// The OAuth clients the account service knows the app, and the daemons it signs in, by.
+  public static let accountClientId = "yuyu-ios"
+  public static let daemonClientId = "yuyu-daemon"
+  /// Whether Settings offers Kettu's other app icons. They are pictures of Kettu's fox, so the
+  /// app keeps its one icon until it has alternates of its own.
+  public static let picksAppIcon = false
+  /// Hosted services. Self-hosted alternatives remain available separately.
+  public static let CLOUD_SHARING = false
+  public static let CLOUD_SYNC = false
+  public static let PRO_RELAY = false
+  public static let BETA_VERIFICATION = false
+  public static let ACCOUNT_POINTS = false
+  public static let PAID_PLANS = false
+  public static let ACCOUNT_EXPORT = false
+  public static func deletionNote(accountExport: Bool = ACCOUNT_EXPORT) -> LocalizedStringResource {
+    if accountExport {
+      return LocalizedStringResource(
+        "Switching signs out of this account first. Delete account opens kettu.sh, where you can export your data.")
+    }
+    return LocalizedStringResource("Switching signs you out first. Delete account opens the website.", table: "Yuyu")
+  }
+
+  /// The handle of Yuyu Code's official Marketplace publisher.
+  public static let marketPublisher = "yuyu-works"
+}

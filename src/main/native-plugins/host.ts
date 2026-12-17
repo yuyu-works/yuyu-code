@@ -38,6 +38,8 @@ import {
   PLUGIN_STREAM_TOKEN_BYTES,
 } from '@shared/plugin-stream-bus'
 import { REMOTE_DESKTOP_IPC_PROTOCOL_VERSION } from '@shared/remote-desktop'
+import { MARKETPLACE_PUBLISHER } from '@shared/yuyu/brand'
+import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
 import { ISLAND_PROTOCOL, MAX_LINE_BYTES } from '../island/protocol'
 import { readJsonFile, quarantineFile, writeFileAtomic } from '../json-file'
 import type { Logger } from '../log'
@@ -61,6 +63,7 @@ import {
 
 /** 受管持久化清单文件名。 */
 const REGISTRY_FILE = 'registry.json'
+const MAC_SIGNING_IDENTITY = 'Yuyu Code · Team 6HR7NG45WU'
 
 /** 1 分钟滑动窗口内连续崩溃达到该次数后自动停用，不影响 Kettu 主体。 */
 export const NATIVE_PLUGIN_MAX_CRASHES = 3
@@ -667,7 +670,7 @@ function emptyStoredEntry(): StoredNativePluginEntry {
 }
 
 /** Default version for the independent Remote Desktop plugin channel. */
-export const DEFAULT_REMOTE_DESKTOP_VERSION = '1.0.0'
+export const DEFAULT_REMOTE_DESKTOP_VERSION = '1.1.2'
 
 /** Resolves the optional local dev override binary path from `KETTU_REMOTE_DESKTOP_BIN`. */
 export function resolveRemoteDesktopDevBinary(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -680,22 +683,21 @@ export function resolveRemoteDesktopDevBinary(env: NodeJS.ProcessEnv = process.e
 export function createRemoteDesktopManifestEntry(
   pluginVersion: string = DEFAULT_REMOTE_DESKTOP_VERSION,
   platform: NodeJS.Platform = process.platform,
-  arch: string = process.arch,
 ): NativePluginManifestEntry {
   const version =
     pluginVersion && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(pluginVersion)
       ? pluginVersion
       : DEFAULT_REMOTE_DESKTOP_VERSION
   const isWin = platform === 'win32'
-  const binaryName = isWin ? 'kettu-remote-desktop.exe' : 'kettu-remote-desktop'
+  const binaryName = isWin ? 'yuyu-remote-desktop.exe' : 'yuyu-remote-desktop'
   const assetName = isWin
-    ? `kettu-remote-desktop-win32-${arch === 'arm64' ? 'arm64' : 'x64'}.exe`
-    : 'kettu-remote-desktop-darwin-universal'
+    ? 'yuyu-remote-desktop-win32-x64.exe'
+    : 'yuyu-remote-desktop-darwin-universal'
   return {
     id: REMOTE_DESKTOP_PLUGIN_ID,
     name: 'Remote Desktop',
     version,
-    publisher: '@kettu-labs',
+    publisher: MARKETPLACE_PUBLISHER,
     official: true,
     runtimeTier: 3,
     category: 'desktop',
@@ -703,7 +705,7 @@ export function createRemoteDesktopManifestEntry(
     streamBus: true,
     permissions: ['remote.hosts', 'remote.stream', 'desktop.control'],
     platforms: ['darwin', 'win32'],
-    arches: ['arm64', 'x64'],
+    arches: isWin ? ['x64'] : ['arm64', 'x64'],
     binaryName,
     sizeBytes: DEFAULT_REMOTE_DESKTOP_SIZE_BYTES,
     // Placeholder digest for local dev / offline bundled testing; release channels replace it with signed SHA-256.
@@ -714,14 +716,14 @@ export function createRemoteDesktopManifestEntry(
     },
     minProtocolVersion: REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
     maxProtocolVersion: REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
-    signingIdentity: 'KettuAI · Team 5PY8L3B2PV',
+    signingIdentity: isWin ? 'Yuyu Code Release Signing Key' : MAC_SIGNING_IDENTITY,
     license: 'AGPL-3.0',
-    notarized: true,
+    notarized: false,
     locales: {
       en: {
         title: 'Remote Desktop',
         summary:
-          'Stream this computer’s screen and control mouse and keyboard from your paired Kettu desktop, web, or mobile devices over end-to-end encryption.',
+          'Stream this computer’s screen and control mouse and keyboard from your paired Yuyu Code desktop, web, or mobile devices over end-to-end encryption.',
         description:
           'Hardware-accelerated native screen capture and input helper for macOS and Windows. Runs on demand only while you explicitly enable local remote desktop access, shows a non-dismissible top-of-screen indicator during every session, and disconnects instantly with a global emergency shortcut.',
       },
@@ -746,9 +748,9 @@ function remoteDesktopPermissions(
   return {
     transport: 'stdio-json',
     tccPermissions,
-    notarized: entry.notarized ?? true,
+    notarized: entry.notarized ?? false,
     sha256Verified,
-    signingIdentity: entry.signingIdentity ?? 'KettuAI · Team 5PY8L3B2PV',
+    signingIdentity: entry.signingIdentity ?? null,
     summary:
       'Streams your displays and injects mouse and keyboard input only when explicitly enabled on this computer. Isolated in its own helper bundle with an always-visible top indicator.',
     locales: {
@@ -811,7 +813,7 @@ function remoteDesktopWhere(
 }
 
 /** Dynamic Island 独立发版通道的首个默认版本号（不再绑定 Kettu 主版本号）。 */
-export const DEFAULT_DYNAMIC_ISLAND_VERSION = '1.0.0'
+export const DEFAULT_DYNAMIC_ISLAND_VERSION = '1.0.1'
 
 /** 生成首个官方 Tier 3 插件：Dynamic Island（macOS 灵动岛）的默认内置目录条目。 */
 export function createDynamicIslandManifestEntry(
@@ -821,19 +823,19 @@ export function createDynamicIslandManifestEntry(
     pluginVersion && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(pluginVersion)
       ? pluginVersion
       : DEFAULT_DYNAMIC_ISLAND_VERSION
-  const assetName = 'kettu-island-darwin-universal'
+  const assetName = 'yuyu-island-darwin-universal'
   return {
     id: DYNAMIC_ISLAND_PLUGIN_ID,
     name: 'Dynamic Island',
     version,
-    publisher: '@kettu-labs',
+    publisher: MARKETPLACE_PUBLISHER,
     official: true,
     runtimeTier: 3,
     category: 'desktop',
     headless: false,
     platforms: ['darwin'],
     arches: ['arm64', 'x64'],
-    binaryName: 'kettu-island',
+    binaryName: 'yuyu-island',
     sizeBytes: DEFAULT_ISLAND_SIZE_BYTES,
     // 占位零哈希仅用于开发/离线本地随包模式；线上安装与更新会由独立频道签名清单覆盖真实 SHA-256。
     sha256: '0'.repeat(64),
@@ -843,9 +845,9 @@ export function createDynamicIslandManifestEntry(
     },
     minProtocolVersion: ISLAND_PROTOCOL,
     maxProtocolVersion: ISLAND_PROTOCOL,
-    signingIdentity: 'KettuAI · Team 5PY8L3B2PV',
+    signingIdentity: MAC_SIGNING_IDENTITY,
     license: 'AGPL-3.0',
-    notarized: true,
+    notarized: false,
     locales: {
       en: {
         title: 'Dynamic Island',
@@ -873,9 +875,9 @@ function dynamicIslandPermissions(
   return {
     transport: 'stdio-json',
     tccPermissions: [],
-    notarized: entry.notarized ?? true,
+    notarized: entry.notarized ?? false,
     sha256Verified,
-    signingIdentity: entry.signingIdentity ?? 'KettuAI · Team 5PY8L3B2PV',
+    signingIdentity: entry.signingIdentity ?? null,
     summary:
       'Receives session status and approval options only. Does not access your files, keys, or screen.',
     locales: {
@@ -1019,11 +1021,7 @@ export class ClientNativePluginHost {
         ? []
         : [
             createDynamicIslandManifestEntry(DEFAULT_DYNAMIC_ISLAND_VERSION),
-            createRemoteDesktopManifestEntry(
-              DEFAULT_REMOTE_DESKTOP_VERSION,
-              this.platform,
-              this.arch,
-            ),
+            createRemoteDesktopManifestEntry(DEFAULT_REMOTE_DESKTOP_VERSION, this.platform),
           ])
     for (const entry of defaults) {
       this.catalog.set(entry.id, entry)
@@ -1052,6 +1050,8 @@ export class ClientNativePluginHost {
   applySignedManifest(manifest: SignedReleaseManifest): void {
     const byId = new Map<NativePluginId, NativePluginManifestEntry>()
     for (const entry of manifest.plugins) {
+      // An app update must not replace a plugin's independently signed release channel.
+      if (this.channelPluginIds.has(entry.id)) continue
       const picked = byId.get(entry.id)
       if (!picked || (!this.isEntryCompatible(picked) && this.isEntryCompatible(entry))) {
         byId.set(entry.id, entry)
@@ -1073,7 +1073,7 @@ export class ClientNativePluginHost {
       arch: this.arch,
       headlessOnly: this.headlessOnly,
       hostProtocolVersion: this.hostProtocolVersionOf(manifest.pluginId),
-      appVersion: this.deps.appVersion,
+      appVersion: KETTU_VERSION, // yuyu: minKettuVersion names Kettu's versions
     })
     if (!selected) return null
     this.catalog.set(selected.id, selected)
@@ -1582,24 +1582,9 @@ export class ClientNativePluginHost {
           throw error
         }
         manifestError = error
-        // 独立频道拉取失败时，若为老版本过渡期，再尝试回退一次传统发版清单；均失败后由下方检查本地随包。
-        if (this.channelPluginIds.has(id)) {
-          try {
-            await this.refreshManifest()
-            entry = this.requireCompatibleEntry(id)
-            manifestError = null
-          } catch (legacyError) {
-            if (legacyError instanceof NativePluginError && legacyError.code === 'untrusted') {
-              this.markInstallError(id, legacyError.message)
-              throw legacyError
-            }
-          }
-        }
-        if (manifestError) {
-          this.log.info(
-            `未获取到远端原生插件清单，尝试使用本地随包来源 (${id}): ${manifestError instanceof Error ? manifestError.message : String(manifestError)}`,
-          )
-        }
+        this.log.info(
+          `No native plugin manifest, checking for a bundled binary (${id}): ${error instanceof Error ? error.message : String(error)}`,
+        )
       }
     }
 
@@ -1800,7 +1785,7 @@ export class ClientNativePluginHost {
 
   /**
    * 首次升级老用户无感迁移：
-   * 若在 macOS 上、旧版设置开启了灵动岛、本机存在随包 `kettu-island` 且用户未主动卸载过，
+   * 若在 macOS 上、旧版设置开启了灵动岛、本机存在随包 `yuyu-island` 且用户未主动卸载过，
    * 自动将随包二进制复制装入受管目录并标记已安装，老用户升级后零感知继续可用。
    */
   private async migrateLegacyDynamicIsland(): Promise<void> {

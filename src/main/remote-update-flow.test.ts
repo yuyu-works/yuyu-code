@@ -2,12 +2,12 @@ import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BusySession, BusyTerminal } from '@shared/host-control'
 import type { HostAdminEvent } from '@shared/remote/host-admin'
 import type { RemoteStatus } from '@shared/remote/status'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
-import type { UpdateStatus } from '@shared/updates'
+import { LOCAL_UPDATE_INITIATOR, type UpdateStatus } from '@shared/updates'
 import type { AppStateStore } from './app-state'
 import { readUpdateHandoff } from './update-handoff'
 import type { WindowsInstallOptions, WindowsInstallResult } from './windows-installer'
@@ -101,12 +101,17 @@ vi.mock('electron', async () => {
   }
 })
 
+vi.mock('./update-cache', () => ({
+  cleanupStaleUpdateCache: vi.fn(),
+  updaterCacheDir: () => '/unused',
+}))
+
 vi.mock('./auto-updater', () => ({
-  loadAutoUpdater: async () => ({
+  loadAutoUpdater: vi.fn(async () => ({
     autoUpdater: mockState.autoUpdater!,
     CancellationToken: FakeCancellationToken,
     Provider: class {},
-  }),
+  })),
 }))
 
 vi.mock('./update-provider', () => ({
@@ -171,12 +176,12 @@ function makeSettings(overrides?: Partial<SettingsFile['general']>): SettingsFil
   }
 }
 
-function makeAppState(): AppStateStore {
+function makeAppState(updateAfterMove: string | null = null): AppStateStore {
   return {
     get: () => ({
       lastRunVersion: '0.1.28',
       dismissedUpdate: null,
-      updateAfterMove: null,
+      updateAfterMove,
       updateSources: null,
       notifiedUpdate: null,
       askedClients: [],
@@ -253,6 +258,8 @@ function makeFakeWindow(options?: { fullScreen?: boolean }) {
 }
 
 interface HarnessOptions {
+  updateAfterMove?: string
+  fetchReleaseNotes?: typeof fetch
   platform?: 'darwin' | 'win32' | 'linux'
   sessions?: BusySession[]
   terminals?: BusyTerminal[]
@@ -308,7 +315,8 @@ function createHarness(options: HarnessOptions = {}) {
   } = {}
 
   const updater = new Updater({
-    appState: makeAppState(),
+    appState: makeAppState(options.updateAfterMove),
+    fetchReleaseNotes: options.fetchReleaseNotes,
     settings: () => settings,
     platform: options.platform ?? 'darwin',
     requestRestart: (confirmed, resumeAfterUpdate = true, reqOptions) =>
@@ -388,6 +396,7 @@ function createHarness(options: HarnessOptions = {}) {
 
   return {
     updater,
+    settings,
     quit,
     admin,
     events,
@@ -1707,6 +1716,186 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
       }
     } finally {
       await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  describe('local Mac update opt-out', () => {
+    const message = "This build doesn't update itself."
+    const off = { phase: 'off', state: { kind: 'off', message } }
+    const denied = { error: { code: 'unavailable', message } }
+    const version = '0.1.29'
+    const offline = vi.fn(async () => new Response(null, { status: 404 }))
+    let harness: ReturnType<typeof createHarness>
+    let quitting: boolean
+
+    beforeEach(async () => {
+      vi.stubEnv('MAIN_VITE_UPDATE_MODE', 'off')
+      vi.useFakeTimers()
+      quitting = false
+      vi.stubGlobal('fetch', offline)
+      offline.mockClear()
+      vi.mocked((await import('./auto-updater')).loadAutoUpdater).mockClear()
+      vi.mocked((await import('./update-cache')).cleanupStaleUpdateCache).mockClear()
+      harness = createHarness({ fetchReleaseNotes: offline })
+    })
+
+    afterEach(async () => {
+      try {
+        await vi.advanceTimersByTimeAsync(0)
+        expect(harness.updater.getStatus()).toMatchObject(off)
+        expect((await import('./auto-updater')).loadAutoUpdater).not.toHaveBeenCalled()
+        expect((await import('./update-cache')).cleanupStaleUpdateCache).not.toHaveBeenCalled()
+        expect(offline).not.toHaveBeenCalled()
+        expect(mockState.autoUpdater!.setFeedURL).not.toHaveBeenCalled()
+        expect(mockState.autoUpdater!.checkForUpdates).not.toHaveBeenCalled()
+        expect(mockState.autoUpdater!.downloadUpdate).not.toHaveBeenCalled()
+        expect(mockState.autoUpdater!.quitAndInstall).not.toHaveBeenCalled()
+        expect(mockState.quit).toHaveBeenCalledTimes(quitting ? 1 : 0)
+        expect(mockState.relaunch).not.toHaveBeenCalled()
+        expect(harness.order).not.toContain('installUpdate')
+        expect(harness.captureUpdateResume).not.toHaveBeenCalled()
+        if (!quitting) expect(harness.order).toEqual([])
+      } finally {
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+        vi.stubEnv('MAIN_VITE_UPDATE_MODE', 'install')
+      }
+    })
+
+    it('starts without scheduling a first or periodic check', async () => {
+      const timers = vi.getTimerCount()
+      harness.updater.start()
+      expect(vi.getTimerCount()).toBe(timers)
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000)
+    })
+
+    it('ignores an update pending after an earlier move', async () => {
+      harness = createHarness({ updateAfterMove: version, fetchReleaseNotes: offline })
+      harness.updater.start()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(await harness.updater.moveNow()).toBe(false)
+    })
+
+    it('returns the disabled status for the manual check used by IPC and the tray', async () => {
+      expect(await harness.updater.check()).toMatchObject(off)
+    })
+
+    it('ignores channel, source, proxy and automatic download changes', () => {
+      const { updater, settings } = harness
+      for (const channel of ['beta', 'stable'] as const) {
+        settings.updates = {
+          ...settings.updates,
+          channel,
+          automatic: 'download',
+          source: channel === 'beta' ? 'github' : 'auto',
+        }
+        updater.settingsChanged(settings, new Set(['updates', 'proxy', 'cloud']))
+      }
+    })
+
+    it('refuses a local download', async () => {
+      await expect(harness.updater.download()).rejects.toThrow(message)
+    })
+
+    it('refuses the synchronous remote download entry point', () => {
+      expect(() =>
+        harness.updater.startRemoteDownload({
+          kind: 'remote',
+          deviceId: DEVICE_A,
+          deviceName: 'Phone',
+        }),
+      ).toThrow(message)
+    })
+
+    it('answers a paired check without starting a check', async () => {
+      expect(await harness.admin.answer(DEVICE_A, 'updates.check', undefined)).toMatchObject({
+        result: off,
+      })
+    })
+
+    it.each(['updates.download', 'updates.restart', 'updates.cancel'] as const)(
+      'refuses paired %s',
+      async (method) => {
+        expect(await harness.admin.answer(DEVICE_A, method, undefined)).toMatchObject(denied)
+      },
+    )
+
+    it('refuses a stale paired confirmation', async () => {
+      expect(
+        await harness.admin.answer(DEVICE_A, 'updates.confirm', {
+          requestId: 'old',
+          action: 'now',
+        }),
+      ).toMatchObject(denied)
+    })
+
+    it.each(['restart', 'restartConfirmed'] as const)('refuses %s', (method) => {
+      expect(() => harness.updater[method]()).toThrow(message)
+    })
+
+    it('does not wait to restart when idle', async () => {
+      await expect(harness.updater.restartWhenIdle()).rejects.toThrow(message)
+    })
+
+    it('aborts the quit flow before shutdown', async () => {
+      expect(
+        await harness.updater.prepareRestartForInstall({
+          requestId: null,
+          initiator: LOCAL_UPDATE_INITIATOR,
+        }),
+      ).toBe('aborted')
+    })
+
+    it('ignores direct installation', async () => {
+      await harness.updater.installNow()
+    })
+
+    it('does not arm an install on quit', () => {
+      quitting = true
+      harness.updater.recordPendingQuitInstall()
+      mockState.appEmitter!.emit('before-quit', { preventDefault: vi.fn() })
+    })
+
+    it('does not request a release manifest for notes', async () => {
+      await expect(harness.updater.releaseNotes(version, { revalidate: true })).rejects.toThrow(
+        message,
+      )
+    })
+
+    it('does not request a release range', async () => {
+      await expect(
+        harness.updater.releaseNotesRange(version, { fromVersion: '0.1.25' }),
+      ).rejects.toThrow(message)
+    })
+
+    it('does not fetch a release highlight', async () => {
+      expect(
+        await harness.admin.answer(DEVICE_A, 'updates.releaseNotesHighlight', {
+          version,
+          lang: 'en',
+          theme: 'dark',
+        }),
+      ).toEqual({ result: null })
+    })
+  })
+
+  it.each([
+    ['darwin', undefined, 'link'],
+    ['darwin', 'install', 'install'],
+    ['darwin', 'link', 'link'],
+    ['win32', undefined, 'install'],
+    ['win32', 'link', 'link'],
+    ['linux', undefined, 'install'],
+  ] as const)('keeps %s with mode %s on the %s path', async (platform, configured, mode) => {
+    vi.stubEnv('MAIN_VITE_UPDATE_MODE', configured)
+    try {
+      const { updater } = createHarness({ platform })
+      await updater.check()
+      expect(mockState.autoUpdater!.checkForUpdates).toHaveBeenCalledOnce()
+      mockState.autoUpdater!.emit('update-available', { version: '0.1.29', files: [] })
+      expect(updater.getStatus()).toMatchObject({ mode, state: { kind: 'available', mode } })
+    } finally {
+      vi.stubEnv('MAIN_VITE_UPDATE_MODE', 'install')
     }
   })
 

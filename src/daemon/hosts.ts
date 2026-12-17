@@ -112,6 +112,7 @@ import type {
   SshTestResult,
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
+import { CLI_NAME } from '@shared/yuyu/brand'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
 import { readOsSystemProxy } from '../agent-host/proxy-resolve'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../main/bot-remote-dispatch'
@@ -460,7 +461,7 @@ export class Hosts {
           'helpers',
           mcpBridgeFile(process.platform),
         ),
-        mcpCommandPath: path.join(options.bundleDir, '..', 'bin', 'kettu'),
+        mcpCommandPath: path.join(options.bundleDir, '..', 'bin', CLI_NAME),
         settings: this.buildHostSettings(options.settings()),
         socketPath: socketPath ?? undefined,
         userAgent: daemonUserAgent(options.version, process.platform, process.arch),
@@ -1687,29 +1688,16 @@ export class Hosts {
     if (!this.devices().some((device) => device.id === id)) {
       throw new ControlError('not_found', `No device ${id} is paired with this computer`)
     }
-    const gone = (): boolean =>
-      this.remoteStatus !== null && !this.remoteStatus.devices.some((device) => device.id === id)
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(
-        () => settle(new ControlError('unavailable', 'The remote host did not report it removed')),
-        REMOVE_TIMEOUT_MS,
-      )
-      const listener = (): void => {
-        if (gone()) settle(null)
-        else if (!this.remoteStatus)
-          settle(new ControlError('unavailable', 'Remote access stopped'))
-      }
-      const settle = (error: Error | null): void => {
-        clearTimeout(timer)
-        this.statusListeners.delete(listener)
-        if (error) reject(error)
-        else resolve()
-      }
-      this.statusListeners.add(listener)
-      if (!this.remote.post({ type: 'remote-host:remove-device', id })) {
-        settle(new ControlError('unavailable', 'Remote access is not running'))
-      }
-    })
+    const reply = await this.request(
+      (requestId) => ({
+        type: 'remote-host:remove-device',
+        requestId,
+        id,
+      }),
+      REMOVE_TIMEOUT_MS,
+    )
+    if (reply?.type !== 'remote-host:device-removed' || !reply.removed)
+      throw new ControlError('unavailable', 'Device removal was not confirmed')
   }
 
   /**
@@ -2396,6 +2384,7 @@ export class Hosts {
       case 'remote-host:relay-measured':
       case 'remote-host:reset':
       case 'remote-host:discovery-answer':
+      case 'remote-host:device-removed':
       case 'remote-host:device-renamed':
       case 'remote-host:discovered':
       case 'remote-host:ports-list':

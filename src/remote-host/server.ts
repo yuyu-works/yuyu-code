@@ -165,6 +165,9 @@ import type { PairingCode, PairingCodes } from './pairing'
 import { SessionTitles } from './titles'
 import { UploadCounts, UploadError, Uploads } from './uploads'
 
+// Only the opted-in code pairing session can undo its own first grant.
+const PAIRING_ROLLBACK = 'pairing-rollback-v2'
+
 /** How long a connection has from being accepted to its hello. */
 const HELLO_TIMEOUT_MS = 10_000
 
@@ -497,43 +500,59 @@ export class RemoteServer {
   }
 
   /** `via`: how it was added, a code unless the parent or the account vouched for it. */
-  async addDevice(device: NewDevice, via: JoinedVia = 'code'): Promise<PairedDevice | null> {
+  async addDevice(
+    device: NewDevice,
+    via: JoinedVia = 'code',
+    owner?: symbol,
+  ): Promise<PairedDevice | null> {
     const key = Buffer.from(device.publicKey, 'base64')
     // Set up again over SSH, as an update does, it is no news to the other devices.
     const before = key.length === 32 ? this.options.devices.withKey(key) : null
-    const added = await this.options.devices.add(device)
-    if (added) {
-      this.options.activity.record(
-        added.id,
-        via === 'code' ? { kind: 'paired' } : { kind: 'paired', via },
-      )
-      for (const session of this.sessions) {
-        if (session.device.id === added.id) session.syncDevice(added)
-      }
-      this.options.changed()
-      if (!before) this.options.joined?.(added, via)
+    const added = await this.options.devices.add(device, owner)
+    if (!added || !this.options.devices.isCurrent(added)) return null
+    this.options.activity.record(
+      added.id,
+      via === 'code' ? { kind: 'paired' } : { kind: 'paired', via },
+    )
+    for (const session of this.sessions) {
+      if (session.device.id === added.id) session.syncDevice(added)
     }
-    return added
+    this.options.changed()
+    if (!this.options.devices.isCurrent(added)) return null
+    if (!before) this.options.joined?.(added, via)
+    return this.options.devices.isCurrent(added) ? added : null
+  }
+
+  /** Compare and remove before yielding. Removal itself answers with closing(removed). */
+  rollbackPairing(id: string, owner: symbol): 'closing' | 'preserved' | 'unknown' {
+    const { devices } = this.options
+    if (!devices.ownsPairing(id, owner)) {
+      return devices.abandonPairing(id, owner)
+    }
+    void this.removeDevice(id)
+    return 'closing'
   }
 
   /** Forgets a device and ends its sessions at once. */
   async removeDevice(id: string, by: 'owner' | 'unseen' | 'reset' = 'owner'): Promise<boolean> {
     // The store forgets the device before its write, so a handshake meanwhile finds it removed.
     const removing = this.options.devices.remove(id)
+    // Stop serving the old sessions immediately, but only acknowledge a durable removal.
+    const reason = removing.then<ClosingReason>((written) => (written ? 'removed' : 'unavailable'))
     const closing = [
       ...[...this.connections]
         .filter((connection) => connection.device?.id === id)
-        .map((connection) => connection.close('removed')),
+        .map((connection) => connection.sayClosing(reason)),
       ...[...this.sessions]
         .filter((session) => session.device.id === id)
-        .map((session) => session.close('removed')),
+        .map((session) => session.close(reason)),
       ...[...this.dataLanes]
         .filter((lane) => lane.device.id === id)
-        .map((lane) => lane.close('removed')),
+        .map((lane) => lane.close(reason)),
     ]
     const removed = await removing
     await Promise.all(closing)
-    if (removed) {
+    if (removed && !this.options.devices.get(id)) {
       this.focusedByDevice.delete(id)
       this.options.notifications?.()?.forget(id)
       this.options.activity.record(id, { kind: 'removed', by })
@@ -614,12 +633,14 @@ export class RemoteServer {
 
   /** Removes the devices not seen for 90 days; one with a session open now is seen. */
   async sweep(): Promise<void> {
-    const open = new Set([...this.sessions].map((session) => session.device.id))
-    const now = this.now()
-    for (const device of this.options.devices.list()) {
-      if (!open.has(device.id) && removalAt(device) <= now) {
-        await this.removeDevice(device.id, 'unseen')
-      }
+    const { devices } = this.options
+    for (const device of devices.list()) {
+      // Another removal may have yielded to a new approval, hello or disconnect.
+      if (!devices.canSweep(device) || removalAt(device) > this.now()) continue
+      if ([...this.connections].some((connection) => connection.device?.id === device.id)) continue
+      if ([...this.sessions].some((session) => session.device.id === device.id)) continue
+      if ([...this.dataLanes].some((lane) => lane.device.id === device.id)) continue
+      await this.removeDevice(device.id, 'unseen')
     }
   }
 
@@ -806,6 +827,7 @@ interface Discovery {
 
 /** One connection of a device: its handshake and hello, then the session it opened or resumed. */
 class DeviceConnection {
+  private pairingOwner?: symbol
   device: PairedDevice | null = null
   /** Whether the device's hello said it reads `relay.regions`. */
   readsRegions = false
@@ -875,14 +897,17 @@ class DeviceConnection {
   }
 
   /** Tells the device why its connection ends, then ends it. */
-  sayClosing(reason: ClosingReason): Promise<void> {
+  sayClosing(reason: ClosingReason | Promise<ClosingReason>): Promise<void> {
     if (this.state === 'closing' || this.state === 'closed') {
       return this.closing ?? Promise.resolve()
     }
     this.state = 'closing'
     this.closing = (async () => {
       if (this.channel) {
-        const closing: Closing = { type: 'closing', reason }
+        const closing: Closing = {
+          type: 'closing',
+          reason: typeof reason === 'string' ? reason : await reason,
+        }
         await this.channel.send({ kind: 'json', value: closing }).catch(() => {})
       }
       this.end()
@@ -1114,7 +1139,11 @@ class DeviceConnection {
     const joining = this.pairing !== null || this.discovery !== null
     // 仅允许已配对设备建立独立数据面连接，禁止在配对/发现确认前声明 data 角色。
     if (hello.role === 'data' && joining) return this.failPairing('invalid')
-    // The device may have been removed, or paired again, since its handshake.
+    // An already authorized handshake cannot inherit a replacement approval.
+    const { devices } = this.server.options
+    if (this.device && devices.get(this.device.id) && !devices.isCurrent(this.device)) {
+      return this.close('unavailable')
+    }
     const known = this.device ?? this.removed
     const account = hello.account ?? null
     const hostAccount = this.server.account
@@ -1135,10 +1164,17 @@ class DeviceConnection {
     if (this.state !== 'hello' && this.state !== 'confirming') return
     if (!device) {
       if (joining) return this.close('invalid')
-      // By its id alone, never with the key or where it came from.
-      this.server.options.log('info', `Told device ${known?.id} that it was removed`)
-      return this.close('removed')
+      if (!known) return this.close('unavailable')
+      const reason = this.server.options.devices
+        .removalWritten(known.publicKey)
+        .then<ClosingReason>((written) => {
+          if (!written) return 'unavailable'
+          this.server.options.log('info', `Told device ${known.id} that it was removed`)
+          return 'removed'
+        })
+      return this.sayClosing(reason)
     }
+    if (!this.server.options.devices.isCurrent(device)) return this.close('unavailable')
     this.device = device
     if (!joining) {
       this.server.options.devices.noteAccount(device.id, account)
@@ -1208,8 +1244,11 @@ class DeviceConnection {
         : {}),
     })
     if (this.state !== 'opening') return port?.close()
-    if (!port) return this.close('unavailable')
-    const session = new DeviceSession(this.server, this.device, version, port)
+    if (!port || !this.server.options.devices.isCurrent(device)) {
+      port?.close()
+      return this.close('unavailable')
+    }
+    const session = new DeviceSession(this.server, this.device, version, port, this.pairingOwner)
     this.session = session
     this.state = 'session'
     session.start(this)
@@ -1264,15 +1303,27 @@ class DeviceConnection {
       void this.close('rejected')
       return null
     }
-    const added = await this.server.addDevice({
-      publicKey: Buffer.from(publicKey).toString('base64'),
-      name: normalizeDeviceName(answer.name) ?? name,
-      model,
-      kind,
-      platform,
-      account: hello.account ?? null,
-    })
-    if (!added || this.state !== 'confirming') return null
+    const owner = hello.features?.includes(PAIRING_ROLLBACK) ? Symbol() : undefined
+    const added = await this.server.addDevice(
+      {
+        publicKey: Buffer.from(publicKey).toString('base64'),
+        name: normalizeDeviceName(answer.name) ?? name,
+        model,
+        kind,
+        platform,
+        account: hello.account ?? null,
+      },
+      'code',
+      owner,
+    )
+    if (!added || !options.devices.isCurrent(added)) return null
+    // A cancellation can race the store flush, before a session can send a welcome.
+    if (this.state !== 'confirming') {
+      if (owner) this.server.rollbackPairing(added.id, owner)
+      return null
+    }
+    this.pairingOwner = owner
+    this.device = added
     options.pairing.added(code, added)
     this.pairing = null
     return added
@@ -1318,7 +1369,7 @@ class DeviceConnection {
       },
       'account',
     )
-    if (!added || this.state !== 'confirming') return null
+    if (!added || this.state !== 'confirming' || !options.devices.isCurrent(added)) return null
     requests.added(slot)
     this.discovery = null
     return added
@@ -1370,6 +1421,8 @@ class DeviceConnection {
       this.session.detached(this)
     } else {
       this.server.connectionEnded(this)
+      if (this.device && this.pairingOwner)
+        this.server.rollbackPairing(this.device.id, this.pairingOwner)
     }
   }
 }
@@ -1457,6 +1510,7 @@ class DeviceSession {
     public device: PairedDevice,
     readonly version: number,
     port: PortChannel,
+    private pairingOwner?: symbol,
   ) {
     const { options } = server
     this.now = options.now ?? Date.now
@@ -1613,11 +1667,19 @@ class DeviceSession {
       this.uploads.dropUnfinished()
       this.forwards.dropConnections()
     }
+    // A resumed or promoted connection never inherits the code handshake's authority.
+    this.finishPairing()
     this.welcome(connection, { request: this.lastRequest })
     this.outbox.attach({ channel: connection.channel!, transport: connection.transport }, received)
     if (this.readingPaused) connection.transport.pause()
     this.welcomed()
     return true
+  }
+
+  private finishPairing(): void {
+    if (!this.pairingOwner) return
+    this.server.options.devices.finishPairing(this.device.id, this.pairingOwner)
+    this.pairingOwner = undefined
   }
 
   /** After each welcome: a device that reads the regions hears them at once. */
@@ -1767,7 +1829,7 @@ class DeviceSession {
   }
 
   /** Ends the session, after telling its device why when it is connected. */
-  close(reason: ClosingReason): Promise<void> {
+  close(reason: ClosingReason | Promise<ClosingReason>): Promise<void> {
     if (this.state === 'closing' || this.state === 'closed') {
       return this.closing ?? Promise.resolve()
     }
@@ -1794,6 +1856,7 @@ class DeviceSession {
     if (this.state === 'closed') return
     const wasForeground = this.foreground
     this.state = 'closed'
+    this.finishPairing()
     if (wasForeground && !this.foreground) {
       this.server.options.notifications?.()?.deviceChanged()
     }
@@ -1918,6 +1981,7 @@ class DeviceSession {
       protocol: this.version,
       host: this.server.options.host,
       features: [
+        ...(this.pairingOwner ? [PAIRING_ROLLBACK] : []),
         BYTES_FEATURE,
         LOAD_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
@@ -2075,6 +2139,22 @@ class DeviceSession {
       this.server.options.log('warn', `Device ${this.device.id} sent a request with a negative id`)
       return
     }
+    if (method === 'pairing.rollback') {
+      if (typeof id !== 'number') return
+      if (
+        !this.pairingOwner ||
+        !params ||
+        typeof params !== 'object' ||
+        Array.isArray(params) ||
+        Object.keys(params).length
+      ) {
+        this.send({ type: 'response', id, result: 'unknown' })
+      } else {
+        const result = this.server.rollbackPairing(this.device.id, this.pairingOwner)
+        if (result !== 'closing') this.send({ type: 'response', id, result })
+      }
+      return
+    }
     const refused =
       typeof method === 'string' &&
       (forbiddenToDevices(method, params) || REMOTE_HOST_ONLY.has(method))
@@ -2162,6 +2242,9 @@ class DeviceSession {
       const message = t('remote.deviceMayNotCall', { method })
       return reply({ type: 'error', id, error: { code: 'forbidden', message } })
     }
+    // A dispatched attach can commit without its reply reaching the initiator.
+    // From here the original pairing can no longer be abandoned.
+    if (method === 'account.attach') this.finishPairing()
     const answer = await run(this.device.id, method, params).catch((): AdminAnswer => ({
       error: { code: 'internal', message: t('remote.hostCouldNotAnswer') },
     }))

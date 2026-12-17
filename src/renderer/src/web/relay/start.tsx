@@ -11,6 +11,7 @@ import type { Dial } from '@shared/remote/link'
 import type { Paired, PairProgress } from '@shared/remote/pair'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
+import { boot } from '@renderer/boot/boot'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { installStaleChunkReload, stripRefreshQueryParam } from '../cache-refresh'
 import { deviceName, type BrowserDevice } from '../device-name'
@@ -293,6 +294,7 @@ async function showPairing(
       onPair={onPair}
     />,
   )
+  boot.leave()
 }
 
 async function showApp(
@@ -318,6 +320,7 @@ async function showApp(
     keep({ ...kept, current: id })
     location.replace('/')
   }
+  boot.step('found')
   const { launchApp } = await import('../launch')
   await launchApp(
     {

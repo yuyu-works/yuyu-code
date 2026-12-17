@@ -9,6 +9,7 @@ import type { SshCredentialSecret, SshSecretsPush } from '@shared/ssh-vault'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
 import type { IdentityCipher } from './remote-identity'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 const VERSION = 1
 const FILE_MODE = 0o600
@@ -185,7 +186,7 @@ export class SshSecretsStore {
     if (read.kind === 'ok' && isRecord(read.value)) {
       const version = read.value.version
       if (typeof version === 'number' && version > VERSION) {
-        throw new Error('ssh-secrets.json is from a newer version of Kettu.')
+        throw new Error(`ssh-secrets.json is from a newer version of ${PRODUCT_NAME}.`)
       }
       const encrypted = read.value.encrypted === true
       const payload = read.value.payload

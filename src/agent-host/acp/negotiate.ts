@@ -6,6 +6,8 @@ import { harnessOf, type AgentId } from '@shared/agents'
 import type { ContextBreakdown, ContextEstimates } from '@shared/context'
 import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable'
 import type { ConfigOption } from '@shared/thread'
+import { CLIENT_NAME } from '@shared/yuyu/brand'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import {
   AgentRequestError,
   type AgentConnection,
@@ -193,7 +195,7 @@ export function dualInitializeParams(
   appVersion: string,
   agentId?: AgentId,
 ): Record<string, unknown> {
-  const info = { name: 'Kettu', title: 'Kettu', version: appVersion }
+  const info = { name: CLIENT_NAME, title: PRODUCT_NAME, version: appVersion } // yuyu: ours
   return {
     protocolVersion: 2,
     info,
@@ -519,7 +521,7 @@ export class DualAcpConnection implements AgentConnection {
       }
     }
 
-    const v1Info = { name: 'Kettu', title: 'Kettu', version: appVersion }
+    const v1Info = { name: CLIENT_NAME, title: PRODUCT_NAME, version: appVersion } // yuyu: ours
     const v1Caps = v1ClientCapabilities(this.hooks.agentId)
     const v2Caps = v2ClientCapabilities(this.hooks.agentId)
 

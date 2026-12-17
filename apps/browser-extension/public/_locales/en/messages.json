@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "Yuyu Code Browser Connector",
+    "description": "Extension name shown in Chrome/Edge"
+  },
+  "extDescription": {
+    "message": "Connect your desktop browser to Yuyu Code agents with strict tab isolation, orange Yuyu Code tab groups, and instant user takeover.",
+    "description": "Extension description shown in Chrome Web Store and Edge Add-ons"
+  },
+  "actionTitle": {
+    "message": "Yuyu Code Browser Connector",
+    "description": "Toolbar button tooltip"
+  }
+}

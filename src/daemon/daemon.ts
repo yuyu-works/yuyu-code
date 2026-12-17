@@ -2,6 +2,7 @@
 // the host's key and the settings, starts the hosts and stops them in order. It alone writes the
 // settings, so a change from the CLI comes through the control socket and applies at once.
 
+import { CLOUD_SYNC, PRO_RELAY } from '@shared/yuyu/features'
 import {
   isOwnRelaySyncBackendId,
   parseOwnRelaySyncBackendId,
@@ -63,7 +64,8 @@ import type { HostAdmin } from '../main/host-admin'
 import { Account, NotSignedIn } from '../main/account'
 import { accountBaseUrl, AccountApi, clientInfo, DAEMON_CLIENT } from '../main/account/service'
 import { accountFile, loadAccountDeviceId } from '../main/account/store'
-import { MarketUnauthorized, runMarketCall } from '../main/market-api'
+import { MarketUnauthorized } from '../main/market-api'
+import { guardedMarketCall } from '../main/yuyu/market'
 import { locale as currentLocale, setLocale, t } from '../main/i18n'
 import { createLogger } from '../main/log'
 import { MarketKeys, marketKeysFile } from '../main/market-keys'
@@ -76,10 +78,14 @@ import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
 import { SshVault, sshVaultFile } from '../main/ssh-vault'
 import { findAccounts } from '../main/sharing/cloudflare'
 import { SharingStore } from '../main/sharing/store'
-import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
+import { YuyuCloudSyncBackend } from '../main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
 import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
-import { ConfigSyncService, resolveOwnRelaySyncConfigs } from '../main/sync/service'
+import {
+  ConfigSyncService,
+  type ConfigSyncServiceDeps,
+  resolveOwnRelaySyncConfigs,
+} from '../main/sync/service'
 import {
   readPluginThemes,
   readThemeFolder,
@@ -276,7 +282,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     return hosts
   }
   const runSyncAction = async <T>(run: (service: ConfigSyncService) => Promise<T>): Promise<T> => {
-    if (!configSync) throw new ControlError('unavailable', 'Cloud sync is starting')
+    if (!configSync) throw new ControlError('unavailable', 'Cloud sync is unavailable')
     try {
       return await run(configSync)
     } catch (error) {
@@ -534,7 +540,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     'relay.toggle': async ({ target, enabled }) => {
       const running = starting()
       const normalized = target.trim().toLowerCase()
-      if (normalized === 'official') {
+      if (PRO_RELAY && normalized === 'official') {
         changeSettings({ remote: { officialRelay: enabled } })
         return running.relayReport()
       }
@@ -566,7 +572,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         const token = raw.trim()
         if (!token) continue
         const lower = token.toLowerCase()
-        if (lower === 'official' || lower === 'community') {
+        if ((PRO_RELAY && lower === 'official') || lower === 'community') {
           if (!slots.includes(lower)) slots.push(lower)
           continue
         }
@@ -652,6 +658,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'account.reload': async () => {
       await account?.reload()
+      if (settings.get().cloud.enabled) void account?.check()
       return null
     },
     'hosts.list': async () => starting().knownHosts(),
@@ -898,12 +905,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     })
   }
   const signedIn = (): boolean => account?.status().state === 'signed-in'
-  const marketAccount = (): MarketAccount | null => {
-    const status = account?.status()
-    return status?.state === 'signed-in'
-      ? { name: status.account.name, email: status.account.email }
-      : null
-  }
+  const marketAccount = (): MarketAccount | null =>
+    settings.get().cloud.enabled ? (account?.marketAccount() ?? null) : null
 
   let admin: HostAdmin | null = null
   const daemonDiagnosticsStatus = (
@@ -990,7 +993,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         error: { code: 'signed_out' as const, status: null, message: t('daemon.noAccount') },
       })
     }
-    return runMarketCall(call, {
+    return guardedMarketCall(call, {
+      account: marketAccount,
+      revokePublishing: () => account?.clearMarketPublishing(),
       base: accountBase,
       fetch: proxiedFetch(
         () => settings.get().proxy,
@@ -1236,10 +1241,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     decrypt: async (encoded) => encoded,
   })
   const configSyncLog = createLogger('config-sync')
-  const resolvedDaemonDeviceId =
-    (await loadAccountDeviceId(options.dataPath, (message) => configSyncLog.warn(message)).catch(
-      () => undefined,
-    )) ?? os.hostname()
+  const resolvedDaemonDeviceId = CLOUD_SYNC
+    ? ((await loadAccountDeviceId(options.dataPath, (message) => configSyncLog.warn(message)).catch(
+        () => undefined,
+      )) ?? os.hostname())
+    : ''
   const configSyncFetch = ((input: string | URL | Request, init?: RequestInit) => {
     const url =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
@@ -1269,7 +1275,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       null
     )
   }
-  configSync = new ConfigSyncService({
+  const configSyncDeps = async (): Promise<ConfigSyncServiceDeps> => ({
     userDataPath: options.dataPath,
     getDeviceId: () => resolvedDaemonDeviceId,
     getDeviceName: hostName,
@@ -1407,7 +1413,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     createBackend: (backendId) => {
       if (backendId === 'kettu-cloud') {
         if (!accountBase) throw new Error('Account service URL is not configured')
-        return new KettuCloudSyncBackend({
+        return new YuyuCloudSyncBackend({
           accountUrl: accountBase,
           getAccessToken: configSyncAccessToken,
           deviceId: resolvedDaemonDeviceId,
@@ -1419,7 +1425,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         if (!own || !own.supportsSync) {
           throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
         }
-        return new KettuCloudSyncBackend({
+        return new YuyuCloudSyncBackend({
           id: backendId,
           syncBaseUrl: `${own.url.replace(/\/+$/, '')}/v1/sync`,
           getAccessToken: own.getAccessKey,
@@ -1443,9 +1449,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     fetch: configSyncFetch,
     log: configSyncLog,
   })
-  running.onHostsChanged(() => configSync?.onOnlinePeersChanged())
-  configSync.onChange((state) => admin?.syncChanged(state))
-  void configSync.start().catch((error: unknown) => {
+  configSync = await ConfigSyncService.create(configSyncDeps)
+  if (configSync) running.onHostsChanged(() => configSync?.onOnlinePeersChanged())
+  configSync?.onChange((state) => admin?.syncChanged(state))
+  void configSync?.start().catch((error: unknown) => {
     configSyncLog.warn(`Daemon config sync init failed: ${String(error)}`)
   })
   const updater = new DaemonUpdater({
@@ -1589,10 +1596,22 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   settings.onChange((_, changed) => {
     if (changed.has('diagnostics')) applyVerbose()
     if (changed.has('remote')) void account?.syncClientName()
+    if (changed.has('cloud')) {
+      account?.clearMarketPublishing()
+      running.marketAccountChanged()
+      if (settings.get().cloud.enabled) void account?.check()
+    }
     if (changed.has('updates')) updater.settingsChanged(changed)
   })
   running.start()
   if (signedIn()) void account?.syncClientName()
+  // The daemon has no window to check the account at launch and on focus.
+  const checkAccount = () => {
+    if (signedIn() && settings.get().cloud.enabled) void account?.check()
+  }
+  checkAccount()
+  const accountTimer = setInterval(checkAccount, 5 * 60_000)
+  accountTimer.unref()
   relayToken?.update()
   const clockJump = watchClockJump((jumpMs) => {
     log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)
@@ -1735,6 +1754,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         stopping = true
         log.info('Stopping')
         clockJump.stop()
+        clearInterval(accountTimer)
         updater.stop()
         configSync?.stop()
         relayToken?.stop()

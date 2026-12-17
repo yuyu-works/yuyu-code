@@ -3,11 +3,11 @@
 
 import type { Plugin } from 'vite'
 
-const VIRTUAL_ID = '\0kettu:ssh2-optional-native'
+const VIRTUAL_ID = '\0yuyu:ssh2-optional-native'
 
 export function ssh2PureJs(): Plugin {
   return {
-    name: 'kettu:ssh2-pure-js',
+    name: 'yuyu:ssh2-pure-js',
     enforce: 'pre',
     resolveId(id) {
       if (id === 'cpu-features' || id.endsWith('/sshcrypto.node')) {

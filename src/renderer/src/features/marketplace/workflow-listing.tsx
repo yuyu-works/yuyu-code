@@ -70,9 +70,9 @@ import { useChoosableAgents } from './hooks'
 import { catalogServers, homeShort, itemKey, parentPath } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton } from './parts'
 import { PublishFolderDialog } from './publish-dialogs'
-import type { FolderChoice } from './published-hooks'
+import { useShowsPublished, type FolderChoice } from './published-hooks'
 import { ReportDialog } from './report-dialog'
-import { KettuMark, KindTag } from './rows'
+import { YuyuMark, KindTag } from './rows'
 import {
   awaitsApproval,
   backArrowsOf,
@@ -175,7 +175,7 @@ export function WorkflowListing({
             {kettu ? (
               <>
                 {kettu}
-                <KettuMark />
+                <YuyuMark />
                 <span className="k-mkt-head__trust">{t('listing.official')}</span>
               </>
             ) : listed ? (
@@ -308,12 +308,14 @@ function WorkflowMenu({
   const cloudOff = useCloudOffHere()
   const [removing, setRemoving] = useState(false)
   const [checking, setChecking] = useState(false)
+  const publishing = useShowsPublished()
   const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
   // An older host's own workflows are neither removed nor updated.
   if (entry.source === LEGACY_OFFICIAL) return null
   // A plugin's workflow leaves with the plugin; the host refuses to remove it alone.
   if (entry.origin?.kind === 'plugin') return <FromPluginOrigin origin={entry.origin} />
-  const canPublish = !isWeb && Boolean(entry.file) && entry.origin?.kind !== 'community'
+  const canPublish =
+    publishing && !isWeb && Boolean(entry.file) && entry.origin?.kind !== 'community'
   const check = async () => {
     if (checking) return
     if (entry.origin?.kind === 'community') {
@@ -399,7 +401,9 @@ function WorkflowMenu({
         onOpenChange={setRemoving}
         onRemoved={onRemoved}
       />
-      <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
+      {canPublish && (
+        <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
+      )}
     </>
   )
 }
@@ -1499,7 +1503,7 @@ function Side({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workflo
           {kettu ? (
             <>
               {kettu}
-              <KettuMark />
+              <YuyuMark />
             </>
           ) : origin?.kind === 'community' ? (
             origin.handle

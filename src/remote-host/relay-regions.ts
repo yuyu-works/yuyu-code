@@ -6,6 +6,7 @@
 // for the round trip report and sends it once the day is over. A region at an IP address is used
 // only with a relay token, which is all such a region ever gets.
 
+import { PRO_RELAY } from '@shared/yuyu/features'
 import path from 'node:path'
 import type { P2pFailureReason } from '@shared/remote/p2p'
 import { effectiveRtt, failurePenalty } from '@shared/remote/paths'
@@ -355,7 +356,10 @@ export class RemoteRegions {
 
   /** What the main relay offers is known: the list to read, and where the tokens may go. */
   private featuresRead(): void {
-    if (this.running && (this.features?.includes(REGIONS_FEATURE) || this.source.list !== null)) {
+    if (
+      this.running &&
+      (this.features?.includes(REGIONS_FEATURE) || (PRO_RELAY && this.source.list !== null))
+    ) {
       this.source.start()
     }
     this.replan()
@@ -454,7 +458,7 @@ export class RemoteRegions {
   /** 手动测速前强制刷新已签名区域清单，确保代理或网络切换后使用最新清单。 */
   private async refreshRegionList(): Promise<void> {
     if (this.features === null) await this.readFeatures()
-    if (this.features?.includes(REGIONS_FEATURE) || this.source.list !== null) {
+    if (this.features?.includes(REGIONS_FEATURE) || (PRO_RELAY && this.source.list !== null)) {
       this.source.start()
       await this.source.refresh()
     }
@@ -1069,6 +1073,7 @@ export class RemoteRegions {
    * none; the main relay alone with the access token once it does, or before it said.
    */
   allowed(urls: string[]): string[] {
+    if (!PRO_RELAY) urls = urls.filter((url) => this.regionGroup(url) !== 'official')
     if (this.options.relayToken() !== null) return urls
     if (this.features !== null && !this.features.includes(RELAY_TOKENS_FEATURE)) return urls
     return urls.filter((url) => url === this.options.main)
@@ -1158,9 +1163,9 @@ export class RemoteRegions {
       const list = await verifyRegionList(entry.list, this.options.main, this.options.keys)
       if (!list) continue
       this.source.serial.take(list.serial)
-      this.source.recordVerified(list)
+      const usable = this.source.recordVerified(list)
       const regions = entry.ids
-        .map((id) => list.regions.find((region) => region.id === id))
+        .map((id) => usable.regions.find((region) => region.id === id))
         .filter((region): region is ListedRegion => region?.state === 'active')
       this.preferences.set(deviceId, { ...entry, serial: list.serial, regions })
       for (const region of regions) this.ids.set(region.url, region.id)

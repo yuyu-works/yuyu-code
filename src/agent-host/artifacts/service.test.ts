@@ -6,7 +6,7 @@ import {
   type CallToolResult,
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js'
-import { KETTU_BUILTIN_GROUPS, type BuiltinMcpFilter } from '@shared/kettu-builtin'
+import { YUYU_BUILTIN_GROUPS, type BuiltinMcpFilter } from '@shared/yuyu-builtin'
 import { GUIDE_TOOL } from '../guide/guide'
 import { answerOf, DeviceBrowserCalls } from '../device-browser'
 import { isThreadEntry } from '@shared/thread'
@@ -762,7 +762,7 @@ describe('an agent given the tiered list', () => {
     }
     const unknown = await viaTiered(service, { tool: 'no_such_tool', arguments: {} })
     expect(unknown.isError).toBe(true)
-    expect(texts(unknown)).toContain('no_such_tool is not a Kettu tool this session can use')
+    expect(texts(unknown)).toContain('no_such_tool is not a Yuyu Code tool this session can use')
   })
 
   it('lets only a tiered entry run the gateway without the agent asking', async () => {
@@ -875,7 +875,7 @@ describe('an agent that drops tools past a budget of its own', () => {
     for (const tool of ['report_step', 'no_such_tool', GATEWAY_TOOL]) {
       const result = await viaGateway(service, { tool, arguments: {} })
       expect(result.isError).toBe(true)
-      expect(texts(result)).toContain(`${tool} is not a Kettu tool this session can use`)
+      expect(texts(result)).toContain(`${tool} is not a Yuyu Code tool this session can use`)
     }
     const odd = await viaGateway(service, { tool: 'list_agents', arguments: [] })
     expect(odd.isError).toBe(true)
@@ -2104,7 +2104,9 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
         },
       )
       expect(userBlockedGateway.result?.isError).toBe(true)
-      expect(texts(userBlockedGateway.result!)).toContain('not a Kettu tool this session can use')
+      expect(texts(userBlockedGateway.result!)).toContain(
+        'not a Yuyu Code tool this session can use',
+      )
 
       const stepBlockedTerminal = await postJsonRpc<CallToolResult>(
         stepSrv.url,
@@ -3085,7 +3087,7 @@ describe('browser and terminal lifecycle guidance (#5907)', () => {
       .join('\n')
     expect(browserBody).toContain('browser_tabs(action: "new")')
     expect(browserBody).toContain('browser_tabs(action: "close")')
-    expect(browserBody).toContain('Kettu` tab group')
+    expect(browserBody).toContain('Yuyu Code` tab group')
     expect(browserBody).toContain('Never close user-shared tabs')
 
     const terminalGuide = await rpc<CallToolResult>(service, 'tools/call', {
@@ -3104,7 +3106,7 @@ describe('browser and terminal lifecycle guidance (#5907)', () => {
     const byName = new Map(tools.map((tool) => [tool.name, tool.description ?? '']))
     expect(byName.get('browser_navigate')).toContain('reusing your active tab')
     expect(byName.get('browser_navigate')).toContain('browser_tabs (action: "close")')
-    expect(byName.get('browser_tabs')).toContain('Kettu tab group')
+    expect(byName.get('browser_tabs')).toContain('Yuyu Code tab group')
     expect(byName.get('browser_tabs')).toContain('Never close user-shared tabs')
     expect(byName.get('terminal_run')).toContain('ordinary one-shot commands')
     expect(byName.get('terminal_run')).toContain('reusing the previous idle terminal')
@@ -3720,7 +3722,7 @@ describe('Gemini FunctionDeclaration inputSchema projection (#6548)', () => {
 describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)', () => {
   it('仅保留 genui 与 plan 时，各链路提示词、MCP instructions、工具清单与跨主题引用均不泄露已关闭能力', async () => {
     const onlyUiAndPlan: BuiltinMcpFilter = {
-      disabledGroups: KETTU_BUILTIN_GROUPS.filter((group) => group !== 'genui' && group !== 'plan'),
+      disabledGroups: YUYU_BUILTIN_GROUPS.filter((group) => group !== 'genui' && group !== 'plan'),
     }
     const deps = {
       log: () => {},
@@ -3891,7 +3893,7 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
   })
 
   it('全部内置能力组关闭时，清空 read_kettu_guide 与空网关 call_kettu_tool，且引导段不残留多余工具声明', async () => {
-    const allOff: BuiltinMcpFilter = { disabledGroups: [...KETTU_BUILTIN_GROUPS] }
+    const allOff: BuiltinMcpFilter = { disabledGroups: [...YUYU_BUILTIN_GROUPS] }
     const deps = {
       log: () => {},
       plan: {},
@@ -3953,7 +3955,7 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
       })
     ).json()) as { result: CallToolResult }
     expect(callGuideRes.result.isError).toBe(true)
-    expect(texts(callGuideRes.result)).toBe('No Kettu guide topics are currently enabled.')
+    expect(texts(callGuideRes.result)).toBe('No Yuyu Code guide topics are currently enabled.')
   })
 
   it('单独关闭内置 Skill 或单工具时，同步裁剪 read_kettu_guide 主题、跨主题指引与 memoryAccessFor', async () => {

@@ -6,9 +6,11 @@ import { execFile } from 'node:child_process'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DATA_ENV, logPath } from './paths'
+import { DAEMON_LAUNCH_AGENT, DAEMON_SYSTEMD_UNIT, REPOSITORY_URL } from '@shared/yuyu/brand'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 
-export const LAUNCH_AGENT_LABEL = 'sh.kettu.daemon'
-export const SYSTEMD_UNIT = 'kettu.service'
+export const LAUNCH_AGENT_LABEL = DAEMON_LAUNCH_AGENT
+export const SYSTEMD_UNIT = DAEMON_SYSTEMD_UNIT
 const DEFAULT_LINGER_DIR = '/var/lib/systemd/linger'
 
 // launchd kills an agent 5 s after SIGTERM unless told otherwise; the daemon may take 6 s for a
@@ -168,8 +170,8 @@ export function systemdUnit(command: ServiceCommand): string {
     .map(([name, value]) => systemdWord(`${name}=${value}`))
     .join(' ')
   return `[Unit]
-Description=Kettu daemon
-Documentation=https://github.com/KettuAI/Kettu
+Description=${PRODUCT_NAME} daemon
+Documentation=${REPOSITORY_URL}
 
 [Service]
 Type=simple

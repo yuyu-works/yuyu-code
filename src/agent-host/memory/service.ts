@@ -46,6 +46,7 @@ import {
   type PluginMemoryBackendInfo,
   type PluginMemoryCapabilities,
 } from '@shared/plugin-memory'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { pathKey } from '../paths'
 import { resolvePortableProjectKey } from '../portable-project-key'
 import type { PluginMemoryBackendDispatcher } from '../plugin-runtime/memory-backend'
@@ -719,7 +720,8 @@ export class MemoryService {
       return { layer: 'bot', bot: { id: scope.botId, name } }
     }
     const known = this.knownProject(scope.project)
-    if (!known) throw new MemoryError('not_found', `Kettu has no project at ${scope.project}.`)
+    if (!known)
+      throw new MemoryError('not_found', `${PRODUCT_NAME} has no project at ${scope.project}.`)
     const key = needPortableKey
       ? await resolvePortableProjectKey(
           known,

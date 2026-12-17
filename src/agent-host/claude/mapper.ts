@@ -10,7 +10,7 @@ import type {
   ToolEntry,
   UserContent,
 } from '@shared/thread'
-import { kettuGatewayCallOf } from '@shared/mcp-call'
+import { yuyuGatewayCallOf } from '@shared/mcp-call'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { t } from '../i18n'
 import { isSleepToolName } from '../interruptible-wait'
@@ -917,7 +917,7 @@ export class ClaudeMapper {
     const content = resultContent(name, block, structured, entry.content)
     const own = name.startsWith(KETTU_PREFIX)
       ? workflowToolStructured(
-          kettuGatewayCallOf(name, tool?.input)?.tool ?? name.slice(KETTU_PREFIX.length),
+          yuyuGatewayCallOf(name, tool?.input)?.tool ?? name.slice(KETTU_PREFIX.length),
           structured,
         )
       : undefined

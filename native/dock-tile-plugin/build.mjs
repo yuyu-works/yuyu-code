@@ -1,5 +1,5 @@
 // @ts-check
-// Builds KettuDockTile.docktileplugin, the macOS NSDockTilePlugIn bundle that renders Kettu's
+// Builds YuyuDockTile.docktileplugin, the macOS NSDockTilePlugIn bundle that renders Kettu's
 // selected custom app icon in a pinned Dock tile while Kettu is not running. Produces a universal
 // (arm64 + x86_64) bundle so macOS com.apple.dock.extra can load it on both Apple Silicon and Intel
 // Macs. Elsewhere it builds nothing. No dependencies.
@@ -20,11 +20,11 @@ import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
-const PLUGIN_NAME = 'KettuDockTile.docktileplugin'
-const EXECUTABLE_NAME = 'KettuDockTile'
-const MODULE_NAME = 'KettuDockTile'
-const PRINCIPAL_CLASS = 'KettuDockTilePlugIn'
-const BUNDLE_IDENTIFIER = 'sh.kettu.app.dock-tile-plugin'
+const PLUGIN_NAME = 'YuyuDockTile.docktileplugin'
+const EXECUTABLE_NAME = 'YuyuDockTile'
+const MODULE_NAME = 'YuyuDockTile'
+const PRINCIPAL_CLASS = 'YuyuDockTilePlugIn'
+const BUNDLE_IDENTIFIER = 'com.anzhiyu.yuyucode.dock-tile-plugin' // yuyu: under our app ID
 // Electron 44's own minimum.
 const MINIMUM_MACOS = '13.0'
 const ARCHITECTURES = ['arm64', 'x86_64']

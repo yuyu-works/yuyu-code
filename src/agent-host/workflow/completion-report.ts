@@ -3,6 +3,7 @@
 
 import type { FromSession } from '@shared/thread'
 import { stepName, type RoundView, type TaskDeliverable, type TaskView } from '@shared/workflow'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 
 /** Maximum characters included from a single final step's latest assistant reply. */
 export const MAX_WORKFLOW_REPORT_REPLY_CHARS = 8_000
@@ -97,7 +98,7 @@ export function formatWorkflowCompletionReport(
       .map((round) => round.stepId),
   ).size
   const lines: string[] = [
-    `Kettu: Workflow "${view.workflowName}" (task "${view.title}", id: ${view.id}) ${statusLabel} after ${ranSteps} step${ranSteps === 1 ? '' : 's'}.`,
+    `${PRODUCT_NAME}: Workflow "${view.workflowName}" (task "${view.title}", id: ${view.id}) ${statusLabel} after ${ranSteps} step${ranSteps === 1 ? '' : 's'}.`,
   ]
 
   if (finalSteps.length > 0) {

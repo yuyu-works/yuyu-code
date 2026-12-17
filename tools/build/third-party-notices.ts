@@ -16,6 +16,9 @@ import {
 import path from 'node:path'
 import type { Plugin } from 'vite'
 
+// yuyu: the app's name in the notices, package.json's productName.
+const APP_NAME = 'Yuyu Code'
+
 /** A shipped package as the notices list it. */
 export interface Notice {
   name: string
@@ -185,16 +188,52 @@ function cuaDriverNotice(root: string): Notice | null {
   return { name: 'cua-driver', version, license: 'MIT', files, lines: [] }
 }
 
-/** The licenses of the adapted SVG marks shipped by the renderer. */
-export function agentMarkNotice(root: string): Notice {
-  const file = 'src/renderer/src/components/agents/marks/LICENSES.txt'
-  return {
-    name: 'Harness artwork',
-    version: '',
-    license: 'Apache-2.0 AND MIT',
-    files: [{ name: file, text: readFileSync(path.join(root, file), 'utf8').trim() }],
-    lines: [],
+/** Assets needing supplemental notices and components copied directly into the renderer. */
+export function rendererNotices(root: string): Notice[] {
+  function source(name: string, license: string, file: string): Notice {
+    return {
+      name,
+      version: '',
+      license,
+      files: [{ name: file, text: readFileSync(path.join(root, file), 'utf8').trim() }],
+      lines: [],
+    }
   }
+  const icons = readNotice(path.join(root, 'node_modules/@hugeicons/core-free-icons'))
+  // The free icons package omits the MIT text. Hugeicons ships the identical notice
+  // (https://github.com/hugeicons/hugeicons/blob/main/LICENSE.md) with its React wrapper.
+  if (icons.files.length === 0) {
+    const file = 'node_modules/@hugeicons/react/LICENSE.md'
+    icons.files.push({ name: file, text: readFileSync(path.join(root, file), 'utf8').trim() })
+  }
+  // CSS imports in styles/globals.css ship font files without contributing a JavaScript chunk.
+  const font = (family: string): Notice =>
+    readNotice(path.join(root, 'node_modules/@fontsource-variable', family))
+  const serif = font('source-serif-4')
+  // The Fontsource package credits only Google. Preserve the embedded Adobe notice too.
+  if (serif.version === '5.3.1') {
+    serif.lines.push(
+      'Source Serif 4.004: https://github.com/adobe-fonts/source-serif/blob/4.004R/LICENSE.md',
+      '© 2014 - 2021 Adobe Systems Incorporated (http://www.adobe.com/), with Reserved Font Name ‘Source’.',
+    )
+  }
+  return [
+    icons,
+    font('inter'),
+    font('jetbrains-mono'),
+    font('manrope'),
+    serif,
+    source(
+      'Harness artwork',
+      'Apache-2.0, MIT and third-party brand assets (see index)',
+      'src/renderer/src/components/agents/marks/LICENSES.txt',
+    ),
+    source(
+      'affectUI',
+      'MIT (free components) and affectUI Pro (see file lists)',
+      'src/renderer/src/components/affect/LICENSES.txt',
+    ),
+  ]
 }
 
 /** The license of the CLIProxyAPI translator SDK bundled into the protocol bridge helper. */
@@ -230,9 +269,9 @@ export function collectNotices(root: string, bundled: Iterable<string>): Notice[
   if (!electron) throw new Error('electron is not installed')
   const notice = readNotice(electron)
   notice.lines.push(
-    'Chromium and the libraries it uses: see LICENSES.chromium.html, installed with Kettu.',
+    `Chromium and the libraries it uses: see LICENSES.chromium.html, installed with ${APP_NAME}.`,
   )
-  notices.push(notice, agentMarkNotice(root), protocolBridgeNotice(root))
+  notices.push(notice, ...rendererNotices(root), protocolBridgeNotice(root))
   return notices
 }
 
@@ -262,8 +301,8 @@ export function renderNotices(notices: Notice[]): string {
     (a, b) => compare(a.name, b.name) || compare(a.version, b.version),
   )
   const parts = [
-    'Third-party notices for Kettu\n\n' +
-      'Kettu ships the packages below. Each is listed with its version, its license and the ' +
+    `Third-party notices for ${APP_NAME}\n\n` +
+      `${APP_NAME} ships the packages below. Each is listed with its version, its license and the ` +
       'license and notice files it ships.\n',
   ]
   for (const notice of sorted) {
@@ -290,7 +329,7 @@ export function thirdPartyNotices(root: string): () => Plugin {
   return () => {
     let write = false
     return {
-      name: 'kettu:third-party-notices',
+      name: 'yuyu:third-party-notices',
       apply: 'build',
       configResolved(config) {
         write = config.mode === 'production' && !config.build.watch
@@ -323,7 +362,7 @@ export function standaloneThirdPartyNotices(
   const bundled = new Set<string>()
   let outDir = ''
   return {
-    name: 'kettu:standalone-third-party-notices',
+    name: 'yuyu:standalone-third-party-notices',
     apply: 'build',
     configResolved(config) {
       outDir = path.resolve(config.root, config.build.outDir)

@@ -187,6 +187,7 @@ import {
 } from './rows'
 import { entryText } from './model'
 import { useApply } from './use-apply'
+import { HOME_FOLDER } from '@shared/yuyu/brand'
 
 /** How long the dialog waits for the host to list an agent it just added, before giving up. */
 const ADDED_WAIT_MS = 10_000
@@ -413,7 +414,7 @@ function agySlugPreview(rawName: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 24)
-  return `~/.kettu/agents/antigravity~${slug || 'account'}`
+  return `~/${HOME_FOLDER}/agents/antigravity~${slug || 'account'}`
 }
 
 /**

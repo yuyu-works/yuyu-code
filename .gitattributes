@@ -1,2 +1,60 @@
 # Prettier checks for LF; without this, Windows checkouts get CRLF and fail it.
 * text=auto eol=lf
+
+# Yuyu Code's icons and pictures, which tools/yuyu/brand/build.mjs makes in place of Kettu's: a
+# sync keeps ours (sync-upstream.mjs names the driver); run the build again if upstream's changed.
+build/icon.icon/** merge=ours
+build/icon.png merge=ours
+build/icon.ico merge=ours
+build/icons/** merge=ours
+build/dmg-background*.png merge=ours
+resources/app-icons/** merge=ours
+resources/tray/** merge=ours
+src/renderer/src/assets/yuyu-*.svg merge=ours
+src/renderer/src/assets/yuyu-favicon.ico merge=ours
+src/renderer/src/assets/yuyu-apple-touch-icon.png merge=ours
+src/renderer/src/assets/onboarding/fox-*.webp merge=ours
+src/renderer/src/assets/onboarding/scene-*.webp merge=ours
+src/renderer/web/public/icons/** merge=ours
+apps/browser-extension/public/icons/** merge=ours
+apps/ios/YuyuCode/AppIcon.icon/** merge=ours
+apps/ios/YuyuWidgets/Assets.xcassets/YuyuIcon.imageset/*.png merge=ours
+apps/ios/YuyuCode/Resources/Assets.xcassets/AppIcon-*.appiconset/*.png merge=ours
+apps/ios/YuyuCode/Resources/Assets.xcassets/AppIconPreview-*.imageset/*.png merge=ours
+apps/ios/YuyuCode/Resources/Assets.xcassets/Onboarding/OnboardingFox*.imageset/*.png merge=ours
+apps/ios/YuyuCode/Resources/Assets.xcassets/Onboarding/OnboardingSiteFox.imageset/*.png merge=ours
+apps/ios/YuyuCode/Resources/Assets.xcassets/Onboarding/OnboardingScene*.imageset/*.jpg merge=ours
+apps/android/store_icon.png merge=ours
+apps/android/app/src/main/res/mipmap-*/ic_launcher*.png merge=ours
+apps/android/app/src/main/res/drawable-*/ic_notification_icon.png merge=ours
+apps/android/app/src/main/res/drawable-nodpi/ic_launcher_*.png merge=ours
+apps/android/app/src/main/res/drawable-nodpi/app_icon_preview_*.png merge=ours
+apps/android/app/src/main/res/drawable-nodpi/onboarding_*fox*.png merge=ours
+apps/android/app/src/main/res/drawable*-nodpi/onboarding_scene_*.jpg merge=ours
+
+# Text Yuyu Code wrote in place of Kettu's, which a sync keeps too: read upstream's change and
+# carry over what applies.
+/README.md merge=ours
+/README.zh-CN.md merge=ours
+apps/browser-extension/README.md merge=ours
+apps/browser-extension/README.zh-CN.md merge=ours
+apps/browser-extension/PRIVACY.md merge=ours
+services/relay/README.md merge=ours
+services/relay/README.zh-CN.md merge=ours
+services/relay/SECURITY.md merge=ours
+services/relay/docs/deploy.md merge=ours
+services/relay/docs/deploy.zh-CN.md merge=ours
+/SECURITY.md merge=ours
+.github/FUNDING.yml merge=ours
+.github/ISSUE_TEMPLATE/** merge=ours
+apps/ios/README.md merge=ours
+apps/ios/README.zh-CN.md merge=ours
+apps/ios/SECURITY.md merge=ours
+apps/android/README.md merge=ours
+apps/android/README.zh-CN.md merge=ours
+apps/android/SECURITY.md merge=ours
+apps/ios/AGENTS.md merge=ours
+apps/android/AGENTS.md merge=ours
+
+# The public keys Yuyu Code's updates are signed for. Kettu's would let its releases in.
+src/main/update-keys.json merge=ours

@@ -23,7 +23,7 @@ const release = keyPair()
 const stranger = keyPair()
 
 const SCRIPT = '#!/bin/sh\necho installing\n'
-const SUMS = `${'b'.repeat(64)}  kettu-daemon-linux-x64.tar.gz\n`
+const SUMS = `${'b'.repeat(64)}  yuyu-daemon-linux-x64.tar.gz\n`
 
 const signed = (key = release.privateKey, version = '0.2.0') =>
   signedFiles(version, { [INSTALL_SCRIPT]: SCRIPT, [CHECKSUMS]: SUMS }, key)
@@ -165,29 +165,26 @@ describe('kettu update', () => {
       }),
     ).toEqual(['https://mirror.example/releases'])
 
-    expect(daemonPackageFile('linux', 'x64')).toBe('kettu-daemon-linux-x64.tar.gz')
-    expect(daemonPackageFile('linux', 'arm64')).toBe('kettu-daemon-linux-arm64.tar.gz')
-    expect(daemonPackageFile('darwin', 'arm64')).toBe('kettu-daemon-darwin-arm64.tar.gz')
+    expect(daemonPackageFile('linux', 'x64')).toBe('yuyu-daemon-linux-x64.tar.gz')
+    expect(daemonPackageFile('linux', 'arm64')).toBe('yuyu-daemon-linux-arm64.tar.gz')
+    expect(daemonPackageFile('darwin', 'arm64')).toBe('yuyu-daemon-darwin-arm64.tar.gz')
     expect(() => daemonPackageFile('darwin', 'x64')).toThrow(/no package/)
 
     const validHash = 'A'.repeat(64)
     expect(
       checksumForFile(
-        `${'0'.repeat(64)}  other.tar.gz\n${validHash} *kettu-daemon-linux-x64.tar.gz\n`,
-        'kettu-daemon-linux-x64.tar.gz',
+        `${'0'.repeat(64)}  other.tar.gz\n${validHash} *yuyu-daemon-linux-x64.tar.gz\n`,
+        'yuyu-daemon-linux-x64.tar.gz',
       ),
     ).toBe('a'.repeat(64))
     expect(
-      checksumForFile(
-        'not-a-hash  kettu-daemon-linux-x64.tar.gz\n',
-        'kettu-daemon-linux-x64.tar.gz',
-      ),
+      checksumForFile('not-a-hash  yuyu-daemon-linux-x64.tar.gz\n', 'yuyu-daemon-linux-x64.tar.gz'),
     ).toBeNull()
   })
 
   it('pre-downloads via downloadPackage, forwards KETTU_PACKAGE_FILE to install.sh, and cleans up stageDir (#5804)', async () => {
     const stageDir = mkdtempSync(path.join(os.tmpdir(), 'kettu-cli-update-stage-'))
-    const filePath = path.join(stageDir, 'kettu-daemon-linux-x64.tar.gz')
+    const filePath = path.join(stageDir, 'yuyu-daemon-linux-x64.tar.gz')
     writeFileSync(filePath, 'verified-archive')
     const downloadedInputs: Array<{
       version: string
@@ -208,7 +205,7 @@ describe('kettu update', () => {
     expect(downloadedInputs).toEqual([
       {
         version: '0.2.0',
-        fileName: 'kettu-daemon-linux-x64.tar.gz',
+        fileName: 'yuyu-daemon-linux-x64.tar.gz',
         expectedSha256: 'b'.repeat(64),
         sources: [DOWNLOADS, RELEASES],
       },

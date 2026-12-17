@@ -7,12 +7,14 @@
 // to decide inside the channel. Imports nothing of Node.js, since browsers run it too.
 
 import { currentPrimitives } from './primitives'
+import { RELAY_URL as YUYU_RELAY_URL } from '@shared/yuyu/brand'
+import { isRelayName, type RelayName, sharedDomainVouches } from '@shared/yuyu/relays'
 
 /** The relay's protocol, which `GET /v1` names. */
 export const RELAY_PROTOCOL = 1
 
 /** The project's main relay, which lists the other regions. */
-export const RELAY_URL = 'https://relay.kettu.sh'
+export const RELAY_URL = YUYU_RELAY_URL
 
 /** Points a development run at another relay. */
 export const RELAY_URL_ENV = 'KETTU_RELAY_URL'
@@ -290,7 +292,7 @@ export interface RelayRegion {
 
 /** What `GET /v1` answers. */
 export interface RelayInfo {
-  relay: 'kettu'
+  relay: RelayName // yuyu: ours say yuyu, Kettu's own relay program kettu
   protocol: number
   regions: RelayRegion[]
   /** What the relay offers beyond the protocol, as HOSTS_FEATURE; none from an older relay. */
@@ -407,6 +409,9 @@ export function trustedRelay(origin: string, main: string): boolean {
   const labels = ours.hostname.split('.')
   // A main relay on a name of its own, as localhost or an address, vouches for no other.
   if (labels.length < 3 || /^[0-9.]+$/.test(ours.hostname)) return false
+  // yuyu: the project's relays share their domain with other sites (src/shared/yuyu/relays.ts).
+  const shared = sharedDomainVouches(relay.hostname, ours.hostname)
+  if (shared !== null) return shared
   return relay.hostname.endsWith(`.${labels.slice(1).join('.')}`)
 }
 
@@ -432,7 +437,7 @@ export function parseRelayInfo(value: unknown): RelayInfo | null {
   if (typeof value !== 'object' || value === null) return null
   const { relay, protocol, regions, features } = value as Record<string, unknown>
   // A relay the owner runs has no regions, and may leave the list out.
-  if (relay !== 'kettu' || protocol !== RELAY_PROTOCOL) return null
+  if (!isRelayName(relay) || protocol !== RELAY_PROTOCOL) return null
   if (regions !== undefined && !Array.isArray(regions)) return null
   const kept: RelayRegion[] = []
   for (const region of (regions ?? []).slice(0, MAX_REGIONS)) {

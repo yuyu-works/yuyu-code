@@ -1,4 +1,4 @@
-// Builds native/bridge (`kettu-protocol-bridge`) into a destination directory.
+// Builds native/bridge (`yuyu-protocol-bridge`) into a destination directory.
 // Usage:
 //   node native/bridge/build.mjs <destination directory> [--os <darwin|linux|windows>] [--arch <arm64|x64|universal>] [--universal] [--name <filename>]
 
@@ -18,7 +18,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
-const BASE_NAME = 'kettu-protocol-bridge'
+const BASE_NAME = 'yuyu-protocol-bridge'
 
 const OS_MAP = {
   darwin: 'darwin',

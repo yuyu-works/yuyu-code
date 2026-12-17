@@ -11,6 +11,7 @@ import {
   type MemoryDraft,
 } from '@shared/memory'
 import type { LogFn } from '../storage'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { cut, humanize, normalizeBody, oneLine, splitFrontmatter } from './entry-file'
 import { secretKind } from './secrets'
 
@@ -143,7 +144,7 @@ function titleOf(file: string, name: string | undefined, titles: Map<string, str
 /** The body, cut to fit with a note that says where the whole text is. */
 function fitted(body: string, source: string): string {
   if (Array.from(body).length <= MEMORY_BODY_CHARS) return body
-  const note = `\n\n(Cut to fit Kettu's memory on import; the whole text is in ${source}.)`
+  const note = `\n\n(Cut to fit ${PRODUCT_NAME}'s memory on import; the whole text is in ${source}.)` // yuyu: ours
   return `${cut(body, MEMORY_BODY_CHARS - Array.from(note).length)}${note}`
 }
 

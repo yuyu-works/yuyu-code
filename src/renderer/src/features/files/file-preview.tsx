@@ -1135,8 +1135,11 @@ function Body({
   )
 }
 
-/** Hosts before this read PDF, Word and Excel files as binary, since they preview none. */
-const DOCUMENT_PREVIEWS_SINCE = '0.1.18'
+/**
+ * Hosts before this read PDF, Word and Excel files as binary, since they preview none. Kettu added
+ * previews in its 0.1.18; every release of Yuyu Code has them.
+ */
+const DOCUMENT_PREVIEWS_SINCE = '0.1.0'
 
 /** The host of a project on another computer, or the web client's, as far as its welcome said. */
 function useProjectHost(projectPath: string): { name: string; version: string | null } | null {

@@ -354,7 +354,7 @@ export async function handleHostBridgeCall(params: {
       return {
         ok: false,
         code: 'failed',
-        message: 'Remote Desktop screen automation is only available in the Kettu desktop app.',
+        message: 'Remote Desktop screen automation is only available in the Yuyu Code desktop app.',
       }
     }
     try {
@@ -512,7 +512,7 @@ export async function handleHostBridgeCall(params: {
               ok: false,
               code: 'failed',
               message:
-                "That computer runs a Kettu too old to hold a Bot's message to its level; update Kettu there first.",
+                "That computer runs a Yuyu Code too old to hold a Bot's message to its level; update Yuyu Code there first.",
             }
           }
         }
@@ -755,7 +755,7 @@ export async function handleHostBridgeCall(params: {
           return {
             ok: false,
             code: 'failed',
-            message: `Computer “${label}” needs a newer version of Kettu to support remote Agent computer use.`,
+            message: `Computer “${label}” needs a newer version of Yuyu Code to support remote Agent computer use.`,
           }
         }
       }

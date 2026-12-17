@@ -12,6 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ContextBreakdown, ContextDefinitionEstimate, ContextEstimates } from '@shared/context'
 import type { Platform } from '@shared/platform'
+import { CLIENT_NAME } from '@shared/yuyu/brand'
 import { runProgram, type ProgramOptions, type ProgramRun } from '../adapter-install'
 import type { McpServer } from '../connection'
 import type { Env } from '../find-command'
@@ -386,7 +387,7 @@ async function probeHttpMcpTools(
       params: {
         protocolVersion: '2025-03-26',
         capabilities: {},
-        clientInfo: { name: 'Kettu', version: '1.0.0' },
+        clientInfo: { name: CLIENT_NAME, version: '1.0.0' }, // yuyu: ours
       },
     })
     const listed = await post({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })

@@ -15,7 +15,7 @@ import type { McpCheck } from './mcp-discovery'
 import type { McpToolChanges } from './mcp-insight'
 import type { McpTerminalRow } from './mcp-terminal'
 import { nativePluginLocaleText, type NativePluginRecord } from './native-plugins'
-import { missingSettings, pluginState, pluginText, type InstalledKettuPlugin } from './plugins'
+import { missingSettings, pluginState, pluginText, type InstalledYuyuPlugin } from './plugins'
 import type { ThemeMarketplaceInstallResult } from './themes'
 import { workflowText, type WireWorkflowEntry } from './workflow'
 import type { WorkflowSecurityDiff } from './workflow-diff'
@@ -75,7 +75,7 @@ export interface MarketplaceUpdateSummaryInput {
   toolChanges?: Readonly<Record<string, McpToolChanges>>
   terminal?: readonly McpTerminalRow[] | null
   skillUpdates?: Readonly<Record<string, SkillUpdateInfo>>
-  plugins?: readonly InstalledKettuPlugin[] | null
+  plugins?: readonly InstalledYuyuPlugin[] | null
   nativePlugins?: readonly NativePluginRecord[]
   includeLocalNative?: boolean
   workflows?: readonly WireWorkflowEntry[]

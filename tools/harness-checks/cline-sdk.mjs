@@ -5,7 +5,7 @@
 import path from 'node:path'
 import { brief, expect, harnessEnv, npmVersions } from './common.mjs'
 import { candidateRange, choicesOf, hostedContext, step } from './hosted.mjs'
-import { bundle } from './kettu.mjs'
+import { bundle } from './yuyu.mjs'
 
 export const clineSdk = {
   id: 'cline',

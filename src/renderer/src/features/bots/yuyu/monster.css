@@ -1,0 +1,146 @@
+/* Transform HTML layers to keep pupil movement off the SVG layout path.
+   The eye clip uses unit coordinates so it scales with the avatar. */
+.ym-avatar,
+.ym-body,
+.ym-eye,
+.ym-white,
+.ym-pupil,
+.ym-avatar svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: var(--bot-figure-ink);
+}
+.ym-white {
+  background: var(--bot-figure-paper);
+}
+.ym-avatar[data-state='needs'] .ym-eye {
+  transform: scale(1.06, 1.12);
+}
+.ym-avatar[data-state='paused'] .ym-body {
+  opacity: 0.58;
+}
+@keyframes ym-blink {
+  0%,
+  96%,
+  100% {
+    transform: scaleY(1);
+  }
+  98% {
+    transform: scaleY(0.05);
+  }
+}
+@keyframes ym-look {
+  0%,
+  50%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(2.734375%);
+  }
+  75% {
+    transform: translateX(-2.734375%);
+  }
+}
+@keyframes ym-bob {
+  50% {
+    transform: translateY(-1.76%);
+  }
+}
+@keyframes ym-hop {
+  0%,
+  15%,
+  100% {
+    transform: translateY(0);
+  }
+  7% {
+    transform: translateY(-3.52%);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion='always']) .ym-avatar:not([data-small]) {
+    --ym-repeat: infinite;
+    &[data-quiet] {
+      --ym-repeat: 1;
+    }
+    &[data-state='idle'] .ym-eye {
+      animation: ym-blink calc(4.4s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+    &[data-state='working'] .ym-body {
+      animation: ym-bob calc(2.4s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+    &[data-state='working'] .ym-pupil {
+      animation: ym-look calc(2.4s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+    &[data-state='needs'] .ym-body {
+      animation: ym-hop calc(2.6s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+    }
+    &[data-state='done'] .ym-body {
+      animation: ym-hop calc(2.6s * var(--motion-scale)) ease-in-out;
+    }
+  }
+}
+:root:is([data-page-hidden], [data-window-blurred]) .ym-avatar * {
+  animation-play-state: paused !important;
+}
+
+/* The corner mark that names the state, from 28 px up, in tile coordinates. */
+.kbf-mark,
+.kbf-mark--z span {
+  position: absolute;
+}
+.kbf-mark {
+  left: 7.5%;
+  top: 7.5%;
+  width: 19%;
+  height: 19%;
+}
+.kbf-mark svg circle {
+  stroke: var(--bg-app);
+  stroke-width: 2;
+  paint-order: stroke;
+}
+.kbf-mark svg path {
+  fill: none;
+  stroke: var(--bot-figure-light);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.kbf-mark--run {
+  display: grid;
+  padding: 2.5%;
+  border-radius: 32%;
+  background: var(--bot-figure-ink);
+  box-shadow: 0 0 0 1px var(--bg-app);
+}
+.kbf-mark--run [data-turn-dots] {
+  width: 100%;
+  height: 100%;
+}
+.kbf-mark--needs svg circle {
+  fill: var(--attention-dot);
+}
+.kbf-mark--needs .kbf-mark__point {
+  fill: var(--bot-figure-light);
+  stroke: none;
+}
+.kbf-mark--done svg circle {
+  fill: var(--success);
+}
+.kbf-mark--z span {
+  font: 800 0.6em / 1 var(--ui-face);
+  color: var(--text-tertiary);
+}
+.kbf-mark--z span:first-child {
+  left: 0;
+  top: 40%;
+}
+.kbf-mark--z span:last-child {
+  left: 45%;
+  top: 0;
+  font-size: 0.45em;
+}

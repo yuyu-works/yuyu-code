@@ -8,18 +8,21 @@ import {
   type ExternalExtensionInstance,
 } from './browser'
 import { DEV_BROWSER_EXTENSION_ID } from './browser-host'
+import { RELEASES_URL } from './yuyu/brand'
 
 /** Supported offline browser extension package targets. */
 export const BROWSER_EXTENSION_DOWNLOAD_TARGETS = ['chrome', 'edge'] as const
 export type BrowserExtensionDownloadTarget = (typeof BROWSER_EXTENSION_DOWNLOAD_TARGETS)[number]
 
-/** Canonical GitHub Releases page for the official Kettu browser extension repository. */
-export const BROWSER_EXTENSION_RELEASES_URL =
-  'https://github.com/KettuAI/browser-extension/releases'
+/** The releases page a release without a page of its own links to: the app's, which ours is part of. */
+export const BROWSER_EXTENSION_RELEASES_URL = RELEASES_URL
 
-/** GitHub Releases latest API endpoint for the official Kettu browser extension repository. */
-export const BROWSER_EXTENSION_GITHUB_LATEST_API_URL =
-  'https://api.github.com/repos/KettuAI/browser-extension/releases/latest'
+/**
+ * GitHub's latest release of the extension. Yuyu Code has none: its extension comes only from the
+ * download service, the releases on GitHub are the app's, and Kettu's extension does not talk to
+ * this app.
+ */
+export const BROWSER_EXTENSION_GITHUB_LATEST_API_URL: string | null = null
 
 /** Mirror manifest path appended to the configured download service base URL. */
 export const BROWSER_EXTENSION_LATEST_MANIFEST_PATH = '/browser-extension/latest.json'
@@ -332,8 +335,8 @@ export function parseMirrorExtensionManifest(raw: unknown): BrowserExtensionRele
 }
 
 /**
- * Validates and parses the JSON returned by the GitHub Releases latest API for
- * `KettuAI/browser-extension`.
+ * Validates and parses the JSON returned by the GitHub Releases latest API for the
+ * browser extension.
  */
 export function parseGitHubExtensionRelease(raw: unknown): BrowserExtensionReleaseInfo | null {
   if (!isRecord(raw)) return null

@@ -3,7 +3,7 @@
 export declare const NATIVE_PLUGINS_MANIFEST_FILE: 'native-plugins-manifest.json'
 export declare const MANIFEST_SIGNING_DOMAIN: string
 export declare const DYNAMIC_ISLAND_PLUGIN_ID: 'sh.kettu.dynamic-island'
-export declare const DYNAMIC_ISLAND_ASSET_NAME: 'kettu-island-darwin-universal'
+export declare const DYNAMIC_ISLAND_ASSET_NAME: 'yuyu-island-darwin-universal'
 export declare const PROTOCOL_BRIDGE_PLUGIN_ID: 'sh.kettu.protocol-bridge'
 export declare const PROTOCOL_BRIDGE_TARGETS: readonly (readonly [
   'darwin' | 'linux' | 'win32',

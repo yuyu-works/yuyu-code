@@ -27,6 +27,8 @@ import {
 import { DirectSwitch, DirectWebSwitch, DiscoverableSwitch, MeasureRelays } from './remote-relay'
 import { DevicesCliGuide } from './remote-cli-guide'
 import { useWebRemoteAdmin } from './remote-web-admin'
+import { PRO_RELAY } from '@shared/yuyu/features'
+import { showRelayRegions } from '@shared/remote/relay-ui-model'
 import { RelayCard, RelayNote } from './remote-relay-choice'
 import { relayInUse } from './relay-text'
 import {
@@ -248,7 +250,7 @@ export function useRemoteSection(): SectionDef {
       group: relayGroup,
       render: () => null,
     },
-    ...(officialRelay && !cloudOff
+    ...(officialRelay && !cloudOff && (PRO_RELAY || showRelayRegions(status?.relay))
       ? [
           {
             id: 'relay-regions',

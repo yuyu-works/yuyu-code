@@ -25,6 +25,7 @@ import {
   TRAY_PREVIEW_BAR_HEX,
   type TrayPreviewSceneId,
 } from '@shared/tray-icon'
+import { TRAY_FISH_TRANSFORM } from '@shared/yuyu/tray-fish'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { appIconUrl } from '@renderer/lib/app-icons'
 import { isMac, isWeb, isWindows, platform } from '@renderer/lib/platform'
@@ -56,7 +57,7 @@ const LINUX_SCENES: readonly PreviewScene[] = [
   { id: 'lin-kde', dark: false },
 ]
 
-const FOX_TRANSFORM = 'translate(9 9.1) scale(0.0274) translate(-620 -626.5)'
+const FOX_TRANSFORM = TRAY_FISH_TRANSFORM
 
 function LayeredFoxSvg({ fill, size }: { fill: string; size: number }) {
   const maskId = useId()

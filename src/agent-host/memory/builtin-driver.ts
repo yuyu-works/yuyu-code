@@ -18,6 +18,7 @@ import {
   type PluginMemoryStatusResult,
 } from '@shared/plugin-memory'
 import { pathKey } from '../paths'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { writeFileAtomic, type LogFn } from '../storage'
 import {
   matchesMemoryWords,
@@ -184,7 +185,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     const lines = [
       `# ${layer.heading}`,
       '',
-      'Kettu writes this list from the entry files beside it; change those, not this file.',
+      `${PRODUCT_NAME} writes this list from the entry files beside it; change those, not this file.`, // yuyu: ours
       '',
       ...[...entries].sort(newestFirst).map((entry) => {
         const text = entry.description === '' ? entry.title : `${entry.title}: ${entry.description}`

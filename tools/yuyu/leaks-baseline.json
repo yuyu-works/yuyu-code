@@ -1,0 +1,197 @@
+{
+  "out": {
+    "matches": {
+      "connectors.kettu.sh": 6,
+      "download.kettu.sh": 6,
+      "kettu.page": 3,
+      "kettu.sh": 140,
+      "kettuai/kettu": 21,
+      "kettuai/relay": 18,
+      "www.kettu.sh": 12
+    },
+    "reason": "Bundled upstream catalogs, origin checks and attribution are duplicated across client builds."
+  },
+  "source": {
+    "apps/android/yuyu-kit/src/main/kotlin/com/anzhiyu/yuyucode/kit/client/FixtureChannel.kt": {
+      "matches": {
+        "kettu.sh": 2,
+        "kettuai/kettu.git": 1
+      },
+      "reason": "Offline demo data, never used to select a service."
+    },
+    "apps/android/yuyu-kit/src/main/kotlin/com/anzhiyu/yuyucode/kit/client/FixtureChannelRichDemo.kt": {
+      "matches": {
+        "kettu.sh": 1,
+        "sg.relay.kettu.sh": 2,
+        "us.relay.kettu.sh": 1
+      },
+      "reason": "Offline demo data, never used to select a service."
+    },
+    "apps/ios/YuyuCode/Artifacts/ArtifactsGallery.swift": {
+      "matches": {
+        "kettu.page": 1
+      },
+      "reason": "Offline demo data, never used to select a service."
+    },
+    "apps/ios/YuyuCode/Hosts/ComputersGallery.swift": {
+      "matches": {
+        "kettu.sh": 1
+      },
+      "reason": "Offline demo data, never used to select a service."
+    },
+    "apps/ios/YuyuCode/Marketplace/PluginsGallery.swift": {
+      "matches": {
+        "kettu.sh": 1,
+        "kettuai/plugins": 1
+      },
+      "reason": "Offline demo data, never used to select a service."
+    },
+    "apps/ios/YuyuCode/Pairing/PairingGallery.swift": {
+      "matches": {
+        "relay.kettu.sh": 1
+      },
+      "reason": "Offline demo data, never used to select a service."
+    },
+    "src/shared/locales/en/artifacts.json": {
+      "matches": {
+        "kettu.sh": 1
+      },
+      "reason": "Upstream catalog input rewritten by brandResources before display."
+    },
+    "src/shared/locales/en/marketplace.json": {
+      "matches": {
+        "connectors.kettu.sh": 1
+      },
+      "reason": "Upstream catalog input rewritten by brandResources before display."
+    },
+    "src/shared/locales/en/onboarding.json": {
+      "matches": {
+        "kettu.sh": 1,
+        "www.kettu.sh": 2
+      },
+      "reason": "Upstream catalog input rewritten by brandResources before display."
+    },
+    "src/shared/locales/en/settings.json": {
+      "matches": {
+        "kettu.sh": 9,
+        "kettuai/relay": 1
+      },
+      "reason": "Upstream catalog input rewritten by brandResources before display."
+    },
+    "src/shared/locales/en/star.json": {
+      "matches": {
+        "kettuai/kettu": 3
+      },
+      "reason": "Upstream catalog input rewritten by brandResources before display."
+    },
+    "src/shared/locales/en/updates.json": {
+      "matches": {
+        "download.kettu.sh": 1
+      },
+      "reason": "Upstream text that src/shared/yuyu/strings.ts replaces before it is shown."
+    },
+    "src/shared/locales/en/web.json": {
+      "matches": {
+        "kettu.sh": 3
+      },
+      "reason": "Upstream catalog input rewritten by brandResources before display."
+    },
+    "src/shared/locales/zh-CN/artifacts.json": {
+      "matches": {
+        "kettu.sh": 1
+      },
+      "reason": "Upstream catalog input rewritten by brandResources before display."
+    },
+    "src/shared/locales/zh-CN/marketplace.json": {
+      "matches": {
+        "connectors.kettu.sh": 1
+      },
+      "reason": "Upstream catalog input rewritten by brandResources before display."
+    },
+    "src/shared/locales/zh-CN/onboarding.json": {
+      "matches": {
+        "kettu.sh": 1,
+        "www.kettu.sh": 2
+      },
+      "reason": "Upstream catalog input rewritten by brandResources before display."
+    },
+    "src/shared/locales/zh-CN/settings.json": {
+      "matches": {
+        "kettu.sh": 6,
+        "kettuai/relay": 1
+      },
+      "reason": "Upstream catalog input rewritten by brandResources before display."
+    },
+    "src/shared/locales/zh-CN/star.json": {
+      "matches": {
+        "kettuai/kettu": 3
+      },
+      "reason": "Upstream catalog input rewritten by brandResources before display."
+    },
+    "src/shared/locales/zh-CN/updates.json": {
+      "matches": {
+        "download.kettu.sh": 1
+      },
+      "reason": "Upstream text that src/shared/yuyu/strings.ts replaces before it is shown."
+    },
+    "src/shared/locales/zh-CN/web.json": {
+      "matches": {
+        "kettu.sh": 3
+      },
+      "reason": "Upstream catalog input rewritten by brandResources before display."
+    },
+    "src/shared/remote/push-vectors.json": {
+      "matches": {
+        "push.kettu.sh": 2
+      },
+      "reason": "Signed protocol test vectors depend on the exact origin."
+    },
+    "src/shared/remote/relay-vectors.json": {
+      "matches": {
+        "hk-1.relay.kettu.sh": 5,
+        "hk.relay.kettu.sh": 2,
+        "relay.kettu.sh": 9,
+        "tyo-2.relay.kettu.sh": 2
+      },
+      "reason": "Signed protocol test vectors depend on the exact origin."
+    },
+    "src/shared/yuyu/brand.ts": {
+      "matches": {
+        "kettuai/kettu": 1
+      },
+      "reason": "The About notice links to the upstream source."
+    },
+    "tools/contributors/core.mjs": {
+      "matches": {
+        "kettuai/android": 1,
+        "kettuai/harmonyos": 1,
+        "kettuai/ios": 1,
+        "kettuai/kettu": 2,
+        "kettuai/plugins": 1,
+        "kettuai/relay": 1,
+        "kettuai/themes": 1,
+        "kettuai/workflows": 1
+      },
+      "reason": "The contributors tool reads the upstream repositories."
+    },
+    "tools/fake-agent/artifacts.ts": {
+      "matches": {
+        "kettuai/kettu": 1
+      },
+      "reason": "Development-only sample content for testing rendered links."
+    },
+    "tools/fake-agent/content.ts": {
+      "matches": {
+        "docs.kettu.sh": 1,
+        "kettuai/kettu": 3
+      },
+      "reason": "Development-only sample content for testing rendered links."
+    },
+    "tools/workflow/sync-cnb-release.mjs": {
+      "matches": {
+        "kettuai/kettu": 1
+      },
+      "reason": "Repository fallback in the upstream release mirror tool."
+    }
+  }
+}

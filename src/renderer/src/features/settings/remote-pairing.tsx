@@ -18,6 +18,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import type { PairingEnd, PairingState } from '@shared/remote/pairing'
+import { HOSTED_WEB_APP } from '@shared/yuyu/features'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
@@ -36,6 +37,7 @@ import { PairCode } from './host-account'
 import { closeRequest } from './pair-close'
 import { HOSTED_WEB_URL } from '@shared/remote/pairing'
 import { browserLinks } from './pair-links'
+import { LinkFingerprint } from './pair-steps'
 import { relayHostName } from './relay-text'
 import { QrCode } from './qr-code'
 import { copyText } from './remote-web-admin'
@@ -187,7 +189,7 @@ export function PairFlow({
   return (
     <SettingsDialogContent className={confirm ? 'sm:max-w-110' : 'sm:max-w-115'}>
       {confirm ? (
-        <Confirm ref={confirmRef} pairing={confirm} onAnswer={answer} />
+        <Confirm ref={confirmRef} pairing={confirm} link={link} onAnswer={answer} />
       ) : (
         <>
           <PairHeader />
@@ -302,7 +304,10 @@ export function CodeBody({
 
   const shortCode =
     target === 'app' && !cloudOff && appLink && minted?.link === appLink ? minted.code : null
-  const browsers = browserLinks(appLink, own, !cloudOff, activeOwnRelays, directWeb)
+  const showBrowserPairing = isWeb || HOSTED_WEB_APP
+  const browsers = showBrowserPairing
+    ? browserLinks(appLink, own, !cloudOff, activeOwnRelays, directWeb)
+    : []
   const browser = browsers.find((b) => b.address === chosen) ?? browsers[0] ?? null
   const browserUnavailable = target === 'browser' && appLink !== null && browsers.length === 0
   const link = target === 'browser' ? (browser?.link ?? null) : appLink
@@ -315,17 +320,20 @@ export function CodeBody({
   }
   return (
     <div className="kettu-sd__pair">
-      {!end && shown.kind !== 'failed' && (browsers.length > 0 || appLink !== null) && (
-        <Segmented
-          label={t('remote.pair.target')}
-          value={target}
-          options={[
-            { value: 'app', label: t('remote.pair.targets.app') },
-            { value: 'browser', label: t('remote.pair.targets.browser') },
-          ]}
-          onChange={setTarget}
-        />
-      )}
+      {showBrowserPairing &&
+        !end &&
+        shown.kind !== 'failed' &&
+        (browsers.length > 0 || appLink !== null) && (
+          <Segmented
+            label={t('remote.pair.target')}
+            value={target}
+            options={[
+              { value: 'app', label: t('remote.pair.targets.app') },
+              { value: 'browser', label: t('remote.pair.targets.browser') },
+            ]}
+            onChange={setTarget}
+          />
+        )}
       {!browserUnavailable && (
         <div className="kettu-sd__qr">
           {link && (
@@ -389,6 +397,7 @@ export function CodeBody({
       </div>
       {shortCode && <ShortCodeBox code={shortCode} disabled={!waiting} />}
       {!browserUnavailable && <LinkBox link={link} disabled={!waiting} />}
+      {waiting && target === 'app' && <LinkFingerprint link={appLink} />}
       {waiting && (
         <div className="kettu-sd__waiting">
           <TurnDots phase="working" className="size-3" />
@@ -508,10 +517,13 @@ function ExpiresIn({ expiresAt }: { expiresAt: number }) {
 /** Whether to add the device whose secret checked out, under a name the owner may change. */
 export function Confirm({
   pairing,
+  link = null,
   onAnswer,
   ref,
 }: {
   pairing: Extract<PairingState, { state: 'confirm' }>
+  /** The link the device used, for the fingerprint it shows. */
+  link?: string | null
   onAnswer: (add: boolean, name: string) => void
   ref?: Ref<ConfirmHandle>
 }) {
@@ -569,6 +581,7 @@ export function Confirm({
             <p className="kettu-sd__hint">{t('remote.pair.confirm.codeHint')}</p>
           </div>
         )}
+        <LinkFingerprint link={link} />
         <SettingsField
           label={t('remote.pair.confirm.name')}
           htmlFor="pair-name"

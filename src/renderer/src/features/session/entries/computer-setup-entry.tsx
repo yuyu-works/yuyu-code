@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   CheckmarkCircle02Icon,
@@ -115,7 +116,7 @@ function Picture({ step, waiting }: { step: ComputerSetupStep; waiting: boolean 
         <Icon icon={glyph} size={12} />
         <span className="truncate">{t(`computerSetup.${step}.pane`)}</span>
       </span>
-      <PictureRow icon={<BrandIcon size={12} />} label="Kettu" on marked />
+      <PictureRow icon={<BrandIcon size={12} />} label={PRODUCT_NAME} on marked />
       <PictureRow icon={blank} label="" on />
     </div>
   )

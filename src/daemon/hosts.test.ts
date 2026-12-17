@@ -1,4 +1,4 @@
-// Headless Daemon Hosts Bot 跨机桥接单测：覆盖 runBotRemoteCall() 对全部 16 种 BotRemoteCall
+// Headless Daemon Hosts Bot 跨机桥接单测：覆盖 runBotRemoteCall() 对全部 17 种 BotRemoteCall
 // 分支的真实 DaemonHostPool 套接字路由、结果映射、错误处理，以及 session.summary 事件转发。
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -124,7 +124,7 @@ const sampleMoveBundle: BotMoveBundle = {
 }
 
 describe('Daemon Hosts.runBotRemoteCall', () => {
-  it('经由 DaemonHostPool 完整路由全部 16 种 BotRemoteCall，包含 7 种跨机权限与控制分支及 from 透传', async () => {
+  it('经由 DaemonHostPool 完整路由全部 17 种 BotRemoteCall，包含 7 种跨机权限与控制分支及 from 透传', async () => {
     const hosts = makeDaemonHosts(async () => 'daemon-access-token')
     const internal = hosts as unknown as HostsTestView
     const socketPath = await internal.hostPool.start()
@@ -242,6 +242,9 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
             result: { session: { id: 'work-copy-1', title: 'User Copy' } },
           })
           return
+        case 'bots.workRetry':
+          remote.send({ type: 'response', id: msg.id, result: true })
+          return
         case 'sessions.botWorkDelivery':
           remote.send({
             type: 'response',
@@ -270,6 +273,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     await vi.waitFor(() => expect(internal.hostPool.openHosts()).toEqual([HOST_ONLINE]))
 
     const allCalls: Record<BotRemoteCall['kind'], BotRemoteCall> = {
+      work_retry: { kind: 'work_retry', hostId: HOST_ONLINE, sessionId: 'work-1', action: 'check' },
       account_context: { kind: 'account_context' },
       list_targets: { kind: 'list_targets' },
       dispatch_session: {
@@ -361,7 +365,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(16)
+    expect(kinds).toHaveLength(17)
 
     for (const kind of kinds) {
       const answer = await hosts.runBotRemoteCall(allCalls[kind])

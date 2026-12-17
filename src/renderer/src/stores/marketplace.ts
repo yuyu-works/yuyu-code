@@ -3,10 +3,10 @@ import type { McpTerminalRow } from '@shared/mcp-terminal'
 import type { SkillTerminalRow } from '@shared/skill-terminal'
 import type { McpToolChanges } from '@shared/mcp-insight'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
-import type { KettuApi } from '@shared/ipc'
+import type { YuyuApi } from '@shared/ipc'
 import type { HostEvent } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
-import type { InstalledKettuPlugin } from '@shared/plugins'
+import type { InstalledYuyuPlugin } from '@shared/plugins'
 import type { WorkflowUpdateRisk } from '@shared/marketplace-updates'
 import {
   MARKET_KEPT_MS,
@@ -150,7 +150,7 @@ export interface MarketplaceStore {
   /** By server id. */
   connecting: Record<string, ConnectFlow>
   /** The Kettu plugins installed on the host; null until it answers. */
-  plugins: InstalledKettuPlugin[] | null
+  plugins: InstalledYuyuPlugin[] | null
   pluginsError: string | null
   /** The plugins the agents have of their own; null until the host answers. */
   ownPlugins: AgentOwnPlugins | null
@@ -176,6 +176,7 @@ export interface MarketplaceStore {
   builtinSkills: BuiltinSkillInfo[] | null
   /** The Kettu Marketplace's directory, by `communityScopeKey`; a scope is absent until read. */
   communityPages: Record<string, CommunityPages>
+  communityGeneration: number
   /** By listing id. */
   communityListings: Record<string, CommunityListingState>
   /** What was installed from the Kettu Marketplace and where each stands; null until read. */
@@ -213,12 +214,14 @@ export interface MarketplaceStore {
   loadOwnPlugins(refresh?: boolean): Promise<void>
   loadPlugins(): Promise<void>
   /** A plugin as the host just changed it, in place of the one shown. */
-  putPlugin(plugin: InstalledKettuPlugin): void
+  putPlugin(plugin: InstalledYuyuPlugin): void
   removePlugin(pluginId: string): void
   /** A `cached` answer that lacks a repository, or holds an old one, has each read on its own. */
   loadSkills(refresh?: boolean, cached?: boolean): Promise<void>
   /** Reads one repository of the skills catalog into the skills shown, such as on Retry. */
   loadSkillRepository(id: string, refresh?: boolean): Promise<void>
+  /** Discard personal listings and any reads from the previous sign-in. */
+  resetCommunity(): void
   /** Reads a scope's first page again, dropping the later ones. */
   loadCommunity(scope: CommunityScope, refresh?: boolean): Promise<void>
   /** Reads a scope's first page unless a fresh one is shown or on its way. */
@@ -268,7 +271,7 @@ export const busyKey = (kind: 'mcp' | 'skill' | 'community' | 'plugin', id: stri
 /** The Marketplace of the host `request` reaches, whose keys `storeKeys` fills or clears. */
 export function createMarketplaceStore(
   request: HostRequest,
-  storeKeys: KettuApi['marketplace']['setKeys'],
+  storeKeys: YuyuApi['marketplace']['setKeys'],
 ): MarketplaceStoreHook {
   // Each read answers only if no later one of its kind started meanwhile.
   let catalogRead = 0
@@ -448,6 +451,7 @@ export function createMarketplaceStore(
     commandsAndRolesLoading: false,
     builtinSkills: null,
     communityPages: {},
+    communityGeneration: 0,
     communityListings: {},
     communityInstalled: null,
     busy: [],
@@ -609,6 +613,14 @@ export function createMarketplaceStore(
       pluginsRead++
       set((s) => ({ plugins: s.plugins?.filter((item) => item.id !== pluginId) ?? s.plugins }))
     },
+    resetCommunity() {
+      for (const [key, id] of communityReads) communityReads.set(key, id + 1)
+      set({
+        communityPages: {},
+        communityListings: {},
+        communityGeneration: get().communityGeneration + 1,
+      })
+    },
     async loadCommunity(scope, refresh = false) {
       const key = communityScopeKey(scope)
       const id = (communityReads.get(key) ?? 0) + 1
@@ -728,10 +740,13 @@ export function createMarketplaceStore(
       set({ communityPages: kept })
     },
     async loadCommunityListing(id, refresh = false) {
-      const known = get().communityListings[id]
+      const { communityGeneration, communityListings } = get()
+      const known = communityListings[id]
       if (known && !refresh && (known.listing || !known.error)) return
-      const put = (state: CommunityListingState) =>
+      const put = (state: CommunityListingState) => {
+        if (get().communityGeneration !== communityGeneration) return
         set((s) => ({ communityListings: { ...s.communityListings, [id]: state } }))
+      }
       if (!known?.listing) put({ listing: null, error: null })
       try {
         put({ listing: await request('market.communityListing', { id }), error: null })

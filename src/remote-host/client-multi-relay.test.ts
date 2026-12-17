@@ -36,6 +36,14 @@ import { PairingCodes } from './pairing'
 import { RemoteServer, type AcceptVia, type ServerRegions } from './server'
 import { memoryPorts } from './testing/memory'
 
+const flags = vi.hoisted(() => ({ pro: true }))
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  get PRO_RELAY() {
+    return flags.pro
+  },
+}))
+
 const MAIN = 'https://relay.kettu.sh'
 const OFFICIAL_SG = 'https://sg-official.relay.kettu.sh'
 const COMMUNITY_HK = 'https://hk-comm.relay.kettu.sh'
@@ -441,6 +449,27 @@ describe('HostClient multi-relay priority routing, anti-flap failback, discovery
       },
     }
   }
+
+  it('skips the paid tier even when a paired host advertises it first', async ({
+    onTestFinished,
+  }) => {
+    flags.pro = false
+    onTestFinished(() => {
+      flags.pro = true
+    })
+    const env = await setupComboEnv({
+      order: ['official', 'community', `own:${OWN_A}`, `own:${OWN_B}`],
+    })
+    expect(env.client.setHostRelayRoute(env.knownHost.id, 'prefer:official')).toBe(false)
+    env.client.start()
+    await vi.waitFor(() => {
+      const status = env.client.list().find((h) => h.id === env.knownHost.id)
+      expect(status?.connection).toMatchObject({ state: 'online', relay: COMMUNITY_HK })
+    })
+    expect(
+      env.relays.relay(OFFICIAL_SG).sockets.some((socket) => socket.url.includes('/connect')),
+    ).toBe(false)
+  })
 
   it('connects on Tier 0 in priority mode, respects per-host prefer:* overrides, and enforces zero token leakage', async () => {
     const env = await setupComboEnv({

@@ -4,6 +4,7 @@
 // `data:` URL. Any failure strips the image silently without failing the card itself.
 
 import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
+import { CLIENT_NAME } from '@shared/yuyu/brand'
 import { iconDataUrl, iconSize, iconType } from '../plugins/icon'
 import { checkPluginNetworkTarget, isPublicHost, type BinaryHttpTransport } from './network'
 
@@ -178,7 +179,7 @@ export class CardImageProxy {
         const response = await activeTransport({
           url: current,
           headers: {
-            'user-agent': 'Kettu',
+            'user-agent': CLIENT_NAME, // yuyu: ours
             accept: 'image/webp,image/png,image/jpeg,*/*;q=0.5',
             'accept-encoding': 'identity',
           },

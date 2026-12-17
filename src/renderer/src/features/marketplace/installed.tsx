@@ -2,6 +2,7 @@
 // and agent-import notices, kind filter chips, grouped lists (Plugins, Skills, MCP servers,
 // Workflows), Built into Kettu last, and an empty state with starter suggestions.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
@@ -29,7 +30,7 @@ import {
   PROTOCOL_BRIDGE_PLUGIN_ID,
   type NativePluginRecord,
 } from '@shared/native-plugins'
-import { missingSettings, pluginState, type InstalledKettuPlugin } from '@shared/plugins'
+import { missingSettings, pluginState, type InstalledYuyuPlugin } from '@shared/plugins'
 import type { AgentId } from '@shared/thread'
 import { themeVariant, type InstalledTheme } from '@shared/themes'
 import type { WireWorkflowEntry } from '@shared/workflow'
@@ -132,6 +133,7 @@ import {
   workflowName,
   workflowState,
 } from './workflow-model'
+import { appName } from '@renderer/lib/yuyu-name'
 
 type InstalledKindFilter = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflows' | 'themes'
 
@@ -1109,7 +1111,7 @@ function HostInstalledView({
     const q = query.trim()
     const hasBuiltIn = scope.hostId === null
     if (!q) return (hasBuiltIn ? 1 : 0) + installedThemes.length
-    const builtInMatch = hasBuiltIn && matchesText(['Kettu'], q) ? 1 : 0
+    const builtInMatch = hasBuiltIn && matchesText([appName(), PRODUCT_NAME], q) ? 1 : 0
     return (
       builtInMatch +
       installedThemes.filter((item) =>
@@ -1294,7 +1296,8 @@ function HostInstalledView({
     (filter === 'all' || filter === 'mcp' || filter === 'skills') &&
     matchesText(
       [
-        'Kettu',
+        appName(),
+        PRODUCT_NAME,
         'MCP',
         'skills',
         builtInHeading,
@@ -1347,7 +1350,7 @@ function HostInstalledView({
           </div>
         </div>
 
-        {showBuiltIn && <BuiltIntoKettuSection summary={builtInSummary} />}
+        {showBuiltIn && <BuiltIntoYuyuSection summary={builtInSummary} />}
 
         {starterCards.length > 0 && (
           <section className="mx-sec">
@@ -1402,7 +1405,7 @@ function HostInstalledView({
               ? t('marketplace:multiHost.group.empty')
               : t('marketplace:multiHost.group.emptyKind')}
         </div>
-        {showBuiltIn && !hostAway && <BuiltIntoKettuSection summary={builtInSummary} pinHost />}
+        {showBuiltIn && !hostAway && <BuiltIntoYuyuSection summary={builtInSummary} pinHost />}
       </div>
     )
   }
@@ -1709,7 +1712,7 @@ function HostInstalledView({
         ))}
 
       {showBuiltIn && (!embeddedHost || !hostAway) && (
-        <BuiltIntoKettuSection summary={builtInSummary} pinHost={embeddedHost} />
+        <BuiltIntoYuyuSection summary={builtInSummary} pinHost={embeddedHost} />
       )}
 
       {reviewServer && (
@@ -1899,7 +1902,7 @@ function RemoteInstalledThemesSection({ themes }: { themes: readonly InstalledTh
 }
 
 /** Built-in Kettu MCP server and skills entry shown in Installed, including empty state. */
-function BuiltIntoKettuSection({
+function BuiltIntoYuyuSection({
   summary,
   pinHost = false,
 }: {
@@ -1922,7 +1925,7 @@ function BuiltIntoKettuSection({
           <BrandIcon size={40} icon="kettu" className="k-mkt-kettu-tile" />
           <button type="button" className="mx-row__btn" onClick={open}>
             <span className="mx-row__text">
-              <b>Kettu</b>
+              <b>{appName()}</b>
               <small>{summary}</small>
             </span>
           </button>
@@ -1930,7 +1933,7 @@ function BuiltIntoKettuSection({
             <button
               type="button"
               className="mx-row__chev-btn"
-              aria-label={t('mcp.openNamed', { name: 'Kettu' })}
+              aria-label={t('mcp.openNamed', { name: appName() })}
               onClick={open}
             >
               <Icon icon={ArrowRight01Icon} size={15} />
@@ -1949,7 +1952,7 @@ function InstalledPluginRow({
   isPublished,
   onPublish,
 }: {
-  plugin: InstalledKettuPlugin
+  plugin: InstalledYuyuPlugin
   pinHost?: boolean
   onReviewHeld: (pluginId: string) => void
   isPublished?: boolean

@@ -1,3 +1,4 @@
+import { appName } from '@renderer/lib/yuyu-name'
 import {
   useEffect,
   useRef,
@@ -138,7 +139,7 @@ function itemEntry(item: UpdateItem, current: string | undefined): StackEntry {
   return {
     key: 'kettu',
     agentId: null,
-    name: 'Kettu',
+    name: appName(),
     versions: from ? `${from} → ${notice.version}` : notice.version,
   }
 }

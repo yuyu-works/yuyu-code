@@ -5,6 +5,7 @@
 // user asks, which the same gateway runs.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import { PRODUCT_NAME, withoutProductName } from '@shared/yuyu/brand-text' // yuyu: ours
 
 /**
  * How Kettu's server lists its tools to an agent: `all` for one that declares MCP tools only as
@@ -217,7 +218,7 @@ export function findTools(query: unknown, tools: readonly Findable[]): CallToolR
     .split(/[\s_-]+/)
     .filter(Boolean)
   const found = tools.filter(({ tool }) => {
-    const text = `${tool.name} ${tool.description ?? ''}`.toLowerCase()
+    const text = `${tool.name} ${withoutProductName(tool.description ?? '')}`.toLowerCase() // yuyu: ours
     return words.every((word) => text.includes(word))
   })
   if (found.length === 0) {
@@ -287,8 +288,8 @@ export function unknownTool(name: string, tools: readonly Tool[]): CallToolResul
   const names = tools.map((tool) => tool.name).filter((tool) => tool !== GATEWAY_TOOL)
   const text =
     names.length === 0
-      ? `${name} is not a Kettu tool this session can use. This session has no Kettu tools enabled.`
-      : `${name} is not a Kettu tool this session can use. Its tools: ${names.join(', ')}.`
+      ? `${name} is not a ${PRODUCT_NAME} tool this session can use. This session has no ${PRODUCT_NAME} tools enabled.`
+      : `${name} is not a ${PRODUCT_NAME} tool this session can use. Its tools: ${names.join(', ')}.`
   return { content: [{ type: 'text', text }], isError: true }
 }
 

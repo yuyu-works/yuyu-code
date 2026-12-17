@@ -61,6 +61,7 @@ import {
 } from '@shared/thread'
 import {
   isPermissionScope,
+  type PermissionScope,
   isRunTrigger,
   isSchedule,
   isTimeLimit,
@@ -543,6 +544,8 @@ export interface SessionRecord {
    * session inherit the right ceiling even after an idle release or host restart.
    */
   permissionPolicy?: TaskPermissionPolicy
+  /** Scope-gated Bot work keeps the dispatch boundary even after closing or switching harness. */
+  botWorkScope?: PermissionScope
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
@@ -1859,6 +1862,9 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),
       ...(item.botModeChosen === true ? { botModeChosen: true as const } : {}),
       ...botTurnRestoreOf(item.botTurnRestore),
+      ...(item.origin === 'bot_work' && isPermissionScope(item.botWorkScope)
+        ? { botWorkScope: item.botWorkScope }
+        : {}),
       ...(isTaskPermissionPolicy(item.permissionPolicy)
         ? { permissionPolicy: item.permissionPolicy }
         : {}),

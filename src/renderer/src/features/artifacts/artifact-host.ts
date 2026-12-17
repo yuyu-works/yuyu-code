@@ -21,7 +21,8 @@ export function useArtifactShares(id: string): boolean {
   const hostId = artifactHost(id)
   const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
   const known = scope.useInfoStore((s) => (s.info ? s.info.sharing : null))
-  return (isWeb || hostId !== null ? known : true) === true
+  const hosted = scope.sharing.useSharingStore((s) => s.hostedIds.has(id))
+  return !hosted && (isWeb || hostId !== null ? known : true) === true
 }
 
 /**

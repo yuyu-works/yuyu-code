@@ -6,6 +6,7 @@ import path from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PAIRING_VERSION, pairingLink, type PairingDevice } from '@shared/remote/pairing'
+import { keyFingerprint } from '@shared/yuyu/key-fingerprint'
 import { HELP, parseCommand } from './args'
 import {
   connectControl,
@@ -153,18 +154,15 @@ describe('kettu pair 与 direct port 的 -y/--yes 参数解析', () => {
   it('拒绝其他命令传入 -y/--yes 以及重复或带值写法，并更新帮助文案', () => {
     expect(parseCommand(['status', '-y'])).toEqual({
       kind: 'usage',
-      message:
-        "'-y' is only for kettu pair, kettu direct port, kettu restart, kettu update and kettu sync reset",
+      message: "'-y' is only for kettu pair, kettu direct port, kettu restart and kettu update",
     })
     expect(parseCommand(['direct', '--yes'])).toEqual({
       kind: 'usage',
-      message:
-        "'--yes' is only for kettu pair, kettu direct port, kettu restart, kettu update and kettu sync reset",
+      message: "'--yes' is only for kettu pair, kettu direct port, kettu restart and kettu update",
     })
     expect(parseCommand(['requests', '--watch', '--yes'])).toEqual({
       kind: 'usage',
-      message:
-        "'--yes' is only for kettu pair, kettu direct port, kettu restart, kettu update and kettu sync reset",
+      message: "'--yes' is only for kettu pair, kettu direct port, kettu restart and kettu update",
     })
     expect(parseCommand(['pair', '--yes=true']).kind).toBe('usage')
     expect(parseCommand(['pair', '-y', '--yes']).kind).toBe('usage')
@@ -257,6 +255,10 @@ describe('pairDevice 非交互 --yes 模式与二维码保留', () => {
     // 非 TTY 环境下依然保留终端二维码、8 位短码与配对链接，且不使用 ANSI 清行刷屏。
     expect(output).toContain(terminalQr(link))
     expect(output).toContain('ABCD-EFGH')
+    // The phone shows this key's fingerprint too, from its own reading of the link.
+    expect(output).toContain(
+      `Key fingerprint: ${await keyFingerprint(new Uint8Array(32).fill(7))}\n`,
+    )
     expect(output).toContain(link)
     expect(output).toContain('Auto-approve is on (--yes)')
     expect(output).not.toContain('\r\x1b[2K')

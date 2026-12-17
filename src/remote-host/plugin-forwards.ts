@@ -18,6 +18,7 @@ import {
 } from '@shared/remote/user-forwards'
 import type { LogFn } from '../agent-host/storage'
 import type { OpenDataStreamOptions } from './data-lane'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 const LOOPBACK_V4 = '127.0.0.1'
 
@@ -265,7 +266,7 @@ export class PluginForwardsManager {
       if (this.options.isBlockedLocalPort?.(requestedLocalPort)) {
         throw new PortRequestError({
           code: 'forbidden',
-          message: `Local port ${requestedLocalPort} is reserved by Kettu`,
+          message: `Local port ${requestedLocalPort} is reserved by ${PRODUCT_NAME}`,
         })
       }
     }

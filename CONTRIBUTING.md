@@ -1,80 +1,32 @@
-# Contributing to Kettu
+# Contributing to Yuyu Code
 
-[简体中文](./CONTRIBUTING.zh-CN.md)
-
-Thanks for helping shape Kettu.
+Thanks for helping shape Yuyu Code.
 
 ## How to contribute
 
-Starting with v0.2, Kettu welcomes community pull requests alongside bug reports and feature ideas. Every pull request is reviewed and approved by the maintainer (`@Amigoer`) before merge.
+Yuyu Code takes issues from outside, not code: fixes and features are written by the project, and pull requests are opened by collaborators only. The code is under the [AGPL-3.0](./LICENSE) with the [additional permission](./LICENSE-EXCEPTION) for affectUI, and a contribution comes under the same terms.
 
-- **Bugs and ideas**: open an issue through the [issue forms](https://github.com/KettuAI/Kettu/issues/new/choose), in any language. A screenshot helps.
-- **Security problems**: follow [SECURITY.md](./SECURITY.md); never post them in a public issue or pull request.
-- **Code of conduct**: all community spaces follow the [KettuAI Code of Conduct](https://github.com/KettuAI/.github/blob/main/CODE_OF_CONDUCT.md).
+- **Bugs and ideas**: open an issue through the [issue forms](https://github.com/yuyu-works/yuyu-code/issues/new/choose), in any language. A screenshot helps.
+- **Security problems**: follow [SECURITY.md](./SECURITY.md); never post them in a public issue.
 
-### What pull requests are welcome
-
-- **Bug fixes, cross-platform fixes (Windows / Linux / macOS), and documentation improvements**: welcome directly, linked to an issue when one exists.
-- **Features, UI changes, architecture changes, or new dependencies**: **open or join an issue first** (or claim an issue labeled `good first issue` / `help wanted`) and wait for maintainer confirmation before writing code. Large unaligned pull requests or broad unsolicited refactors may be closed without merge.
-
-### Pull request workflow
-
-1. Fork this repository and branch from **`dev`** (never from `main`).
-2. Keep changes focused on one issue and follow the engineering, UI stack, and security rules in [AGENTS.md](./AGENTS.md).
-3. Run the local checks before marking the PR ready for review:
-
-   ```bash
-   pnpm format:check
-   pnpm lint
-   pnpm typecheck
-   pnpm test
-   ```
-
-   For UI changes, verify both light and dark themes and attach screenshots in the PR description.
-
-4. Open a pull request targeting **`dev`** (never `main`; `main` only receives release promotions from `dev`). Use an English Conventional Commits 1.0.0 PR title (e.g. `fix(sidebar): keep pinned group collapsed on restart`) because squash merge turns it into the commit message.
-5. **Sign the CLA**: first-time contributors will receive a comment linking to the [KettuAI Contributor License Agreement (CLA)](https://github.com/KettuAI/.github/blob/main/CLA.md). Reply with the exact confirmation sentence shown in the comment to complete electronic signing once per repository.
-6. **Maintainer review**: external fork CI runs after maintainer approval, and every pull request requires approval from `@Amigoer` plus green required checks before squash merge into `dev`. Pushing new commits after approval dismisses the previous approval for re-review.
-
-### Review requirements (mandatory for community PRs)
-
-All community and third-party pull requests must be reviewed and approved by `@Amigoer` before merging into `dev` or `main`. To make end-to-end review fast and actionable, every pull request must include:
-
-1. **UI changes — Before & After comparison required**: attach clear **Before and After screenshots** (or a short screen recording), covering both light and dark themes where applicable. Pull requests that change UI without Before/After visual comparison cannot be reviewed.
-2. **Logic or behavior changes — explain how it works**: clearly describe the root cause or goal, **how the change is implemented**, key edge cases, and **how you verified the end-to-end result**.
-
-### AI-assisted contributions
-
-You are welcome to use Kettu or any coding assistant while working on a contribution, provided that:
-
-- You personally read, understand, and test every line of your diff before opening a pull request.
-- Unverified, noisy, or bulk-generated pull requests that ignore repository conventions will be closed.
-- Keep commit messages, PR descriptions, and code comments concise, factual, and free of tool-generated attribution trailers.
-
-### Licensing, dependencies, and trademarks
-
-- **License & CLA**: this repository is licensed under [AGPL-3.0](./LICENSE) with the [additional permission](./LICENSE-EXCEPTION) for affectUI (`packages/plugin-api` is under [MIT](./packages/plugin-api/LICENSE)). Contributors retain copyright to their work and grant the rights described in the [KettuAI CLA](https://github.com/KettuAI/.github/blob/main/CLA.md).
-- **Third-party code & dependencies**: never add a third-party dependency without maintainer approval in an issue first. Only permissive commercial-compatible licenses (MIT, Apache-2.0, BSD, ISC) are accepted for new dependencies or adapted code; never copy GPL/AGPL or unlicensed code from external projects. Do not modify files under `src/renderer/src/components/affect/` without checking `LICENSE-EXCEPTION`.
-- **Trademarks**: the Kettu name, logo, and official brand assets belong to KettuAI. Redistributed or modified builds must not impersonate official Kettu releases.
+Yuyu Code is based on [Kettu](https://github.com/KettuAI/Kettu). See the [Yuyu Code tools guide](./tools/yuyu/README.md) for the local relay, upstream sync and test packages.
 
 ## Run from source
 
-You need Node.js 22.13 or later and pnpm 10:
+Use Node.js 22.13 or later and pnpm 10 (see `packageManager` in `package.json`). Run these commands at the repository root. Allow install scripts so Electron and the native terminal module are ready.
 
-```bash
-pnpm install
+```sh
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-`pnpm dev` keeps its data in its own folder, `Kettu Dev`, so it never touches the sessions of an installed Kettu. To run several worktrees at once, give each one a folder of its own with `KETTU_USER_DATA`, such as `KETTU_USER_DATA=/tmp/kettu-feature-x pnpm dev`; a second run on the same folder quits.
+Development sessions live in `Yuyu Code Dev`, separate from an installed copy. For concurrent worktrees, give each run a distinct data directory and debugging port, for example `KETTU_USER_DATA=/tmp/yuyu-feature REMOTE_DEBUGGING_PORT=9223 pnpm dev` in a POSIX shell. The `KETTU_*` variable names are retained for compatibility.
 
-Debug mode, which an installed Kettu starts with `--debug`, starts in development with `KETTU_DEBUG=1 pnpm dev`, or `KETTU_DEBUG=<port>` for its DevTools port, since Electron hands `--debug` to Node.js there. A debug run opens the renderer's Chrome DevTools Protocol port and main's and every host's Node.js inspector on `127.0.0.1`, lists them in `debug-ports.json` in the logs folder and in Settings › Advanced, and shows a mark in the window's corner. `REMOTE_DEBUGGING_PORT` alone stays a plain development port, without the mark.
+For debugging use `KETTU_DEBUG=1 pnpm dev` or set `KETTU_DEBUG` to a port. The app lists local inspector ports in Settings → Advanced and in `debug-ports.json` in the logs folder.
 
 Development builds also list a **Fake agent**, which needs no account or network and plays scripted scenarios such as a long answer, a burst of tool calls or three approvals at once. Type `/` in its composer to see them; they are written in [`tools/fake-agent/scenarios.ts`](./tools/fake-agent/scenarios.ts).
 
 Computer use runs Cua Driver's `cua-driver` program, which is not an npm package: `pnpm fetch:cua-driver` downloads the pinned release for your platform into `resources/cua-driver/` and checks its SHA-256. Without it, Settings › Computer use says the build has no driver. The Fake agent's `/computer` scenario calls the `computer_*` tools, for trying the checks, cards and label without a model: calls separated by `;` run in turn, and `wait <ms>` holds the turn between them, such as `/computer computer_get_window_state {"pid": 123, "window_id": 4} ; wait 20000`. Turn computer use off in Settings to see the setup card.
-
-On macOS the Dynamic Island runs a native helper, which `node native/island/build.mjs out/helpers` builds where a development run looks for it; without it, Settings › Notifications says the build has none and notifications show as before. `KETTU_ISLAND_DEBUG=log pnpm dev` has the helper log every row and request it receives; [its README](./native/island/README.md) lists the other development options.
 
 | Command                                               | What it does                                         |
 | ----------------------------------------------------- | ---------------------------------------------------- |
@@ -88,25 +40,35 @@ On macOS the Dynamic Island runs a native helper, which `node native/island/buil
 
 Packaging on macOS also needs Xcode 26 or later, whose `actool` compiles the app icon.
 
-`pnpm build` also builds the daemon into `out/daemon/`: the `kettu` CLI and the hosts it runs under Node.js, without Electron. Give it a data folder of its own and run it in the foreground, such as `KETTU_DAEMON_DATA=/tmp/kettu-daemon node out/daemon/main.cjs run`; `status` with the same folder asks the running daemon, `direct` shows the port and the addresses devices connect to directly, which `direct port`, `direct add` and `direct remove` change, `terminal` says whether devices may use the terminal, which `terminal on` and `terminal off` change, and `KETTU_FAKE_AGENT=tools/fake-agent/main.ts` adds the Fake agent. `kettu service install` sets up a real system service, so never run it on a contributor's computer.
+### Private Mac builds
 
-It builds the web client into `out/web/` as well, which the app and the daemon serve on the direct port while remote access is on: a browser pairs from the link in Settings › Remote access › Add device › Browser or from `kettu pair`. `pnpm dev:web` serves it with hot reload; `KETTU_WEB_HOST=http://localhost:<direct port> pnpm dev:web` passes its channel on to a running host.
+For a private Mac test build, choose **updates** → `off` in Package or pass `MAIN_VITE_UPDATE_MODE=off` to the process compiling the app. The setting applies to every user of that build. It stops only this app's own release checks, downloads and installation, including requests from paired clients and pending updates after a move. Other computers, settings sync, session recovery, plugins, CLI tools and pairing keep their usual behavior. Older controllers may show inaccurate guidance.
 
-The hosted web client is the same page built with `--mode hosted`: it signs in to a Kettu account as the OAuth client `kettu-web` and reaches its hosts through the Kettu relay, from any network. `pnpm build:web:hosted` builds it into `out/web-hosted/`, which a release ships as `kettu-web.tar.gz` with `kettu-web-sha256sums.txt`, and `pnpm dev:web:hosted` serves it with hot reload. `KETTU_ACCOUNT_URL` and `KETTU_RELAY_URL`, set when it is built or served, point it at local copies of the account service and the relay, which need its origin as the web client's; a host signed in to the same account with `KETTU_RELAY_URL` set the same way pairs with it from Add device.
+Package defaults to leaving the variable unset. Only Mac targets accept the other choices, `off` and `install`. Local builds also accept `link`. Spelling must be exact. Any mention of `MAIN_VITE_UPDATE_MODE` in a project-root `.env*` file fails the build. Set the variable again for every rebuild. Signing and verification requirements are unchanged.
 
-Settings › Account and `kettu login` sign in to a Kettu account on `https://www.kettu.sh`, whose pages and `/api/` speak OAuth 2.0 for native apps: the app through the system browser and a loopback redirect, the daemon with a device code. `KETTU_ACCOUNT_URL` points either at another copy of the site and its API, such as `KETTU_ACCOUNT_URL=http://localhost:4321` for one running locally.
+Run on macOS with the locked dependencies installed. These commands stop at compiled output.
 
-A host signed in to a Kettu account notifies its paired iOS devices that ask for it through the push gateway at `https://push.kettu.sh`: each notification is sealed to the device's key and the request signed with the host's, as `src/shared/remote/push.ts` describes. `KETTU_PUSH_URL` points the app or the daemon at another gateway, such as one running locally.
+```sh
+pnpm test src/main/yuyu/build-policy.test.ts src/main/remote-update-flow.test.ts
+MAIN_VITE_UPDATE_MODE=off pnpm build
+cat out/main/build-info.json
+```
 
-After `pnpm build`, `node tools/daemon/package.mjs --out dist/daemon` packages the daemon for this computer as a release does: the pinned Node.js, the daemon, the web client, node-pty as this checkout built it, and `bin/kettu`; `--node <folder>` takes an unpacked Node.js release instead of downloading it. `tools/daemon/install.sh`, which `https://kettu.sh/install` serves, installs a release's package from `https://download.kettu.sh`, or from GitHub's releases when that fails. `KETTU_RELEASES_URL` points it at one other place laid out as GitHub's releases instead, such as a `file://` folder whose `download/v<version>/` holds the package and `kettu-daemon-sha256sums.txt`, for `HOME=<folder> sh tools/daemon/install.sh --version <version> --no-service`; `kettu update` reads the same variable, from a server laid out that way. It and the desktop app's install over SSH check the release key's signatures of `install.sh` and `kettu-daemon-sha256sums.txt`, the `.sig` files a release uploads beside them, and hand the script the verified checksums in `KETTU_CHECKSUMS`, which it then uses in place of downloading them, so such a server needs those files too; run directly, the script trusts the checksums it downloads.
+Check `version` against `package.json`, `commit` against `git rev-parse HEAD` (or `null` outside Git) and `updateMode` against `off`. Repeat with `install` and with the variable unset (Mac default `link`). Check the same metadata in the final app's `Contents/Resources/app.asar` before signing.
 
-`tools/daemon/Dockerfile` builds the daemon's image from a published release's package, checked against its checksums: `docker build --build-arg VERSION=<version> -f tools/daemon/Dockerfile tools/daemon`, with `--build-arg RELEASES_URL=<place>` for a place other than GitHub's releases. `.github/workflows/docker.yml` does it when a release is published, for amd64 and arm64, runs the daemon in the amd64 image before pushing anything, and pushes to `ghcr.io/kettuai/kettu` as `<version>`, `<major>.<minor>` and, for the newest release, `latest`; run it by hand with a version to publish an earlier release again. The image sets `KETTU_DIRECT_PORT=4567`, which the daemon applies to its direct connections at every start; the daemon picks a random port otherwise.
+### Daemon and web client
 
-What is planned next is in the [roadmap](./ROADMAP.md).
+`pnpm build` also writes the `yuyu` CLI to `out/daemon/main.cjs` and the direct web client to `out/web/`. Follow the [foreground daemon example](./tools/yuyu/README.md#daemon) to test in a temporary data directory. Avoid `yuyu service install` during development because it registers a persistent background service.
 
-## Pull request checks
+With remote access enabled, use Settings → Remote access → Add device → Browser or `yuyu pair` for a pairing link. For hot reload, set `KETTU_WEB_HOST` to your own host's direct HTTP origin when running `pnpm dev:web`.
 
-Every pull request must follow the Git and engineering conventions in [AGENTS.md](./AGENTS.md#conventions), target `dev`, pass CI, pass CLA verification, and receive maintainer review before leaving draft or merging:
+### Accounts and notifications
+
+Use **Fake agent** for local sessions without an account. Settings → Account and `yuyu login` use Yuyu Code sign-in. The hosted web client and push notifications for paired iOS devices depend on hosted services. Building the desktop app does not provision those services. For relay testing without an account, use the [local relay](./tools/yuyu/README.md#optional-local-relay).
+
+## Project work
+
+For the project's collaborators and their coding agents. Every change goes through an issue and a pull request, named and described as the Git conventions in [AGENTS.md](./AGENTS.md#conventions) say. Before a pull request leaves draft, make sure these pass:
 
 ```bash
 pnpm format:check
@@ -114,6 +76,8 @@ pnpm lint
 pnpm typecheck
 pnpm test
 ```
+
+Run `pnpm build` after changing configuration, the main process or preload. Finish with `node tools/yuyu/check-leaks.mjs`. Target `main` and include the checks you ran in the pull request.
 
 ## UI stack
 

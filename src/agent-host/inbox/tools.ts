@@ -28,6 +28,7 @@ import {
   type AgentInboxRenderKind,
 } from '@shared/agent-inbox'
 import type { Platform } from '@shared/platform'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { readSource, SourceError } from '../artifacts/sources'
 import type { Caller } from '../artifacts/tools'
 import { detectImageMime, probeImageSize, type DecisionRenderedPng } from '../decision/tools'
@@ -360,7 +361,7 @@ export class InboxTools {
 
     return reply(
       `Posted "${posted.title}" to Overview (${posted.id}). ` +
-        'Continue your turn; Kettu will notify this session if the user replies or changes the choice.',
+        `Continue your turn; ${PRODUCT_NAME} will notify this session if the user replies or changes the choice.`,
       { id: posted.id, status: posted.status },
     )
   }

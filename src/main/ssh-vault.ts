@@ -53,7 +53,7 @@ import {
 import {
   formatKnownHostsHostPattern,
   sshKnownHostsFile,
-  upsertKettuKnownHost,
+  upsertYuyuKnownHost,
 } from './ssh-known-hosts'
 import { inspectLocalSshKeyFile, sshKeyFileErrorMessage } from './ssh-key-file'
 import {
@@ -61,6 +61,7 @@ import {
   parseSshPublicKeyFilter,
   type SshSecretsStore,
 } from './ssh-secrets'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 const VERSION = 1
 const MAX_NOTE_CHARS = 240
@@ -274,7 +275,7 @@ export class SshVault {
     if (read.kind === 'ok') {
       const version = (read.value as { version?: unknown } | null)?.version
       if (typeof version === 'number' && version > VERSION) {
-        throw new Error('ssh-servers.json is from a newer version of Kettu.')
+        throw new Error(`ssh-servers.json is from a newer version of ${PRODUCT_NAME}.`)
       }
       const parsed = parseVaultFile(read.value)
       if (parsed) {
@@ -740,7 +741,7 @@ export class SshVault {
             `Cannot trust host key for "${server.alias}": public key payload is missing. Check the server again first.`,
           )
         }
-        const saved = await upsertKettuKnownHost(this.knownHostsFile, {
+        const saved = await upsertYuyuKnownHost(this.knownHostsFile, {
           hostPattern,
           algorithm: entry.algorithm,
           publicKeyBase64,

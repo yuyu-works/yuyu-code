@@ -26,6 +26,7 @@ import {
   type TokenSet,
 } from '@shared/account-api'
 import { encodeRelayBytes, parseAccountRelayGroups, type RelayGroup } from '@shared/remote/relay'
+import { sitePrefix } from '@shared/yuyu/brand'
 import { HOSTED_STORE, run } from '../storage'
 
 const RECORD = 'account'
@@ -504,7 +505,7 @@ export class HostedAccount {
   }
 
   private page(path: string): string {
-    return `${this.options.accountUrl}${this.options.locale() === 'zh-CN' ? '/zh-CN' : ''}${path}`
+    return `${this.options.accountUrl}${sitePrefix(this.options.locale())}${path}`
   }
 
   private emit(): void {

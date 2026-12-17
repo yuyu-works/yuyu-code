@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Copy01Icon, InformationCircleIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { CLI_NAME } from '@shared/yuyu/brand'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
@@ -14,7 +15,7 @@ export interface CliGuideCommand {
 
 /**
  * Card footer shown in read-only remote access states: explains why controls are locked and, for
- * headless daemons, provides one-click copyable `kettu` CLI commands.
+ * headless daemons, provides one-click copyable `yuyu` CLI commands.
  */
 export function RemoteCliGuide({
   summary,
@@ -81,8 +82,10 @@ export function DevicesCliGuide({ embedded = false }: { embedded?: boolean }) {
   const onHost = useHostContext()
   const hostName = onHost.host ?? ''
   const commands: CliGuideCommand[] = [
-    { command: 'kettu pair', label: t('remote.cliGuide.cmdPair') },
-    ...(isWeb ? [{ command: 'kettu web-admin on', label: t('remote.cliGuide.cmdWebAdmin') }] : []),
+    { command: `${CLI_NAME} pair`, label: t('remote.cliGuide.cmdPair') },
+    ...(isWeb
+      ? [{ command: `${CLI_NAME} web-admin on`, label: t('remote.cliGuide.cmdWebAdmin') }]
+      : []),
   ]
   const summary = t(
     isWeb

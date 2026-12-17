@@ -1,6 +1,7 @@
-// Native Messaging stdio bridge for the Kettu Browser Connector extension (sh.kettu.browser).
-// Speaks Chrome's 4-byte little-endian length-prefixed framing on stdin/stdout and relays frames
-// verbatim over Kettu desktop's local IPC endpoint. Standard library only.
+// Native Messaging stdio bridge for the Yuyu Code Browser Connector extension
+// (com.anzhiyu.yuyucode.browser). Speaks Chrome's 4-byte little-endian length-prefixed framing on
+// stdin/stdout and relays frames verbatim over Yuyu Code desktop's local IPC endpoint. Standard
+// library only. Its folders are Yuyu Code's, never Kettu's, so it cannot reach Kettu's desktop.
 
 mod browser_identity;
 
@@ -50,14 +51,14 @@ impl Endpoint {
     }
 }
 
-/// Stable per-user directory where Kettu copies this binary and writes `browser-host.txt`.
+/// Stable per-user directory where Yuyu Code copies this binary and writes `browser-host.txt`.
 fn default_host_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         let home = env::var_os("HOME").map(PathBuf::from)?;
         return Some(
             home.join("Library")
                 .join("Application Support")
-                .join("Kettu")
+                .join("Yuyu Code")
                 .join("native-host"),
         );
     }
@@ -65,7 +66,7 @@ fn default_host_dir() -> Option<PathBuf> {
         let local = env::var_os("LOCALAPPDATA")
             .or_else(|| env::var_os("APPDATA"))
             .map(PathBuf::from)?;
-        return Some(local.join("Kettu").join("native-host"));
+        return Some(local.join("Yuyu Code").join("native-host"));
     }
     let data = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -75,14 +76,14 @@ fn default_host_dir() -> Option<PathBuf> {
                 .map(PathBuf::from)
                 .map(|home| home.join(".local").join("share"))
         })?;
-    Some(data.join("kettu").join("native-host"))
+    Some(data.join("yuyu-code").join("native-host"))
 }
 
 #[cfg(unix)]
 fn default_unix_socket() -> Option<PathBuf> {
     env::var_os("HOME")
         .map(PathBuf::from)
-        .map(|home| home.join(".kettu").join("browser.sock"))
+        .map(|home| home.join(".yuyu").join("browser.sock"))
 }
 
 #[cfg(unix)]
@@ -184,7 +185,7 @@ fn resolve_endpoint() -> Result<Endpoint, (String, String)> {
 
     Err((
         "local-ipc".to_string(),
-        "Kettu desktop is not running".to_string(),
+        "Yuyu Code desktop is not running".to_string(),
     ))
 }
 
@@ -303,8 +304,8 @@ where
             // Kettu 服务端先断开连接时，主线程可能仍阻塞在 stdin.read_exact() 上：
             // 立即写入 host_offline 并退出进程，让扩展触发 onDisconnect 并释放 Windows 文件锁。
             let reason = match sock_res {
-                Ok(()) => "Kettu desktop closed the IPC connection".to_string(),
-                Err(err) => format!("Kettu desktop IPC connection closed: {err}"),
+                Ok(()) => "Yuyu Code desktop closed the IPC connection".to_string(),
+                Err(err) => format!("Yuyu Code desktop IPC connection closed: {err}"),
             };
             emit_offline(&label, &reason);
             std::process::exit(0);
@@ -319,7 +320,7 @@ where
 
     if claimed {
         if let Err(err) = stdin_res {
-            return Err(format!("Kettu desktop IPC connection closed: {err}"));
+            return Err(format!("Yuyu Code desktop IPC connection closed: {err}"));
         }
     }
     Ok(())
@@ -333,7 +334,7 @@ fn run_tcp(
 ) -> Result<(), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut writer_stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-        .map_err(|err| format!("cannot connect to Kettu desktop: {err}"))?;
+        .map_err(|err| format!("cannot connect to Yuyu Code desktop: {err}"))?;
     let _ = writer_stream.set_nodelay(true);
 
     // 首帧携带 token 完成本地桥接进程向 Kettu 桌面端的鉴权握手。
@@ -370,7 +371,7 @@ fn run_unix(
     host_browser: HostBrowserDetection,
 ) -> Result<(), String> {
     let mut writer_stream = UnixStream::connect(path)
-        .map_err(|err| format!("cannot connect to Kettu desktop: {err}"))?;
+        .map_err(|err| format!("cannot connect to Yuyu Code desktop: {err}"))?;
 
     // 上报本地规范化后的宿主浏览器枚举标识（向后兼容旧版桌面端，不包含本机路径）。
     let host_info = build_host_info_frame(host_browser);

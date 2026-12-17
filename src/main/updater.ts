@@ -4,6 +4,8 @@ import { dirname, join, resolve } from 'node:path'
 import { app, autoUpdater as squirrel, BrowserWindow, dialog, shell } from 'electron'
 import type { AppUpdater, CancellationToken, ProgressInfo, UpdateFileInfo } from 'electron-updater'
 import { parse as parseYaml } from 'yaml'
+import { buildUpdateDisabled as disabledEn } from '@shared/locales/en/updates.json'
+import { buildUpdateDisabled as disabledZh } from '@shared/locales/zh-CN/updates.json'
 import type { Platform } from '@shared/platform'
 import type { SettingsFile } from '@shared/settings'
 import {
@@ -34,8 +36,9 @@ import {
 } from '@shared/updates'
 import type { AppStateStore } from './app-state'
 import { loadAutoUpdater } from './auto-updater'
+import { appUpdatesDisabled } from './yuyu/update-policy'
 import { broadcast } from './events'
-import { t } from './i18n'
+import { locale, t } from './i18n'
 import { createLogger } from './log'
 import { sessionProxy } from './proxy'
 import type { QuitRequestOptions, UpdateRestartPrepareResult } from './quit'
@@ -392,6 +395,7 @@ export interface UpdaterDeps {
  */
 export class Updater {
   private status: UpdateStatus
+  readonly buildBlock: { kind: 'off'; reason: 'unsupported'; message: string } | null
   private readonly mode: UpdateMode
   private readonly platform: Platform
   private readonly arch: string
@@ -510,19 +514,28 @@ export class Updater {
       log,
     })
     this.mode = updateMode(this.platform, import.meta.env.MAIN_VITE_UPDATE_MODE)
+    // All local callers share this state, including requests from paired devices.
+    this.buildBlock = appUpdatesDisabled(this.platform)
+      ? {
+          kind: 'off',
+          reason: 'unsupported',
+          message: locale() === 'zh-CN' ? disabledZh : disabledEn,
+        }
+      : null
     this.status = this.compose({
-      state: offReason(app.isPackaged, this.platform, process.env) ?? {
-        kind: 'idle',
-        checkedAt: null,
-      },
+      state: this.buildBlock ??
+        offReason(app.isPackaged, this.platform, process.env) ?? {
+          kind: 'idle',
+          checkedAt: null,
+        },
       mode: this.mode,
       readOnly: false,
       current,
-      updatedFrom: updatedFrom(lastRunVersion, current),
+      updatedFrom: this.buildBlock ? null : updatedFrom(lastRunVersion, current),
       dismissed: dismissedUpdate,
       restartWhenIdle: null,
     })
-    this.afterMove = updateAfterMove
+    this.afterMove = this.buildBlock ? null : updateAfterMove
     deps.appState.update({ lastRunVersion: current, updateAfterMove: null })
     this.located = this.locate()
   }
@@ -600,6 +613,7 @@ export class Updater {
   private beginDownload(initiator: UpdateInitiator): { run: Promise<void> | null } {
     const off = this.status.state
     if (off.kind === 'off') {
+      if (this.buildBlock) throw new Error(this.buildBlock.message)
       throw new Error(
         off.reason === 'development' ? t('updater.offDevelopment') : t('updater.offPackageManager'),
       )
@@ -731,7 +745,8 @@ export class Updater {
   }
 
   restart(initiator: UpdateInitiator = LOCAL_UPDATE_INITIATOR): UpdateStatus {
-    if (this.status.state.kind !== 'ready') throw new Error(t('updater.nothingReady'))
+    if (this.status.state.kind !== 'ready')
+      throw new Error(this.buildBlock?.message ?? t('updater.nothingReady'))
     if (this.confirmation || this.hostConfirmation || this.restartingPhase) {
       return this.status
     }
@@ -888,6 +903,7 @@ export class Updater {
     initiator: UpdateInitiator
     onInstallerLaunched?: () => void
   }): Promise<UpdateRestartPrepareResult> {
+    if (this.buildBlock) return 'aborted'
     this.acceptedPhase = false
     this.confirmation = null
     this.stopWaiting(false)
@@ -1060,7 +1076,8 @@ export class Updater {
 
   /** Restart now, from the update dialog, which already showed the work it stops. */
   restartConfirmed(): void {
-    if (this.status.state.kind !== 'ready') throw new Error(t('updater.nothingReady'))
+    if (this.status.state.kind !== 'ready')
+      throw new Error(this.buildBlock?.message ?? t('updater.nothingReady'))
     this.stopWaiting(false)
     this.activeRequestId = randomUUID()
     this.activeInitiator = LOCAL_UPDATE_INITIATOR
@@ -1079,7 +1096,8 @@ export class Updater {
     requestId?: string,
     initialBusy?: UpdateBusySummary,
   ): Promise<void> {
-    if (this.status.state.kind !== 'ready') throw new Error(t('updater.nothingReady'))
+    if (this.status.state.kind !== 'ready')
+      throw new Error(this.buildBlock?.message ?? t('updater.nothingReady'))
     if (requestId && this.cancelledWhenIdleRequestId === requestId) {
       this.cancelledWhenIdleRequestId = null
       return
@@ -1267,6 +1285,7 @@ export class Updater {
     rawVersion: unknown,
     options?: ReleaseNotesRequestOptions,
   ): Promise<ReleaseNotes> {
+    if (this.buildBlock) throw new Error(this.buildBlock.message)
     const version = normalizeReleaseVersion(rawVersion)
     if (!version) throw new Error(t('updater.invalidVersion'))
 
@@ -1297,6 +1316,7 @@ export class Updater {
     rawVersion: unknown,
     options: ReleaseHighlightRequestOptions,
   ): Promise<string | null> {
+    if (this.buildBlock) return Promise.resolve(null)
     return this.releaseNotesHighlightLoader.load(rawVersion, options)
   }
 
@@ -1310,6 +1330,7 @@ export class Updater {
     rawToVersion: unknown,
     options?: ReleaseNotesRangeRequestOptions,
   ): Promise<ReleaseNotesRange> {
+    if (this.buildBlock) throw new Error(this.buildBlock.message)
     const toVersion = normalizeReleaseVersion(rawToVersion)
     if (!toVersion) throw new Error(t('updater.invalidVersion'))
 
@@ -2033,6 +2054,7 @@ export class Updater {
 
   /** The last step of a restart to update, after the hosts stopped and files were flushed. */
   async installNow(): Promise<void> {
+    if (this.buildBlock) return
     if (this.shuttingDown) {
       log.info('System shutdown: skipping update install')
       await this.deps.clearUpdateResume?.()
@@ -2425,6 +2447,7 @@ export class Updater {
   }
 
   private load(): Promise<AppUpdater> {
+    if (this.buildBlock) return Promise.reject(new Error(this.buildBlock.message))
     this.updater ??= Promise.all([loadAutoUpdater(), import('./update-provider')]).then(
       async ([{ autoUpdater, CancellationToken, Provider }, { sourcesProvider }]) => {
         // Automatic downloads depend on where the app runs.

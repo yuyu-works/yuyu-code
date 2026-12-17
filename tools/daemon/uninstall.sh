@@ -1,15 +1,15 @@
 #!/bin/sh
-# Uninstalls the Kettu daemon that the install script installed for this user, without root. Kettu
-# runs it over SSH in `sh -s`, so it works whatever version is installed:
+# Uninstalls the Yuyu Code daemon that the install script installed for this user, without root.
+# Yuyu Code runs it over SSH in `sh -s`, so it works whatever version is installed:
 #
-#   1. stops and removes the service with the installed `kettu service uninstall`;
-#   2. deletes ~/.local/bin/kettu, when it links into ~/.local/share/kettu/versions, and that
+#   1. stops and removes the service with the installed `yuyu service uninstall`;
+#   2. deletes ~/.local/bin/yuyu, when it links into ~/.local/share/yuyu-code/versions, and that
 #      versions folder;
 #   3. with --data, deletes the daemon's data and log folders too, as the daemon names them: its
 #      sessions, settings and identity.
 #
-# Agents' own sign-ins, such as ~/.claude, and projects are never touched. A kettu that the install
-# script did not install is left alone, and so is everything else then.
+# Agents' own sign-ins, such as ~/.claude, and projects are never touched. A yuyu that the install
+# script did not install is left alone, and so is everything else then, as is Kettu's daemon.
 set -eu
 
 mark=kettu-uninstall
@@ -17,16 +17,16 @@ data=0
 
 say() { printf '%s\n' "$*"; }
 fail() {
-  printf 'kettu uninstall: %s\n' "$*" >&2
+  printf 'yuyu uninstall: %s\n' "$*" >&2
   exit 1
 }
 # The daemon trims these variables before it reads them.
 trimmed() { printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
 foreign() {
   printf '%s foreign %s\n' "$mark" "$1"
-  fail "$1 was not installed by Kettu's install script, so it is left as it is; nothing was removed"
+  fail "$1 was not installed by Yuyu Code's install script, so it is left as it is; nothing was removed"
 }
-# Deletes a folder of Kettu's, never the home folder or one named in a roundabout way.
+# Deletes a folder of Yuyu Code's, never the home folder or one named in a roundabout way.
 remove() {
   case $1 in
     '' | / | "$HOME" | "$HOME"/ | */../* | */.. | */./* | */.) fail "Refusing to delete $1" ;;
@@ -60,20 +60,20 @@ case $share in
   /*) ;;
   *) share=$HOME/.local/share ;;
 esac
-versions=$share/kettu/versions
-link=$HOME/.local/bin/kettu
+versions=$share/yuyu-code/versions
+link=$HOME/.local/bin/yuyu
 
 kettu=''
 if [ -L "$link" ]; then
   target=$(readlink "$link")
   case $target in
-    "$versions"/*/bin/kettu) kettu=$target ;;
+    "$versions"/*/bin/yuyu) kettu=$target ;;
     *) foreign "$link" ;;
   esac
   [ -x "$kettu" ] || fail "$link links to $kettu, which is missing; nothing was removed"
 elif [ -e "$link" ]; then
   foreign "$link"
-elif other=$(command -v kettu 2> /dev/null) && [ -n "$other" ]; then
+elif other=$(command -v yuyu 2> /dev/null) && [ -n "$other" ]; then
   foreign "$other"
 fi
 
@@ -94,10 +94,10 @@ if [ -n "$kettu" ]; then
   # 卸载前尽力登出账号以归还设备额度；离线或未登录时不阻断卸载流程。
   "$kettu" logout > /dev/null 2>&1 || true
   "$kettu" service uninstall || fail 'Could not remove the service; nothing else was removed'
-  # A daemon run by hand, as with kettu run, would keep running from the files deleted next.
+  # A daemon run by hand, as with yuyu run, would keep running from the files deleted next.
   if "$kettu" status > /dev/null 2>&1; then
     printf '%s running\n' "$mark"
-    fail 'A Kettu daemon still runs here outside its service, as kettu run does; stop it and try again. Only the service was removed'
+    fail 'A Yuyu Code daemon still runs here outside its service, as yuyu run does; stop it and try again. Only the service was removed'
   fi
   rm -f "$link"
   say "Deleted $link"
@@ -114,8 +114,8 @@ if [ "$data" = 1 ]; then
     esac
     logs=$folder/logs
   elif [ "$(uname -s)" = Darwin ]; then
-    folder="$HOME/Library/Application Support/Kettu Daemon"
-    logs="$HOME/Library/Logs/Kettu Daemon"
+    folder="$HOME/Library/Application Support/Yuyu Code Daemon"
+    logs="$HOME/Library/Logs/Yuyu Code Daemon"
   else
     xdg=$(trimmed "${XDG_DATA_HOME:-}")
     case $xdg in
@@ -127,8 +127,8 @@ if [ "$data" = 1 ]; then
       /*) ;;
       *) state=$HOME/.local/state ;;
     esac
-    folder=$xdg/kettu
-    logs=$state/kettu/logs
+    folder=$xdg/yuyu-code
+    logs=$state/yuyu-code/logs
   fi
   remove "$folder"
   remove "$logs"

@@ -67,6 +67,9 @@ import type {
   RemoteOffer,
 } from './remote/discovery'
 import type {
+  AddConfirmation,
+  AddDecision,
+  ReapprovalDecision,
   HostPairingState,
   HostPairStart,
   HostRelayRoute,
@@ -722,7 +725,10 @@ export interface IpcInvokeContract {
     args: [link: string, expiresAt: number]
     result: ShortPairingCode | null
   }
-  'remote:short-code-redeem': { args: [code: string]; result: RedeemShortPairingResult }
+  'remote:short-code-redeem': {
+    args: [code: string]
+    result: RedeemShortPairingResult & { redemptionId?: string }
+  }
   'remote:short-code-revoke': { args: [code: string]; result: void }
   // The discovery request the owner is asked about now, for a window that opens after it came.
   'remote:discovery-pending': { args: []; result: DiscoveryRequestEvent | null }
@@ -831,6 +837,13 @@ export interface IpcInvokeContract {
   'config-sync:restore-snapshot': { args: [snapshotId: string]; result: ConfigSyncState }
   'config-sync:reset-cloud-vault': { args: []; result: ConfigSyncState }
   'hosts:status': { args: []; result: HostsStatus }
+  'hosts:answer-add': { args: [answer: AddDecision]; result: boolean }
+  'hosts:answer-reapproval': { args: [answer: ReapprovalDecision]; result: boolean }
+  'hosts:pair-redeemed': {
+    args: [link: string, hostId: string | null, redemptionId: string]
+    result: HostPairStart
+  }
+  'hosts:add-ssh-queued': { args: [address: SshAddress]; result: HostPairStart }
   // Pairs with the host of a pasted link, its progress as `hosts:pairing` under the id.
   // When `hostId` is given, only a link for that host is accepted, updating its relay and addresses.
   'hosts:pair': { args: [link: string, hostId: string | null]; result: HostPairStart }
@@ -1145,6 +1158,7 @@ export interface IpcEventContract {
   'remote:offer': RemoteOffer | null
   'hosts:changed': HostsStatus
   /** Sent only to the page that pasted the link. */
+  'hosts:confirm-add': AddConfirmation
   'hosts:pairing': HostPairingEvent
   'browser:state': BrowserState
   /** Updated external browser state (tabs, connection, control, private count) for a session. */
@@ -1257,7 +1271,7 @@ export interface PreloadEventContract {
 }
 
 /** API the preload script exposes to the renderer as `window.kettu`. */
-export interface KettuApi {
+export interface YuyuApi {
   /** The system of the device the page runs on, which picks the shortcuts' modifier. */
   platform: Platform
   /** The desktop app's window, or the web client in a browser, which has no main process. */
@@ -1475,7 +1489,7 @@ export interface KettuApi {
     /** Mints a best-effort 8-character short code for a pairing link; null when cloud is off or unreachable. */
     createShortCode(link: string, expiresAt: number): Promise<ShortPairingCode | null>
     /** Exchanges a user-entered 8-character short code for its underlying pairing link. */
-    redeemShortCode(code: string): Promise<RedeemShortPairingResult>
+    redeemShortCode(code: string): Promise<RedeemShortPairingResult & { redemptionId?: string }>
     /** Revokes a minted 8-character short code early (best-effort). */
     revokeShortCode(code: string): Promise<void>
     /** The discovery request waiting for the owner's answer, if any. */
@@ -1567,11 +1581,14 @@ export interface KettuApi {
      * Pairs with the host of a pasted link, unless it is no link or this computer's own. When
      * `hostId` is given, rejects links belonging to any other host.
      */
-    pair(link: string, hostId?: string): Promise<HostPairStart>
+    onConfirmAdd(listener: (request: AddConfirmation) => void): () => void
+    answerAdd(answer: AddDecision): Promise<boolean>
+    answerReapproval(answer: ReapprovalDecision): Promise<boolean>
+    pair(link: string, hostId?: string, redemptionId?: string): Promise<HostPairStart>
     /** The machines of the user's SSH config, resolved by the system's ssh. */
     sshConfig(): Promise<SshConfigHosts>
     /** Adds the machine at an SSH address over the system's ssh, unless it is no SSH address. */
-    addSsh(address: SshAddress): Promise<HostPairStart>
+    addSsh(address: SshAddress, source?: 'batch'): Promise<HostPairStart>
     /** A key file's path from the system's file dialog, or null when none was chosen. */
     chooseKeyFile(): Promise<string | null>
     /** Add host closed: a pairing not yet added ends. */

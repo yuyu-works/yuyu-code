@@ -256,7 +256,7 @@ describe('kettu proxy reporting, credential redaction, and ownRelay NO_PROXY (#5
       baseEnv: { PATH: '/usr/bin' },
       proxy: { mode: 'custom', url: 'http://127.0.0.1:7897', noProxy: '10.0.0.0/8' },
       platform: 'linux',
-      checksums: 'abc  kettu-daemon-linux-x64.tar.gz\n',
+      checksums: 'abc  yuyu-daemon-linux-x64.tar.gz\n',
       sources: ['https://download.kettu.sh'],
       ownRelayUrl: 'https://relay.corp.internal:4443',
     })

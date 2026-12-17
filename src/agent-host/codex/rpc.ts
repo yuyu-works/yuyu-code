@@ -6,6 +6,7 @@ import { ndJsonStream } from '@agentclientprotocol/sdk/unstable'
 import type { AgentTransport } from '../driver'
 import { t } from '../i18n'
 import type { RequestId } from './protocol'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 
 export interface MessageStream {
   readable: ReadableStream<unknown>
@@ -200,7 +201,7 @@ export class RpcPeer {
 }
 
 export function methodNotFound(method: string): RpcError {
-  return new RpcError(METHOD_NOT_FOUND, `Kettu does not handle ${method}`)
+  return new RpcError(METHOD_NOT_FOUND, `${PRODUCT_NAME} does not handle ${method}`)
 }
 
 /** A request of the agent's app-server. */

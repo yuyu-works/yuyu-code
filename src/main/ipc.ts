@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, join, posix, win32 } from 'node:path'
 import {
@@ -12,6 +12,7 @@ import {
   shell,
   type WebContents,
 } from 'electron'
+import { PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type { Platform } from '@shared/platform'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
@@ -29,13 +30,14 @@ import {
   normalizeHostDisplayName,
   parseIdentityFile,
   parseSshAddress,
+  type AddConfirmation,
   type HostPairStart,
   type HostRelayRoute,
   type HostsStatus,
   type SshManageAction,
   type SshManageResult,
 } from '@shared/remote/hosts'
-import { parsePairingLink } from '@shared/remote/pairing'
+import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pairing'
 import {
   createShortPairingCode,
   redeemShortPairingCode,
@@ -108,6 +110,13 @@ import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
 import { parseCleanableCategories } from '@shared/storage-cleanup'
 import type { Account } from './account'
+import {
+  beginDaemonPairing,
+  maskedAccount,
+  rememberRedemption,
+  takeRedemption,
+} from './daemon-retry'
+import { isDecision, pairingPage } from './pairing-approvals'
 import type { AgentFolders } from './agent-folders'
 import type { AgentHost } from './agent-host'
 import { grantClipboardFiles, grantPaths } from './attachments'
@@ -173,8 +182,8 @@ import type {
 import type { ToggleWindowShortcutStatus } from '@shared/shortcuts'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
-import { fullDiskAccessStatus, openFullDiskAccessSettings, startKettuAppDrag } from './file-access'
-import { framesSettled, isRevoked } from './subframes'
+import { fullDiskAccessStatus, openFullDiskAccessSettings, startYuyuAppDrag } from './file-access'
+import { framesSettled, hasPendingFrame, isRevoked } from './subframes'
 import { systemNameForRun } from './system-name'
 import type { TerminalHost } from './terminal-host'
 import { saveCapture } from './device-captures'
@@ -254,7 +263,7 @@ export interface IpcDeps {
   /** 在系统文件管理器中打开当前本机文件收件箱目录。 */
   openInboxDir(): Promise<void>
   /** 配置 E2EE 云同步主进程编排服务。 */
-  configSync: ConfigSyncIpcHost
+  configSync: ConfigSyncIpcHost | null
   /** Settings › Hosts; it reads the computer's model the first time, then says it changed. */
   hostsStatus(): HostsStatus
   /** The computer's model, read once per run. */
@@ -276,6 +285,7 @@ export interface IpcDeps {
 }
 
 interface Caller {
+  deferred: boolean
   window: BrowserWindow | null
   event: IpcMainInvokeEvent | IpcMainEvent
 }
@@ -395,8 +405,9 @@ function handle<C extends IpcInvokeChannel>(
   arity: number,
   handler: (caller: Caller, ...args: unknown[]) => IpcInvokeResult<C> | Promise<IpcInvokeResult<C>>,
 ): void {
-  ipcMain.handle(channel, async (event, ...args: unknown[]) =>
-    whenSettled(event, (trusted) => {
+  ipcMain.handle(channel, async (event, ...args: unknown[]) => {
+    const deferred = hasPendingFrame(event.sender)
+    return whenSettled(event, (trusted) => {
       if (!trusted || !mayUse(event, channel)) {
         throw new Error(`Rejected "${channel}" call from untrusted sender`)
       }
@@ -404,9 +415,12 @@ function handle<C extends IpcInvokeChannel>(
         throw new Error(`"${channel}" takes ${arity} argument(s), got ${args.length}`)
       }
       log.debug(channel)
-      return handler({ window: BrowserWindow.fromWebContents(event.sender), event }, ...args)
-    }),
-  )
+      return handler(
+        { window: BrowserWindow.fromWebContents(event.sender), event, deferred },
+        ...args,
+      )
+    })
+  })
 }
 
 function on<C extends keyof IpcSendContract>(
@@ -1574,14 +1588,79 @@ export function registerIpcHandlers({
       fetch: accountFetch,
     })
   })
-  handle('remote:short-code-redeem', 1, async (_, code) => {
-    if (!settings.get().cloud.enabled) return { ok: false, reason: 'unreachable' }
-    if (typeof code !== 'string') return { ok: false, reason: 'invalid' }
-    return redeemShortPairingCode({
-      base: accountBase,
-      code,
-      fetch: accountFetch,
+  // Capture the caller, login and operation order before the first asynchronous step.
+  const beginAdd = ({ event, deferred }: Caller, channel: IpcInvokeChannel) => {
+    const page = event.sender
+    const owner = pairingPage(page)
+    const epoch = remoteHost.daemonEpoch
+    const profile = account?.signedIn()
+    const active = () =>
+      !deferred &&
+      !owner.closed &&
+      !page.isDestroyed() &&
+      epoch === remoteHost.daemonEpoch &&
+      profile?.id === account?.signedIn()?.id &&
+      isTrusted(event) &&
+      mayUse(event, channel)
+    const confirm = (
+      kind: AddConfirmation['kind'],
+      targetLabel: string,
+      hostFingerprint?: string,
+    ) =>
+      owner.confirm(
+        {
+          kind,
+          targetLabel,
+          accountLabel: profile && epoch !== null ? maskedAccount(profile.email) : null,
+          ...(hostFingerprint ? { hostFingerprint } : {}),
+        },
+        active,
+      )
+    return { owner, page, active, confirm, epoch }
+  }
+  handle(
+    'hosts:answer-add',
+    1,
+    ({ event, deferred }, answer) =>
+      !deferred && isDecision(answer, false) && pairingPage(event.sender).answer(answer),
+  )
+  handle(
+    'hosts:answer-reapproval',
+    1,
+    ({ event, deferred }, answer) =>
+      !deferred &&
+      isDecision(answer, true) &&
+      pairingPage(event.sender).pairs.has(answer.pairId) &&
+      remoteHost.answerReapproval(answer.pairId, answer.approvalId, answer.approve),
+  )
+  handle('remote:short-code-redeem', 1, async (caller, code) => {
+    const stopped = { ok: false, reason: 'unreachable' } as const
+    if (!settings.get().cloud.enabled) return stopped
+    if (typeof code !== 'string' || !normalizeShortPairingCode(code))
+      return { ok: false, reason: 'invalid' }
+    const { page, active, confirm, epoch } = beginAdd(caller, 'remote:short-code-redeem')
+    const retry = epoch === null ? undefined : beginDaemonPairing(epoch)
+    // Only the input is known offline. The page already holds the code. Require
+    // another confirmation of the resolved key before dialing the computer.
+    if (!(await confirm('short_code', '')) || !active() || !settings.get().cloud.enabled)
+      return stopped
+    const result = await redeemShortPairingCode({ base: accountBase, code, fetch: accountFetch })
+    if (!result.ok) return result
+    if (
+      !active() ||
+      !settings.get().cloud.enabled ||
+      !Number.isSafeInteger(result.expiresAt) ||
+      result.expiresAt <= Date.now()
+    )
+      return stopped
+    const redemptionId = randomBytes(32).toString('base64url')
+    rememberRedemption(page, result.link, {
+      id: redemptionId,
+      expiresAt: Math.min(result.expiresAt, Date.now() + PAIRING_CONFIRM_TIMEOUT_MS),
+      retry,
+      active,
     })
+    return { ...result, redemptionId }
   })
   handle('remote:short-code-revoke', 1, async (_, code) => {
     if (!settings.get().cloud.enabled || typeof code !== 'string') return
@@ -1704,7 +1783,7 @@ export function registerIpcHandlers({
         ? archiveName.trim()
         : paths.length === 1
           ? `${basename((paths[0] as string).replace(/[\\/]+$/, '')) || 'archive'}.zip`
-          : 'kettu-archive.zip'
+          : 'yuyu-archive.zip'
     const defaultName = rawName.toLowerCase().endsWith('.zip') ? rawName : `${rawName}.zip`
     const saveOpts: Electron.SaveDialogOptions = {
       defaultPath: join(app.getPath('downloads'), defaultName),
@@ -1792,30 +1871,54 @@ export function registerIpcHandlers({
     if (typeof hostId !== 'string' || !hostId) throw new Error('hostId is required')
     return remoteHost.discoverClientPorts(hostId)
   })
-  registerConfigSyncIpc(handle, configSync)
+  if (configSync) registerConfigSyncIpc(handle, configSync)
 
   handle('hosts:status', 0, () => hostsStatus())
   // Each pairing belongs to the page that pasted its link or typed the SSH address, which alone
   // hears it.
-  const pairOwners = new Map<number, WebContents>()
   const pairFor = async (
-    page: WebContents,
+    { owner, page, active }: ReturnType<typeof beginAdd>,
     start: (listener: HostPairingListener) => Promise<number | null>,
   ): Promise<HostPairStart> => {
+    const unavailable = { kind: 'unavailable' } as const
+    if (!active()) return unavailable
+    let ended = false
+    const bind = (id: number) => {
+      owner.pairs.set(id, () => {
+        ended = true
+        owner.pairs.delete(id)
+        remoteHost.closeHostPairing(id)
+      })
+    }
     const pairId = await start((id, pairing) => {
-      if (pairing.state === 'added' || pairing.state === 'failed') pairOwners.delete(id)
+      if (ended) return
+      if (!owner.pairs.has(id)) bind(id)
+      if (owner.closed || page.isDestroyed()) {
+        owner.pairs.get(id)?.()
+        return
+      }
+      if (pairing.state === 'added' || pairing.state === 'failed') {
+        ended = true
+        owner.pairs.delete(id)
+      }
       sendEvent(page, 'hosts:pairing', { pairId: id, pairing })
     })
-    if (pairId === null) return { kind: 'unavailable' }
-    pairOwners.set(pairId, page)
-    page.once('destroyed', () => {
-      if (pairOwners.get(pairId) !== page) return
-      pairOwners.delete(pairId)
-      remoteHost.closeHostPairing(pairId)
-    })
+    if (pairId === null) return unavailable
+    if (!ended) {
+      bind(pairId)
+      if (!active()) {
+        owner.pairs.get(pairId)?.()
+        return unavailable
+      }
+    }
     return { kind: 'pairing', pairId }
   }
-  handle('hosts:pair', 2, async ({ event }, value, target): Promise<HostPairStart> => {
+  const pairLink = async (
+    caller: Caller,
+    value: unknown,
+    target: unknown,
+    redemptionId?: unknown,
+  ): Promise<HostPairStart> => {
     const link = typeof value === 'string' && value.length <= MAX_PAIRING_LINK ? value.trim() : ''
     const payload = parsePairingLink(link)
     if (!payload) return { kind: 'invalid' }
@@ -1831,16 +1934,52 @@ export function registerIpcHandlers({
         return { kind: 'other_host' }
       }
     }
+    const add = beginAdd(caller, 'hosts:pair')
+    const redemption = takeRedemption(add.page, link, redemptionId)
+    if (redemptionId !== undefined && !redemption) return { kind: 'unavailable' }
+    const retry =
+      hostId === undefined && add.epoch !== null
+        ? redemption === undefined
+          ? beginDaemonPairing(add.epoch)
+          : redemption?.retry
+        : undefined
+    const fingerprint = createHash('sha256').update(payload.hostKey).digest('hex').slice(0, 32)
+    const kind = hostId ? 'relay_update' : 'link'
+    if (
+      !(await add.confirm(kind, fingerprint, fingerprint)) ||
+      !add.active() ||
+      (redemption && (Date.now() >= redemption.expiresAt || !redemption.active()))
+    )
+      return { kind: 'unavailable' }
     const model = await computerModel()
-    return pairFor(event.sender, (listener) => remoteHost.pairHost(link, model, listener, hostId))
-  })
+    return pairFor(add, (listener) =>
+      remoteHost.pairHost(link, model, listener, hostId, add.active, retry),
+    )
+  }
+  handle('hosts:pair', 2, (caller, value, target) => pairLink(caller, value, target))
+  handle('hosts:pair-redeemed', 3, (caller, value, target, id) =>
+    typeof id === 'string' ? pairLink(caller, value, target, id) : { kind: 'invalid' },
+  )
   handle('hosts:ssh-config', 0, () => listSshConfigHosts({ known: remoteHost.hosts ?? [] }))
-  handle('hosts:add-ssh', 1, async ({ event }, value): Promise<HostPairStart> => {
+  const addSsh = async (
+    caller: Caller,
+    value: unknown,
+    kind: 'ssh' | 'ssh_batch',
+  ): Promise<HostPairStart> => {
     const address = parseSshAddress(value)
     if (!address) return { kind: 'invalid' }
+    const add = beginAdd(caller, 'hosts:add-ssh')
+    // A list shares a confirmation, but each SSH target owns a separate Add.
+    const retry = add.epoch !== null ? beginDaemonPairing(add.epoch) : undefined
+    const label = address.sshPort ? address.target + ':' + address.sshPort : address.target
+    if (!(await add.confirm(kind, label)) || !add.active()) return { kind: 'unavailable' }
     const model = await computerModel()
-    return pairFor(event.sender, (listener) => remoteHost.addSshHost(address, model, listener))
-  })
+    return pairFor(add, (listener) =>
+      remoteHost.addSshHost(address, model, listener, add.active, retry),
+    )
+  }
+  handle('hosts:add-ssh', 1, (caller, value) => addSsh(caller, value, 'ssh'))
+  handle('hosts:add-ssh-queued', 1, (caller, value) => addSsh(caller, value, 'ssh_batch'))
   handle('hosts:choose-key-file', 0, async ({ window }) => {
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.chooseSshKey'),
@@ -1873,15 +2012,17 @@ export function registerIpcHandlers({
     const hosts = attachClientKinds(discovered.hosts, clients)
     return { ...discovered, hosts, computers }
   })
-  handle('hosts:pair-discovered', 2, async ({ event }, relayId, value): Promise<HostPairStart> => {
+  handle('hosts:pair-discovered', 2, async (caller, relayId, value): Promise<HostPairStart> => {
     if (!isRelayHostId(relayId)) return { kind: 'invalid' }
     const options = discoveredPairOptions(value)
     if (!options || (options.group && !options.group.hosts.includes(relayId))) {
       return { kind: 'invalid' }
     }
+    const add = beginAdd(caller, 'hosts:pair-discovered')
+    if (!(await add.confirm('discovery', relayId)) || !add.active()) return { kind: 'unavailable' }
     const model = await computerModel()
-    return pairFor(event.sender, (listener) =>
-      remoteHost.pairDiscovered(relayId, model, listener, options.group),
+    return pairFor(add, (listener) =>
+      remoteHost.pairDiscovered(relayId, model, listener, options.group, add.active),
     )
   })
   handle('hosts:pair-match', 3, ({ event }, value, match, reverse) => {
@@ -1891,13 +2032,12 @@ export function registerIpcHandlers({
     const pairId = pairingCode(value)
     // Only a computer that serves devices itself can let the host it connects to in.
     const letIn = reverse && settings.get().remote.enabled
-    if (pairOwners.get(pairId) === event.sender) remoteHost.matchHostPairing(pairId, match, letIn)
+    if (pairingPage(event.sender).pairs.has(pairId))
+      remoteHost.matchHostPairing(pairId, match, letIn)
   })
   handle('hosts:pair-close', 1, ({ event }, value) => {
     const pairId = pairingCode(value)
-    if (pairOwners.get(pairId) !== event.sender) return
-    pairOwners.delete(pairId)
-    remoteHost.closeHostPairing(pairId)
+    pairingPage(event.sender).pairs.get(pairId)?.()
   })
   handle('hosts:rename', 2, (_, id, name) =>
     remoteHost.renameOnHost(hostIdArg(id), deviceName(name)) ? null : 'not_connected',
@@ -2063,7 +2203,7 @@ export function registerIpcHandlers({
   handle('computer:app-icon', 1, (_, path) => computerAppIcon(absolutePath(path)))
   handle('file-access:status', 0, () => fullDiskAccessStatus())
   handle('file-access:open-settings', 0, () => openFullDiskAccessSettings())
-  handle('file-access:start-app-drag', 0, (caller) => startKettuAppDrag(caller.event.sender))
+  handle('file-access:start-app-drag', 0, (caller) => startYuyuAppDrag(caller.event.sender))
   handle('browser:allowed-sites', 0, () => browserViews.allowedSites())
   handle('browser:remove-allowed-site', 2, (_, projectPath, origin) => {
     browserViews.removeAllowedSite(projectPathArg(projectPath), browserOrigin(origin))
@@ -2085,7 +2225,7 @@ export function registerIpcHandlers({
   handle('browser:set-session-engine', 2, (_, id, engine) => {
     const page = sessionId(id)
     if (browserViews.isReadOnly(page) && engine !== 'builtin') {
-      throw new Error('Isolated Bot sessions must use Kettu built-in browser')
+      throw new Error('Isolated Bot sessions must use Yuyu Code built-in browser')
     }
     if (!(SESSION_BROWSER_ENGINES as readonly unknown[]).includes(engine)) {
       throw new Error('A session browser engine must be builtin, extension or autoconnect')
@@ -2099,7 +2239,7 @@ export function registerIpcHandlers({
   handle('browser:set-session-extension-instance', 2, (_, id, instanceId) => {
     const page = sessionId(id)
     if (browserViews.isReadOnly(page)) {
-      throw new Error('Isolated Bot sessions must use Kettu built-in browser')
+      throw new Error('Isolated Bot sessions must use Yuyu Code built-in browser')
     }
     return externalBrowser.setSessionExtensionInstance(page, externalInstanceId(instanceId))
   })

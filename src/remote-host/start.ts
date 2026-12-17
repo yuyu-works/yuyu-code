@@ -3,13 +3,14 @@
 // over or taken by the direct listener; in the desktop app it also connects to other hosts as a
 // device. index.ts runs it in Electron's utility process, node-main.ts under Node.js.
 
+import { DAEMON_GRANT_TIMEOUT_MS, PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
 import os from 'node:os'
 import path from 'node:path'
-import type { DaemonDelegationMode } from '@shared/account-api'
 import type {
   AdminAnswer,
   DaemonClientMeta,
-  DelegateDaemonAnswer,
+  DaemonGrantAnswer,
+  DaemonTarget,
   HostActivitySnapshot,
   MainToRemoteHost,
   OwnRelayInit,
@@ -33,7 +34,7 @@ import { DEVICE_ID, type PairedDevice, type PortDevice } from '@shared/remote/de
 import type { InboxOffer } from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
-import { isAccountId, type WelcomeDaemonClientInfo } from '@shared/remote/protocol'
+import { isAccountId } from '@shared/remote/protocol'
 import { importKeyPair } from '@shared/remote/noise'
 import { selectStunServers, type PeerSystem, type RtcFactory } from '@shared/remote/p2p'
 import {
@@ -143,12 +144,11 @@ import {
 } from './sync-relay'
 import { clearUploads } from './uploads'
 import { discoverRemoteLoopbackPorts, UserForwardsService } from './user-forwards'
+import { CLOUD_SYNC } from '@shared/yuyu/features'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 /** How long an owner's call may wait for the parent, which may reach the network for it. */
 const ADMIN_TIMEOUT_MS = 60_000
-
-/** 向父进程请求代签发 daemon 凭证的超时时间。 */
-const DELEGATE_DAEMON_TIMEOUT_MS = 30_000
 
 /** How long reading a relay's region list may take. */
 const RELAY_INFO_TIMEOUT_MS = 15_000
@@ -574,8 +574,16 @@ export function startRemoteHost(
   let daemonInfo: DaemonClientMeta | null = null
   const adminCalls = new Map<number, (answer: AdminAnswer) => void>()
   let nextAdminCall = 1
-  const delegateCalls = new Map<number, (answer: DelegateDaemonAnswer) => void>()
-  let nextDelegateCall = 1
+  let daemonEpoch: number | null = null
+  const grants = new Map<
+    number,
+    {
+      ready(expected: DaemonTarget): boolean
+      finish(answer: DaemonGrantAnswer): void
+      extend(deadline: number): void
+    }
+  >()
+  let nextGrant = 1
   // 入站同步主密钥交接确认挂起表与一次性临时主密钥槽（用完即删，避免常驻子进程内存）
   const handoffConfirms = new Map<
     number,
@@ -715,7 +723,7 @@ export function startRemoteHost(
   const clientForwards = new PluginForwardsManager({
     openDataStream,
     isBlockedLocalPort: isBlockedForwardPort,
-    pluginNameOf: () => 'Kettu',
+    pluginNameOf: () => PRODUCT_NAME,
     viaOfHost: (hostId) => {
       const entry = client?.list().find((host) => host.id === hostId)
       return entry?.connection.state === 'online' && 'address' in entry.connection
@@ -834,7 +842,7 @@ export function startRemoteHost(
   userForwards.register(dataLaneRouter)
   inbox.register(dataLaneRouter)
   fileTransfer.register(dataLaneRouter)
-  syncRelay.register(dataLaneRouter)
+  if (CLOUD_SYNC) syncRelay.register(dataLaneRouter)
   if (deps.openRemoteDesktopLanePort) {
     bridgeRemoteDesktopDataLane(dataLaneRouter, deps.openRemoteDesktopLanePort, log)
   }
@@ -850,24 +858,42 @@ export function startRemoteHost(
   })
   remoteBridge.attachBus(pluginStreamBus)
 
-  /** 向父进程请求为未登录 daemon 代签发独立凭证，超时后按失败返回。 */
-  function delegateDaemon(
-    clientInfo: WelcomeDaemonClientInfo,
-    mode: DaemonDelegationMode,
-  ): Promise<DelegateDaemonAnswer> {
-    const requestId = nextDelegateCall++
+  function grantDaemon(target: DaemonTarget, ready: () => boolean): Promise<DaemonGrantAnswer> {
+    const grantId = nextGrant++
     return new Promise((resolve) => {
-      const timer = setTimeout(
-        () => finish({ ok: false, reason: 'network' }),
-        DELEGATE_DAEMON_TIMEOUT_MS,
-      )
-      const finish = (answer: DelegateDaemonAnswer): void => {
+      const deadline = Date.now() + DAEMON_GRANT_TIMEOUT_MS
+      const expire = () => finish({ ok: false, reason: 'unconfirmed' })
+      let timer = setTimeout(expire, DAEMON_GRANT_TIMEOUT_MS)
+      let extended = false
+      const finish = (answer: DaemonGrantAnswer): void => {
         clearTimeout(timer)
-        delegateCalls.delete(requestId)
+        grants.delete(grantId)
         resolve(answer)
       }
-      delegateCalls.set(requestId, finish)
-      send({ type: 'remote-host:delegate-daemon', requestId, clientInfo, mode })
+      grants.set(grantId, {
+        extend(until) {
+          const remaining = until - Date.now()
+          if (
+            extended ||
+            Date.now() >= deadline ||
+            !Number.isSafeInteger(until) ||
+            remaining <= 0 ||
+            remaining > DAEMON_GRANT_TIMEOUT_MS + PAIRING_CONFIRM_TIMEOUT_MS
+          )
+            return
+          extended = true
+          clearTimeout(timer)
+          timer = setTimeout(expire, remaining)
+        },
+        ready: (expected) =>
+          expected?.epoch === target.epoch &&
+          expected.hostId === target.hostId &&
+          expected.publicKey === target.publicKey &&
+          expected.pairId === target.pairId &&
+          ready(),
+        finish,
+      })
+      send({ type: 'remote-host:daemon-grant', grantId, target, deadline })
     })
   }
 
@@ -1105,7 +1131,7 @@ export function startRemoteHost(
               ownRelayOnly: ownRelays.length > 0 && !anyCloudEnabled(),
               clientInfo: {
                 kind: 'daemon' as const,
-                name: (hostName || systemName || 'Kettu Daemon').slice(0, 100),
+                name: (hostName || systemName || `${PRODUCT_NAME} Daemon`).slice(0, 100),
                 os: daemonInfo!.os,
                 arch: daemonInfo!.arch,
                 version: appVersion,
@@ -1626,8 +1652,8 @@ export function startRemoteHost(
         },
       },
       daemonAccount: {
-        delegate: delegateDaemon,
-        revoke: (refreshToken) => send({ type: 'remote-host:revoke-daemon', refreshToken }),
+        epoch: () => daemonEpoch,
+        grant: grantDaemon,
         check: () => send({ type: 'remote-host:account-check' }),
       },
       isForwardPortReserved: (port) => {
@@ -1684,6 +1710,7 @@ export function startRemoteHost(
     windowEvents.setEnabled(message.directWindowEvents === true)
     discoverable = message.discoverable === true
     account = isAccountId(message.account) ? message.account : null
+    daemonEpoch = message.daemonEpoch ?? null
     if (
       message.daemonInfo &&
       typeof message.daemonInfo.os === 'string' &&
@@ -1898,12 +1925,22 @@ export function startRemoteHost(
         })
         break
       }
-      case 'remote-host:remove-device':
-        if (typeof message.id === 'string') {
-          userForwards.closeDevice(message.id)
-          withServing(({ server }) => server.removeDevice(message.id))
-        }
+      case 'remote-host:remove-device': {
+        const { id, requestId } = message
+        if (!Number.isSafeInteger(requestId)) break
+        const reply = (removed: boolean) =>
+          send({ type: 'remote-host:device-removed', requestId, removed })
+        const unavailable = () => reply(false)
+        if (
+          typeof id !== 'string' ||
+          !withServing(async ({ server }) => {
+            userForwards.closeDevice(id)
+            reply(await server.removeDevice(id).catch(() => false))
+          }, unavailable)
+        )
+          unavailable()
         break
+      }
       case 'remote-host:direct':
         withServing(({ direct }) => direct.apply(message.direct))
         break
@@ -2033,6 +2070,9 @@ export function startRemoteHost(
       }
       case 'remote-host:account': {
         const next = isAccountId(message.account) ? message.account : null
+        const epoch = message.daemonEpoch ?? null
+        if (next === account && epoch === daemonEpoch) break
+        daemonEpoch = epoch
         if (next === account) break
         account = next
         relayGroupsFromMain = null
@@ -2417,6 +2457,7 @@ export function startRemoteHost(
         break
       }
       case 'remote-host:sync-notify': {
+        if (!CLOUD_SYNC) break
         const notification = fromWireNotification(message.notification)
         withRunning(() =>
           syncRelay.peerNotifier.notify(notification).catch((error: unknown) => {
@@ -2426,6 +2467,7 @@ export function startRemoteHost(
         break
       }
       case 'remote-host:sync-handoff-request': {
+        if (!CLOUD_SYNC) break
         const { requestId, hostId, accountId, targetDeviceId, nonce, ttlMs } = message
         if (!Number.isSafeInteger(requestId)) break
         const reply = (result: RemoteSyncHandoffResult): void =>
@@ -2455,6 +2497,7 @@ export function startRemoteHost(
         break
       }
       case 'remote-host:sync-handoff-confirm-answer': {
+        if (!CLOUD_SYNC) break
         const resolver = handoffConfirms.get(message.confirmId)
         if (!resolver) break
         resolver({
@@ -2548,27 +2591,22 @@ export function startRemoteHost(
         } else answer({ result: message.result })
         break
       }
-      case 'remote-host:daemon-delegated': {
-        const answer = delegateCalls.get(message.requestId)
-        if (!answer) break
-        if (message.ok) {
-          answer({
-            ok: true,
-            familyId: message.familyId,
-            account: message.account,
-            subscription: message.subscription,
-            refreshToken: message.refreshToken,
-          })
-        } else {
-          answer({
-            ok: false,
-            reason: message.reason,
-            ...(message.devices !== undefined ? { devices: message.devices } : {}),
-            ...(message.maxDevices !== undefined ? { maxDevices: message.maxDevices } : {}),
-          })
-        }
+      case 'remote-host:daemon-probe': {
+        const { requestId, grantId } = message
+        send({
+          type: 'remote-host:daemon-ready',
+          requestId,
+          grantId,
+          ready: grants.get(grantId)?.ready(message.target) === true,
+        })
         break
       }
+      case 'remote-host:grant-deadline':
+        grants.get(message.grantId)?.extend(message.deadline)
+        break
+      case 'remote-host:daemon-granted':
+        grants.get(message.grantId)?.finish(message.answer)
+        break
       case 'remote-host:admin-event': {
         const { event, deviceId, except } = message
         const valid =
@@ -2819,6 +2857,8 @@ export function startRemoteHost(
         }
         break
       case 'remote-host:shutdown': {
+        daemonEpoch = null
+        for (const grant of grants.values()) grant.finish({ ok: false, reason: 'failed' })
         const reason = message.reason === 'remote_off' ? 'remote_off' : 'stopping'
         if (!running) {
           remoteBridge.dispose()

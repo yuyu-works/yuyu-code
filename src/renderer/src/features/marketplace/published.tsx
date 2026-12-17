@@ -153,11 +153,9 @@ export function PublishedView(_props: { query?: string }) {
   const error = store((s) => s.error)
 
   useEffect(() => {
-    void store.getState().loadAccount()
+    // A listing read returns a fresh account object, even for the same sign-in.
+    if (!store.getState().loading) void store.getState().load()
   }, [store])
-  useEffect(() => {
-    if (account) void store.getState().load()
-  }, [store, account])
 
   if (account === null) return <PublishedSignedOut />
   if (!published) {

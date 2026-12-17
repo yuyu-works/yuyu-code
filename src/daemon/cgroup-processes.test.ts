@@ -15,13 +15,14 @@ interface FakeProc {
   state?: string
 }
 
+// yuyu: the cgroups are our unit's, DAEMON_SYSTEMD_UNIT, which SYSTEMD_UNIT is
 function makeFakeFs(
   procs: FakeProc[],
-  cgroupLine = '0::/user.slice/user-1000.slice/user@1000.service/app.slice/kettu.service',
+  cgroupLine = '0::/user.slice/user-1000.slice/user@1000.service/app.slice/yuyu-code.service',
 ): CgroupFs {
   const files = new Map<string, string>()
   const serviceDir =
-    '/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/kettu.service'
+    '/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/yuyu-code.service'
   files.set(`${serviceDir}/cgroup.procs`, `${procs.map((p) => p.pid).join('\n')}\n`)
   for (const proc of procs) {
     const state = proc.state ?? 'S'
@@ -191,12 +192,12 @@ describe('detectServiceCgroupProcesses', () => {
     expect(parseServiceCgroup('0::/\n')).toBeNull()
     expect(
       parseServiceCgroup(
-        '0::/user.slice/user-1000.slice/user@1000.service/app.slice/kettu.service\n',
+        '0::/user.slice/user-1000.slice/user@1000.service/app.slice/yuyu-code.service\n',
       ),
     ).toEqual({
       version: 'v2',
-      processPath: '/user.slice/user-1000.slice/user@1000.service/app.slice/kettu.service',
-      servicePath: '/user.slice/user-1000.slice/user@1000.service/app.slice/kettu.service',
+      processPath: '/user.slice/user-1000.slice/user@1000.service/app.slice/yuyu-code.service',
+      servicePath: '/user.slice/user-1000.slice/user@1000.service/app.slice/yuyu-code.service',
     })
   })
 })

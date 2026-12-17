@@ -408,7 +408,7 @@ describe("Kettu's extension for Pi", () => {
     )
     expect(nestedBlocked).toEqual({
       block: true,
-      reason: 'Tool call denied by Kettu permission policy',
+      reason: 'Tool call denied by Yuyu Code permission policy',
     })
     expect(confirms).toHaveLength(1)
     expect(confirms[0]![0]).toBe(PERMISSION_TITLE)
@@ -427,7 +427,7 @@ describe("Kettu's extension for Pi", () => {
     )
     expect(codemodeBlocked).toEqual({
       block: true,
-      reason: 'Tool call denied by Kettu permission policy',
+      reason: 'Tool call denied by Yuyu Code permission policy',
     })
     expect(confirms).toHaveLength(2)
 
@@ -444,13 +444,13 @@ describe("Kettu's extension for Pi", () => {
         { toolCallId: 'c5', toolName: 'bash', input: { command: 'rm -rf /' } },
         ctx,
       ),
-    ).toEqual({ block: true, reason: 'Tool call denied by Kettu permission policy' })
+    ).toEqual({ block: true, reason: 'Tool call denied by Yuyu Code permission policy' })
 
     // Confirm error fails closed.
     nextDecision = new Error('disconnected')
     expect(
       await toolHandlers[0]!({ toolCallId: 'c6', toolName: 'write', input: { path: 'x' } }, ctx),
-    ).toEqual({ block: true, reason: 'Tool call denied by Kettu permission policy' })
+    ).toEqual({ block: true, reason: 'Tool call denied by Yuyu Code permission policy' })
 
     // Missing UI fails closed.
     expect(
@@ -458,7 +458,10 @@ describe("Kettu's extension for Pi", () => {
         { toolCallId: 'c7', toolName: 'read', input: { path: 'a.ts' } },
         { hasUI: false },
       ),
-    ).toEqual({ block: true, reason: 'Tool call blocked: Kettu permission gate is unavailable' })
+    ).toEqual({
+      block: true,
+      reason: 'Tool call blocked: Yuyu Code permission gate is unavailable',
+    })
 
     // Reloading the extension in the same process keeps the gate active from globalThis.
     extension(pi)
@@ -466,7 +469,7 @@ describe("Kettu's extension for Pi", () => {
     nextDecision = false
     expect(
       await toolHandlers[1]!({ toolCallId: 'c8', toolName: 'bash', input: { command: 'ls' } }, ctx),
-    ).toEqual({ block: true, reason: 'Tool call denied by Kettu permission policy' })
+    ).toEqual({ block: true, reason: 'Tool call denied by Yuyu Code permission policy' })
   })
 
   it('forwards project_trust override when configured and strips env var', async () => {
@@ -538,7 +541,7 @@ describe("Kettu's extension for Pi", () => {
         { toolCallId: 'ep-1', toolName: EXIT_PLAN_TOOL, input: { plan: 'spoof' } },
         ctx,
       ),
-    ).toEqual({ block: true, reason: 'Tool call denied by Kettu permission policy' })
+    ).toEqual({ block: true, reason: 'Tool call denied by Yuyu Code permission policy' })
     expect(confirms).toHaveLength(1)
 
     // Survives `/reload` with the same frozen gate state.

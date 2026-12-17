@@ -20,6 +20,7 @@ import {
   deriveFleetPopoverSections,
   shouldMountFleetSidebarSurface,
 } from '@shared/fleet-harness-updates'
+import { DAEMON_UPDATE_COMMAND } from '@shared/fleet-updates'
 import { BrandIcon } from '@renderer/components/brand'
 import { CommandLine } from '@renderer/components/command-line'
 import { Button } from '@renderer/components/ui/button'
@@ -575,7 +576,7 @@ function FleetReviewPopover({
             const busy = Boolean(task.pendingKey && pendingActions[task.pendingKey])
             const inlineCommand =
               task.action.kind === 'manual-command-dialog'
-                ? (task.manualCommand ?? task.action.node.manualCommand ?? 'kettu update')
+                ? (task.manualCommand ?? task.action.node.manualCommand ?? DAEMON_UPDATE_COMMAND)
                 : null
             const commandOpen = Boolean(inlineCommand && expandedCommands[task.id])
             return (

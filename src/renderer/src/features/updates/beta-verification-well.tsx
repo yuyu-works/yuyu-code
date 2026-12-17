@@ -1,6 +1,7 @@
 // Neutral embedded Beta verification well for Settings > Updates (single-host and multi-host
 // local computer rows) plus quiet channel micro-pills for Settings and sidebar update cards.
 
+import { BETA_VERIFICATION, ACCOUNT_POINTS } from '@shared/yuyu/features'
 import { useState } from 'react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -57,7 +58,7 @@ export function BetaVerificationWell() {
   const [submitting, setSubmitting] = useState<'approve' | 'block' | null>(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
 
-  if (isWeb || cloudOff) return null
+  if (!BETA_VERIFICATION || isWeb || cloudOff) return null
   if (beta && !beta.cloudEnabled) return null
 
   const signedIn = beta ? beta.signedIn : accountStatus?.state === 'signed-in'
@@ -122,7 +123,7 @@ export function BetaVerificationWell() {
       setDrawerOpen(false)
       setReason('')
       toast(
-        rewards.approveAccuratePoints > 0
+        ACCOUNT_POINTS && rewards.approveAccuratePoints > 0
           ? t('updates:beta.toastApprovedPoints', { points: rewards.approveAccuratePoints })
           : t('updates:beta.toastApproved'),
         undefined,
@@ -157,7 +158,7 @@ export function BetaVerificationWell() {
       setDrawerOpen(false)
       setReason('')
       toast(
-        rewards.blockAccuratePoints > 0
+        ACCOUNT_POINTS && rewards.blockAccuratePoints > 0
           ? t('updates:beta.toastBlockedPoints', { points: rewards.blockAccuratePoints })
           : t('updates:beta.toastBlocked'),
         undefined,
@@ -209,17 +210,18 @@ export function BetaVerificationWell() {
     </>
   )
 
-  const settlementPill = myVote ? (
-    isSettled ? (
-      <Pill tone="success">
-        {myVote.settledPoints && myVote.settledPoints > 0
-          ? t('updates:beta.settledPoints', { points: myVote.settledPoints })
-          : t('updates:beta.settled')}
-      </Pill>
-    ) : (
-      <Pill>{t('updates:beta.pendingSettlement')}</Pill>
-    )
-  ) : null
+  const settlementPill =
+    ACCOUNT_POINTS && myVote ? (
+      isSettled ? (
+        <Pill tone="success">
+          {myVote.settledPoints && myVote.settledPoints > 0
+            ? t('updates:beta.settledPoints', { points: myVote.settledPoints })
+            : t('updates:beta.settled')}
+        </Pill>
+      ) : (
+        <Pill>{t('updates:beta.pendingSettlement')}</Pill>
+      )
+    ) : null
 
   const approveButton = (label: string) => {
     const btn = (
@@ -257,7 +259,7 @@ export function BetaVerificationWell() {
               </div>
               <div className="k-beta-well__meta">
                 {communityMeta}
-                {!isSettled && rewards.approveAccuratePoints > 0 && (
+                {!isSettled && ACCOUNT_POINTS && rewards.approveAccuratePoints > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span>
@@ -279,7 +281,7 @@ export function BetaVerificationWell() {
               <div className="k-beta-well__meta">
                 {!isSettled && (
                   <span>
-                    {rewards.blockAccuratePoints > 0
+                    {ACCOUNT_POINTS && rewards.blockAccuratePoints > 0
                       ? t('updates:beta.wellBlockedMeta', {
                           points: rewards.blockAccuratePoints,
                         })
@@ -301,7 +303,7 @@ export function BetaVerificationWell() {
               <div className="k-beta-well__title">
                 <span className="k-dot" data-tone="new" aria-hidden="true" />
                 <span>{t('updates:beta.wellTitle', { version })}</span>
-                {maxPoints > 0 && (
+                {ACCOUNT_POINTS && maxPoints > 0 && (
                   <span className="ui-ss-badge k-beta-points-pill">
                     {t('updates:beta.maxPointsPill', { points: maxPoints })}
                   </span>

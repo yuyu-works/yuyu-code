@@ -29,7 +29,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { loadKettuRoles } from '@renderer/stores/kettu-roles'
+import { loadYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { openSettingsItem, useViewStore } from '@renderer/stores/view'
 import { CONFIRM, ControlError, IconAction, Pill, SetButton } from '../controls'
 import type { GroupDef, RowDef, SectionDef } from '../model'
@@ -220,7 +220,7 @@ export function useRolesSection(): SectionDef {
       setDeleteTarget(null)
       await refresh()
       await Promise.allSettled([
-        loadKettuRoles(targetHostId),
+        loadYuyuRoles(targetHostId),
         scope.useMarketplaceStore.getState().loadCommandsAndRoles(),
       ])
       if (hostIdRef.current === targetHostId) toast(t('roles.toast.deleted'))

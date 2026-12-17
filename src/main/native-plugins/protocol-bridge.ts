@@ -14,6 +14,7 @@ import {
   protocolBridgeFile,
   type ProtocolBridgeFailureCode,
 } from '@shared/protocol-bridge'
+import { MARKETPLACE_PUBLISHER } from '@shared/yuyu/brand'
 import bridgeVersion from '../../../native/bridge/version.json'
 import { DOWNLOADS_URL, GITHUB_SOURCE, releaseFileUrl } from '../update-sources'
 import type { ClientNativePluginHost, NativePluginDriver } from './host'
@@ -47,7 +48,7 @@ export function createProtocolBridgeManifestEntry(
     id: PROTOCOL_BRIDGE_PLUGIN_ID,
     name: 'Protocol converter',
     version: PROTOCOL_BRIDGE_VERSION,
-    publisher: '@kettu-labs',
+    publisher: MARKETPLACE_PUBLISHER,
     official: true,
     runtimeTier: 3,
     category: 'automation',

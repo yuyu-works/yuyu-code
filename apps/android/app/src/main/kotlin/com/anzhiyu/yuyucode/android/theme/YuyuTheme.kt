@@ -1,0 +1,436 @@
+package com.anzhiyu.yuyucode.android.theme
+
+import android.graphics.Color
+import android.os.Build
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material.ripple.RippleAlpha
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RippleConfiguration
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.R
+import com.anzhiyu.yuyucode.android.system.YuyuAppIcon
+import com.anzhiyu.yuyucode.android.ui.common.YuyuPressIndication
+import com.anzhiyu.yuyucode.kit.model.YuyuColorModePolicy
+import com.anzhiyu.yuyucode.kit.model.YuyuColorModePreference
+import com.anzhiyu.yuyucode.kit.model.YuyuResolvedRadii
+
+/** In-app appearance mode (follow system, light, or dark). */
+enum class AppearanceMode(val key: String) {
+    System("system"),
+    Light("light"),
+    Dark("dark");
+
+    fun toPolicyPreference(): YuyuColorModePreference = when (this) {
+        System -> YuyuColorModePreference.SYSTEM
+        Light -> YuyuColorModePreference.LIGHT
+        Dark -> YuyuColorModePreference.DARK
+    }
+
+    companion object {
+        fun fromKey(key: String?): AppearanceMode = entries.firstOrNull { it.key == key } ?: System
+    }
+}
+
+/** Seven-step text scale presets matching Appearance settings (`null` follows the system). */
+enum class TextSizeStep(val index: Int, val scale: Float, val label: String) {
+    XSmall(0, 0.85f, "Extra Small"),
+    Small(1, 0.92f, "Small"),
+    Medium(2, 0.96f, "Medium"),
+    Large(3, 1.00f, "Large"),
+    XLarge(4, 1.08f, "Extra Large"),
+    XXLarge(5, 1.18f, "XX Large"),
+    XXXLarge(6, 1.30f, "XXX Large");
+
+    companion object {
+        fun fromIndex(index: Int?): TextSizeStep? = index?.let { i -> entries.firstOrNull { it.index == i } }
+    }
+}
+
+@OptIn(ExperimentalTextApi::class)
+val YuyuMonoFont = FontFamily(
+    Font(
+        resId = R.font.jetbrains_mono,
+        weight = FontWeight.Normal,
+        variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+    ),
+    Font(
+        resId = R.font.jetbrains_mono,
+        weight = FontWeight.Medium,
+        variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+    ),
+    Font(
+        resId = R.font.jetbrains_mono,
+        weight = FontWeight.SemiBold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+    ),
+    Font(
+        resId = R.font.jetbrains_mono,
+        weight = FontWeight.Bold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(700)),
+    ),
+)
+
+@OptIn(ExperimentalTextApi::class)
+val YuyuSerifFont = FontFamily(
+    Font(
+        resId = R.font.frost_ui_serif,
+        weight = FontWeight.Normal,
+        variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+    ),
+    Font(
+        resId = R.font.frost_ui_serif,
+        weight = FontWeight.Medium,
+        variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+    ),
+    Font(
+        resId = R.font.frost_ui_serif,
+        weight = FontWeight.SemiBold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+    ),
+    Font(
+        resId = R.font.frost_ui_serif,
+        weight = FontWeight.Bold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(700)),
+    ),
+    Font(
+        resId = R.font.frost_ui_serif_italic,
+        weight = FontWeight.Normal,
+        style = FontStyle.Italic,
+        variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+    ),
+    Font(
+        resId = R.font.frost_ui_serif_italic,
+        weight = FontWeight.SemiBold,
+        style = FontStyle.Italic,
+        variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+    ),
+)
+
+private val YuyuPlatformTextStyle = PlatformTextStyle(includeFontPadding = false)
+private val YuyuLineHeightStyle = LineHeightStyle(
+    alignment = LineHeightStyle.Alignment.Center,
+    trim = LineHeightStyle.Trim.None,
+)
+
+/** Enables OpenType tabular numerals (`tnum`) so counters, timers, and clocks stay aligned. */
+val TextStyle.tabular: TextStyle
+    get() = copy(fontFeatureSettings = "tnum")
+
+/** Type scale matching Kettu's cross-platform typography tokens with clean vertical metrics. */
+object YuyuType {
+    private val platformStyle = PlatformTextStyle(includeFontPadding = false)
+    private val lineHeightStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.None,
+    )
+
+    private fun token(
+        fontSize: TextUnit,
+        fontWeight: FontWeight,
+        lineHeight: TextUnit,
+        letterSpacing: TextUnit = TextUnit.Unspecified,
+        fontFamily: FontFamily? = null,
+    ): TextStyle = TextStyle(
+        fontFamily = fontFamily,
+        fontSize = fontSize,
+        fontWeight = fontWeight,
+        lineHeight = lineHeight,
+        letterSpacing = letterSpacing,
+        platformStyle = platformStyle,
+        lineHeightStyle = lineHeightStyle,
+    )
+
+    val hello = token(fontSize = 26.sp, fontWeight = FontWeight.SemiBold, lineHeight = 32.sp, letterSpacing = (-0.4).sp)
+    val pageTitle = token(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, lineHeight = 34.sp, letterSpacing = (-0.5).sp)
+    val navTitle = token(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp)
+    val rowTitle = token(fontSize = 16.sp, fontWeight = FontWeight.Medium, lineHeight = 21.sp)
+    val body = token(fontSize = 16.sp, fontWeight = FontWeight.Normal, lineHeight = 23.sp)
+    val facts = token(fontSize = 13.sp, fontWeight = FontWeight.Normal, lineHeight = 18.sp)
+    val section = token(fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp)
+    val buttonSmall = token(fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp)
+    val button = token(fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
+    val buttonLarge = token(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp)
+    val pill = token(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp)
+    val tag = token(fontSize = 11.sp, fontWeight = FontWeight.Medium, lineHeight = 14.sp)
+    val proseGreeting = token(fontFamily = YuyuSerifFont, fontSize = 24.sp, fontWeight = FontWeight.Normal, lineHeight = 30.sp)
+    val code = token(fontFamily = YuyuMonoFont, fontSize = 13.sp, fontWeight = FontWeight.Normal, lineHeight = 19.sp)
+    val mono = token(fontFamily = YuyuMonoFont, fontSize = 14.sp, fontWeight = FontWeight.Normal, lineHeight = 20.sp)
+}
+
+private fun TextStyle.withYuyuMetrics(): TextStyle = copy(
+    platformStyle = YuyuPlatformTextStyle,
+    lineHeightStyle = YuyuLineHeightStyle,
+)
+
+private val YuyuMaterialTypography: Typography by lazy {
+    Typography().let { base ->
+        Typography(
+            displayLarge = base.displayLarge.withYuyuMetrics(),
+            displayMedium = base.displayMedium.withYuyuMetrics(),
+            displaySmall = base.displaySmall.withYuyuMetrics(),
+            headlineLarge = base.headlineLarge.withYuyuMetrics(),
+            headlineMedium = base.headlineMedium.withYuyuMetrics(),
+            headlineSmall = base.headlineSmall.withYuyuMetrics(),
+            titleLarge = YuyuType.navTitle,
+            titleMedium = YuyuType.rowTitle,
+            titleSmall = YuyuType.section,
+            bodyLarge = YuyuType.body,
+            bodyMedium = YuyuType.body.copy(fontSize = 15.sp, lineHeight = 21.sp),
+            bodySmall = YuyuType.facts,
+            labelLarge = YuyuType.button,
+            labelMedium = YuyuType.pill,
+            labelSmall = YuyuType.tag,
+        )
+    }
+}
+
+private val YuyuSubtleRippleAlpha = RippleAlpha(
+    draggedAlpha = 0.08f,
+    focusedAlpha = 0.05f,
+    hoveredAlpha = 0.04f,
+    pressedAlpha = 0.05f,
+)
+
+/** Version counter incremented on in-app language switches to trigger live string recomposition. */
+val LocalLanguageVersion = staticCompositionLocalOf { 0 }
+
+/** Active user-selected app icon propagated to brand icon surfaces. */
+val LocalYuyuAppIcon = staticCompositionLocalOf { YuyuAppIcon.Default }
+
+/** True inside trust, pairing, sign-in, security, and recovery surfaces where themes never apply. */
+val LocalProtectedSurface = staticCompositionLocalOf { false }
+
+private fun yuyuMaterialTypography(themeFonts: ActiveThemeFonts): Typography {
+    val uiFamily = themeFonts.ui
+    val headingFamily = themeFonts.heading ?: uiFamily
+    val proseFamily = themeFonts.prose ?: uiFamily
+    if (uiFamily == null && headingFamily == null && proseFamily == null) return YuyuMaterialTypography
+    fun TextStyle.withFamily(family: FontFamily?): TextStyle =
+        if (family != null) copy(fontFamily = family) else this
+    return Typography(
+        displayLarge = YuyuMaterialTypography.displayLarge.withFamily(headingFamily),
+        displayMedium = YuyuMaterialTypography.displayMedium.withFamily(headingFamily),
+        displaySmall = YuyuMaterialTypography.displaySmall.withFamily(headingFamily),
+        headlineLarge = YuyuMaterialTypography.headlineLarge.withFamily(headingFamily),
+        headlineMedium = YuyuMaterialTypography.headlineMedium.withFamily(headingFamily),
+        headlineSmall = YuyuMaterialTypography.headlineSmall.withFamily(headingFamily),
+        titleLarge = YuyuMaterialTypography.titleLarge.withFamily(headingFamily),
+        titleMedium = YuyuMaterialTypography.titleMedium.withFamily(uiFamily),
+        titleSmall = YuyuMaterialTypography.titleSmall.withFamily(uiFamily),
+        bodyLarge = YuyuMaterialTypography.bodyLarge.withFamily(proseFamily),
+        bodyMedium = YuyuMaterialTypography.bodyMedium.withFamily(proseFamily),
+        bodySmall = YuyuMaterialTypography.bodySmall.withFamily(uiFamily),
+        labelLarge = YuyuMaterialTypography.labelLarge.withFamily(uiFamily),
+        labelMedium = YuyuMaterialTypography.labelMedium.withFamily(uiFamily),
+        labelSmall = YuyuMaterialTypography.labelSmall.withFamily(uiFamily),
+    )
+}
+
+private fun buildMaterialColorScheme(colors: YuyuColors) = if (colors.isDark) {
+    darkColorScheme(
+        primary = colors.control,
+        onPrimary = colors.onFill,
+        secondary = colors.fox,
+        background = colors.app,
+        onBackground = colors.ink,
+        surface = colors.card,
+        onSurface = colors.ink,
+        surfaceVariant = colors.subtle,
+        onSurfaceVariant = colors.ink2,
+        outline = colors.line,
+        outlineVariant = colors.lineSubtle,
+        error = colors.dangerStrong,
+    )
+} else {
+    lightColorScheme(
+        primary = colors.control,
+        onPrimary = colors.onFill,
+        secondary = colors.fox,
+        background = colors.app,
+        onBackground = colors.ink,
+        surface = colors.card,
+        onSurface = colors.ink,
+        surfaceVariant = colors.subtle,
+        onSurfaceVariant = colors.ink2,
+        outline = colors.line,
+        outlineVariant = colors.lineSubtle,
+        error = colors.dangerStrong,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun YuyuTheme(
+    appearance: AppearanceMode = AppearanceMode.System,
+    textSizeStep: TextSizeStep? = null,
+    languageVersion: Int = 0,
+    appIcon: YuyuAppIcon = YuyuAppIcon.Default,
+    themeStore: ThemeStore? = null,
+    content: @Composable () -> Unit,
+) {
+    val context = LocalContext.current
+    val resolvedStore = themeStore ?: remember(context) { ThemeStore.getInstance(context) }
+    val themeState by resolvedStore.state.collectAsState()
+    val systemDark = isSystemInDarkTheme()
+
+    // Single-mode themes pin the effective color mode while keeping user's own preference intact.
+    val modePolicy = remember(appearance, themeState.pinnedMode) {
+        YuyuColorModePolicy(
+            userPreference = appearance.toPolicyPreference(),
+            pinnedMode = themeState.pinnedMode,
+        )
+    }
+    val isDark = modePolicy.isDark(systemIsDark = systemDark)
+
+    val resolvedTheme = remember(
+        isDark,
+        themeState.selectedId,
+        themeState.installed,
+        themeState.activeSnapshot,
+        themeState.brokenActiveTheme,
+        themeState.optionValuesByTheme,
+        themeState.generation,
+    ) {
+        themeState.resolveTheme(isDark = isDark)
+    }
+    val colors = remember(isDark, resolvedTheme) {
+        val base = if (isDark) DarkYuyuColors else LightYuyuColors
+        base.withThemeOverrides(resolvedTheme.colors)
+    }
+    val activeFonts = remember(resolvedTheme.fonts, themeState.cachedAssets, themeState.fontPreference) {
+        ThemeFontLoader.resolve(
+            resolved = resolvedTheme.fonts,
+            cachedAssets = themeState.cachedAssets,
+            userFontPref = themeState.fontPreference,
+        )
+    }
+    val typography = remember(activeFonts) {
+        yuyuMaterialTypography(activeFonts)
+    }
+    val m3Scheme = remember(colors) { buildMaterialColorScheme(colors) }
+
+    // Text size stays strictly controlled by the user's Appearance setting; themes never override it.
+    val currentDensity = LocalDensity.current
+    val effectiveDensity = if (textSizeStep != null) {
+        Density(density = currentDensity.density, fontScale = textSizeStep.scale)
+    } else {
+        currentDensity
+    }
+    val pressIndication = remember(colors.hover) { YuyuPressIndication(colors.hover) }
+    val rippleConfig = remember(colors.ink) {
+        RippleConfiguration(color = colors.ink, rippleAlpha = YuyuSubtleRippleAlpha)
+    }
+
+    CompositionLocalProvider(
+        LocalYuyuColors provides colors,
+        LocalYuyuRadii provides resolvedTheme.radii,
+        LocalActiveThemeFonts provides activeFonts,
+        LocalThemeStore provides resolvedStore,
+        LocalFontPreference provides themeState.fontPreference,
+        LocalProtectedSurface provides false,
+        LocalDensity provides effectiveDensity,
+        LocalLanguageVersion provides languageVersion,
+        LocalYuyuAppIcon provides appIcon,
+    ) {
+        MaterialTheme(
+            colorScheme = m3Scheme,
+            typography = typography,
+        ) {
+            // Provided inside MaterialTheme so M3's default ripple does not override YuyuPressIndication.
+            CompositionLocalProvider(
+                LocalIndication provides pressIndication,
+                LocalRippleConfiguration provides rippleConfig,
+                content = content,
+            )
+        }
+    }
+}
+
+/**
+ * Forces built-in Kettu palette, radii, and typography (following only light/dark color mode)
+ * for trust, pairing approval, sign-in, security lock, destructive confirmation, and broken-theme
+ * recovery surfaces so third-party themes cannot obscure or spoof critical actions.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun YuyuProtectedSurface(
+    content: @Composable () -> Unit,
+) {
+    val isDark = Palette.colors.isDark
+    val builtInColors = if (isDark) DarkYuyuColors else LightYuyuColors
+    val m3Scheme = remember(isDark) { buildMaterialColorScheme(builtInColors) }
+    val pressIndication = remember(builtInColors.hover) { YuyuPressIndication(builtInColors.hover) }
+    val rippleConfig = remember(builtInColors.ink) {
+        RippleConfiguration(color = builtInColors.ink, rippleAlpha = YuyuSubtleRippleAlpha)
+    }
+
+    CompositionLocalProvider(
+        LocalProtectedSurface provides true,
+        LocalYuyuColors provides builtInColors,
+        LocalYuyuRadii provides YuyuResolvedRadii.BUILT_IN,
+        LocalActiveThemeFonts provides ActiveThemeFonts.BUILT_IN,
+    ) {
+        MaterialTheme(
+            colorScheme = m3Scheme,
+            typography = YuyuMaterialTypography,
+        ) {
+            CompositionLocalProvider(
+                LocalIndication provides pressIndication,
+                LocalRippleConfiguration provides rippleConfig,
+                content = content,
+            )
+        }
+    }
+}
+
+/**
+ * Lays the system bars out for Kettu's own light or dark, which can differ from the phone's, so
+ * their icons stay readable over the app while keeping gesture navigation truly edge-to-edge.
+ */
+@Composable
+fun SystemBarsFollowTheme(activity: ComponentActivity) {
+    val dark = Palette.colors.isDark
+    DisposableEffect(activity, dark) {
+        activity.enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark },
+            navigationBarStyle = SystemBarStyle.auto(LIGHT_SCRIM, DARK_SCRIM) { dark },
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            activity.window.isNavigationBarContrastEnforced = false
+        }
+        onDispose { }
+    }
+}
+
+// The scrims enableEdgeToEdge puts behind three-button navigation by default on older Android.
+private const val LIGHT_SCRIM = 0xe6FFFFFF.toInt()
+private const val DARK_SCRIM = 0x801b1b1b.toInt()

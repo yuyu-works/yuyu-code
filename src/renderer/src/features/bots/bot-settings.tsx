@@ -1,5 +1,6 @@
 // One-page Bot settings with a sticky left table of contents (A3 layout, #4661, #3724).
 
+import { CLOUD_SYNC } from '@shared/yuyu/features'
 import {
   useCallback,
   useEffect,
@@ -1887,34 +1888,38 @@ function ComputerSection({
             )}
           />
         </PlainRow>
-        <PlainRow
-          name={t('syncMode.title')}
-          line={
-            currentSyncMode === 'replica' ? t('syncMode.replicaHint') : t('syncMode.singleHostHint')
-          }
-        >
-          <span className="kbn-sync-menu">
-            <SettingSelect<BotSyncMode>
-              label={t('syncMode.title')}
-              value={currentSyncMode}
-              disabled={savingSyncMode}
-              className="kbm-select"
-              options={[
-                {
-                  value: 'single_host',
-                  label: t('syncMode.singleHostShort'),
-                  hint: t('syncMode.singleHostHint'),
-                },
-                {
-                  value: 'replica',
-                  label: t('syncMode.replicaShort'),
-                  hint: t('syncMode.replicaHint'),
-                },
-              ]}
-              onChange={(nextMode) => void changeSyncMode(nextMode)}
-            />
-          </span>
-        </PlainRow>
+        {CLOUD_SYNC && (
+          <PlainRow
+            name={t('syncMode.title')}
+            line={
+              currentSyncMode === 'replica'
+                ? t('syncMode.replicaHint')
+                : t('syncMode.singleHostHint')
+            }
+          >
+            <span className="kbn-sync-menu">
+              <SettingSelect<BotSyncMode>
+                label={t('syncMode.title')}
+                value={currentSyncMode}
+                disabled={savingSyncMode}
+                className="kbm-select"
+                options={[
+                  {
+                    value: 'single_host',
+                    label: t('syncMode.singleHostShort'),
+                    hint: t('syncMode.singleHostHint'),
+                  },
+                  {
+                    value: 'replica',
+                    label: t('syncMode.replicaShort'),
+                    hint: t('syncMode.replicaHint'),
+                  },
+                ]}
+                onChange={(nextMode) => void changeSyncMode(nextMode)}
+              />
+            </span>
+          </PlainRow>
+        )}
       </RowGroup>
       <AlertDialog open={moveTo !== null} onOpenChange={(open) => !open && setMoveTo(null)}>
         <AlertDialogContent className={CONFIRM}>

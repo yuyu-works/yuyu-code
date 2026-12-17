@@ -9,9 +9,9 @@ import { normalizeTheme, type ThemeRegistrationResolved } from 'shiki'
 import { bundledThemes } from 'shiki/themes'
 import {
   isCodeTheme,
-  isKettuCodeTheme,
-  KETTU_CODE_THEMES,
-  kettuCodeTheme,
+  isYuyuCodeTheme,
+  YUYU_CODE_THEMES,
+  yuyuCodeTheme,
   type CodeTheme,
 } from '@renderer/features/session/markdown/code-themes'
 import { getResolvedCustomCodeTheme } from '@renderer/lib/theme-code-registry'
@@ -147,13 +147,13 @@ const loaded = new Map<string, Promise<Extension>>()
 async function themeOf(id: CodeTheme): Promise<ThemeRegistrationResolved> {
   const custom = getResolvedCustomCodeTheme(id)
   if (custom) return normalizeTheme(custom)
-  if (isKettuCodeTheme(id)) {
-    return normalizeTheme(kettuCodeTheme(id === KETTU_CODE_THEMES.dark ? 'dark' : 'light'))
+  if (isYuyuCodeTheme(id)) {
+    return normalizeTheme(yuyuCodeTheme(id === YUYU_CODE_THEMES.dark ? 'dark' : 'light'))
   }
   if (isCodeTheme(id)) {
     return normalizeTheme((await bundledThemes[id]()).default)
   }
-  return normalizeTheme(kettuCodeTheme('dark'))
+  return normalizeTheme(yuyuCodeTheme('dark'))
 }
 
 /**

@@ -13,6 +13,7 @@ import { MAX_FAILURE_DETAIL, type SshAddress } from '@shared/remote/hosts'
 import type { Platform } from '@shared/platform'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { Transport } from '@shared/remote/transport'
+import { CLI_NAME } from '@shared/yuyu/brand'
 import installScript from '../../tools/daemon/install.sh?raw'
 import uninstallScript from '../../tools/daemon/uninstall.sh?raw'
 import { quotePosix } from '../agent-host/quote'
@@ -286,8 +287,8 @@ export function setupScript(device: SshDevice | null): string {
   const request = quotePosix(JSON.stringify(device ? { device } : {}))
   return [
     `printf '${MARK} system %s %s\\n' "$(uname -s 2>/dev/null)" "$(uname -m 2>/dev/null)"`,
-    'kettu=$HOME/.local/bin/kettu',
-    `[ -x "$kettu" ] || kettu=$(command -v kettu 2>/dev/null) || kettu=''`,
+    `kettu=$HOME/.local/bin/${CLI_NAME}`,
+    `[ -x "$kettu" ] || kettu=$(command -v ${CLI_NAME} 2>/dev/null) || kettu=''`,
     'if [ -n "$kettu" ]; then',
     `  printf '${MARK} version %s\\n' "$("$kettu" --version 2>/dev/null | head -n 1)"`,
     `  if host=$("$kettu" ssh-setup ${request}); then`,
@@ -434,23 +435,23 @@ export async function verifiedInstallRun(
 }
 
 const REMOTE_DOWNLOAD_FAILURE_PATTERNS = [
-  /kettu install:\s*Could not download\b/i,
-  /kettu install:\s*Downloading needs curl or wget\b/i,
+  /yuyu install:\s*Could not download\b/i,
+  /yuyu install:\s*Downloading needs curl or wget\b/i,
   /\bCould not download\s+https?:\/\//i,
   /\bcurl:\s*\((?:6|7|28|35|52|56|60)\)/i,
   /\b(?:SSL_ERROR_SYSCALL|Could not resolve host|Failed to connect to|Connection timed out|Operation timed out|Connection reset by peer|Network is unreachable|No route to host|Temporary failure in name resolution)\b/i,
 ]
 
 const NON_DOWNLOAD_INSTALL_PATTERNS = [
-  /Installed the Kettu daemon/i,
+  /Installed the Yuyu Code daemon/i,
   /Could not set up the service/i,
   /service is not set up/i,
-  /cannot run the Kettu daemon/i,
+  /cannot run the Yuyu Code daemon/i,
   /needs glibc/i,
   /systems with musl/i,
   /Apple silicon/i,
-  /is not the Kettu daemon's/i,
-  /links to .+, not to a Kettu daemon/i,
+  /is not the Yuyu Code daemon's/i,
+  /links to .+, not to a Yuyu Code daemon/i,
 ]
 
 /**
@@ -467,7 +468,7 @@ export function isRemoteDownloadFailure(run: SshRun): boolean {
   return REMOTE_DOWNLOAD_FAILURE_PATTERNS.some((pattern) => pattern.test(combined))
 }
 
-const SAFE_PACKAGE_FILE = /^kettu-daemon-(?:linux|darwin)-(?:x64|arm64)\.tar\.gz$/
+const SAFE_PACKAGE_FILE = /^yuyu-daemon-(?:linux|darwin)-(?:x64|arm64)\.tar\.gz$/
 const SHA256_HEX = /^[0-9a-f]{64}$/i
 const ARCHIVE_MARK = `${MARK} archive `
 const CLEANUP_TIMEOUT_MS = 10_000
@@ -567,9 +568,9 @@ export function transferArchiveCommand(fileName: string, expectedSha256: string)
     'cat > "$f" || { rm -rf "$d"; exit 1; }',
     'if command -v sha256sum >/dev/null 2>&1; then set -- $(sha256sum "$f"); got=$1',
     'elif command -v shasum >/dev/null 2>&1; then set -- $(shasum -a 256 "$f"); got=$1',
-    'else rm -rf "$d"; echo "kettu install: Checking the download needs sha256sum or shasum" >&2; exit 1',
+    'else rm -rf "$d"; echo "yuyu install: Checking the download needs sha256sum or shasum" >&2; exit 1',
     'fi',
-    `case "$got" in ${expected}) ;; *) rm -rf "$d"; echo "kettu install: Transferred package does not match its checksum" >&2; exit 1 ;; esac`,
+    `case "$got" in ${expected}) ;; *) rm -rf "$d"; echo "yuyu install: Transferred package does not match its checksum" >&2; exit 1 ;; esac`,
     `echo "${ARCHIVE_MARK}$f"`,
   ].join('; ')
   return `sh -c '${inner}'`
@@ -677,7 +678,7 @@ export async function relayInstallOverSsh(options: RelayInstallOptions): Promise
     return {
       code: 1,
       stdout: '',
-      stderr: `kettu install: The Kettu daemon has no package for remote system (${desc})\n`,
+      stderr: `yuyu install: The Yuyu Code daemon has no package for remote system (${desc})\n`,
       problem: null,
     }
   }
@@ -692,7 +693,7 @@ export async function relayInstallOverSsh(options: RelayInstallOptions): Promise
       return {
         code: 1,
         stdout: '',
-        stderr: `kettu install: ${(error as Error).message}\n`,
+        stderr: `yuyu install: ${(error as Error).message}\n`,
         problem: null,
       }
     }
@@ -703,7 +704,7 @@ export async function relayInstallOverSsh(options: RelayInstallOptions): Promise
     return {
       code: 1,
       stdout: '',
-      stderr: `kettu install: The signed checksums list no ${fileName}; nothing was installed\n`,
+      stderr: `yuyu install: The signed checksums list no ${fileName}; nothing was installed\n`,
       problem: null,
     }
   }
@@ -731,7 +732,7 @@ export async function relayInstallOverSsh(options: RelayInstallOptions): Promise
     return {
       code: 1,
       stdout: '',
-      stderr: `kettu install: Local relay download failed: ${(error as Error).message}\n`,
+      stderr: `yuyu install: Local relay download failed: ${(error as Error).message}\n`,
       problem: null,
     }
   }
@@ -758,13 +759,13 @@ export async function relayInstallOverSsh(options: RelayInstallOptions): Promise
         stdout: transfer.stdout,
         stderr:
           transfer.stderr ||
-          'kettu install: Could not determine transferred archive path on remote host\n',
+          'yuyu install: Could not determine transferred archive path on remote host\n',
         problem: null,
       }
     }
     remoteDir = path.posix.dirname(remoteArchive)
 
-    log?.('info', `Remote package verified over SSH; installing Kettu daemon v${version}`)
+    log?.('info', `Remote package verified over SSH; installing Yuyu Code daemon v${version}`)
     const script = localArchiveInstallRun(version, checksums, remoteArchive, remoteDir)
     const install = await runSsh(program, address, script, { timeoutMs, signal })
     if (install && install.problem === null && install.code !== null && install.code !== 255) {

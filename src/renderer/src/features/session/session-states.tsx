@@ -397,6 +397,7 @@ export function FailedState({
 
 /** A failure's next steps: Retry, and Report a problem with the error and where it happened. */
 export function FailedActions({
+  children,
   onRetry,
   retrying = false,
   report,
@@ -406,6 +407,7 @@ export function FailedActions({
   action,
 }: {
   onRetry?: () => void
+  children?: ReactNode
   retrying?: boolean
   report?: { hostId: string | null; sessionId?: string; agentId?: AgentId }
   /** What failed, which the report's description starts from. */
@@ -439,6 +441,7 @@ export function FailedActions({
           {t('common:actions.retry')}
         </Button>
       )}
+      {children}
       <Button
         variant="outline"
         size="compact"

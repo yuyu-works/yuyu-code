@@ -8,8 +8,8 @@ import {
   toggleBuiltinTool,
   type BuiltinMcpFilterPatch,
   type BuiltinMcpPresetId,
-  type KettuBuiltinGroup,
-} from '@shared/kettu-builtin'
+  type YuyuBuiltinGroup,
+} from '@shared/yuyu-builtin'
 import {
   MCP_RUN_DEFAULTS,
   githubSkillUpdateUrl,
@@ -400,7 +400,7 @@ async function saveBuiltinMcpFilter(
 /** 切换 Kettu 内置 MCP 某个能力组的整组开关（自动联动关联内置技能与提示词）。 */
 export async function setBuiltinMcpGroupOn(
   scope: HostScope,
-  group: KettuBuiltinGroup,
+  group: YuyuBuiltinGroup,
   groupToolNames: readonly string[],
   enabled: boolean,
 ): Promise<void> {
@@ -412,7 +412,7 @@ export async function setBuiltinMcpGroupOn(
 /** 切换 Kettu 内置 MCP 能力组内的单个工具开关（全关自动收敛为整组关闭，关组下开单工具自动转为部分开启）。 */
 export async function setBuiltinMcpToolOn(
   scope: HostScope,
-  group: KettuBuiltinGroup,
+  group: YuyuBuiltinGroup,
   groupToolNames: readonly string[],
   toolName: string,
   enabled: boolean,
@@ -426,17 +426,17 @@ export async function setBuiltinMcpToolOn(
 export async function applyBuiltinMcpPreset(
   scope: HostScope,
   preset: BuiltinMcpPresetId,
-  availableGroups?: ReadonlySet<KettuBuiltinGroup>,
+  availableGroups?: ReadonlySet<YuyuBuiltinGroup>,
 ): Promise<void> {
   const next = applyBuiltinPreset(preset, availableGroups)
   await saveBuiltinMcpFilter(scope, next, t(`builtin.presets.${preset}`))
 }
 
 /** 跨视图跳转至 Kettu 内置 MCP 详情页并定位到指定能力组的一次性目标。 */
-let pendingBuiltinFocusGroup: KettuBuiltinGroup | null = null
+let pendingBuiltinFocusGroup: YuyuBuiltinGroup | null = null
 
 /** 从 Skills 页、设置页等入口跳转到 Kettu 内置 MCP 详情页，并自动展开高亮指定能力组。 */
-export function openBuiltinMcpGroup(group: KettuBuiltinGroup, hostId?: string | null): void {
+export function openBuiltinMcpGroup(group: YuyuBuiltinGroup, hostId?: string | null): void {
   pendingBuiltinFocusGroup = group
   openMarketplace({
     item: KETTU_ITEM,
@@ -446,7 +446,7 @@ export function openBuiltinMcpGroup(group: KettuBuiltinGroup, hostId?: string | 
 }
 
 /** 消费并清空待定位的内置能力组目标（供 BuiltinServerPage 初始状态读取）。 */
-export function takePendingBuiltinFocusGroup(): KettuBuiltinGroup | null {
+export function takePendingBuiltinFocusGroup(): YuyuBuiltinGroup | null {
   const target = pendingBuiltinFocusGroup
   pendingBuiltinFocusGroup = null
   return target

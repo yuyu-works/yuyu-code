@@ -9,7 +9,7 @@ import {
   avatarRequestUrl,
 } from './avatars'
 
-const ACCOUNT_BASE = 'https://www.kettu.sh'
+const ACCOUNT_BASE = 'https://code.anzhiyu.com'
 const ACCOUNT_UUID = '11111111-1111-1111-1111-111111111111'
 const FILE_HEX_1 = '0123456789abcdef0123456789abcdef'
 const FILE_HEX_2 = 'fedcba9876543210fedcba9876543210'
@@ -71,9 +71,9 @@ describe('accountAvatarRequestUrl', () => {
     expect(accountAvatarRequestUrl(`https://gravatar.com/avatar/${FILE_HEX_1}`, ACCOUNT_BASE)).toBe(
       `https://gravatar.com/avatar/${FILE_HEX_1}?s=96&d=404`,
     )
-    expect(accountAvatarRequestUrl(`https://kettu.sh${RELATIVE_UPLOADED_PATH}`, ACCOUNT_BASE)).toBe(
-      `https://kettu.sh${RELATIVE_UPLOADED_PATH}`,
-    )
+    expect(
+      accountAvatarRequestUrl(`https://code.anzhiyu.com${RELATIVE_UPLOADED_PATH}`, ACCOUNT_BASE),
+    ).toBe(`https://code.anzhiyu.com${RELATIVE_UPLOADED_PATH}`)
   })
 
   it('rejects untrusted hosts, protocol-relative URLs, path traversal, and invalid paths', () => {
@@ -88,9 +88,9 @@ describe('accountAvatarRequestUrl', () => {
       `/api/v1/avatars/${ACCOUNT_UUID}/${FILE_HEX_1}.svg`,
       `${RELATIVE_UPLOADED_PATH}?download=1`,
       `${RELATIVE_UPLOADED_PATH}#frag`,
-      `http://www.kettu.sh${RELATIVE_UPLOADED_PATH}`,
-      `https://evil.kettu.sh${RELATIVE_UPLOADED_PATH}`,
-      `https://user:pass@www.kettu.sh${RELATIVE_UPLOADED_PATH}`,
+      `http://code.anzhiyu.com${RELATIVE_UPLOADED_PATH}`,
+      `https://evil.code.anzhiyu.com${RELATIVE_UPLOADED_PATH}`,
+      `https://user:pass@code.anzhiyu.com${RELATIVE_UPLOADED_PATH}`,
       'https://1.2.3.4.bc.googleusercontent.com/a/photo',
       'https://avatars.githubusercontent.com.evil.example/u/1',
       'file:///etc/passwd',
@@ -153,9 +153,11 @@ describe('Avatars redirect security and relative URL fetching', () => {
     const apexAvatars = new Avatars(apexFetcher, (url) =>
       accountAvatarRequestUrl(url, ACCOUNT_BASE),
     )
-    expect(await apexAvatars.load(`https://kettu.sh${RELATIVE_UPLOADED_PATH}`)).toMatch(
-      /^data:image\/png;base64,/,
-    )
+    expect(
+      await apexAvatars.load(
+        `${ACCOUNT_BASE}${RELATIVE_UPLOADED_PATH.replace(FILE_HEX_1, FILE_HEX_2)}`,
+      ),
+    ).toMatch(/^data:image\/png;base64,/)
     expect(apexFetcher).toHaveBeenCalledTimes(2)
   })
 

@@ -6,7 +6,7 @@ import DiffsWorker from '@pierre/diffs/worker/worker-portable.js?worker'
 import { THEME_MODES } from '@shared/themes'
 import { isWeb } from '@renderer/lib/platform'
 import { useThemesStore } from '@renderer/stores/themes'
-import { KETTU_CODE_THEMES, kettuCodeTheme } from './code-themes'
+import { YUYU_CODE_THEMES, yuyuCodeTheme } from './code-themes'
 
 let themesRegistered = false
 let pool: WorkerPoolManager | null = null
@@ -16,7 +16,7 @@ function registerThemesOnce(): void {
   if (themesRegistered) return
   themesRegistered = true
   for (const mode of THEME_MODES) {
-    registerCustomTheme(KETTU_CODE_THEMES[mode], () => Promise.resolve(kettuCodeTheme(mode)))
+    registerCustomTheme(YUYU_CODE_THEMES[mode], () => Promise.resolve(yuyuCodeTheme(mode)))
   }
 }
 

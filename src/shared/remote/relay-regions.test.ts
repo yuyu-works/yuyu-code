@@ -55,7 +55,7 @@ async function list(): Promise<RegionList> {
 
 describe('the signed region list', () => {
   it('ships the current and the next key, each an Ed25519 public key', () => {
-    expect(Object.keys(REGION_KEYS)).toEqual(['r1', 'r2'])
+    expect(Object.keys(REGION_KEYS)).toEqual(['yr1', 'yr2'])
     for (const key of Object.values(REGION_KEYS)) expect(decodeRelayBytes(key)?.length).toBe(32)
   })
 
@@ -108,9 +108,9 @@ describe('the signed region list', () => {
     })
     expect(regionKeys(local, undefined)).toEqual(REGION_KEYS)
     for (const main of [
-      'https://relay.kettu.sh',
-      'https://relay.kettu.sh/',
-      'https://relay.kettu.sh.',
+      'https://yuyu-code-relay.anzhiyu.com',
+      'https://yuyu-code-relay.anzhiyu.com/',
+      'https://yuyu-code-relay.anzhiyu.com.',
     ]) {
       expect(regionKeys(main, `r1=${v.key.publicKey}`)).toEqual(REGION_KEYS)
     }

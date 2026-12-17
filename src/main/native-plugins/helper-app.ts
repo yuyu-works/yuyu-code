@@ -1,6 +1,6 @@
 // Materializes an isolated macOS `.app` bundle for the Tier 3 Remote Desktop helper binary so
-// macOS TCC attributes Screen Recording and Accessibility grants to `sh.kettu.remote-desktop.helper`
-// instead of the main Kettu desktop application.
+// macOS TCC attributes Screen Recording and Accessibility grants to the helper's own bundle ID
+// instead of the main desktop application. Yuyu Code's ID and names, so Kettu's helper keeps its grants.
 
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -8,13 +8,15 @@ import { chmod, copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { hashFileSha256 } from './manifest'
+import { APP_ID, CLI_NAME } from '@shared/yuyu/brand'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 const execFileAsync = promisify(execFile)
 
-export const REMOTE_DESKTOP_HELPER_APP_NAME = 'Kettu Remote Desktop.app'
-export const REMOTE_DESKTOP_HELPER_BUNDLE_ID = 'sh.kettu.remote-desktop.helper'
-export const REMOTE_DESKTOP_HELPER_DISPLAY_NAME = 'Kettu Remote Desktop'
-export const REMOTE_DESKTOP_HELPER_EXECUTABLE = 'kettu-remote-desktop'
+export const REMOTE_DESKTOP_HELPER_APP_NAME = `${PRODUCT_NAME} Remote Desktop.app`
+export const REMOTE_DESKTOP_HELPER_BUNDLE_ID = `${APP_ID}.remote-desktop.helper`
+export const REMOTE_DESKTOP_HELPER_DISPLAY_NAME = `${PRODUCT_NAME} Remote Desktop`
+export const REMOTE_DESKTOP_HELPER_EXECUTABLE = `${CLI_NAME}-remote-desktop`
 
 export interface MaterializeHelperAppOptions {
   version?: string
@@ -83,7 +85,7 @@ export function buildRemoteDesktopHelperInfoPlist(
     '  <key>LSUIElement</key>',
     '  <true/>',
     '  <key>NSScreenCaptureUsageDescription</key>',
-    '  <string>Kettu Remote Desktop captures your screen only while you explicitly allow paired owner devices to view or control this Mac.</string>',
+    `  <string>${REMOTE_DESKTOP_HELPER_DISPLAY_NAME} captures your screen only while you explicitly allow paired owner devices to view or control this Mac.</string>`,
     '</dict>',
     '</plist>',
     '',
@@ -135,8 +137,8 @@ async function copyAtomicExecutable(sourcePath: string, targetPath: string): Pro
 }
 
 /**
- * Materializes `<versionDir>/Kettu Remote Desktop.app` on macOS and returns the executable path
- * inside `Contents/MacOS/kettu-remote-desktop`. On non-macOS platforms, returns `binaryPath` as-is.
+ * Materializes `<versionDir>/Yuyu Code Remote Desktop.app` on macOS and returns the executable path
+ * inside `Contents/MacOS/yuyu-remote-desktop`. On non-macOS platforms, returns `binaryPath` as-is.
  */
 export async function materializeRemoteDesktopHelperApp(
   binaryPath: string,

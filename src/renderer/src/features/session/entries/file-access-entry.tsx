@@ -48,6 +48,7 @@ import { useWebHostStore } from '@renderer/stores/web-host'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import '@renderer/styles/file-access.css'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 type ChoiceOption = 'fda' | 'single'
 type SetupPhase = 'choice' | 'step1' | 'step2'
@@ -145,7 +146,7 @@ function FdaListPicture({ waiting }: { waiting: boolean }) {
       </span>
       <span className="flex h-6 min-w-0 items-center gap-1.75 rounded-lg bg-card px-1.75 text-key whitespace-nowrap shadow-tile-on">
         <BrandIcon size={12} />
-        <span className="min-w-0 truncate">Kettu</span>
+        <span className="min-w-0 truncate">{PRODUCT_NAME}</span>
         <MiniSwitch on />
       </span>
       <span className="flex h-6 min-w-0 items-center gap-1.75 rounded-lg bg-card px-1.75 text-key whitespace-nowrap opacity-50 shadow-sunk">
@@ -190,7 +191,7 @@ function ReopenPicture() {
   )
 }
 
-function DraggableKettuTile() {
+function DraggableYuyuTile() {
   const { t } = useTranslation('session')
   const onDragStart = (event: DragEvent<HTMLSpanElement>) => {
     event.preventDefault()
@@ -213,7 +214,7 @@ function DraggableKettuTile() {
       </span>
       <BrandIcon size={22} />
       <span>
-        <b>Kettu</b> <small>{t('fileAccess.step1.dragIntoList')}</small>
+        <b>{PRODUCT_NAME}</b> <small>{t('fileAccess.step1.dragIntoList')}</small>
       </span>
     </span>
   )
@@ -785,7 +786,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
             <Trans t={t} i18nKey="fileAccess.step1.body" components={{ b: <b /> }} />
           </p>
           {openedSettings && <p className="fa-step-note">{t('fileAccess.step1.pickLaterNote')}</p>}
-          <DraggableKettuTile />
+          <DraggableYuyuTile />
           <span className="ks-setup__dots" aria-hidden>
             <span data-state="current" />
             <span />

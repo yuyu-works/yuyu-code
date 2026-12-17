@@ -163,7 +163,7 @@ export function start(config: SandboxShimConfig): void {
   }
 
   // 1. Intercept window.fetch for files belonging to this artifact version.
-  window.fetch = function kettuFetch(
+  window.fetch = function yuyuFetch(
     input: RequestInfo | URL,
     init?: RequestInit,
   ): Promise<Response> {

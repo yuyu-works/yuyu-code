@@ -3,6 +3,7 @@
 // same-account discovery requests so a phone tapping Connect under the account can be approved in
 // the same terminal.
 
+import { createHash } from 'node:crypto'
 import { platformName } from '@shared/platform'
 import { normalizeDeviceName } from '@shared/remote/device'
 import type { DiscoveryEnd, DiscoveryRequestEvent } from '@shared/remote/discovery'
@@ -16,6 +17,7 @@ import {
   type PairingPayload,
   type PairingState,
 } from '@shared/remote/pairing'
+import { fingerprintText } from '@shared/yuyu/key-fingerprint'
 import type { ControlClient } from './control'
 import { terminalQr } from './qr'
 
@@ -152,6 +154,11 @@ export function browserText(
       'browser access, or run `kettu direct web on` on a trusted private network or VPN.\n\n'
   }
   return text
+}
+
+/** This computer's key as the device asking to pair shows it. */
+function hostFingerprint({ hostKey }: PairingPayload): string {
+  return fingerprintText(createHash('sha256').update(hostKey).digest('hex').slice(0, 32))
 }
 
 export function deviceLine(device: PairingDevice): string {
@@ -298,6 +305,10 @@ export function pairDevice(
           (noQr ? shortCodeBlock : '') +
           appBlock +
           (payload ? browserText(payload, ssh, ownRelayWeb, directWeb) : '') +
+          (payload
+            ? `Key fingerprint: ${hostFingerprint(payload)}\n` +
+              'The device shows the same one before it pairs, so you can compare them.\n\n'
+            : '') +
           (payload?.relay
             ? 'It adds one device, which reaches this computer through the relay, or directly on the\n' +
               'same network, the same VPN or at an address of your own.\n\n'

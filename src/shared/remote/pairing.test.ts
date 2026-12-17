@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   browserPairingLink,
   decodePairing,
@@ -20,6 +20,14 @@ import {
 } from './pairing'
 import vectors from './relay-vectors.json'
 
+const flags = vi.hoisted(() => ({ hosted: false }))
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  get HOSTED_WEB_APP() {
+    return flags.hosted
+  },
+}))
+
 const hex = (text: string): Uint8Array =>
   Uint8Array.from(text.match(/../g)!, (byte) => parseInt(byte, 16))
 
@@ -37,7 +45,7 @@ const payload: PairingPayload = {
 describe('pairing codes', () => {
   it('carry the version, key, secret and addresses in the fragment, in base64url', () => {
     const link = pairingLink(payload)
-    expect(link.startsWith('https://kettu.sh/pair#')).toBe(true)
+    expect(link.startsWith('https://code.anzhiyu.com/pair#')).toBe(true)
     const fragment = link.slice(link.indexOf('#') + 1)
     expect(fragment).toMatch(/^[A-Za-z0-9_-]+$/)
     expect(parsePairingLink(link)).toEqual(payload)
@@ -491,8 +499,12 @@ describe('browser pairing links', () => {
       version: PAIRING_VERSION,
       relay: { id: 'aeiscmkbkfqxdamrugy4dupb6e', urls: ['https://relay.kettu.sh'] },
     }
+    expect(hostedPairingLink(relayed)).toBeNull()
+    expect(parsePairingLink(pairingLink(relayed))).toEqual(relayed)
+    flags.hosted = true
     const link = hostedPairingLink(relayed)!
-    expect(link.startsWith('https://app.kettu.sh/pair#')).toBe(true)
+    flags.hosted = false
+    expect(link.startsWith('https://yuyu-code-app.anzhiyu.com/pair#')).toBe(true)
     expect(parseBrowserPairingLink(link)).toEqual(relayed)
   })
 

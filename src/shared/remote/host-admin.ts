@@ -97,6 +97,7 @@ import { isOwnRelayId, isRelayRoutingMode, MAX_REGIONS } from './relay'
 import { isRegionId } from './relay-regions'
 import type { RemoteStatus } from './status'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './user-forwards'
+import { sponsoredPresetsShown } from '../yuyu/sponsored-presets' // yuyu: sponsored presets may be off
 
 /**
  * The settings that take effect on the host, by section: all of it, or the keys in it. A client
@@ -120,6 +121,7 @@ export const HOST_SETTING_KEYS = {
     'sessionTitleConstraints',
     'thinkingTranslationModel',
     'scratchRoot',
+    'sponsoredProviders', // yuyu: which presets the host lists to add
   ],
   agents: 'all',
   addedAgents: 'all',
@@ -220,6 +222,7 @@ export interface HostSettingsPart {
     autoArchiveFinishedSessions?: SettingsFile['general']['autoArchiveFinishedSessions']
     /** 允许自动归档已完成的 Bot 工作会话；旧版主机缺省时关闭。 */
     autoArchiveFinishedBotWork?: SettingsFile['general']['autoArchiveFinishedBotWork']
+    sponsoredProviders?: boolean // yuyu: absent from older hosts, which list sponsored presets
   }
   agents: SettingsFile['agents']
   addedAgents: SettingsFile['addedAgents']
@@ -676,6 +679,7 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
           hostGeneral.scratchRoot !== undefined
             ? hostGeneral.scratchRoot
             : DEFAULT_SETTINGS.general.scratchRoot,
+        sponsoredProviders: sponsoredPresetsShown(hostGeneral), // yuyu: as an older host lists them
       }
       continue
     }

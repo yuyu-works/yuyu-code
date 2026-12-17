@@ -11,6 +11,7 @@ import type { ClientRequestConstructorOptions, Session } from 'electron'
 import { parse } from 'tldts'
 import type { SiteIconEvent, SiteIconMap } from '@shared/ipc'
 import { classifyHost, isPublicIpAddress, normalizeHostName } from '@shared/network-host'
+import { CLIENT_NAME } from '@shared/yuyu/brand'
 import { JsonFileWriter, readJsonFile } from '../json-file'
 import { createLogger, describeError } from '../log'
 import { readBody } from '../read-body'
@@ -378,7 +379,7 @@ function defaultDirectIconRequest(
     }
 
     const headers: http.OutgoingHttpHeaders = {
-      'user-agent': 'Kettu',
+      'user-agent': CLIENT_NAME,
       accept: 'image/avif,image/webp,image/png,image/svg+xml,image/x-icon,image/*,*/*;q=0.5',
       'accept-encoding': 'identity',
     }

@@ -1,13 +1,198 @@
-Artwork adapted as themed SVG components with monochrome variants.
+Agent artwork for desktop, iOS and Android
+==========================================
 
-Harn, Kimchi, Gemini CLI, Qwen Code, fast-agent, Cline and siGit Code artwork: Apache-2.0.
-Copyright 2025 llmindset.co.uk
-Copyright 2026 Burin Labs, LLC
-Copyright 2024-2026 CAST AI Group, Inc.
-Copyright 2025 Google LLC
-Copyright 2025 Qwen
-Copyright 2026 Cline Bot Inc.
-Copyright 2026 Seto Elkahfi, trading as siGit Code & Deploy
+The names in brackets identify the source modules in
+src/renderer/src/components/agents/marks/ (one .tsx file per drawing).
+index.ts maps both qoder and qoder-cn to qoder.tsx. The desktop components
+adapt the artwork to themed SVGs with monochrome variants. Each mobile
+tools/agent-marks/generate.mjs converts those SVGs to vector layers in
+AgentMarkArt.swift or AgentMarkArt.kt, including outlines for text.
+
+The license references below identify the sources of the artwork. Agent
+names, logos and trademarks belong to their respective owners. Their use
+identifies integrations and implies no endorsement. No trademark rights
+are granted by this index.
+
+Apache-2.0
+----------
+
+ACP Registry contributors
+https://github.com/agentclientprotocol/registry
+The following paths are relative to the registry root. The registry's
+license applies to the registry, independently of each agent's license.
+
+  [antigravity] Google Antigravity (monochrome)  antigravity-acp/icon.svg
+  [auggie] Auggie CLI                           auggie/icon.svg
+  [autohand] Autohand Code                      autohand/icon.svg
+  [bob] IBM Bob                                 bob/icon.svg
+  [claude-code] Claude spark                    claude-acp/icon.svg
+  [copilot] GitHub Copilot                      github-copilot-cli/icon.svg
+  [cortex-code] Cortex Code                     cortex-code/icon.svg
+  [corust-agent] Corust Agent                   corust-agent/icon.svg
+  [crow-cli] crow-cli                           crow-cli/icon.svg
+  [cursor] Cursor                               cursor/icon.svg
+  [devin] Devin                                 devin/icon.svg
+  [dimcode] DimCode                             dimcode/icon.svg
+  [dirac] Dirac                                 dirac/icon.svg
+  [droid] Factory Droid                         factory-droid/icon.svg
+  [glm] GLM Agent                               glm-acp-agent/icon.svg
+  [goose] goose                                 goose/icon.svg
+  [grok] Grok Build                             grok-build/icon.svg
+  [junie] Junie                                 junie/icon.svg
+  [kilo] Kilo                                   kilo/icon.svg
+  [mistral-vibe] Mistral Vibe                   mistral-vibe/icon.svg
+  [poolside] Poolside                           poolside/icon.svg
+  [stakpak] Stakpak                             stakpak/icon.svg
+  [vtcode] VT Code                              vtcode/icon.svg
+
+[cline] Cline
+  https://github.com/cline/cline/blob/main/assets/branding/logos/cline-icon-dark.svg
+  Copyright 2026 Cline Bot Inc.
+
+[fast-agent] fast-agent
+  https://fast-agent.ai/assets/forward/assets/icon-tile-16.svg
+  https://github.com/evalstate/fast-agent
+  Copyright 2025 llmindset.co.uk
+
+[gemini] Gemini CLI
+  https://geminicli.com/brandassets/gemini-cli-icon_full-color.svg
+  https://github.com/google-gemini/gemini-cli
+  Copyright 2025 Google LLC
+
+[harn] Harn (Apache-2.0 option)
+  https://github.com/burin-labs/harn/blob/main/LICENSE-APACHE
+  Copyright 2026 Burin Labs, LLC
+
+[kimchi] Kimchi
+  https://github.com/getkimchi/kimchi
+  From the project's NOTICE, as relevant to the artwork:
+
+  Kimchi
+  Copyright 2024-2026 CAST AI Group, Inc.
+
+  Kimchi is an open-source project stewarded by CAST AI Group, Inc. (https://cast.ai).
+
+[qwen] Qwen Code
+  https://github.com/QwenLM/qwen-code
+  Copyright 2025 Google LLC
+  Copyright 2025 Qwen
+
+[sigit] siGit Code (traced from the raster logo)
+  https://github.com/getsigit/sigit/blob/af218c9cec80310ab36e7c9341b82d001f9455bf/docs/assets/logo.png
+  Upstream NOTICE (the product and LICENSE below refer to siGit Code):
+
+  siGit Code
+  Copyright 2026 Seto Elkahfi, trading as siGit Code & Deploy
+
+  This product is licensed under the Apache License, Version 2.0. See LICENSE.
+
+  Official builds of siGit Code, and the siGit Code Cloud service, are
+  distributed worldwide by Splitfire AB, Sweden, under an exclusive
+  distribution arrangement with the rights holder. The Apache License
+  still lets anyone redistribute the source and binaries on its terms.
+
+  "siGit", "siGit Code", "siGit Code Cloud", "siGit Factory" and
+  "siGit Code & Deploy" are trade names and trademarks of the rights
+  holder. The Apache License does not grant permission to use them
+  (section 6), except as needed to describe where the work comes from.
+
+MIT
+---
+
+[codebuddy] CodeBuddy and [codex] Codex
+  https://github.com/lobehub/lobe-icons (@lobehub/icons)
+  Copyright (c) 2023 LobeHub
+
+[codewhale] CodeWhale
+  https://github.com/codewhale-hq/Codewhale (brand/mark-gradient.svg)
+  Copyright (c) 2024-2025 DeepSeek-TUI Contributors
+
+[deepagents] DeepAgents
+  https://github.com/langchain-ai/deepagents/blob/main/.github/images/logo-light.svg
+  Copyright (c) LangChain, Inc.
+
+[deepseek] DeepSeek
+  https://github.com/deepseek-ai/deepseek-harness (apps/web/public/favicon.svg)
+  Copyright (c) 2026 DeepSeek
+
+[hermes] Hermes Agent (traced from the SVG)
+  https://github.com/NousResearch/hermes-agent (assets/nous-girl-black.svg)
+  Copyright (c) 2025 Nous Research
+
+[minion] Minion Code (generic AiProgrammingIcon from @hugeicons/core-free-icons)
+  https://hugeicons.com/docs/faqs/license-questions
+  Copyright (c) 2025 Hugeicons
+
+[muse] Muse Code (letter from the SDK documentation favicon)
+  https://github.com/meta-models/muse-code-sdk/blob/gh-pages/1.4/favicon.svg
+  https://meta-models.github.io/muse-code-sdk/1.4/favicon.svg
+  Copyright (c) Meta Platforms, Inc. and affiliates.
+
+[nova] Nova
+  https://github.com/Compass-Agentic-Platform/nova/blob/main/assets/nova.svg
+  Copyright (c) 2026 Compass Agentic Platform
+
+[omp] Oh My Pi (cropped)
+  https://omp.sh/favicon.svg
+  https://github.com/can1357/oh-my-pi
+  Copyright (c) 2025 Mario Zechner
+  Copyright (c) 2025-2026 Can Bölük
+  Copyright (c) 2026 Stencil Labs, Inc.
+
+[opencode] OpenCode
+  https://github.com/sst/opencode (packages/identity)
+  Copyright (c) SST
+  Copyright (c) 2025 opencode
+
+[pi] Pi (cropped)
+  https://pi.dev/logo-auto.svg
+  https://github.com/earendil-works/pi
+  Copyright (c) 2025 Mario Zechner
+  Copyright (c) 2026 Earendil Inc.
+
+Other brand sources
+-------------------
+
+No open-source license is asserted here for these brand assets. Color
+references for the registry drawings are listed separately below.
+
+[agoragentic] Agoragentic navigation mark (site-nav.css)
+  https://agoragentic.com
+[amp] Amp app icon and wordmark
+  https://ampcode.com/press-kit
+Google Antigravity full-color artwork (gradient adaptation)
+  https://antigravity.google/press
+[kimi] Kimi (Moonshot AI brand guide, K-only variant)
+  https://github.com/MoonshotAI/Branding-Guide/tree/main/scenarios/04-k-only
+[minimax] MiniMax Code header symbol with the app icon's coloring
+  https://code.minimax.io
+  https://agent.minimax.io/assets/logo/apple-touch_v2.png
+[qoder] Qoder CLI (retraced)
+  https://qoder.com/favIcon.svg
+
+Color references used with ACP Registry drawings
+------------------------------------------------
+
+  IBM Bob       https://bob.ibm.com/icon.svg?v=1
+  Cortex Code   https://docs.snowflake.com/en/images/favicon/favicon.svg
+  Corust Agent  https://corust.ai
+  DimCode       https://dimagent.cn/dimagent-favicon.svg
+  Dirac         https://dirac.run/static/images/dirac.svg
+  Junie         https://junie.jetbrains.com/favicons/favicon.svg
+  Kilo          https://kilo.ai/favicon/favicon.svg
+  Mistral Vibe  https://mistral.ai/
+  Poolside      https://poolside.ai/favicon/favicon.svg
+  Stakpak       https://stakpak.dev/main-assets/cropped-favicon-192x192.png
+
+Local drawings
+--------------
+
+[fake-agent] Dashed square placeholder.
+[zcode] Geometric Z with code brackets (desktop only).
+Neither module identifies an external artwork source.
+
+License texts
+-------------
 
 Apache License
                         Version 2.0, January 2004
@@ -59,7 +244,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    "Contribution" shall mean any work of authorship, including
    the original version of the Work and any modifications or additions
    to that Work or Derivative Works thereof, that is intentionally
-   submitted to the Licensor for inclusion in the Work by the copyright owner
+   submitted to Licensor for inclusion in the Work by the copyright owner
    or by an individual or Legal Entity authorized to submit on behalf of
    the copyright owner. For the purposes of this definition, "submitted"
    means any form of electronic, verbal, or written communication sent
@@ -71,7 +256,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    designated in writing by the copyright owner as "Not a Contribution."
 
    "Contributor" shall mean Licensor and any individual or Legal Entity
-   on behalf of whom a Contribution has been received by the Licensor and
+   on behalf of whom a Contribution has been received by Licensor and
    subsequently incorporated within the Work.
 
 2. Grant of Copyright License. Subject to the terms and conditions of
@@ -117,7 +302,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    (d) If the Work includes a "NOTICE" text file as part of its
        distribution, then any Derivative Works that You distribute must
        include a readable copy of the attribution notices contained
-       within such NOTICE file, excluding any notices that do not
+       within such NOTICE file, excluding those notices that do not
        pertain to any part of the Derivative Works, in at least one
        of the following places: within a NOTICE text file distributed
        as part of the Derivative Works; within the Source form or
@@ -192,10 +377,12 @@ APPENDIX: How to apply the Apache License to your work.
    boilerplate notice, with the fields enclosed by brackets "[]"
    replaced with your own identifying information. (Don't include
    the brackets!)  The text should be enclosed in the appropriate
-   comment syntax for the file format. Please also get an approval
-   for your intended use from the US Copyright Office.
+   comment syntax for the file format. We also recommend that a
+   file or class name and description of purpose be included on the
+   same "printed page" as the copyright notice for easier
+   identification within third-party archives.
 
-   Copyright 2026 Burin Labs, LLC
+   Copyright [yyyy] [name of copyright owner]
 
    Licensed under the Apache License, Version 2.0 (the "License");
    you may not use this file except in compliance with the License.
@@ -209,13 +396,7 @@ APPENDIX: How to apply the Apache License to your work.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-CodeBuddy, DeepAgents and Nova artwork: MIT.
-
 MIT License
-
-Copyright (c) 2023 LobeHub
-Copyright (c) LangChain, Inc.
-Copyright (c) 2026 Compass Agentic Platform
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

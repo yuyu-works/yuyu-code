@@ -26,6 +26,7 @@ import {
 import { parseRelayLink, type OwnRelayCheck, type OwnRelayProblem } from '@shared/remote/own-relay'
 import type { RelayRoutingMode } from '@shared/remote/relay'
 import type { OwnRelayReport, RemoteStatus } from '@shared/remote/status'
+import { CLI_NAME, RELAY_COMMAND } from '@shared/yuyu/brand'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -59,6 +60,8 @@ import {
 } from './controls'
 import { relayLatencyTier } from './relay-latency'
 import { RemoteBooleanPill } from './remote-parts'
+import { PRO_RELAY } from '@shared/yuyu/features'
+import { hasRelayRegionChoice, showRelayRegions } from '@shared/remote/relay-ui-model'
 import { RelayNodeDrawer, RelayRegions, RelaySignIn, RetryRelay } from './remote-relay'
 import { RemoteCliGuide, type CliGuideCommand } from './remote-cli-guide'
 import { useWebRemoteAdmin } from './remote-web-admin'
@@ -298,16 +301,16 @@ function MultiRelayCard() {
   const relayFooterCommands: CliGuideCommand[] | undefined = isDaemon
     ? [
         ...(isWeb
-          ? [{ command: 'kettu web-admin on', label: t('remote.cliGuide.cmdWebAdmin') }]
+          ? [{ command: `${CLI_NAME} web-admin on`, label: t('remote.cliGuide.cmdWebAdmin') }]
           : []),
-        { command: 'kettu relay list', label: t('remote.cliGuide.cmdRelayList') },
-        { command: "kettu relay add '<link>'", label: t('remote.cliGuide.cmdRelayAdd') },
+        { command: `${CLI_NAME} relay list`, label: t('remote.cliGuide.cmdRelayList') },
+        { command: `${CLI_NAME} relay add '<link>'`, label: t('remote.cliGuide.cmdRelayAdd') },
         {
-          command: `kettu relay order ${orderSample}`,
+          command: `${CLI_NAME} relay order ${orderSample}`,
           label: t('remote.cliGuide.cmdRelayOrder'),
         },
         {
-          command: `kettu relay mode ${relayMode === 'priority' ? 'auto' : 'priority'}`,
+          command: `${CLI_NAME} relay mode ${relayMode === 'priority' ? 'auto' : 'priority'}`,
           label: t(
             relayMode === 'priority'
               ? 'remote.cliGuide.cmdRelayModeAuto'
@@ -452,7 +455,7 @@ function MultiRelayCard() {
                 {(handleRef) => (
                   <RowShell
                     id={
-                      entry.kind === 'official'
+                      entry.kind === (PRO_RELAY ? 'official' : 'community')
                         ? 'relay'
                         : entry.kind === 'own' &&
                             index === entries.findIndex((e) => e.kind === 'own')
@@ -495,7 +498,7 @@ function MultiRelayCard() {
                         if (entry.ownConfig) requestRemoveOwn(entry.ownConfig)
                       }}
                     />
-                    {drawerOpen && entry.enabled && entry.regions.length > 0 && (
+                    {drawerOpen && entry.enabled && hasRelayRegionChoice(entry.regions) && (
                       <div className="k-relay-row-drawer">
                         <RelayNodeDrawer regions={entry.regions} />
                       </div>
@@ -709,7 +712,7 @@ function RelayChainRow({
   const canExpandDrawer =
     (entry.kind === 'official' || entry.kind === 'community') &&
     entry.enabled &&
-    entry.regions.length > 0
+    hasRelayRegionChoice(entry.regions)
 
   const ownConn = entry.ownReport?.connection
   const ownRefused =
@@ -730,7 +733,7 @@ function RelayChainRow({
       data-locked={locked || undefined}
       data-off={(!entry.enabled && !locked) || undefined}
     >
-      {!readOnly && (
+      {!readOnly && (PRO_RELAY || total > 1) && (
         <button
           ref={handleRef}
           type="button"
@@ -1082,7 +1085,8 @@ function MultiOwnRelayForm({
   const problemText = (problem: OwnRelayProblem): ReactNode =>
     problem === 'key_refused' ? (
       <>
-        {t('remote.relay.own.problem.key_refused')} <span className="k-mono">kettu-relay link</span>{' '}
+        {t('remote.relay.own.problem.key_refused')}{' '}
+        <span className="k-mono">{RELAY_COMMAND} link</span>{' '}
         {t('remote.relay.own.problem.key_refusedEnd')}
       </>
     ) : (
@@ -1275,11 +1279,7 @@ function LegacyRelayCard() {
   const devices = useRemoteStore((s) => s.status?.devices ?? EMPTY_DEVICES)
   const onlineIds = useRemoteStore((s) => s.status?.online ?? EMPTY_ONLINE_IDS)
   const offlineCount = devices.filter((device) => !onlineIds.includes(device.id)).length
-  const regions = useRemoteStore(
-    (s) =>
-      s.status?.relay?.state === 'on' &&
-      ((s.status.relay.available?.length ?? 0) > 0 || s.status.relay.relays.length > 0),
-  )
+  const regions = useRemoteStore((s) => showRelayRegions(s.status?.relay))
   const officialChecked = !cloudOff && officialSetting
   const ownChecked = ownSetting || (!readOnly && editing !== null)
 
@@ -1386,11 +1386,11 @@ function LegacyRelayCard() {
   const relayFooterCommands = isDaemon
     ? [
         ...(isWeb
-          ? [{ command: 'kettu web-admin on', label: t('remote.cliGuide.cmdWebAdmin') }]
+          ? [{ command: `${CLI_NAME} web-admin on`, label: t('remote.cliGuide.cmdWebAdmin') }]
           : []),
-        { command: "kettu relay use '<link>'", label: t('remote.cliGuide.cmdRelayUse') },
+        { command: `${CLI_NAME} relay use '<link>'`, label: t('remote.cliGuide.cmdRelayUse') },
         {
-          command: officialSetting ? 'kettu relay kettu off' : 'kettu relay kettu on',
+          command: `${CLI_NAME} relay ${CLI_NAME} ${officialSetting ? 'off' : 'on'}`,
           label: t(
             officialSetting
               ? 'remote.cliGuide.cmdRelayKettuOff'
@@ -1400,7 +1400,7 @@ function LegacyRelayCard() {
         ...(savedOwn
           ? [
               {
-                command: ownSetting ? 'kettu relay own off' : 'kettu relay own on',
+                command: `${CLI_NAME} relay own ${ownSetting ? 'off' : 'on'}`,
                 label: t(
                   ownSetting ? 'remote.cliGuide.cmdRelayOwnOff' : 'remote.cliGuide.cmdRelayOwnOn',
                 ),
@@ -1748,7 +1748,8 @@ function LegacyOwnRelayForm({
   const problemText = (problem: OwnRelayProblem): ReactNode =>
     problem === 'key_refused' ? (
       <>
-        {t('remote.relay.own.problem.key_refused')} <span className="k-mono">kettu-relay link</span>{' '}
+        {t('remote.relay.own.problem.key_refused')}{' '}
+        <span className="k-mono">{RELAY_COMMAND} link</span>{' '}
         {t('remote.relay.own.problem.key_refusedEnd')}
       </>
     ) : (

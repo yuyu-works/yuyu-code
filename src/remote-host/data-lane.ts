@@ -350,7 +350,7 @@ export class HostDataLane {
 
   /** 接收一条来自已认证设备的加密通道消息。 */
   receive(message: ChannelMessage): void {
-    if (this.closed) return
+    if (this.closed || this.closing) return
     this.keepalive?.heard()
     if (message.kind === 'json') {
       const pingPong = keepaliveMessage(message.value)
@@ -361,11 +361,18 @@ export class HostDataLane {
   }
 
   /** 发送可选的 `closing` 原因帧后关闭该数据面连接。 */
-  close(reason?: ClosingReason): Promise<void> {
+  close(reason?: ClosingReason | Promise<ClosingReason>): Promise<void> {
     if (this.closed) return this.closing ?? Promise.resolve()
     if (this.closing) return this.closing
     this.closing = (async () => {
       if (reason) {
+        if (typeof reason !== 'string') {
+          this.clearIdleTimer()
+          this.keepalive?.stop()
+          this.mux.close({ code: 'unavailable', message: 'Host data lane closed' })
+          reason = await reason
+          if (this.closed) return
+        }
         const closing: Closing = { type: 'closing', reason }
         await this.channel
           .send({ kind: 'json', value: closing }, { priority: 'high' })

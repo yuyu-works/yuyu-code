@@ -1,6 +1,7 @@
 // Shared presentation model for cross-computer updates across Settings > Computers,
 // Settings > About, the sidebar footer card, and the collapsed sidebar notice summary.
 
+import { appName } from '@renderer/lib/yuyu-name'
 import type { TFunction } from 'i18next'
 import {
   deriveBrowserExtensionUpdateOffer,
@@ -13,6 +14,7 @@ import {
   type FleetHarnessRoute,
 } from '@shared/fleet-harness-updates'
 import {
+  DAEMON_UPDATE_COMMAND,
   compareFleetVersions,
   FLEET_RESTART_INCOMPLETE_ERROR,
   type FleetNodeSnapshot,
@@ -165,7 +167,7 @@ function collectPrograms(
     programs.push({
       id: 'kettu',
       agentId: null,
-      name: 'Kettu',
+      name: appName(),
       version: version ?? summary.highestTargetVersion,
       hosts,
     })
@@ -223,7 +225,7 @@ function activeNowDescriptor(
     (node) => node.phase === 'downloading' || node.phase === 'restarting',
   )
   if (activeClient) {
-    return { host: hostLabelOf(activeClient.isSelf, activeClient.name, t), name: 'Kettu' }
+    return { host: hostLabelOf(activeClient.isSelf, activeClient.name, t), name: appName() }
   }
   const waitingHarness = harnesses.items.find(
     (item) => item.phase === 'queued' || item.phase === 'waiting',
@@ -236,7 +238,7 @@ function activeNowDescriptor(
   }
   const waitingClient = summary.primaryNodes.find((node) => node.phase === 'waiting_idle')
   if (waitingClient) {
-    return { host: hostLabelOf(waitingClient.isSelf, waitingClient.name, t), name: 'Kettu' }
+    return { host: hostLabelOf(waitingClient.isSelf, waitingClient.name, t), name: appName() }
   }
   return null
 }
@@ -289,7 +291,7 @@ function buildTasks(
       tone: 'bad',
       hostLabel: host,
       hostId: node.id,
-      title: t('fleet.taskFailedTitle', { name: 'Kettu', host }),
+      title: t('fleet.taskFailedTitle', { name: appName(), host }),
       sub: formatFailedSub(cause, node.currentVersion, t),
       cardTitle: isForeground
         ? t('fleet.cardSingleOldDaemonTitle', { host })
@@ -300,7 +302,7 @@ function buildTasks(
       focusRow: fleetTaskRowId(id),
       actionLabel: isForeground ? t('fleet.viewCommand') : t('harness.retry'),
       pendingKey: hostKeyOf(node.id),
-      manualCommand: isForeground ? (node.manualCommand ?? 'kettu update') : null,
+      manualCommand: isForeground ? (node.manualCommand ?? DAEMON_UPDATE_COMMAND) : null,
       action: isForeground
         ? { kind: 'manual-command-dialog', node, variant: 'foreground' }
         : { kind: 'retry-client', hostId: node.id },
@@ -610,7 +612,7 @@ function buildTasks(
         directOnCard: false,
         focusRow: fleetTaskRowId(id),
         actionLabel: t('fleet.viewCommand'),
-        manualCommand: node.manualCommand ?? 'kettu update',
+        manualCommand: node.manualCommand ?? DAEMON_UPDATE_COMMAND,
         action: { kind: 'manual-command-dialog', node, variant: 'old_daemon' },
         skipAction: { kind: 'skip-client', hostId: node.id },
       })

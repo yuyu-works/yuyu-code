@@ -312,6 +312,7 @@ export interface AdminThemes {
 }
 
 export interface AdminUpdates {
+  readonly buildBlock?: { message: string } | null
   getStatus(): UpdateStatus
   runningWork?(): Promise<RunningWork>
   check(): Promise<UpdateStatus>
@@ -732,7 +733,7 @@ export class HostAdmin {
   private requireUpdatePermission(deviceId: string): AdminUpdates {
     const updates = this.updates()
     if (updates.getStatus().state.kind === 'off') {
-      throw new AdminError('unavailable', t('hostAdmin.noUpdates'))
+      throw new AdminError('unavailable', updates.buildBlock?.message ?? t('hostAdmin.noUpdates'))
     }
     if (!this.hasUpdatePermission(deviceId)) {
       throw new AdminError('forbidden', t('hostAdmin.updateNotAllowed'))

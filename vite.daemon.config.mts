@@ -20,7 +20,7 @@ const source = (file: string): string => fileURLToPath(new URL(file, import.meta
 // The daemon runs without Electron, so an import of it anywhere in its graph fails the build.
 function noElectron(): Plugin {
   return {
-    name: 'kettu:no-electron',
+    name: 'yuyu:no-electron',
     enforce: 'pre',
     resolveId(id, importer) {
       if (id === 'electron' || id.startsWith('electron/')) {
@@ -35,7 +35,7 @@ function noElectron(): Plugin {
 function pluginEngine(): Plugin {
   const file = createRequire(import.meta.url).resolve('@jitl/quickjs-wasmfile-release-sync/wasm')
   return {
-    name: 'kettu:plugin-engine',
+    name: 'yuyu:plugin-engine',
     generateBundle() {
       this.emitFile({ type: 'asset', fileName: 'quickjs.wasm', source: readFileSync(file) })
     },

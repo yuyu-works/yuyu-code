@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "鱼鱼 Code 浏览器连接器",
+    "description": "Extension name shown in Chrome/Edge (Simplified Chinese)"
+  },
+  "extDescription": {
+    "message": "通过本机 Native Messaging 将桌面浏览器连接到鱼鱼 Code 智能体，支持橙色鱼鱼 Code 标签组隔离与点击即刻接管。",
+    "description": "Extension description shown in Chrome Web Store and Edge Add-ons (Simplified Chinese)"
+  },
+  "actionTitle": {
+    "message": "鱼鱼 Code 浏览器连接器",
+    "description": "Toolbar button tooltip"
+  }
+}

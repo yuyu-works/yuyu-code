@@ -30,6 +30,7 @@ import {
 import { CONTROL_WAIT_MS, ControlWait, SurfaceControls } from '@shared/control'
 import type { Platform } from '@shared/platform'
 import type { ComputerUseView } from '@shared/thread'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { t } from '../i18n'
 import type { LogFn } from '../storage'
 import {
@@ -233,13 +234,13 @@ function failure(code: ComputerToolErrorCode, message: string): CallToolResult {
 }
 
 const BLOCKED: Record<BlockReason, string> = {
-  kettu: 'Computer use cannot use Kettu itself.',
+  kettu: `Computer use cannot use ${PRODUCT_NAME} itself.`,
   password_manager: 'Computer use never uses password managers or the keychain.',
   system:
     'Computer use never uses system settings or security prompts. Ask the user to change them.',
   terminal: 'Computer use never uses terminals. Run commands with your own tools instead.',
   browser:
-    'Computer use never uses the user’s browsers. Open pages in Kettu’s browser with the ' +
+    `Computer use never uses the user’s browsers. Open pages in ${PRODUCT_NAME}’s browser with the ` +
     'browser_* tools.',
 }
 
@@ -666,7 +667,7 @@ export class ComputerUse {
     if (!driver) {
       throw new ComputerToolError(
         'unavailable',
-        'Computer use is not available on this host: it runs in the Kettu desktop app, on the ' +
+        `Computer use is not available on this host: it runs in the ${PRODUCT_NAME} desktop app, on the ` +
           'computer whose apps it uses.',
       )
     }
@@ -754,7 +755,7 @@ export class ComputerUse {
     if (!driver) {
       throw new ComputerToolError(
         'unavailable',
-        `Computer use is not available on “${hostLabel}”: it runs only in the Kettu desktop app.`,
+        `Computer use is not available on “${hostLabel}”: it runs only in the ${PRODUCT_NAME} desktop app.`,
       )
     }
     const settings = this.deps.settings()
@@ -1542,7 +1543,7 @@ function stoppedError(): ComputerToolError {
 function disabledError(): ComputerToolError {
   return new ComputerToolError(
     'unavailable',
-    'Computer use is disabled in Kettu settings. Turn on “Allow agents to use this computer” in ' +
+    `Computer use is disabled in ${PRODUCT_NAME} settings. Turn on “Allow agents to use this computer” in ` +
       'Settings › Permissions › Computer use first.',
   )
 }

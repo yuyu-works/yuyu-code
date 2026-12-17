@@ -1,0 +1,153 @@
+/* The start screen, written into both entry pages by tools/build/boot-screen.ts so that the first
+   frame has it, before any script or style sheet. The built-in desk colors are repeated here for
+   that frame; the theme's own tokens take over once they are in. */
+#yuyu-boot {
+  --boot-desk: light-dark(#f8f8f8, #0e0e10);
+  --boot-ink: light-dark(#8e8e93, #8b8b92);
+  --boot-track: light-dark(rgb(20 20 30 / 8%), rgb(255 255 255 / 12%));
+  --boot-glow: light-dark(rgb(0 122 255 / 20%), rgb(0 122 255 / 30%));
+  color-scheme: light dark;
+  position: fixed;
+  inset: 0;
+  /* Over the app, under its host banner. */
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: var(--boot-desk);
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+:root[data-theme='light'] #yuyu-boot,
+:root #yuyu-boot[data-mode='light'][data-mode] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] #yuyu-boot,
+:root #yuyu-boot[data-mode='dark'][data-mode] {
+  color-scheme: dark;
+}
+#yuyu-boot[data-themed] {
+  background: var(--bg-desk, var(--boot-desk));
+}
+/* Until the theme is in, the desktop window's own background shows, which main already gave the
+   theme's color. */
+html[data-yuyu-boot],
+html[data-yuyu-boot] #yuyu-boot {
+  background: transparent;
+}
+#yuyu-boot[data-window]:not([data-leaving]) {
+  -webkit-app-region: drag;
+}
+#yuyu-boot[data-leaving] {
+  opacity: 0;
+  transform: scale(1.03);
+  pointer-events: none;
+  transition:
+    opacity 0.2s ease-out,
+    transform 0.2s ease-out;
+}
+.yuyu-boot__art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 112px;
+  height: 112px;
+}
+.yuyu-boot__glow {
+  position: absolute;
+  inset: -10px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--boot-glow), transparent);
+  animation: yuyu-boot-breathe 2.8s ease-in-out infinite;
+}
+.yuyu-boot__tile {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 17px;
+  background: #fff;
+  box-shadow:
+    0 0 0 1px rgb(0 60 160 / 7%),
+    0 8px 22px -6px rgb(0 90 220 / 34%);
+}
+.yuyu-boot__fish {
+  display: block;
+  width: 50px;
+  height: 50px;
+}
+/* A start quicker than this never shows them. */
+.yuyu-boot__track,
+#yuyu-boot p {
+  animation: yuyu-boot-late 0.16s ease-out 0.4s backwards;
+}
+.yuyu-boot__track {
+  width: 208px;
+  height: 4px;
+  margin-top: 34px;
+  border-radius: 4px;
+  background: var(--boot-track);
+  overflow: hidden;
+}
+.yuyu-boot__track b {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #5cb3ff, #007aff);
+  transform: translateX(-95%);
+  transition: transform 0.7s cubic-bezier(0.22, 0.7, 0.2, 1);
+}
+#yuyu-boot p {
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 20px;
+  margin: 14px 0 0;
+  padding: 0 24px;
+  overflow: hidden;
+  color: var(--boot-ink);
+  font-size: 13.5px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@keyframes yuyu-boot-breathe {
+  0%,
+  100% {
+    opacity: 0.75;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+@keyframes yuyu-boot-late {
+  from {
+    opacity: 0;
+  }
+}
+@media (max-width: 480px) {
+  .yuyu-boot__track {
+    width: 168px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .yuyu-boot__glow {
+    animation: none;
+  }
+  .yuyu-boot__track b,
+  #yuyu-boot[data-leaving] {
+    transition-duration: 0.01s;
+  }
+}
+:root:is([data-reduce-motion='always'], [data-motion-none]) .yuyu-boot__glow {
+  animation: none;
+}
+:root:is([data-reduce-motion='always'], [data-motion-none]) .yuyu-boot__track b,
+:root:is([data-reduce-motion='always'], [data-motion-none]) #yuyu-boot[data-leaving] {
+  transition-duration: 0.01s;
+}

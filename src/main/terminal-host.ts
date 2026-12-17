@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { app, MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
 import type { BusyTerminal, MainToTerminalHost, TerminalHostToMain } from '@shared/host-control'
 import type { PortDevice } from '@shared/remote/device'
@@ -62,7 +63,7 @@ export class TerminalHost {
       label: 'terminal-host',
       channel: 'terminal-host',
       modulePath: terminalHostPath,
-      serviceName: 'Kettu Terminal Host',
+      serviceName: `${PRODUCT_NAME} Terminal Host`,
       execArgv: TERMINAL_HOST_EXEC_ARGV,
       idleTimeoutMs: TERMINAL_HOST_IDLE_MS,
       isIdle: () => this.canIdleStop(),

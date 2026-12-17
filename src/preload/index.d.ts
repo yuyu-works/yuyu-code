@@ -1,7 +1,7 @@
-import type { KettuApi } from '@shared/ipc'
+import type { YuyuApi } from '@shared/ipc'
 
 declare global {
   interface Window {
-    kettu: KettuApi
+    kettu: YuyuApi
   }
 }

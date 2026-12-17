@@ -1,0 +1,325 @@
+// The script that signs a release takes nothing on its word: these are the builds, versions and
+// keys it must stop at, with made-up files and throwaway keys. On a Mac the rehearsal then runs the
+// whole release. Nothing here reaches a keychain, Apple or GitHub.
+
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, expect, it } from 'vitest'
+import { parse } from 'yaml'
+import { KETTU_KEYS } from '../../../tools/yuyu/kettu-keys.mjs'
+import {
+  artifactName,
+  buildParts,
+  extensionNames,
+  RECORD,
+  releaseFiles,
+  SUMS,
+  sumsOf,
+  versionsOf,
+} from '../../../tools/yuyu/release-files.mjs'
+import {
+  appleAnswer,
+  checkFeed,
+  checkKeys,
+  notarize,
+  once,
+  takeBuild,
+  takeRun,
+} from '../../../tools/yuyu/release.mjs'
+import {
+  makeBuild,
+  makeStandIns,
+  RUN,
+  throwawayKeys,
+} from '../../../tools/yuyu/release-rehearsal.mjs'
+
+const ROOT = fileURLToPath(new URL('../../../', import.meta.url))
+const VERSION = '0.1.0'
+const COMMIT = '89abcdef0123456789abcdef0123456789abcdef'
+const SOURCE = { run: RUN, commit: COMMIT, version: VERSION }
+
+interface Job {
+  permissions?: unknown
+  strategy?: { matrix: { include: Record<string, string>[] } }
+  steps: { uses?: string; with?: Record<string, string> }[]
+}
+
+const dirs: string[] = []
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+function tempDir(): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'yuyu-release-test-'))
+  dirs.push(dir)
+  return dir
+}
+
+describe('the run a release is made from', () => {
+  const standIns = () => makeStandIns({ commit: COMMIT, version: VERSION, zips: {} })
+
+  it('says which version it built', async () => {
+    expect(await takeRun(RUN, COMMIT, standIns().outside.api)).toEqual(SOURCE)
+  })
+
+  it.each([
+    ['ran on another branch', { head_branch: 'feat/other' }, 'its branch is feat/other'],
+    ['built another commit', { head_sha: 'f'.repeat(40) }, 'its commit is'],
+    ['is of another workflow', { path: '.github/workflows/package.yml' }, 'its workflow is'],
+    ['failed', { conclusion: 'failure' }, 'its result is failure'],
+    ['comes from a fork', { head_repository: { full_name: 'x/yuyu-code' } }, 'source repository'],
+    ['names no version', { display_title: 'Release latest' }, 'not a version to release'],
+    ['is of 0.0.0', { display_title: 'Release 0.0.0' }, 'not a version to release'],
+  ])('is refused when it %s', async (_, change, message) => {
+    const { state, outside } = standIns()
+    Object.assign(state.run, change)
+    await expect(takeRun(RUN, COMMIT, outside.api)).rejects.toThrow(message)
+  })
+
+  it('is refused when its commit is no longer on main', async () => {
+    const { state, outside } = standIns()
+    state.compare = 'diverged'
+    await expect(takeRun(RUN, COMMIT, outside.api)).rejects.toThrow('is not on main')
+  })
+
+  it('is refused when its version is already out', async () => {
+    const { state, outside } = standIns()
+    state.tags = [{ ref: 'refs/tags/v0.1.0-other', object: { sha: COMMIT } }]
+    await takeRun(RUN, COMMIT, outside.api)
+    state.tags.push({ ref: `refs/tags/v${VERSION}`, object: { sha: COMMIT } })
+    await expect(takeRun(RUN, COMMIT, outside.api)).rejects.toThrow('already tagged')
+  })
+})
+
+describe('the files of a run', () => {
+  /** A release folder whose downloads are done, so only the checks of the files are left. */
+  async function downloaded() {
+    const folder = tempDir()
+    const { record } = await makeBuild(folder, { version: VERSION, commit: COMMIT })
+    execFileSync('mv', [path.join(folder, 'parts'), path.join(folder, 'build')])
+    const write = (value: object): void =>
+      writeFileSync(path.join(folder, 'record', RECORD), JSON.stringify(value))
+    mkdirSync(path.join(folder, 'record'))
+    write(record)
+    const part = path.join(folder, 'build', artifactName('win-x64'))
+    const api = () => Promise.resolve({ artifacts: [] })
+    return { folder, record, write, part, take: () => takeBuild(folder, SOURCE, api) }
+  }
+
+  it('are taken as the run recorded them', async () => {
+    const { folder, take } = await downloaded()
+    expect(await take()).toBe(path.join(folder, 'build'))
+  })
+
+  it('are refused when one has another hash', async () => {
+    const { part, take } = await downloaded()
+    const [setup, feed] = buildParts(versionsOf(VERSION))['win-x64']!
+    writeFileSync(path.join(part, setup!), 'another installer')
+    await expect(take()).rejects.toThrow('not the ones its SHA256SUMS lists')
+    // Nor do checksums that were changed with it help.
+    writeFileSync(path.join(part, SUMS), await sumsOf(part, [setup!, feed!]))
+    await expect(take()).rejects.toThrow(`win-x64/${setup} is not the file run ${RUN} built`)
+  })
+
+  it('are refused when one is missing, or one too many is there', async () => {
+    const { part, take } = await downloaded()
+    writeFileSync(path.join(part, 'extra.exe'), 'extra')
+    await expect(take()).rejects.toThrow('also has extra.exe')
+    rmSync(path.join(part, 'extra.exe'))
+    rmSync(path.join(part, 'latest.yml'))
+    await expect(take()).rejects.toThrow('has no latest.yml')
+  })
+
+  it('are refused when the run recorded another version or commit', async () => {
+    const { record, write, take } = await downloaded()
+    write({ ...record, version: '0.1.1' })
+    await expect(take()).rejects.toThrow('recorded version 0.1.1')
+    write({ ...record, commit: 'f'.repeat(40) })
+    await expect(take()).rejects.toThrow('not 0.1.0 of')
+  })
+
+  it('are refused when an update file is of another version or other files', async () => {
+    const { part } = await downloaded()
+    const other = path.join(path.dirname(part), artifactName('win-arm64'))
+    const infos = [part, other].map((dir) =>
+      parse(readFileSync(path.join(dir, 'latest.yml'), 'utf8')),
+    )
+    const all = tempDir()
+    execFileSync('sh', ['-c', 'cp "$1"/*.exe "$2"/*.exe "$3"', 'sh', part, other, all])
+    const joined = { ...infos[0], files: infos.flatMap((info) => info.files) }
+    const check = (info: object) => checkFeed(all, 'latest.yml', VERSION, info)
+    await check(joined)
+    await expect(check({ ...joined, version: '0.1.1' })).rejects.toThrow('of version 0.1.1')
+    await expect(check(infos[0])).rejects.toThrow('lists')
+    const [first, second] = joined.files
+    const swapped = [first, { ...second, sha512: first.sha512 }]
+    await expect(check({ ...joined, files: swapped })).rejects.toThrow('does not describe')
+  })
+})
+
+describe('the update key', () => {
+  it('is the one the app has built in', () => {
+    const { pem, keys } = throwawayKeys()
+    expect(checkKeys(pem, keys)).toBe(keys.release.current)
+  })
+
+  it("is refused while the app has any of Kettu's keys built in", () => {
+    const { pem, keys } = throwawayKeys()
+    for (const family of ['release', 'sources', 'harnesses'] as const) {
+      for (const name of ['current', 'next']) {
+        const mixed = { ...keys, [family]: { ...keys[family], [name]: KETTU_KEYS[0]! } }
+        expect(() => checkKeys(pem, mixed)).toThrow(`Kettu's public keys (${family}.${name})`)
+      }
+    }
+  })
+
+  it('is refused when it is another one, without showing it', () => {
+    const { pem } = throwawayKeys()
+    const { keys } = throwawayKeys()
+    const refuse = (text: string): string => {
+      try {
+        checkKeys(text, keys)
+      } catch (error) {
+        return (error as Error).message
+      }
+      return 'taken'
+    }
+    expect(refuse(pem)).toContain('not the one the app has built in')
+    expect(refuse(pem)).not.toContain(pem.split('\n')[1])
+    expect(refuse('no key')).toBe('the update key is not a PEM private key')
+  })
+})
+
+describe('a release that stopped halfway', () => {
+  it('keeps a finished step, and only as it was left', async () => {
+    const work = tempDir()
+    let made = 0
+    const step = () =>
+      once(work, 'step', (folder) => {
+        made++
+        writeFileSync(path.join(folder, 'file'), 'made')
+        return made === 1 ? Promise.reject(new Error('stopped')) : Promise.resolve()
+      })
+    await expect(step()).rejects.toThrow('stopped')
+    const done = await step()
+    expect(await step()).toBe(done)
+    expect(made).toBe(2)
+    writeFileSync(path.join(done, 'file'), 'changed')
+    await expect(step()).rejects.toThrow('changed since it was made')
+  })
+
+  it('asks Apple after what it already has, and sends again only what it refused', async () => {
+    const work = tempDir()
+    const zip = path.join(work, 'app.zip')
+    writeFileSync(zip, 'app')
+    let sent = 0
+    let status: string | null = null
+    const apple = {
+      submit: () => Promise.resolve(`id-${++sent}`),
+      notarized: (id: string) =>
+        status
+          ? Promise.resolve({ status, log: `log of ${id}` })
+          : Promise.reject(new Error('cut')),
+    }
+    const go = () => notarize(work, 'app', zip, apple)
+    await expect(go()).rejects.toThrow('cut')
+    status = 'Accepted'
+    await go()
+    expect(sent).toBe(1)
+    status = 'Invalid'
+    await expect(go()).rejects.toThrow('log of id-1')
+    status = 'In Progress'
+    await expect(go()).rejects.toThrow('In Progress')
+    expect(sent).toBe(2)
+    status = 'Accepted'
+    await go()
+    expect(sent).toBe(2)
+  })
+
+  it.each([
+    ['fails', () => Promise.reject(new Error('exit 1'))],
+    ['ends well', () => Promise.resolve('anything')],
+  ])("takes Apple's answer from its status when the wait %s", async (_, wait) => {
+    const ask = (status: string) =>
+      appleAnswer('id-1', (command) => {
+        if (command === 'wait') return wait()
+        return Promise.resolve(command === 'info' ? JSON.stringify({ status }) : 'why not')
+      })
+    expect(await ask('Invalid')).toEqual({ status: 'Invalid', log: 'why not' })
+    expect(await ask('Accepted')).toEqual({ status: 'Accepted', log: '' })
+    expect((await ask('In Progress')).status).toBe('In Progress')
+  })
+})
+
+describe('the files of a release', () => {
+  const versions = versionsOf(VERSION)
+
+  it('are the ones the README says are downloaded', () => {
+    const readme = readFileSync(path.join(ROOT, 'tools/yuyu/README.md'), 'utf8')
+    const section = readme.split('### What is downloaded, and from where')[1]!.split('\n##')[0]!
+    const expand = (name: string): string[] => {
+      const match = /^(.*?)\{([^{}]+)\}(.*)$/.exec(name)
+      if (!match) return [name]
+      return match[2]!.split(',').flatMap((one) => expand(`${match[1]}${one}${match[3]}`))
+    }
+    const named = section
+      .split('#### Not part of a release')[0]!
+      .split('\n')
+      .filter((line) => line.startsWith('| `'))
+      .flatMap((line) => [...line.split('|')[1]!.matchAll(/`([^`]+)`/g)])
+      .flatMap((match) => expand(match[1]!))
+      .map((name) =>
+        name
+          .replace('<v>', VERSION)
+          .replace('<bridge>', versions.bridge)
+          .replace('<extension>', versions.extension),
+      )
+    const extension = extensionNames(versions.extension)
+    expect(named.sort()).toEqual([...releaseFiles(versions), SUMS, ...extension].sort())
+  })
+
+  it('are built by a workflow without secrets that names each part once', () => {
+    const text = readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8')
+    const workflow = parse(text)
+    expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch'])
+    expect(workflow.permissions).toEqual({ contents: 'read' })
+    expect(workflow['run-name']).toBe('Release ${{ inputs.version }}')
+    expect(text).not.toMatch(/secrets\.|github\.token|GITHUB_TOKEN/)
+    const uploaded: string[] = []
+    for (const job of Object.values<Job>(workflow.jobs)) {
+      expect(job.permissions).toBeUndefined()
+      const matrix = job.strategy?.matrix.include ?? [{}]
+      for (const step of job.steps) {
+        if (step.uses) expect(step.uses).toMatch(/@[0-9a-f]{40}$/)
+        if (!step.uses?.startsWith('actions/upload-artifact@')) continue
+        for (const row of matrix) {
+          const name = step.with!.name!.replace(
+            /\$\{\{ matrix\.(\w+) \}\}/,
+            (_: string, key: string) => row[key] ?? '',
+          )
+          if (name !== 'release-') uploaded.push(name)
+        }
+      }
+    }
+    const parts = [...Object.keys(buildParts(versions)), 'build'].map(artifactName)
+    expect(uploaded.sort()).toEqual(parts.sort())
+  })
+})
+
+describe.runIf(process.platform === 'darwin')('a whole release', () => {
+  it('is rehearsed from the run to the publishing, with nothing sent twice', () => {
+    const script = path.join(ROOT, 'tools/yuyu/release-rehearsal.mjs')
+    const temp = tempDir()
+    const output = execFileSync(process.execPath, [script], {
+      encoding: 'utf8',
+      env: { ...process.env, TMPDIR: temp },
+    })
+    expect(output).toContain('Kept programs-notarized from the run before')
+    expect(output).toContain('Uploading 36 of 41 files to the draft')
+    expect(output).toContain('The rehearsal passed')
+    expect(execFileSync('ls', [temp], { encoding: 'utf8' })).not.toContain('yuyu-release')
+  }, 300_000)
+})

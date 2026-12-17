@@ -85,7 +85,7 @@ describe('ProtocolBridgeSupervisor', () => {
   it('starts on demand, isolates per-process leases, and exits after idle timeout', async () => {
     const spawned: { port: number; proc: FakeBridgeProcess }[] = []
     const sup = new ProtocolBridgeSupervisor({
-      resolveHelper: async () => '/fake/kettu-protocol-bridge',
+      resolveHelper: async () => '/fake/yuyu-protocol-bridge',
       idleExitMs: 30,
       spawnHelper: async (port) => {
         const proc = new FakeBridgeProcess()
@@ -140,7 +140,7 @@ describe('ProtocolBridgeSupervisor', () => {
   it('retries with a random port on port_in_use', async () => {
     const requestedPorts: number[] = []
     const sup = new ProtocolBridgeSupervisor({
-      resolveHelper: async () => '/fake/kettu-protocol-bridge',
+      resolveHelper: async () => '/fake/yuyu-protocol-bridge',
       preferredPort: 45555,
       spawnHelper: async (port) => {
         requestedPorts.push(port)
@@ -175,7 +175,7 @@ describe('ProtocolBridgeSupervisor', () => {
     const procs: FakeBridgeProcess[] = []
     const requestedPorts: number[] = []
     const sup = new ProtocolBridgeSupervisor({
-      resolveHelper: async () => '/fake/kettu-protocol-bridge',
+      resolveHelper: async () => '/fake/yuyu-protocol-bridge',
       restartDelaysMs: [15, 30],
       spawnHelper: async (port) => {
         requestedPorts.push(port)
@@ -226,7 +226,7 @@ describe('ProtocolBridgeSupervisor', () => {
 
   it('surfaces ProtocolConversionError when binary is missing and captures conversion_error events', async () => {
     const missingSup = new ProtocolBridgeSupervisor({
-      resolveHelper: async () => '/fake/kettu-protocol-bridge',
+      resolveHelper: async () => '/fake/yuyu-protocol-bridge',
       spawnHelper: async () => null,
     })
     supervisors.push(missingSup)
@@ -246,7 +246,7 @@ describe('ProtocolBridgeSupervisor', () => {
     let proc!: FakeBridgeProcess
     let currentProxy: string | null = 'http://127.0.0.1:7890'
     const liveSup = new ProtocolBridgeSupervisor({
-      resolveHelper: async () => '/fake/kettu-protocol-bridge',
+      resolveHelper: async () => '/fake/yuyu-protocol-bridge',
       resolveProxy: async () => currentProxy,
       spawnHelper: async () => {
         proc = new FakeBridgeProcess()

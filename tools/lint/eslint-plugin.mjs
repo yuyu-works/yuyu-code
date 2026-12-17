@@ -234,4 +234,4 @@ export const rules = {
   'no-unstable-store-selector': noUnstableStoreSelector,
 }
 
-export default { meta: { name: 'kettu' }, rules }
+export default { meta: { name: 'yuyu' }, rules }

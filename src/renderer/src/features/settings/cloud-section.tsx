@@ -1,6 +1,7 @@
 // Settings > General > Kettu cloud: the switch for Kettu's own services on this computer, and the
 // connections that stay either way.
 
+import { CLOUD_SHARING } from '@shared/yuyu/features'
 import { useState, type ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
@@ -137,7 +138,9 @@ export function CloudSwitchRow() {
               {t('general.cloud.offSignOut', { email: shown ?? '' })}
             </TileLine>
             <TileLine icon={Wifi01Icon}>{t('general.cloud.offDevices')}</TileLine>
-            <TileLine icon={Share08Icon}>{t('general.cloud.offSharing')}</TileLine>
+            {CLOUD_SHARING && (
+              <TileLine icon={Share08Icon}>{t('general.cloud.offSharing')}</TileLine>
+            )}
           </ul>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>

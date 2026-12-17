@@ -67,7 +67,7 @@ import {
   type AgentToPluginHost,
   type PluginDeadline,
 } from '@shared/plugin-host'
-import { pluginText, type InstalledKettuPlugin } from '@shared/plugins'
+import { pluginText, type InstalledYuyuPlugin } from '@shared/plugins'
 import { createRedactor, type Redactor } from '@shared/log/redact'
 import { toolId, type CatalogPlugin } from '@shared/settings-catalog'
 import { writeReport } from '@shared/log/report-bundle'
@@ -168,13 +168,13 @@ import {
   type MarketCallAnswer,
   type MarketResults,
 } from '@shared/market-publish'
-import { HARNESSES_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
+import { HARNESSES_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
 import type {
   AgentId,
   DigestedThreadEntry,
   FormValues,
   FromDevice,
-  FromKettuEvent,
+  FromYuyuEvent,
   QuestionAnswer,
   ThreadEntry,
   UserContent,
@@ -559,6 +559,11 @@ import {
   type McpTerminalApp,
   type McpTerminalTarget,
 } from '@shared/mcp-terminal'
+import { CONNECTORS_URL } from '@shared/yuyu/brand'
+import { canPublish } from '@shared/yuyu/features'
+import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { readVisiblePresets, sponsoredPresetsToggled } from '@shared/yuyu/sponsored-presets'
 
 // The agent menu reads a running agent's options again once they are older than this.
 const OPTIONS_FRESH_MS = 5 * 60_000
@@ -624,9 +629,7 @@ const PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS = 120_000
 
 /** The address of Kettu's connector service, which development may point elsewhere. */
 function connectorUrl(): string {
-  return (
-    process.env.KETTU_CONNECTORS_URL?.trim().replace(/\/+$/, '') || 'https://connectors.kettu.sh'
-  )
+  return process.env.KETTU_CONNECTORS_URL?.trim().replace(/\/+$/, '') || CONNECTORS_URL
 }
 
 /** How a session's agent reached a library server it was handed. */
@@ -797,7 +800,7 @@ async function moveHarnessInstalls(
 function harnessesFolder(options: HostOptions): string {
   return (
     options.harnessesDir ??
-    path.join(options.homeDir ?? os.homedir(), KETTU_HOME_FOLDER, HARNESSES_FOLDER)
+    path.join(options.homeDir ?? os.homedir(), YUYU_HOME_FOLDER, HARNESSES_FOLDER)
   )
 }
 
@@ -916,6 +919,7 @@ export class AgentHost {
   private readonly browserCalls = new Map<number, (answer: BrowserCallAnswer) => void>()
   private readonly deviceCalls = new Map<number, (answer: DeviceCallAnswer) => void>()
   private readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
+  private readonly retryingBotWork = new Set<string>()
   private readonly botRemoteCalls = new Map<number, (answer: BotRemoteAnswer) => void>()
   private nextBotRemoteCall = 1
   private readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
@@ -1522,7 +1526,7 @@ export class AgentHost {
     this.publishStaging = new PublishStaging()
     this.pluginConverter = new PluginConverter({
       call: (call) => this.marketCall(call),
-      appVersion: options.appVersion,
+      appVersion: KETTU_VERSION, // yuyu: plugins name Kettu's versions
       folder: path.join(options.userDataPath, 'plugin-conversions'),
       platform: options.platform,
     })
@@ -1532,7 +1536,7 @@ export class AgentHost {
       call: (call) => this.marketCall(call),
     })
     this.marketTools = new MarketTools({
-      account: () => this.marketAccount,
+      account: () => (canPublish(this.marketAccount) ? this.marketAccount : null),
       call: (call) => this.marketCall(call),
       ask: (sessionId, ask) => this.sessions.marketAsked(sessionId, ask, MARKET_WAIT_MS),
       settle: (sessionId, entryId, outcome) =>
@@ -1561,7 +1565,7 @@ export class AgentHost {
         }
       },
       converter: this.pluginConverter,
-      appVersion: options.appVersion,
+      appVersion: KETTU_VERSION, // yuyu: plugins name Kettu's versions
       home: options.homeDir ?? os.homedir(),
       icon: (icon) => marketIcons.waited(icon),
     })
@@ -2384,7 +2388,7 @@ export class AgentHost {
       userDataPath: options.userDataPath,
       file: kettuPluginsFile(options.userDataPath, log),
       log,
-      appVersion: options.appVersion,
+      appVersion: KETTU_VERSION, // yuyu: plugins name Kettu's versions
       platform,
       settings: async () => {
         const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
@@ -3588,6 +3592,15 @@ export class AgentHost {
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
+      checkRemoteWorkRetry: async (hostId, sessionId) => {
+        const answer = await this.botRemoteCall({
+          kind: 'work_retry',
+          hostId,
+          sessionId,
+          action: 'check',
+        })
+        return answer.ok && answer.data === true
+      },
       botWorkSuperseded: (sessionId) => this.bots?.isWorkSessionSuperseded(sessionId) ?? false,
       botWorkReportsTo: (workSessionId, callerSessionId) =>
         this.bots?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
@@ -3689,6 +3702,7 @@ export class AgentHost {
           this.scheduleActivity()
           void this.bots.onLocalSessionUpdate({
             sessionId: summary.id,
+            agentId: summary.agentId,
             status: summary.status,
             permissionCount: summary.permissionCount,
             ...(summary.directPermissionCount !== undefined
@@ -5170,6 +5184,9 @@ export class AgentHost {
    * Marketplace tools, so it writes no file of its own.
    */
   private async publishTaskWorkflow(taskId: string): Promise<void> {
+    if (!canPublish(this.marketAccount)) {
+      throw new HostError('unsupported', 'Publishing to the Marketplace is off for this account.')
+    }
     const draft = this.tasks.writtenDraft(taskId)
     if (!draft) throw new HostError('conflict', t('tasks.notWritten'))
     const view = this.tasks.get(taskId)
@@ -5276,6 +5293,7 @@ export class AgentHost {
       this.pluginEvent('app.locale', { locale: next.locale })
       this.pushPluginState()
     }
+    if (sponsoredPresetsToggled(previous, next)) this.hub.broadcast({ type: 'providers.changed' }) // yuyu: windows ask for the presets again
     const proxyChanged = JSON.stringify(previous.proxy) !== JSON.stringify(next.proxy)
     const prevOwnUrls =
       previous.ownRelayUrls ?? (previous.ownRelayUrl ? [previous.ownRelayUrl] : [])
@@ -5449,13 +5467,26 @@ export class AgentHost {
       typeof value === 'object' &&
       typeof value.email === 'string' &&
       (value.name === null || typeof value.name === 'string')
-        ? { name: value.name as string | null, email: value.email }
+        ? {
+            name: value.name as string | null,
+            email: value.email,
+            publishing: value.publishing === true,
+          }
         : null
     if (JSON.stringify(before) !== JSON.stringify(this.marketAccount)) {
-      this.hub.broadcast({ type: 'market.publishedChanged' })
+      this.hub.broadcast({ type: 'market.publishedChanged', accountChanged: true })
       void this.bots.syncChannels()
     }
-    if ((before === null) !== (this.marketAccount === null)) void this.ownSkillsChanged()
+    if (
+      canPublish(before) &&
+      (!canPublish(this.marketAccount) || before?.email !== this.marketAccount?.email)
+    ) {
+      this.sessions.endMarketRequests()
+    }
+    if (canPublish(before) !== canPublish(this.marketAccount)) {
+      void this.artifactService.notifyBuiltinConfigChanged()
+      void this.ownSkillsChanged()
+    }
   }
 
   /** Resolves the effective public webhook route summary (settings push or legacy account fallback). */
@@ -5838,7 +5869,7 @@ export class AgentHost {
     if (notify) {
       const text = typeof params.answer === 'object' ? params.answer.text?.trim() : undefined
       const prompt = formatAgentInboxFollowUpPrompt(open, params.answer, resolvedLabel)
-      const event: FromKettuEvent = {
+      const event: FromYuyuEvent = {
         kind: 'inbox_answer',
         inboxId: open.id,
         inboxKind: open.kind,
@@ -6000,7 +6031,7 @@ export class AgentHost {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         if (!this.fileAccessReopenCalls.delete(callId)) return
-        resolve({ ok: false, error: 'Timed out waiting to reopen Kettu' })
+        resolve({ ok: false, error: `Timed out waiting to reopen ${PRODUCT_NAME}` })
       }, 10_000)
       timer.unref?.()
       this.fileAccessReopenCalls.set(callId, (res) => {
@@ -7170,7 +7201,7 @@ export class AgentHost {
     if (handed.how === 'agent') {
       throw new HostError(
         'conflict',
-        'The agent runs this server itself, so Kettu cannot change it',
+        `The agent runs this server itself, so ${PRODUCT_NAME} cannot change it`,
       )
     }
     if (action === 'reconnect') return this.mcpRouter.reconnect(sessionId, serverId)
@@ -7419,7 +7450,7 @@ export class AgentHost {
     pluginId: string,
     key: string,
     value: string | null,
-  ): Promise<InstalledKettuPlugin> {
+  ): Promise<InstalledYuyuPlugin> {
     if (!this.plugins.declaresSecret(pluginId, key)) {
       throw new HostError('invalid_params', t('plugins.noSecret', { key }))
     }
@@ -8833,6 +8864,22 @@ export class AgentHost {
     resolve(answer)
   }
 
+  private async rearmRemoteWork(hostId: string, sessionId: string) {
+    const attempt = mcpId()
+    const call = (action: 'begin' | 'rollback') =>
+      this.botRemoteCall({ kind: 'work_retry', hostId, sessionId, action, attempt })
+    const answer = await call('begin')
+    if (!answer.ok || answer.data !== true) {
+      if (!answer.ok) void call('rollback')
+      throw new HostError('restricted', t('session.botWork.readOnly'))
+    }
+    return {
+      rollback: async () => {
+        await call('rollback')
+      },
+    }
+  }
+
   /** Forwards a cross-computer Bot bridge call to main with a bounded timeout. */
   botRemoteCall(call: BotRemoteCall): Promise<BotRemoteAnswer> {
     const callId = this.nextBotRemoteCall++
@@ -9015,13 +9062,19 @@ export class AgentHost {
     this.browserCalls.clear()
     for (const resolve of this.deviceCalls.values()) {
       resolve({
-        error: { code: 'unavailable', message: 'Kettu stopped before the device answered.' },
+        error: {
+          code: 'unavailable',
+          message: `${PRODUCT_NAME} stopped before the device answered.`,
+        },
       })
     }
     this.deviceCalls.clear()
     for (const resolve of this.terminalCalls.values()) {
       resolve({
-        error: { code: 'unavailable', message: 'Kettu stopped before the terminal answered.' },
+        error: {
+          code: 'unavailable',
+          message: `${PRODUCT_NAME} stopped before the terminal answered.`,
+        },
       })
     }
     this.terminalCalls.clear()
@@ -9029,7 +9082,7 @@ export class AgentHost {
       resolve({
         ok: false,
         code: 'offline',
-        message: 'Kettu stopped before the remote host answered.',
+        message: `${PRODUCT_NAME} stopped before the remote host answered.`,
       })
     }
     this.botRemoteCalls.clear()
@@ -9037,7 +9090,7 @@ export class AgentHost {
       resolve({
         ok: false,
         code: 'offline',
-        message: 'Kettu stopped before the remote host answered.',
+        message: `${PRODUCT_NAME} stopped before the remote host answered.`,
       })
     }
     this.hostBridgeCalls.clear()
@@ -9045,19 +9098,24 @@ export class AgentHost {
       resolve({
         ok: false,
         code: 'unavailable',
-        message: 'Kettu stopped before the remote host answered.',
+        message: `${PRODUCT_NAME} stopped before the remote host answered.`,
       })
     }
     this.pluginRemoteCalls.clear()
     for (const resolve of this.marketCalls.values()) {
       resolve({
-        error: { code: 'network', status: null, message: 'Kettu stopped before it answered.' },
+        error: {
+          code: 'network',
+          status: null,
+          message: `${PRODUCT_NAME} stopped before it answered.`,
+        },
       })
     }
     this.marketCalls.clear()
     for (const resolve of this.mcpInstallCalls.values()) resolve('The host stopped.')
     this.mcpInstallCalls.clear()
-    for (const resolve of this.trashCalls.values()) resolve('Kettu stopped before it answered.')
+    for (const resolve of this.trashCalls.values())
+      resolve(`${PRODUCT_NAME} stopped before it answered.`)
     this.trashCalls.clear()
     for (const resolve of this.revealCalls.values()) resolve(false)
     this.revealCalls.clear()
@@ -9076,20 +9134,20 @@ export class AgentHost {
     for (const resolve of this.proxyCalls.values()) resolve(null)
     this.proxyCalls.clear()
     for (const call of this.protocolBridgeCalls.values()) {
-      call.settle({ path: null, error: { code: 'unknown', message: 'Kettu stopped' } })
+      call.settle({ path: null, error: { code: 'unknown', message: `${PRODUCT_NAME} stopped` } })
     }
     this.protocolBridgeCalls.clear()
     for (const resolve of this.pluginSecretCalls.values())
-      resolve('Kettu stopped before it answered.')
+      resolve(`${PRODUCT_NAME} stopped before it answered.`)
     this.pluginSecretCalls.clear()
     for (const resolve of this.botChannelSecretCalls.values())
-      resolve('Kettu stopped before it answered.')
+      resolve(`${PRODUCT_NAME} stopped before it answered.`)
     this.botChannelSecretCalls.clear()
     for (const resolve of this.botWebhookSecretCalls.values())
-      resolve('Kettu stopped before it answered.')
+      resolve(`${PRODUCT_NAME} stopped before it answered.`)
     this.botWebhookSecretCalls.clear()
     for (const resolve of this.providerKeyCalls.values())
-      resolve('Kettu stopped before it answered.')
+      resolve(`${PRODUCT_NAME} stopped before it answered.`)
     this.providerKeyCalls.clear()
   }
 
@@ -9328,7 +9386,7 @@ export class AgentHost {
       servers: [
         {
           name: SERVICE_NAME,
-          title: 'Kettu',
+          title: PRODUCT_NAME, // yuyu: Settings shows it as the built-in server's name
           builtIn: true,
           running: service.listeningPort !== null,
           error: service.error,
@@ -9635,11 +9693,10 @@ export class AgentHost {
         return this.marketTools.checkFolder(folder, draftId ?? null)
       },
       'market.inspectGithub': async ({ url }) => {
-        const { result } = await inspectGithubRepo(url, this.options.appVersion)
+        const { result } = await inspectGithubRepo(url, KETTU_VERSION)
         return result
       },
-      'market.inspectLocal': ({ path: targetPath }) =>
-        inspectLocalPath(targetPath, this.options.appVersion),
+      'market.inspectLocal': ({ path: targetPath }) => inspectLocalPath(targetPath, KETTU_VERSION), // yuyu: plugins name Kettu's versions
       'market.installGithubTheme': async ({ url, use }) => {
         const { files, github } = await extractGithubThemeFiles(url)
         const res = await this.themeCall({
@@ -9691,7 +9748,7 @@ export class AgentHost {
       },
       'market.checkGithubPublish': async ({ url, subpath }) => {
         await this.publishDrafts.ready
-        const { result, tarball } = await inspectGithubRepo(url, this.options.appVersion)
+        const { result, tarball } = await inspectGithubRepo(url, KETTU_VERSION)
         const refTag = result.commit ? result.commit.slice(0, 7) : result.ref
         const sourceLabel = refTag
           ? `github.com/${result.owner}/${result.repo}@${refTag}`
@@ -10064,16 +10121,27 @@ export class AgentHost {
         }),
       'sessions.retry': async ({ sessionId, switchAgent }, { portId }) => {
         if (sessions.isBotWork(sessionId)) {
-          await sessions.assertUserRetryableBotWork(sessionId)
-          const rearm = await this.bots.rearmForRework(null, sessionId)
+          if (this.retryingBotWork.has(sessionId))
+            throw new HostError('busy', t('session.botWork.readOnly'))
+          this.retryingBotWork.add(sessionId)
           try {
-            const started = await sessions.retryBotWork(sessionId, portId)
-            if (!started) await rearm?.rollback()
-          } catch (error) {
-            await rearm?.rollback()
-            throw error
+            await sessions.assertUserRetryableBotWork(sessionId, !!switchAgent)
+            const home = sessions.botRefOf(sessionId)?.homeHostId
+            const rearm =
+              home && switchAgent
+                ? await this.rearmRemoteWork(home, sessionId)
+                : await this.bots.rearmForRework(null, sessionId)
+            try {
+              const started = await sessions.retryBotWork(sessionId, portId, switchAgent)
+              if (!started) await rearm?.rollback()
+            } catch (error) {
+              await rearm?.rollback()
+              throw error
+            }
+            return
+          } finally {
+            this.retryingBotWork.delete(sessionId)
           }
-          return
         }
         sessions.assertUserWritable(sessionId)
         return sessions.retry(sessionId, portId, switchAgent)
@@ -10514,6 +10582,8 @@ export class AgentHost {
               }
             : { kind: 'main' },
         }),
+      'bots.workRetry': (params, { device }) =>
+        this.bots.remoteWorkRetry(device?.id ?? null, params),
       'bots.retryPending': ({ requestId }) => this.bots.retryPending(requestId),
       'bots.cancelRequest': ({ requestId }) => this.bots.cancelRequest(requestId),
       'bots.deliveryAction': ({ requestId, action }) => this.bots.deliveryAction(requestId, action),
@@ -11570,7 +11640,7 @@ export class AgentHost {
           return answer.data as RemoteComputerCallResult
         }
         if (!this.computer) {
-          const message = `Computer use is not available on “${this.localHostName()}”: it runs only in the Kettu desktop app.`
+          const message = `Computer use is not available on “${this.localHostName()}”: it runs only in the ${PRODUCT_NAME} desktop app.`
           return {
             content: [{ type: 'text' as const, text: message }],
             structuredContent: { code: 'unavailable', message },
@@ -11698,7 +11768,7 @@ export class AgentHost {
       'devices.forget': ({ deviceId }) => this.deviceAccess.remove(deviceId),
       'providers.list': () => this.providers.list(),
       'providers.get': ({ providerId }) => this.providers.get(providerId),
-      'providers.presets': (params) => this.providers.presets(params ?? undefined),
+      'providers.presets': (params) => readVisiblePresets(this.providers, this.settings, params), // yuyu: sponsored presets may be off
       'providers.create': (input) => this.providers.create(input),
       'providers.update': ({ providerId, patch }) => this.providers.update(providerId, patch),
       'providers.setKey': ({ providerId, apiKey }) => this.providers.setKey(providerId, apiKey),

@@ -166,7 +166,7 @@ function createFakeBridge(options?: {
   const supervisor = new ProtocolBridgeSupervisor({
     resolveHelper: async () => {
       if (options?.failDownload) throw new Error(options.failDownload)
-      return '/fake/kettu-protocol-bridge'
+      return '/fake/yuyu-protocol-bridge'
     },
     spawnHelper,
     idleExitMs: 60_000,

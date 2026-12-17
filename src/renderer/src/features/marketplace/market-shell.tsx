@@ -23,7 +23,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { setMarketplaceTab } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { useMarketplaceScopeInfo, useMultiHostAttentionBadge } from './multi-host'
-import { useCanPublishNow, usePublishedStore } from './published-hooks'
+import { useCanPublishNow, usePublishedStore, useShowsPublished } from './published-hooks'
 
 export type MarketSpace = 'discover' | 'installed' | 'you'
 
@@ -455,6 +455,7 @@ export function MarketShellHeader({
   onPrefetchYou?: () => void
 }) {
   const { t } = useTranslation('marketplace')
+  const publishing = useShowsPublished()
   const { hostId } = useHostScope()
   const { isMultiHost } = useMarketplaceScopeInfo()
   const hostName = useHostName()
@@ -557,7 +558,7 @@ export function MarketShellHeader({
               {t('published.publish')}
             </Button>
           )}
-          <AccountChip active={space === 'you'} onPrefetch={onPrefetchYou} />
+          {publishing && <AccountChip active={space === 'you'} onPrefetch={onPrefetchYou} />}
           {hintOpen && !canPublish && (
             <div
               className="mx-publish-callout"

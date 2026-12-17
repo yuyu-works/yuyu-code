@@ -3,7 +3,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ArtifactBrief } from '@shared/host-control'
+import { presentRows } from '@shared/settings-catalog'
 import { Sharing } from './index'
+
+const flags = vi.hoisted(() => ({ cloudSharing: true }))
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  get CLOUD_SHARING() {
+    return flags.cloudSharing
+  },
+}))
 
 const ARTIFACT = `art_${'A'.repeat(26)}`
 const PAGE = 'abcdefghijklmnopqrst'
@@ -37,7 +46,7 @@ let dir: string
 let clock = START
 
 /** Loads the sharing of the data folder, with the service as a list of answers. */
-async function sharingWith(answers: Answer[]) {
+async function sharingWith(answers: Answer[], account = ACCOUNT) {
   const content = join(dir, 'content')
   await mkdir(content, { recursive: true })
   const file = join(content, 'index.html')
@@ -59,7 +68,7 @@ async function sharingWith(answers: Answer[]) {
     },
     kettu: {
       base: 'https://account.example',
-      account: () => ACCOUNT,
+      account: () => account,
       withToken: (call) => call('token'),
     },
     cipher: { encrypt: async (text) => text, decrypt: async (text) => text },
@@ -121,8 +130,71 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  flags.cloudSharing = true
   vi.useRealTimers()
   await rm(dir, { recursive: true, force: true })
+})
+
+it('keeps cloud sharing out of settings and the network until available, even after a restart', async () => {
+  const rows = () =>
+    presentRows({
+      platform: 'darwin',
+      desktop: true,
+      cloud: true,
+      agents: [],
+      harnesses: [],
+      modes: {},
+      plugins: [],
+    })
+      .map(({ id }) => id)
+      .filter((id) => id.startsWith('sharing.'))
+
+  await stored({ enabled: true, confirmed: true })
+  const on = await sharingWith(made())
+  await lookAgain(on.sharing, () => on.sharing.status().published.length > 0)
+  expect(rows()).toEqual(
+    expect.arrayContaining(['sharing.kettu', 'sharing.auto', 'sharing.kettu-storage']),
+  )
+  expect(on.calls.map(({ method }) => method)).toEqual(['POST', 'GET'])
+
+  flags.cloudSharing = false
+  expect(rows()).toEqual(['sharing.published', 'sharing.cloudflare'])
+  const { sharing, calls } = await sharingWith([])
+  await sharing.reconcile()
+  await lookAgain(sharing)
+  expect(await sharing.refresh()).toMatchObject({
+    kettu: { account: null, storage: null },
+    auto: { enabled: false, notice: false, blocked: [] },
+    published: [],
+  })
+  expect(sharing.setAuto(true)).toMatchObject({ failed: 'signed_out' })
+  expect(await sharing.publish(`art_${'X'.repeat(26)}`, 1, 'kettu', 'public')).toMatchObject({
+    failed: 'signed_out',
+  })
+  expect(await sharing.update(ARTIFACT, 2)).toMatchObject({ failed: 'not_found' })
+  expect(await sharing.openLink(ARTIFACT)).toMatchObject({ failed: 'not_found' })
+  expect(await sharing.visitors(ARTIFACT)).toBeNull()
+  expect(calls).toEqual([])
+
+  // A user can still explicitly publish their own artifact through Cloudflare.
+  const other = await sharingWith([], { ...ACCOUNT, id: 'other' })
+  expect(await other.sharing.publish(ARTIFACT, 2, 'cloudflare', 'public')).toMatchObject({
+    failed: 'not_found',
+  })
+  expect(other.calls).toEqual([])
+  const cf = await sharingWith([
+    { body: { success: true, result: { subdomain: 'demo' } } },
+    { body: { success: true, result: { jwt: 'done', buckets: [] } } },
+    { body: { success: true, result: {} } },
+    { body: { success: true, result: {} } },
+  ])
+  await cf.sharing.connect('cf-token', 'a'.repeat(32))
+  expect(await cf.sharing.publish(ARTIFACT, 2, 'cloudflare', 'public')).toMatchObject({
+    status: { published: [{ target: 'cloudflare', version: 2 }] },
+  })
+  expect(cf.calls).toHaveLength(4)
+  expect(cf.calls.every(({ url }) => new URL(url).hostname === 'api.cloudflare.com')).toBe(true)
+  await cf.sharing.flush()
 })
 
 describe('Publishing on its own', () => {

@@ -20,6 +20,7 @@ import {
   type MemoryScope,
 } from '@shared/memory'
 import { PLUGIN_MEMORY_ENTRY_ID } from '@shared/plugin-memory'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Caller } from '../artifacts/tools'
 import type { MemoryListPage } from './driver'
 import { MemoryError } from './errors'
@@ -398,7 +399,7 @@ export class MemoryTools {
       if (!this.deps.service.enabled) {
         throw new MemoryError(
           'off',
-          "Kettu's memory is turned off. Do not use the memory tools in this session.",
+          `${PRODUCT_NAME}'s memory is turned off. Do not use the memory tools in this session.`,
         )
       }
       const o = args(name, input)
@@ -563,7 +564,7 @@ export class MemoryTools {
     if (caller.external) {
       throw new MemoryError(
         'invalid',
-        'Writing to global memory requires confirmation in a Kettu session. Use layer "project" instead.',
+        `Writing to global memory requires confirmation in a ${PRODUCT_NAME} session. Use layer "project" instead.`,
       )
     }
     const outcome = this.deps.proposed(caller.sessionId, proposal)

@@ -1118,7 +1118,7 @@ process.stdin.on('data', (chunk) => {
           }
         }
       }
-      if (info?.editorName !== 'Kettu' || info?.editorVersion !== '0.0.0-test') {
+      if (info?.editorName !== 'Yuyu-Code' || info?.editorVersion !== '0.0.0-test') { // yuyu: ours
         send({
           jsonrpc: '2.0',
           id: req.id,

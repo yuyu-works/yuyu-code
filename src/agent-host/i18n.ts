@@ -5,9 +5,11 @@ import { i18nOptions, type Locale } from '@shared/locale'
 import en from '@shared/locales/en/host.json'
 import enSettings from '@shared/locales/en/settings.json'
 import enUsage from '@shared/locales/en/usage.json'
+import enYuyu from '@shared/locales/en/yuyu.json' // yuyu: our rows' words, as `yuyu:key`
 import zhCN from '@shared/locales/zh-CN/host.json'
 import zhCNSettings from '@shared/locales/zh-CN/settings.json'
 import zhCNUsage from '@shared/locales/zh-CN/usage.json'
+import zhCNYuyu from '@shared/locales/zh-CN/yuyu.json' // yuyu: our rows' words, as `yuyu:key`
 
 // Use a dedicated instance so agent-host catalogs never collide with other i18next consumers.
 const i18n = i18next.createInstance()
@@ -18,8 +20,8 @@ void i18n.init(
   i18nOptions(
     'en',
     {
-      en: { host: en, settings: enSettings, usage: enUsage },
-      'zh-CN': { host: zhCN, settings: zhCNSettings, usage: zhCNUsage },
+      en: { host: en, settings: enSettings, usage: enUsage, yuyu: enYuyu }, // yuyu: ours too
+      'zh-CN': { host: zhCN, settings: zhCNSettings, usage: zhCNUsage, yuyu: zhCNYuyu }, // yuyu: ours too
     },
     'host',
   ),

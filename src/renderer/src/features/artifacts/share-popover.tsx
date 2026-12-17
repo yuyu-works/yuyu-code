@@ -2,6 +2,7 @@
 // Cloudflare account, choose who can open a Kettu page, copy the URL, update it or take it down.
 // Main holds the accounts and makes every request.
 
+import { CLOUD_SHARING } from '@shared/yuyu/features'
 import { useEffect, useRef, useState } from 'react'
 import {
   CloudIcon,
@@ -113,7 +114,7 @@ function SignInButton() {
   const { t } = useTranslation('artifacts')
   const signingIn = useAccountStore((s) => s.status?.state === 'signing-in')
   const { hostId } = useHostScope()
-  const cloudOff = useCloudOffHere()
+  const cloudOff = useCloudOffHere() || !CLOUD_SHARING
   // Another host signs in on its own computer.
   if (isWeb || cloudOff || hostId !== null) return null
   return (
@@ -171,7 +172,7 @@ function ShareButtonBody({
   const open = asked ?? own
   const setOpen = onOpenChange ?? setOwn
   const [chosen, setChosen] = useState<SharingTarget>('kettu')
-  const cloudOff = useCloudOffHere()
+  const cloudOff = useCloudOffHere() || !CLOUD_SHARING
   // Without a Cloudflare account there is no choice: pages go to Kettu. Self-hosted, they go only
   // to the own Cloudflare account.
   const target: SharingTarget = cloudOff ? 'cloudflare' : account ? chosen : 'kettu'

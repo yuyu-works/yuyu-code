@@ -1,6 +1,7 @@
 // Cross-platform Native Messaging host binary sync and manifest registration for sh.kettu.browser.
 // Uses only async fs/child_process APIs so the Electron main process is never blocked.
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmod, copyFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
@@ -13,6 +14,8 @@ import {
   browserHostFile,
 } from '@shared/browser-host'
 import type { Platform } from '@shared/platform'
+import { YUYU_HOME_FOLDER } from '@shared/storage'
+import { APP_DATA_FOLDER, DAEMON_XDG_FOLDER } from '@shared/yuyu/brand'
 
 const execFileAsync = promisify(execFile)
 const EXTENSION_ID_RE = /^[a-p]{32}$/
@@ -38,17 +41,17 @@ export function currentNativeHostEnv(): NativeHostEnv {
 /** Stable user-local directory where Kettu copies kettu-browser-host so updates never break manifests. */
 export function stableNativeHostDir(env: NativeHostEnv): string {
   if (env.platform === 'darwin') {
-    return join(env.home, 'Library', 'Application Support', 'Kettu', 'native-host')
+    return join(env.home, 'Library', 'Application Support', APP_DATA_FOLDER, 'native-host')
   }
   if (env.platform === 'win32') {
     const base = env.localAppData ?? join(env.home, 'AppData', 'Local')
-    return join(base, 'Kettu', 'native-host')
+    return join(base, APP_DATA_FOLDER, 'native-host')
   }
   const data =
     env.xdgDataHome && env.xdgDataHome.startsWith('/')
       ? env.xdgDataHome
       : join(env.home, '.local', 'share')
-  return join(data, 'kettu', 'native-host')
+  return join(data, DAEMON_XDG_FOLDER, 'native-host')
 }
 
 export function stableNativeHostBinaryPath(env: NativeHostEnv): string {
@@ -60,7 +63,7 @@ export function connectDescriptorPath(env: NativeHostEnv): string {
 }
 
 export function defaultUnixSocketPath(env: NativeHostEnv): string {
-  return join(env.home, '.kettu', 'browser.sock')
+  return join(env.home, YUYU_HOME_FOLDER, 'browser.sock')
 }
 
 export interface BrowserManifestTarget {
@@ -173,7 +176,7 @@ export function buildNativeMessagingManifest(
   const ids = sanitizeExtensionIds(extensionIds)
   const manifest = {
     name: NATIVE_MESSAGING_HOST_NAME,
-    description: 'Kettu desktop browser connector',
+    description: `${PRODUCT_NAME} desktop browser connector`,
     path: hostBinaryPath,
     type: 'stdio',
     allowed_origins: ids.map((id) => `chrome-extension://${id}/`),

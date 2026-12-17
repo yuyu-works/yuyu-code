@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  DYNAMIC_ISLAND_PLUGIN_ID,
   PROTOCOL_BRIDGE_PLUGIN_ID,
   type NativePluginManifestEntry,
   type NativePluginPlatform,
@@ -36,7 +37,7 @@ import {
 const tempDirs: string[] = []
 
 async function makeTempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'kettu-protocol-bridge-'))
+  const dir = await mkdtemp(join(tmpdir(), 'yuyu-protocol-bridge-'))
   tempDirs.push(dir)
   return dir
 }
@@ -76,7 +77,7 @@ function bridgeEntry(
 ): NativePluginManifestEntry {
   const version = options.version ?? PROTOCOL_BRIDGE_VERSION
   const asset = protocolBridgeAssetName(version, platform, arch)
-  const binaryName = platform === 'win32' ? 'kettu-protocol-bridge.exe' : 'kettu-protocol-bridge'
+  const binaryName = platform === 'win32' ? 'yuyu-protocol-bridge.exe' : 'yuyu-protocol-bridge'
   const signature = sign(
     null,
     updateFileMessage(binaryName, options.signedBytes ?? bytes),
@@ -86,7 +87,7 @@ function bridgeEntry(
     id: PROTOCOL_BRIDGE_PLUGIN_ID,
     name: 'Protocol converter',
     version,
-    publisher: '@kettu-labs',
+    publisher: '@yuyu-works',
     official: true,
     runtimeTier: 3,
     category: 'automation',
@@ -97,8 +98,8 @@ function bridgeEntry(
     sizeBytes: bytes.byteLength,
     sha256: sha256Hex(bytes),
     urls: {
-      mirror: `https://download.kettu.sh/download/v${APP_VERSION}/${asset}`,
-      github: `https://github.com/KettuAI/Kettu/releases/download/v${APP_VERSION}/${asset}`,
+      mirror: `https://yuyu-code-download.anzhiyu.com/download/v${APP_VERSION}/${asset}`,
+      github: `https://github.com/yuyu-works/yuyu-code/releases/download/v${APP_VERSION}/${asset}`,
     },
     minProtocolVersion: 1,
     maxProtocolVersion: 1,
@@ -190,7 +191,7 @@ describe('protocol bridge install', () => {
     await host.dispose()
   })
 
-  it('a Kettu update that keeps the bridge version downloads nothing', async () => {
+  it('a Yuyu Code update that keeps the bridge version downloads nothing', async () => {
     const baseDir = await makeTempDir()
     const keys = makeKeys()
     const manifest = signedRelease(keys, [
@@ -370,7 +371,7 @@ describe('release manifest with a build per target', () => {
     const dir = await makeTempDir()
     const { publicKey, privateKey } = generateKeyPairSync('ed25519')
     const raw = exportRawEd25519PublicKey(publicKey)
-    const island = join(dir, 'kettu-island-darwin-universal')
+    const island = join(dir, 'yuyu-island-darwin-universal')
     await writeFile(island, 'island')
     const builds = new Map<string, Buffer>()
     for (const [platform, arch] of PROTOCOL_BRIDGE_TARGETS) {
@@ -381,7 +382,7 @@ describe('release manifest with a build per target', () => {
     }
     await writeFile(
       join(dir, `${protocolBridgeAssetName(PROTOCOL_BRIDGE_VERSION, 'darwin', 'arm64')}.meta.json`),
-      JSON.stringify({ notarized: true, signingIdentity: 'KettuAI · Team TEST' }),
+      JSON.stringify({ notarized: true, signingIdentity: 'Yuyu Code · Team 6HR7NG45WU' }),
     )
 
     const manifest = buildAndSignNativePluginsManifest({
@@ -398,6 +399,22 @@ describe('release manifest with a build per target', () => {
     expect(verified.ok).toBe(true)
     if (!verified.ok) return
 
+    const helper = verified.manifest.plugins.find((p) => p.id === DYNAMIC_ISLAND_PLUGIN_ID)!
+    expect(helper).toMatchObject({
+      binaryName: 'yuyu-island',
+      publisher: '@yuyu-works',
+      signingIdentity: 'Yuyu Code · Team 6HR7NG45WU',
+      notarized: false,
+      urls: {
+        mirror: `https://yuyu-code-download.anzhiyu.com/native-plugins/${DYNAMIC_ISLAND_PLUGIN_ID}/v${APP_VERSION}/yuyu-island-darwin-universal`,
+        github: `https://github.com/yuyu-works/native-plugins/releases/download/dynamic-island-v${APP_VERSION}/yuyu-island-darwin-universal`,
+      },
+    })
+    expect(
+      verifyEntryBinarySignature(helper.binaryName, Buffer.from('island'), helper.signature!, [
+        raw,
+      ]),
+    ).toBe(true)
     const bridges = verified.manifest.plugins.filter((p) => p.id === PROTOCOL_BRIDGE_PLUGIN_ID)
     expect(bridges).toHaveLength(PROTOCOL_BRIDGE_TARGETS.length)
     for (const entry of bridges) {
@@ -408,15 +425,18 @@ describe('release manifest with a build per target', () => {
       expect(entry.headless).toBe(true)
       expect(entry.sha256).toBe(sha256Hex(bytes))
       expect(entry.urls.github).toBe(
-        `https://github.com/KettuAI/Kettu/releases/download/v${APP_VERSION}/${protocolBridgeAssetName(PROTOCOL_BRIDGE_VERSION, platform!, arch!)}`,
+        `https://github.com/yuyu-works/yuyu-code/releases/download/v${APP_VERSION}/${protocolBridgeAssetName(PROTOCOL_BRIDGE_VERSION, platform!, arch!)}`,
       )
       expect(verifyEntryBinarySignature(entry.binaryName, bytes, entry.signature!, [raw])).toBe(
         true,
       )
     }
     const macArm = bridges.find((e) => e.platforms[0] === 'darwin' && e.arches?.[0] === 'arm64')
-    expect(macArm).toMatchObject({ notarized: true, signingIdentity: 'KettuAI · Team TEST' })
+    expect(macArm).toMatchObject({
+      notarized: true,
+      signingIdentity: 'Yuyu Code · Team 6HR7NG45WU',
+    })
     const winX64 = bridges.find((e) => e.platforms[0] === 'win32' && e.arches?.[0] === 'x64')
-    expect(winX64).toMatchObject({ binaryName: 'kettu-protocol-bridge.exe', notarized: false })
+    expect(winX64).toMatchObject({ binaryName: 'yuyu-protocol-bridge.exe', notarized: false })
   })
 })

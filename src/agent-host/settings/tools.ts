@@ -37,6 +37,7 @@ import {
 } from '@shared/settings-catalog'
 import type { SettingChangeItem, SettingsChangeOutcome } from '@shared/thread'
 import { matchesWords } from '@shared/word-match'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Caller } from '../artifacts/tools'
 
 export const FIND_SETTINGS = 'find_settings'
@@ -391,6 +392,9 @@ export class SettingsTools {
       platform: this.deps.platform,
       desktop: snapshot.desktop,
       cloud: snapshot.file.cloud.enabled,
+      hasAccountStorage: snapshot.facts['account.storage'] != null,
+      hasRelayRegions: snapshot.facts['remote.relay-regions'] != null,
+      hasRelayNodes: snapshot.facts['hosts.relay-nodes'] != null,
       agents: local.agents,
       harnesses: local.harnesses,
       modes: local.modes,
@@ -440,7 +444,7 @@ export class SettingsTools {
     }
     const head = words
       ? `${rows.length} row${rows.length === 1 ? '' : 's'} match "${words}".`
-      : `Every row of Kettu's Settings on this computer, by section.`
+      : `Every row of ${PRODUCT_NAME}'s Settings on this computer, by section.`
     return {
       content: [{ type: 'text', text: [head, ...lines].join('\n') }],
       structuredContent: { message: head, rows: listed.map((row) => row.found) },
@@ -713,14 +717,14 @@ export class SettingsTools {
     const where = row.entry.section === 'marketplace' ? place : `Settings › ${place}`
     const text = opened
       ? `Opened ${where} in the window that shows this session.`
-      : `No Kettu desktop window shows this session now, so nothing opened. Tell the user it is in ${where}.`
+      : `No ${PRODUCT_NAME} desktop window shows this session now, so nothing opened. Tell the user it is in ${where}.`
     return reply(text, { opened, place })
   }
 
   private async change(caller: Caller, input: unknown, deadline: number): Promise<CallToolResult> {
     if (this.deps.isBotWork?.(caller.sessionId)) {
       throw new Refusal(
-        'A Bot work session cannot change Kettu settings or show settings confirmation cards. ' +
+        `A Bot work session cannot change ${PRODUCT_NAME} settings or show settings confirmation cards. ` +
           'Report the requested setting change back to the Bot main conversation so it can handle it with the user.',
       )
     }
@@ -867,7 +871,9 @@ export class SettingsTools {
     } catch (error) {
       const message = (error as Error).message
       this.deps.settle(sessionId, entryId, { kind: 'failed', message })
-      throw new Refusal(`The user pressed Change, but Kettu could not apply it: ${message}`)
+      throw new Refusal(
+        `The user pressed Change, but ${PRODUCT_NAME} could not apply it: ${message}`,
+      )
     }
     this.deps.settle(sessionId, entryId, { kind: 'changed' })
     return changedResult(
@@ -929,7 +935,7 @@ function changedResult(
 function stillWaiting(job: CardJob): CallToolResult {
   const rows = `${job.count} setting${job.count === 1 ? '' : 's'}`
   const text = job.confirmed
-    ? `The user pressed Change and Kettu is applying it. Call change_settings again with the same changes for the outcome.`
+    ? `The user pressed Change and ${PRODUCT_NAME} is applying it. Call change_settings again with the same changes for the outcome.`
     : `The user has not answered the card to change ${rows} yet, and nothing changed. Call change_settings again with the same changes to keep waiting on the same card; it shows no second one.`
   return reply(text, { waiting: true, confirmed: job.confirmed })
 }

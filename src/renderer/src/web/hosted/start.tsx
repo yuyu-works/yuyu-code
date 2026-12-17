@@ -3,12 +3,13 @@
 // hosts are kept apart from any other account's that signed in on the same browser.
 
 import type { AccountStatus, SignedOutReason } from '@shared/account'
-import type { KettuApi } from '@shared/ipc'
+import type { YuyuApi } from '@shared/ipc'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
 import { BROWSER_PAIRING_PATH, type PairingPayload } from '@shared/remote/pairing'
 import type { RelayProblem } from '@shared/remote/hosts'
 import { isOwnRelay, type HostRelay } from '@shared/remote/relay'
 import type { Hello } from '@shared/remote/protocol'
+import { boot } from '@renderer/boot/boot'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { installStaleChunkReload, stripRefreshQueryParam } from '../cache-refresh'
 import { deviceName, type BrowserDevice } from '../device-name'
@@ -148,7 +149,7 @@ export async function startHosted(base: HostedBase): Promise<void> {
     const reason = status.reason ?? takeSignedOutReason()
     return showSignIn(base, account, { ...status, reason }, payload !== null)
   }
-  if (status.state !== 'signed-in') return
+  if (status.state !== 'signed-in') return boot.leave()
   // A sign-in the service ends while the page is open starts it over, at the sign-in page.
   account.onChanged((next) => {
     if (next.state !== 'signed-out') return
@@ -196,6 +197,7 @@ async function showSignIn(
       onSignIn={() => void account.signIn(`${location.pathname}${location.hash}`)}
     />,
   )
+  boot.leave()
 }
 
 /** Signs out and goes to the website's sign-in, coming back to this page. */
@@ -376,6 +378,7 @@ async function showPairing(
       onPair={onPair}
     />,
   )
+  boot.leave()
 }
 
 function accountEmail(account: HostedAccount): string {
@@ -415,7 +418,7 @@ async function showApp(
     keep({ ...kept, current: id })
     location.replace('/')
   }
-  const accountApi: KettuApi['account'] = {
+  const accountApi: YuyuApi['account'] = {
     status: async () => account.status(),
     check: () => account.check(),
     signIn: () => account.signIn('/'),
@@ -474,6 +477,7 @@ async function showApp(
   const syncRelayNodes = (): void => {
     useWebHostStore.setState({ relayNodes: relays.snapshot(currentRelayUrl()) })
   }
+  boot.step('found')
   const { launchApp } = await import('../launch')
   await launchApp(
     {
