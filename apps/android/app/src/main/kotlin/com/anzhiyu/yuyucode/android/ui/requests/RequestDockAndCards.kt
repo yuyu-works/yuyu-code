@@ -628,7 +628,9 @@ private fun PermissionRequestBody(
         resolvePermissionRisk(request.permission, tool.toolKind)
     }
     val presentation = remember(tool) { buildPermissionRequestPresentation(tool) }
-    val orderedOptions = remember(options, risk) { orderPermissionOptions(options, risk) }
+    val orderedOptions = remember(options, risk) {
+        distinctPermissionOptionsByLabel(orderPermissionOptions(options, risk))
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Clarify what kind of permission is being requested above the target preview.
@@ -3635,6 +3637,12 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
     is ThreadRequest.FileAccess -> YuyuStrings.t("Needs macOS file access")
 }
 
+/** Keeps one button for options that would show the same label and mean the same answer. */
+internal fun distinctPermissionOptionsByLabel(
+    options: List<OrderedPermissionOption>,
+): List<OrderedPermissionOption> =
+    options.distinctBy { localizedPermissionOptionLabel(it.option) to it.option.kind.allows }
+
 internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String {
     when (option.id) {
         KETTU_ALLOW_BOT_MCP_OPTION_ID -> return YuyuStrings.t("Always allow for this Bot")
@@ -3646,13 +3654,13 @@ internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): S
             PermissionKind.ALLOW_ONCE -> "Allow once"
             PermissionKind.ALLOW_ALWAYS -> "Always allow"
             PermissionKind.REJECT_ONCE -> "Deny"
-            PermissionKind.REJECT_ALWAYS -> "Deny"
+            PermissionKind.REJECT_ALWAYS -> "Always deny"
         }
         "allow", "approve", "yes" -> "Allow"
         "allow once", "approve once", "allow this time" -> "Allow once"
         "always allow", "allow always" -> "Always allow"
         "deny", "reject", "decline", "no", "reject once", "deny once" -> "Deny"
-        "always deny", "always reject", "reject always", "deny always" -> "Deny"
+        "always deny", "always reject", "reject always", "deny always" -> "Always deny"
         else -> null
     }
     return if (canonical != null) YuyuStrings.t(canonical) else trimmed

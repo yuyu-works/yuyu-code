@@ -14,7 +14,11 @@ import {
 } from './extension-framing'
 import { ExternalBrowserManager } from './external'
 import { ExtensionServer, type ExtensionTabRecord } from './extension-server'
-import { nativeMessagingTargets, registerNativeMessagingHosts } from './native-messaging'
+import {
+  hasUserDataDirSwitch,
+  nativeMessagingTargets,
+  registerNativeMessagingHosts,
+} from './native-messaging'
 import type { BrowserViews } from './views'
 
 vi.mock('electron', () => ({
@@ -2173,5 +2177,13 @@ describe('ExtensionServer multi-instance socket protection (#5593)', () => {
       expect(ext.receivedStates.length).toBeGreaterThan(countBefore)
     })
     expect((ext.receivedStates.at(-1) as Record<string, unknown>).extensionUpdate).toBeNull()
+  })
+})
+
+describe('hasUserDataDirSwitch', () => {
+  it('sees the switch in both spellings and nothing else', () => {
+    expect(hasUserDataDirSwitch(['app', '--user-data-dir=/tmp/x'])).toBe(true)
+    expect(hasUserDataDirSwitch(['app', '--user-data-dir', '/tmp/x'])).toBe(true)
+    expect(hasUserDataDirSwitch(['app', '--user-data-dirs'])).toBe(false)
   })
 })
