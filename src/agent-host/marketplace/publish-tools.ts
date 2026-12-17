@@ -127,7 +127,9 @@ export const MARKET_TOOLS: Tool[] = [
       'assets/icon.png, .webp or .jpg, square, 256 to 1024 px and at most 512 KB, which never ' +
       'keeps it from being published), whether the user published it before, and ' +
       'every problem that keeps it from being published, such as a missing field, a ' +
-      'workflow.yaml the workflow format refuses, too many files or a secret in a file. A ' +
+      'workflow.yaml the workflow format refuses, too many files or a secret in a file. The ' +
+      'service also refuses a skill or plugin without an open license (a license field or a ' +
+      'LICENSE file), compiled programs and paths of the user’s own computer. A ' +
       'Claude Code or Codex plugin is not published as it is: convert it with ' +
       'marketplace_convert. Fix the problems, then check again. Pass path, or for a task’s ' +
       'workflow Kettu asked you to publish, workflow and from_task.',
@@ -1945,11 +1947,9 @@ function serviceText(failure: MarketFailure): string {
     case 'unauthorized':
       return `This computer is not signed in to a ${PRODUCT_NAME} account, or ${PRODUCT_NAME}’s cloud services are off.`
     case 'storage_full':
-      return 'The account’s cloud storage is full, which a listing for only the user counts against.'
+      return 'The account’s Marketplace storage is full, which every listing counts against.'
     case 'too_many_listings':
       return 'The account has as many listings as it may have.'
-    case 'rate_limited':
-      return 'Too many versions were published in the last hour. Try again later.'
     default:
       return failure.message
   }
@@ -1962,7 +1962,6 @@ const USER_TEXT = new Set([
   'unauthorized',
   'storage_full',
   'too_many_listings',
-  'rate_limited',
   'last_version',
   'handle_taken',
   'taken_down',

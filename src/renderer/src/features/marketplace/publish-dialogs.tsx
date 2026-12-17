@@ -14,7 +14,6 @@ import {
 import {
   Alert02Icon,
   ArrowUpRight01Icon,
-  Copy01Icon,
   File02Icon,
   Folder01Icon,
   GithubIcon,
@@ -81,8 +80,6 @@ import { ItemTile } from './tiles'
 import { useWorkflows } from './workflow-actions'
 import { workflowGroup, workflowName } from './workflow-model'
 
-const DOCS_PUBLISH_URL = siteUrl('/docs/marketplace/publishing/')
-
 /** Source handed into Publish Step 2: a local path/draft, a GitHub repo, or an uploaded `.zip`. */
 export type PublishSource =
   | { kind: 'folder'; path: string; draftId: string | null }
@@ -137,6 +134,11 @@ function Problems({ problems }: { problems: MarketProblem[] }) {
       ))}
     </ul>
   )
+}
+
+/** The service's refusal comes under a long form, so it scrolls into sight. */
+function reveal(node: HTMLElement | null): void {
+  node?.scrollIntoView({ block: 'nearest' })
 }
 
 function PublishSteps({ step }: { step: 1 | 2 | 3 }) {
@@ -265,7 +267,7 @@ function PublishChooseStep({
   onPick: (source: PublishSource) => void
   onClose: () => void
 }) {
-  const { t } = useTranslation(['marketplace', 'common'])
+  const { t, i18n } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
   const pick = usePickFolder()
   const locale = currentLocale()
@@ -438,7 +440,13 @@ function PublishChooseStep({
             <button
               type="button"
               className="mx-text-link"
-              onClick={() => window.open(DOCS_PUBLISH_URL, '_blank', 'noopener,noreferrer')}
+              onClick={() =>
+                window.open(
+                  siteUrl('/docs/publish/', i18n.language),
+                  '_blank',
+                  'noopener,noreferrer',
+                )
+              }
             >
               <span>{t('marketplace:redesign.publish.formatGuideDocs')}</span>
               <Icon icon={ArrowUpRight01Icon} size={12} />
@@ -923,7 +931,6 @@ function PublishFolderForm({
     const heldFindings = held
       ? (publishedResult.versions.find((v) => v.version === publishedResult.held)?.findings ?? [])
       : []
-    const shareRef = siteUrl(`/marketplace/@${publishedResult.handle}/${publishedResult.slug}`)
     return (
       <>
         <SettingsDialogHeader title={title}>
@@ -956,18 +963,6 @@ function PublishFolderForm({
           </div>
         </SettingsDialogBody>
         <SettingsDialogFooter>
-          <SetButton
-            size="md"
-            variant="ghost"
-            icon={<Icon icon={Copy01Icon} size={14} />}
-            onClick={() => {
-              void navigator.clipboard?.writeText(shareRef).then(() => {
-                toast(t('marketplace:redesign.publish.linkCopied'), undefined, { tone: 'success' })
-              })
-            }}
-          >
-            {t('marketplace:redesign.publish.copyLink')}
-          </SetButton>
           <SetButton
             size="md"
             variant="secondary"
@@ -1112,7 +1107,7 @@ function PublishFolderForm({
           </div>
         )}
         {failure && (
-          <div className="k-pub-alert" role="alert">
+          <div ref={reveal} className="k-pub-alert" role="alert">
             <Icon icon={Alert02Icon} size={15} />
             <span>
               <b>{t('published.dialogs.folder.failed', { error: failure.message })}</b>
