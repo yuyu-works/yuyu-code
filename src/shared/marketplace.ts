@@ -103,6 +103,8 @@ export interface MarketServer {
   projects?: McpProjects
   // Whether terminal/app takeovers also expose this server; absent or true follows takeover state.
   terminal?: boolean
+  // It came through sync without the key its address or arguments hold on another computer.
+  keyLeftOut?: true
 }
 
 /**

@@ -72,6 +72,13 @@ export function syncStatusReport(state: ConfigSyncState): string {
     lines.push(`Extra off:  ${disabledOptional.join(', ')}`)
   }
 
+  const issues = state.issues ?? []
+  if (issues.length > 0) {
+    lines.push(`Not synced: ${issues.length}`)
+    for (const issue of issues) {
+      lines.push(`  ${issue.domain}${issue.title ? ` ${issue.title}` : ''}: ${issue.reason}`)
+    }
+  }
   if (state.pendingApprovals.length > 0) {
     lines.push(`Pending approvals: ${state.pendingApprovals.length}`)
   }
@@ -84,7 +91,19 @@ export function syncStatusReport(state: ConfigSyncState): string {
     )
   }
 
-  if (!state.keyInitialized) {
+  if (state.status === 'account_confirm') {
+    lines.push('')
+    lines.push('The content on this computer was last synced with another account.')
+    lines.push('Next steps:')
+    lines.push('  kettu sync confirm account     Merge it into the signed-in account')
+    lines.push('  kettu sync off                 Leave sync off')
+  } else if (state.status === 'locked' && state.keyInitialized) {
+    lines.push('')
+    lines.push('The cloud content is encrypted with another key.')
+    lines.push('Next steps:')
+    lines.push('  kettu sync restore <code>      Use the recovery code of the current vault')
+    lines.push('  kettu sync reset --yes         Clear the cloud content and start over')
+  } else if (!state.keyInitialized) {
     lines.push('')
     lines.push('Next steps:')
     lines.push('  kettu sync init                Create a new E2EE master key and start syncing')
@@ -98,8 +117,9 @@ export function syncStatusReport(state: ConfigSyncState): string {
     }
   } else if (state.status === 'generation_mismatch') {
     lines.push('')
+    lines.push('The cloud content was reset. Everything on this computer is still here.')
     lines.push('Next steps:')
-    lines.push('  kettu sync now --accept-reset  Accept the remote vault generation and re-sync')
+    lines.push('  kettu sync confirm generation  Fill the vault from this computer again')
   }
 
   return `${lines.join('\n')}\n`

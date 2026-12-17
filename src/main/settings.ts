@@ -268,6 +268,11 @@ export class SettingsStore {
     return this.current
   }
 
+  /** The file is from a newer version, so what `get` returns may lack what it holds. */
+  get readOnly(): boolean {
+    return this.writer === null
+  }
+
   /**
    * Applies a patch from the renderer; throws a `SettingsError` and changes nothing if invalid.
    * Only the plugin service's own patch (`plugins`) may remove an item a plugin brought.

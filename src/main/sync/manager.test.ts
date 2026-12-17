@@ -23,6 +23,7 @@ import {
 } from '@shared/config-sync'
 import type {
   HostSyncMemoryEntry,
+  HostSyncReadRanges,
   HostSyncProjectMetaItem,
   SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
@@ -35,6 +36,7 @@ import { YuyuCloudSyncBackend, SyncBackendError } from './cloud-backend'
 import { encryptSyncJson, InMemorySyncKeyStore } from './crypto'
 import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
 import { SyncBackupStore } from './merge'
+import { placeNameOf } from './read-ranges'
 import {
   applyPortableSettings,
   type ExportedSyncItems,
@@ -303,9 +305,34 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
   tasksBoard = new Map<string, HostSyncProjectMetaItem>()
   unavailableScopes: SyncUnavailableScope[] = []
   appliedBatches: SyncApplyBatch[] = []
+  /** Every project and Bot this host ever had memory of; all of them stay open here. */
+  private readonly places = new Set<string>()
+
+  private readRanges(): HostSyncReadRanges {
+    for (const itemId of this.memories.keys()) this.places.add(placeNameOf(itemId)!)
+    const ranges: HostSyncReadRanges = { globalMemory: 'global', botMemory: {}, projects: [] }
+    for (const name of this.places) {
+      const key = name.slice(name.indexOf(':') + 1)
+      if (name.startsWith('bot:')) ranges.botMemory[key] = name
+      if (!name.startsWith('project:')) continue
+      ranges.projects.push({
+        place: name,
+        rawName: key,
+        normalizedFolder: key,
+        normalizedName: key,
+        baseKey: key,
+        activeKey: key,
+        repoId: null,
+        disambiguatedKeys: [],
+        memoryFolder: name,
+      })
+    }
+    return ranges
+  }
 
   async readLocalInput(): Promise<LocalSyncInput> {
     return {
+      readRanges: this.readRanges(),
       settings: structuredClone(this.settings),
       themes: [...this.themes.values()].map((t) => structuredClone(t)),
       skills: {
@@ -682,7 +709,7 @@ describe('YuyuCloudSyncBackend REST contract', () => {
         ciphertext: new Uint8Array([9]),
         ifMatch: '"old"',
       }),
-    ).toEqual({ ok: false, reason: 'etag_mismatch', currentEtag: '"etag-2"' })
+    ).toEqual({ ok: false, reason: 'etag_mismatch', currentEtag: 'etag-2' })
 
     mode = 'gen'
     expect(
@@ -700,7 +727,7 @@ describe('YuyuCloudSyncBackend REST contract', () => {
       deleted: true,
       revision: 9,
       updatedAt: 123456,
-      etag: '"tomb-9"',
+      etag: 'tomb-9',
     })
 
     mode = 'pro'
@@ -1694,7 +1721,7 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
 
     const delA = await managerA.sync()
     expect(delA.status).toBe('ok')
-    expect(delA.deleted).toBe(7)
+    expect(delA.deleted).toBe(6)
     expect(vault.store.get(`memory\0${encodeSyncItemId('global:pref-v1')}`)?.deleted).toBe(true)
     expect(vault.store.get(`memory\0${encodeSyncItemId(cnProjectMemId)}`)?.deleted).toBe(true)
     expect(vault.store.get(`secrets\0${encodeSyncItemId('provider-key:openai')}`)?.deleted).toBe(
@@ -1709,7 +1736,8 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(
       vault.store.get(`hosts-network\0${encodeSyncItemId('ssh-bookmark:ssh-edge')}`)?.deleted,
     ).toBe(true)
-    expect(vault.store.get(`tasks-board\0${encodeSyncItemId(cnTaskId)}`)?.deleted).toBe(true)
+    // A project gone from this computer is closed here, not deleted.
+    expect(vault.store.get(`tasks-board\0${encodeSyncItemId(cnTaskId)}`)?.deleted).toBe(false)
 
     const delB = await managerB.sync()
     expect(delB.status).toBe('ok')
@@ -1720,7 +1748,7 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(adapterB.secretsVault?.sshSecrets?.['cred-prod']).toBeUndefined()
     expect(adapterB.secretsVault?.ownRelayKey).toBeNull()
     expect(adapterB.hostsNetwork?.sshBookmarks).toEqual([])
-    expect(adapterB.tasksBoard.has(cnTaskId)).toBe(false)
+    expect(adapterB.tasksBoard.has(cnTaskId)).toBe(true)
   })
 
   it('retains pending upload state across failed PUT network errors and manager restarts for both items and settings', async () => {
@@ -2888,22 +2916,24 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
       roleMarkdown: `# ${name}`,
     })
 
+    const note = (id: string, title: string): HostSyncMemoryEntry => ({
+      kind: 'memory',
+      layer: 'global',
+      id,
+      title,
+      description: '',
+      body: title,
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1000,
+    })
     const adapterA = new InMemoryHostAdapter()
     adapterA.botOwner = { hostId: 'host-a', hostName: 'Mac A', deviceId: 'dev-a' }
     adapterA.botPersonas.set(
       'bot-persona:bot-legacy12',
       makeBotInput('bot-legacy12', 'Legacy Bot V1', 'replica'),
     )
-    adapterA.tasksBoard.set('project:p1', {
-      kind: 'project_meta',
-      key: 'p1',
-      name: 'Project One V1',
-    })
-    adapterA.tasksBoard.set('project:p2', {
-      kind: 'project_meta',
-      key: 'p2',
-      name: 'Project Two V1',
-    })
+    adapterA.memories.set('global:p1', note('p1', 'Project One V1'))
+    adapterA.memories.set('global:p2', note('p2', 'Project Two V1'))
 
     const adapterB = new InMemoryHostAdapter()
     adapterB.botOwner = { hostId: 'host-b', hostName: 'Mac B', deviceId: 'dev-b' }
@@ -2922,7 +2952,7 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
       reset: () => vault.reset(),
     }
 
-    const enabledDomains: ConfigSyncDomain[] = ['settings', 'optional', 'tasks-board']
+    const enabledDomains: ConfigSyncDomain[] = ['settings', 'optional', 'memory']
     const managerA = new ConfigSyncManager({
       accountId: 'acc-6391',
       deviceId: 'dev-a',
@@ -2955,29 +2985,21 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect((await managerA.sync()).status).toBe('ok')
     expect((await managerB.sync()).status).toBe('ok')
     expect(adapterB.botPersonas.has('bot-persona:bot-legacy12')).toBe(true)
-    expect(adapterB.tasksBoard.has('project:p1')).toBe(true)
-    expect(adapterB.tasksBoard.has('project:p2')).toBe(true)
+    expect(adapterB.memories.has('global:p1')).toBe(true)
+    expect(adapterB.memories.has('global:p2')).toBe(true)
 
     // 2. Device B deletes all 3 items locally (without syncing yet), while Device A modifies them
     //    and converts bot-legacy12 into a single_host Bot owned by Device A.
     adapterB.botPersonas.delete('bot-persona:bot-legacy12')
-    adapterB.tasksBoard.delete('project:p1')
-    adapterB.tasksBoard.delete('project:p2')
+    adapterB.memories.delete('global:p1')
+    adapterB.memories.delete('global:p2')
 
     adapterA.botPersonas.set(
       'bot-persona:bot-legacy12',
       makeBotInput('bot-legacy12', 'Legacy Bot Now Single Host', 'single_host'),
     )
-    adapterA.tasksBoard.set('project:p1', {
-      kind: 'project_meta',
-      key: 'p1',
-      name: 'Project One V2',
-    })
-    adapterA.tasksBoard.set('project:p2', {
-      kind: 'project_meta',
-      key: 'p2',
-      name: 'Project Two V2',
-    })
+    adapterA.memories.set('global:p1', note('p1', 'Project One V2'))
+    adapterA.memories.set('global:p2', note('p2', 'Project Two V2'))
     expect((await managerA.sync()).status).toBe('ok')
 
     // 3. Device B Sync #1: produces unresolved delete-vs-modify conflicts for all 3 items.
@@ -2988,8 +3010,8 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     const conflicts1 = await managerB.listConflicts()
     expect(conflicts1.map((c) => c.itemId).sort()).toEqual([
       'bot-persona:bot-legacy12',
-      'project:p1',
-      'project:p2',
+      'global:p1',
+      'global:p2',
     ])
     expect(conflicts1.every((c) => c.localChecksum === 'deleted')).toBe(true)
 
@@ -2999,10 +3021,10 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     }
     expect(stateAfterSync1.items['optional\0bot-persona:bot-legacy12']?.conflictHold).toBe(true)
     expect(stateAfterSync1.items['optional\0bot-persona:bot-legacy12']?.record.deleted).toBe(true)
-    expect(stateAfterSync1.items['tasks-board\0project:p1']?.conflictHold).toBe(true)
-    expect(stateAfterSync1.items['tasks-board\0project:p1']?.record.deleted).toBe(true)
-    expect(stateAfterSync1.items['tasks-board\0project:p2']?.conflictHold).toBe(true)
-    expect(stateAfterSync1.items['tasks-board\0project:p2']?.record.deleted).toBe(true)
+    expect(stateAfterSync1.items['memory\0global:p1']?.conflictHold).toBe(true)
+    expect(stateAfterSync1.items['memory\0global:p1']?.record.deleted).toBe(true)
+    expect(stateAfterSync1.items['memory\0global:p2']?.conflictHold).toBe(true)
+    expect(stateAfterSync1.items['memory\0global:p2']?.record.deleted).toBe(true)
 
     // 4. Device B Sync #2 and #3 (serial, triggered by an unrelated settings edit):
     //    must NEVER emit DELETE tombstones while conflicts remain unresolved.
@@ -3012,13 +3034,9 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(syncB2.deleted).toBe(0)
     expect(deleteCallsB).toEqual([])
 
-    // Another remote edit to project:p1 while still unresolved refreshes the existing conflict
+    // Another remote edit to global:p1 while still unresolved refreshes the existing conflict
     // without creating duplicates, auto-applying locally, or emitting DELETEs.
-    adapterA.tasksBoard.set('project:p1', {
-      kind: 'project_meta',
-      key: 'p1',
-      name: 'Project One V3',
-    })
+    adapterA.memories.set('global:p1', note('p1', 'Project One V3'))
     expect((await managerA.sync()).status).toBe('ok')
     const syncB3 = await managerB.sync()
     expect(syncB3.status).toBe('ok')
@@ -3027,25 +3045,25 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     const conflictsAfterV3 = await managerB.listConflicts()
     expect(conflictsAfterV3).toHaveLength(3)
     expect(
-      (conflictsAfterV3.find((c) => c.itemId === 'project:p1')?.remoteValue as { name?: string })
-        ?.name,
+      (conflictsAfterV3.find((c) => c.itemId === 'global:p1')?.remoteValue as { title?: string })
+        ?.title,
     ).toBe('Project One V3')
-    expect(adapterB.tasksBoard.has('project:p1')).toBe(false)
+    expect(adapterB.memories.has('global:p1')).toBe(false)
 
     // Cloud vault items are all still alive.
     expect(
       (await vault.get('optional', encodeSyncItemId('bot-persona:bot-legacy12')))?.deleted,
     ).toBe(false)
-    expect((await vault.get('tasks-board', encodeSyncItemId('project:p1')))?.deleted).toBe(false)
-    expect((await vault.get('tasks-board', encodeSyncItemId('project:p2')))?.deleted).toBe(false)
+    expect((await vault.get('memory', encodeSyncItemId('global:p1')))?.deleted).toBe(false)
+    expect((await vault.get('memory', encodeSyncItemId('global:p2')))?.deleted).toBe(false)
 
     // 5. Legacy pre-fix state.json upgrade check: even if state.json has a bare deleted=false entry
     //    without conflictHold alongside an unresolved conflict, reloading and syncing emits 0 DELETEs.
     const rawState = JSON.parse(await readFile(join(dirB, 'state.json'), 'utf8')) as {
       items: Record<string, { conflictHold?: boolean; record: { deleted: boolean } }>
     }
-    delete rawState.items['tasks-board\0project:p2']!.conflictHold
-    rawState.items['tasks-board\0project:p2']!.record.deleted = false
+    delete rawState.items['memory\0global:p2']!.conflictHold
+    rawState.items['memory\0global:p2']!.record.deleted = false
     await writeFile(join(dirB, 'state.json'), `${JSON.stringify(rawState, null, 2)}\n`, 'utf8')
 
     const reloadedB = new ConfigSyncManager({
@@ -3066,13 +3084,13 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(deleteCallsB).toEqual([])
 
     // 6. Explicit user conflict resolution works cleanly for 'remote', 'local', and remote-owned Bot.
-    const p1Conflict = (await reloadedB.listConflicts()).find((c) => c.itemId === 'project:p1')!
-    const p2Conflict = (await reloadedB.listConflicts()).find((c) => c.itemId === 'project:p2')!
+    const p1Conflict = (await reloadedB.listConflicts()).find((c) => c.itemId === 'global:p1')!
+    const p2Conflict = (await reloadedB.listConflicts()).find((c) => c.itemId === 'global:p2')!
     const botConflict = (await reloadedB.listConflicts()).find(
       (c) => c.itemId === 'bot-persona:bot-legacy12',
     )!
     await reloadedB.resolveConflict(p1Conflict.id, 'remote')
-    expect(adapterB.tasksBoard.get('project:p1')?.name).toBe('Project One V3')
+    expect(adapterB.memories.get('global:p1')?.title).toBe('Project One V3')
 
     // Resolving a remote-owned single_host Bot conflict with 'local' keeps it absent on Device B
     // without uploading a DELETE tombstone to wipe Device A's Bot.
@@ -3084,14 +3102,12 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     const syncAfterResolve = await reloadedB.sync()
     expect(syncAfterResolve.status).toBe('ok')
     expect(syncAfterResolve.deleted).toBe(1)
-    expect(deleteCallsB).toEqual([
-      { domain: 'tasks-board', itemId: encodeSyncItemId('project:p2') },
-    ])
+    expect(deleteCallsB).toEqual([{ domain: 'memory', itemId: encodeSyncItemId('global:p2') }])
     expect(
       (await vault.get('optional', encodeSyncItemId('bot-persona:bot-legacy12')))?.deleted,
     ).toBe(false)
-    expect((await vault.get('tasks-board', encodeSyncItemId('project:p1')))?.deleted).toBe(false)
-    expect((await vault.get('tasks-board', encodeSyncItemId('project:p2')))?.deleted).toBe(true)
+    expect((await vault.get('memory', encodeSyncItemId('global:p1')))?.deleted).toBe(false)
+    expect((await vault.get('memory', encodeSyncItemId('global:p2')))?.deleted).toBe(true)
 
     // 7. Home Host protection: if an older/rogue non-home client writes a DELETE tombstone for
     //    Device A's active single_host Bot, Device A refuses to delete it and heals the vault.
@@ -3198,5 +3214,154 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(syncC.status).toBe('ok')
     expect(syncC.vaultGeneration).toBe(2)
     expect(adapterC.commandsRoles.get('command:v2')?.content).toBe('generation 2 command')
+  })
+  it('isolates per-layer memory unavailableScopes (including hashed wire IDs) without tombstoning peers or losing updates on re-enable', async () => {
+    const dirA = await makeTempDir('kettu-sync-mem-layer-a-')
+    const dirB = await makeTempDir('kettu-sync-mem-layer-b-')
+    const vault = new FakeSyncVaultServer()
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_700_960_000_000
+
+    const longGlobalId = `global:${'very-long-global-memory-entry-id-'.repeat(4)}tail`
+    expect(encodeSyncItemId(longGlobalId).startsWith('_h1_')).toBe(true)
+    const globalShortId = 'global:pref-1'
+    const projectId = 'project:demo-app:arch-1'
+    const botId = 'bot:bot-alpha:rule-1'
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.memories.set(globalShortId, {
+      kind: 'memory',
+      layer: 'global',
+      id: 'pref-1',
+      title: 'Global Pref',
+      description: 'g',
+      body: 'Global v1',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1000,
+    })
+    adapterA.memories.set(longGlobalId, {
+      kind: 'memory',
+      layer: 'global',
+      id: longGlobalId.slice('global:'.length),
+      title: 'Long Global',
+      description: 'lg',
+      body: 'Long global v1',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1000,
+    })
+    adapterA.memories.set(projectId, {
+      kind: 'memory',
+      layer: 'project',
+      id: 'arch-1',
+      projectKey: 'demo-app',
+      title: 'Project Arch',
+      description: 'p',
+      body: 'Project v1',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1000,
+    })
+    adapterA.memories.set(botId, {
+      kind: 'memory',
+      layer: 'bot',
+      id: 'rule-1',
+      botId: 'bot-alpha',
+      title: 'Bot Rule',
+      description: 'b',
+      body: 'Bot v1',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1000,
+    })
+
+    const adapterB = new InMemoryHostAdapter()
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-layers',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: ['memory'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-layers',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: ['memory'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+    expect((await managerA.sync()).pushed).toBe(4)
+    expect((await managerB.sync()).pulled).toBe(4)
+    expect(adapterB.memories.size).toBe(4)
+
+    // 1. Device A marks memory.global unavailable and omits global entries (simulating external backend).
+    const savedGlobalShort = structuredClone(adapterA.memories.get(globalShortId)!)
+    const savedGlobalLong = structuredClone(adapterA.memories.get(longGlobalId)!)
+    adapterA.memories.delete(globalShortId)
+    adapterA.memories.delete(longGlobalId)
+    adapterA.unavailableScopes = ['memory.global']
+
+    // Meanwhile Device A deletes project memory; only project should tombstone.
+    adapterA.memories.delete(projectId)
+    const syncA1 = await managerA.sync()
+    expect(syncA1.status).toBe('ok')
+    expect(syncA1.deleted).toBe(1)
+    expect(vault.store.get(`memory\0${encodeSyncItemId(globalShortId)}`)?.deleted).toBe(false)
+    expect(vault.store.get(`memory\0${encodeSyncItemId(longGlobalId)}`)?.deleted).toBe(false)
+    expect(vault.store.get(`memory\0${encodeSyncItemId(projectId)}`)?.deleted).toBe(true)
+    expect(vault.store.get(`memory\0${encodeSyncItemId(botId)}`)?.deleted).toBe(false)
+
+    // Device B retains both global entries and bot entry, while applying the real project deletion.
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.memories.has(globalShortId)).toBe(true)
+    expect(adapterB.memories.has(longGlobalId)).toBe(true)
+    expect(adapterB.memories.has(projectId)).toBe(false)
+    expect(adapterB.memories.has(botId)).toBe(true)
+
+    // 2. While memory.global is unavailable on Device A, Device B edits globalShortId and deletes
+    //    longGlobalId (hashed _h1_ wire ID). Device A skips both without advancing cursor past them.
+    adapterB.memories.get(globalShortId)!.body = 'Global v2 from B'
+    adapterB.memories.delete(longGlobalId)
+    expect((await managerB.sync()).status).toBe('ok')
+
+    expect((await managerA.sync()).status).toBe('ok')
+    expect(adapterA.memories.has(globalShortId)).toBe(false)
+    expect(adapterA.memories.has(longGlobalId)).toBe(false)
+    // Vault still reflects Device B's edit and deletion (Device A did not touch them).
+    expect(vault.store.get(`memory\0${encodeSyncItemId(longGlobalId)}`)?.deleted).toBe(true)
+
+    // 3. Device A switches global back to builtin (stale local MD files reappear on disk);
+    //    sync catches up Device B's edit and deletion without resurrecting longGlobalId.
+    adapterA.memories.set(globalShortId, savedGlobalShort)
+    adapterA.memories.set(longGlobalId, savedGlobalLong)
+    adapterA.unavailableScopes = []
+    expect((await managerA.sync()).status).toBe('ok')
+    expect(adapterA.memories.get(globalShortId)?.body).toBe('Global v2 from B')
+    expect(adapterA.memories.has(longGlobalId)).toBe(false)
+    expect(vault.store.get(`memory\0${encodeSyncItemId(longGlobalId)}`)?.deleted).toBe(true)
+
+    // 4. memory.bot unavailability protects bot memories without blocking global deletions.
+    const savedBot = structuredClone(adapterA.memories.get(botId)!)
+    adapterA.memories.delete(botId)
+    adapterA.memories.delete(globalShortId)
+    adapterA.unavailableScopes = ['memory.bot']
+    expect((await managerA.sync()).status).toBe('ok')
+    expect(vault.store.get(`memory\0${encodeSyncItemId(botId)}`)?.deleted).toBe(false)
+    expect(vault.store.get(`memory\0${encodeSyncItemId(globalShortId)}`)?.deleted).toBe(true)
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.memories.has(botId)).toBe(true)
+    expect(adapterB.memories.has(globalShortId)).toBe(false)
+    adapterA.memories.set(botId, savedBot)
+    adapterA.unavailableScopes = []
   })
 })

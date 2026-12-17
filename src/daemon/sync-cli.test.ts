@@ -64,6 +64,15 @@ function makeState(overrides: Partial<ConfigSyncState> = {}): ConfigSyncState {
 }
 
 describe('kettu sync CLI parsing', () => {
+  it('parses what sync confirm confirms', () => {
+    expect(parseCommand(['sync', 'confirm'])).toEqual({ kind: 'sync-confirm', confirm: null })
+    expect(parseCommand(['sync', 'confirm', 'account'])).toEqual({
+      kind: 'sync-confirm',
+      confirm: 'account',
+    })
+    expect(parseCommand(['sync', 'confirm', 'all']).kind).toBe('usage')
+  })
+
   it('parses all sync subcommands cleanly', () => {
     expect(parseCommand(['sync'])).toEqual({ kind: 'sync-status' })
     expect(parseCommand(['sync', 'status'])).toEqual({ kind: 'sync-status' })
@@ -189,6 +198,6 @@ describe('kettu sync CLI report formatting', () => {
       }),
     )
     expect(mismatchReport).toContain('Cloud sync: on (generation_mismatch)')
-    expect(mismatchReport).toContain('kettu sync now --accept-reset')
+    expect(mismatchReport).toContain('kettu sync confirm generation')
   })
 })

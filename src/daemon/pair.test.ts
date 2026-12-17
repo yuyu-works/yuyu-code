@@ -102,6 +102,7 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
     'sync.restore': stub,
     'sync.handoff': stub,
     'sync.now': stub,
+    'sync.confirm': stub,
     'sync.setEnabled': stub,
     'sync.setDomain': stub,
     'sync.setBackend': stub,

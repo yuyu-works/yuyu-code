@@ -5,6 +5,7 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import {
+  cp,
   lstat,
   mkdir,
   open,
@@ -25,6 +26,8 @@ import {
   type HostSyncCustomSkillFile,
   type HostSyncCustomSkillInput,
   type HostSyncCustomSkillItem,
+  type SyncUnavailableItem,
+  type SyncUnavailableReason,
 } from '@shared/config-sync-bridge'
 import {
   MARKET_KEPT_MS,
@@ -175,12 +178,39 @@ function validateSyncSkillRelativePath(rawPath: string): string | null {
   return segments.join('/')
 }
 
+const EMPTY = Buffer.alloc(0)
+
 /** 检测相对路径扩展名或字节流是否属于二进制文件。 */
 function isSyncBinaryFile(relativePath: string, bytes: Buffer): boolean {
   const lower = relativePath.toLowerCase()
   const dot = lower.lastIndexOf('.')
   if (dot >= 0 && SYNC_BINARY_EXTENSIONS.has(lower.slice(dot))) return true
   return bytes.includes(0)
+}
+
+/**
+ * Copies what config sync leaves out, the links, binary and ignored files, from a skill's folder
+ * into the one replacing it. A file the new one already has wins.
+ */
+async function keepUnsyncedFiles(from: string, to: string): Promise<void> {
+  const root = await lstat(from).catch(() => null)
+  if (!root?.isDirectory()) return
+  for (const entry of await readdir(from, { withFileTypes: true })) {
+    const source = path.join(from, entry.name)
+    const target = path.join(to, entry.name)
+    if (entry.isDirectory() && !isIgnoredSkillEntry(entry)) {
+      await keepUnsyncedFiles(source, target)
+      continue
+    }
+    const synced =
+      entry.isFile() &&
+      !isIgnoredSkillEntry(entry) &&
+      !isSyncBinaryFile(entry.name, EMPTY) &&
+      !isSyncBinaryFile(entry.name, await readFile(source))
+    if (synced || (await lstat(target).catch(() => null))) continue
+    await mkdir(to, { recursive: true })
+    await cp(source, target, { recursive: true, verbatimSymlinks: true })
+  }
 }
 
 /** 清理用于写入 settings.marketplace.skills 的单行描述文本（无控制字符，长度 1..1024）。 */
@@ -472,63 +502,88 @@ export class MarketSkillsService {
   }
 
   /**
-   * 导出用户自建纯文本 Skill 目录（仅 `source === 'local'`，与 Marketplace 引用 `refs` 及插件技能彻底区分），
-   * 递归读取纯文本文件并跳过符号链接与二进制文件，交由主进程 provider.ts 做进一步脱敏与上限校验。
+   * Exports the text files of the user's own skills (`source === 'local'`) for config sync. Links
+   * and binary files stay on this computer. A skill with a text file that is too large or cannot
+   * be read is added to `unavailable` instead, so half a skill never replaces a whole one.
    */
-  async exportCustomSkillsForSync(): Promise<HostSyncCustomSkillInput[]> {
+  async exportCustomSkillsForSync(
+    unavailable: SyncUnavailableItem[] = [],
+  ): Promise<HostSyncCustomSkillInput[]> {
     const customSkills = this.deps.settings().filter((skill) => skill.source === 'local')
     const out: HostSyncCustomSkillInput[] = []
 
     for (const skill of customSkills) {
-      const dir = this.managedSkillDir(skill)
-      const rootInfo = await lstat(dir).catch(() => null)
-      if (!rootInfo || rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) continue
-
-      const files: HostSyncCustomSkillFile[] = []
-      let totalBytes = 0
-      const walk = async (currentDir: string, prefix: string, depth: number): Promise<void> => {
-        if (depth > 16) return
-        const entries = await readdir(currentDir, { withFileTypes: true }).catch(() => [])
-        for (const entry of entries) {
-          if (isIgnoredSkillEntry(entry)) continue
-          const full = path.join(currentDir, entry.name)
-          const info = await lstat(full).catch(() => null)
-          // 严禁跟随任何符号链接（包括目录与文件软链）
-          if (!info || info.isSymbolicLink()) continue
-          const relativePath = prefix === '' ? entry.name : `${prefix}/${entry.name}`
-          if (info.isDirectory()) {
-            await walk(full, relativePath, depth + 1)
-            continue
-          }
-          if (!info.isFile()) continue
-          if (info.size > SYNC_CUSTOM_SKILL_MAX_FILE_BYTES) continue
-          const safeRel = validateSyncSkillRelativePath(relativePath)
-          if (!safeRel) continue
-          const buf = await readFile(full).catch(() => null)
-          if (!buf || isSyncBinaryFile(safeRel, buf)) continue
-          if (totalBytes + buf.byteLength > SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES) continue
-          totalBytes += buf.byteLength
-          files.push({
-            relativePath: safeRel,
-            content: buf.toString('utf8'),
-          })
-        }
+      const read = await this.readCustomSkillFiles(this.managedSkillDir(skill))
+      if (typeof read === 'string') {
+        unavailable.push({
+          domain: 'skills',
+          itemId: `custom:${skill.id}`,
+          title: skill.name,
+          reason: read,
+        })
+        continue
       }
-
-      await walk(dir, '', 0)
-      if (files.length === 0 || !files.some((file) => file.relativePath === SKILL_FILE)) continue
-      files.sort((a, b) => a.relativePath.localeCompare(b.relativePath))
       out.push({
         id: skill.id,
         name: skill.name,
         description: skill.description,
         agents: skill.agents === 'all' ? 'all' : [...skill.agents],
         on: Boolean(skill.on),
-        files,
+        files: read,
       })
     }
 
     return out
+  }
+
+  /** The text files of a skill, or why they cannot all be read. */
+  private async readCustomSkillFiles(
+    dir: string,
+  ): Promise<HostSyncCustomSkillFile[] | SyncUnavailableReason> {
+    const rootInfo = await lstat(dir).catch(() => null)
+    if (!rootInfo) return 'read_failed'
+    if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) return 'invalid'
+
+    const files: HostSyncCustomSkillFile[] = []
+    let totalBytes = 0
+    const walk = async (
+      currentDir: string,
+      prefix: string,
+      depth: number,
+    ): Promise<SyncUnavailableReason | null> => {
+      if (depth > 16) return 'invalid'
+      const entries = await readdir(currentDir, { withFileTypes: true }).catch(() => null)
+      if (!entries) return 'read_failed'
+      for (const entry of entries) {
+        if (isIgnoredSkillEntry(entry)) continue
+        const full = path.join(currentDir, entry.name)
+        const info = await lstat(full).catch(() => null)
+        if (!info) return 'read_failed'
+        const relativePath = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+        if (info.isDirectory()) {
+          const failed = await walk(full, relativePath, depth + 1)
+          if (failed) return failed
+          continue
+        }
+        // Links are never followed, so what they point at never leaves this computer.
+        if (!info.isFile() || isSyncBinaryFile(entry.name, EMPTY)) continue
+        if (info.size > SYNC_CUSTOM_SKILL_MAX_FILE_BYTES) return 'too_large'
+        const safeRel = validateSyncSkillRelativePath(relativePath)
+        if (!safeRel) return 'invalid'
+        const buf = await readFile(full).catch(() => null)
+        if (!buf) return 'read_failed'
+        if (isSyncBinaryFile(safeRel, buf)) continue
+        totalBytes += buf.byteLength
+        if (totalBytes > SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES) return 'too_large'
+        files.push({ relativePath: safeRel, content: buf.toString('utf8') })
+      }
+      return null
+    }
+
+    const failed = await walk(dir, '', 0)
+    if (failed) return failed
+    if (!files.some((file) => file.relativePath === SKILL_FILE)) return 'invalid'
+    return files.sort((a, b) => a.relativePath.localeCompare(b.relativePath))
   }
 
   /**
@@ -622,6 +677,7 @@ export class MarketSkillsService {
         await writeFile(target, file.data, { mode: 0o644 })
       }
       const finalFolder = path.join(storeReal, folderName)
+      await keepUnsyncedFiles(path.join(finalFolder, item.name), skillRoot)
       await rm(finalFolder, { recursive: true, force: true })
       await rename(partial, finalFolder)
     } catch (error) {
