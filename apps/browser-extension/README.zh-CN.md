@@ -32,6 +32,8 @@ pnpm build:store
 
 `build:release` 输出带开发公钥、可解压加载的 `dist-release/yuyu-code-browser-connector-<version>-chrome.zip` 和 `-edge.zip`；`build:store` 输出剔除开发 `key` 字段的商店安装包 `dist-store/yuyu-code-browser-connector-<version>-store.zip`。
 
+接着运行 `pnpm release:manifest`，用这两个 ZIP 和 [release-notes.md](./release-notes.md) 生成 `dist-release/latest.json` 和 `SHA256SUMS`。桌面端从下载站读 `latest.json` 提示离线安装的扩展更新，每发一版要改一次说明。
+
 ## 社区与反馈
 
 - **问题与建议**：在 [yuyu-works/yuyu-code](https://github.com/yuyu-works/yuyu-code/issues/new) 提交 Issue。
