@@ -43,9 +43,11 @@ final class AccountModel {
     entitledRelayGroups.contains(.official)
   }
 
-  /// The account's page on the website, where the profile, sign-in methods, devices, subscription
-  /// and deleting the account are managed.
+  /// The account's page on the website, where the profile, sign-in methods, devices and
+  /// subscription are managed.
   var manageURL: URL { core.page("/account/") }
+  /// The section of the website that deletes the account.
+  var deletionURL: URL { core.deletionPage }
   /// The website's list of the account's signed-in devices, where one can be signed out to make
   /// room after a sign-in stopped at the plan's device limit.
   var devicesURL: URL { core.page("/account/devices/") }
