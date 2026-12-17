@@ -226,6 +226,8 @@ type Verifier struct {
 	keys     PublicKeys
 	external ExternalVerifier
 	now      func() time.Time
+	// node is set on a node alone; see NewNodeVerifier.
+	node *nodeVerifier
 
 	mu    sync.Mutex
 	cache map[string]cachedGrant
@@ -250,12 +252,19 @@ func NewVerifier(keys PublicKeys, external ExternalVerifier) (*Verifier, error) 
 
 // HasKeys 返回是否配置了离线 kr1. 中继令牌验签公钥（决定 GET /v1 是否声明 relay-tokens）。
 func (v *Verifier) HasKeys() bool {
-	return len(v.keys) > 0
+	return len(v.keys) > 0 || v.node != nil
 }
 
 // Verify 校验令牌并返回授权；(nil, nil) 表示令牌无效或过期，(nil, err) 表示上游校验暂时不可用。
 func (v *Verifier) Verify(ctx context.Context, token string) (*Grant, error) {
 	if token == "" {
+		return nil, nil
+	}
+	if v.node != nil {
+		return v.node.verify(token, v.now()), nil
+	}
+	if strings.HasPrefix(token, NodeTokenPrefix) {
+		// For a node, so not for this relay, nor for the external endpoint to see.
 		return nil, nil
 	}
 	now := v.now()
@@ -423,7 +432,11 @@ func readClaims(payload string) (relayClaims, bool) {
 }
 
 func verifyRelayToken(token string, keys PublicKeys, now time.Time) (relayClaims, bool) {
-	rest, ok := strings.CutPrefix(token, RelayTokenPrefix)
+	return verifySigned(token, RelayTokenPrefix, RelayTokenContext, keys, now)
+}
+
+func verifySigned(token, prefix, context string, keys PublicKeys, now time.Time) (relayClaims, bool) {
+	rest, ok := strings.CutPrefix(token, prefix)
 	if !ok {
 		return relayClaims{}, false
 	}
@@ -440,7 +453,7 @@ func verifyRelayToken(token string, keys PublicKeys, now time.Time) (relayClaims
 	if key == nil || !ok || len(sig) != ed25519.SignatureSize {
 		return relayClaims{}, false
 	}
-	if !ed25519.Verify(key, []byte(RelayTokenContext+payload), sig) {
+	if !ed25519.Verify(key, []byte(context+payload), sig) {
 		return relayClaims{}, false
 	}
 	if !claims.expires.Add(TokenGrace).After(now) || claims.issued.After(now.Add(TokenGrace)) {
