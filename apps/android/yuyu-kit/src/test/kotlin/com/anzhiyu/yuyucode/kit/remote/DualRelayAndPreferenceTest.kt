@@ -365,7 +365,7 @@ class DualRelayAndPreferenceTest {
                     "oauth_acc"
                 },
                 exchangeRelayToken = {
-                    RelayToken(token = "relay_tok", expiresAtMs = System.currentTimeMillis() + 3_600_000L)
+                    RelayToken(token = "relay_tok", expiresAtMs = System.currentTimeMillis() + 3_600_000L, nodeTokens = testNodeTokens)
                 },
                 fetcher = AccountHttpFetcher { req ->
                     fetchedUrls.add(req.url)

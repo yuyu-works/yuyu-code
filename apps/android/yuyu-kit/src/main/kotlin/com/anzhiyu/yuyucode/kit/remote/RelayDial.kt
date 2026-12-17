@@ -42,6 +42,9 @@ enum class RelayAttempt {
 
     /** 中继已响应但未接通主机（如主机未登录）。 */
     ANSWERED,
+
+    /** A listed node did not take the token made for it. */
+    REFUSED_NODE_TOKEN,
 }
 
 /**
@@ -138,8 +141,17 @@ object RelayDial {
                     return RelayDialResult.Unreachable
                 }
 
-                fun launchAttempt(endpoint: RelayEndpoint, tierIndex: Int = -1): Job = launch {
+                fun launchAttempt(endpoint: RelayEndpoint, tierIndex: Int = -1, delayMs: Long = 0): Job = launch {
+                    if (delayMs > 0) delay(delayMs)
                     val relayOrigin = endpoint.origin
+
+                    /** What a node says of its own token says nothing of the account or the host. */
+                    fun answered(refusal: RelayRefusal): RelayRefusal {
+                        val nodeRefused = endpoint.token != null &&
+                            (refusal == RelayRefusal.UNAUTHORIZED || refusal == RelayRefusal.FORBIDDEN)
+                        attempted(relayOrigin, if (nodeRefused) RelayAttempt.REFUSED_NODE_TOKEN else RelayAttempt.ANSWERED)
+                        return if (nodeRefused) RelayRefusal.OFFLINE else refusal
+                    }
                     val url = Relay.socketUrl(relayOrigin, Relay.connectPath(id))
                     val socket = if (url != null) {
                         try {
@@ -160,7 +172,7 @@ object RelayDial {
                         socket.open()
                         currentCoroutineContext().ensureActive()
                         // Security invariant: NEVER send Kettu tokens to self-hosted relays (`sendsToken == false`).
-                        val effectiveToken = if (endpoint.sendsToken) token else null
+                        val effectiveToken = if (endpoint.sendsToken) endpoint.token ?: token else null
                         socket.send(RelaySocketMessage.Text(Relay.connectMessage(effectiveToken)))
                     } catch (e: CancellationException) {
                         socket.close()
@@ -169,8 +181,7 @@ object RelayDial {
                         socket.close()
                         val httpRefusal = refusalFromHttpStatus(e.httpStatus)
                         if (httpRefusal != null) {
-                            attempted(relayOrigin, RelayAttempt.ANSWERED)
-                            events.trySend(DialEvent.Settled(httpRefusal, sendsToken = endpoint.sendsToken, tierIndex = tierIndex))
+                            events.trySend(DialEvent.Settled(answered(httpRefusal), sendsToken = endpoint.sendsToken, tierIndex = tierIndex))
                         } else {
                             attempted(relayOrigin, RelayAttempt.UNREACHABLE)
                             events.trySend(
@@ -227,8 +238,8 @@ object RelayDial {
                                 ),
                             )
                         } else {
-                            attempted(relayOrigin, RelayAttempt.ANSWERED)
-                            val refusal = RelayRefusal.fromCloseCode(e.code) ?: httpRefusal ?: RelayRefusal.OFFLINE
+                            val refusal =
+                                answered(RelayRefusal.fromCloseCode(e.code) ?: httpRefusal ?: RelayRefusal.OFFLINE)
                             events.trySend(DialEvent.Settled(refusal, sendsToken = endpoint.sendsToken, tierIndex = tierIndex))
                         }
                     } catch (e: Throwable) {
@@ -265,8 +276,10 @@ object RelayDial {
                     val tierEndpoints = tiers[tierIdx]
                     frontierTierIdx = tierIdx
                     frontierRemaining = tierEndpoints.size
+                    val mixed = tierEndpoints.any { !it.isSponsor }
                     for (endpoint in tierEndpoints) {
-                        jobs.add(launchAttempt(endpoint, tierIndex = tierIdx))
+                        val wait = if (endpoint.isSponsor && mixed) Relay.SPONSOR_START_DELAY_MS else 0
+                        jobs.add(launchAttempt(endpoint, tierIndex = tierIdx, delayMs = wait))
                     }
                     if (nextTierIdx < tiers.size) {
                         jobs.add(launch {
