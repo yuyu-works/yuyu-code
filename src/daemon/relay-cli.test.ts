@@ -10,12 +10,13 @@ import { buildProxyReport, formatProxyReport } from './proxy-cli'
 const flags = vi.hoisted(() => ({ pro: true }))
 vi.mock(import('@shared/yuyu/features'), async (original) => ({
   ...(await original()),
+  CLOUD_SYNC: false,
   get PRO_RELAY() {
     return flags.pro
   },
 }))
 
-it('hides sync from help and rejects it as a usage error', () => {
+it('hides sync from help and rejects it while the switch is off', () => {
   expect(HELP).not.toMatch(/\bsync\b/)
   expect(parseCommand(['sync', 'reset', '--yes'])).toEqual({
     kind: 'usage',
