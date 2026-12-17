@@ -53,7 +53,7 @@ const copy = isZh
       protectedPage: '浏览器内部页面无法共享',
       updateTitleParts: (ver: string) => ['扩展有新版本 ', ver, ''] as const,
       updateSubParts: (ver: string) => ['当前 ', ver, ' · 离线加载版'] as const,
-      updateAction: '在鱼鱼 Code 中更新',
+      updateAction: '去更新',
     }
   : {
       connected: 'Connected',
@@ -95,7 +95,7 @@ const copy = isZh
       protectedPage: 'Browser internal pages cannot be shared',
       updateTitleParts: (ver: string) => ['Extension ', ver, ' available'] as const,
       updateSubParts: (ver: string) => ['Current ', ver, ' · Unpacked'] as const,
-      updateAction: 'Update in Yuyu Code',
+      updateAction: 'Update',
     }
 
 function send(req: PopupRequest): Promise<unknown> {
