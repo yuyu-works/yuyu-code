@@ -75,7 +75,7 @@ struct AccountView: View {
         }
         .disabled(switching)
 
-        Link(destination: app.account.manageURL) {
+        Link(destination: app.account.deletionURL) {
           LabeledContent {
             Image(icon: .external).font(Typography.icon(15)).foregroundStyle(Palette.faint)
           } label: {

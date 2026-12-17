@@ -48,6 +48,10 @@ public struct AccountService: Sendable {
     return URL(string: base.absoluteString + prefix + path)!
   }
 
+  /// Where the website deletes the account: the section of the profile page, not the account's
+  /// overview. Signed out, the website asks for a sign-in first and comes back to it.
+  public func deletionPage(language: String) -> URL { page("/account/profile/#delete", language: language) }
+
   /// The website's page that signs the app in: the authorization request with PKCE.
   public func signInURL(challenge: String, state: String, client: AccountClientInfo, language: String) -> URL {
     var parts = URLComponents(url: page("/signin/app/", language: language), resolvingAgainstBaseURL: false)!
