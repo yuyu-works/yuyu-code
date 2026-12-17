@@ -58,7 +58,7 @@ public enum YuyuBrand {
   /// app keeps its one icon until it has alternates of its own.
   public static let picksAppIcon = false
   /// Hosted services. Self-hosted alternatives remain available separately.
-  public static let CLOUD_SHARING = false
+  public static let CLOUD_SHARING = true
   public static let CLOUD_SYNC = false
   public static let PRO_RELAY = false
   /// Relay nodes other people run and share. Off hides them whole, and only official ones are used.
