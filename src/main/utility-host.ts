@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, MessageChannelMain, shell, utilityProcess } from 'electron'
-import { ACCOUNT_URL } from '@shared/yuyu/brand'
-import { t } from './i18n'
+import { siteUrl } from '@shared/yuyu/brand'
+import { locale, t } from './i18n'
 import { hostInspectEnv, hostInspector } from './debug-mode'
 import {
   queryUtilityHostBusy,
@@ -39,7 +39,7 @@ function showTranslatedHint(): void {
       noLink: true,
     })
     .then(({ response }) =>
-      response === 0 ? shell.openExternal(`${ACCOUNT_URL}/en/download/`) : undefined,
+      response === 0 ? shell.openExternal(siteUrl('/download/', locale())) : undefined,
     )
     .catch(() => undefined)
 }
