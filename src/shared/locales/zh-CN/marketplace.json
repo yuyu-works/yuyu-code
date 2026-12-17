@@ -2278,6 +2278,8 @@
       "signInExpired": "登录已过期",
       "needsSignIn": "需要登录",
       "signInNote": "重新登录后，智能体才能继续使用 {{name}}",
+      "keyMissing": "缺少密钥",
+      "keyMissingNote": "它在另一台电脑上的网址或启动命令里带着密钥，这个密钥不会同步。要在这台电脑上用，请带上密钥重新添加一次。",
       "connError": "连接异常",
       "connErrorNote": "Kettu 暂时无法连接到该服务器",
       "toolsChanged_one": "{{count}} 个工具发生变更",
