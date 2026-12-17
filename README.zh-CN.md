@@ -115,8 +115,20 @@ pnpm preview
 
 - **提问和交流**　从[官网社区](https://code.anzhiyu.com/#community)加入 QQ 群。
 - **报告问题**　使用客户端里的「报告问题…」，或点[官网](https://code.anzhiyu.com/)页脚的「反馈问题」。提交前请检查描述和附件，移除敏感内容。
-- **提交错误或功能建议**　使用 [GitHub 议题表单](https://github.com/yuyu-works/yuyu-code/issues/new/choose)。目前仅协作者可提交 PR，详见[贡献指南](./CONTRIBUTING.md)。
+- **提交错误或功能建议**　使用 [GitHub 议题表单](https://github.com/yuyu-works/yuyu-code/issues/new/choose)。目前不接受外部 PR，欢迎提交议题；协作者的 PR 目标分支是 `dev`，详见[贡献指南](./CONTRIBUTING.md)。
 - **安全问题**　请向[安全政策](./SECURITY.md)中列出的邮箱私下报告，附上版本、现象和复现步骤。请勿公开发到议题、PR 或讨论区。
+
+## 贡献者
+
+<!-- contributors:start -->
+
+感谢每一位帮助打磨鱼鱼 Code 的人——无论是合并的提交、被采纳的问题反馈，还是想法和建议，都在共同塑造这款产品。
+
+<p>
+  <a href="https://github.com/anzhiyu-c" title="@anzhiyu-c"><img src="https://avatars.githubusercontent.com/u/73864136?v=4&amp;s=96" width="48" height="48" alt="@anzhiyu-c"></a>
+</p>
+
+<!-- contributors:end -->
 
 ## 鸣谢
 

@@ -115,8 +115,20 @@ pnpm preview
 
 - **Questions and tips** — Join the QQ group from the [community section](https://code.anzhiyu.com/en/#community).
 - **Something went wrong?** Use **Report a Problem…** in the app or **Report an issue** in the [website footer](https://code.anzhiyu.com/en/). Remove sensitive details from the report and attachments before sending.
-- **Bugs and feature requests** — Use the [GitHub issue forms](https://github.com/yuyu-works/yuyu-code/issues/new/choose). Only collaborators can open pull requests at present. See [Contributing](./CONTRIBUTING.md).
+- **Bugs and feature requests** — Use the [GitHub issue forms](https://github.com/yuyu-works/yuyu-code/issues/new/choose). Pull requests are not accepted from outside at present; issues are welcome, and collaborators' pull requests target `dev`. See [Contributing](./CONTRIBUTING.md).
 - **Security issues** — Email the address in [SECURITY.md](./SECURITY.md) privately with the version, what happened, and steps to reproduce it. Keep details out of public issues, pull requests, and discussions.
+
+## Contributors
+
+<!-- contributors:start -->
+
+Thank you to everyone helping shape Yuyu Code, whether through merged changes, accepted bug reports, ideas, or feedback.
+
+<p>
+  <a href="https://github.com/anzhiyu-c" title="@anzhiyu-c"><img src="https://avatars.githubusercontent.com/u/73864136?v=4&amp;s=96" width="48" height="48" alt="@anzhiyu-c"></a>
+</p>
+
+<!-- contributors:end -->
 
 ## Acknowledgments
 

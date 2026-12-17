@@ -61,7 +61,7 @@ export const claudeCode = {
     )
     expect(
       Array.isArray(answer.models) && answer.models.length > 0 && answer.models.every(isModel),
-      `initialize listed no models Kettu can read: ${brief(answer.models)}`,
+      `initialize listed no models Yuyu Code can read: ${brief(answer.models)}`,
     )
     expect(
       Array.isArray(answer.commands) && answer.commands.length > 0,
@@ -77,7 +77,7 @@ export const claudeCode = {
     const lacking = await lackingFields(sdk.dir)
     const lost = lacking.filter((field) => !known.lacking.includes(field))
     ctx.log.add(
-      `Kettu's SDK types: ${lacking.length} fields undeclared, ${known.lacking.length} of them ` +
+      `Yuyu Code's SDK types: ${lacking.length} fields undeclared, ${known.lacking.length} of them ` +
         `already in ${known.version}`,
     )
     if (lost.length > 0) {

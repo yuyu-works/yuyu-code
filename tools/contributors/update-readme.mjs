@@ -1,12 +1,12 @@
 // @ts-check
-// 从 GitHub API 拉取 Kettu 全开源生态仓库（主仓库、iOS、Android、鸿蒙、中继、插件、工作流、主题等）
+// 从 GitHub API 拉取鱼鱼 Code 自己的公开仓库（主仓库、native-plugins 等）
 // 的代码提交者、已合并 PR 与有效公开 Issue，按综合贡献值排序后幂等更新 README.md 与 README.zh-CN.md 中的贡献者墙。
 //
 // 用法：
 //   node tools/contributors/update-readme.mjs
-//   node tools/contributors/update-readme.mjs --primary KettuAI/Kettu
-//   node tools/contributors/update-readme.mjs --repos KettuAI/Kettu,KettuAI/ios,KettuAI/android
-//   node tools/contributors/update-readme.mjs --repo KettuAI/Kettu
+//   node tools/contributors/update-readme.mjs --primary yuyu-works/yuyu-code
+//   node tools/contributors/update-readme.mjs --repos yuyu-works/yuyu-code,yuyu-works/native-plugins
+//   node tools/contributors/update-readme.mjs --repo yuyu-works/yuyu-code
 //   node tools/contributors/update-readme.mjs --check
 //   node tools/contributors/update-readme.mjs --dry-run
 //   node tools/contributors/update-readme.mjs --json
@@ -21,6 +21,7 @@ import {
   countApiItemKinds,
   DEFAULT_ECOSYSTEM_REPOS,
   DEFAULT_REPO,
+  FORK_DATE,
   extractExistingContributorLogins,
   parseRepoList,
   selectOrgPublicRepos,
@@ -240,6 +241,31 @@ async function resolveTargetRepos({ primaryRepo, singleRepo, explicitRepos, disc
 }
 
 /**
+ * 把提交列表按作者登录名折算成贡献者接口的形状；没有关联 GitHub 账号的提交跳过。
+ *
+ * @param {any[]} commits
+ * @returns {Array<{ login: string, type?: string, avatar_url?: string, contributions: number }>}
+ */
+function countCommitsByAuthor(commits) {
+  /** @type {Map<string, { login: string, type?: string, avatar_url?: string, contributions: number }>} */
+  const byLogin = new Map()
+  for (const commit of commits) {
+    const author = commit?.author
+    if (!author?.login) continue
+    const key = String(author.login).toLowerCase()
+    const entry = byLogin.get(key) ?? {
+      login: author.login,
+      type: author.type,
+      avatar_url: author.avatar_url,
+      contributions: 0,
+    }
+    entry.contributions += 1
+    byLogin.set(key, entry)
+  }
+  return [...byLogin.values()]
+}
+
+/**
  * 按固定并发上限抓取多个公开仓库的提交者与 Issue/PR 列表。
  *
  * @param {readonly string[]} repos
@@ -259,11 +285,12 @@ async function fetchReposData(repos, primaryRepo, token) {
       const isPrimary = repo.toLowerCase() === primaryRepo.toLowerCase()
       const opts = { allowAnonymousFallback: !isPrimary }
       const [commitContributors, items] = await Promise.all([
+        // 只数分叉之后的提交：贡献者接口会把继承来的上游历史也算进去。
         fetchAllPages(
-          `https://api.github.com/repos/${repo}/contributors?per_page=100`,
+          `https://api.github.com/repos/${repo}/commits?since=${FORK_DATE}&per_page=100`,
           token,
           opts,
-        ),
+        ).then(countCommitsByAuthor),
         fetchAllPages(
           `https://api.github.com/repos/${repo}/issues?state=all&per_page=100`,
           token,
