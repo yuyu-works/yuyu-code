@@ -201,6 +201,7 @@ data class AppUiState(
     val localMode: Boolean = false,
     val relayEnabled: Boolean = true,
     val preferredRelay: RelayPreference = RelayPreference.Automatic,
+    val officialNodesOnly: Boolean = false,
     /** 本机加密保存的自建中继发现配置非敏感摘要（免登录可用，绝不含完整密钥）。 */
     val ownRelayDiscovery: OwnRelayDiscoverySummary? = null,
     /** All saved independent self-hosted relay discovery summaries (0..8). */
@@ -384,6 +385,7 @@ class AppModel(val context: Context) {
         exchangeRelayToken = { account.relayToken() },
         initialPreference = RelayPreference.fromRawValue(prefs.getString("preferredRelay", null))
             .normalizeOfficialOnly(),
+        initialOfficialOnly = prefs.getBoolean("officialNodesOnly", false),
     )
     private val peerSystem: P2PPeerSystem = WebRtcPeerSystem(context.applicationContext) {
         regions.stunServers()
@@ -527,6 +529,7 @@ class AppModel(val context: Context) {
             localMode = prefs.getBoolean("localMode", false),
             relayEnabled = prefs.getBoolean("relayEnabled", true),
             preferredRelay = loadNormalizedOfficialPreference(),
+            officialNodesOnly = prefs.getBoolean("officialNodesOnly", false),
             ownRelayDiscovery = ownRelayDiscoveryStore.summary(),
             ownRelayDiscoveries = ownRelayDiscoveryStore.summaries(),
             appearance = AppearanceMode.fromKey(prefs.getString("appearance", "system")),
@@ -1180,6 +1183,13 @@ class AppModel(val context: Context) {
         prefs.edit().putString("preferredRelay", normalized.rawValue).apply()
         _state.update { it.copy(preferredRelay = normalized) }
         scope.launch { regions.setPreference(normalized) }
+    }
+
+    /** Whether relay nodes other people share are left out, kept on this device. */
+    fun setOfficialNodesOnly(on: Boolean) {
+        prefs.edit().putBoolean("officialNodesOnly", on).apply()
+        _state.update { it.copy(officialNodesOnly = on) }
+        scope.launch { regions.setOfficialOnly(on) }
     }
 
     /** Loads and normalizes the global official relay preference, migrating legacy own entries. */
@@ -2125,7 +2135,7 @@ class AppModel(val context: Context) {
         val token = regions.token()
         // A region relay never gets the account's own token, only a relay token.
         val allowedOrigins = regions.allowed(endpointsByOrigin.keys.toList())
-        val endpoints = allowedOrigins.mapNotNull { endpointsByOrigin[it] }
+        val endpoints = regions.authorized(allowedOrigins.mapNotNull { endpointsByOrigin[it] })
         val result = Discovery.accountHosts(endpoints = endpoints, token = token, pairedPublicKeys = emptySet())
         if (result is AccountHosts.Listed) {
             OfflineRelayAutoHeal.heal(
@@ -3090,7 +3100,7 @@ internal fun buildAccountDiscoveryEndpoints(
     val mainRegion = snapshot.findRegionByOrigin(mainOrigin)
     endpointsByOrigin[mainOrigin] = RelayEndpoint(origin = mainOrigin, pin = mainRegion?.pin)
     for (region in snapshot.regions) {
-        if (region.state != ListedRegion.State.ACTIVE) continue
+        if (region.state != ListedRegion.State.ACTIVE || region.isSponsor) continue
         val origin = Relay.origin(region.origin) ?: region.origin
         val validPin = region.pin?.takeIf { RelayRegions.isPin(it) }
         if (Relay.isTrusted(origin, mainOrigin) || validPin != null) {
@@ -3098,7 +3108,7 @@ internal fun buildAccountDiscoveryEndpoints(
         }
     }
     for (region in snapshot.knownRegions) {
-        if (region.state != ListedRegion.State.ACTIVE) continue
+        if (region.state != ListedRegion.State.ACTIVE || region.isSponsor) continue
         val origin = Relay.origin(region.origin) ?: region.origin
         val validPin = region.pin?.takeIf { RelayRegions.isPin(it) }
         if (Relay.isTrusted(origin, mainOrigin) || validPin != null) {
