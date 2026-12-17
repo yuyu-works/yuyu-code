@@ -1,29 +1,28 @@
 // @ts-check
 // 社区贡献者聚合、综合贡献值排序、README 头像墙渲染、关联 Issue 解析与双语平铺发布说明模板纯函数。
 
-export const DEFAULT_ORG = 'KettuAI'
-export const DEFAULT_REPO = 'KettuAI/Kettu'
+export const DEFAULT_ORG = 'yuyu-works'
+export const DEFAULT_REPO = 'yuyu-works/yuyu-code'
 
-/** Kettu 全部公开开源生态仓库基准清单（主仓库置顶，与 README 开源生态表保持一致）。 */
+/** 鱼鱼 Code 自己的公开仓库基准清单（主仓库置顶）；上游 Kettu 的仓库不计入。 */
 export const DEFAULT_ECOSYSTEM_REPOS = Object.freeze([
-  'KettuAI/Kettu',
-  'KettuAI/ios',
-  'KettuAI/android',
-  'KettuAI/harmonyos',
-  'KettuAI/relay',
-  'KettuAI/plugins',
-  'KettuAI/workflows',
-  'KettuAI/themes',
+  'yuyu-works/yuyu-code',
+  'yuyu-works/native-plugins',
 ])
+
+/** 分叉日期：之前的提交属于上游，README 致谢一节已写明，不计入贡献者墙。 */
+export const FORK_DATE = '2026-12-15T00:00:00Z'
 
 export const START_MARKER = '<!-- contributors:start -->'
 export const END_MARKER = '<!-- contributors:end -->'
 
 /** 项目维护者账号（小写）：README 贡献者墙纳入统计，单版本发布说明致谢中可选排除。 */
-export const MAINTAINER_LOGINS = new Set(['amigoer'])
+export const MAINTAINER_LOGINS = new Set(['anzhiyu-c'])
 
 /** 排除的官方自动化账号、机器人与系统保留账号（小写）。 */
 export const EXCLUDED_LOGINS = new Set([
+  // 上游 Kettu 的作者和机器人：已在 README 致谢，不算进贡献者墙。
+  'amigoer',
   'kettu-builder',
   'kettu-planner',
   'kettu-reviewer',
@@ -449,8 +448,8 @@ export function renderAvatarWall(contributors, options = {}) {
 export function renderContributorsBlock(contributors, locale) {
   const intro =
     locale === 'zh-CN'
-      ? '感谢每一位帮助打磨 Kettu 的社区协作者——无论你在桌面端、iOS、Android、鸿蒙、自建中继，还是插件、工作流与主题等开源仓库提交 PR、Issue 或建议，都在共同塑造这款产品。'
-      : 'Thank you to everyone helping shape Kettu — whether through merged pull requests or accepted bug reports, ideas, and feedback across Desktop, iOS, Android, HarmonyOS, Relay, Plugins, Workflows, and Themes.'
+      ? '感谢每一位帮助打磨鱼鱼 Code 的人——无论是合并的提交、被采纳的问题反馈，还是想法和建议，都在共同塑造这款产品。'
+      : 'Thank you to everyone helping shape Yuyu Code, whether through merged changes, accepted bug reports, ideas, or feedback.'
   const wall = renderAvatarWall(contributors, { size: 48 })
   const inner = wall ? `${intro}\n\n${wall}` : intro
   return `${START_MARKER}\n\n${inner}\n\n${END_MARKER}`
@@ -596,8 +595,8 @@ export function updateReadmeContent(content, contributors, locale) {
   const heading = locale === 'zh-CN' ? '## 贡献者' : '## Contributors'
   const anchors =
     locale === 'zh-CN'
-      ? ['\n## 社区与参与贡献\n', '\n## 反馈\n']
-      : ['\n## Community & Contributing\n', '\n## Feedback\n']
+      ? ['\n## 鸣谢\n', '\n## 社区与反馈\n']
+      : ['\n## Acknowledgments\n', '\n## Community and feedback\n']
 
   for (const anchor of anchors) {
     const index = content.indexOf(anchor)

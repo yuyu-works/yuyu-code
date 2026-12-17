@@ -1,0 +1,69 @@
+name: PR Guard
+
+# Checks a pull request's target branch, title and description. It reads only the event payload;
+# no pull request code is checked out.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  pr-guard:
+    name: PR Guard
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate target branch, title and linked issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const pr = context.payload.pull_request
+            if (!pr) return
+
+            const fullRepo = `${context.repo.owner}/${context.repo.repo}`
+            const isSameRepo = pr.head.repo?.full_name === fullRepo
+
+            // A release promotion, dev into main, carries no issue of its own.
+            if (isSameRepo && pr.base.ref === 'main' && pr.head.ref === 'dev') {
+              core.info('Release promotion PR (dev -> main) allowed.')
+              return
+            }
+
+            const errors = []
+
+            if (pr.base.ref === 'main') {
+              errors.push(
+                'Pull requests must target the `dev` branch instead of `main`. Edit this PR and change the base branch to `dev`.'
+              )
+            }
+
+            const title = (pr.title || '').trim()
+            const conventionalRe =
+              /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: .{1,100}$/
+            const match = conventionalRe.exec(title)
+            if (!match) {
+              errors.push(
+                `PR title "${title}" must follow Conventional Commits 1.0.0 in English (for example "fix(ui): avoid duplicate toast").`
+              )
+            }
+
+            const isBot = pr.user?.type === 'Bot' || (pr.user?.login || '').endsWith('[bot]')
+            const isCollaborator = ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(pr.author_association)
+            // A collaborator's own small documentation change may go without an issue.
+            const isDocsOnly = match?.[1] === 'docs'
+            if (!isBot && !(isCollaborator && isDocsOnly)) {
+              const body = (pr.body || '').replace(/<!--[\s\S]*?-->/g, '')
+              if (!/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?):?\s+#\d+\b/i.test(body)) {
+                errors.push(
+                  'The description must link an issue, such as `Closes #123` (or `Refs #123` when the issue stays open).'
+                )
+              }
+            }
+
+            if (errors.length > 0) {
+              for (const msg of errors) core.error(msg)
+              core.setFailed(errors.join(' '))
+            } else {
+              core.info('PR target branch, title and linked issue checks passed.')
+            }
