@@ -332,6 +332,7 @@ export function parseMineListing(value: unknown): MineListing {
   const days = Array.isArray(installs?.days) ? installs.days.filter(isCount) : []
   return {
     ...base,
+    ...(fields.textLocked === true ? { textLocked: true } : {}),
     current: text(fields.current),
     icon: parseIcon(fields.icon),
     versions: Array.isArray(fields.versions) ? fields.versions.map(parseVersion) : [],
