@@ -5,7 +5,7 @@
 // acknowledges what it receives, resumes with the welcome's token, keeps main's port, and sends
 // again the requests the host did not read.
 
-import { PRO_RELAY } from '@shared/yuyu/features'
+import { PRO_RELAY, SPONSOR_NODES } from '@shared/yuyu/features'
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import type { BrowserForward } from '@shared/browser'
 import type { DaemonGrantAnswer, DaemonTarget } from '@shared/host-control'
@@ -117,12 +117,14 @@ import {
 import { dialRelay, type RelayAttempt, type RelayEndpoint } from '@shared/remote/relay-device'
 import {
   REGIONS_CHANNEL_FEATURE,
+  SPONSORS_CHANNEL_FEATURE,
   parseRelayOwn,
   parseRelayPreference,
   serializeRelayPreference,
   sortOfficialRelayNodes,
   type RankedRegion,
   type RelayPreferMessage,
+  type RelayPreferSponsorMessage,
   type RelayPreference,
 } from '@shared/remote/relay-regions'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
@@ -280,6 +282,8 @@ export type RegionDrained = (url: string, leave: () => void) => void
 export interface ClientRegions {
   /** A host's `relay.regions`. */
   hostRegions(hostId: string, value: unknown): Promise<void>
+  /** A host's `relay.sponsors`. */
+  hostSponsors?(hostId: string, value: unknown): Promise<void>
   /** The host's regions in the order to try them; null where those of `GET /v1` are used. */
   ranked(hostId: string): RankedRegion[] | null
   /** 数据面专用官方中继排序：优先非排空 `bulk` 节点，无健康 `bulk` 时回落常规节点并标记限速。 */
@@ -293,6 +297,8 @@ export interface ClientRegions {
   activeRegions?(): RankedRegion[]
   /** What to tell a host of this computer's fastest regions; null before they are timed. */
   preferMessage(): RelayPreferMessage | null
+  /** The same of the sponsor nodes, for a host that reads it. */
+  preferSponsorMessage?(): RelayPreferSponsorMessage | null
   /** A relay's try ended, for the day's report. */
   dialed(url: string, outcome: RelayAttempt): void
   /** The relay a session went through says its region drains. */
@@ -339,8 +345,13 @@ export interface ClientRegions {
     name?: string
     names?: Record<string, string>
     group?: RelayGroup
+    operator?: 'sponsor'
     rtt: number | null
   }[]
+  /** Whether `url` is a node someone shares. */
+  isSponsor?(url: string): boolean
+  /** Whether `url` is such a node while Use official nodes only is on: none is dialed or kept. */
+  barred?(url: string): boolean
 }
 
 /** The Kettu relay, as this computer reaches hosts through it. */
@@ -352,6 +363,13 @@ export interface RelayClient {
    * take no other; null while it is signed in to no Kettu account.
    */
   token(): string | null
+  /**
+   * What the cloud relay at `url` gets instead of `token`: a listed node its own token, or null
+   * while there is none, when it is not asked. Absent, every cloud relay gets `token`.
+   */
+  tokenFor?(url: string): string | null
+  /** A listed node has no token here, or did not take it: new ones are to be had. */
+  nodeRefused?(url: string): void
   /** Opens a socket to a relay, through the pin of a region at an IP address. */
   openSocket(url: string, pin?: string): WebSocket
   /** The relay regions; without them, the relays of `GET /v1` in their order. */
@@ -770,6 +788,7 @@ const OWN: ReadonlySet<unknown> = new Set([
   'host.renamed',
   'terminal',
   'relay.regions',
+  'relay.sponsors',
   'relay.own',
   'direct-session-learned',
 ])
@@ -1050,13 +1069,27 @@ class HostLink {
     // A relay of the host's owner takes no account, so a session through it goes on.
     const kettu = (via: Via): boolean =>
       'relay' in via && !(via.own !== undefined ? via.own : this.client.ownRelayUrl(via.relay))
-    for (const kept of [this.aside, this.standby]) if (kept && kettu(kept.via)) kept.close()
-    if (this.session && kettu(this.session.via)) return this.session.close()
+    if (this.leave(kettu)) return
     if (this.host?.relay && this.client.isOwnRelay(this.host.relay)) return
     if (this.trying) {
       this.cancel()
       this.retry()
     }
+  }
+
+  /** Ends what goes through a path `match` names, or may be about to; the host is tried again. */
+  leaveVia(match: (via: Via) => boolean): void {
+    if (this.closed || this.leave(match) || !this.trying) return
+    this.cancel()
+    this.retry()
+  }
+
+  /** Closes the connections on a path `match` names: whether the session was one. */
+  private leave(match: (via: Via) => boolean): boolean {
+    for (const kept of [this.aside, this.standby]) if (kept && match(kept.via)) kept.close()
+    if (!this.session || !match(this.session.via)) return false
+    this.session.close()
+    return true
   }
 
   /** Forgotten, or the client stops: the connection ends and is not tried again. */
@@ -2003,8 +2036,12 @@ class HostLink {
   sendPreference(): void {
     const session = this.session
     if (!session?.open || !session.welcome!.features.includes(REGIONS_CHANNEL_FEATURE)) return
-    const prefer = this.client.options.relay?.regions?.preferMessage()
+    const regions = this.client.options.relay?.regions
+    const prefer = regions?.preferMessage()
     if (prefer) session.send(prefer)
+    if (!session.welcome!.features.includes(SPONSORS_CHANNEL_FEATURE)) return
+    const sponsors = regions?.preferSponsorMessage?.()
+    if (sponsors) session.send(sponsors)
   }
 
   private async openPort(session: HostSession, sessions: number): Promise<void> {
@@ -2061,10 +2098,14 @@ class HostLink {
       )
       return
     }
-    if (type === 'relay.regions') {
+    if (type === 'relay.regions' || type === 'relay.sponsors') {
       const regions = this.client.options.relay?.regions
       if (regions && session.welcome!.features.includes(REGIONS_CHANNEL_FEATURE)) {
-        void regions.hostRegions(this.id, value).then(() => {
+        const taken =
+          type === 'relay.regions'
+            ? regions.hostRegions(this.id, value)
+            : regions.hostSponsors?.(this.id, value)
+        void taken?.then(() => {
           if (this.closed) return
           const updated = this.client.refreshOnlineRelayMetadata()
           this.regionsChanged(false)
@@ -3608,6 +3649,8 @@ export class HostClient {
   private readonly links = new Map<string, HostLink>()
   /** 各主机按需复用、支持排空切路与 60 秒空闲回收的独立数据面连接池。 */
   private readonly dataLanes: ClientDataLanePool
+  /** The open connections through cloud relays, by the relay each goes through. */
+  private readonly cloudPaths = new Map<{ close(): void }, string>()
   private readonly pairings = new Map<number, Pairing | SshAdding | DiscoveryPairing>()
   /** The hosts an action of their page runs on, which stopping the client aborts. */
   private readonly managing = new Map<string, AbortController>()
@@ -4646,6 +4689,7 @@ export class HostClient {
         ...(link.connection.region !== undefined ? { name: link.connection.region } : {}),
         ...(link.connection.regionNames ? { names: link.connection.regionNames } : {}),
         ...(explicitGroup ? { group: explicitGroup } : {}),
+        ...(client?.regions?.isSponsor?.(url) ? { operator: 'sponsor' as const } : {}),
         rtt: client?.regions?.regionRtt?.(url) ?? null,
         inUse: true,
       })
@@ -4732,35 +4776,78 @@ export class HostClient {
       return matched ? isOwnEndpoint(matched) : this.ownRelayUrl(url)
     }
     // Enforce zero token leakage: sanitize every endpoint before dialing.
-    const safeRelays: RelayEndpoint[] = relays.map((endpoint) => {
-      const own = isOwnEndpoint(endpoint) || !this.isOfficialRelayUrl(endpoint.url)
-      return own ? { ...endpoint, own: true, token: null } : { ...endpoint, own: false }
-    })
+    const safeRelays = (): RelayEndpoint[] =>
+      relays.flatMap((endpoint): RelayEndpoint[] => {
+        if (isOwnEndpoint(endpoint) || !this.isOfficialRelayUrl(endpoint.url)) {
+          return [{ ...endpoint, own: true, token: null }]
+        }
+        if (regions?.barred?.(endpoint.url)) return []
+        if (!client.tokenFor) return [{ ...endpoint, own: false }]
+        const given = client.tokenFor(endpoint.url)
+        // A node without a token of its own is not asked; the main relay's is not for it.
+        if (given === null) {
+          client.nodeRefused?.(endpoint.url)
+          return []
+        }
+        const node = !this.isMainOfficialRelay(endpoint.url)
+        const sponsor = regions?.isSponsor?.(endpoint.url) === true
+        return [
+          {
+            ...endpoint,
+            own: false,
+            token: given,
+            ...(node ? { node } : {}),
+            ...(sponsor ? { sponsor } : {}),
+          },
+        ]
+      })
     return async (signal) => {
       let joined: { close(): void } | null = null
-      const result = await dialRelay({
-        relays: safeRelays,
-        id,
-        token,
-        openSocket: client.openSocket,
-        timeoutMs: this.timeoutMs,
-        ...(dialOptions?.mode ? { mode: dialOptions.mode } : {}),
-        ...(dialOptions?.isCoolingDown ? { isCoolingDown: dialOptions.isCoolingDown } : {}),
-        signal,
-        attempted: (url, outcome) => {
-          if (outcome === 'unreachable') onUnreachable?.(url)
-          if (!isOwnUrl(url)) regions?.dialed(url, outcome)
-        },
-        drained: (url) => {
-          if (!isOwnUrl(url)) regions?.drained(url)
-          drained(url, () => joined?.close())
-        },
-      })
+      let unauthorized = false
+      const dial = () =>
+        dialRelay({
+          relays: safeRelays(),
+          id,
+          token,
+          openSocket: client.openSocket,
+          timeoutMs: this.timeoutMs,
+          ...(dialOptions?.mode ? { mode: dialOptions.mode } : {}),
+          ...(dialOptions?.isCoolingDown ? { isCoolingDown: dialOptions.isCoolingDown } : {}),
+          signal,
+          attempted: (url, outcome) => {
+            if (outcome === 'unreachable') onUnreachable?.(url)
+            if (!isOwnUrl(url)) regions?.dialed(url, outcome)
+          },
+          refused: (url) => {
+            if (isOwnUrl(url)) return
+            if (client.tokenFor && !this.isMainOfficialRelay(url)) client.nodeRefused?.(url)
+            else unauthorized = true
+          },
+          drained: (url) => {
+            if (!isOwnUrl(url)) regions?.drained(url)
+            drained(url, () => joined?.close())
+          },
+        })
+      let result = await dial()
+      // Use official nodes only was turned on meanwhile: the others are tried instead.
+      while (
+        result.kind === 'joined' &&
+        !isOwnUrl(result.relay) &&
+        regions?.barred?.(result.relay)
+      ) {
+        result.socket.close(1000)
+        result = await dial()
+      }
       switch (result.kind) {
         case 'joined': {
           const transport = await webSocketTransport(result.socket, true)
           joined = transport
-          return { transport, relay: result.relay, own: isOwnUrl(result.relay) }
+          const own = isOwnUrl(result.relay)
+          if (!own) {
+            this.cloudPaths.set(transport, result.relay)
+            transport.onClose(() => this.cloudPaths.delete(transport))
+          }
+          return { transport, relay: result.relay, own }
         }
         case 'offline':
           throw new RelayMissed('host_offline')
@@ -4769,18 +4856,7 @@ export class HostClient {
         case 'aborted':
           throw new Error('Dialing is over')
         default:
-          if (
-            result.kind === 'refused' &&
-            result.reason === 'unauthorized' &&
-            token !== null &&
-            safeRelays.some(
-              (endpoint) =>
-                (endpoint.token !== undefined ? endpoint.token : token) === token &&
-                !isOwnEndpoint(endpoint),
-            )
-          ) {
-            client.unauthorized?.(token)
-          }
+          if (unauthorized && token !== null) client.unauthorized?.(token)
           throw new RelayMissed('unreachable')
       }
     }
@@ -5025,6 +5101,9 @@ export class HostClient {
         STRUCTURED_DIFF_FEATURE,
         RESPONSE_STREAM_FEATURE,
         ...(this.options.relay?.regions ? [REGIONS_CHANNEL_FEATURE] : []),
+        ...(SPONSOR_NODES && this.options.relay?.regions?.hostSponsors
+          ? [SPONSORS_CHANNEL_FEATURE]
+          : []),
       ],
     }
     const account = this.account()
@@ -5119,8 +5198,11 @@ export class HostClient {
     }
 
     // Strict key isolation: cloud targets get ONLY `officialToken`, and each own relay gets ONLY its own `key`.
-    const targets: { target: DiscoveredRelay; bearer: string }[] = officialTargets.map(
-      (target) => ({ target, bearer: officialToken! }),
+    const targets: { target: DiscoveredRelay; bearer: string }[] = officialTargets.flatMap(
+      (target) => {
+        const bearer = client.tokenFor ? client.tokenFor(target.url) : officialToken
+        return bearer ? [{ target, bearer }] : []
+      },
     )
     for (const own of configuredOwns) {
       targets.push({
@@ -5141,7 +5223,11 @@ export class HostClient {
             target.pin,
           )
           if (status === 401)
-            return target.own ? ('own_unauthorized' as const) : ('unauthorized' as const)
+            return target.own
+              ? ('own_unauthorized' as const)
+              : client.tokenFor && !this.isMainOfficialRelay(target.url)
+                ? null
+                : ('unauthorized' as const)
           return status === 200 ? parseRelayHosts(body) : null
         } catch {
           return null
@@ -5734,6 +5820,18 @@ export class HostClient {
       }
     }
     for (const link of this.links.values()) link.leaveRelay()
+  }
+
+  /** No host stays reached through the cloud relays `match` names. */
+  leaveRelays(match: (region: { url: string }) => boolean): void {
+    const through = (via: Via): boolean => 'relay' in via && match({ url: via.relay })
+    for (const host of this.options.hosts.list()) {
+      const lane = this.dataLanes.getActiveLane(host.id)
+      if (lane && through(lane.via)) this.dataLanes.closeHost(host.id)
+    }
+    for (const link of this.links.values()) link.leaveVia(through)
+    // Also what is joined but still in its handshake, and lanes that only end their last streams.
+    for (const [path, url] of [...this.cloudPaths]) if (match({ url })) path.close()
   }
 
   /**

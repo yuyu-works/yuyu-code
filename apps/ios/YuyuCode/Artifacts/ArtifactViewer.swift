@@ -213,6 +213,12 @@ final class ArtifactViewerModel {
   /// Its page on Kettu, when it is published there.
   var published: PublishedArtifact? { publishes ? sharing?.page(id) : nil }
 
+  /// Has the host ask the sharing service again, as the share sheet opens.
+  func refreshSharing() async {
+    guard publishes, let status = try? await host.client.refreshSharing() else { return }
+    sharing = status
+  }
+
   /// Takes what a sharing call answered, or says why it failed.
   func share(_ action: @escaping () async throws -> SharingStatus) async {
     guard publishes else { return }
@@ -925,7 +931,7 @@ struct ArtifactViewer: View {
             MenuIcon(.screenRotate)
           }
         }
-        if let published = model.published {
+        if let published = model.published, !published.takenDown {
           MenuButton(title: Text("Open in Safari")) {
             closeMenu()
             Task { await openInSafari(published) }
@@ -1176,7 +1182,10 @@ struct ArtifactViewer: View {
       sheet = .share
     } label: {
       HStack(spacing: 7) {
-        if let page = model.published {
+        if let page = model.published, page.takenDown {
+          Image(icon: .alert).font(Typography.icon(15))
+          Text("Taken down", tableName: "Yuyu")
+        } else if let page = model.published {
           Image(icon: Self.symbol(page.access)).font(Typography.icon(15))
           Text(
             "\(Text("Published").foregroundStyle(Palette.ink)) \(Text(verbatim: "· " + Self.level(page.access)).fontWeight(.regular).foregroundStyle(Palette.ink3))"

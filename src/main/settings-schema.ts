@@ -2152,6 +2152,7 @@ function checkRemote(value: unknown, problems: string[]): void {
       key === 'enabled' ||
       key === 'name' ||
       key === 'terminal' ||
+      key === 'officialNodesOnly' ||
       key === 'autoUpdateSshDaemons' ||
       key === 'ownRelayEnabled' ||
       key === 'discoverable' ||
@@ -2655,6 +2656,7 @@ export function mergeSettings(
       webhookRelayId,
       relayRegions,
       relayPreference,
+      officialNodesOnly,
       autoUpdateSshDaemons,
       ownRelayEnabled,
       discoverable,
@@ -2667,6 +2669,7 @@ export function mergeSettings(
     if (enabled !== undefined) remote.enabled = enabled
     if (name !== undefined) remote.name = name
     if (terminal !== undefined) remote.terminal = terminal
+    if (officialNodesOnly !== undefined) remote.officialNodesOnly = officialNodesOnly
     if (autoUpdateSshDaemons !== undefined) {
       remote.autoUpdateSshDaemons = autoUpdateSshDaemons
     }
@@ -3304,6 +3307,9 @@ function readRemote(raw: Record<string, unknown>, problems: string[]): SettingsF
   })
   read(raw.relayPreference, 'remote.relayPreference', checkRelayPreference, () => {
     remote.relayPreference = serializeRelayPreference(parseRelayPreference(raw.relayPreference))
+  })
+  read(raw.officialNodesOnly, 'remote.officialNodesOnly', isBoolean, () => {
+    remote.officialNodesOnly = raw.officialNodesOnly as boolean
   })
   read(raw.autoUpdateSshDaemons, 'remote.autoUpdateSshDaemons', isBoolean, () => {
     remote.autoUpdateSshDaemons = raw.autoUpdateSshDaemons as boolean

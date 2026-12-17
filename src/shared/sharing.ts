@@ -69,6 +69,8 @@ export interface PublishedArtifact {
   code: string | null
   /** The service takes no access code for the page for now, after too many wrong ones. */
   codeLocked: boolean
+  /** The service took the page down: nobody can open it, and it can only be unpublished. */
+  takenDown?: boolean
 }
 
 /** A Kettu account's cloud storage, in bytes, as the service last said. */
@@ -83,6 +85,11 @@ export interface YuyuSharing {
   account: { email: string } | null
   /** Null until the service answered for the account signed in. */
   storage: SharingStorage | null
+  /**
+   * Whether the service takes pages from the account: false when it is closed or does not have
+   * sharing, null until it answered. Missing from older hosts.
+   */
+  offered?: boolean | null
 }
 
 /** An account a token can publish to, for the user to choose from. */
@@ -125,7 +132,9 @@ export interface SharingStatus {
  * Kettu account, or the service no longer takes its sign-in. `other_account`: the page was
  * published with another account. `storage_full`: the Kettu account's cloud storage has no room
  * for the page. `page_too_large`: the page is larger than Kettu publishes. `taken_down`: Kettu took
- * the page down. `rate_limited`: too many publishes in a short time. `encryption`: the system
+ * the page down. `sharing_suspended`: the service stopped the account's sharing.
+ * `sharing_disabled`: the service takes no pages for now. `unsupported_file`: the page has a file
+ * the service does not take. `rate_limited`: too many publishes in a short time. `encryption`: the system
  * cannot encrypt the token. `not_found`: the host does not have the artifact or version, or the
  * target no longer has the page. `unavailable`: the host did not answer. `failed`: anything else,
  * with the target's own words.
@@ -141,6 +150,9 @@ export type SharingFailure =
   | 'storage_full'
   | 'page_too_large'
   | 'taken_down'
+  | 'sharing_suspended'
+  | 'sharing_disabled'
+  | 'unsupported_file'
   | 'rate_limited'
   | 'encryption'
   | 'not_found'

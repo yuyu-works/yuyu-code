@@ -66,7 +66,10 @@ final class ArtifactsModel {
   }
 
   /// Who can open an artifact's published page; nil while it isn't published.
-  func access(_ hostId: String, _ id: String) -> ShareAccess? { sharing[hostId]?.page(id)?.access }
+  func access(_ hostId: String, _ id: String) -> ShareAccess? { sharing[hostId]?.page(id)?.openTo }
+
+  /// Whether the service took an artifact's published page down.
+  func takenDown(_ hostId: String, _ id: String) -> Bool { sharing[hostId]?.page(id)?.takenDown ?? false }
 
   /// Whether each host publishes artifacts, asked once per connection: the desktop app does, the
   /// daemon does not.

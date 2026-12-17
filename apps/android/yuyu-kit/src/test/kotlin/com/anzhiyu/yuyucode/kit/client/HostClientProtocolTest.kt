@@ -93,11 +93,33 @@ class HostClientProtocolTest {
 
         val on = HostClient(channel, cloudSharing = true)
         assertEquals(2, on.refreshSharing().visiblePages(cloudSharing = true).size)
+        // A host that does not say the service is open offers nothing to publish to it.
+        assertFalse(on.refreshSharing().kettu.canShare)
         on.setAutoPublish(true)
         on.publish("cloud", 1, ShareAccess.PRIVATE)
         assertEquals(3, on.shareVisitors("cloud"))
         assertEquals(listOf("sharing.refresh", "sharing.setAuto", "sharing.publish", "sharing.visitors"),
             channel.recorded.takeLast(4).map { it.method })
+    }
+
+    @Test
+    fun `sharing follows the service and marks pages that were taken down`() = runTest {
+        fun status(account: String, offered: String) = """{"kettu":{"account":$account,"offered":$offered},"published":[
+            {"id":"down","url":"https://example.invalid","version":1,"publishedAt":0,"access":"public","takenDown":true},
+            {"id":"up","url":"https://example.invalid","version":1,"publishedAt":0,"access":"public"}
+        ]}"""
+        val account = """{"email":"demo@example.invalid"}"""
+        for ((answer, open) in listOf(
+            status(account, "true") to true,
+            status(account, "false") to false,
+            status(account, "null") to false,
+            status("null", "true") to false,
+        )) {
+            val read = HostClient(FixtureChannel().respondJson("sharing.refresh", answer), cloudSharing = true).refreshSharing()
+            assertEquals(open, read.kettu.canShare)
+            assertNull(read.published.first { it.id == "down" }.openTo)
+            assertEquals(ShareAccess.PUBLIC, read.published.first { it.id == "up" }.openTo)
+        }
     }
 
 

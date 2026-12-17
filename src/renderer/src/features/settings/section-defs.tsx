@@ -1,4 +1,4 @@
-import { ACCOUNT_POINTS, CLOUD_SHARING, CLOUD_SYNC } from '@shared/yuyu/features'
+import { ACCOUNT_POINTS, canShare, CLOUD_SHARING, CLOUD_SYNC } from '@shared/yuyu/features'
 import { useEffect, useMemo, useState } from 'react'
 import {
   AiBrain01Icon,
@@ -141,6 +141,9 @@ import {
 } from './hosts-section'
 import { hasRelayRegionChoice } from '@shared/remote/relay-ui-model'
 import { ClientRelayNodesSummary, ClientRelayNodesSummaryFromStore } from './client-relay-nodes'
+import { OfficialNodesOnlySwitch, PlanDetails } from './yuyu-nodes' // yuyu
+import { useSponsorNodes } from './use-sponsor-nodes'
+import { i18n } from '@renderer/lib/i18n'
 import {
   AutoPublishSwitch,
   YuyuSharingAccount,
@@ -157,7 +160,6 @@ import {
   AccountNote,
   AccountRow,
   DeviceUsage,
-  PlanName,
   PointsBalance,
   StorageUsage,
   SubscriptionState,
@@ -920,7 +922,7 @@ export function useAccountSection(): SectionDef {
       id: 'plan',
       setting: 'account.plan',
       group: card,
-      render: () => <PlanName plan={plan} />,
+      render: () => <PlanDetails plan={plan} manageUrl={signedIn.manageUrl} />,
     })
   }
   if (plan && usage) {
@@ -1882,6 +1884,7 @@ function useDesktopHostsSection(): SectionDef {
   })
   const discovered = useDiscoveredHosts(active)
   const cloudOff = useCloudOff()
+  const sponsorNodes = useSponsorNodes()
   const ownRelayActive = useSettingsStore((s) =>
     s.settings.remote.ownRelays.length > 0
       ? s.settings.remote.ownRelays.some((entry) => entry.enabled)
@@ -2043,6 +2046,14 @@ function useDesktopHostsSection(): SectionDef {
         render: () => <ClientRelayNodesSummaryFromStore />,
       })
     }
+    if (!cloudOff && sponsorNodes) {
+      rows.push({
+        id: 'official-nodes-only',
+        setting: 'hosts.official-nodes-only',
+        group: group('relay-nodes', t('hosts.relayNodes.group')),
+        render: () => <OfficialNodesOnlySwitch label={i18n.t('yuyu:nodes.officialOnly.name')} />,
+      })
+    }
     rows.push({
       id: 'this-computer-name',
       setting: 'hosts.this-computer-name',
@@ -2072,7 +2083,7 @@ function useDesktopHostsSection(): SectionDef {
       rows,
       itemPage: (id: string) => <HostPage id={id} />,
     }
-  }, [hostsMetaKey, discovered, cloudOff, ownRelayActive, t])
+  }, [hostsMetaKey, discovered, cloudOff, sponsorNodes, ownRelayActive, t])
 }
 
 export { useRemoteSection } from './remote-section-def'
@@ -2094,6 +2105,7 @@ function usePublishedTitles(some: boolean): ReadonlyMap<string, string> {
 
 export function useSharingSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const { t: own } = useTranslation('yuyu')
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'artifacts')
   const { hostId, sharing } = useHostScope()
   const { useSharingStore } = sharing
@@ -2105,10 +2117,16 @@ export function useSharingSection(): SectionDef {
   const titles = usePublishedTitles(active && hostId === null && pages.length > 0)
   const shares = useHostHas('sharing')
   const cloudOff = useCloudOffHere() || !CLOUD_SHARING
+  // Signed out, or with a service that takes no pages, only the own Cloudflare account shows.
+  const hosted = useSharingStore((s) => canShare(s.status?.kettu)) && !cloudOff
+  const signedIn = kettu !== null && !cloudOff
+  useEffect(() => {
+    if (active && signedIn) void sharing.refresh()
+  }, [active, signedIn, sharing])
   const base = {
     id: 'sharing' as const,
     title: t('sections.sharing'),
-    description: t('pages.sharing'),
+    description: hosted ? t('pages.sharing') : own('sharing.cloudflarePages'),
     icon: Share08Icon,
   }
   // A host that publishes nothing, as the daemon, says so in place of the account and the pages.
@@ -2128,8 +2146,7 @@ export function useSharingSection(): SectionDef {
     }
   }
   const rows: RowDef[] = []
-  // Self-hosted, nothing publishes to Kettu, so only the own Cloudflare account and the pages show.
-  if (!cloudOff) {
+  if (hosted) {
     const kettuGroup = group('kettu', t('sharing.groups.kettu'))
     const full = blocked.filter((entry) => entry.reason === 'storage_full').length
     const large = blocked.length - full

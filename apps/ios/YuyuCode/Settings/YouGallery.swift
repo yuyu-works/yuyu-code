@@ -24,6 +24,7 @@
 
     private static let jp = "https://jp.relay.example"
     private static let hk = "https://hk.relay.example"
+    private static let shared = "https://203.0.113.7:24443"
 
     /// Each computer with its signing key, so the notification state it answers checks out.
     private static let keys = (0..<3).map { _ in Curve25519.Signing.PrivateKey().publicKey.rawRepresentation }
@@ -63,11 +64,13 @@
       snapshot.regions = [
         ListedRegion(id: "jp", name: "Tokyo", origin: jp), ListedRegion(id: "hk", name: "Hong Kong", origin: hk),
         ListedRegion(id: "main", name: "Main relay", origin: main),
+        ListedRegion(id: "s-1a2b3c4d", name: "Shanghai · Sam", origin: shared, isSponsor: true),
       ]
-      snapshot.names = [jp: "Tokyo", hk: "Hong Kong"]
-      snapshot.idsByOrigin = [jp: "jp", hk: "hk", main: "main"]
+      snapshot.names = [jp: "Tokyo", hk: "Hong Kong", shared: "Shanghai · Sam"]
+      snapshot.idsByOrigin = [jp: "jp", hk: "hk", main: "main", shared: "s-1a2b3c4d"]
       snapshot.officialOrigins = [jp, hk, main]
-      snapshot.roundTrips = [jp: 48, hk: 61, main: 142]
+      snapshot.sponsorOrigins = [shared]
+      snapshot.roundTrips = [jp: 48, hk: 61, main: 142, shared: 24]
       snapshot.serial = 7
       app.account.regionStatus.showGallery(snapshot)
       let denied = page == "notifications-off" || !signedIn
@@ -129,7 +132,8 @@
 
     private static func account() -> SignedInAccount? {
       let plan = try? JSONDecoder().decode(
-        AccountPlan.self, from: Data(#"{"id":"free","name":"Free","maxDevices":5,"storageBytes":1073741824}"#.utf8))
+        AccountPlan.self,
+        from: Data(#"{"id":"pro","name":"Pro","maxDevices":null,"storageBytes":1073741824,"source":"node"}"#.utf8))
       let usage = try? JSONDecoder().decode(
         AccountUsage.self, from: Data(#"{"devices":3,"storageBytes":214748365}"#.utf8))
       return SignedInAccount(

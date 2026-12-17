@@ -254,6 +254,9 @@ struct ConnectionView: View {
             .opacity(showOfficialNodes ? 1 : 0.45)
             .disabled(!showOfficialNodes)
           }
+          if app.account.showsSponsorNodes {
+            OfficialNodesOnlyToggle().disabled(!showOfficialNodes)
+          }
         } else {
           LabeledContent {
             Text("Needs an account")
@@ -479,13 +482,16 @@ struct ConnectionView: View {
         return (detail, Text("Pro"), active.isFailover ? .warn : .fox)
       case .communityRelay(let origin, let region, let regionNames):
         let label = regions.regionLabel(origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
-        let base = label.map { String(localized: "Community pool · \($0)") } ?? String(localized: "Community pool")
+        let sponsor = regions.sponsorLabel(origin, main: main, region: region, names: regionNames)
+        let base =
+          sponsor ?? label.map { String(localized: "Community pool · \($0)") } ?? String(localized: "Community pool")
         let detail = active.isFailover ? String(localized: "Backup · \(base)") : base
         if let rtt = regions.roundTrip(origin) {
           let tone: Tone = active.isFailover ? .warn : ((regions.roundTripMs(origin) ?? Int.max) < 80 ? .ok : .neutral)
           return (detail, Text(verbatim: rtt), tone)
         }
-        return (detail, Text("Community pool"), active.isFailover ? .warn : .neutral)
+        let pill = sponsor == nil ? Text("Community pool") : Text("Sponsored", tableName: "Yuyu")
+        return (detail, pill, active.isFailover ? .warn : .neutral)
       case .mainRelay(let origin):
         let base = String(localized: "Main relay")
         let detail = active.isFailover ? String(localized: "Backup · \(base)") : base
@@ -605,6 +611,22 @@ private struct OfficialRelayRegionSheet: View {
             }
           }
         }
+
+        if !grouped.sponsors.isEmpty {
+          Section {
+            ForEach(grouped.sponsors, id: \.self) { origin in
+              let regionId = regions.regionId(for: origin, main: main)
+              officialRegionRow(
+                origin: origin,
+                regionId: regionId,
+                inUse: use.kettuOrigins.contains(origin),
+                isSelected: regionId.map { currentSelection == .official(id: $0) } ?? false,
+                locked: false)
+            }
+          } header: {
+            Text("Sponsored nodes", tableName: "Yuyu")
+          }
+        }
       }
       .formPage(Text("Cloud relay regions"), density: .compact)
       .toolbar {
@@ -686,6 +708,7 @@ private struct OfficialRelayRegionSheet: View {
           Text(verbatim: label)
             .foregroundStyle(locked ? Palette.ink3 : Palette.ink)
             .lineLimit(1)
+          if app.account.showsSponsorNodes { OperatorPill(sponsor: regions.isSponsor(origin)) }
           if inUse {
             ConnectionMark(signal: .online, size: 7)
           }
@@ -712,8 +735,8 @@ private struct OfficialRelayRegionSheet: View {
       .frame(width: 22)
   }
 
-  /// Active cloud regions split into Official Relay (Pro) and Community Sponsored Pool, ordered by latency.
-  private func groupedRegionOrigins() -> (official: [String], community: [String]) {
+  /// Active cloud regions split into Official Relay (Pro), the project's own and sponsored ones, ordered by latency.
+  private func groupedRegionOrigins() -> (official: [String], community: [String], sponsors: [String]) {
     let listed = regions.snapshot.regions.map(\.origin)
     let all = (listed.isEmpty ? [main] : listed) + use.kettuOrigins.filter { !listed.contains($0) }.sorted()
     let times = regions.snapshot.roundTrips
@@ -730,8 +753,8 @@ private struct OfficialRelayRegionSheet: View {
 
     let groupsByOrigin = regions.snapshot.groupsByOrigin
     let official = sorted.filter { groupsByOrigin[$0] == .official }
-    let community = sorted.filter { groupsByOrigin[$0] != .official }
-    return (official, community)
+    let community = sorted.filter { groupsByOrigin[$0] != .official && !regions.isSponsor($0) }
+    return (official, community, sorted.filter { regions.isSponsor($0) })
   }
 }
 

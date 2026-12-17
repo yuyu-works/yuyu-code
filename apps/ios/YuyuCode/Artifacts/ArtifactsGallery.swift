@@ -325,10 +325,13 @@
             "publishedAt": .double(now - (item.ago + 2) * 60_000), "target": "kettu", "otherAccount": false,
             "accountEmail": "you@example.com", "access": .string(share.access.rawValue),
             "code": share.code.map(JSONValue.string) ?? .null, "codeLocked": false,
+            "takenDown": .bool(item.id == "art_palette"),
           ]
         }
         return [
-          "kettu": ["account": ["email": "you@example.com"], "storage": ["used": 1.2e9, "limit": 20e9]],
+          "kettu": [
+            "account": ["email": "you@example.com"], "storage": ["used": 1.2e9, "limit": 20e9], "offered": true,
+          ],
           "cloudflare": nil, "published": .array(published), "auto": ["enabled": true, "blocked": []],
         ]
       }

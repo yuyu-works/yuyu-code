@@ -20,6 +20,12 @@ export const RELAY_STAGGER_MS = 2000
 /** How long a priority tier waits on blackhole silence before advancing to the next tier. */
 export const PRIORITY_TIER_STAGGER_MS = 1800
 
+/**
+ * How much later a sponsor node starts than the others of its tier: joining takes some four round
+ * trips, so this stands for the 30 ms one has to be faster by.
+ */
+export const SPONSOR_START_DELAY_MS = 120
+
 export type RelayDialResult =
   | { kind: 'joined'; socket: WebSocket; relay: string }
   /** Every relay that answered said the host is not signed in to it. */
@@ -42,6 +48,13 @@ export interface RelayEndpoint {
   own?: boolean
   /** Priority tier index (0 = highest) used when `mode === 'priority'`. */
   tier?: number
+  /**
+   * A node beside the main relay, which takes a token of its own: one it does not take is one to
+   * replace, and says nothing of whose account the host is.
+   */
+  node?: boolean
+  /** A node someone shares, which starts a little after the others of its tier. */
+  sponsor?: boolean
   /** True when this endpoint is currently cooling down after recent failures. */
   coolingDown?: boolean
 }
@@ -62,6 +75,8 @@ export interface RelayDialOptions {
   openSocket(url: string, pin?: string): WebSocket
   /** A relay's try ended: it joined, it could not be reached, or it answered without joining. */
   attempted?(relay: string, outcome: RelayAttempt): void
+  /** A relay did not take the token given to it. */
+  refused?(relay: string): void
   /** The relay that joined says its region drains; the session should move. */
   drained?(relay: string): void
   /** Dialing strategy: `'priority'` dials tier-by-tier; `'auto'` (default) staggers across all relays. */
@@ -160,7 +175,9 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
         cleanup()
         sockets.delete(socket)
         if (opened) {
-          const reason = relayRefusal(event.code)
+          const given = relayRefusal(event.code)
+          const reason = endpoint.node && given === 'forbidden' ? 'unauthorized' : given
+          if (reason === 'unauthorized') options.refused?.(relay)
           // A relay that closed without a reason answered, but said nothing of the host.
           refusals.push(reason ?? 'offline')
         }
@@ -212,7 +229,7 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
         if (index + 1 < tiers.length) {
           staggerTimer = setTimeout(() => startTier(index + 1), tierStagger)
         }
-        for (const endpoint of group) {
+        const start = (endpoint: RelayEndpoint): void => {
           if (done) return
           attempt(endpoint, () => {
             tierPending[index] = (tierPending[index] ?? 1) - 1
@@ -222,6 +239,12 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
               startTier(index + 1)
             }
           })
+        }
+        const mixed = group.some((endpoint) => !endpoint.sponsor)
+        for (const endpoint of group) {
+          if (done) return
+          if (endpoint.sponsor && mixed) setTimeout(() => start(endpoint), SPONSOR_START_DELAY_MS)
+          else start(endpoint)
         }
       }
 
