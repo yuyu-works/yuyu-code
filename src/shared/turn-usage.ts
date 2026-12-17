@@ -302,8 +302,8 @@ export function estimateSessionCostFromTurns(
     if (turn.partialCost === true) hasUnpriced = true
     if (turn.custom === true) custom = true
   }
-  // Dollars go last: phones hide a cost that leads with another currency, so no part of it shows
-  // alone as the whole.
+  // Dollars go last: Android shows dollars only and hides a cost that leads with another currency,
+  // so it never shows the dollar part alone as the whole.
   const [first, ...others] = [...totals]
     .map(([currency, amount]) => ({ currency, amount }))
     .sort((a, b) => -compareCurrencyAmounts(a, b))
