@@ -107,6 +107,16 @@ function sourceError(
   return new SourceError((t as Say)(key, params), reached, (tEnglish as Say)(key, params))
 }
 
+/** electron-updater reports a manifest that lists no files yet as an error; that is only a warning. */
+export function logUpdaterError(
+  logger: { warn(message: string): void; error(message: string): void },
+  message: unknown,
+): void {
+  const text = String(message)
+  if (text.includes(tEnglish('updates.noFiles', { name: '' }).trim())) logger.warn(text)
+  else logger.error(text)
+}
+
 /** Whether electron-updater's executor failed on an HTTP status, which its HttpError carries. */
 function isHttpError(error: unknown): boolean {
   return typeof (error as { statusCode?: unknown } | null)?.statusCode === 'number'

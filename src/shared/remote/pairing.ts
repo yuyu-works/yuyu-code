@@ -62,13 +62,15 @@ const SHORT_PAIRING_CHARS = new Set(SHORT_PAIRING_ALPHABET)
 
 /**
  * Normalizes a user-typed 8-character short pairing code to `XXXX-XXXX`, ignoring case,
- * spaces, and hyphens, or returns null when the text is not a valid short pairing code.
+ * spaces, hyphens (also the dashes and the long-vowel mark a Chinese or Japanese input method types)
+ * and full-width letters and digits, or returns null when the text is not a valid short pairing code.
  */
 export function normalizeShortPairingCode(raw: string): string | null {
   const cleaned = raw
+    .normalize('NFKC')
     .trim()
     .toUpperCase()
-    .replace(/[\s\u2010-\u2015-]+/g, '')
+    .replace(/[\s\u2010-\u2015\u2212\u30fc-]+/g, '')
   if (cleaned.length !== SHORT_PAIRING_LENGTH) return null
   for (const ch of cleaned) {
     if (!SHORT_PAIRING_CHARS.has(ch)) return null

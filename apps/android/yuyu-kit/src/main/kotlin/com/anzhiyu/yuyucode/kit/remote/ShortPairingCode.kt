@@ -44,10 +44,10 @@ object ShortPairingCode {
      * case, whitespace, and hyphens, or returns null when invalid.
      */
     fun normalize(raw: String): String? {
-        val upper = raw.trim().uppercase()
+        val upper = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC).trim().uppercase()
         val sb = StringBuilder(LENGTH)
         for (ch in upper) {
-            if (ch.isWhitespace() || ch == '-' || ch in '\u2010'..'\u2015') continue
+            if (ch.isWhitespace() || ch == '-' || ch in '\u2010'..'\u2015' || ch == '\u2212' || ch == '\u30FC') continue
             if (ch !in allowedChars) return null
             sb.append(ch)
         }

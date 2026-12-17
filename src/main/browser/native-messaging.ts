@@ -236,6 +236,11 @@ export interface NativeHostRegistrationResult {
   error: string | null
 }
 
+/** Whether the process was started with Electron's `--user-data-dir`, as a test instance is. */
+export function hasUserDataDirSwitch(argv: readonly string[]): boolean {
+  return argv.some((arg) => arg === '--user-data-dir' || arg.startsWith('--user-data-dir='))
+}
+
 /**
  * Syncs `kettu-browser-host` and registers the `sh.kettu.browser` Native Messaging host manifest
  * for installed Chromium browsers (always registering Google Chrome as baseline on macOS/Linux).

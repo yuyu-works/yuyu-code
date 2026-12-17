@@ -311,6 +311,11 @@
     "noSource": "No source to check",
     "checkFirst": "Check for updates before downloading one"
   },
+  "utilityHost": {
+    "translatedMessage": "This is the Intel build, running on an Apple silicon Mac. The Apple silicon build is much faster.",
+    "translatedDownload": "Download",
+    "translatedLater": "Not now"
+  },
   "updater": {
     "offDevelopment": "Updates are off in development builds",
     "offPackageManager": "Updates for this installation come from the package manager",
@@ -318,6 +323,7 @@
     "nothingReady": "No update is ready to install",
     "readOnlyVolume": "The app is in an Applications folder on a read-only volume",
     "stalled": "The download made no progress for {{seconds}} s",
+    "corruptPackage": "The update package failed its check and was not installed. Try again later, or download it from the website.",
     "noDiskImage": "This update has no installer for this Mac",
     "diskImageMismatch": "The downloaded installer does not match the release’s checksum",
     "openFailed": "Could not open the downloaded installer: {{reason}}",

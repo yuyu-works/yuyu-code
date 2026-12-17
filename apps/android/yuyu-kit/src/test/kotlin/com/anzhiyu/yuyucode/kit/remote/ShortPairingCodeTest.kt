@@ -10,6 +10,13 @@ import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 
 class ShortPairingCodeTest {
     @Test
+    fun acceptsFullWidthFormsFromInputMethods() {
+        for (raw in listOf("K7M9\uFF0DP4X2", "K7M9\u2013P4X2", "K7M9\u30FCP4X2", "\uFF2B\uFF17\uFF2D\uFF19\uFF0D\uFF30\uFF14\uFF38\uFF12")) {
+            assertEquals("K7M9-P4X2", ShortPairingCode.normalize(raw))
+        }
+    }
+
+    @Test
     fun normalizesValidCodesAndRejectsAmbiguousChars() {
         assertEquals("K7M9-P4X2", ShortPairingCode.normalize("K7M9-P4X2"))
         assertEquals("K7M9-P4X2", ShortPairingCode.normalize("k7m9p4x2"))

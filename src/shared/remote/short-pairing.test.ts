@@ -27,6 +27,18 @@ describe('short pairing code normalization', () => {
     expect(isShortPairingCode('K7M9-P4X2')).toBe(true)
   })
 
+  it('accepts the full-width forms an input method types', () => {
+    for (const raw of [
+      'K7M9－P4X2',
+      'K7M9–P4X2',
+      'K7M9ーP4X2',
+      'Ｋ７Ｍ９－Ｐ４Ｘ２',
+      'ｋ７ｍ９　ｐ４ｘ２',
+    ]) {
+      expect(normalizeShortPairingCode(raw)).toBe('K7M9-P4X2')
+    }
+  })
+
   it('rejects ambiguous characters (0, O, 1, I, L), wrong lengths, and URLs', () => {
     expect(normalizeShortPairingCode('07M9-P4X2')).toBeNull()
     expect(normalizeShortPairingCode('O7M9-P4X2')).toBeNull()

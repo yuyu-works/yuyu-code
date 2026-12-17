@@ -20,6 +20,13 @@ describe('brandCli', () => {
     expect(kettu.indexOf('Enable')).toBe(own.indexOf('Enable'))
   })
 
+  it('keeps the values of the status rows lined up when a label gains letters', () => {
+    const rows = ['Direct connections: off', 'Kettu relay:        connected'].join('\n')
+    const [direct = '', relay = ''] = brandCli(rows).split('\n')
+    expect(relay).toBe('Official relay:     connected')
+    expect(relay.indexOf('connected')).toBe(direct.indexOf('off'))
+  })
+
   it('leaves the help with no command of Kettu’s and its columns lined up', () => {
     for (const help of [HELP, PROXY_HELP]) {
       const ours = brandCli(help)

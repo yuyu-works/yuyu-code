@@ -80,6 +80,7 @@ import {
   serviceCommand,
   ServiceError,
   serviceFile,
+  serviceLogHint,
   uninstallService,
   type ServiceDeps,
 } from './service'
@@ -1193,7 +1194,7 @@ async function run(
           ? status
           : null
       }, START_WAIT_MS)
-      const logs = installed.log ?? 'journalctl --user -u kettu'
+      const logs = serviceLogHint(installed.log)
       if (!started) {
         const current = await statusOf(socket)
         if (current && !current.stopping) {
