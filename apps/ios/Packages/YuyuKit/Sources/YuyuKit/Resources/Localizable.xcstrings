@@ -1,6 +1,216 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Studio PC": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "书房台式机"
+          }
+        }
+      }
+    },
+    "Fix the midnight streak reset": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修复零点后连续天数归零"
+          }
+        }
+      }
+    },
+    "Add a weekly habit grid": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "给习惯列表加周视图"
+          }
+        }
+      }
+    },
+    "Add a weekly grid under Today, one column per day.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在“今天”下面加一个周视图，每天一列。"
+          }
+        }
+      }
+    },
+    "I'll pull the day column into its own part first, then wire it to the list.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我先把日期列抽成组件，再接到列表上。"
+          }
+        }
+      }
+    },
+    "Paginate the export endpoint": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出接口支持分页"
+          }
+        }
+      }
+    },
+    "Paginate the export endpoint, 100 per page.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出接口加上分页，每页 100 条。"
+          }
+        }
+      }
+    },
+    "Pagination is in, and every test passes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已经加好分页，测试全部通过。"
+          }
+        }
+      }
+    },
+    "Update the install guide": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新安装说明"
+          }
+        }
+      }
+    },
+    "Add the Windows steps to the install guide.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装说明补上 Windows 的步骤。"
+          }
+        }
+      }
+    },
+    "Added, and I checked each command.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "补好了，并检查过每条命令。"
+          }
+        }
+      }
+    },
+    "After midnight the streak goes back to 0. Find out why and fix it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "过了零点，连续天数会变回 0。帮我找到原因并修好。"
+          }
+        }
+      }
+    },
+    "Search for startOfDay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索 startOfDay"
+          }
+        }
+      }
+    },
+    "Found it: `streak.ts` compares days in UTC, so it skips a day after local midnight. I'll compare them in the user's time zone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找到了：`streak.ts` 按 UTC 比较日期，所以本地零点后会多算一天。我改成按用户所在时区比较。"
+          }
+        }
+      }
+    },
+    "Edit src/streak.ts": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改 src/streak.ts"
+          }
+        }
+      }
+    },
+    "Done. Next I'll run the tests to check the midnight case.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改好了。接下来跑一遍测试，确认跨零点的情况。"
+          }
+        }
+      }
+    },
+    "Runs the streak tests, the midnight case included.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行连续天数的测试，包含跨零点的情况。"
+          }
+        }
+      }
+    },
+    "All tests pass, and the streak now survives midnight.\n\nThis is an example; no command was run.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测试全部通过，跨零点时连续天数不再归零。\n\n这是示例，没有真的运行命令。"
+          }
+        }
+      }
+    },
+    "OK, I won't run it. The change stays, and you can test it later.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "好的，不运行这条命令。改动还在，你可以稍后再测。"
+          }
+        }
+      }
+    },
+    "This is an example reply. No computer is connected and your message went nowhere. Pair your own computer and its agent answers here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是示例回复，没有连接电脑，消息也没有发出去。配对你自己的电脑后，智能体会在这里回答。"
+          }
+        }
+      }
+    },
+    "Read %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取 %@"
+          }
+        }
+      }
+    },
     "%@ needs you": {
       "localizations": {
         "zh-Hans": {

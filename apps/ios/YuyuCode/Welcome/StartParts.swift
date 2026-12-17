@@ -11,9 +11,10 @@ struct StartTextButtonStyle: ButtonStyle {
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .font(.system(size: 17, weight: .medium))
+      .font(.body.weight(.medium))
+      .dynamicTypeSize(...DynamicTypeSize.accessibility2)
       .foregroundStyle(Palette.primaryInk)
-      .lineLimit(1)
+      .multilineTextAlignment(.center)
       .frame(maxWidth: .infinity, minHeight: 40)
       .contentShape(Rectangle())
       .opacity(configuration.isPressed ? 0.6 : isEnabled ? 1 : 0.45)
