@@ -161,19 +161,6 @@
       },
       "reason": "The About notice links to the upstream source."
     },
-    "tools/contributors/core.mjs": {
-      "matches": {
-        "kettuai/android": 1,
-        "kettuai/harmonyos": 1,
-        "kettuai/ios": 1,
-        "kettuai/kettu": 2,
-        "kettuai/plugins": 1,
-        "kettuai/relay": 1,
-        "kettuai/themes": 1,
-        "kettuai/workflows": 1
-      },
-      "reason": "The contributors tool reads the upstream repositories."
-    },
     "tools/fake-agent/artifacts.ts": {
       "matches": {
         "kettuai/kettu": 1
