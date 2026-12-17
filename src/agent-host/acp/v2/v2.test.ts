@@ -1,0 +1,2495 @@
+// End-to-end and unit tests for ACP v2 mapper, terminal tracker, v2 connection,
+// and dual-stack v1/v2 negotiation.
+
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { agent as v1Agent, methods as v1Methods } from '@agentclientprotocol/sdk/unstable'
+import {
+  agent as v2Agent,
+  agentProtocolRouter,
+  methods as v2Methods,
+  RequestError as V2RequestError,
+  type AgentApp as V2AgentApp,
+} from '@agentclientprotocol/sdk/experimental/v2/unstable'
+import {
+  applyPatches,
+  threadFromSnapshot,
+  type ThreadEntry,
+  type ThreadState,
+} from '@shared/thread'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  AgentRequestError,
+  ForkSubagentUnsupportedError,
+  RewindPointMissingError,
+  RewindUnsupportedError,
+  SideQuestionUnsupported,
+  type PermissionAnswer,
+  type PermissionRequest,
+  type SessionTarget,
+} from '../../connection'
+import { SUGGEST_QUESTION } from '../../next-message'
+import { forkPrompt } from '../../side-chat'
+import {
+  newTurnScope,
+  type MapperContext,
+  type MapperEffect,
+  type MapperOutput,
+} from '../../session-updates'
+import { inProcessTransport, type AcpHooks } from '../connection'
+import { DualAcpConnection } from '../negotiate'
+import { AcpV2Connection, v2ClientCapabilities, v2McpServers } from './connection'
+import {
+  mapV2AuthMethod,
+  mapV2Commands,
+  mapV2Config,
+  mapV2Diff,
+  mapV2PermissionRequest,
+  mapV2SessionUpdate,
+} from './mapper'
+import { patchMeta, TASK_OUTPUT_BYTES, V2TerminalTracker } from './terminals'
+
+function makeTarget(options?: {
+  onPermission?: (req: PermissionRequest, signal: AbortSignal) => Promise<PermissionAnswer>
+}) {
+  let thread: ThreadState = threadFromSnapshot({
+    session: {
+      id: 'kettu-s1',
+      agentId: 'fake-agent',
+      projectPath: '/repo',
+      acpSessionId: 's1',
+      status: 'ready',
+      title: null,
+      config: [],
+      commands: [],
+      usage: null,
+      error: null,
+      turnStartedAt: null,
+      turnStartUsed: null,
+      createdAt: 1,
+      updatedAt: 1,
+      parentId: null,
+      origin: 'user',
+      subagent: null,
+      routine: null,
+      queue: [],
+      queuePaused: false,
+    },
+    entries: [],
+    seq: 0,
+  })
+  const scope = newTurnScope()
+  let seq = 0
+  let replaying = false
+  const effects: MapperEffect[] = []
+  const permissions: PermissionRequest[] = []
+
+  const context = (): MapperContext => ({
+    thread,
+    replaying,
+    cancelling: false,
+    scope,
+    now: 1000,
+    nextId: () => `e:${++seq}`,
+    sessionIdFor: (id) => `k:${id}`,
+  })
+
+  const target: SessionTarget = {
+    context,
+    apply(output: MapperOutput) {
+      if (output.patches.length > 0) thread = applyPatches(thread, output.patches)
+      effects.push(...output.effects)
+    },
+    async requestPermission(request, signal) {
+      permissions.push(request)
+      target.apply(request.output)
+      if (options?.onPermission) return options.onPermission(request, signal)
+      const allow = request.options.find((o) => o.kind === 'allow_once') ?? request.options[0]
+      return allow ? { optionId: allow.id } : 'cancelled'
+    },
+    send: () => {},
+    startMode: () => null,
+  }
+
+  return {
+    target,
+    context,
+    effects,
+    permissions,
+    setReplaying: (value: boolean) => {
+      replaying = value
+    },
+    thread: () => thread,
+    entries: (): ThreadEntry[] => thread.order.map((id) => thread.byId[id]!),
+  }
+}
+
+function makeHooks(extra: Partial<AcpHooks> = {}): {
+  hooks: AcpHooks
+  traffic: { direction: 'in' | 'out'; message: unknown }[]
+  ignored: { sessionId: string | null; what: string }[]
+  accounts: unknown[]
+  authStates: string[]
+  logs: { level: string; message: string; data?: Record<string, unknown> }[]
+} {
+  const traffic: { direction: 'in' | 'out'; message: unknown }[] = []
+  const ignored: { sessionId: string | null; what: string }[] = []
+  const accounts: unknown[] = []
+  const authStates: string[] = []
+  const logs: { level: string; message: string; data?: Record<string, unknown> }[] = []
+  const hooks: AcpHooks = {
+    traffic: (direction, message) => traffic.push({ direction, message }),
+    account: (acc) => accounts.push(acc),
+    authState: (state) => authStates.push(state),
+    ignored: (sessionId, what) => ignored.push({ sessionId, what }),
+    log: (level, message, data) => logs.push({ level, message, ...(data ? { data } : {}) }),
+    name: 'Fake Agent',
+    ...extra,
+  }
+  return { hooks, traffic, ignored, accounts, authStates, logs }
+}
+
+async function loadFakeV2Agent(): Promise<(opts?: Record<string, unknown>) => V2AgentApp> {
+  const url = pathToFileURL(path.resolve('tools/fake-agent/v2.ts')).href
+  const mod = (await import(/* @vite-ignore */ url)) as {
+    createFakeV2Agent: (opts?: Record<string, unknown>) => V2AgentApp
+  }
+  return mod.createFakeV2Agent
+}
+
+describe('ACP v2 terminals and metadata patches', () => {
+  it('patches metadata key-by-key, clears keys with null, and clears whole object with null', () => {
+    expect(patchMeta({ a: 1, b: 2 }, undefined)).toEqual({ a: 1, b: 2 })
+    expect(patchMeta({ a: 1, b: 2 }, { b: null, c: 3 })).toEqual({ a: 1, c: 3 })
+    expect(patchMeta({ a: 1 }, null)).toBeNull()
+  })
+
+  it('decodes split UTF-8 chunks, strips ANSI escapes, replaces on snapshot, and bounds readTail to 8 KiB', () => {
+    const tracker = new V2TerminalTracker()
+    tracker.applyUpdate('s1', { terminalId: 't1', command: 'echo', cwd: '/repo' }, 100)
+    const raw = Buffer.from('\u001b[32m你好世界\u001b[0m\r\n', 'utf8')
+    // Split right in the middle of a 3-byte UTF-8 sequence.
+    const r1 = tracker.applyChunk(
+      's1',
+      { terminalId: 't1', data: raw.subarray(0, 7).toString('base64') },
+      101,
+    )
+    const r2 = tracker.applyChunk(
+      's1',
+      { terminalId: 't1', data: raw.subarray(7).toString('base64') },
+      102,
+    )
+    expect(r1.appended + r2.appended).toBe('你好世界\n')
+
+    // Authoritative snapshot replaces previous bytes completely.
+    const snap = tracker.applyUpdate(
+      's1',
+      {
+        terminalId: 't1',
+        output: {
+          data: Buffer.from('A'.repeat(TASK_OUTPUT_BYTES + 200), 'utf8').toString('base64'),
+        },
+      },
+      103,
+    )
+    expect(snap.outputReplaced).toBe(true)
+    const tail = tracker.readTail('s1', 't1')
+    expect(tail?.truncated).toBe(true)
+    expect(Buffer.byteLength(tail!.output, 'utf8')).toBe(TASK_OUTPUT_BYTES)
+  })
+})
+
+describe('ACP v2 mapper', () => {
+  it('supports whole-message upsert, chunk append, null clear, and omitted-content no-op', () => {
+    const state = makeTarget()
+    state.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'agent_message',
+          messageId: 'm1',
+          content: [{ type: 'text', text: 'Hello' }],
+        },
+        state.context(),
+      ),
+    )
+    state.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'agent_message_chunk',
+          messageId: 'm1',
+          content: { type: 'text', text: ' world' },
+        },
+        state.context(),
+      ),
+    )
+    // Omitted content leaves text untouched.
+    state.target.apply(
+      mapV2SessionUpdate({ sessionUpdate: 'agent_message', messageId: 'm1' }, state.context()),
+    )
+    expect(state.entries()).toMatchObject([{ kind: 'agent', markdown: 'Hello world' }])
+
+    // Explicit null clears content.
+    state.target.apply(
+      mapV2SessionUpdate(
+        { sessionUpdate: 'agent_message', messageId: 'm1', content: null },
+        state.context(),
+      ),
+    )
+    expect(state.entries()).toMatchObject([{ kind: 'agent', markdown: '' }])
+  })
+
+  it('handles tool_call_update three-state patches, tool_call_content_chunk, and structured diffs', () => {
+    const state = makeTarget()
+    state.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'c1',
+          title: 'Edit file',
+          kind: 'edit',
+          status: 'paused',
+        },
+        state.context(),
+      ),
+    )
+    state.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'tool_call_content_chunk',
+          toolCallId: 'c1',
+          content: {
+            type: 'diff',
+            changes: [
+              { operation: 'move', oldPath: '/repo/a.ts', path: '/repo/b.ts', fileType: 'text' },
+            ],
+            patch: { format: 'git_patch', text: 'diff --git /repo/a.ts /repo/b.ts\n' },
+          },
+        },
+        state.context(),
+      ),
+    )
+    state.target.apply(
+      mapV2SessionUpdate(
+        { sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'cancelled', title: null },
+        state.context(),
+      ),
+    )
+    const entry = state.entries()[0]
+    expect(entry?.kind).toBe('tool')
+    if (entry?.kind === 'tool') {
+      expect(entry.status).toBe('cancelled')
+      expect(entry.locations).toEqual([{ path: '/repo/b.ts' }])
+      expect(entry.content[0]).toMatchObject({ type: 'markdown' })
+      if (entry.content[0]?.type === 'markdown') {
+        expect(entry.content[0].markdown).toContain('Moved `/repo/a.ts` -> `/repo/b.ts`')
+        expect(entry.content[0].markdown).toContain('```diff')
+      }
+    }
+    const patchless = mapV2Diff({
+      changes: [{ operation: 'delete', path: '/repo/logo.png', fileType: 'binary' }],
+    })
+    expect(patchless).toEqual({
+      type: 'markdown',
+      markdown: '- Deleted `/repo/logo.png` (binary)',
+    })
+  })
+
+  it('maps v2 config options, commands/skills, auth methods, plans, usage cost patch, and permissions', () => {
+    const config = mapV2Config([
+      {
+        configId: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'sonnet',
+        options: [
+          {
+            groupId: 'fast',
+            name: 'Fast Models',
+            options: [{ value: 'sonnet', name: 'Sonnet' }],
+          },
+        ],
+      },
+      {
+        configId: 'turbo',
+        name: 'Turbo',
+        category: 'speed',
+        type: 'boolean',
+        currentValue: true,
+      },
+    ])
+    expect(config).toEqual([
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'sonnet',
+        choices: [{ value: 'sonnet', name: 'Sonnet', group: 'Fast Models' }],
+      },
+      {
+        id: 'turbo',
+        name: 'Turbo',
+        category: 'other',
+        type: 'boolean',
+        value: true,
+      },
+    ])
+
+    const cmds = mapV2Commands([
+      {
+        type: 'command',
+        name: 'test',
+        description: 'Run tests',
+        input: { type: 'text', hint: 'pattern' },
+      },
+      { type: 'skill', name: 'audit', description: 'Security audit' },
+      { type: '_vendor_action' as `_${string}`, name: 'hidden', description: 'Ignored' },
+    ])
+    expect(cmds).toEqual([
+      { name: 'test', description: 'Run tests', inputHint: 'pattern' },
+      { name: 'audit', description: 'Security audit', kind: 'skill' },
+    ])
+
+    expect(
+      mapV2AuthMethod({
+        methodId: 'cli',
+        type: 'terminal',
+        name: 'Terminal login',
+        args: ['--login'],
+        env: [{ name: 'A', value: '1' }],
+      }),
+    ).toEqual({
+      id: 'cli',
+      name: 'Terminal login',
+      type: 'terminal',
+      args: ['--login'],
+      env: { A: '1' },
+    })
+
+    const state = makeTarget()
+    state.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'usage_update',
+          used: 1000,
+          size: 100000,
+          cost: { amount: 0.5, currency: 'USD' },
+        },
+        state.context(),
+      ),
+    )
+    // Omitted cost preserves prior cost; null clears it.
+    state.target.apply(
+      mapV2SessionUpdate(
+        { sessionUpdate: 'usage_update', used: 2000, size: 100000 },
+        state.context(),
+      ),
+    )
+    expect(state.thread().session.usage?.cost).toEqual({ amount: 0.5, currency: 'USD' })
+    // 空货币码会被忽略并沿用已有费用，显式 null 才会清空费用。
+    state.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'usage_update',
+          used: 2000,
+          size: 100000,
+          cost: { amount: 0.8, currency: '  ' },
+        },
+        state.context(),
+      ),
+    )
+    expect(state.thread().session.usage?.cost).toEqual({ amount: 0.5, currency: 'USD' })
+    state.target.apply(
+      mapV2SessionUpdate(
+        { sessionUpdate: 'usage_update', used: 2000, size: 100000, cost: null },
+        state.context(),
+      ),
+    )
+    expect(state.thread().session.usage?.cost).toBeNull()
+
+    // Plans (items + markdown + removed).
+    state.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'plan_update',
+          plan: {
+            type: 'items',
+            planId: 'p1',
+            entries: [{ content: 'Step 1', priority: 'high', status: 'cancelled' }],
+          },
+        },
+        state.context(),
+      ),
+    )
+    expect(state.entries().find((e) => e.id === 'p:p1')).toEqual({
+      kind: 'plan',
+      id: 'p:p1',
+      items: [{ content: 'Step 1', priority: 'high', status: 'completed' }],
+    })
+    state.target.apply(
+      mapV2SessionUpdate({ sessionUpdate: 'plan_removed', planId: 'p1' }, state.context()),
+    )
+    expect(state.entries().find((e) => e.id === 'p:p1')).toEqual({
+      kind: 'plan',
+      id: 'p:p1',
+      items: [],
+    })
+
+    // Permission without subject creates a generic synthetic tool entry.
+    const perm = mapV2PermissionRequest(
+      {
+        sessionId: 's1',
+        title: 'Approve network request?',
+        description: 'Connects to example.com',
+        options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }],
+      },
+      state.context(),
+    )
+    expect(perm.reason).toBe('Connects to example.com')
+    expect(perm.options).toEqual([{ id: 'yes', name: 'Allow', kind: 'allow_once' }])
+    expect(perm.output.patches[0]).toMatchObject({ op: 'entry.add' })
+  })
+
+  it('filters v2 MCP servers by supported transport, uniqueness, and absolute stdio commands', () => {
+    const servers = v2McpServers(
+      [
+        { type: 'stdio', name: 'fs', command: '/usr/bin/mcp-fs', args: ['--ro'], env: [] },
+        { type: 'stdio', name: 'rel', command: 'relative-bin', args: [], env: [] },
+        { type: 'stdio', name: 'fs', command: '/usr/bin/dup', args: [], env: [] },
+        { type: 'sse', name: 'old', url: 'http://127.0.0.1/sse', headers: [] },
+        { type: 'http', name: 'kettu', url: 'http://127.0.0.1/mcp', headers: [] },
+      ],
+      { stdio: true, http: true },
+    )
+    expect(servers).toEqual([
+      { type: 'stdio', name: 'fs', command: '/usr/bin/mcp-fs', args: ['--ro'] },
+      { type: 'http', name: 'kettu', url: 'http://127.0.0.1/mcp' },
+    ])
+  })
+
+  it('normalizes Windows URL-style diff and location paths on win32 without altering POSIX paths', () => {
+    const winState = makeTarget()
+    winState.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-win-1',
+          title: 'Edit file',
+          kind: 'edit',
+          status: 'completed',
+          content: [
+            {
+              type: 'diff',
+              changes: [
+                {
+                  operation: 'modify',
+                  path: '/C:/Users/Administrator/.gemini/rules/AGENTS.md',
+                },
+              ],
+            },
+          ],
+        },
+        { ...winState.context(), platform: 'win32' },
+      ),
+    )
+    const winDiffEntry = winState.entries().find((e) => e.id === 't:tc-win-1')
+    expect(winDiffEntry).toMatchObject({
+      locations: [{ path: 'C:\\Users\\Administrator\\.gemini\\rules\\AGENTS.md' }],
+      content: [
+        {
+          type: 'markdown',
+          markdown: '- Modified `C:\\Users\\Administrator\\.gemini\\rules\\AGENTS.md`',
+        },
+      ],
+    })
+
+    winState.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-win-2',
+          title: 'Read file',
+          kind: 'read',
+          status: 'completed',
+          locations: [{ path: '/c%3A/Users/Administrator/My%20Docs/notes.md', line: 7 }],
+        },
+        { ...winState.context(), platform: 'win32' },
+      ),
+    )
+    expect(winState.entries().find((e) => e.id === 't:tc-win-2')).toMatchObject({
+      locations: [{ path: 'C:\\Users\\Administrator\\My Docs\\notes.md', line: 7 }],
+    })
+
+    const posixState = makeTarget()
+    posixState.target.apply(
+      mapV2SessionUpdate(
+        {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-posix-1',
+          title: 'Edit file',
+          kind: 'edit',
+          status: 'completed',
+          locations: [{ path: '/C:/literal/posix.md', line: 3 }],
+        },
+        { ...posixState.context(), platform: 'linux' },
+      ),
+    )
+    expect(posixState.entries().find((e) => e.id === 't:tc-posix-1')).toMatchObject({
+      locations: [{ path: '/C:/literal/posix.md', line: 3 }],
+    })
+  })
+})
+
+describe('ACP v2 connection end-to-end', () => {
+  it('completes prompt lifecycle, streaming terminals, diffs, permissions, background cancel, and replay', async () => {
+    const createFakeV2Agent = await loadFakeV2Agent()
+    const { hooks, accounts, authStates, logs } = makeHooks()
+    const conn = AcpV2Connection.connect(inProcessTransport(createFakeV2Agent()), hooks)
+
+    const init = await conn.initialize('1.0.0')
+    expect(init.protocolVersion).toBe(2)
+    expect(init.capabilities).toMatchObject({
+      loadSession: true,
+      listSessions: true,
+      listAllSessions: true,
+      resumeSession: true,
+      closeSession: true,
+      deleteSession: true,
+      forkSession: true,
+      logout: true,
+      authStatus: true,
+      mcpStdio: true,
+      mcpHttp: true,
+      mcpSse: false,
+    })
+    expect(init.authMethods).toHaveLength(2)
+
+    await conn.readAuthStatus()
+    expect(authStates).toEqual(['authenticated'])
+    expect(accounts[0]).toMatchObject({ label: 'Fake v2 Pro' })
+
+    const opened = await conn.newSession('/repo')
+    const state = makeTarget()
+    conn.register(opened.sessionId, state.target)
+    // Commands returned in `session/new` were applied on register.
+    expect(state.thread().session.commands.map((c) => c.name)).toEqual(['compact', 'review'])
+
+    // 1. Standard prompt returns messageId via `sent` callback and settles on idle `state_update`.
+    const sentIds: string[] = []
+    const res1 = await conn.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }], (id) =>
+      sentIds.push(id),
+    )
+    expect(sentIds).toHaveLength(1)
+    expect(res1.stopReason).toBe('end_turn')
+    expect(res1.tokens).toMatchObject({ total: 150, input: 100, output: 50 })
+    expect(state.entries().some((e) => e.kind === 'agent' && e.markdown === 'Echo v2: hello')).toBe(
+      true,
+    )
+
+    // 2. Post-insertion error arrives as idle `stopReason: 'error'` and rejects `prompt()`.
+    await expect(
+      conn.prompt(opened.sessionId, [{ type: 'text', text: '[v2:error]' }]),
+    ).rejects.toThrow('Simulated v2 post-insertion failure')
+
+    // 3. Command permission subject.
+    const resPerm = await conn.prompt(opened.sessionId, [
+      { type: 'text', text: '[v2:permission-command]' },
+    ])
+    expect(resPerm.stopReason).toBe('end_turn')
+    expect(state.permissions).toHaveLength(1)
+    expect(
+      state.entries().some((e) => e.kind === 'agent' && e.markdown === 'Permission outcome: allow'),
+    ).toBe(true)
+
+    // 4. Streaming agent-owned terminal with split UTF-8 bytes.
+    await conn.prompt(opened.sessionId, [{ type: 'text', text: '[v2:terminal]' }])
+    const termTool = state.entries().find((e) => e.kind === 'tool' && e.title === 'Run tests')
+    expect(termTool?.kind).toBe('tool')
+    if (termTool?.kind === 'tool') {
+      const joined = termTool.content.map((c) => (c.type === 'markdown' ? c.markdown : '')).join('')
+      expect(joined).toContain('hello 中')
+    }
+
+    // 5. Background work list + `taskOutput` + `stopTask` via `terminal/cancel`.
+    await conn.prompt(opened.sessionId, [{ type: 'text', text: '[v2:background]' }])
+    const tasksEffect = [...state.effects]
+      .reverse()
+      .find((e): e is Extract<MapperEffect, { kind: 'tasks' }> => e.kind === 'tasks')
+    expect(tasksEffect?.tasks).toHaveLength(1)
+    const bgTaskId = tasksEffect!.tasks[0]!.id
+    expect(bgTaskId.startsWith('term:')).toBe(true)
+    const out = await conn.taskOutput(opened.sessionId, bgTaskId)
+    expect(out.output).toContain('listening on :3000')
+    await conn.stopTask(opened.sessionId, bgTaskId)
+    await vi.waitFor(() => {
+      const latest = [...state.effects]
+        .reverse()
+        .find((e): e is Extract<MapperEffect, { kind: 'tasks' }> => e.kind === 'tasks')
+      expect(latest?.tasks).toEqual([])
+    })
+
+    // 6. Set config option with `type: 'id'` and `type: 'boolean'`.
+    const cfg1 = await conn.setConfigOption(opened.sessionId, 'mode', 'code')
+    expect(cfg1.find((c) => c.id === 'mode')?.value).toBe('code')
+    const cfg2 = await conn.setConfigOption(opened.sessionId, 'fast', true)
+    expect(cfg2.find((c) => c.id === 'fast')?.value).toBe(true)
+
+    // 7. List sessions across all directories (`cwd: null`).
+    const listed = await conn.listSessions(null, null)
+    expect(listed.sessions.some((s) => s.sessionId === opened.sessionId)).toBe(true)
+
+    // 8. Replay via `loadSession` (`session/resume` + `replayFrom: { type: 'start' }` + `replay_complete`).
+    const replayed = makeTarget()
+    replayed.setReplaying(true)
+    conn.register(opened.sessionId, replayed.target)
+    await conn.loadSession(opened.sessionId, '/repo')
+    replayed.setReplaying(false)
+    expect(replayed.entries().some((e) => e.kind === 'user')).toBe(true)
+    expect(
+      replayed.entries().some((e) => e.kind === 'agent' && e.markdown === 'Echo v2: hello'),
+    ).toBe(true)
+
+    // 9. Cancellation while running.
+    const slowTurn = conn.prompt(opened.sessionId, [{ type: 'text', text: '[v2:slow]' }])
+    await new Promise((r) => setTimeout(r, 20))
+    await conn.cancel(opened.sessionId)
+    expect((await slowTurn).stopReason).toBe('cancelled')
+    const cancelLog = logs.find((entry) => entry.message === 'acp v2 cancel timing')
+    expect(cancelLog?.data).toMatchObject({
+      sessionId: opened.sessionId,
+      stopReason: 'cancelled',
+      failed: false,
+    })
+    expect(typeof cancelLog?.data?.acpResponseMs).toBe('number')
+    expect(typeof cancelLog?.data?.promptExitMs).toBe('number')
+    expect(typeof cancelLog?.data?.postResponseMs).toBe('number')
+
+    // 10. Hidden fork suggestion prompt returns a clean suggestion instead of echoing instructions.
+    const forked = await conn.forkSession(opened.sessionId, '/repo', { hidden: 'side' })
+    const collected = await conn.collect(
+      forked.sessionId,
+      forkPrompt({ question: SUGGEST_QUESTION, history: [] }),
+    )
+    expect(collected).toEqual(['Run the tests to verify the fix'])
+    await conn.removeHidden(forked.sessionId, () => {})
+
+    await conn.closeSession(opened.sessionId)
+    conn.close()
+  })
+
+  it('emits agentTurn effects for agent-initiated foreground turns', async () => {
+    let clientCtx: { notify: (method: string, params: unknown) => Promise<void> } | null = null
+    const app = v2Agent({ name: 'proactive' })
+      .onConnect((conn) => {
+        clientCtx = conn.client as unknown as typeof clientCtx
+      })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'proactive', version: '1.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-pro' }))
+      .onRequest(v2Methods.agent.session.list, () => ({ sessions: [] }))
+      .onRequest(v2Methods.agent.session.resume, () => ({}))
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+      .onRequest(v2Methods.agent.session.prompt, () => ({ messageId: 'u1' }))
+
+    const { hooks } = makeHooks()
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+    const { sessionId } = await conn.newSession('/repo')
+    const state = makeTarget()
+    conn.register(sessionId, state.target)
+
+    await clientCtx!.notify(v2Methods.client.session.update, {
+      sessionId,
+      update: { sessionUpdate: 'state_update', state: 'running' },
+    })
+    await clientCtx!.notify(v2Methods.client.session.update, {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message',
+        messageId: 'bg-reply',
+        content: [{ type: 'text', text: 'Background job finished.' }],
+      },
+    })
+    await clientCtx!.notify(v2Methods.client.session.update, {
+      sessionId,
+      update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+    })
+
+    await vi.waitFor(() => {
+      const phases = state.effects
+        .filter((e): e is Extract<MapperEffect, { kind: 'agentTurn' }> => e.kind === 'agentTurn')
+        .map((e) => e.phase)
+      expect(phases).toEqual(['started', 'ended'])
+    })
+    conn.close()
+  })
+
+  it('支持 Antigravity ACP v2 主会话原生分叉、多账号识别、全访问降级、app-data-dir 透传与 -32601 提示 (#4296)', async () => {
+    const forkCalls: Record<string, unknown>[] = []
+    let failFullAccessOnce = true
+    let omitModeOnFork = false
+    let throwMethodNotFound = false
+    let nextFork = 0
+
+    const modeOption = {
+      configId: 'mode',
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      currentValue: 'default',
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'auto', name: 'Auto' },
+      ],
+    }
+
+    const app = v2Agent({ name: 'agy-v2' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.5.26' },
+        capabilities: {
+          session: {
+            fork: {},
+            systemPrompt: {},
+          },
+        },
+        _meta: {
+          'sh.kettu/session-flag': '--dangerously-skip-permissions',
+          'sh.kettu/session-args': ['--app-data-dir'],
+        },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({
+        sessionId: 'agy-v2-main',
+        configOptions: [modeOption],
+      }))
+      .onRequest(v2Methods.agent.session.list, () => ({ sessions: [] }))
+      .onRequest(v2Methods.agent.session.resume, () => ({ configOptions: [modeOption] }))
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+      .onRequest(v2Methods.agent.session.fork, (ctx) => {
+        const params = ctx.params as Record<string, unknown>
+        forkCalls.push(params)
+        if (throwMethodNotFound) {
+          throw new V2RequestError(-32601, 'Method not found')
+        }
+        const meta = params._meta as Record<string, unknown> | undefined
+        if (failFullAccessOnce && meta?.['sh.kettu/session-flag'] === true) {
+          failFullAccessOnce = false
+          throw new V2RequestError(-32602, 'flag rejected')
+        }
+        return {
+          sessionId: `agy-v2-fork-${++nextFork}`,
+          configOptions: omitModeOnFork ? [] : [modeOption],
+        }
+      })
+
+    const { hooks } = makeHooks({
+      agentId: 'antigravity~work',
+      name: 'Google Antigravity',
+      agyCleaner: async () => {},
+      agyAppDataDir: async (id) => (id === 'ide-session' ? 'antigravity' : 'antigravity-cli'),
+    })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    const init = await conn.initialize('1.0.0')
+    expect(init.capabilities.forkSession).toBe(true)
+    expect(init.capabilities.forkAtMessage).toBe(false)
+    expect(init.capabilities.rewind).toBeUndefined()
+    expect(conn.offersFullAccess?.()).toBe(true)
+
+    const main = await conn.newSession('/repo')
+
+    // 1. 带 fullAccess 分叉被拒绝时自动降级重试普通 session/fork，并透传 systemPromptAppend。
+    const degraded = await conn.forkSession(main.sessionId, '/repo', {
+      fullAccess: true,
+      systemPromptAppend: 'keep context',
+    })
+    expect(degraded.sessionId).toBe('agy-v2-fork-1')
+    expect(forkCalls).toHaveLength(2)
+    expect((forkCalls[0]!._meta as Record<string, unknown>)['sh.kettu/session-flag']).toBe(true)
+    expect(forkCalls[1]!._meta).toBeUndefined()
+    expect(forkCalls[1]!.systemPrompt).toEqual({
+      mode: 'append',
+      content: [{ type: 'text', text: 'keep context' }],
+    })
+
+    // 2. 上游 session/fork 省略 mode 时自动沿用源会话 mode 结构。
+    omitModeOnFork = true
+    const omittedMode = await conn.forkSession(main.sessionId, '/repo')
+    expect(omittedMode.config.find((opt) => opt.category === 'mode')?.value).toBe('default')
+
+    // 3. 非默认 IDE app_data_dir：隐藏 fork 被拒绝防污染 IDE，用户主会话 fork 透传 --app-data-dir。
+    await expect(conn.forkSession('ide-session', '/repo', { hidden: 'side' })).rejects.toThrow(
+      /default antigravity-cli store/,
+    )
+    const ideFork = await conn.forkSession('ide-session', '/repo')
+    expect(ideFork.sessionId).toBe('agy-v2-fork-3')
+    expect(forkCalls.at(-1)!._meta).toEqual({
+      'sh.kettu/session-args': { '--app-data-dir': 'antigravity' },
+    })
+
+    // 4. 上游返回 -32601 时给出清晰的 1.5.23 版本升级提示。
+    throwMethodNotFound = true
+    await expect(conn.forkSession(main.sessionId, '/repo')).rejects.toThrow(/1\.5\.23/)
+    conn.close()
+  })
+
+  it('在 ACP v2 initialize 显式声明 fork.atMessage 时自动启用原生 forkAtMessage (#4296)', async () => {
+    let seenMeta: unknown = null
+    const app = v2Agent({ name: 'agy-v2-at-msg' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.6.0' },
+        capabilities: {
+          session: {
+            fork: { _meta: { atMessage: true } },
+          },
+        },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's1' }))
+      .onRequest(v2Methods.agent.session.fork, (ctx) => {
+        seenMeta = ctx.params._meta
+        return { sessionId: 's2' }
+      })
+      .onRequest(v2Methods.agent.session.list, () => ({ sessions: [] }))
+      .onRequest(v2Methods.agent.session.resume, () => ({}))
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    const init = await conn.initialize('1.0.0')
+    expect(init.capabilities.forkSession).toBe(true)
+    expect(init.capabilities.forkAtMessage).toBe(true)
+    expect(init.capabilities.rewind).toBe(true)
+
+    await conn.forkSession(
+      's1',
+      '/repo',
+      {},
+      { messageId: 'm-1', text: 'first reply', occurrence: 1 },
+    )
+    expect(seenMeta).toMatchObject({
+      jetbrains: { air: { fork: { version: 1, messageId: 'm-1', messageOccurrence: 1 } } },
+    })
+
+    // ACP v2 rewindSession resets first prompt, forks middle turns via forkPointMeta, and maps
+    // missing anchors to RewindPointMissingError.
+    expect(
+      await conn.rewindSession!(
+        's1',
+        '/repo',
+        { ref: null, text: 'first', occurrence: 1, isFirst: true, previousForkPoint: null },
+        null,
+      ),
+    ).toEqual({ sessionId: '' })
+    seenMeta = null
+    expect(
+      await conn.rewindSession!(
+        's1',
+        '/repo',
+        {
+          ref: null,
+          text: 'second',
+          occurrence: 1,
+          isFirst: false,
+          previousForkPoint: { messageId: 'm-1', text: 'first reply', occurrence: 1 },
+        },
+        null,
+      ),
+    ).toEqual({ sessionId: 's2' })
+    expect(seenMeta).toMatchObject({
+      jetbrains: { air: { fork: { version: 1, messageId: 'm-1', messageOccurrence: 1 } } },
+    })
+    await expect(
+      conn.rewindSession!(
+        's1',
+        '/repo',
+        { ref: null, text: 'second', occurrence: 1, isFirst: false, previousForkPoint: null },
+        null,
+      ),
+    ).rejects.toBeInstanceOf(RewindPointMissingError)
+    conn.close()
+  })
+
+  it('guards Antigravity v2 fork, hidden side-fork, rewind, and canForkRewind after subagent invocation (#6243)', async () => {
+    const rawMsg =
+      'Failed to fork session s-sub: forking is not supported for conversations that have invoked subagents'
+    const storeChildren = new Map<string, Array<{ id: string; parentId: string }>>()
+    const app = v2Agent({ name: 'agy-v2-subagent-fork' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', title: 'Google Antigravity', version: '1.5.28' },
+        capabilities: {
+          session: { resume: {}, close: {}, fork: {} },
+        },
+        authMethods: [],
+      }))
+      .onRequest(v2Methods.agent.session.fork, () => {
+        throw new V2RequestError(-32603, rawMsg)
+      })
+
+    const conn = AcpV2Connection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      agyAppDataDir: async () => 'antigravity-cli',
+      agyStore: async (parentIds) =>
+        parentIds.flatMap((parentId) =>
+          (storeChildren.get(parentId) ?? []).map((child) => ({
+            ...child,
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            killed: false,
+            agent: 'research',
+            title: 'Child',
+          })),
+        ),
+    })
+    await conn.initialize('1.0.0')
+
+    expect(await conn.canForkRewind!('s-clean', '/repo')).toBe(true)
+    storeChildren.set('s-sub', [{ id: 'child-1', parentId: 's-sub' }])
+    expect(await conn.canForkRewind!('s-sub', '/repo')).toBe(false)
+
+    await expect(conn.forkSession('s-sub', '/repo', {})).rejects.toBeInstanceOf(
+      ForkSubagentUnsupportedError,
+    )
+    await expect(conn.forkSession('s-sub', '/repo', { hidden: 'side' })).rejects.toBeInstanceOf(
+      SideQuestionUnsupported,
+    )
+    const rewindErr = await conn.rewindSession!(
+      's-sub',
+      '/repo',
+      {
+        ref: null,
+        text: 'second',
+        occurrence: 1,
+        isFirst: false,
+        previousForkPoint: { messageId: 'm-1', text: 'first reply', occurrence: 1 },
+      },
+      null,
+    ).catch((error: unknown) => error)
+    expect(rewindErr).toBeInstanceOf(RewindUnsupportedError)
+    expect((rewindErr as Error).message).not.toContain('Failed to fork session')
+    conn.close()
+  })
+
+  it('在 ACP v2 隐藏侧聊（collectors）中自动放行只读工具、对写/命令/无 subject 返回 reject_once，未知会话仍返回 cancelled (#4725)', async () => {
+    const logs: { level: string; message: string }[] = []
+    const outcomes: Record<string, unknown> = {}
+    const options = [
+      { optionId: 'allow', name: 'Allow', kind: 'allow_once' as const },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' as const },
+    ]
+    let clientRef: {
+      request: (method: unknown, params: unknown) => Promise<unknown>
+      notify: (method: unknown, params: unknown) => Promise<void>
+    } | null = null
+
+    const app = v2Agent({ name: 'agy-v2-side-perm' })
+      .onConnect((conn) => {
+        clientRef = conn.client as unknown as typeof clientRef
+      })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.6.0' },
+        capabilities: { session: { fork: {} } },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 'v2-main' }))
+      .onRequest(v2Methods.agent.session.fork, () => ({ sessionId: 'v2-fork' }))
+      .onRequest(v2Methods.agent.session.list, () => ({ sessions: [] }))
+      .onRequest(v2Methods.agent.session.resume, () => ({}))
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+      .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+        const sid = ctx.params.sessionId
+        void (async () => {
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'running' },
+          })
+          outcomes.read = await ctx.client.request(v2Methods.client.session.requestPermission, {
+            sessionId: sid,
+            title: 'Read README.md',
+            subject: {
+              type: 'tool_call',
+              toolCall: {
+                toolCallId: 'v2-tc-read',
+                kind: 'read',
+                title: 'Read README.md',
+                locations: [{ path: '/repo/README.md' }],
+              },
+            },
+            options,
+          })
+          outcomes.fetch = await ctx.client.request(v2Methods.client.session.requestPermission, {
+            sessionId: sid,
+            title: 'Fetch docs',
+            subject: {
+              type: 'tool_call',
+              toolCall: {
+                toolCallId: 'v2-tc-fetch',
+                kind: 'fetch',
+                title: 'Fetch docs',
+                rawInput: { url: 'https://docs.example.com/api' },
+              },
+            },
+            options,
+          })
+          outcomes.edit = await ctx.client.request(v2Methods.client.session.requestPermission, {
+            sessionId: sid,
+            title: 'Edit file',
+            subject: {
+              type: 'tool_call',
+              toolCall: {
+                toolCallId: 'v2-tc-edit',
+                kind: 'edit',
+                title: 'Edit README.md',
+                locations: [{ path: '/repo/README.md' }],
+              },
+            },
+            options,
+          })
+          outcomes.sensitiveRead = await ctx.client.request(
+            v2Methods.client.session.requestPermission,
+            {
+              sessionId: sid,
+              title: 'Read private key',
+              subject: {
+                type: 'tool_call',
+                toolCall: {
+                  toolCallId: 'v2-tc-ssh',
+                  kind: 'read',
+                  title: 'Read id_rsa',
+                  locations: [{ path: '/Users/dev/.ssh/id_rsa' }],
+                },
+              },
+              options,
+            },
+          )
+          outcomes.command = await ctx.client.request(v2Methods.client.session.requestPermission, {
+            sessionId: sid,
+            title: 'Run command',
+            subject: {
+              type: 'command',
+              command: 'rm -rf tmp',
+              cwd: '/repo',
+            },
+            options,
+          })
+          outcomes.noSubject = await ctx.client.request(
+            v2Methods.client.session.requestPermission,
+            {
+              sessionId: sid,
+              title: 'Approve opaque action',
+              options,
+            },
+          )
+          outcomes.unknown = await ctx.client.request(v2Methods.client.session.requestPermission, {
+            sessionId: 'v2-unknown-session',
+            title: 'Read file on unknown session',
+            subject: {
+              type: 'tool_call',
+              toolCall: {
+                toolCallId: 'v2-tc-unknown',
+                kind: 'read',
+                title: 'Read README.md',
+                locations: [{ path: '/repo/README.md' }],
+              },
+            },
+            options,
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'agent_message',
+              messageId: 'm-side-1',
+              content: [{ type: 'text', text: 'v2 侧聊自然作答成功。' }],
+            },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+          })
+        })()
+        return { messageId: 'u-side-1' }
+      })
+
+    const { hooks } = makeHooks({
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      home: '/Users/dev',
+      platform: 'darwin',
+      agyCleaner: async () => {},
+      log: (level, message) => logs.push({ level, message }),
+    })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+    const main = await conn.newSession('/repo')
+    const forked = await conn.forkSession(main.sessionId, '/repo', { hidden: 'side' })
+
+    const answer = await conn.collect(forked.sessionId, 'v2 侧聊问题')
+    expect(answer).toEqual(['v2 侧聊自然作答成功。'])
+    expect(outcomes.read).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(outcomes.fetch).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(outcomes.edit).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.sensitiveRead).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.command).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.noSubject).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+    expect(outcomes.unknown).toEqual({ outcome: { outcome: 'cancelled' } })
+    expect(
+      logs.filter((entry) => entry.level === 'warn' && entry.message.includes('unknown session')),
+    ).toEqual([
+      { level: 'warn', message: 'Permission request for unknown session v2-unknown-session' },
+    ])
+
+    // collect() 结束后晚到请求回退为 unknown session -> cancelled。
+    const lateOutcome = await clientRef!.request(v2Methods.client.session.requestPermission, {
+      sessionId: forked.sessionId,
+      title: 'Late read',
+      subject: {
+        type: 'tool_call',
+        toolCall: {
+          toolCallId: 'v2-tc-late',
+          kind: 'read',
+          title: 'Read README.md',
+          locations: [{ path: '/repo/README.md' }],
+        },
+      },
+      options,
+    })
+    expect(lateOutcome).toEqual({ outcome: { outcome: 'cancelled' } })
+
+    await conn.removeHidden(forked.sessionId, () => {})
+    conn.close()
+  })
+
+  it('retries once in plain text after a denied hidden permission yields empty end_turn and downgrades binary resource blobs for agy (#5722, #5798)', async () => {
+    const promptsSent: unknown[] = []
+    const options = [
+      { optionId: 'allow', name: 'Allow', kind: 'allow_once' as const },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' as const },
+    ]
+    let turn = 0
+    const app = v2Agent({ name: 'agy-v2-recover-and-pdf' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.6.0' },
+        capabilities: {
+          session: { fork: {}, prompt: { image: {}, audio: {}, embeddedContext: {} } },
+        },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 'v2-main-r' }))
+      .onRequest(v2Methods.agent.session.fork, () => ({ sessionId: 'v2-fork-r' }))
+      .onRequest(v2Methods.agent.session.list, () => ({ sessions: [] }))
+      .onRequest(v2Methods.agent.session.resume, () => ({}))
+      .onRequest(v2Methods.agent.session.close, () => ({}))
+      .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+        const sid = ctx.params.sessionId
+        promptsSent.push(ctx.params.prompt)
+        const current = ++turn
+        void (async () => {
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'running' },
+          })
+          if (sid === 'v2-fork-r' && current === 1) {
+            const outcome = await ctx.client.request(v2Methods.client.session.requestPermission, {
+              sessionId: sid,
+              title: 'Run shell command',
+              subject: { type: 'command', command: 'gh issue view 5722', cwd: '/repo' },
+              options,
+            })
+            expect(outcome).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+            return
+          }
+          if (sid === 'v2-fork-r' && current === 2) {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: {
+                sessionUpdate: 'agent_message',
+                messageId: 'm-recover-1',
+                content: [{ type: 'text', text: 'Plain-text v2 recovery answer.' }],
+              },
+            })
+          }
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+          })
+        })()
+        return { messageId: `u-r-${current}` }
+      })
+
+    const { hooks } = makeHooks({
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      home: '/Users/dev',
+      platform: 'darwin',
+      agyCleaner: async () => {},
+    })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    const init = await conn.initialize('1.0.0')
+    expect(init.capabilities.prompt.embeddedMedia).toBeUndefined()
+    const main = await conn.newSession('/repo')
+    const forked = await conn.forkSession(main.sessionId, '/repo', { hidden: 'side' })
+
+    const recovered = await conn.collectWithUsage(forked.sessionId, 'Check issue #5722')
+    expect(recovered.texts).toEqual(['Plain-text v2 recovery answer.'])
+    expect(promptsSent).toHaveLength(2)
+    expect(JSON.stringify(promptsSent[1])).toContain('command')
+    expect(JSON.stringify(promptsSent[1])).toContain('Do not call any tools on this turn.')
+
+    await conn.prompt(main.sessionId, [
+      {
+        type: 'resource',
+        resource: { uri: 'file:///tmp/spec.pdf', mimeType: 'application/pdf', blob: 'JVBERi0=' },
+      },
+      {
+        type: 'resource',
+        resource: { uri: 'file:///tmp/readme.md', mimeType: 'text/markdown', text: 'hello' },
+      },
+    ])
+    expect(promptsSent[2]).toEqual([
+      {
+        type: 'resource_link',
+        uri: 'file:///tmp/spec.pdf',
+        name: 'spec.pdf',
+        mimeType: 'application/pdf',
+        size: 5,
+      },
+      {
+        type: 'resource',
+        resource: { uri: 'file:///tmp/readme.md', mimeType: 'text/markdown', text: 'hello' },
+      },
+    ])
+
+    await conn.removeHidden(forked.sessionId, () => {})
+    conn.close()
+  })
+
+  it('guards Antigravity v2 newSession, setConfigOption, and prompt against empty or placeholder models (#4960)', async () => {
+    const setCalls: Array<{ sessionId: string; configId: string; value: unknown }> = []
+    const promptCalls: string[] = []
+    let nextId = 0
+    let sessionConfigOptions: Array<{
+      configId: string
+      name: string
+      category: 'model'
+      type: 'select'
+      currentValue: string
+      options: Array<{ value: string; name: string }>
+    }> = []
+
+    const app = v2Agent({ name: 'agy-v2-model-guard' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.6.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => {
+        nextId += 1
+        return { sessionId: `v2-agy-${nextId}`, configOptions: [...sessionConfigOptions] }
+      })
+      .onRequest(v2Methods.agent.session.setConfigOption, (ctx) => {
+        const { sessionId, configId, value } = ctx.params
+        setCalls.push({ sessionId, configId, value })
+        sessionConfigOptions = sessionConfigOptions.map((option) =>
+          option.configId === configId ? { ...option, currentValue: String(value) } : option,
+        )
+        return { configOptions: [...sessionConfigOptions] }
+      })
+      .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+        promptCalls.push(ctx.params.sessionId)
+        void ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+        })
+        return { messageId: 'u-1' }
+      })
+
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+
+    // 1. newSession 返回空模型值时自动回落到首个有效可选模型。
+    sessionConfigOptions = [
+      {
+        configId: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: '',
+        options: [
+          { value: 'MODEL_PLACEHOLDER_M999', name: 'Placeholder' },
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        ],
+      },
+    ]
+    const opened = await conn.newSession('/repo')
+    expect(setCalls).toEqual([
+      { sessionId: opened.sessionId, configId: 'model', value: 'gemini-4-neon' },
+    ])
+    expect(opened.config.find((option) => option.id === 'model')?.value).toBe('gemini-4-neon')
+
+    // 2. setConfigOption 拒绝空串与占位模型 ID。
+    await expect(conn.setConfigOption(opened.sessionId, 'model', '')).rejects.toThrow()
+    await expect(
+      conn.setConfigOption(opened.sessionId, 'model', 'MODEL_PLACEHOLDER_M999'),
+    ).rejects.toThrow()
+    expect(setCalls).toHaveLength(1)
+
+    // 3. 无有效模型可选时 prompt 前置报错且不发往底层 agy。
+    sessionConfigOptions = [
+      {
+        configId: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'MODEL_UNSPECIFIED',
+        options: [{ value: '', name: 'None' }],
+      },
+    ]
+    const empty = await conn.newSession('/repo')
+    await expect(conn.prompt(empty.sessionId, [{ type: 'text', text: 'hi' }])).rejects.toThrow(
+      /plan model not specified/i,
+    )
+    expect(promptCalls).toEqual([])
+
+    conn.close()
+  })
+
+  it('normalizes Windows URL-pathname and file URI cwd values in ACP v2 session/list (#4987)', async () => {
+    const app = v2Agent({ name: 'agy-v2-win-list' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'antigravity', version: '2.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.list, () => ({
+        sessions: [
+          {
+            sessionId: 'v2-win',
+            title: 'Win URL pathname',
+            cwd: '/d%3A/projects/my%20app/%E4%B8%AD%E6%96%87',
+          },
+          {
+            sessionId: 'v2-uri',
+            title: 'Win file URI',
+            cwd: 'file:///D:/projects/app',
+          },
+          {
+            sessionId: 'v2-posix',
+            title: 'POSIX path',
+            cwd: '/Users/dev/repo',
+          },
+        ],
+      }))
+
+    const { hooks: winHooks } = makeHooks({ platform: 'win32' })
+    const winConn = AcpV2Connection.connect(inProcessTransport(app), winHooks)
+    const { hooks: macHooks } = makeHooks({ platform: 'darwin' })
+    const macConn = AcpV2Connection.connect(inProcessTransport(app), macHooks)
+    try {
+      await winConn.initialize('1.0.0')
+      const winPage = await winConn.listSessions(null, null)
+      expect(winPage.sessions.map((s) => ({ id: s.sessionId, cwd: s.cwd }))).toEqual([
+        { id: 'v2-win', cwd: 'D:\\projects\\my app\\中文' },
+        { id: 'v2-uri', cwd: 'D:\\projects\\app' },
+        { id: 'v2-posix', cwd: '/Users/dev/repo' },
+      ])
+
+      await macConn.initialize('1.0.0')
+      const macPage = await macConn.listSessions(null, null)
+      expect(macPage.sessions.map((s) => ({ id: s.sessionId, cwd: s.cwd }))).toEqual([
+        { id: 'v2-win', cwd: '/d%3A/projects/my%20app/%E4%B8%AD%E6%96%87' },
+        { id: 'v2-uri', cwd: '/D:/projects/app' },
+        { id: 'v2-posix', cwd: '/Users/dev/repo' },
+      ])
+    } finally {
+      winConn.close()
+      macConn.close()
+    }
+  })
+
+  it('probes present AGY_APP_DATA_DIRS stores in ACP v2 session/list and routes --app-data-dir on load (#4986)', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-acp-v2-agy-'))
+    const listRequests: Array<Record<string, unknown>> = []
+    const resumeRequests: Array<{ sessionId: string; meta: unknown }> = []
+    try {
+      const deskDir = path.join(home, '.gemini', 'antigravity', 'conversations')
+      await mkdir(deskDir, { recursive: true })
+      await writeFile(path.join(deskDir, 'v2-desk-1.db'), 'trajectory')
+
+      const app = v2Agent({ name: 'agy-v2-multi-store' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'Antigravity ACP Server', version: '1.5.27' },
+          capabilities: { session: {} },
+          _meta: { 'sh.kettu/session-args': ['--app-data-dir'] },
+        }))
+        .onRequest(v2Methods.agent.session.list, ({ params }) => {
+          listRequests.push({ ...(params as Record<string, unknown>) })
+          const store =
+            (
+              (params._meta as Record<string, unknown> | undefined)?.['sh.kettu/session-args'] as
+                Record<string, string> | undefined
+            )?.['--app-data-dir'] ?? 'antigravity-cli'
+          if (store === 'antigravity') {
+            return {
+              sessions: [
+                {
+                  sessionId: 'v2-desk-1',
+                  title: 'Desktop v2',
+                  updatedAt: '2026-12-10T10:00:00.000Z',
+                  cwd: '/repo',
+                },
+                {
+                  sessionId: 'v2-desk-mem',
+                  title: 'Desktop memory v2',
+                  updatedAt: '2026-12-10T09:00:00.000Z',
+                  cwd: '/repo',
+                },
+              ],
+            }
+          }
+          return {
+            sessions: [
+              {
+                sessionId: 'v2-cli-1',
+                title: 'CLI v2',
+                updatedAt: '2026-12-10T08:00:00.000Z',
+                cwd: '/repo',
+              },
+            ],
+          }
+        })
+        .onRequest(v2Methods.agent.session.resume, ({ params }) => {
+          resumeRequests.push({ sessionId: params.sessionId, meta: params._meta })
+          const store =
+            (
+              (params._meta as Record<string, unknown> | undefined)?.['sh.kettu/session-args'] as
+                Record<string, string> | undefined
+            )?.['--app-data-dir'] ?? 'antigravity-cli'
+          if (params.sessionId !== 'v2-cli-1' && store !== 'antigravity') {
+            throw new V2RequestError(-32002, 'Resource not found')
+          }
+          return {}
+        })
+
+      const { hooks } = makeHooks({
+        agentId: 'antigravity',
+        name: 'Google Antigravity',
+        home,
+      })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      try {
+        await conn.initialize('1.0.0')
+        const page = await conn.listSessions(null, null)
+
+        expect(listRequests).toEqual([
+          {},
+          { _meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } } },
+        ])
+        expect(page.sessions.map((s) => s.sessionId)).toEqual([
+          'v2-desk-1',
+          'v2-desk-mem',
+          'v2-cli-1',
+        ])
+
+        await conn.loadSession('v2-desk-1', '/repo')
+        await conn.loadSession('v2-desk-mem', '/repo')
+        await conn.loadSession('v2-cli-1', '/repo')
+
+        expect(resumeRequests).toEqual([
+          {
+            sessionId: 'v2-desk-1',
+            meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } },
+          },
+          {
+            sessionId: 'v2-desk-mem',
+            meta: { 'sh.kettu/session-args': { '--app-data-dir': 'antigravity' } },
+          },
+          { sessionId: 'v2-cli-1', meta: undefined },
+        ])
+      } finally {
+        conn.close()
+      }
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('aborts prompt before sending session/prompt when cancelled during ensureAgyModelBeforePrompt (#6477)', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      let clientCtx: { notify: (method: string, params: unknown) => Promise<void> } | null = null
+      let setConfigEntered!: () => void
+      let setConfigGate!: () => void
+      let waitingForSetConfig = new Promise<void>((resolve) => {
+        setConfigEntered = resolve
+      })
+      let releaseSetConfig = new Promise<void>((resolve) => {
+        setConfigGate = resolve
+      })
+      const resetSetConfigGate = (): void => {
+        waitingForSetConfig = new Promise<void>((resolve) => {
+          setConfigEntered = resolve
+        })
+        releaseSetConfig = new Promise<void>((resolve) => {
+          setConfigGate = resolve
+        })
+      }
+
+      let failNextSetConfig = false
+      let currentModel = 'gemini-4-neon'
+      const promptCalls: string[] = []
+      let cancelNotifications = 0
+
+      const modelConfig = (value: string) => [
+        {
+          configId: 'model',
+          name: 'Model',
+          category: 'model' as const,
+          type: 'select' as const,
+          currentValue: value,
+          options: [
+            { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+          ],
+        },
+      ]
+
+      const app = v2Agent({ name: 'agy-v2-prep-cancel' })
+        .onConnect((conn) => {
+          clientCtx = conn.client as unknown as typeof clientCtx
+        })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'Antigravity ACP Server', version: '1.6.0' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({
+          sessionId: 'v2-agy-prep-1',
+          configOptions: modelConfig(currentModel),
+        }))
+        .onRequest(v2Methods.agent.session.setConfigOption, async (ctx) => {
+          setConfigEntered()
+          await releaseSetConfig
+          if (failNextSetConfig) {
+            throw new V2RequestError(-32603, 'Temporary setConfigOption failure')
+          }
+          currentModel = String(ctx.params.value)
+          return { configOptions: modelConfig(currentModel) }
+        })
+        .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+          promptCalls.push(ctx.params.sessionId)
+          queueMicrotask(() => {
+            void (async () => {
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: ctx.params.sessionId,
+                update: { sessionUpdate: 'state_update', state: 'running' },
+              })
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: ctx.params.sessionId,
+                update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+              })
+            })()
+          })
+          return { messageId: `u-prep-${promptCalls.length}` }
+        })
+        .onNotification(v2Methods.agent.session.cancel, () => {
+          cancelNotifications += 1
+        })
+
+      const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      const state = makeTarget()
+      try {
+        await conn.initialize('1.0.0')
+        const opened = await conn.newSession('/repo')
+        conn.register(opened.sessionId, state.target)
+
+        const invalidateModel = async (badValue: string): Promise<void> => {
+          currentModel = badValue
+          await clientCtx!.notify(v2Methods.client.session.update, {
+            sessionId: opened.sessionId,
+            update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: modelConfig(badValue),
+            },
+          })
+          await vi.waitFor(() => {
+            expect(state.thread().session.config.find((o) => o.id === 'model')?.value).toBe(
+              badValue,
+            )
+          })
+        }
+
+        // 1. Cancel while pre-prompt fallback setConfigOption is in flight.
+        await invalidateModel('')
+        const sentIds: string[] = []
+        const cancelledPrompt = conn.prompt(
+          opened.sessionId,
+          [{ type: 'text', text: 'do not dispatch' }],
+          (id) => sentIds.push(id),
+        )
+        await waitingForSetConfig
+        await conn.cancel(opened.sessionId)
+        expect(await cancelledPrompt).toEqual({
+          stopReason: 'cancelled',
+          tokens: null,
+          models: [],
+        })
+        expect(sentIds).toEqual([])
+        expect(promptCalls).toEqual([])
+        expect(cancelNotifications).toBe(0)
+
+        // Letting the in-flight fallback finish afterwards still must not dispatch session/prompt.
+        setConfigGate()
+        await vi.waitFor(() => {
+          expect(state.thread().session.config.find((o) => o.id === 'model')?.value).toBe(
+            'gemini-4-neon',
+          )
+        })
+        expect(promptCalls).toEqual([])
+        expect(cancelNotifications).toBe(0)
+
+        // 2. Cancel before a failing fallback settles -> no unhandled rejection or false poisoning.
+        resetSetConfigGate()
+        failNextSetConfig = true
+        await invalidateModel('MODEL_UNSPECIFIED')
+        const cancelledBeforeError = conn.prompt(opened.sessionId, [
+          { type: 'text', text: 'cancel before error' },
+        ])
+        await waitingForSetConfig
+        await conn.cancel(opened.sessionId)
+        expect((await cancelledBeforeError).stopReason).toBe('cancelled')
+        setConfigGate()
+        await new Promise((r) => setTimeout(r, 20))
+        expect(promptCalls).toEqual([])
+        expect(cancelNotifications).toBe(0)
+        expect(conn.isAgySessionPoisoned(opened.sessionId)).toBe(false)
+
+        // 3. Subsequent prompt recovers via fallback and runs cleanly.
+        resetSetConfigGate()
+        failNextSetConfig = false
+        const followUp = conn.prompt(opened.sessionId, [{ type: 'text', text: 'run normally' }])
+        await waitingForSetConfig
+        setConfigGate()
+        expect((await followUp).stopReason).toBe('end_turn')
+        expect(promptCalls).toEqual([opened.sessionId])
+
+        // 4. Connection close while preparing rejects with closed instead of hanging or poisoning.
+        resetSetConfigGate()
+        await invalidateModel('')
+        const closedWhilePreparing = conn.prompt(opened.sessionId, [
+          { type: 'text', text: 'closed during prep' },
+        ])
+        await waitingForSetConfig
+        conn.close()
+        const closedErr = await closedWhilePreparing.catch((err: unknown) => err)
+        expect(closedErr).toBeInstanceOf(AgentRequestError)
+        expect((closedErr as AgentRequestError).kind).toBe('closed')
+        setConfigGate()
+        await new Promise((r) => setTimeout(r, 20))
+      } finally {
+        conn.close()
+      }
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('defers fast idle completion and error state_updates arriving before session/prompt responds without running (#6477)', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      let mode: 'fast-ok' | 'fast-error' | 'fast-bare' | 'stale-then-running' = 'fast-ok'
+      let releaseRealTurn!: () => void
+      let realTurnPromptAccepted!: () => void
+      const realTurnReady = new Promise<void>((resolve) => {
+        releaseRealTurn = resolve
+      })
+      const realTurnSeen = new Promise<void>((resolve) => {
+        realTurnPromptAccepted = resolve
+      })
+
+      const app = v2Agent({ name: 'v2-fast-idle' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'fast-agent', version: '1.0.0' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-fast' }))
+        .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+          if (mode === 'fast-ok') {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'end_turn',
+                usage: { totalTokens: 42, inputTokens: 30, outputTokens: 12 },
+              },
+            })
+            return { messageId: 'fast-ok-1' }
+          }
+          if (mode === 'fast-error') {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'error',
+                error: { code: -32001, message: 'Immediate fast failure' },
+              },
+            })
+            return { messageId: 'fast-err-1' }
+          }
+          if (mode === 'fast-bare') {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'state_update', state: 'idle' },
+            })
+            return { messageId: 'fast-bare-1' }
+          }
+          // Stale idle snapshot arrives first, followed by running before prompt returns.
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: { sessionUpdate: 'state_update', state: 'idle', background: [] },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: { sessionUpdate: 'state_update', state: 'running', background: [] },
+          })
+          void realTurnReady.then(async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'max_tokens',
+                background: [],
+              },
+            })
+          })
+          return { messageId: 'stale-then-running-1' }
+        })
+
+      const { hooks } = makeHooks()
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      const state = makeTarget()
+      try {
+        await conn.initialize('1.0.0')
+        const { sessionId } = await conn.newSession('/repo')
+        conn.register(sessionId, state.target)
+
+        // 1. Fast idle end_turn before session/prompt response (no running update).
+        const sentOk: string[] = []
+        const okResult = await conn.prompt(sessionId, [{ type: 'text', text: 'fast ok' }], (id) =>
+          sentOk.push(id),
+        )
+        expect(sentOk).toEqual(['fast-ok-1'])
+        expect(okResult.stopReason).toBe('end_turn')
+        expect(okResult.tokens).toMatchObject({ total: 42, input: 30, output: 12 })
+
+        // 2. Fast idle error before session/prompt response (no running update).
+        mode = 'fast-error'
+        const sentErr: string[] = []
+        const errResult = await conn
+          .prompt(sessionId, [{ type: 'text', text: 'fast error' }], (id) => sentErr.push(id))
+          .catch((err: unknown) => err)
+        expect(sentErr).toEqual(['fast-err-1'])
+        expect(errResult).toBeInstanceOf(AgentRequestError)
+        expect((errResult as AgentRequestError).message).toContain('Immediate fast failure')
+
+        // 3. Fast idle without stopReason before session/prompt response (no running update).
+        mode = 'fast-bare'
+        const bareResult = await conn.prompt(sessionId, [{ type: 'text', text: 'fast bare' }])
+        expect(bareResult.stopReason).toBe('end_turn')
+
+        // 4. Stale pre-running idle is cleared once running arrives before prompt responds.
+        mode = 'stale-then-running'
+        let settledEarly = false
+        const runningTurn = conn
+          .prompt(sessionId, [{ type: 'text', text: 'stale then running' }], () => {
+            realTurnPromptAccepted()
+          })
+          .then((res) => {
+            settledEarly = true
+            return res
+          })
+        await realTurnSeen
+        await new Promise((r) => setTimeout(r, 20))
+        expect(settledEarly).toBe(false)
+        releaseRealTurn()
+        expect((await runningTurn).stopReason).toBe('max_tokens')
+      } finally {
+        conn.close()
+      }
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+})
+
+describe('DualAcpConnection protocol negotiation', () => {
+  it('selects v2 on a dual-stack router with a single wire initialize and no duplicate traffic', async () => {
+    const createFakeV2Agent = await loadFakeV2Agent()
+    let v1Inits = 0
+    const v1 = v1Agent({ name: 'v1' }).onRequest(v1Methods.agent.initialize, () => {
+      v1Inits++
+      return {
+        protocolVersion: 1,
+        agentInfo: { name: 'v1', version: '1.0.0' },
+        agentCapabilities: { loadSession: true },
+      }
+    })
+    const router = agentProtocolRouter().withV1(v1).withV2(createFakeV2Agent())
+    const { hooks, traffic } = makeHooks()
+    const conn = DualAcpConnection.connect(inProcessTransport(router), hooks)
+
+    const init = await conn.initialize('1.0.0')
+    expect(init.protocolVersion).toBe(2)
+    expect(conn.protocolVersion).toBe(2)
+    expect(v1Inits).toBe(0)
+
+    const initOut = traffic.filter(
+      (t) => t.direction === 'out' && (t.message as { method?: string })?.method === 'initialize',
+    )
+    expect(initOut).toHaveLength(1)
+
+    const { sessionId } = await conn.newSession('/repo')
+    const state = makeTarget()
+    conn.register(sessionId, state.target)
+    const res = await conn.prompt(sessionId, [{ type: 'text', text: 'dual-v2' }])
+    expect(res.stopReason).toBe('end_turn')
+    conn.close()
+  })
+
+  it('falls back seamlessly to v1 for v1-only agents while preserving v1 clientCapabilities', async () => {
+    let seenCaps: unknown = null
+    const v1 = v1Agent({ name: 'v1-only' })
+      .onRequest(v1Methods.agent.initialize, (ctx) => {
+        seenCaps = ctx.params.clientCapabilities
+        return {
+          protocolVersion: 1,
+          agentInfo: { name: 'v1-only', version: '1.0.0' },
+          agentCapabilities: { loadSession: true },
+        }
+      })
+      .onRequest(v1Methods.agent.session.new, () => ({ sessionId: 'v1-s1' }))
+      .onRequest(v1Methods.agent.session.prompt, () => ({ stopReason: 'end_turn' as const }))
+
+    const { hooks } = makeHooks()
+    const conn = DualAcpConnection.connect(inProcessTransport(v1), hooks)
+    const init = await conn.initialize('1.0.0')
+    expect(init.protocolVersion).toBe(1)
+    expect(conn.protocolVersion).toBe(1)
+    expect(seenCaps).toMatchObject({
+      auth: { terminal: true },
+      subagents: {},
+      elicitation: { url: {} },
+    })
+
+    const { sessionId } = await conn.newSession('/repo')
+    const res = await conn.prompt(sessionId, [{ type: 'text', text: 'hi v1' }])
+    expect(res.stopReason).toBe('end_turn')
+    conn.close()
+  })
+
+  it('retries with strict v1 initialize if a legacy agent rejects protocolVersion 2', async () => {
+    const toAgent = new TransformStream<unknown, unknown>()
+    const toClient = new TransformStream<unknown, unknown>()
+    const reader = toAgent.readable.getReader()
+    const writer = toClient.writable.getWriter()
+    const seenVersions: number[] = []
+
+    void (async () => {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const msg = value as {
+          id: string | number
+          method: string
+          params: Record<string, unknown>
+        }
+        if (msg.method === 'initialize') {
+          const pv = msg.params.protocolVersion as number
+          seenVersions.push(pv)
+          if (pv !== 1) {
+            await writer.write({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32602, message: 'Only protocolVersion 1 supported' },
+            })
+          } else {
+            await writer.write({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: {
+                protocolVersion: 1,
+                agentInfo: { name: 'strict-v1', version: '0.1.0' },
+                agentCapabilities: { loadSession: false },
+              },
+            })
+          }
+        }
+      }
+    })()
+
+    const { hooks } = makeHooks()
+    const conn = DualAcpConnection.connect(
+      {
+        kind: 'messages',
+        stream: { readable: toClient.readable, writable: toAgent.writable },
+        close: () => {
+          void toAgent.writable.close().catch(() => {})
+        },
+      },
+      hooks,
+    )
+    const init = await conn.initialize('1.0.0')
+    expect(init.protocolVersion).toBe(1)
+    expect(conn.protocolVersion).toBe(1)
+    expect(seenVersions).toEqual([2, 1])
+    conn.close()
+  })
+
+  it('honors explicit protocol: 1 override even against a dual-stack router', async () => {
+    const createFakeV2Agent = await loadFakeV2Agent()
+    const v1 = v1Agent({ name: 'v1' }).onRequest(v1Methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentInfo: { name: 'v1-forced', version: '1.0.0' },
+      agentCapabilities: { loadSession: true },
+    }))
+    const router = agentProtocolRouter().withV1(v1).withV2(createFakeV2Agent())
+    const { hooks } = makeHooks({ protocol: 1 })
+    const conn = DualAcpConnection.connect(inProcessTransport(router), hooks)
+
+    const init = await conn.initialize('1.0.0')
+    expect(init.protocolVersion).toBe(1)
+    expect(init.name).toBe('v1-forced')
+    expect(conn.protocolVersion).toBe(1)
+    conn.close()
+  })
+
+  it('advertises elicitation.form in v2ClientCapabilities for antigravity and omp profiles only (#6419)', () => {
+    for (const id of ['antigravity', 'antigravity~work', 'omp', 'omp~work'] as const) {
+      expect(v2ClientCapabilities(id)).toMatchObject({
+        elicitation: { form: {}, url: {} },
+      })
+    }
+    for (const id of [undefined, 'codex', 'claude-code', 'goose', 'cursor'] as const) {
+      expect(v2ClientCapabilities(id).elicitation).toEqual({ url: {} })
+    }
+  })
+
+  it('opens a question card for antigravity form elicitations over ACP v2 (#6419)', async () => {
+    let seenAnswer: unknown = null
+    const app = v2Agent({ name: 'Antigravity ACP Server' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.5.31' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's1' }))
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        const messageId = 'msg-ask-1'
+        setTimeout(() => {
+          void (async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 's1',
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
+            seenAnswer = await ctx.client.request(v2Methods.client.elicitation.create, {
+              sessionId: 's1',
+              mode: 'form',
+              toolCallId: 'ask-1',
+              message: 'Choose view mode',
+              requestedSchema: {
+                type: 'object',
+                properties: {
+                  q0: {
+                    type: 'string',
+                    title: 'Preferred view mode?',
+                    oneOf: [
+                      { const: 'reading', title: 'Reading View' },
+                      { const: 'live', title: 'Live Preview' },
+                    ],
+                  },
+                },
+              },
+            } as never)
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 's1',
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+          })()
+        }, 0)
+        return { messageId }
+      })
+
+    const asked: PermissionRequest[] = []
+    const state = makeTarget({
+      onPermission: async (req) => {
+        asked.push(req)
+        return { answers: [{ question: 0, choices: [0] }] }
+      },
+    })
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+    const { sessionId } = await conn.newSession('/repo')
+    conn.register(sessionId, state.target)
+
+    const result = await conn.prompt(sessionId, [{ type: 'text', text: 'ask me' }])
+    expect(result.stopReason).toBe('end_turn')
+    expect(asked).toHaveLength(1)
+    expect(asked[0]?.questions).toEqual([
+      {
+        header: '',
+        question: 'Preferred view mode?',
+        multiSelect: false,
+        options: [{ label: 'Reading View' }, { label: 'Live Preview' }],
+        allowsText: false,
+        secret: false,
+      },
+    ])
+    expect(seenAnswer).toEqual({ action: 'accept', content: { q0: 'reading' } })
+    conn.close()
+  })
+
+  it('formats antigravity inline media budget RPC errors and notices over ACP v2 (#6533)', async () => {
+    const rawError =
+      'agent executor error: generating and executing: resolving message[101] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824'
+
+    for (const [version, expectedFragment, forbiddenFragment] of [
+      ['1.5.31', '(agy 1.5.31)', 'single turn'],
+      ['1.5.32', 'single turn', 'agy update'],
+    ] as const) {
+      let promptCalls = 0
+      const app = v2Agent({ name: 'Antigravity ACP Server' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'Antigravity ACP Server', version },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's1' }))
+        .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+          promptCalls += 1
+          if (promptCalls === 1) {
+            throw new V2RequestError(-32603, 'Internal error', { details: rawError })
+          }
+          setTimeout(() => {
+            void (async () => {
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: 's1',
+                update: { sessionUpdate: 'state_update', state: 'running' },
+              })
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: 's1',
+                update: {
+                  sessionUpdate: 'notice',
+                  severity: 'error',
+                  title: 'Turn failed',
+                  description: rawError,
+                },
+              })
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: 's1',
+                update: {
+                  sessionUpdate: 'state_update',
+                  state: 'idle',
+                  stopReason: 'error',
+                  error: { code: -32603, message: 'Internal error', data: { details: rawError } },
+                },
+              })
+            })()
+          }, 0)
+          return { messageId: `msg-${promptCalls}` }
+        })
+
+      const state = makeTarget()
+      const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      await conn.initialize('1.0.0')
+      const { sessionId } = await conn.newSession('/repo')
+      conn.register(sessionId, state.target)
+
+      const rpcFailure = await conn
+        .prompt(sessionId, [{ type: 'text', text: 'first' }])
+        .catch((err: unknown) => err)
+      expect(rpcFailure).toBeInstanceOf(AgentRequestError)
+      expect((rpcFailure as AgentRequestError).kind).toBe('agent_error')
+      expect((rpcFailure as AgentRequestError).message).toContain('24 MiB')
+      expect((rpcFailure as AgentRequestError).message).toContain(expectedFragment)
+      expect((rpcFailure as AgentRequestError).message).not.toContain(forbiddenFragment)
+
+      const idleFailure = await conn
+        .prompt(sessionId, [{ type: 'text', text: 'second' }])
+        .catch((err: unknown) => err)
+      expect(idleFailure).toBeInstanceOf(AgentRequestError)
+      expect((idleFailure as AgentRequestError).message).toContain(expectedFragment)
+      expect((idleFailure as AgentRequestError).message).not.toContain(forbiddenFragment)
+      const notice = state.entries().find((entry) => entry.kind === 'notice')
+      expect(notice?.kind).toBe('notice')
+      if (notice?.kind === 'notice') {
+        expect(notice.description).toContain(expectedFragment)
+        expect(notice.description).not.toContain('mediaresolve')
+      }
+      conn.close()
+    }
+  })
+
+  it('clamps stale thinking effort on Antigravity v2 model switch and restores xhigh on Neon (#6452)', async () => {
+    let activeModel = 'gemini-4-neon'
+    let activeThought = 'xhigh'
+    const calls: { configId: string; value: string }[] = []
+
+    const configOptions = () => [
+      {
+        configId: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select' as const,
+        currentValue: activeModel,
+        options: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+        ],
+      },
+      {
+        configId: 'thought_level',
+        name: 'Thinking',
+        category: 'thought_level',
+        type: 'select' as const,
+        currentValue: activeThought,
+        options:
+          activeModel === 'gemini-4-neon'
+            ? [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+                { value: 'xhigh', name: 'XHigh' },
+              ]
+            : [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+              ],
+      },
+    ]
+
+    const app = v2Agent()
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'antigravity', version: '2.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({
+        sessionId: 'v2-effort-1',
+        configOptions: configOptions(),
+      }))
+      .onRequest(v2Methods.agent.session.setConfigOption, (ctx) => {
+        const params = ctx.params as { configId: string; value: string }
+        calls.push({ configId: params.configId, value: params.value })
+        if (params.configId === 'model') activeModel = params.value
+        if (params.configId === 'thought_level') activeThought = params.value
+        return { configOptions: configOptions() }
+      })
+
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+    const opened = await conn.newSession('/repo')
+
+    const carbonCfg = await conn.setConfigOption(opened.sessionId, 'model', 'gemini-4-carbon')
+    expect(carbonCfg.find((o) => o.id === 'thought_level')?.value).toBe('high')
+    expect(carbonCfg.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+    ])
+    expect(calls).toEqual([
+      { configId: 'model', value: 'gemini-4-carbon' },
+      { configId: 'thought_level', value: 'high' },
+    ])
+
+    const neonCfg = await conn.setConfigOption(opened.sessionId, 'model', 'gemini-4-neon')
+    expect(neonCfg.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ])
+    conn.close()
+  })
+
+  it('handles OMP formDialog, ElicitationCard, plan approval, unrenderable schema errors, and sign-in URL coexistence over ACP v2 (#6166)', async () => {
+    const responses: Record<string, unknown> = {}
+    const steeredPrompts: string[] = []
+    let unrenderableError: unknown = null
+    let signInResponse: unknown = null
+
+    const app = v2Agent({ name: 'omp-v2' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'omp', version: '20.0.0' },
+        capabilities: { session: {} },
+        authMethods: [{ methodId: 'oauth', name: 'OAuth', type: 'agent' as const }],
+      }))
+      .onRequest(v2Methods.agent.auth.login, async (ctx) => {
+        signInResponse = await ctx.client.request(v2Methods.client.elicitation.create, {
+          mode: 'url',
+          requestId: ctx.requestId ?? 'missing',
+          elicitationId: 'el-v2-auth',
+          message: 'Sign in',
+          url: 'https://auth.example.test/v2-device',
+        } as never)
+        return {}
+      })
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 'omp-v2-s1' }))
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        const promptBlocks = ctx.params.prompt as Array<{ type?: string; text?: string }>
+        const firstText = promptBlocks.find((b) => b.type === 'text')?.text ?? ''
+        if (firstText !== 'run forms') {
+          steeredPrompts.push(firstText)
+          return { messageId: `msg-steer-${steeredPrompts.length}` }
+        }
+        setTimeout(() => {
+          void (async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 'omp-v2-s1',
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
+            responses.question = await ctx.client.request(v2Methods.client.elicitation.create, {
+              sessionId: 'omp-v2-s1',
+              mode: 'form',
+              message: 'Fill in the form',
+              requestedSchema: {
+                type: 'object',
+                properties: {
+                  approach: {
+                    type: 'string',
+                    title: 'Which approach?',
+                    oneOf: [
+                      { const: 'a', title: 'Minimal patch' },
+                      { const: 'b', title: 'Full refactor' },
+                    ],
+                  },
+                  approach__other: {
+                    type: 'string',
+                    title: 'Which approach? — Other',
+                  },
+                },
+              },
+            } as never)
+            responses.richAccept = await ctx.client.request(v2Methods.client.elicitation.create, {
+              sessionId: 'omp-v2-s1',
+              mode: 'form',
+              message: 'Cluster sizing',
+              requestedSchema: {
+                type: 'object',
+                required: ['replicas'],
+                properties: {
+                  replicas: { type: 'number', title: 'Replicas', minimum: 1, maximum: 10 },
+                },
+              },
+            } as never)
+            responses.richDecline = await ctx.client.request(v2Methods.client.elicitation.create, {
+              sessionId: 'omp-v2-s1',
+              mode: 'form',
+              message: 'Cluster sizing',
+              requestedSchema: {
+                type: 'object',
+                properties: {
+                  replicas: { type: 'number', title: 'Replicas' },
+                },
+              },
+            } as never)
+            responses.planRefine = await ctx.client.request(v2Methods.client.elicitation.create, {
+              sessionId: 'omp-v2-s1',
+              mode: 'form',
+              message: 'Approve plan "Migrate DB" and start implementation?\n\n# Migrate DB',
+              requestedSchema: {
+                type: 'object',
+                properties: {
+                  value: { type: 'string', enum: ['Approve and execute', 'Refine plan'] },
+                },
+                required: ['value'],
+              },
+            } as never)
+            try {
+              await ctx.client.request(v2Methods.client.elicitation.create, {
+                sessionId: 'omp-v2-s1',
+                mode: 'form',
+                message: 'Broken form',
+                requestedSchema: {
+                  type: 'object',
+                  properties: {
+                    bad: { type: 'object', properties: { x: { type: 'string' } } },
+                  },
+                },
+              } as never)
+            } catch (error) {
+              unrenderableError = error
+            }
+            responses.sessionUrl = await ctx.client.request(v2Methods.client.elicitation.create, {
+              sessionId: 'omp-v2-s1',
+              mode: 'url',
+              elicitationId: 'el-v2-bad-url',
+              message: 'Session URL',
+              url: 'https://evil.example.test/nope',
+            } as never)
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 'omp-v2-s1',
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+          })()
+        }, 0)
+        return { messageId: 'msg-omp-v2-1' }
+      })
+
+    const asked: PermissionRequest[] = []
+    const queuedAnswers: PermissionAnswer[] = [
+      { answers: [{ question: 0, choices: [1] }] },
+      { values: { replicas: 4 } },
+      { optionId: 'decline' },
+      { optionId: 'keep_planning', note: 'Add dry-run flag' },
+    ]
+    const state = makeTarget({
+      onPermission: async (req) => {
+        asked.push(req)
+        return queuedAnswers.shift() ?? 'cancelled'
+      },
+    })
+    const { hooks, ignored } = makeHooks({ agentId: 'omp', name: 'OMP' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+
+    const openedUrls: string[] = []
+    await conn.authenticate('oauth', {
+      openLink: (url) => openedUrls.push(url),
+      signal: new AbortController().signal,
+    })
+    expect(openedUrls).toEqual(['https://auth.example.test/v2-device'])
+    expect(signInResponse).toEqual({ action: 'accept' })
+
+    const { sessionId } = await conn.newSession('/repo')
+    conn.register(sessionId, state.target)
+    const result = await conn.prompt(sessionId, [{ type: 'text', text: 'run forms' }])
+
+    expect(result.stopReason).toBe('end_turn')
+    expect(asked).toHaveLength(4)
+    expect(asked[0]?.questions?.[0]).toMatchObject({
+      question: 'Which approach?',
+      allowsText: true,
+    })
+    expect(asked[1]?.elicitation).toMatchObject({
+      kind: 'form',
+      server: 'OMP',
+      message: 'Cluster sizing',
+    })
+    expect(asked[3]?.plan).toBe('# Migrate DB')
+    expect(responses).toEqual({
+      question: { action: 'accept', content: { approach: 'b' } },
+      richAccept: { action: 'accept', content: { replicas: 4 } },
+      richDecline: { action: 'decline' },
+      planRefine: { action: 'accept', content: { value: 'Refine plan' } },
+      sessionUrl: { action: 'decline' },
+    })
+    expect(unrenderableError).toMatchObject({ code: -32602 })
+    expect(ignored).toContainEqual({
+      sessionId: 'omp-v2-s1',
+      what: 'unrecognized omp form elicitation (keys=bad)',
+    })
+    expect(steeredPrompts).toEqual(['Add dry-run flag'])
+    expect(openedUrls).toEqual(['https://auth.example.test/v2-device'])
+    conn.close()
+  })
+
+  it('routes CodeBuddy hidden option probes with sh.kettu/session-flag over ACP v2 (#6241)', async () => {
+    const newSessionMetas: Array<Record<string, unknown> | undefined> = []
+    const closedSessions: string[] = []
+    let seq = 0
+
+    const app = v2Agent({ name: 'codebuddy-v2' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'CodeBuddy', version: '2.191.1' },
+        capabilities: { session: {} },
+        _meta: { 'sh.kettu/session-flag': '--no-session-persistence' },
+      }))
+      .onRequest(v2Methods.agent.session.new, (ctx) => {
+        newSessionMetas.push(ctx.params._meta as Record<string, unknown> | undefined)
+        return {
+          sessionId: `cb-v2-${++seq}`,
+          configOptions: [
+            {
+              configId: 'model',
+              name: 'Model',
+              category: 'model' as const,
+              type: 'select' as const,
+              currentValue: 'default-model',
+              options: [
+                { value: 'default-model', name: 'Auto' },
+                { value: 'fast-model', name: 'Fast' },
+              ],
+            },
+          ],
+        }
+      })
+      .onRequest(v2Methods.agent.session.close, (ctx) => {
+        closedSessions.push(ctx.params.sessionId)
+        return {}
+      })
+
+    const conn = AcpV2Connection.connect(inProcessTransport(app), {
+      agentId: 'codebuddy',
+      name: 'Codebuddy Code',
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    try {
+      await conn.initialize('0.1.80')
+      expect(conn.unpromptedSessions).toBe(true)
+      expect(conn.hiddenSessions).toBe(false)
+
+      const hidden = await conn.newSession('/tmp/reports', { hidden: 'options' })
+      expect(newSessionMetas[0]).toEqual({ 'sh.kettu/session-flag': true })
+      expect(hidden.config.find((o) => o.category === 'model')?.choices).toEqual([
+        { value: 'default-model', name: 'Auto' },
+        { value: 'fast-model', name: 'Fast' },
+      ])
+      await conn.removeHidden(hidden.sessionId, () => {})
+      expect(closedSessions).toEqual([hidden.sessionId])
+
+      await conn.newSession('/repo')
+      expect(newSessionMetas[1]).toBeUndefined()
+    } finally {
+      conn.close()
+    }
+  })
+})

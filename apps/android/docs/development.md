@@ -1,0 +1,61 @@
+# Development
+
+How to build, test, benchmark, and sign Yuyu Code for Android. What the app does is in the [README](../README.md). Run these commands from `apps/android`.
+
+## Modules
+
+- `:yuyu-kit`: Pure Kotlin JVM core library implementing Noise_IK / IKpsk1 encryption (`BouncyCastle`), direct TCP (2-byte length header) + WebSocket relay + self-hosted pinned relay (`OkHttp`), multi-region RTT discovery, pairing codes (`v1`–`v3`), same-account discovery, end-to-end push decryption, incremental `ThreadState` patches, full RPC clients (`HostClient`, `TerminalClient`, `MobileDeviceClient`), offline `DeviceCache`, and 18-language syntax highlighting. Verified against all shared protocol test vectors.
+- `:app`: Native Jetpack Compose + Material 3 UI (`com.anzhiyu.yuyucode.android`, `minSdk = 26`, `targetSdk = 36`) covering Welcome onboarding, Home session tree & Needs You inline approvals, streaming Session view with desktop-style Model Picker & request cards, Bots tab & workbench, Workflow Tasks (Timeline + interactive Flowchart canvas), Files / Changes / VT100 Terminal / Remote Devices / Board / Sub-sessions / Model Requests panels, sandboxed Artifacts gallery & viewer (`page-runtime.js`), in-session GenUI renderer, Routines, Usage & Plan Limits charts/heatmap, Computers / Live Load / CameraX+ZXing QR pairing, Marketplace, You & Settings (6 app icons, instant EN/ZH switching, 7 text sizes, biometric lock), Share target, Notifications + Live Updates, and Jetpack Glance widgets.
+- `:macrobenchmark`: Macrobenchmarks of startup and of a long session, and the generator of the app's Baseline Profile and Startup Profile ([docs/performance.md](./performance.md)).
+
+## Building & Testing
+
+With JDK 17 (`JAVA_HOME`) and the Android SDK (`ANDROID_HOME`):
+
+```sh
+./gradlew :yuyu-kit:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+```
+
+Launch with the built-in offline demo host (Debug builds only):
+
+```sh
+adb shell am start -n com.anzhiyu.yuyucode.android/com.anzhiyu.yuyucode.android.launcher.DefaultIcon --ez kettu_demo true
+```
+
+### Pairing lifecycle tests
+
+Use a fresh, disposable Android emulator with outbound networking blocked and loopback
+available. Set `PAIRING_EMULATOR` to its adb serial. The suite opts in explicitly, requires
+an empty host store and signed-out app, and changes the test app's preferences.
+
+```sh
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+adb -s "${PAIRING_EMULATOR:?}" install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s "$PAIRING_EMULATOR" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s "$PAIRING_EMULATOR" shell am instrument -w -e isolatedPairing true \
+  com.anzhiyu.yuyucode.android.test/androidx.test.runner.AndroidJUnitRunner
+adb -s "$PAIRING_EMULATOR" logcat -d -s PairingRace:I
+```
+
+To check process death, run only
+`PairingLifecycleTest#cancelWhileIssuingCannotLeaveAHostOrUseLateCredentials`
+with `-e pauseAtWelcome true`. Force-stop the test app when it pauses and relaunch it.
+Only the unrelated fixture should remain in `files/known_hosts.json`. Discard the
+emulator after the interrupted test.
+
+## Regenerating Shared Assets
+
+Install desktop dependencies at the repository root before generating shared assets.
+The string tool reads the checked-in Kotlin table and applies the same rules as an upstream sync.
+
+```sh
+node tools/icons/generate.mjs ../..
+node tools/agent-marks/generate.mjs ../..
+node ../../tools/yuyu/android-strings.mjs
+node tools/page-runtime/generate.mjs ../..
+```
+
+## Release & Signing
+
+The nested upstream workflow does not publish Yuyu Code. For a local signed build, `tools/sign.sh`
+produces `YuyuCode.apk` and `YuyuCode.aab`. Keep signing data outside the checkout.

@@ -1,0 +1,715 @@
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { AnimatePresence } from 'motion/react'
+import { useTranslation } from 'react-i18next'
+import { AppShell } from '@renderer/components/affect/app-shell'
+import { Toaster, useToastArea } from '@renderer/components/ui/toast'
+import { ThemeRecoveryBanner } from '@renderer/components/theme-recovery-banner'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
+import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { ArtifactConsentDialog } from '@renderer/features/artifacts/consent-dialog'
+import { useBoardStore } from '@renderer/stores/board'
+import { useFileDragStore } from '@renderer/features/files/file-drag'
+import { TransferTray } from '@renderer/features/files/transfer-tray'
+import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
+import { useViewerStore } from '@renderer/stores/viewer'
+import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
+import { HostBanner } from '@renderer/features/shell/host-banner'
+import { LaunchCover } from '@renderer/features/shell/launch-cover'
+import { useLaunchCoverShown } from '@renderer/features/shell/use-launch-cover'
+import { SplitDragProvider } from '@renderer/features/split/session-drag'
+import { MainArea } from '@renderer/features/shell/main-area'
+import {
+  CornerControls,
+  CornerDragHole,
+  DrawerDragHole,
+  PeekDragHole,
+  TitleBand,
+  TitleBandActions,
+} from '@renderer/features/shell/top-bar'
+import { NARROW_WINDOW_MAX_WIDTH } from '@renderer/features/shell/narrow'
+import { SIDEBAR_WIDTH_STORAGE_KEY, useToolbarStore } from '@renderer/features/shell/toolbar-model'
+import { useToolbarLayout } from '@renderer/features/shell/use-toolbar-layout'
+import { useSidebarPeek } from '@renderer/features/shell/sidebar-peek'
+import { useMobileHistory } from '@renderer/features/shell/use-mobile-history'
+import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
+import { QuitConfirm } from '@renderer/features/updates/quit-confirm'
+import { useCommandQuestion } from '@renderer/features/updates/command-confirm-model'
+import { useInstallWindow } from '@renderer/features/settings/harness-install'
+import { useAccountShell } from '@renderer/features/account/account-row'
+import { HostSwitcher } from '@renderer/features/account/host-switcher'
+import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
+import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
+import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
+import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-model'
+import { useCloseAllTerminalsQuestion } from '@renderer/features/terminal/close-all-terminals-model'
+import { useWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
+import { useWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
+import { AddApprovalDialog } from '@renderer/features/settings/add-approval-dialog'
+import { DiscoveryRequestDialog } from '@renderer/features/settings/discovery-request'
+import { useReportNotices } from '@renderer/features/report/report-notices'
+import { hasBand, isWeb } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import {
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  clampSidebarWidth,
+} from '@renderer/lib/toolbar-fold'
+import { onThemeStyleChange } from '@renderer/lib/theme-style'
+import { readJson, writeJson } from '@renderer/lib/storage'
+import { cn } from '@renderer/lib/utils'
+import { useArtifactsStore } from '@renderer/stores/artifacts'
+import { useGitStore } from '@renderer/stores/git'
+import { useOverlayPresence } from '@renderer/stores/overlays'
+import { useReportStore } from '@renderer/stores/report'
+import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
+import { useSharingStore } from '@renderer/stores/sharing'
+import { useSignInsStore } from '@renderer/stores/sign-ins'
+import { loadSiteIcons } from '@renderer/stores/site-icons'
+import { useThemesStore } from '@renderer/stores/themes'
+import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
+import { useUpdatesStore } from '@renderer/stores/updates'
+import { showSearch, useViewStore } from '@renderer/stores/view'
+import { usePathRequest } from '@renderer/web/host-path-request'
+import { useKeyboardShortcuts } from './shortcuts'
+import { useAttentionNotices } from './attention-notices'
+import { useActionLog, useAppCommands } from './commands'
+import { QuitHint } from './quit-hint'
+
+let settingsPageModule: Promise<typeof import('@renderer/features/settings/settings-page')> | null =
+  null
+function loadSettingsPage() {
+  if (!settingsPageModule) {
+    settingsPageModule = import('@renderer/features/settings/settings-page').catch((error) => {
+      settingsPageModule = null
+      throw error
+    })
+  }
+  return settingsPageModule
+}
+const SettingsPage = lazy(loadSettingsPage)
+// The picker for a folder or a program on a host reached over the channel, in place of a system
+// dialog; loaded once first asked for.
+const HostPathDialog = lazy(() => import('@renderer/web/host-path-dialog'))
+// The first run on a fresh install, over the whole window until it is done.
+const Onboarding = lazy(() => import('@renderer/features/onboarding/onboarding'))
+// What an install of a harness brings, shown before it runs; loaded once an Install first opens it.
+const InstallWindow = lazy(() => import('@renderer/features/settings/install-window'))
+// Global modals and drag overlays stay out of the startup bundle until first triggered.
+const UpdateDialog = lazy(() =>
+  import('@renderer/features/updates/update-dialog').then((m) => ({ default: m.UpdateDialog })),
+)
+const ReleaseNotesDialog = lazy(() =>
+  import('@renderer/features/updates/release-notes-dialog').then((m) => ({
+    default: m.ReleaseNotesDialog,
+  })),
+)
+const BrowserExtensionUpdateDialog = lazy(() =>
+  import('@renderer/features/updates/browser-extension-update-dialog').then((m) => ({
+    default: m.BrowserExtensionUpdateDialog,
+  })),
+)
+const CommandConfirmDialog = lazy(() =>
+  import('@renderer/features/updates/command-confirm').then((m) => ({
+    default: m.CommandConfirmDialog,
+  })),
+)
+const ArtifactDialogs = lazy(() =>
+  import('@renderer/features/artifacts/artifact-dialogs').then((m) => ({
+    default: m.ArtifactDialogs,
+  })),
+)
+const AutoPublishNotice = lazy(() =>
+  import('@renderer/features/artifacts/auto-publish-notice').then((m) => ({
+    default: m.AutoPublishNotice,
+  })),
+)
+const MediaViewer = lazy(() =>
+  import('@renderer/features/session/media/media-viewer').then((m) => ({ default: m.MediaViewer })),
+)
+const ShortcutsDialog = lazy(() =>
+  import('@renderer/features/shell/shortcuts-dialog').then((m) => ({
+    default: m.ShortcutsDialog,
+  })),
+)
+const SearchDialog = lazy(() =>
+  import('@renderer/features/search/search-dialog').then((m) => ({ default: m.SearchDialog })),
+)
+const ArchiveConfirmDialog = lazy(() =>
+  import('@renderer/features/sidebar/archive-confirm').then((m) => ({
+    default: m.ArchiveConfirmDialog,
+  })),
+)
+const CloseAllTerminalsDialog = lazy(() =>
+  import('@renderer/features/terminal/close-all-terminals').then((m) => ({
+    default: m.CloseAllTerminalsDialog,
+  })),
+)
+const RemoveWorktreeDialog = lazy(() =>
+  import('@renderer/features/worktrees/remove-worktree-dialog').then((m) => ({
+    default: m.RemoveWorktreeDialog,
+  })),
+)
+const WorktreeSettingsDialog = lazy(() =>
+  import('@renderer/features/worktrees/worktree-settings-dialog').then((m) => ({
+    default: m.WorktreeSettingsDialog,
+  })),
+)
+const ReportDialog = lazy(() =>
+  import('@renderer/features/report/report-dialog').then((m) => ({ default: m.ReportDialog })),
+)
+const SignInsDialog = lazy(() =>
+  import('@renderer/features/browser/sign-ins-dialog').then((m) => ({ default: m.SignInsDialog })),
+)
+const GitDialogsHost = lazy(() =>
+  import('@renderer/features/git/git-dialogs').then((m) => ({ default: m.GitDialogsHost })),
+)
+const BoardDragOverlay = lazy(() =>
+  import('@renderer/features/board/drag-overlay').then((m) => ({ default: m.BoardDragOverlay })),
+)
+const FileDragOverlay = lazy(() =>
+  import('@renderer/features/files/file-drag-overlay').then((m) => ({
+    default: m.FileDragOverlay,
+  })),
+)
+const ThemeFailureNotice = lazy(() =>
+  import('@renderer/features/marketplace/theme-failure-notice').then((m) => ({
+    default: m.ThemeFailureNotice,
+  })),
+)
+
+/** Latches true once active so lazy dialogs stay mounted through their close transitions. */
+function useMountedOnce(active: boolean): boolean {
+  const [mounted, setMounted] = useState(active)
+  if (active && !mounted) setMounted(true)
+  return mounted
+}
+
+export function App() {
+  const settingsOpen = useViewStore((s) => s.settings.open)
+  const launchCoverShown = useLaunchCoverShown()
+  // A browser shows another computer's host, whose own app ran its onboarding.
+  const onboarding = useSettingsStore((s) => !isWeb && s.loaded && !s.settings.onboarding.done)
+  const cloud = useSettingsStore((s) => s.settings.cloud.enabled)
+  // Keep elevated protected surfaces suppressed through each full-window cover's fade-out.
+  const [launchCoverExiting, setLaunchCoverExiting] = useState(false)
+  const [wasLaunchCoverShown, setWasLaunchCoverShown] = useState(launchCoverShown)
+  if (wasLaunchCoverShown !== launchCoverShown) {
+    setWasLaunchCoverShown(launchCoverShown)
+    setLaunchCoverExiting(wasLaunchCoverShown && !launchCoverShown)
+  }
+  // The window grows in under the onboarding as it leaves; a launch past it shows it at rest.
+  const [arriving, setArriving] = useState(false)
+  const [onboardingExiting, setOnboardingExiting] = useState(false)
+  const [wasOnboarding, setWasOnboarding] = useState(onboarding)
+  if (wasOnboarding !== onboarding) {
+    setWasOnboarding(onboarding)
+    setOnboardingExiting(wasOnboarding && !onboarding)
+    if (!onboarding && !prefersReducedMotion()) setArriving(true)
+  }
+  const handleLaunchCoverExitComplete = useCallback(() => setLaunchCoverExiting(false), [])
+  const handleOnboardingExitComplete = useCallback(() => setOnboardingExiting(false), [])
+  const shellInert = launchCoverShown || onboarding
+  const shellProtectedSuppressed =
+    launchCoverShown || launchCoverExiting || onboarding || onboardingExiting
+  // Settings and global modals stay mounted once loaded, so they close with their own exits.
+  const settingsLoaded = useMountedOnce(settingsOpen)
+  const pathPicker = useMountedOnce(usePathRequest((s) => s.asked !== null))
+  const installMounted = useInstallWindow((s) => s.mounted)
+  const updateDialogMounted = useMountedOnce(useUpdatesStore((s) => s.dialogOpen))
+  const releaseNotesMounted = useMountedOnce(useUpdatesStore((s) => s.releaseNotesTarget !== null))
+  const browserExtUpdateMounted = useMountedOnce(
+    useBrowserExtensionUpdatesStore((s) => !isWeb && s.dialogOpen),
+  )
+  const commandConfirmMounted = useMountedOnce(useCommandQuestion((s) => s.question !== null))
+  const artifactDialogsMounted = useMountedOnce(useArtifactsStore((s) => s.dialog !== null))
+  const autoPublishMounted = useMountedOnce(
+    useSharingStore((s) => cloud && s.status?.auto.notice === true),
+  )
+  const mediaViewerMounted = useMountedOnce(useViewerStore((s) => s.request !== null))
+  const shortcutsMounted = useMountedOnce(useViewStore((s) => s.shortcutsOpen))
+  const searchMounted = useMountedOnce(useViewStore((s) => s.searchOpen))
+  const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
+  const closeTerminalsMounted = useMountedOnce(
+    useCloseAllTerminalsQuestion((s) => s.question !== null),
+  )
+  const removeWorktreeMounted = useMountedOnce(useWorktreeRemoval((s) => s.question !== null))
+  const worktreeSettingsMounted = useMountedOnce(useWorktreeSettings((s) => s.shown !== null))
+  const reportDialogMounted = useMountedOnce(useReportStore((s) => s.dialog !== null))
+  const signInsMounted = useMountedOnce(useSignInsStore((s) => !isWeb && s.dialog !== null))
+  const gitDialogsMounted = useMountedOnce(useGitStore((s) => Object.keys(s.dialogs).length > 0))
+  const boardDragMounted = useMountedOnce(
+    useBoardStore((s) => s.desktopDrag !== null || s.mobileDrag !== null),
+  )
+  const fileDragMounted = useMountedOnce(
+    useFileDragStore((s) => s.dragging !== null || s.settling !== null),
+  )
+  const themeFailureMounted = useMountedOnce(useThemesStore((s) => s.state.failed !== null))
+  useEffect(loadSiteIcons, [])
+  // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
+  // without mounting the modal or injecting Settings stylesheets ahead of time.
+  useEffect(() => {
+    let idleId: number | undefined
+    const timer = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(
+          () => {
+            void loadSettingsPage().catch(() => {})
+          },
+          { timeout: 5000 },
+        )
+      } else {
+        void loadSettingsPage().catch(() => {})
+      }
+    }, 4000)
+    return () => {
+      window.clearTimeout(timer)
+      if (idleId !== undefined && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleId)
+      }
+    }
+  }, [])
+  useKeyboardShortcuts()
+  useAppCommands()
+  useAttentionNotices()
+  useActionLog()
+  useReportNotices()
+  useMobileHistory()
+
+  return (
+    <TooltipProvider delay={500}>
+      <div data-kettu-region="app" className="h-svh min-h-0 overflow-hidden">
+        <ThemeRegionBackground region="window" />
+        <div
+          inert={shellInert}
+          data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
+          className="relative flex h-full w-full flex-col"
+        >
+          <ThemeRecoveryBanner />
+          <div className="relative min-h-0 flex-1">
+            {/* The workbench stays in view under Settings, which opens over it. */}
+            <div
+              inert={settingsOpen}
+              data-arriving={arriving ? '' : undefined}
+              // The main area is the last to settle.
+              onAnimationEnd={(event) => {
+                if (event.animationName === 'kettu-arrive-main') setArriving(false)
+              }}
+              // Isolate the workbench's own stacking layers (such as corner controls raised over a
+              // narrow or peeking sidebar) beneath full-window overlays like Settings and dialogs.
+              className="absolute inset-0 isolate"
+            >
+              {/* One drag scope for the sidebar and the main area: a session's row drags into
+                  the split. */}
+              <SplitDragProvider>
+                <Workbench />
+              </SplitDragProvider>
+            </div>
+            {settingsLoaded && (
+              <Suspense fallback={null}>
+                <SettingsPage />
+              </Suspense>
+            )}
+          </div>
+        </div>
+        <AnimatePresence onExitComplete={handleOnboardingExitComplete}>
+          {onboarding && (
+            <Suspense key="onboarding" fallback={null}>
+              <Onboarding />
+            </Suspense>
+          )}
+        </AnimatePresence>
+        <LaunchCover onExitComplete={handleLaunchCoverExitComplete} />
+        <QuitConfirm />
+        {updateDialogMounted && (
+          <Suspense fallback={null}>
+            <UpdateDialog />
+          </Suspense>
+        )}
+        {releaseNotesMounted && (
+          <Suspense fallback={null}>
+            <ReleaseNotesDialog />
+          </Suspense>
+        )}
+        {!isWeb && browserExtUpdateMounted && (
+          <Suspense fallback={null}>
+            <BrowserExtensionUpdateDialog />
+          </Suspense>
+        )}
+        {commandConfirmMounted && (
+          <Suspense fallback={null}>
+            <CommandConfirmDialog />
+          </Suspense>
+        )}
+        {installMounted && (
+          <Suspense fallback={null}>
+            <InstallWindow />
+          </Suspense>
+        )}
+        {!isWeb && <DebugRestartDialog />}
+        {artifactDialogsMounted && (
+          <Suspense fallback={null}>
+            <ArtifactDialogs />
+          </Suspense>
+        )}
+        <ArtifactConsentDialog />
+        {cloud && autoPublishMounted && (
+          <Suspense fallback={null}>
+            <AutoPublishNotice />
+          </Suspense>
+        )}
+        {mediaViewerMounted && (
+          <Suspense fallback={null}>
+            <MediaViewer />
+          </Suspense>
+        )}
+        {shortcutsMounted && (
+          <Suspense fallback={null}>
+            <ShortcutsDialog />
+          </Suspense>
+        )}
+        {searchMounted && (
+          <Suspense fallback={null}>
+            <SearchDialog />
+          </Suspense>
+        )}
+        {archiveConfirmMounted && (
+          <Suspense fallback={null}>
+            <ArchiveConfirmDialog />
+          </Suspense>
+        )}
+        {closeTerminalsMounted && (
+          <Suspense fallback={null}>
+            <CloseAllTerminalsDialog />
+          </Suspense>
+        )}
+        {removeWorktreeMounted && (
+          <Suspense fallback={null}>
+            <RemoveWorktreeDialog />
+          </Suspense>
+        )}
+        {worktreeSettingsMounted && (
+          <Suspense fallback={null}>
+            <WorktreeSettingsDialog />
+          </Suspense>
+        )}
+        {reportDialogMounted && (
+          <Suspense fallback={null}>
+            <ReportDialog />
+          </Suspense>
+        )}
+        {/* Kettu's browser, which sign-ins are brought into, runs in the desktop app alone. */}
+        {!isWeb && signInsMounted && (
+          <Suspense fallback={null}>
+            <SignInsDialog />
+          </Suspense>
+        )}
+        {/* Mount unconditionally so local-mode own-relay account-free discovery prompts work too. */}
+        <DiscoveryRequestDialog />
+        {!isWeb && <AddApprovalDialog />}
+        {pathPicker && (
+          <Suspense fallback={null}>
+            <HostPathDialog />
+          </Suspense>
+        )}
+        {gitDialogsMounted && (
+          <Suspense fallback={null}>
+            <GitDialogsHost />
+          </Suspense>
+        )}
+        <LinkConfirmHost />
+        {boardDragMounted && (
+          <Suspense fallback={null}>
+            <BoardDragOverlay />
+          </Suspense>
+        )}
+        {fileDragMounted && (
+          <Suspense fallback={null}>
+            <FileDragOverlay />
+          </Suspense>
+        )}
+        <TransferTray />
+        {themeFailureMounted && (
+          <div
+            inert={shellInert}
+            data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
+          >
+            <Suspense fallback={null}>
+              <ThemeFailureNotice />
+            </Suspense>
+          </div>
+        )}
+        <Toaster />
+        <QuitHint />
+        {/* Mounted after Workbench and LaunchCover so Electron's document-order drag regions
+            (TitleBand, TopBar, LaunchCover) never override the banner's no-drag hit area. */}
+        <HostBanner />
+      </div>
+    </TooltipProvider>
+  )
+}
+
+// The sidebar's width as last set, kept across launches.
+const SIDEBAR_WIDTH = SIDEBAR_WIDTH_STORAGE_KEY
+
+// Made once, so the frame's renders for its own props pass over them; each follows its stores.
+const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions />
+const HOST_SWITCHER = <HostSwitcher />
+const SIDEBAR_LIST = <SidebarList />
+const SIDEBAR_NOTICES = <SidebarNotices />
+const CORNER = <CornerControls />
+
+/**
+ * The window: App Shell's frame with Kettu's sidebar, the corner's toggle, Back and Forward, and
+ * the main area's sheets on the desk.
+ */
+function Workbench() {
+  const { t } = useTranslation('sidebar')
+  const searchKey = useFormattedShortcut('searchSessions')
+  const collapsed = useViewStore((s) => s.sidebarCollapsed)
+  const drawer = useViewStore((s) => s.sidebarDrawer)
+  const nav = useSidebarNav()
+  const account = useAccountShell()
+  const peek = useViewStore((s) => s.sidebarPeek)
+  const frame = useRef<HTMLDivElement>(null)
+  useSidebarPeek(frame)
+  useToolbarLayout(frame)
+  useMobilePanelSwipe(frame)
+  // Desktop narrow drawer suspends window drag regions and freezes native browser views under it.
+  useOverlayPresence(!isWeb && drawer, { dismissible: true })
+  const [initial] = useState(() => clampSidebarWidth(readJson(SIDEBAR_WIDTH, 0)))
+  const save = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(save.current), [])
+  // Opening a place, Settings or Search from the drawer puts the drawer away, as App Shell's own
+  // nav does.
+  useEffect(
+    () =>
+      useViewStore.subscribe((state, previous) => {
+        if (!state.sidebarDrawer) return
+        if (
+          state.main !== previous.main ||
+          (state.settings.open && !previous.settings.open) ||
+          (state.searchOpen && !previous.searchOpen)
+        )
+          useViewStore.setState({ sidebarDrawer: false })
+      }),
+    [],
+  )
+  return (
+    <div ref={frame} data-kettu-region="workbench" className="relative h-full">
+      <TitleBand />
+      <AppShell
+        className={cn(
+          'kettu-frame',
+          hasBand && 'kettu-band',
+          peek === 'closing' && 'kettu-peek-out',
+        )}
+        chrome="mac"
+        lights={false}
+        workspacePlacement="none"
+        header={false}
+        sideCards={false}
+        {...nav}
+        {...account}
+        list={SIDEBAR_LIST}
+        footCards={SIDEBAR_NOTICES}
+        sidebarActions={SIDEBAR_HEAD_ACTIONS}
+        switcher={HOST_SWITCHER}
+        onSearch={() => showSearch(true)}
+        collapsed={collapsed}
+        onCollapsedChange={(next) => useViewStore.setState({ sidebarCollapsed: next })}
+        drawer={drawer}
+        onDrawerChange={(open) => useViewStore.setState({ sidebarDrawer: open })}
+        peek={peek !== null}
+        peekClosing={peek === 'closing'}
+        sidebarWidth={{
+          default: SIDEBAR_WIDTH_DEFAULT,
+          min: SIDEBAR_WIDTH_MIN,
+          max: SIDEBAR_WIDTH_MAX,
+          initial,
+        }}
+        onSidebarWidthChange={(width) => {
+          useToolbarStore.setState({ sidebarWidth: Math.round(width) })
+          clearTimeout(save.current)
+          save.current = setTimeout(() => writeJson(SIDEBAR_WIDTH, width), 300)
+        }}
+        corner={CORNER}
+        labels={{
+          search: t('nav.searchField'),
+          searchKey,
+          menu: t('nav.label'),
+          resize: t('nav.resize'),
+          account: t('account.signedOut'),
+          openSidebar: t('nav.openSidebar'),
+        }}
+      >
+        {MAIN_FRAME}
+      </AppShell>
+      <CornerDragHole />
+      <TitleBandActions />
+      {!isWeb && drawer && <DrawerDragHole />}
+      {peek && <PeekDragHole />}
+    </div>
+  )
+}
+
+/**
+ * The main area. A toggle slides the sidebar: the content takes its final width at once, held to
+ * the right edge, so the thread lays out once while the frame's columns move around it. The frame
+ * cuts the sheets to its shape and a wing of sheet fills it while it is wider than they are, so
+ * the sheet's edge follows the slide.
+ */
+function MainFrame() {
+  const collapsed = useViewStore((s) => s.sidebarCollapsed)
+  const frame = useRef<HTMLDivElement>(null)
+  const content = useRef<HTMLDivElement>(null)
+  const wing = useRef<HTMLSpanElement>(null)
+  const was = useRef(collapsed)
+  // The frame's width as last laid out. The frame does not change width on a toggle, so reading it
+  // here keeps the toggle from forcing a layout of the whole window inside the click.
+  const appWidth = useRef(0)
+  // Cached layout values that do not depend on sidebarCollapsed, refreshed on resize and
+  // appearance/theme changes so toggling avoids forcing a synchronous style recalc.
+  const slideMetrics = useRef<{
+    frameGap: number
+    paddingRight: number
+    radius: number
+    customSideCol: boolean
+  } | null>(null)
+  useToastArea('main', content)
+
+  useLayoutEffect(() => {
+    const box = frame.current
+    const app = box?.closest<HTMLElement>('.ui-as-app')
+    const main = box?.parentElement
+    if (!box || !app || !main) return
+
+    const readMetrics = (): void => {
+      const frameGap = parseFloat(getComputedStyle(app).getPropertyValue('--frame-gap'))
+      const paddingRight = parseFloat(getComputedStyle(main).paddingRight)
+      const radius = parseFloat(getComputedStyle(box).borderTopLeftRadius)
+      if (
+        !Number.isFinite(frameGap) ||
+        !Number.isFinite(paddingRight) ||
+        !Number.isFinite(radius)
+      ) {
+        return
+      }
+      const customCss =
+        document.querySelector('style[data-kettu-theme-style="custom"]')?.textContent ?? ''
+      slideMetrics.current = {
+        frameGap,
+        paddingRight,
+        radius,
+        customSideCol: customCss.includes('--side-col'),
+      }
+    }
+
+    let refreshFrame = 0
+    const invalidateMetrics = (): void => {
+      slideMetrics.current = null
+      cancelAnimationFrame(refreshFrame)
+      refreshFrame = requestAnimationFrame(() => {
+        refreshFrame = 0
+        readMetrics()
+      })
+    }
+
+    const observer = new ResizeObserver(([entry]) => {
+      const size = entry?.borderBoxSize[0]?.inlineSize
+      if (size !== undefined) appWidth.current = Math.round(size)
+      readMetrics()
+    })
+    observer.observe(app)
+
+    const unsubThemeStyle = onThemeStyleChange(invalidateMetrics)
+    const unsubSettings = useSettingsStore.subscribe((state, prev) => {
+      if (state.settings.appearance !== prev.settings.appearance) invalidateMetrics()
+    })
+    const rootObserver = new MutationObserver(invalidateMetrics)
+    rootObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-installed-theme'],
+    })
+
+    return () => {
+      cancelAnimationFrame(refreshFrame)
+      observer.disconnect()
+      unsubThemeStyle()
+      unsubSettings()
+      rootObserver.disconnect()
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    if (was.current === collapsed) return
+    was.current = collapsed
+    const box = frame.current
+    const inner = content.current
+    const app = box?.closest<HTMLElement>('.ui-as-app')
+    const main = box?.parentElement
+    // A narrow window's sidebar is a drawer over the page, which does not move.
+    if (!box || !inner || !wing.current || !app || !main || prefersReducedMotion()) return
+    const appW = appWidth.current || app.clientWidth
+    if (appW <= NARROW_FRAME) return
+    const cached = slideMetrics.current
+    // The first column's width it glides to: the sidebar's, or the desk's gap once collapsed.
+    let side: number
+    if (cached && !cached.customSideCol) {
+      if (collapsed || app.hasAttribute('data-peek')) {
+        side = cached.frameGap
+      } else {
+        const inlineSide = parseFloat(app.style.getPropertyValue('--side-w'))
+        side = Number.isFinite(inlineSide) ? inlineSide : SIDEBAR_WIDTH_DEFAULT
+      }
+    } else {
+      const rawSide = parseFloat(getComputedStyle(app).getPropertyValue('--side-col'))
+      side = Number.isFinite(rawSide)
+        ? rawSide
+        : (app.querySelector<HTMLElement>(':scope > .ui-as-side')?.offsetWidth ?? 0)
+    }
+    const paddingRight = cached
+      ? cached.paddingRight
+      : parseFloat(getComputedStyle(main).paddingRight)
+    const radius = cached ? cached.radius : parseFloat(getComputedStyle(box).borderTopLeftRadius)
+    const width = appW - side - paddingRight
+    inner.style.width = `${width}px`
+    // Over the sheets' rounded left edge, so the two meet as one sheet.
+    wing.current.style.right = `${width - radius}px`
+    box.dataset.sliding = ''
+    const end = () => {
+      inner.style.width = ''
+      wing.current?.style.removeProperty('right')
+      delete box.dataset.sliding
+      app.removeEventListener('transitionend', onEnd)
+      clearTimeout(timer)
+    }
+    const onEnd = (event: TransitionEvent) => {
+      if (event.target === app && event.propertyName === 'grid-template-columns') end()
+    }
+    app.addEventListener('transitionend', onEnd)
+    // The columns' glide lasts 420 ms; a slide that never reports its end still ends.
+    const timer = setTimeout(end, 700)
+    return end
+  }, [collapsed])
+
+  return (
+    <div
+      ref={frame}
+      data-kettu-region="main"
+      className="kettu-slide relative flex h-full justify-end rounded-card"
+    >
+      <div ref={content} className="isolate h-full w-full min-w-0 shrink-0">
+        {MAIN_AREA}
+      </div>
+      <span ref={wing} aria-hidden className="kettu-slide__wing" />
+    </div>
+  )
+}
+
+// App Shell's own width for a narrow window (< 760px), where the sidebar becomes a drawer.
+const NARROW_FRAME = NARROW_WINDOW_MAX_WIDTH
+
+// Made once, so a toggle that renders the frame passes over the main area, which follows its stores.
+const MAIN_AREA = <MainArea />
+const MAIN_FRAME = <MainFrame />

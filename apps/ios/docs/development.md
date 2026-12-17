@@ -1,0 +1,120 @@
+# Development
+
+How to build, test and ship the app: `YuyuCode.xcodeproj`, the app in `YuyuCode`, its extensions `YuyuWidgets`, `YuyuShare` and `YuyuNotifications`, and `Packages/YuyuKit`. What the app does is in the [README](../README.md). Run these commands from `apps/ios`.
+
+## Building
+
+Xcode 26 or later, for iOS 18 or later (with native Liquid Glass on iOS 26+ and frosted fallbacks on iOS 18).
+
+- Open `YuyuCode.xcodeproj` and run the `YuyuCode` scheme on an iPhone or iPad simulator; a host is added by pairing (below).
+- `swift test --package-path Packages/YuyuKit` runs the core tests, and only the core gets tests: the Noise handshakes against the hosts' test vectors, the channel and pairing codes against what the hosts' own code wrote, the relay's ids, messages and refusals against the hosts' relay vectors, the notifications' envelopes, signatures and contents against the hosts' push vectors, `RemoteChannel`, pairing included, the host's signing key kept from its notifications state, its moves to a clearly faster path and the relay standby that takes the session over, against a host in the same process, directly and through relays in the same process, the ranking of a host's paths by their round trips and recent failures, the Yuyu Code account's sign-in, PKCE, token refresh, keychain item, list of signed-in clients and relay token against an account service in the same process, the relay's signed region list, certificate pins, the ranking of a host's regions by the whole path and the daily round trip report against the hosts' relay vectors, the owner's host-level requests and their results in the shapes the hosts read and write them, the known hosts, the thread state, and the mobile devices' events and flow control, with their H.264 and HEVC records and frames as VideoToolbox's own encoders write them.
+- `tools/bench.sh` runs the session benches on a simulator; [Performance](performance.md) says what they measure, with the signposts, the MetricKit reports and the baseline.
+- `swift format -i -r YuyuCode YuyuWidgets YuyuShare YuyuNotifications Packages/YuyuKit` formats the code; run it before a commit, since CI does not check formatting. Run core tests and a simulator build locally.
+- The app embeds three extensions: `YuyuWidgets`, the plan limit widgets for the Home Screen and the Lock Screen and the Live Activity of the requests that wait, `YuyuShare`, the share extension, and `YuyuNotifications`, the notification service extension that opens what hosts send. They share the App Group `group.com.anzhiyu.yuyucode.ios` with the app, and the widgets and the notification extension share its keychain group, `$(AppIdentifierPrefix)com.anzhiyu.yuyucode.ios`, where they read the device key the app made; the app has the Push Notifications capability too, and Associated Domains for `applinks:code.anzhiyu.com` (below). A signed build needs a team that can register all of these; automatic signing does, adding Associated Domains to the App ID the first time, with the team given on the command line (`DEVELOPMENT_TEAM=…`) or in Xcode, never committed. A few files in `YuyuCode/Theme` are members of the extensions too.
+
+The app is SwiftUI. `Packages/YuyuKit` holds what does not draw: the session model and its patches, the typed host client over the `HostChannel` interface, the owner's host-level calls among it (settings, remote access and devices, updates, problem reports), `RemoteChannel`, which pairs with a host from its code and reaches it over its direct addresses and through the Yuyu Code relay with the hosts' encrypted channel (`Remote/`), the Yuyu Code account, which signs in through the website, keeps its refresh token in the keychain and lists and signs out the account's clients (`Account/`), the notifications hosts seal to this device and the Live Activity's attributes (`Push/`), and what the app and its extensions pass through the App Group's container (`AppGroup/`): the widgets' snapshot of plan limits, the share extension's choices, the shares waiting for a draft, and the hosts' signing keys, which the extensions check notifications with. The app writes all but the shares as its hosts change, and the extensions never reach a host.
+
+## Shared parts
+
+Every screen draws with the same parts, which take the desktop's values; a screen keeps no colors, sizes or controls of its own.
+
+- `YuyuCode/Theme`: `Palette`, the color tokens for light and dark, named as the desktop names them (`app`, `desk`, `card`, `subtle`, `ink`, `ink2`, `ink3`, `faint`, `line`, `control`, `primaryBg`, `fox`, `att`, `success`, `warning`, `danger`, the limit, chart and GitHub colors and the rest); `Typography`, the type scale, all of it following Dynamic Type; `Shadows`, the hairline rings and lifts of cards, controls and popovers; `Icons.xcassets`, the icons, always drawn with `Image(icon:)` from `IconImage.swift` (below).
+- `YuyuCode/Common/Controls.swift`: `YuyuButtonStyle` with its kinds (`.primary` the blue tint, `.secondary`, `.danger`, `.ghost`, `.quiet`, and `.ink` only for Stop and the first run's Continue) and sizes, `GlassButton`, `AccountAvatar`, `SendButton`. `SoftSwitch.swift` is the switch, the default toggle style.
+- `YuyuCode/Common/KitParts.swift`: `Pill`, `KindTag`, `FilterChip`, `Tile`, `Segmented`, `Banner`, `kitCard`, `TabHello`, `SearchField`.
+- `YuyuCode/Common/StatusMarks.swift`, also a member of the widgets: one drawing per state, `ProgressRing`, `LimitRing` and `PlanRings`, `PlanProgressRing`, `ContextPie`, `WaitDot`, `DoneCheck`, `CountBadge`, `UnreadDot`; the nine-dot matrix is `DotMatrix`, the Workflow ring `TaskRing`, a computer's connection `ConnectionMark`.
+- `YuyuCode/Common/ListParts.swift` and `FormParts.swift`: rows, section titles, the white card with its hairline and the form pages; `Compat.swift` iOS 26 / iOS 18 compatibility wrappers for Liquid Glass, navigation subtitles, toolbar spacers and safe-area bars; `MenuCard.swift` the menus on glass; `SheetParts.swift` sheet headers, footers and the answer dock; `ToastView.swift` the toast.
+- `YuyuCode/Main/TabTopBar.swift`: the four tabs' top bar, with the account, the computer scope and the tab's actions; `ComputerPicker.swift` is the scope's sheet, opened by a tap, and its system menu, opened by a long press.
+
+A Debug build launched with `-KettuGallery YES` (`xcrun simctl launch <simulator> com.anzhiyu.yuyucode.ios -KettuGallery YES`) opens a page of every part instead of the app, to compare with the design; it is not in a Release build.
+
+## Icons
+
+The icons are the desktop's set, Hugeicons, drawn at the desktop's 1.8 stroke and kept as custom SF Symbols in `YuyuCode/Theme/Icons.xcassets`, so they take a color, follow the text size and work in the extensions too. Draw one with `Image(icon: .name)` (`YuyuCode/Theme/IconImage.swift`), never `Image(.name)`: it is hidden from VoiceOver, which would otherwise read the asset's name, so a button whose label is only an icon needs `.accessibilityLabel`, and an icon that means something on its own takes `Image(icon: .name, label: Text("…"))`. In a `Label` with a title, `Label("…", image: .name)` is fine; in a system menu, which tints template images with the accent, `Image(icon: .name, tint:)` and `Image(host:tint:)` draw in one fixed color; only what belongs to the system, such as Face ID or the status bar, stays an SF Symbol. To add one, put `"name": "HugeiconsExportName"` in `tools/icons/icons.json` (or `{ "icon": "…", "fill": true }` for a filled one) and write the catalog again from the Yuyu Code repository with desktop dependencies installed:
+
+```sh
+node tools/icons/generate.mjs ../..
+```
+
+It writes every symbol at the small, medium and large scales, the names `Image(icon:)` looks them up by, `YuyuCode/Theme/IconNames.swift`, and the gallery's list of icons, `YuyuCode/Common/KitGalleryIcons.swift`.
+
+## Agent marks
+
+`AgentMark` draws each harness's mark as the desktop does, from `YuyuCode/Theme/AgentMarkArt.swift`: every mark of the desktop's set, in full color and in one color, as layers of SVG path data with their transforms, colors, gradients, strokes, blur and clip, each with the source and license of its artwork. A harness the desktop has no mark for shows its initial on a tile. After the desktop adds or changes a mark, write the file again from the Yuyu Code repository with desktop dependencies installed:
+
+```sh
+node tools/agent-marks/generate.mjs ../..
+```
+
+It renders each mark's component, takes the brand colors from the desktop's tokens in light and dark, turns any text into outlines with the Mac's fonts (`tools/agent-marks/text.swift`) and formats the file. The gallery (`-KettuGallery YES`) shows every mark.
+
+## Notifications
+
+From protocol 4 a host whose welcome offers `push` takes this device's APNs token, its Live Activity tokens and its choices over the channel, with `notifications.get` and `notifications.set`, and posts each notification to the project's push gateway sealed to the device's key and signed with its own. The app sends its token with each host's choices on every connection, the sandbox's for a build signed for development and production's for one signed for distribution, as the embedded provisioning profile says; `YuyuNotifications` opens each envelope with the device key and shows the host's title and body, or the fallback text the push names (`push.fallback.title`, `push.fallback.body`, and for a Live Activity `push.activity.title`, `push.activity.body`, all in the app's string catalog). Answers from a notification run in the app in the background, on a connection of its own.
+
+The simulator gets a real sandbox token, but Apple delivers to it only pushes signed with the project's key, so test with simulated pushes, built as the gateway builds them from a host's request, and `xcrun simctl push <simulator> com.anzhiyu.yuyucode.ios <payload.json>`. Simulated pushes skip the notification service extension, so a notification shows the fallback text unless its payload is what the extension would have shown, and `simctl` refuses Live Activity pushes, whose views show only once the app starts an activity itself.
+
+## Pairing links
+
+A pairing link, `https://code.anzhiyu.com/pair#…`, opens the app on an iPhone that has it, as a universal link: the app is associated with `code.anzhiyu.com`, and the website serves `/.well-known/apple-app-site-association` there naming the app's team and bundle id and the `/pair` path. From the welcome page or the tabs, the app opens the same review for universal links and `yuyu://pairing#…`, after Face ID when locked. A full code is decoded locally. A short code requires **Look up online** first. In both cases the user must review the addresses and tap **Pair** before any connection. Cancelling or replacing the link discards that decision. Scanning and pasting are still direct actions. Apple reads the website's file through its CDN when the app is installed, so a build signed by a team other than the one the file names opens the links in Safari, which goes on to the hosted web client's pairing page. The simulator does the same without a live association, so it pairs by pasting the link.
+
+## Pairing a simulator with a host
+
+The simulator has no camera, so it pairs from the code's link:
+
+1. On the host, turn on remote access: in the desktop app, **Settings › Remote access**, then **Add device**, and **Copy** the link; with the daemon, `yuyu pair --link` prints it.
+2. Put the link on the simulator's clipboard: `xcrun simctl pbcopy booted <<< 'https://code.anzhiyu.com/pair#…'`.
+3. In the app, tap **Connect on this network only** on the welcome page, or **Add a computer** in Settings, then **Paste**, and confirm on the host.
+
+Or hand the app the code itself: `xcrun simctl openurl booted 'yuyu://pairing#…'`, with what follows `#` in the link; iOS asks before it opens the app.
+
+The simulator shares the Mac's network, so a host on the same Mac is reached at the addresses its code carries. A system proxy on the Mac takes the app's connections too, so a host it cannot reach needs to be among the proxy's exceptions.
+
+Build it signed, as a run from Xcode is (signed to run locally), or on the command line with `CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=`: a build with `CODE_SIGNING_ALLOWED=NO` has none of the app's entitlements, so it has no App Group container and no shared keychain group.
+
+## Signing in and the relay against local services
+
+A Debug build reaches the account service and the relay named by a launch argument or the environment instead of the project's: `-KettuAccountURL http://localhost:<port>` (or `KETTU_ACCOUNT_URL`), the origin that serves `/signin/app/` and `/api/`, and `-KettuRelayURL http://localhost:<port>` (or `KETTU_RELAY_URL`), the main relay. A local relay signs its region list with a key of its own, which the app takes from `-KettuRegionKeys <id>=<base64url public key>` (or `KETTU_REGION_KEYS`), only when the relay is not the project's. Start your local services (such as a local [`KettuAI/relay`](https://github.com/KettuAI/relay) instance), then launch with `xcrun simctl launch <simulator> com.anzhiyu.yuyucode.ios -KettuAccountURL … -KettuRelayURL … -KettuRegionKeys …`. A Release build always uses the project's services.
+
+## Channel fixtures
+
+`Packages/YuyuKit/Tests/YuyuKitTests/Resources/channel-fixtures.json` holds frames and the IK and IKpsk1 handshakes written by the hosts' own code, `pairing-codes.json` the pairing codes their `encodePairing` writes, with and without relays, and texts their `decodePairing` refuses, `discovery-vectors.json` the handshake, commitment and confirmation codes of the hosts' pairing within one account, `relay-vectors.json` and `push-vectors.json` are copies of the hosts' relay and push vectors, and `noise-vectors.json` is the hosts' copy of cacophony's test vectors. After the hosts' channel, pairing codes, pairing within one account, relay or push vectors change, write the fixtures again from a checkout of the public repository, with Node.js 24 or later:
+
+```sh
+node --experimental-transform-types --import ./tools/channel-fixtures/register.mjs \
+  tools/channel-fixtures/generate.mjs ../..
+```
+
+## Page runtime
+
+`YuyuCode/Resources/page-runtime.js` is the hosts' artifact page runtime, which gives a page `kettu.use`, bundled into one script that the app puts first in each HTML file of an artifact it serves. Its first line names the commit it was built from. After the hosts' runtime changes, build it again from the Yuyu Code repository with desktop dependencies installed:
+
+```sh
+node tools/page-runtime/generate.mjs ../..
+```
+
+## Uploading to TestFlight
+
+A build goes to TestFlight only when the maintainer says so. It needs the app's record in App Store Connect for `com.anzhiyu.yuyucode.ios`, and Xcode signed in with an account of the team that may upload builds (App Manager or Admin).
+
+```sh
+xcodebuild -project YuyuCode.xcodeproj -scheme YuyuCode -configuration Release \
+  -destination 'generic/platform=iOS' -archivePath build/YuyuCode.xcarchive \
+  -allowProvisioningUpdates DEVELOPMENT_TEAM=<team id> archive
+xcodebuild -exportArchive -archivePath build/YuyuCode.xcarchive -exportPath build/export \
+  -exportOptionsPlist tools/ExportOptions.plist -allowProvisioningUpdates
+```
+
+- The export signs the archive for distribution, creating the Apple Distribution certificate and the App Store profiles the first time, and uploads it.
+- The project keeps build number 1: the export (`manageAppVersionAndBuildNumber`) numbers the uploaded build past the last one App Store Connect has, so an upload changes nothing in the project. `MARKETING_VERSION` is the release's version.
+- The app target sets `INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO`, so App Store Connect does not ask about export compliance for each build: the channel's encryption is CryptoKit's alone (Curve25519, AES-GCM and SHA-256), which needs no documentation. Revisit it if the app ever carries cryptography of its own.
+- App Store Connect refuses a build whose binaries use a required-reason API (user defaults, file timestamps, system boot time, disk space, active keyboards) that their bundle's `PrivacyInfo.xcprivacy` leaves out. The app and each extension carry their own; when code starts using one of these APIs, declare it in the manifest of every bundle whose binary uses it, YuyuKit's code included.
+
+Then send the build to the public group, which waits until App Store Connect has processed it, sets its What to Test, adds it to the group and submits it for Beta App Review:
+
+```sh
+node tools/testflight.mjs --notes en-US=<file> --notes zh-Hans=<file>
+```
+
+- It signs in with an App Store Connect API key, the newest key file in `~/.appstoreconnect/private_keys`. An individual key (Generate API Key on your profile in App Store Connect, saved as `ApiKey_<key id>.p8`) needs nothing else; a team key (`AuthKey_<key id>.p8`) also needs `ASC_ISSUER_ID`.
+- It takes the newest build of the project's `MARKETING_VERSION` that the group does not have yet; `--build`, `--version` and `--group` pick another, and `--dry-run` only reports what it would change.
+- A build of a version Beta App Review approved reaches testers within minutes; the first build of a new version waits for the review.

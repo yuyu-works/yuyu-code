@@ -1,0 +1,1036 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
+import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
+import { Answers } from './answers'
+import { Instance, Link, type Sharing } from './engine'
+import {
+  LEGACY_VERSION,
+  META_CAPABILITIES,
+  META_CLIENT,
+  META_LOG_LEVEL,
+  META_VERSION,
+  MODERN_VERSION,
+  type Message,
+  type Request,
+} from './jsonrpc'
+
+type Handler = (message: Message, server: FakeServer) => void
+
+/** The server end: what the instance sent, and a handler that answers it. */
+class FakeServer implements Transport {
+  onclose?: () => void
+  onerror?: (error: Error) => void
+  onmessage?: (message: JSONRPCMessage) => void
+  readonly seen: Message[] = []
+  readonly protocolVersions: string[] = []
+  closed = false
+  constructor(private readonly handler: Handler) {}
+  async start(): Promise<void> {}
+  setProtocolVersion(version: string): void {
+    this.protocolVersions.push(version)
+  }
+  async send(message: JSONRPCMessage): Promise<void> {
+    this.seen.push(message as Message)
+    queueMicrotask(() => this.handler(message as Message, this))
+  }
+  emit(message: Message): void {
+    this.onmessage?.(message as JSONRPCMessage)
+  }
+  async close(): Promise<void> {
+    this.closed = true
+    this.onclose?.()
+  }
+  requests(method: string): Request[] {
+    return this.seen.filter((m): m is Request => 'method' in m && m.method === method && 'id' in m)
+  }
+}
+
+/** The agent end: what it was sent. */
+class FakeClient implements Transport {
+  onclose?: () => void
+  onerror?: (error: Error) => void
+  onmessage?: (message: JSONRPCMessage) => void
+  readonly got: Message[] = []
+  async start(): Promise<void> {}
+  async send(message: JSONRPCMessage): Promise<void> {
+    this.got.push(message as Message)
+  }
+  async close(): Promise<void> {}
+  deliver(message: Message): void {
+    this.onmessage?.(message as JSONRPCMessage)
+  }
+  answer(id: string | number): Message | undefined {
+    return this.got.find((m) => 'id' in m && m.id === id && !('method' in m))
+  }
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5))
+
+/** A server of the old protocol: initialize, tools, and whatever `extra` answers. */
+function legacyServer(extra?: (message: Message, server: FakeServer) => boolean): Handler {
+  return (message, server) => {
+    if (extra?.(message, server)) return
+    if (!('id' in message) || !('method' in message)) return
+    const reply = (result: Record<string, unknown>) =>
+      server.emit({ jsonrpc: '2.0', id: message.id, result })
+    switch (message.method) {
+      case 'initialize':
+        return reply({
+          protocolVersion: '2025-06-18',
+          capabilities: { tools: { listChanged: true } },
+          serverInfo: { name: 'fake', version: '1' },
+        })
+      case 'tools/list':
+        return reply({ tools: [{ name: 'live', inputSchema: { type: 'object' } }] })
+      case 'tools/call':
+        return reply({
+          content: [{ type: 'text', text: `called ${String(message.params?.name)}` }],
+        })
+      default:
+        server.emit({
+          jsonrpc: '2.0',
+          id: message.id,
+          error: { code: -32601, message: 'Method not found' },
+        })
+    }
+  }
+}
+
+const SPEC = 'a'.repeat(32)
+const instances: Instance[] = []
+afterEach(async () => {
+  await Promise.all(instances.splice(0).map((instance) => instance.stop('removed')))
+  vi.useRealTimers()
+})
+
+function setup(options: {
+  handler: Handler
+  sharing?: Sharing
+  answers?: Answers
+  idleMs?: number | null
+  startMs?: number
+  stderr?: string
+  log?: (level: 'info' | 'warn' | 'error', message: string) => void
+}) {
+  const answers = options.answers ?? new Answers(null)
+  const opened: FakeServer[] = []
+  const instance = new Instance({
+    serverId: 'srv',
+    serverName: 'fake',
+    spec: SPEC,
+    sharing: options.sharing ?? 'session',
+    lazy: true,
+    idleMs: options.idleMs ?? null,
+    startMs: options.startMs ?? 2000,
+    open: async () => {
+      const server = new FakeServer(options.handler)
+      opened.push(server)
+      return { transport: server, stderr: () => options.stderr ?? '' }
+    },
+    answers,
+    client: { name: 'kettu', version: '0.0.0' },
+    log: options.log ?? (() => {}),
+    ended: () => {},
+  })
+  instances.push(instance)
+  const link = () => {
+    const client = new FakeClient()
+    return { client, link: new Link(instance, client, () => {}) }
+  }
+  return { instance, opened, answers, link }
+}
+
+const initialize = (id: number | string = 1): Message => ({
+  jsonrpc: '2.0',
+  id,
+  method: 'initialize',
+  params: {
+    protocolVersion: '2025-11-25',
+    capabilities: { elicitation: {} },
+    clientInfo: { name: 'claude-code', version: '2.1' },
+  },
+})
+const call = (
+  id: number | string,
+  name = 'live',
+  extra: Record<string, unknown> = {},
+): Message => ({
+  jsonrpc: '2.0',
+  id,
+  method: 'tools/call',
+  params: { name, arguments: {}, ...extra },
+})
+
+describe('a command that waits for its first call', () => {
+  it('opens and lists from its last answers, and starts only for a real call', async () => {
+    const answers = new Answers(null)
+    answers.opened('srv', SPEC, 'legacy', {
+      protocolVersion: '2025-06-18',
+      capabilities: { tools: {} },
+      serverInfo: { name: 'fake', version: '1' },
+    })
+    answers.listed('srv', SPEC, 'tools/list', { tools: [{ name: 'kept' }] })
+    const { opened, link } = setup({ handler: legacyServer(), answers })
+    const { client } = link()
+    client.deliver(initialize())
+    client.deliver({ jsonrpc: '2.0', method: 'notifications/initialized' })
+    client.deliver({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+    await settle()
+    expect(opened).toHaveLength(0)
+    expect(client.answer(1)).toMatchObject({ result: { protocolVersion: '2025-06-18' } })
+    expect(client.answer(2)).toMatchObject({ result: { tools: [{ name: 'kept' }] } })
+    client.deliver(call(3))
+    await settle()
+    expect(opened).toHaveLength(1)
+    const [init] = opened[0]!.requests('initialize')
+    // The process opens as the agent asked to, with its own name and capabilities.
+    expect(init!.params).toMatchObject({
+      protocolVersion: '2025-11-25',
+      capabilities: { elicitation: {} },
+      clientInfo: { name: 'claude-code' },
+    })
+    expect(
+      opened[0]!.seen.some((m) => 'method' in m && m.method === 'notifications/initialized'),
+    ).toBe(true)
+    expect(client.answer(3)).toMatchObject({ result: { content: [{ text: 'called live' }] } })
+  })
+
+  it('starts at once when it has never answered, and keeps what it answers', async () => {
+    const { opened, answers, link } = setup({ handler: legacyServer() })
+    const { client } = link()
+    client.deliver(initialize())
+    await settle()
+    expect(opened).toHaveLength(1)
+    client.deliver({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+    await settle()
+    expect(answers.get('srv', SPEC)?.lists['tools/list']).toEqual({
+      tools: [{ name: 'live', inputSchema: { type: 'object' } }],
+    })
+    expect(answers.get('srv', 'b'.repeat(32))).toBeNull()
+  })
+
+  it('stops when idle and starts again on the next call', async () => {
+    const { opened, link } = setup({ handler: legacyServer(), idleMs: 30 })
+    const { client } = link()
+    client.deliver(initialize())
+    await settle()
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(opened[0]!.closed).toBe(true)
+    client.deliver(call(5))
+    await settle()
+    expect(opened).toHaveLength(2)
+    expect(client.answer(5)).toMatchObject({ result: { content: [{ text: 'called live' }] } })
+  })
+
+  it('answers what was waiting with the last stderr line when the process exits', async () => {
+    const { opened, link } = setup({
+      handler: legacyServer((message, server) => {
+        if ('method' in message && message.method === 'tools/call') {
+          void server.close()
+          return true
+        }
+        return false
+      }),
+      stderr: 'warming up\nError: DATABASE_URI is not set\n',
+    })
+    const { client } = link()
+    client.deliver(initialize())
+    client.deliver(call(7))
+    await settle()
+    expect(client.answer(7)).toMatchObject({
+      error: { message: 'The server exited: Error: DATABASE_URI is not set' },
+    })
+    expect(opened).toHaveLength(1)
+  })
+})
+
+describe('ids and requests between links', () => {
+  it('renumbers every request, so two links with the same ids get their own answers', async () => {
+    const { opened, link } = setup({ handler: legacyServer(), sharing: 'folder' })
+    const a = link()
+    const b = link()
+    a.client.deliver(initialize())
+    b.client.deliver(initialize())
+    a.client.deliver(call(9, 'first'))
+    b.client.deliver(call(9, 'second'))
+    await settle()
+    expect(a.client.answer(9)).toMatchObject({ result: { content: [{ text: 'called first' }] } })
+    expect(b.client.answer(9)).toMatchObject({ result: { content: [{ text: 'called second' }] } })
+    const ids = opened[0]!.requests('tools/call').map((request) => request.id)
+    expect(new Set(ids).size).toBe(2)
+    // A shared process opens as Kettu, never as one session's agent.
+    expect(opened[0]!.requests('initialize')[0]!.params).toMatchObject({
+      clientInfo: { name: 'kettu' },
+      capabilities: {},
+    })
+  })
+
+  it('gives each link its own progress back under the token it chose', async () => {
+    const { link } = setup({
+      handler: legacyServer((message, server) => {
+        if (!('method' in message) || message.method !== 'tools/call' || !('id' in message)) {
+          return false
+        }
+        const token = (message.params?._meta as { progressToken: string }).progressToken
+        server.emit({
+          jsonrpc: '2.0',
+          method: 'notifications/progress',
+          params: { progressToken: token, progress: 1 },
+        })
+        server.emit({ jsonrpc: '2.0', id: message.id, result: { content: [] } })
+        return true
+      }),
+    })
+    const { client } = link()
+    client.deliver(initialize())
+    client.deliver(call(4, 'live', { _meta: { progressToken: 'mine' } }))
+    await settle()
+    expect(client.got).toContainEqual({
+      jsonrpc: '2.0',
+      method: 'notifications/progress',
+      params: { progressToken: 'mine', progress: 1 },
+    })
+  })
+
+  it("passes a server's request to the one link that waits on it, and refuses it when unclear", async () => {
+    let pending: (() => void) | null = null
+    const { opened, link } = setup({
+      sharing: 'all',
+      handler: legacyServer((message, server) => {
+        if ('method' in message && message.method === 'tools/call' && 'id' in message) {
+          pending = () => server.emit({ jsonrpc: '2.0', id: message.id, result: { content: [] } })
+          server.emit({
+            jsonrpc: '2.0',
+            id: 'srv-ask',
+            method: 'elicitation/create',
+            params: { message: 'Which one?' },
+          })
+          return true
+        }
+        return false
+      }),
+    })
+    const a = link()
+    const b = link()
+    a.client.deliver(initialize())
+    b.client.deliver(initialize())
+    a.client.deliver(call(10))
+    await settle()
+    const ask = a.client.got.find((m) => 'method' in m && m.method === 'elicitation/create')
+    expect(ask).toBeDefined()
+    expect(b.client.got.some((m) => 'method' in m && m.method === 'elicitation/create')).toBe(false)
+    a.client.deliver({
+      jsonrpc: '2.0',
+      id: (ask as Request).id,
+      result: { action: 'accept', content: { pick: 'a' } },
+    })
+    await settle()
+    expect(opened[0]!.seen).toContainEqual({
+      jsonrpc: '2.0',
+      id: 'srv-ask',
+      result: { action: 'accept', content: { pick: 'a' } },
+    })
+    pending!()
+    // Two links waiting: the server's request belongs to neither for sure.
+    a.client.deliver(call(2))
+    b.client.deliver(call(2))
+    await settle()
+    expect(opened[0]!.seen.some((m) => 'error' in m && m.id === 'srv-ask')).toBe(true)
+    const asks = (client: FakeClient) =>
+      client.got.filter((m) => 'method' in m && m.method === 'elicitation/create').length
+    expect([asks(a.client), asks(b.client)]).toEqual([1, 0])
+  })
+
+  it('keeps a shared process to what it offers, answering the rest itself', async () => {
+    const { opened, link } = setup({ handler: legacyServer(), sharing: 'all' })
+    const { client } = link()
+    client.deliver(initialize())
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'logging/setLevel',
+      params: { level: 'debug' },
+    })
+    client.deliver({ jsonrpc: '2.0', id: 3, method: 'sampling/createMessage' })
+    client.deliver({ jsonrpc: '2.0', method: 'notifications/roots/list_changed' })
+    await settle()
+    expect(client.answer(2)).toMatchObject({ result: {} })
+    expect(client.answer(3)).toMatchObject({ error: { code: -32601 } })
+    const sent = opened[0]!.seen.map((m) => ('method' in m ? m.method : null))
+    expect(sent).not.toContain('logging/setLevel')
+    expect(sent).not.toContain('notifications/roots/list_changed')
+  })
+})
+
+describe('the two eras of the protocol', () => {
+  /** A server of the stateless protocol only, which asks for input once before it answers. */
+  const modernServer: Handler = (message, server) => {
+    if (!('id' in message) || !('method' in message)) return
+    const reply = (result: Record<string, unknown>) =>
+      server.emit({ jsonrpc: '2.0', id: message.id, result })
+    if (message.method === 'initialize') {
+      server.emit({
+        jsonrpc: '2.0',
+        id: message.id,
+        error: {
+          code: -32022,
+          message: 'Unsupported protocol version',
+          data: { supported: [MODERN_VERSION] },
+        },
+      })
+      return
+    }
+    if (message.method === 'server/discover') {
+      return reply({
+        resultType: 'complete',
+        supportedVersions: [MODERN_VERSION],
+        capabilities: { tools: {} },
+        _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'new', version: '2' } },
+      })
+    }
+    if (message.method === 'tools/call') {
+      if (message.params?.inputResponses === undefined) {
+        return reply({
+          resultType: 'input_required',
+          inputRequests: {
+            login: { method: 'elicitation/create', params: { message: 'Your name?' } },
+          },
+          requestState: 'sealed',
+        })
+      }
+      return reply({ resultType: 'complete', content: [{ type: 'text', text: 'hello' }] })
+    }
+  }
+
+  it('lets an old agent use a server of the stateless protocol, input requests included', async () => {
+    const { opened, link } = setup({ handler: modernServer })
+    const { client } = link()
+    client.deliver(initialize())
+    await settle()
+    expect(client.answer(1)).toMatchObject({
+      result: {
+        protocolVersion: '2025-11-25',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'new', version: '2' },
+      },
+    })
+    client.deliver(call(2))
+    await settle()
+    const ask = client.got.find((m) => 'method' in m && m.method === 'elicitation/create')
+    expect(ask).toMatchObject({ params: { message: 'Your name?' } })
+    client.deliver({
+      jsonrpc: '2.0',
+      id: (ask as Request).id,
+      result: { action: 'accept', content: { name: 'octo' } },
+    })
+    await settle()
+    const [first, retry] = opened[0]!.requests('tools/call')
+    expect(first!.params?._meta).toMatchObject({
+      [META_VERSION]: MODERN_VERSION,
+      [META_CAPABILITIES]: { elicitation: {} },
+      [META_CLIENT]: { name: 'claude-code' },
+    })
+    expect(retry!.params).toMatchObject({
+      inputResponses: { login: { action: 'accept', content: { name: 'octo' } } },
+      requestState: 'sealed',
+    })
+    expect(retry!.id).not.toBe(first!.id)
+    expect(client.answer(2)).toMatchObject({ result: { content: [{ text: 'hello' }] } })
+  })
+
+  it('lets a new agent discover and call a server of the old protocol', async () => {
+    const { opened, link } = setup({ handler: legacyServer() })
+    const { client } = link()
+    const meta = {
+      [META_VERSION]: MODERN_VERSION,
+      [META_CAPABILITIES]: { elicitation: {} },
+      [META_CLIENT]: { name: 'new-agent', version: '1' },
+    }
+    client.deliver({ jsonrpc: '2.0', id: 'd', method: 'server/discover', params: { _meta: meta } })
+    await settle()
+    // It tried the stateless protocol first, as the agent speaks it, then opened the old way.
+    expect(opened[0]!.requests('server/discover')).toHaveLength(1)
+    expect(opened[0]!.requests('initialize')[0]!.params).toMatchObject({
+      clientInfo: { name: 'new-agent' },
+      capabilities: { elicitation: {} },
+    })
+    expect(client.answer('d')).toMatchObject({
+      result: {
+        resultType: 'complete',
+        supportedVersions: [MODERN_VERSION],
+        capabilities: { tools: { listChanged: true } },
+        _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'fake' } },
+      },
+    })
+    client.deliver(call('c', 'live', { _meta: meta }))
+    await settle()
+    expect(client.answer('c')).toMatchObject({
+      result: {
+        content: [{ text: 'called live' }],
+        resultType: 'complete',
+        _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'fake' } },
+      },
+    })
+    // Modern per-request envelope keys must be stripped before forwarding to a legacy upstream.
+    expect(opened[0]!.requests('tools/call')[0]!.params?._meta).toBeUndefined()
+  })
+
+  /**
+   * Simulates a dual-era stdio server whose first request permanently locks the connection era:
+   * a modern-enveloped request locks 2026-07-28 and rejects later `initialize` with -32022; an
+   * `initialize` locks the legacy handshake era and rejects later modern-enveloped requests.
+   */
+  function dualEraServer(
+    options: {
+      delayMs?: number
+      failFirstDiscover?: boolean
+      onQueued?: (server: FakeServer, flush: () => void) => void
+    } = {},
+  ): { handler: Handler; flush: () => void; era: () => 'legacy' | 'modern' | null } {
+    let locked: 'legacy' | 'modern' | null = null
+    let failedDiscover = false
+    let ready = options.delayMs === undefined && options.onQueued === undefined
+    const queue: Array<{ message: Message; server: FakeServer }> = []
+    const processOne = (message: Message, server: FakeServer): void => {
+      if (!('id' in message) || !('method' in message)) return
+      const meta = (message.params?._meta ?? {}) as Record<string, unknown>
+      const hasEnvelope = META_VERSION in meta
+      if (locked === null) {
+        locked = message.method !== 'initialize' && hasEnvelope ? 'modern' : 'legacy'
+      }
+      const reply = (result: Record<string, unknown>) =>
+        server.emit({ jsonrpc: '2.0', id: message.id, result })
+      if (locked === 'modern') {
+        if (message.method === 'initialize') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: {
+              code: -32022,
+              message:
+                'connection is serving the 2026-07-28 protocol; the initialize handshake is not accepted',
+              data: { supported: [MODERN_VERSION], requested: message.params?.protocolVersion },
+            },
+          })
+          return
+        }
+        if (message.method === 'server/discover') {
+          if (options.failFirstDiscover && !failedDiscover) {
+            failedDiscover = true
+            server.emit({
+              jsonrpc: '2.0',
+              id: message.id,
+              error: { code: -32000, message: 'Temporary discover failure' },
+            })
+            return
+          }
+          return reply({
+            resultType: 'complete',
+            supportedVersions: [MODERN_VERSION],
+            capabilities: { tools: {} },
+            _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'dual', version: '2.3' } },
+          })
+        }
+        if (message.method === 'tools/call') {
+          return reply({
+            resultType: 'complete',
+            content: [{ type: 'text', text: `modern ${String(message.params?.name)}` }],
+          })
+        }
+      } else {
+        if (message.method !== 'initialize' && hasEnvelope) {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: {
+              code: -32600,
+              message:
+                'this connection serves the handshake protocol era; requests carrying the 2026-07-28 envelope are not accepted on it',
+            },
+          })
+          return
+        }
+        if (message.method === 'initialize') {
+          return reply({
+            protocolVersion: '2025-11-25',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'dual', version: '2.3' },
+          })
+        }
+        if (message.method === 'tools/call') {
+          return reply({
+            content: [{ type: 'text', text: `legacy ${String(message.params?.name)}` }],
+          })
+        }
+      }
+      server.emit({
+        jsonrpc: '2.0',
+        id: message.id,
+        error: { code: -32601, message: 'Method not found' },
+      })
+    }
+    const flush = (): void => {
+      if (ready) return
+      ready = true
+      for (const item of queue.splice(0)) processOne(item.message, item.server)
+    }
+    let scheduled = false
+    const handler: Handler = (message, server) => {
+      if (!ready) {
+        queue.push({ message, server })
+        if (options.delayMs !== undefined && !scheduled) {
+          scheduled = true
+          setTimeout(flush, options.delayMs)
+        }
+        options.onQueued?.(server, flush)
+        return
+      }
+      processOne(message, server)
+    }
+    return { handler, flush, era: () => locked }
+  }
+
+  it('keeps slow dual-era servers in 2026-07-28 mode when initialize is pipelined after probe wait', async () => {
+    vi.useFakeTimers()
+    const answers = new Answers(null)
+    // Simulate cached tools from a previous legacy session so tools/call triggers cold start.
+    answers.opened('srv', SPEC, 'legacy', {
+      protocolVersion: '2025-11-25',
+      capabilities: { tools: {} },
+      serverInfo: { name: 'dual', version: '2.3' },
+    })
+    answers.listed('srv', SPEC, 'tools/list', {
+      tools: [{ name: 'search_notes', inputSchema: { type: 'object' } }],
+    })
+    const dual = dualEraServer({
+      onQueued: (server, flush) => {
+        // Boot completes only after Kettu has sent both server/discover and fallback initialize.
+        if (server.requests('initialize').length === 1) flush()
+      },
+    })
+    const { opened, link } = setup({ handler: dual.handler, answers, startMs: 30_000 })
+    const { client } = link()
+    const meta = {
+      [META_VERSION]: MODERN_VERSION,
+      [META_CAPABILITIES]: {},
+      [META_CLIENT]: { name: 'modern-agent', version: '1' },
+    }
+    client.deliver(call('c1', 'search_notes', { _meta: meta }))
+    await vi.advanceTimersByTimeAsync(5_100)
+    expect(opened).toHaveLength(1)
+    expect(dual.era()).toBe('modern')
+    expect(opened[0]!.requests('server/discover')).toHaveLength(1)
+    expect(opened[0]!.requests('initialize')).toHaveLength(1)
+    // HTTP protocol version was cleared for fallback initialize, then restored on modern accept.
+    expect(opened[0]!.protocolVersions).toEqual([MODERN_VERSION, '', MODERN_VERSION])
+    expect(client.answer('c1')).toMatchObject({
+      result: { content: [{ text: 'modern search_notes' }] },
+    })
+    expect(answers.get('srv', SPEC)?.era).toBe('modern')
+  })
+
+  it('recovers into 2026-07-28 mode when fallback initialize receives -32022 after a failed discover', async () => {
+    const dual = dualEraServer({ failFirstDiscover: true })
+    const { opened, link } = setup({ handler: dual.handler })
+    const { client } = link()
+    const meta = {
+      [META_VERSION]: MODERN_VERSION,
+      [META_CAPABILITIES]: {},
+      [META_CLIENT]: { name: 'modern-agent', version: '1' },
+    }
+    client.deliver(call('c2', 'read_note', { _meta: meta }))
+    await settle()
+    expect(dual.era()).toBe('modern')
+    expect(opened[0]!.requests('server/discover')).toHaveLength(2)
+    expect(opened[0]!.requests('initialize')).toHaveLength(1)
+    expect(client.answer('c2')).toMatchObject({
+      result: { content: [{ text: 'modern read_note' }] },
+    })
+  })
+
+  it('falls back to legacy and strips modern _meta when a slow legacy server ignores server/discover', async () => {
+    vi.useFakeTimers()
+    const { opened, link } = setup({
+      startMs: 30_000,
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        // Silently ignore server/discover, as an older server may do before initialize.
+        if (message.method === 'server/discover') return
+        if (message.method === 'initialize') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              protocolVersion: '2025-11-25',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'silent-old', version: '1' },
+            },
+          })
+          return
+        }
+        if (message.method === 'tools/call') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: { content: [{ text: 'ok', type: 'text' }] },
+          })
+        }
+      },
+    })
+    const { client } = link()
+    const meta = {
+      [META_VERSION]: MODERN_VERSION,
+      [META_CAPABILITIES]: {},
+      [META_CLIENT]: { name: 'modern-agent', version: '1' },
+      [META_LOG_LEVEL]: 'info',
+      progressToken: 'tok-1',
+    }
+    client.deliver(call('c3', 'live', { _meta: meta }))
+    await vi.advanceTimersByTimeAsync(5_100)
+    expect(opened[0]!.requests('server/discover')).toHaveLength(1)
+    expect(opened[0]!.requests('initialize')).toHaveLength(1)
+    expect(opened[0]!.protocolVersions).toEqual([MODERN_VERSION, '', '2025-11-25'])
+    const forwarded = opened[0]!.requests('tools/call')[0]!
+    expect(forwarded.params?._meta).toEqual({ progressToken: 'p1' })
+    expect(client.answer('c3')).toMatchObject({ result: { content: [{ text: 'ok' }] } })
+  })
+
+  it('strips 2026-07-28 _meta when a modern link calls a shared dual-era server opened in legacy mode', async () => {
+    const dual = dualEraServer()
+    const { opened, link } = setup({ handler: dual.handler, sharing: 'folder' })
+    const { client } = link()
+    const meta = {
+      [META_VERSION]: MODERN_VERSION,
+      [META_CAPABILITIES]: {},
+      [META_CLIENT]: { name: 'modern-agent', version: '1' },
+    }
+    client.deliver(call('c4', 'recent_notes', { _meta: meta }))
+    await settle()
+    expect(dual.era()).toBe('legacy')
+    expect(opened[0]!.requests('tools/call')[0]!.params?._meta).toBeUndefined()
+    expect(client.answer('c4')).toMatchObject({
+      result: { content: [{ text: 'legacy recent_notes' }] },
+    })
+  })
+
+  it('waits past PROBE_MS without sending initialize when answers already cached modern era', async () => {
+    vi.useFakeTimers()
+    const answers = new Answers(null)
+    answers.opened('srv', SPEC, 'modern', {
+      resultType: 'complete',
+      supportedVersions: [MODERN_VERSION],
+      capabilities: { tools: {} },
+    })
+    const dual = dualEraServer({ delayMs: 8_000 })
+    const { opened, link } = setup({ handler: dual.handler, answers, startMs: 30_000 })
+    const { client } = link()
+    const meta = {
+      [META_VERSION]: MODERN_VERSION,
+      [META_CAPABILITIES]: {},
+      [META_CLIENT]: { name: 'modern-agent', version: '1' },
+    }
+    client.deliver(call('c5', 'ask_knowledge_base', { _meta: meta }))
+    await vi.advanceTimersByTimeAsync(6_000)
+    // Past 5s PROBE_MS, still waiting for the known-modern server without sending initialize.
+    expect(opened[0]!.requests('initialize')).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(2_100)
+    expect(opened[0]!.requests('initialize')).toHaveLength(0)
+    expect(client.answer('c5')).toMatchObject({
+      result: { content: [{ text: 'modern ask_knowledge_base' }] },
+    })
+  })
+
+  it('fails open when the server exits during the modern probe', async () => {
+    const { link } = setup({
+      stderr: 'Traceback\nModuleNotFoundError: No module named mcp\n',
+      handler: (message, server) => {
+        if ('method' in message && message.method === 'server/discover') {
+          void server.close()
+        }
+      },
+    })
+    const { client } = link()
+    client.deliver(
+      call('c6', 'search_notes', {
+        _meta: {
+          [META_VERSION]: MODERN_VERSION,
+          [META_CAPABILITIES]: {},
+          [META_CLIENT]: { name: 'modern-agent', version: '1' },
+        },
+      }),
+    )
+    await settle()
+    expect(client.answer('c6')).toMatchObject({
+      error: { message: expect.stringContaining('ModuleNotFoundError: No module named mcp') },
+    })
+  })
+})
+
+describe('dynamic tool list changes', () => {
+  it('advertises tools.listChanged whenever the server offers tools', async () => {
+    const { link } = setup({
+      handler: legacyServer((message, server) => {
+        if (!('id' in message) || !('method' in message) || message.method !== 'initialize') {
+          return false
+        }
+        server.emit({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: {
+            protocolVersion: '2025-06-18',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'plain', version: '1' },
+          },
+        })
+        return true
+      }),
+    })
+    const { client } = link()
+    client.deliver(initialize())
+    await settle()
+    expect(client.answer(1)).toMatchObject({
+      result: { capabilities: { tools: { listChanged: true } } },
+    })
+  })
+
+  it('does not invent a tools capability when the upstream server declares none', async () => {
+    const { link } = setup({
+      handler: legacyServer((message, server) => {
+        if (!('id' in message) || !('method' in message) || message.method !== 'initialize') {
+          return false
+        }
+        server.emit({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: {
+            protocolVersion: '2025-06-18',
+            capabilities: { resources: {} },
+            serverInfo: { name: 'resources-only', version: '1' },
+          },
+        })
+        return true
+      }),
+    })
+    const { client } = link()
+    client.deliver(initialize())
+    await settle()
+    const answer = client.answer(1)
+    expect(answer).toMatchObject({
+      result: { capabilities: { resources: {} } },
+    })
+    const capabilities =
+      answer && 'result' in answer ? (answer.result?.capabilities as Record<string, unknown>) : {}
+    expect(capabilities).not.toHaveProperty('tools')
+  })
+
+  it('invalidates cached tools/list and forwards notifications/tools/list_changed during a call', async () => {
+    let loaded = false
+    const answers = new Answers(null)
+    answers.opened('srv', SPEC, 'legacy', {
+      protocolVersion: '2025-06-18',
+      capabilities: { tools: { listChanged: true } },
+      serverInfo: { name: 'dynamic', version: '1' },
+    })
+    answers.listed('srv', SPEC, 'tools/list', {
+      tools: [{ name: 'load_tools', inputSchema: { type: 'object' } }],
+    })
+    const { link } = setup({
+      answers,
+      handler: legacyServer((message, server) => {
+        if (!('id' in message) || !('method' in message)) return false
+        if (message.method === 'tools/list') {
+          const tools = [
+            { name: 'load_tools', inputSchema: { type: 'object' } },
+            ...(loaded ? [{ name: 'extra_tool', inputSchema: { type: 'object' } }] : []),
+          ]
+          server.emit({ jsonrpc: '2.0', id: message.id, result: { tools } })
+          return true
+        }
+        if (message.method === 'tools/call' && message.params?.name === 'load_tools') {
+          loaded = true
+          server.emit({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: { content: [{ type: 'text', text: 'loaded' }] },
+          })
+          return true
+        }
+        return false
+      }),
+    })
+    const { client } = link()
+    client.deliver(initialize(1))
+    client.deliver({ jsonrpc: '2.0', method: 'notifications/initialized' })
+    client.deliver({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+    await settle()
+    expect(client.answer(2)).toMatchObject({
+      result: { tools: [{ name: 'load_tools' }] },
+    })
+
+    client.deliver(call(3, 'load_tools'))
+    await settle()
+    expect(client.got).toContainEqual({
+      jsonrpc: '2.0',
+      method: 'notifications/tools/list_changed',
+    })
+    expect(answers.get('srv', SPEC)?.lists['tools/list']).toBeUndefined()
+
+    client.deliver({ jsonrpc: '2.0', id: 4, method: 'tools/list' })
+    await settle()
+    expect(client.answer(4)).toMatchObject({
+      result: { tools: [{ name: 'load_tools' }, { name: 'extra_tool' }] },
+    })
+    expect(answers.get('srv', SPEC)?.lists['tools/list']).toMatchObject({
+      tools: [{ name: 'load_tools' }, { name: 'extra_tool' }],
+    })
+  })
+})
+
+describe('subscriptions capability gating and error deduplication (#5552)', () => {
+  it('answers subscriptions/listen locally with -32601 when upstream lacks subscription capabilities', async () => {
+    const { opened, link } = setup({
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        if (message.method === 'server/discover') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              resultType: 'complete',
+              supportedVersions: [MODERN_VERSION],
+              capabilities: { tools: {} },
+            },
+          })
+        }
+      },
+    })
+    const { client } = link()
+    const meta = { [META_VERSION]: MODERN_VERSION }
+    client.deliver({ jsonrpc: '2.0', id: 'd1', method: 'server/discover', params: { _meta: meta } })
+    await settle()
+    expect(client.answer('d1')).toMatchObject({ result: { resultType: 'complete' } })
+
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'sub1',
+      method: 'subscriptions/listen',
+      params: { _meta: meta },
+    })
+    await settle()
+    expect(client.answer('sub1')).toMatchObject({
+      error: { code: -32601, message: expect.stringContaining('subscriptions/listen') },
+    })
+    // Upstream never received the unsupported subscriptions/listen request.
+    expect(opened[0]!.requests('subscriptions/listen')).toEqual([])
+  })
+
+  it('answers subscriptions/listen locally with -32601 for legacy upstreams even if they advertise listChanged', async () => {
+    const { opened, link } = setup({
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        if (message.method === 'server/discover') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: { code: -32601, message: 'Method not found' },
+          })
+          return
+        }
+        if (message.method === 'initialize') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              protocolVersion: LEGACY_VERSION,
+              capabilities: { tools: { listChanged: true } },
+              serverInfo: { name: 'legacy-srv', version: '1.0' },
+            },
+          })
+        }
+      },
+    })
+    const { client } = link()
+    const meta = { [META_VERSION]: MODERN_VERSION }
+    client.deliver({ jsonrpc: '2.0', id: 'd1', method: 'server/discover', params: { _meta: meta } })
+    await settle()
+    expect(client.answer('d1')).toMatchObject({ result: { resultType: 'complete' } })
+
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'sub1',
+      method: 'subscriptions/listen',
+      params: { _meta: meta },
+    })
+    await settle()
+    expect(client.answer('sub1')).toMatchObject({
+      error: { code: -32601, message: expect.stringContaining('subscriptions/listen') },
+    })
+    expect(opened[0]!.requests('subscriptions/listen')).toEqual([])
+  })
+
+  it('caches subscriptionsUnsupported after an upstream -32601 and does not double-log onerror + send rejection', async () => {
+    const logs: string[] = []
+    const { opened, link } = setup({
+      log: (_level, message) => logs.push(message),
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        if (message.method === 'server/discover') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              resultType: 'complete',
+              supportedVersions: [MODERN_VERSION],
+              capabilities: { tools: { listChanged: true } },
+            },
+          })
+        }
+      },
+    })
+    const { client } = link()
+    const meta = { [META_VERSION]: MODERN_VERSION }
+    client.deliver({ jsonrpc: '2.0', id: 'd1', method: 'server/discover', params: { _meta: meta } })
+    await settle()
+
+    // Simulate StreamableHTTPClientTransport reporting the same Error via onerror and send() rejection.
+    const server = opened[0]!
+    const origSend = server.send.bind(server)
+    server.send = async (message: JSONRPCMessage) => {
+      if ('method' in message && message.method === 'subscriptions/listen') {
+        server.seen.push(message as Message)
+        const err = new Error(
+          'Streamable HTTP error: Error POSTing to endpoint: {"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"method not found: \\"subscriptions/listen\\""}}',
+        )
+        server.onerror?.(err)
+        throw err
+      }
+      return origSend(message)
+    }
+
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'sub1',
+      method: 'subscriptions/listen',
+      params: { _meta: meta },
+    })
+    await settle()
+    expect(opened[0]!.requests('subscriptions/listen')).toHaveLength(1)
+    expect(client.answer('sub1')).toMatchObject({ error: { code: -32601 } })
+    // Error was logged once (via onerror), NOT duplicated by send().catch().
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toContain('Streamable HTTP error')
+
+    // A second retry is answered locally without hitting upstream or logging again.
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'sub2',
+      method: 'subscriptions/listen',
+      params: { _meta: meta },
+    })
+    await settle()
+    expect(opened[0]!.requests('subscriptions/listen')).toHaveLength(1)
+    expect(client.answer('sub2')).toMatchObject({ error: { code: -32601 } })
+    expect(logs).toHaveLength(1)
+  })
+})

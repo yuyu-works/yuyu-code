@@ -1,0 +1,245 @@
+import { link, mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { HostFsService } from './host-fs'
+
+const tempDirs: string[] = []
+
+afterEach(async () => {
+  for (const dir of tempDirs.splice(0).reverse()) {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+async function createHarness() {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-host-fs-'))
+  tempDirs.push(home)
+  await mkdir(path.join(home, 'Downloads'), { recursive: true })
+  await mkdir(path.join(home, 'Documents'), { recursive: true })
+
+  const trashed: string[][] = []
+  const service = new HostFsService({
+    platform: process.platform,
+    homeDir: () => home,
+    media: vi.fn(async () => null),
+    describeMedia: vi.fn(async () => null),
+    trash: async (paths) => {
+      trashed.push(paths)
+      for (const target of paths) {
+        await rm(target, { recursive: true, force: true })
+      }
+    },
+  })
+
+  return { home, service, trashed }
+}
+
+describe('HostFsService (fs.*)', () => {
+  it('returns existing roots and lists directories with hidden toggle and symlink info', async () => {
+    const { home, service } = await createHarness()
+    const roots = await service.roots()
+    expect(roots.home).toBe(home)
+    expect(roots.roots.map((r) => r.kind)).toContain('home')
+    expect(roots.roots.map((r) => r.kind)).toContain('downloads')
+    expect(roots.roots.map((r) => r.kind)).toContain('documents')
+
+    await writeFile(path.join(home, 'notes.txt'), 'hello world', 'utf8')
+    await writeFile(path.join(home, '.secret'), 'hidden', 'utf8')
+    await symlink(path.join(home, 'notes.txt'), path.join(home, 'link.txt'))
+    await symlink(path.join(home, 'missing.txt'), path.join(home, 'broken.txt'))
+
+    const visible = await service.listDir({ path: '~' })
+    expect(visible.path).toBe(home)
+    expect(visible.entries.map((e) => e.name)).not.toContain('.secret')
+    expect(visible.entries.find((e) => e.name === 'link.txt')).toMatchObject({
+      kind: 'symlink',
+      targetKind: 'file',
+    })
+    expect(visible.entries.find((e) => e.name === 'broken.txt')).toMatchObject({
+      kind: 'symlink',
+      targetKind: 'broken',
+    })
+
+    const withHidden = await service.listDir({ path: home, includeHidden: true })
+    expect(withHidden.entries.map((e) => e.name)).toContain('.secret')
+  })
+
+  it('supports stat, read, version-checked write, mkdir, rename and delete', async () => {
+    const { home, service, trashed } = await createHarness()
+    const subDir = path.join(home, 'work', 'nested')
+    await service.mkdir(subDir)
+
+    const filePath = path.join(subDir, 'config.json')
+    const written = await service.write(filePath, '{"ok":true}\n', null)
+    expect(written.size).toBe(12)
+
+    const st = await service.stat(filePath)
+    expect(st.kind).toBe('file')
+    expect(st.isText).toBe(true)
+
+    const readRes = await service.read(filePath)
+    expect(readRes).toMatchObject({
+      kind: 'text',
+      text: '{"ok":true}\n',
+      editable: true,
+      version: written.version,
+    })
+
+    await expect(service.write(filePath, 'stale', 'wrong-hash')).rejects.toMatchObject({
+      code: 'conflict',
+    })
+
+    const updated = await service.write(filePath, '{"ok":false}\n', written.version)
+    expect(updated.version).not.toBe(written.version)
+
+    const renamedPath = path.join(subDir, 'config.bak.json')
+    await service.rename(filePath, renamedPath)
+    expect(await readFile(renamedPath, 'utf8')).toBe('{"ok":false}\n')
+
+    // Binary probe
+    const binPath = path.join(subDir, 'data.bin')
+    await writeFile(binPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]))
+    expect(await service.read(binPath)).toMatchObject({ kind: 'binary', size: 6 })
+    expect((await service.stat(binPath)).isText).toBe(false)
+
+    // Delete via trash and permanently
+    await service.delete([renamedPath], false)
+    expect(trashed).toEqual([[renamedPath]])
+
+    await service.delete([binPath], true)
+    await expect(service.stat(binPath)).rejects.toMatchObject({ code: 'not_found' })
+  })
+
+  it('rejects relative paths and NUL bytes', async () => {
+    const { service } = await createHarness()
+    await expect(service.listDir({ path: 'relative/path' })).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    await expect(service.stat('/tmp/bad\0path')).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+  })
+
+  it('rejects renaming onto an existing destination while allowing safe case-only rename', async () => {
+    const { home, service } = await createHarness()
+    const from = path.join(home, 'a.txt')
+    const to = path.join(home, 'b.txt')
+    const existingDir = path.join(home, 'existing-dir')
+    const brokenLink = path.join(home, 'broken-target')
+    const hardLink = path.join(home, 'a-hardlink.txt')
+    await writeFile(from, 'source document', 'utf8')
+    await writeFile(to, 'target document that must be retained', 'utf8')
+    await mkdir(existingDir)
+    await symlink(path.join(home, 'does-not-exist'), brokenLink)
+    await link(from, hardLink)
+
+    await expect(service.rename(from, to)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(to, 'utf8')).toBe('target document that must be retained')
+    expect(await readFile(from, 'utf8')).toBe('source document')
+
+    await expect(service.rename(from, existingDir)).rejects.toMatchObject({ code: 'conflict' })
+    await expect(service.rename(from, brokenLink)).rejects.toMatchObject({ code: 'conflict' })
+    await expect(service.rename(from, hardLink)).rejects.toMatchObject({ code: 'conflict' })
+    await expect(service.rename(path.join(home, 'missing.txt'), to)).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    expect(await readFile(to, 'utf8')).toBe('target document that must be retained')
+
+    // Case-only rename of the same entry succeeds without losing content.
+    const lower = path.join(home, 'case-note.txt')
+    const upper = path.join(home, 'Case-Note.txt')
+    await writeFile(lower, 'case body', 'utf8')
+    await service.rename(lower, upper)
+    expect(await readFile(upper, 'utf8')).toBe('case body')
+    expect(await readdir(home)).toContain('Case-Note.txt')
+  })
+
+  it('serializes competing host renames and concurrent version-checked writes', async () => {
+    const { home, service } = await createHarness()
+    const first = path.join(home, 'first.txt')
+    const second = path.join(home, 'second.txt')
+    const target = path.join(home, 'winner.txt')
+    await writeFile(first, 'from first', 'utf8')
+    await writeFile(second, 'from second', 'utf8')
+
+    const renameResults = await Promise.allSettled([
+      service.rename(first, target),
+      service.rename(second, target),
+    ])
+    const renameFulfilled = renameResults.filter((result) => result.status === 'fulfilled')
+    const renameRejected = renameResults.filter(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    )
+    expect(renameFulfilled).toHaveLength(1)
+    expect(renameRejected).toHaveLength(1)
+    expect(renameRejected[0]!.reason).toMatchObject({ code: 'conflict' })
+    const targetBody = await readFile(target, 'utf8')
+    expect(['from first', 'from second']).toContain(targetBody)
+    const loserPath = targetBody === 'from first' ? second : first
+    expect(await readFile(loserPath, 'utf8')).toBe(
+      targetBody === 'from first' ? 'from second' : 'from first',
+    )
+
+    const base = await service.read(target, true)
+    expect(base.kind).toBe('text')
+    if (base.kind !== 'text') return
+    const writeResults = await Promise.allSettled([
+      service.write(target, 'edit A', base.version),
+      service.write(target, 'edit B', base.version),
+    ])
+    const writeFulfilled = writeResults.filter((result) => result.status === 'fulfilled')
+    const writeRejected = writeResults.filter(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    )
+    expect(writeFulfilled).toHaveLength(1)
+    expect(writeRejected).toHaveLength(1)
+    expect(writeRejected[0]!.reason).toMatchObject({ code: 'conflict' })
+  })
+
+  it('preserves UTF-8 BOM across read and version-checked write while leaving BOM-less files without one', async () => {
+    const { home, service } = await createHarness()
+    const utf8Bom = Buffer.from([0xef, 0xbb, 0xbf])
+
+    // File with UTF-8 BOM and non-ASCII text keeps its leading EF BB BF after edit and save.
+    const withBomPath = path.join(home, 'with-bom.txt')
+    await writeFile(withBomPath, Buffer.concat([utf8Bom, Buffer.from('before 汉字', 'utf8')]))
+
+    const readBom = await service.read(withBomPath, true)
+    expect(readBom.kind).toBe('text')
+    if (readBom.kind !== 'text') return
+    expect(readBom.editable).toBe(true)
+    expect(readBom.text).toBe('\uFEFFbefore 汉字')
+
+    const editedBom = readBom.text.replace('before', 'after')
+    const writtenBom = await service.write(withBomPath, editedBom, readBom.version)
+    const savedBomBytes = await readFile(withBomPath)
+    expect(savedBomBytes.subarray(0, 3).equals(utf8Bom)).toBe(true)
+    expect(savedBomBytes.subarray(3).toString('utf8')).toBe('after 汉字')
+    expect(writtenBom.size).toBe(savedBomBytes.length)
+
+    // Invalid UTF-8 following a BOM stays read-only and still preserves the leading BOM character.
+    const invalidBomPath = path.join(home, 'invalid-bom.txt')
+    await writeFile(invalidBomPath, Buffer.concat([utf8Bom, Buffer.from([0xff, 0x61])]))
+    const readInvalidBom = await service.read(invalidBomPath, true)
+    expect(readInvalidBom.kind).toBe('text')
+    if (readInvalidBom.kind !== 'text') return
+    expect(readInvalidBom.editable).toBe(false)
+    expect(readInvalidBom.text.charCodeAt(0)).toBe(0xfeff)
+
+    // File without UTF-8 BOM stays BOM-less across edit and save.
+    const plainPath = path.join(home, 'plain.txt')
+    await writeFile(plainPath, Buffer.from('before 汉字', 'utf8'))
+
+    const readPlain = await service.read(plainPath, true)
+    expect(readPlain.kind).toBe('text')
+    if (readPlain.kind !== 'text') return
+    expect(readPlain.editable).toBe(true)
+    expect(readPlain.text).toBe('before 汉字')
+
+    await service.write(plainPath, readPlain.text.replace('before', 'after'), readPlain.version)
+    const savedPlainBytes = await readFile(plainPath)
+    expect(savedPlainBytes.subarray(0, 3).equals(utf8Bom)).toBe(false)
+    expect(savedPlainBytes.toString('utf8')).toBe('after 汉字')
+  })
+})

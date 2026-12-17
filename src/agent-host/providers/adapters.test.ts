@@ -1,0 +1,1321 @@
+import { randomBytes } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  checkHarnessProviderCompatibility,
+  HARNESS_SUPPORTED_PROTOCOLS,
+  supportsModelProviders,
+  supportsTerminalProviderConfig,
+} from '@shared/agent-providers'
+import type { HarnessId } from '@shared/thread'
+import type { ModelProvider } from '@shared/providers'
+import { compactWindows, contextWindow } from '../claude/compact-window'
+import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
+import {
+  buildOfficialClaudeIsolationEnv,
+  buildOpenCodeProviderEntry,
+  buildSessionProviderLaunch,
+  clearTerminalProviderConfig,
+  inspectClaudeNativeEndpoint,
+  mergeOpenCodeConfigContent,
+  scanDiscoveredProvidersWithSecrets,
+  terminalConfigPath,
+  writeTerminalProviderConfig,
+} from './adapters'
+import { deriveProtocolEndpointsFromBaseUrl } from './probe'
+
+const tempDirs: string[] = []
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-adapters-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+function makeProvider(overrides: Partial<ModelProvider> = {}): ModelProvider {
+  return {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    icon: 'deepseek',
+    kind: 'preset',
+    presetId: 'deepseek',
+    followPresetUpdates: true,
+    endpoints: {
+      anthropic: 'https://api.deepseek.com/anthropic',
+      chat: 'https://api.deepseek.com/v1',
+      responses: 'https://api.deepseek.com/v1',
+    },
+    authKind: 'bearer',
+    headers: {},
+    isLocal: false,
+    key: { set: true, last4: '1234' },
+    currency: null,
+    balanceSpec: null,
+    balance: null,
+    budget: null,
+    models: [
+      {
+        id: 'deepseek-chat',
+        name: 'DeepSeek Chat',
+        contextWindow: 128_000,
+        price: null,
+        enabled: true,
+        source: 'preset',
+      },
+    ],
+    status: { state: 'connected', checkedAt: 1, latencyMs: 10, error: null },
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  }
+}
+
+function makeBackups(root: string): SealedConfigBackups {
+  const key = randomBytes(32)
+  return new SealedConfigBackups({
+    folder: path.join(root, 'sealed-backups'),
+    ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+    log: () => {},
+    key: () => key,
+  })
+}
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+describe('静态模型服务商 adapters（直连、本机反代、终端直写与只读发现）', () => {
+  it('Claude Code 严格按 bearer / x-api-key / none 与 headers 直连上游', () => {
+    const bearerSpec = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider: makeProvider({
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+      binding: { providerId: 'deepseek', mainModel: 'deepseek-chat', fastModel: 'deepseek-chat' },
+      protocol: 'anthropic',
+      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com/anthropic',
+      apiKey: 'sk-ds-bearer-secret',
+    })
+    expect(bearerSpec.claudeFlagEnv).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+      ANTHROPIC_AUTH_TOKEN: 'sk-ds-bearer-secret',
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_CUSTOM_HEADERS: 'X-Tenant: acme',
+      ANTHROPIC_MODEL: 'deepseek-chat',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '128000',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
+    })
+    // Passing CLAUDE_CODE_AUTO_COMPACT_WINDOW ensures Claude Code and Kettu's context meter
+    // cap unknown third-party models instead of assuming a 1M window.
+    const windows = compactWindows({ env: bearerSpec.claudeFlagEnv }, bearerSpec.env)
+    expect(windows.env).toBe(128_000)
+    expect(contextWindow(windows, 'deepseek-chat', 1_000_000)).toBe(128_000)
+
+    // Binding contextWindow override takes precedence over model metadata.
+    const overrideSpec = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider: makeProvider(),
+      binding: {
+        providerId: 'deepseek',
+        mainModel: 'deepseek-chat',
+        contextWindow: 64_000,
+      },
+      protocol: 'anthropic',
+      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com/anthropic',
+      apiKey: 'sk-ds-bearer-secret',
+    })
+    expect(overrideSpec.claudeFlagEnv).toMatchObject({
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '64000',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '64000',
+    })
+
+    const xApiKeySpec = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider: makeProvider({
+        id: 'anthropic',
+        name: 'Anthropic',
+        authKind: 'x-api-key',
+      }),
+      binding: { providerId: 'anthropic', mainModel: 'claude-sonnet-4-5' },
+      protocol: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      baseUrl: 'https://api.anthropic.com',
+      apiKey: 'sk-ant-real-key',
+    })
+    expect(xApiKeySpec.claudeFlagEnv).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+      ANTHROPIC_API_KEY: 'sk-ant-real-key',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_CUSTOM_HEADERS: '',
+    })
+
+    // 本机反代（如 Magpie）携带短令牌时必须完整保留，绝不清空。
+    const magpieSpec = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider: makeProvider({
+        id: 'magpie',
+        name: 'Magpie',
+        kind: 'local',
+        isLocal: true,
+        authKind: 'bearer',
+        endpoints: { anthropic: 'http://127.0.0.1:3425' },
+      }),
+      binding: { providerId: 'magpie', mainModel: 'claude-sonnet-4-5' },
+      protocol: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      baseUrl: 'http://127.0.0.1:3425',
+      apiKey: 'local-claude-code',
+    })
+    expect(magpieSpec.claudeFlagEnv?.ANTHROPIC_AUTH_TOKEN).toBe('local-claude-code')
+    expect(magpieSpec.claudeFlagEnv?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:3425')
+  })
+
+  it('Codex 正确生成 bearer / x-api-key 与 http_headers 线程配置', () => {
+    const bearerSpec = buildSessionProviderLaunch({
+      harnessId: 'codex',
+      provider: makeProvider({
+        id: 'cliproxy',
+        name: 'CLIProxy',
+        isLocal: true,
+        authKind: 'bearer',
+        headers: { 'X-Proxy': 'local' },
+        endpoints: { responses: 'http://127.0.0.1:8317/v1' },
+      }),
+      binding: { providerId: 'cliproxy', mainModel: 'group/pro' },
+      protocol: 'responses',
+      model: 'group/pro',
+      baseUrl: 'http://127.0.0.1:8317/v1',
+      apiKey: 'cliproxy-short-token',
+    })
+    expect(bearerSpec.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_cliproxy',
+      model: 'group/pro',
+      config: {
+        model_provider: 'kettu_cliproxy',
+        model: 'group/pro',
+        service_tier: 'default',
+        model_providers: {
+          kettu_cliproxy: {
+            base_url: 'http://127.0.0.1:8317/v1',
+            wire_api: 'responses',
+            requires_openai_auth: false,
+            experimental_bearer_token: 'cliproxy-short-token',
+            http_headers: { 'X-Proxy': 'local' },
+          },
+        },
+      },
+    })
+
+    const xKeySpec = buildSessionProviderLaunch({
+      harnessId: 'codex',
+      provider: makeProvider({
+        id: 'custom-xkey',
+        name: 'Custom XKey',
+        authKind: 'x-api-key',
+      }),
+      binding: { providerId: 'custom-xkey', mainModel: 'gpt-5' },
+      protocol: 'responses',
+      model: 'gpt-5',
+      baseUrl: 'https://proxy.example.com/v1',
+      apiKey: 'secret-x-key',
+    })
+    const entry = (
+      xKeySpec.codexThreadConfig?.config.model_providers as Record<string, Record<string, unknown>>
+    )['kettu_custom-xkey']
+    expect(entry.experimental_bearer_token).toBeUndefined()
+    expect(entry.http_headers).toEqual({ 'x-api-key': 'secret-x-key' })
+  })
+
+  it('OpenCode 对 Anthropic+Bearer 补充 Authorization 头并与 OPENCODE_CONFIG_CONTENT 无损合并', () => {
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'opencode',
+      provider: makeProvider({
+        id: 'deepseek',
+        authKind: 'bearer',
+        headers: { 'X-Custom': '1' },
+      }),
+      binding: { providerId: 'deepseek', mainModel: 'deepseek-chat' },
+      protocol: 'anthropic',
+      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com/anthropic',
+      apiKey: 'sk-ds-123456',
+    })
+    expect(spec.opencodeProviderEntry?.config).toMatchObject({
+      npm: '@ai-sdk/anthropic',
+      options: {
+        baseURL: 'https://api.deepseek.com/anthropic/v1',
+        apiKey: 'sk-ds-123456',
+        headers: {
+          'X-Custom': '1',
+          Authorization: 'Bearer sk-ds-123456',
+        },
+      },
+    })
+
+    const merged = JSON.parse(
+      mergeOpenCodeConfigContent(JSON.stringify({ skills: { paths: ['/kettu/skills'] } }), [
+        {
+          providerKey: spec.opencodeProviderEntry!.providerKey,
+          config: spec.opencodeProviderEntry!.config,
+        },
+      ]),
+    )
+    expect(merged.skills).toEqual({ paths: ['/kettu/skills'] })
+    expect(merged.provider.kettu_deepseek.options.baseURL).toBe(
+      'https://api.deepseek.com/anthropic/v1',
+    )
+  })
+
+  it('normalizes OpenCode Anthropic baseURL with /v1 without duplicating version segments', async () => {
+    const provider = makeProvider({
+      id: 'custom-gw',
+      name: 'Custom Gateway',
+      authKind: 'x-api-key',
+    })
+    const binding = { providerId: 'custom-gw', mainModel: 'claude-sonnet-4-5' }
+
+    const cases: Array<[string, string]> = [
+      ['https://gateway.example.com', 'https://gateway.example.com/v1'],
+      ['https://gateway.example.com/', 'https://gateway.example.com/v1'],
+      ['https://gateway.example.com/v1', 'https://gateway.example.com/v1'],
+      ['https://gateway.example.com/v1/', 'https://gateway.example.com/v1'],
+      ['https://gateway.example.com/V1', 'https://gateway.example.com/V1'],
+      ['https://gateway.example.com/v2', 'https://gateway.example.com/v2'],
+      ['https://gateway.example.com/v1beta', 'https://gateway.example.com/v1beta'],
+      ['https://gateway.example.com/proxy', 'https://gateway.example.com/proxy/v1'],
+      ['https://gateway.example.com/proxy/', 'https://gateway.example.com/proxy/v1'],
+      ['https://gateway.example.com/proxy/v1', 'https://gateway.example.com/proxy/v1'],
+      ['https://gateway.example.com/proxy/v1/', 'https://gateway.example.com/proxy/v1'],
+      ['http://127.0.0.1:3425', 'http://127.0.0.1:3425/v1'],
+      ['https://gateway.example.com?tenant=a', 'https://gateway.example.com/v1?tenant=a'],
+    ]
+
+    for (const [inputUrl, expectedUrl] of cases) {
+      const built = buildOpenCodeProviderEntry({
+        provider,
+        binding,
+        protocol: 'anthropic',
+        baseUrl: inputUrl,
+        apiKey: 'sk-ant-test',
+        model: 'claude-sonnet-4-5',
+      })
+      expect(built.config.npm).toBe('@ai-sdk/anthropic')
+      expect((built.config.options as Record<string, unknown>).baseURL).toBe(expectedUrl)
+    }
+
+    // Bare-origin gateway derived by probe.ts (which strips /v1 for @anthropic-ai/sdk)
+    // still yields a /v1 baseURL for OpenCode's @ai-sdk/anthropic while keeping chat/responses unchanged.
+    const derived = deriveProtocolEndpointsFromBaseUrl('https://gateway.example.com/v1')
+    expect(derived.anthropic).toBe('https://gateway.example.com')
+    const fromDerived = buildSessionProviderLaunch({
+      harnessId: 'opencode',
+      provider,
+      binding,
+      protocol: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      baseUrl: derived.anthropic,
+      apiKey: 'sk-ant-test',
+    })
+    expect(
+      (fromDerived.opencodeProviderEntry?.config.options as Record<string, unknown>).baseURL,
+    ).toBe('https://gateway.example.com/v1')
+
+    // Non-Anthropic protocols keep custom unversioned paths intact.
+    const chatBuilt = buildOpenCodeProviderEntry({
+      provider,
+      binding,
+      protocol: 'chat',
+      baseUrl: 'https://gateway.example.com/custom-chat',
+      apiKey: 'sk-chat-test',
+      model: 'deepseek-chat',
+    })
+    expect((chatBuilt.config.options as Record<string, unknown>).baseURL).toBe(
+      'https://gateway.example.com/custom-chat',
+    )
+
+    // Terminal opencode.json write uses the same normalized baseURL.
+    const root = await makeTempDir()
+    const backups = makeBackups(root)
+    const { file } = await writeTerminalProviderConfig({
+      agentId: 'opencode',
+      harnessId: 'opencode',
+      env: { XDG_CONFIG_HOME: path.join(root, '.config') },
+      platform: 'darwin',
+      home: root,
+      provider,
+      binding,
+      protocol: 'anthropic',
+      baseUrl: 'https://gateway.example.com',
+      token: 'sk-ant-test',
+      backups,
+    })
+    const written = JSON.parse(await readFile(file, 'utf8'))
+    expect(written.provider['kettu_custom-gw'].options.baseURL).toBe(
+      'https://gateway.example.com/v1',
+    )
+  })
+
+  it('只读发现完整保留本机 Magpie 短令牌与 authKind，绝不清空或修改原文件', async () => {
+    const root = await makeTempDir()
+    const claudeDir = path.join(root, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    const settingsPath = path.join(claudeDir, 'settings.json')
+    const original = JSON.stringify(
+      {
+        env: {
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+          ANTHROPIC_AUTH_TOKEN: 'local-claude-code',
+          ANTHROPIC_CUSTOM_HEADERS: 'X-Magpie-Profile: work',
+          ANTHROPIC_MODEL: 'claude-sonnet-4-5',
+        },
+      },
+      null,
+      2,
+    )
+    await writeFile(settingsPath, original, 'utf8')
+
+    const found = await scanDiscoveredProvidersWithSecrets({
+      agentId: 'claude-code',
+      harnessId: 'claude-code',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      presets: [],
+      existingProviders: [],
+    })
+    expect(found).toHaveLength(1)
+    expect(found[0].key).toBe('local-claude-code')
+    expect(found[0].discovered).toMatchObject({
+      isLocal: true,
+      authKind: 'bearer',
+      keyFound: true,
+      keyLast4: 'code',
+      headers: { 'X-Magpie-Profile': 'work' },
+      model: 'claude-sonnet-4-5',
+    })
+    // 确认只读发现绝不改写原文件。
+    expect(await readFile(settingsPath, 'utf8')).toBe(original)
+  })
+
+  it('终端直写按 authKind 写入、自动加密备份并可干净清理且保留用户其它设置', async () => {
+    const root = await makeTempDir()
+    const claudeDir = path.join(root, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    const settingsPath = path.join(claudeDir, 'settings.json')
+    await writeFile(settingsPath, JSON.stringify({ theme: 'dark', env: { FOO: 'bar' } }, null, 2))
+    const backups = makeBackups(root)
+
+    const { backupId } = await writeTerminalProviderConfig({
+      agentId: 'claude-code',
+      harnessId: 'claude-code',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      provider: makeProvider({
+        id: 'magpie',
+        name: 'Magpie',
+        isLocal: true,
+        authKind: 'bearer',
+        headers: { 'X-Client': 'kettu' },
+      }),
+      binding: { providerId: 'magpie', mainModel: 'claude-sonnet-4-5', contextWindow: 128_000 },
+      protocol: 'anthropic',
+      baseUrl: 'http://127.0.0.1:3425',
+      token: 'magpie-secret-token',
+      backups,
+    })
+    expect(backupId).toBeTruthy()
+    const written = JSON.parse(await readFile(settingsPath, 'utf8'))
+    expect(written.theme).toBe('dark')
+    expect(written.env).toMatchObject({
+      FOO: 'bar',
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+      ANTHROPIC_AUTH_TOKEN: 'magpie-secret-token',
+      ANTHROPIC_CUSTOM_HEADERS: 'X-Client: kettu',
+      ANTHROPIC_MODEL: 'claude-sonnet-4-5',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '128000',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
+    })
+    expect(written.env.ANTHROPIC_API_KEY).toBeUndefined()
+
+    const cleared = await clearTerminalProviderConfig({
+      agentId: 'claude-code',
+      harnessId: 'claude-code',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      providerId: 'magpie',
+      backups,
+    })
+    expect(cleared).toBe(true)
+    const afterClear = JSON.parse(await readFile(settingsPath, 'utf8'))
+    expect(afterClear).toEqual({ theme: 'dark', env: { FOO: 'bar' } })
+  })
+
+  it('显式切官方隔离仅清理非官方 ANTHROPIC_*，不对官方 api.anthropic.com 生效', () => {
+    expect(
+      buildOfficialClaudeIsolationEnv(
+        { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com', ANTHROPIC_API_KEY: 'sk-ant' } },
+        {},
+        'darwin',
+      ),
+    ).toEqual({})
+
+    expect(
+      buildOfficialClaudeIsolationEnv(
+        {
+          env: {
+            ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+            ANTHROPIC_AUTH_TOKEN: 'magpie',
+            ANTHROPIC_CUSTOM_HEADERS: 'X-A: 1',
+            CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
+          },
+        },
+        {},
+        'darwin',
+      ),
+    ).toEqual({
+      ANTHROPIC_BASE_URL: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_CUSTOM_HEADERS: '',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '',
+    })
+
+    // 原生使用 apiKeyHelper + 非官方 ANTHROPIC_BASE_URL 时，严禁清空 BASE_URL 而保留 apiKeyHelper（会致 401）
+    expect(
+      buildOfficialClaudeIsolationEnv(
+        {
+          apiKeyHelper: '/usr/local/bin/company-key-helper',
+          env: {
+            ANTHROPIC_BASE_URL: 'https://gateway.company.example/anthropic',
+            ANTHROPIC_MODEL: 'custom-sonnet',
+            ANTHROPIC_DEFAULT_HAIKU_MODEL: 'custom-haiku',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'custom-sonnet',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'custom-opus',
+            CLAUDE_CODE_SUBAGENT_MODEL: 'custom-subagent',
+          },
+        },
+        {},
+        'darwin',
+      ),
+    ).toEqual({})
+  })
+
+  it('inspectClaudeNativeEndpoint 合并 settings.json 与 settings.local.json 识别非官方端点与 apiKeyHelper', async () => {
+    const root = await makeTempDir()
+    const claudeDir = path.join(root, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    await writeFile(
+      path.join(claudeDir, 'settings.json'),
+      JSON.stringify({
+        apiKeyHelper: '/usr/local/bin/get-key.sh',
+        env: {
+          ANTHROPIC_BASE_URL: 'https://gateway.company.example/anthropic',
+        },
+      }),
+    )
+
+    expect(
+      inspectClaudeNativeEndpoint({
+        agentId: 'claude-code',
+        harnessId: 'claude-code',
+        env: {},
+        platform: 'darwin',
+        home: root,
+      }),
+    ).toEqual({ customBaseUrl: true, hasApiKeyHelper: true })
+
+    // settings.local.json 覆写回官方域名后不再视为自定义端点
+    await writeFile(
+      path.join(claudeDir, 'settings.local.json'),
+      JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+        },
+      }),
+    )
+    expect(
+      inspectClaudeNativeEndpoint({
+        agentId: 'claude-code',
+        harnessId: 'claude-code',
+        env: {},
+        platform: 'darwin',
+        home: root,
+      }),
+    ).toEqual({ customBaseUrl: false, hasApiKeyHelper: true })
+  })
+
+  it('DeepSeek 正式注册原生三协议支持并按 chat > responses > anthropic 优先级匹配', () => {
+    expect(supportsModelProviders('deepseek')).toBe(true)
+    expect(HARNESS_SUPPORTED_PROTOCOLS.deepseek).toEqual(['chat', 'responses', 'anthropic'])
+    expect(
+      checkHarnessProviderCompatibility('deepseek', {
+        anthropic: 'https://api.deepseek.com/anthropic',
+        chat: 'https://api.deepseek.com/v1',
+      }),
+    ).toEqual({ compatible: true, protocol: 'chat' })
+    expect(
+      checkHarnessProviderCompatibility('deepseek', {
+        responses: 'http://127.0.0.1:8317/v1',
+      }),
+    ).toEqual({ compatible: true, protocol: 'responses' })
+    expect(
+      checkHarnessProviderCompatibility('deepseek', {
+        anthropic: 'http://127.0.0.1:3425',
+      }),
+    ).toEqual({ compatible: true, protocol: 'anthropic' })
+  })
+
+  it('DeepSeek 会话静态直连装配覆盖三协议、鉴权模式、本机反代令牌与免鉴权服务，且绝不改写终端配置', async () => {
+    // 1) OpenAI Chat + Bearer + 自定义头 + 上下文/最大输出覆盖
+    const chatSpec = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider: makeProvider({
+        id: 'custom-ds',
+        name: 'Custom DS',
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+        endpoints: { chat: 'https://proxy.example.com/v1/' },
+        models: [
+          {
+            id: 'deepseek-chat',
+            name: 'DeepSeek Chat',
+            contextWindow: 131_072,
+            maxOutputTokens: 8_192,
+            price: null,
+            enabled: true,
+            source: 'custom',
+          },
+          {
+            id: 'deepseek-chat',
+            name: 'Duplicate Should Be Ignored',
+            contextWindow: 64_000,
+            price: null,
+            enabled: true,
+            source: 'custom',
+          },
+        ],
+      }),
+      binding: {
+        providerId: 'custom-ds',
+        mainModel: 'deepseek-chat',
+        fastModel: 'deepseek-mini',
+        contextWindow: 200_000,
+      },
+      protocol: 'chat',
+      model: 'deepseek-chat',
+      baseUrl: 'https://proxy.example.com/v1/',
+      apiKey: 'sk-chat-secret',
+    })
+    expect(chatSpec.env).toEqual({})
+    expect(chatSpec.dshProvider).toEqual({
+      providerKey: 'kettu_custom-ds',
+      displayName: 'Custom DS',
+      api: 'openai-completions',
+      baseUrl: 'https://proxy.example.com/v1',
+      model: 'deepseek-chat',
+      authKind: 'bearer',
+      apiKey: 'sk-chat-secret',
+      headers: { 'X-Tenant': 'acme' },
+      models: [
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          contextWindow: 200_000,
+          maxTokens: 8_192,
+          input: ['text', 'image'],
+        },
+        {
+          id: 'deepseek-mini',
+          name: 'deepseek-mini',
+          input: ['text', 'image'],
+        },
+      ],
+    })
+
+    // 2) Anthropic + Bearer（本机 Magpie 短令牌完整保留并仅通过 Authorization 头发送，不设 apiKey）
+    const magpieAnthropic = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider: makeProvider({
+        id: 'magpie',
+        name: 'Magpie',
+        kind: 'local',
+        isLocal: true,
+        authKind: 'bearer',
+        endpoints: { anthropic: 'http://127.0.0.1:3425' },
+      }),
+      binding: { providerId: 'magpie', mainModel: 'claude-sonnet-4-5' },
+      protocol: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      baseUrl: 'http://127.0.0.1:3425',
+      apiKey: 'local-claude-code',
+    })
+    expect(magpieAnthropic.dshProvider).toMatchObject({
+      providerKey: 'kettu_magpie',
+      api: 'anthropic-messages',
+      baseUrl: 'http://127.0.0.1:3425',
+      model: 'claude-sonnet-4-5',
+      apiKey: null,
+      headers: { Authorization: 'Bearer local-claude-code' },
+    })
+
+    // 3) Responses + x-api-key
+    const responsesXKey = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider: makeProvider({
+        id: 'cliproxy',
+        name: 'CLIProxy',
+        isLocal: true,
+        authKind: 'x-api-key',
+        endpoints: { responses: 'http://127.0.0.1:8317/v1' },
+      }),
+      binding: { providerId: 'cliproxy', mainModel: 'gpt-5' },
+      protocol: 'responses',
+      model: 'gpt-5',
+      baseUrl: 'http://127.0.0.1:8317/v1',
+      apiKey: 'cliproxy-xkey',
+    })
+    expect(responsesXKey.dshProvider).toMatchObject({
+      providerKey: 'kettu_cliproxy',
+      api: 'openai-responses',
+      apiKey: 'cliproxy-xkey',
+      headers: { 'x-api-key': 'cliproxy-xkey' },
+    })
+
+    // 4) 免鉴权本机服务（如 Ollama）自动补 local-no-key 占位避免 pi-ai 本地拒发
+    const keylessLocal = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider: makeProvider({
+        id: 'ollama',
+        name: 'Ollama',
+        isLocal: true,
+        authKind: 'none',
+        endpoints: { chat: 'http://127.0.0.1:11434/v1' },
+      }),
+      binding: { providerId: 'ollama', mainModel: 'qwen3:32b' },
+      protocol: 'chat',
+      model: 'qwen3:32b',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      apiKey: null,
+    })
+    expect(keylessLocal.dshProvider).toMatchObject({
+      providerKey: 'kettu_ollama',
+      api: 'openai-completions',
+      apiKey: 'local-no-key',
+    })
+
+    // 5) DeepSeek 走会话级临时 --patch，绝不直写用户终端配置文件
+    const root = await makeTempDir()
+    expect(
+      terminalConfigPath({
+        agentId: 'deepseek',
+        harnessId: 'deepseek',
+        env: {},
+        platform: 'darwin',
+        home: root,
+      }),
+    ).toBeNull()
+    const backups = makeBackups(root)
+    await expect(
+      writeTerminalProviderConfig({
+        agentId: 'deepseek',
+        harnessId: 'deepseek',
+        env: {},
+        platform: 'darwin',
+        home: root,
+        provider: makeProvider(),
+        binding: { providerId: 'deepseek', mainModel: 'deepseek-chat' },
+        protocol: 'chat',
+        baseUrl: 'https://api.deepseek.com/v1',
+        token: 'sk-test',
+        backups,
+      }),
+    ).rejects.toThrow(/Terminal configuration is not supported for deepseek/)
+  })
+
+  it('gives Gemini CLI a provider through its process environment only', async () => {
+    const google = makeProvider({
+      id: 'gemini',
+      name: 'Google Gemini',
+      presetId: 'gemini',
+      endpoints: {
+        chat: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        gemini: 'https://generativelanguage.googleapis.com/v1beta',
+      },
+      headers: { 'X-Tenant': 'acme' },
+      models: [],
+    })
+    const direct = buildSessionProviderLaunch({
+      harnessId: 'gemini',
+      provider: google,
+      binding: { providerId: 'gemini' },
+      protocol: 'gemini',
+      model: 'gemini-3-pro-preview',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      apiKey: 'google-api-key-secret',
+    })
+    expect(direct.env).toEqual({
+      GOOGLE_GEMINI_BASE_URL: 'https://generativelanguage.googleapis.com',
+      GOOGLE_GENAI_API_VERSION: 'v1beta',
+      GEMINI_API_KEY: 'google-api-key-secret',
+      GEMINI_MODEL: 'gemini-3-pro-preview',
+      GEMINI_CLI_CUSTOM_HEADERS: 'X-Tenant: acme',
+    })
+    expect(direct.args).toEqual(['--model', 'gemini-3-pro-preview'])
+
+    // Through the local bridge: the session token stands in for the key.
+    const bridged = buildSessionProviderLaunch({
+      harnessId: 'gemini',
+      provider: makeProvider({ authKind: 'bearer', headers: {} }),
+      binding: { providerId: 'deepseek' },
+      protocol: 'gemini',
+      model: 'deepseek-chat',
+      baseUrl: 'http://127.0.0.1:41234/v1beta',
+      apiKey: 'bridge-session-token',
+    })
+    expect(bridged.env).toEqual({
+      GOOGLE_GEMINI_BASE_URL: 'http://127.0.0.1:41234',
+      GOOGLE_GENAI_API_VERSION: 'v1beta',
+      GEMINI_API_KEY: 'bridge-session-token',
+      GEMINI_MODEL: 'deepseek-chat',
+    })
+    expect(bridged.args).toEqual(['--model', 'deepseek-chat'])
+
+    // A gateway without a key gets an empty one, so no key from the shell reaches it.
+    const keyless = buildSessionProviderLaunch({
+      harnessId: 'gemini',
+      provider: makeProvider({
+        id: 'local',
+        isLocal: true,
+        authKind: 'none',
+        endpoints: { gemini: 'http://127.0.0.1:8317' },
+      }),
+      binding: { providerId: 'local' },
+      protocol: 'gemini',
+      model: 'gemini-2.5-flash',
+      baseUrl: 'http://127.0.0.1:8317',
+      apiKey: null,
+    })
+    expect(keyless.env).toMatchObject({
+      GOOGLE_GEMINI_BASE_URL: 'http://127.0.0.1:8317',
+      GOOGLE_GENAI_API_VERSION: 'v1beta',
+      GEMINI_API_KEY: '',
+    })
+
+    const root = await makeTempDir()
+    const ctx = {
+      agentId: 'gemini',
+      harnessId: 'gemini',
+      env: {},
+      platform: 'darwin',
+      home: root,
+    } as const
+    expect(terminalConfigPath(ctx)).toBeNull()
+    await expect(
+      writeTerminalProviderConfig({
+        ...ctx,
+        provider: google,
+        binding: { providerId: 'gemini', mainModel: 'gemini-3-pro-preview' },
+        protocol: 'gemini',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        token: 'google-api-key-secret',
+        backups: makeBackups(root),
+      }),
+    ).rejects.toThrow(/Terminal configuration is not supported for gemini/)
+  })
+
+  it('matches supportsTerminalProviderConfig with terminalConfigPath for every provider harness', async () => {
+    const root = await makeTempDir()
+    const harnesses = Object.keys(HARNESS_SUPPORTED_PROTOCOLS) as HarnessId[]
+    for (const harnessId of harnesses) {
+      const pathForHarness = terminalConfigPath({
+        agentId: harnessId,
+        harnessId,
+        env: {},
+        platform: 'darwin',
+        home: root,
+      })
+      expect(supportsTerminalProviderConfig(harnessId)).toBe(pathForHarness !== null)
+    }
+    expect(supportsTerminalProviderConfig('deepseek')).toBe(false)
+    expect(supportsTerminalProviderConfig('gemini')).toBe(false)
+    expect(supportsTerminalProviderConfig('claude-code')).toBe(true)
+    expect(supportsTerminalProviderConfig('codex')).toBe(true)
+    expect(supportsTerminalProviderConfig('opencode')).toBe(true)
+    expect(supportsTerminalProviderConfig('pi')).toBe(true)
+  })
+
+  it('sets PiRegisteredProviderPayload.model to the selected model on multi-model providers', () => {
+    const provider = makeProvider({
+      id: 'deepseek',
+      name: 'DeepSeek',
+      models: [
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+        {
+          id: 'deepseek-reasoner',
+          name: 'DeepSeek Reasoner',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+          reasoning: true,
+        },
+      ],
+    })
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: 'deepseek', mainModel: 'deepseek-chat' },
+      protocol: 'anthropic',
+      model: 'deepseek-reasoner',
+      baseUrl: 'https://api.deepseek.com/anthropic',
+      apiKey: 'sk-ds-pi',
+    })
+    expect(spec.piProvider?.model).toBe('deepseek-reasoner')
+    expect(spec.piProvider?.models.map((m) => m.id)).toEqual(['deepseek-chat', 'deepseek-reasoner'])
+    expect(spec.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+  })
+
+  it('populates OpenCode model variants, reasoning flag, and effortLevels across protocols', () => {
+    const provider = makeProvider({
+      id: 'ollama-cloud',
+      name: 'Ollama Cloud',
+      models: [
+        {
+          id: 'deepseek-v4.1-flash:1017',
+          name: 'DeepSeek V4.1 Flash',
+          contextWindow: 128_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'high', 'max'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'deepseek-reasoner',
+          name: 'DeepSeek Reasoner',
+          contextWindow: 128_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'plain-chat',
+          name: 'Plain Chat',
+          contextWindow: 64_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    const chatSpec = buildSessionProviderLaunch({
+      harnessId: 'opencode',
+      provider,
+      binding: { providerId: 'ollama-cloud', mainModel: 'deepseek-v4.1-flash:1017' },
+      protocol: 'chat',
+      model: 'deepseek-v4.1-flash:1017',
+      baseUrl: 'https://ollama.example.com/v1',
+      apiKey: 'sk-ollama-key',
+    })
+    expect(chatSpec.effortLevels).toEqual(['low', 'high', 'max'])
+    const chatModels = chatSpec.opencodeProviderEntry?.config.models as Record<
+      string,
+      Record<string, unknown>
+    >
+    expect(chatModels['deepseek-v4.1-flash:1017']).toMatchObject({
+      name: 'DeepSeek V4.1 Flash',
+      reasoning: true,
+      variants: {
+        low: { reasoningEffort: 'low' },
+        high: { reasoningEffort: 'high' },
+        max: { reasoningEffort: 'max' },
+      },
+    })
+    expect(chatModels['deepseek-reasoner']).toMatchObject({
+      reasoning: true,
+      variants: {
+        low: { reasoningEffort: 'low' },
+        medium: { reasoningEffort: 'medium' },
+        high: { reasoningEffort: 'high' },
+        max: { reasoningEffort: 'max' },
+      },
+    })
+    expect(chatModels['plain-chat']).toEqual({
+      name: 'Plain Chat',
+      limit: { context: 64_000 },
+    })
+
+    const anthropicSpec = buildSessionProviderLaunch({
+      harnessId: 'opencode',
+      provider,
+      binding: { providerId: 'ollama-cloud', mainModel: 'deepseek-v4.1-flash:1017' },
+      protocol: 'anthropic',
+      model: 'deepseek-v4.1-flash:1017',
+      baseUrl: 'https://ollama.example.com/anthropic',
+      apiKey: 'sk-ollama-key',
+    })
+    const anthropicModels = anthropicSpec.opencodeProviderEntry?.config.models as Record<
+      string,
+      Record<string, unknown>
+    >
+    expect(anthropicModels['deepseek-v4.1-flash:1017']).toMatchObject({
+      reasoning: true,
+      variants: {
+        low: { thinking: { type: 'enabled', budgetTokens: 4_000 } },
+        high: { thinking: { type: 'enabled', budgetTokens: 16_000 } },
+        max: { thinking: { type: 'enabled', budgetTokens: 31_999 } },
+      },
+    })
+  })
+
+  it('passes configured Pi thinkingLevelMap with max/xhigh opt-in for session launch and terminal models.json', async () => {
+    const provider = makeProvider({
+      id: 'relay',
+      name: 'Relay',
+      models: [
+        {
+          id: 'DeepSeek-V4-Pro',
+          name: 'DeepSeek V4 Pro',
+          contextWindow: 128_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'high', 'max'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'deepseek-default-reasoning',
+          name: 'DeepSeek Default Reasoning',
+          contextWindow: 128_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: 'relay', mainModel: 'DeepSeek-V4-Pro' },
+      protocol: 'chat',
+      model: 'DeepSeek-V4-Pro',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-relay',
+    })
+    expect(spec.effortLevels).toEqual(['low', 'high', 'max'])
+    const proModel = spec.piProvider?.models.find((m) => m.id === 'DeepSeek-V4-Pro')
+    expect(proModel?.reasoning).toBe(true)
+    expect(proModel?.thinkingLevelMap).toEqual({
+      off: null,
+      minimal: null,
+      medium: null,
+      max: 'max',
+    })
+    const defaultReasoning = spec.piProvider?.models.find(
+      (m) => m.id === 'deepseek-default-reasoning',
+    )
+    expect(defaultReasoning?.reasoning).toBe(true)
+    expect(defaultReasoning?.thinkingLevelMap).toBeUndefined()
+
+    const root = await makeTempDir()
+    const backups = makeBackups(root)
+    const { file } = await writeTerminalProviderConfig({
+      agentId: 'pi',
+      harnessId: 'pi',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      provider,
+      binding: { providerId: 'relay', mainModel: 'DeepSeek-V4-Pro' },
+      protocol: 'chat',
+      baseUrl: 'https://relay.example.com/v1',
+      token: 'sk-relay',
+      backups,
+    })
+    const written = JSON.parse(await readFile(file, 'utf8'))
+    const writtenPro = written.providers.kettu_relay.models.find(
+      (m: { id: string }) => m.id === 'DeepSeek-V4-Pro',
+    )
+    expect(writtenPro.thinkingLevelMap).toEqual({
+      off: null,
+      minimal: null,
+      medium: null,
+      max: 'max',
+    })
+  })
+
+  it('defaults unspecified and fallback Pi custom provider models to reasoning: true while honoring reasoning: false', async () => {
+    const provider = makeProvider({
+      id: 'relay-default',
+      name: 'Relay Default',
+      models: [
+        {
+          id: 'unspecified-model',
+          name: 'Unspecified Model',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'explicit-disabled',
+          name: 'Explicit Disabled',
+          contextWindow: 64_000,
+          reasoning: false,
+          reasoningLevels: ['low', 'high'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'explicit-levels-only',
+          name: 'Explicit Levels Only',
+          contextWindow: 128_000,
+          reasoningLevels: ['low', 'xhigh', 'max'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    // Unspecified reasoning defaults to true with standard Pi levels.
+    const unspecifiedSpec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: 'relay-default', mainModel: 'unspecified-model' },
+      protocol: 'chat',
+      model: 'unspecified-model',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-relay',
+    })
+    expect(unspecifiedSpec.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    expect(
+      unspecifiedSpec.piProvider?.models.find((m) => m.id === 'unspecified-model'),
+    ).toMatchObject({
+      reasoning: true,
+    })
+    expect(
+      unspecifiedSpec.piProvider?.models.find((m) => m.id === 'unspecified-model')
+        ?.thinkingLevelMap,
+    ).toBeUndefined()
+    expect(
+      unspecifiedSpec.piProvider?.models.find((m) => m.id === 'explicit-disabled'),
+    ).toMatchObject({
+      reasoning: false,
+    })
+    expect(
+      unspecifiedSpec.piProvider?.models.find((m) => m.id === 'explicit-disabled')
+        ?.thinkingLevelMap,
+    ).toBeUndefined()
+    expect(
+      unspecifiedSpec.piProvider?.models.find((m) => m.id === 'explicit-levels-only'),
+    ).toMatchObject({
+      reasoning: true,
+      thinkingLevelMap: {
+        off: null,
+        minimal: null,
+        medium: null,
+        high: null,
+        xhigh: 'xhigh',
+        max: 'max',
+      },
+    })
+
+    // Explicit reasoning: false keeps effortLevels empty and reasoning: false.
+    const disabledSpec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: 'relay-default', mainModel: 'explicit-disabled' },
+      protocol: 'chat',
+      model: 'explicit-disabled',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-relay',
+    })
+    expect(disabledSpec.effortLevels).toEqual([])
+
+    // Selected model not listed in provider.models gets a fallback entry with reasoning: true.
+    const unlistedSpec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: 'relay-default', mainModel: 'manual-model' },
+      protocol: 'chat',
+      model: 'manual-model',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-relay',
+    })
+    expect(unlistedSpec.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    expect(unlistedSpec.piProvider?.models[0]).toMatchObject({
+      id: 'manual-model',
+      reasoning: true,
+    })
+
+    // Empty provider.models fallback in both session launch and terminal models.json defaults to reasoning: true.
+    const emptyProvider = makeProvider({
+      id: 'empty-relay',
+      name: 'Empty Relay',
+      models: [],
+    })
+    const emptySpec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider: emptyProvider,
+      binding: { providerId: 'empty-relay', mainModel: 'fallback-model' },
+      protocol: 'chat',
+      model: 'fallback-model',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-relay',
+    })
+    expect(emptySpec.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    expect(emptySpec.piProvider?.models).toEqual([
+      expect.objectContaining({ id: 'fallback-model', reasoning: true }),
+    ])
+
+    const root = await makeTempDir()
+    const backups = makeBackups(root)
+    const { file } = await writeTerminalProviderConfig({
+      agentId: 'pi',
+      harnessId: 'pi',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      provider: emptyProvider,
+      binding: { providerId: 'empty-relay', mainModel: 'fallback-model' },
+      protocol: 'chat',
+      baseUrl: 'https://relay.example.com/v1',
+      token: 'sk-relay',
+      backups,
+    })
+    const written = JSON.parse(await readFile(file, 'utf8'))
+    expect(written.providers['kettu_empty-relay'].models).toEqual([
+      expect.objectContaining({ id: 'fallback-model', reasoning: true }),
+    ])
+  })
+
+  it('populates DeepSeek Harness reasoningEfforts and effortLevels per model metadata', () => {
+    const provider = makeProvider({
+      id: 'ds-relay',
+      name: 'DS Relay',
+      endpoints: { chat: 'https://relay.example.com/v1' },
+      models: [
+        {
+          id: 'reasoning-explicit',
+          name: 'Reasoning Explicit',
+          contextWindow: 128_000,
+          reasoning: true,
+          reasoningLevels: ['none', 'low', 'high', 'xhigh', 'max'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'reasoning-default',
+          name: 'Reasoning Default',
+          contextWindow: 128_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'reasoning-off-only',
+          name: 'Reasoning Off Only',
+          contextWindow: 64_000,
+          reasoning: true,
+          reasoningLevels: ['none'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'plain-chat',
+          name: 'Plain Chat',
+          contextWindow: 64_000,
+          reasoning: false,
+          reasoningLevels: ['low', 'high'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    const explicitSpec = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider,
+      binding: { providerId: 'ds-relay', mainModel: 'reasoning-explicit' },
+      protocol: 'chat',
+      model: 'reasoning-explicit',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-ds-relay',
+    })
+    expect(explicitSpec.effortLevels).toEqual(['off', 'low', 'high', 'xhigh', 'max'])
+    expect(explicitSpec.dshProvider?.models).toEqual([
+      {
+        id: 'reasoning-explicit',
+        name: 'Reasoning Explicit',
+        contextWindow: 128_000,
+        input: ['text', 'image'],
+        reasoningEfforts: ['off', 'low', 'high', 'xhigh', 'max'],
+      },
+      {
+        id: 'reasoning-default',
+        name: 'Reasoning Default',
+        contextWindow: 128_000,
+        input: ['text', 'image'],
+        reasoningEfforts: ['low', 'medium', 'high', 'max'],
+      },
+      {
+        id: 'reasoning-off-only',
+        name: 'Reasoning Off Only',
+        contextWindow: 64_000,
+        input: ['text', 'image'],
+      },
+      {
+        id: 'plain-chat',
+        name: 'Plain Chat',
+        contextWindow: 64_000,
+        input: ['text', 'image'],
+      },
+    ])
+
+    const defaultSpec = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider,
+      binding: { providerId: 'ds-relay', mainModel: 'reasoning-default' },
+      protocol: 'chat',
+      model: 'reasoning-default',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-ds-relay',
+    })
+    expect(defaultSpec.effortLevels).toEqual(['low', 'medium', 'high', 'max'])
+
+    const disabledSpec = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider,
+      binding: { providerId: 'ds-relay', mainModel: 'plain-chat' },
+      protocol: 'chat',
+      model: 'plain-chat',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-ds-relay',
+    })
+    expect(disabledSpec.effortLevels).toEqual([])
+  })
+})

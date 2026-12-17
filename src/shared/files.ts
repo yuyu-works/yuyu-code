@@ -1,0 +1,637 @@
+// A project's files as the Files pane lists, reads and searches them through the agent host.
+
+import type { MediaFile, MediaGrant } from './media'
+
+/** Paths are relative to the project's root, with `/` between segments on every platform. */
+export interface FileList {
+  paths: string[]
+  /** Folders with nothing in them on disk, which no path in `paths` names. */
+  folders: string[]
+  /**
+   * Files git ignores, outside the folders of `ignoredFolders`. Absent outside a repository, and
+   * from a host that lists none.
+   */
+  ignored?: string[]
+  /** Folders git ignores as a whole, whose insides are read with `files.listFolder` when opened. */
+  ignoredFolders?: string[]
+  /**
+   * Symlinked folders pointing outside the project root, omitted when empty. Not expanded into to
+   * preserve workspace boundaries.
+   */
+  externalSymlinks?: string[]
+  /** The project holds more files than FILE_LIST_LIMIT; the list stops there. */
+  truncated: boolean
+}
+
+/** A folder's own files and folders, by their paths from the project's root. */
+export interface FolderList {
+  files: string[]
+  folders: string[]
+  /**
+   * Direct symlinked folders pointing outside the project root, omitted when empty. Not expanded
+   * into to preserve workspace boundaries.
+   */
+  externalSymlinks?: string[]
+  /** The folder holds more than FILE_LIST_LIMIT entries; the list stops there. */
+  truncated: boolean
+}
+
+export type FileContent =
+  // `version` is the SHA-256 of the bytes; `editable` is false when they are not valid UTF-8, or
+  // the file is one an agent keeps for itself.
+  | { kind: 'text'; path: string; size: number; text: string; version: string; editable: boolean }
+  // Named as media or a document and its first bytes say which kind: not read, but granted on the
+  // media scheme.
+  | { kind: 'media'; path: string; grant: MediaGrant }
+  | { kind: 'binary'; path: string; size: number }
+  // Larger than `limit`, which is FILE_READ_LIMIT (or HTML_PREVIEW_LIMIT for HTML files); not read.
+  | { kind: 'too-large'; path: string; size: number; limit: number }
+
+/**
+ * `files.read` as a paired device gets it: a media file is described, not granted, since only
+ * main serves the media scheme; the device reads its bytes with `media.read`.
+ */
+export type DeviceFileContent =
+  | Exclude<FileContent, { kind: 'media' }>
+  | { kind: 'media'; path: string; media: Omit<MediaFile, 'path'> }
+
+/** A saved file's new version and size in bytes. */
+export interface FileWritten {
+  version: string
+  size: number
+}
+
+export interface FileMatch {
+  path: string
+  line: number // 1-based
+  text: string // the line, cut to FILE_MATCH_CHARS
+}
+
+export interface FileSearch {
+  matches: FileMatch[]
+  /** More lines match than FILE_SEARCH_LIMIT. */
+  truncated: boolean
+}
+
+export const FILE_LIST_LIMIT = 50_000
+export const FILE_READ_LIMIT = 1024 * 1024
+/** Maximum size in bytes for reading and previewing HTML files (10 MB). */
+export const HTML_PREVIEW_LIMIT = 10_000_000
+/** Threshold in bytes above which an HTML preview displays a dismissible large-file banner (2 MB). */
+export const HTML_PREVIEW_WARN_BYTES = 2_000_000
+export const FILE_SEARCH_LIMIT = 500
+export const FILE_MATCH_CHARS = 300
+
+const HTML_EXTENSION = /\.html?$/i
+const MARKDOWN_EXTENSION = /\.(md|markdown|mdx)$/i
+
+/** Whether `path` names an HTML file by extension (`.html` or `.htm`). */
+export function isHtmlPath(path: string): boolean {
+  return HTML_EXTENSION.test(path)
+}
+
+/** Whether `path` names a Markdown file by extension (`.md`, `.markdown`, or `.mdx`). */
+export function isMarkdownPath(path: string): boolean {
+  return MARKDOWN_EXTENSION.test(path)
+}
+
+/** Whether a file opens in rendered Markdown preview rather than the code/source editor. */
+export function isMarkdownRendered(
+  path: string,
+  markdownSource: boolean,
+  line: number | null,
+): boolean {
+  return isMarkdownPath(path) && !markdownSource && line === null
+}
+
+export type FilePreviewSelection = readonly [number, number] | 'text' | null
+
+export interface FilePreviewHeaderNoteState {
+  mounted: boolean
+  unavailable: boolean
+}
+
+/**
+ * Mount and availability state for the file preview header's "Add note" button.
+ * Omitted in rendered Markdown preview (where the selection popover handles notes) and for agent
+ * or non-text files; stays stably mounted in code/source mode and becomes unavailable while no
+ * line selection is active so header controls never shift when selection changes.
+ */
+export function filePreviewHeaderNoteState(options: {
+  rendered: boolean
+  isAgentFile: boolean
+  contentKind: FileContent['kind'] | null | undefined
+  selected: FilePreviewSelection
+}): FilePreviewHeaderNoteState {
+  const mounted = !options.rendered && !options.isAgentFile && options.contentKind === 'text'
+  return {
+    mounted,
+    unavailable: !mounted || options.selected === null || options.selected === 'text',
+  }
+}
+
+/**
+ * Default narrow-mode file drawer state when entering the Files workspace: opens the project root
+ * tree immediately when no file tabs are open, and stays collapsed when a file is already open.
+ */
+export function initialFilesNarrowDrawerOpen(hasOpenFiles: boolean): boolean {
+  return !hasOpenFiles
+}
+
+/**
+ * Resolves the narrow file drawer open state across a workspace width measurement or resize.
+ * - Initial measurement (`prevWide === null`): clears the drawer flag in wide mode and preserves
+ *   it in narrow mode (keeping empty-state auto-open and folder reveal requests intact).
+ * - Narrow -> wide: closes the narrow drawer so wide mode uses the docked rail.
+ * - Wide -> narrow: collapses when a file is open to preserve reading space, or preserves the
+ *   visible file tree when no file is open.
+ */
+export function nextFilesDrawerOpenOnWidthChange(options: {
+  prevWide: boolean | null
+  nextWide: boolean
+  drawerOpen: boolean
+  railOpen: boolean
+  hasOpenFiles: boolean
+}): boolean {
+  const { prevWide, nextWide, drawerOpen, railOpen, hasOpenFiles } = options
+  if (prevWide === null) return nextWide ? false : drawerOpen
+  if (prevWide === nextWide) return drawerOpen
+  if (nextWide) return false
+  return !hasOpenFiles && railOpen
+}
+
+/** Read and write byte limit for `path`: 10 MB for HTML files, 1 MB for other text files. */
+export function fileReadLimit(
+  path: string,
+  defaultLimit = FILE_READ_LIMIT,
+  htmlLimit = HTML_PREVIEW_LIMIT,
+): number {
+  return isHtmlPath(path) ? htmlLimit : defaultLimit
+}
+
+/** Whether `content` is a large HTML file (> 2 MB and <= 10 MB) that shows a top warning banner. */
+export function isLargeHtmlPreview(path: string, content: FileContent | null): boolean {
+  return (
+    content !== null &&
+    content.kind === 'text' &&
+    isHtmlPath(path) &&
+    content.size > HTML_PREVIEW_WARN_BYTES &&
+    content.size <= HTML_PREVIEW_LIMIT
+  )
+}
+
+/** Number of direct entries in a FolderList, including non-expanded external symlink folders. */
+export function folderEntryCount(
+  list: Pick<FolderList, 'files' | 'folders' | 'externalSymlinks'>,
+): number {
+  return list.files.length + list.folders.length + (list.externalSymlinks?.length ?? 0)
+}
+
+function compareCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function isWithinAnyFolder(entryPath: string, roots: ReadonlySet<string>): boolean {
+  if (roots.has(entryPath)) return true
+  for (
+    let slash = entryPath.lastIndexOf('/');
+    slash > 0;
+    slash = entryPath.lastIndexOf('/', slash - 1)
+  ) {
+    if (roots.has(entryPath.slice(0, slash))) return true
+  }
+  return false
+}
+
+/**
+ * Collects external symlink folder paths currently visible in a project's file tree, respecting
+ * `hideIgnored` so links inside hidden ignored folders do not leak into the notice.
+ */
+export function collectVisibleExternalSymlinks(options: {
+  externalSymlinks?: readonly string[]
+  ignoredFolders?: readonly string[]
+  hideIgnored: boolean
+  folderReads?: Readonly<
+    Record<string, { status?: string; externalSymlinks?: readonly string[] } | undefined>
+  >
+}): string[] {
+  const { externalSymlinks, ignoredFolders, hideIgnored, folderReads } = options
+  const ignoredRoots = new Set(ignoredFolders ?? [])
+  const visible = new Set<string>()
+  for (const link of externalSymlinks ?? []) {
+    if (!link) continue
+    if (hideIgnored && ignoredRoots.size > 0 && isWithinAnyFolder(link, ignoredRoots)) continue
+    visible.add(link)
+  }
+  if (!hideIgnored && folderReads && ignoredRoots.size > 0) {
+    for (const [folder, read] of Object.entries(folderReads)) {
+      if (!read || (read.status !== undefined && read.status !== 'read')) continue
+      if (!read.externalSymlinks?.length) continue
+      if (!isWithinAnyFolder(folder, ignoredRoots)) continue
+      for (const link of read.externalSymlinks) {
+        if (link) visible.add(link)
+      }
+    }
+  }
+  return [...visible].sort(compareCodeUnit)
+}
+
+/** Splits external symlink paths into a bounded preview slice and remaining overflow count. */
+export function formatExternalSymlinkPreview(
+  paths: readonly string[],
+  maxItems = 5,
+): { visible: string[]; overflow: number } {
+  if (maxItems <= 0) return { visible: [], overflow: paths.length }
+  const visible = paths.slice(0, maxItems)
+  return { visible, overflow: Math.max(0, paths.length - visible.length) }
+}
+
+/** 判断文件读取错误是否因为目标路径实际为文件夹。 */
+export function isDirectoryReadError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('data' in error)) return false
+  const data = (error as { data?: unknown }).data
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    (data as { reason?: unknown }).reason === 'is_directory'
+  )
+}
+
+/** 主机全盘浏览快速入口目录（主目录、桌面、下载、文档、磁盘根）。 */
+export interface HostFsRoot {
+  label: string
+  path: string
+  kind: 'home' | 'desktop' | 'downloads' | 'documents' | 'drive' | 'root'
+}
+
+export interface HostFsRootsResult {
+  home: string
+  sep: '/' | '\\'
+  roots: HostFsRoot[]
+}
+
+/** 主机全盘目录中的单条文件/文件夹元数据。 */
+export interface HostFsEntry {
+  name: string
+  path: string
+  kind: 'file' | 'dir' | 'symlink'
+  targetKind?: 'file' | 'dir' | 'broken'
+  size: number
+  mtimeMs: number
+  hidden: boolean
+  readable: boolean
+  writable: boolean
+}
+
+export interface HostFsListDirResult {
+  path: string
+  parent: string | null
+  entries: HostFsEntry[]
+  truncated: boolean
+}
+
+export interface HostFsStatResult extends HostFsEntry {
+  mimeType?: string
+  isText?: boolean
+}
+
+/**
+ * Coherent preview, draft, and save state for the host file browser. Every async read and write
+ * carries the request generation (`seq`), `hostId`, and file `path` it started with so stale
+ * responses can never overwrite a newer selection or mix one file's version with another's path.
+ */
+export interface HostFilePreviewState {
+  seq: number
+  hostId: string | null
+  selected: HostFsEntry | null
+  preview: FileContent | null
+  draftText: string | null
+  loading: boolean
+  error: string | null
+  saving: boolean
+}
+
+export type HostFilePreviewAction =
+  | { type: 'clear'; seq: number; hostId: string | null }
+  | { type: 'clearIfPath'; seq: number; hostId: string | null; path: string }
+  | { type: 'startRead'; seq: number; hostId: string | null; entry: HostFsEntry }
+  | {
+      type: 'finishRead'
+      seq: number
+      hostId: string | null
+      path: string
+      content: FileContent
+    }
+  | { type: 'failRead'; seq: number; hostId: string | null; path: string; error: string }
+  | { type: 'editDraft'; text: string }
+  | { type: 'startSave'; seq: number; hostId: string | null; path: string }
+  | {
+      type: 'finishSave'
+      seq: number
+      hostId: string | null
+      path: string
+      savedText: string
+      version: string
+    }
+  | { type: 'failSave'; seq: number; hostId: string | null; path: string }
+
+export interface HostFileSaveTarget {
+  seq: number
+  hostId: string | null
+  path: string
+  text: string
+  version: string
+}
+
+export function createHostFilePreviewState(hostId: string | null): HostFilePreviewState {
+  return {
+    seq: 0,
+    hostId,
+    selected: null,
+    preview: null,
+    draftText: null,
+    loading: false,
+    error: null,
+    saving: false,
+  }
+}
+
+function matchesActivePreview(
+  state: HostFilePreviewState,
+  seq: number,
+  hostId: string | null,
+  path: string,
+): boolean {
+  return (
+    state.seq === seq &&
+    state.hostId === hostId &&
+    state.selected !== null &&
+    state.selected.path === path
+  )
+}
+
+export function hostFilePreviewReducer(
+  state: HostFilePreviewState,
+  action: HostFilePreviewAction,
+): HostFilePreviewState {
+  switch (action.type) {
+    case 'clear':
+      if (action.seq < state.seq) return state
+      return {
+        seq: action.seq,
+        hostId: action.hostId,
+        selected: null,
+        preview: null,
+        draftText: null,
+        loading: false,
+        error: null,
+        saving: false,
+      }
+    case 'clearIfPath':
+      if (
+        action.seq < state.seq ||
+        state.hostId !== action.hostId ||
+        state.selected?.path !== action.path
+      ) {
+        return state
+      }
+      return {
+        seq: action.seq,
+        hostId: action.hostId,
+        selected: null,
+        preview: null,
+        draftText: null,
+        loading: false,
+        error: null,
+        saving: false,
+      }
+    case 'startRead':
+      if (action.seq < state.seq) return state
+      return {
+        seq: action.seq,
+        hostId: action.hostId,
+        selected: action.entry,
+        preview: null,
+        draftText: null,
+        loading: true,
+        error: null,
+        saving: false,
+      }
+    case 'finishRead':
+      if (
+        !matchesActivePreview(state, action.seq, action.hostId, action.path) ||
+        action.content.path !== action.path
+      ) {
+        return state
+      }
+      return {
+        ...state,
+        preview: action.content,
+        draftText: action.content.kind === 'text' ? action.content.text : null,
+        loading: false,
+        error: null,
+      }
+    case 'failRead':
+      if (!matchesActivePreview(state, action.seq, action.hostId, action.path)) return state
+      return {
+        ...state,
+        loading: false,
+        error: action.error,
+      }
+    case 'editDraft':
+      if (
+        !state.selected ||
+        state.preview?.kind !== 'text' ||
+        state.preview.path !== state.selected.path
+      ) {
+        return state
+      }
+      return {
+        ...state,
+        draftText: action.text,
+      }
+    case 'startSave':
+      if (
+        !matchesActivePreview(state, action.seq, action.hostId, action.path) ||
+        state.preview?.kind !== 'text' ||
+        state.preview.path !== action.path
+      ) {
+        return state
+      }
+      return {
+        ...state,
+        saving: true,
+      }
+    case 'finishSave':
+      if (
+        !matchesActivePreview(state, action.seq, action.hostId, action.path) ||
+        state.preview?.kind !== 'text' ||
+        state.preview.path !== action.path
+      ) {
+        return state
+      }
+      return {
+        ...state,
+        preview: {
+          ...state.preview,
+          text: action.savedText,
+          version: action.version,
+        },
+        saving: false,
+      }
+    case 'failSave':
+      if (!matchesActivePreview(state, action.seq, action.hostId, action.path)) return state
+      return {
+        ...state,
+        saving: false,
+      }
+  }
+}
+
+export function isHostFilePreviewDirty(state: HostFilePreviewState): boolean {
+  return (
+    state.selected !== null &&
+    state.preview?.kind === 'text' &&
+    state.preview.path === state.selected.path &&
+    state.draftText !== null &&
+    state.draftText !== state.preview.text
+  )
+}
+
+export function getHostFileSaveTarget(
+  state: HostFilePreviewState,
+  hostId: string | null,
+): HostFileSaveTarget | null {
+  if (
+    state.saving ||
+    state.loading ||
+    state.hostId !== hostId ||
+    !state.selected ||
+    state.preview?.kind !== 'text' ||
+    state.preview.path !== state.selected.path ||
+    state.draftText === null
+  ) {
+    return null
+  }
+  return {
+    seq: state.seq,
+    hostId: state.hostId,
+    path: state.preview.path,
+    text: state.draftText,
+    version: state.preview.version,
+  }
+}
+
+/**
+ * Coherent directory-listing state for the host file browser, scoped to a single `hostId` so
+ * host switches and dialog closes never leave stale roots, entries, or path drafts visible.
+ */
+export interface HostFileBrowserState {
+  hostId: string | null
+  sep: '/' | '\\'
+  roots: HostFsRoot[]
+  currentPath: string
+  pathDraft: string
+  parentPath: string | null
+  entries: HostFsEntry[]
+  truncated: boolean
+  loading: boolean
+  error: string | null
+}
+
+export type HostFileBrowserAction =
+  | { type: 'reset'; hostId: string | null; loading: boolean }
+  | { type: 'rootsLoaded'; hostId: string | null; sep: '/' | '\\'; roots: HostFsRoot[] }
+  | { type: 'dirStart'; hostId: string | null }
+  | {
+      type: 'dirLoaded'
+      hostId: string | null
+      path: string
+      parent: string | null
+      entries: HostFsEntry[]
+      truncated: boolean
+    }
+  | { type: 'fail'; hostId: string | null; error: string }
+  | { type: 'setPathDraft'; pathDraft: string }
+
+export function createHostFileBrowserState(
+  hostId: string | null,
+  loading = false,
+): HostFileBrowserState {
+  return {
+    hostId,
+    sep: '/',
+    roots: [],
+    currentPath: '',
+    pathDraft: '',
+    parentPath: null,
+    entries: [],
+    truncated: false,
+    loading,
+    error: null,
+  }
+}
+
+export function hostFileBrowserReducer(
+  state: HostFileBrowserState,
+  action: HostFileBrowserAction,
+): HostFileBrowserState {
+  switch (action.type) {
+    case 'reset':
+      return createHostFileBrowserState(action.hostId, action.loading)
+    case 'rootsLoaded':
+      if (state.hostId !== action.hostId) return state
+      return {
+        ...state,
+        sep: action.sep,
+        roots: action.roots,
+      }
+    case 'dirStart':
+      if (state.hostId !== action.hostId) return state
+      return {
+        ...state,
+        loading: true,
+        error: null,
+      }
+    case 'dirLoaded':
+      if (state.hostId !== action.hostId) return state
+      return {
+        ...state,
+        currentPath: action.path,
+        pathDraft: action.path,
+        parentPath: action.parent,
+        entries: action.entries,
+        truncated: action.truncated,
+        loading: false,
+        error: null,
+      }
+    case 'fail':
+      if (state.hostId !== action.hostId) return state
+      return {
+        ...state,
+        loading: false,
+        error: action.error,
+      }
+    case 'setPathDraft':
+      return {
+        ...state,
+        pathDraft: action.pathDraft,
+      }
+  }
+}
+
+/**
+ * Whether an async mutation (`fs.mkdir`, `fs.rename`, `fs.delete`, upload) should refresh the
+ * directory listing on completion: only while the dialog stays open on the same host and folder.
+ */
+export function shouldReloadHostBrowserDir(
+  current: { open: boolean; hostId: string | null; currentPath: string },
+  target: { hostId: string | null; dir: string },
+): boolean {
+  return (
+    current.open &&
+    target.dir !== '' &&
+    current.hostId === target.hostId &&
+    current.currentPath === target.dir
+  )
+}

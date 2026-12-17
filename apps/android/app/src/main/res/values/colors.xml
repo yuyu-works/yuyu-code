@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="yuyu_bg_app">#FFFFFF</color>
+    <!-- The boot screen's glow, bar and line. -->
+    <color name="yuyu_boot_glow">#33007AFF</color>
+    <color name="yuyu_boot_track">#1414141E</color>
+    <color name="yuyu_boot_text">#8E8E93</color>
+</resources>

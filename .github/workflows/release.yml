@@ -1,0 +1,394 @@
+name: Release
+
+# Builds every file of a release from one commit on main: the six desktop packages, the daemon's
+# three, the protocol bridge, the relay with its web client, and the browser extension. Nothing is
+# signed or published here, and the workflow has no secrets: on the Mac that keeps the certificate
+# and the update key, tools/yuyu/release.mjs takes a finished run, signs it and drafts the release.
+# tools/yuyu/release-files.mjs lists what each job builds.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build, such as 0.1.0
+        type: string
+        required: true
+
+run-name: Release ${{ inputs.version }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+
+# Named, so that a pipe fails with any of its commands.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the version
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::A release is built from main, not $GITHUB_REF"
+            exit 1
+          fi
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+            [ "$VERSION" = 0.0.0 ]; then
+            echo "::error::Version $VERSION is not X.Y.Z"
+            exit 1
+          fi
+          # 2 means no such tag; anything else is a tag already there or a failed lookup.
+          status=0
+          git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            "refs/tags/v$VERSION" > /dev/null || status=$?
+          if [ "$status" != 2 ]; then
+            echo "::error::v$VERSION is already tagged, or the tags could not be read"
+            exit 1
+          fi
+
+  desktop:
+    name: ${{ matrix.target }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each architecture builds on its own runner, so node-pty is compiled or picked for the
+        # machine that starts it.
+        include:
+          - target: mac-arm64
+            runner: macos-latest
+            daemon: daemon-darwin-arm64
+          # The daemon has no Intel macOS package.
+          - target: mac-x64
+            runner: macos-15-intel
+          - target: win-x64
+            runner: windows-latest
+          - target: win-arm64
+            runner: windows-11-arm
+          - target: linux-x64
+            runner: ubuntu-24.04
+            daemon: daemon-linux-x64
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            daemon: daemon-linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # main keeps 0.0.0, so a release needs no version commit; the app, its installers and the
+      # update files take it from package.json. Prices and harness versions stay as committed, so
+      # the commit alone says what was built.
+      - name: Set the version
+        run: npm pkg set "version=$VERSION"
+      # Computer use's driver for the runner's own platform and architecture, before the build
+      # lists its license in the notices.
+      - name: Fetch Cua Driver
+        run: node tools/install/cua-driver.mjs
+      - run: pnpm build:only
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+          MAIN_VITE_UPDATE_MODE: install
+      # The Icon Composer app icon compiles only with Xcode 26's actool or later, which the macOS 15
+      # image has but does not select.
+      - name: Select Xcode 26 or later
+        if: runner.os == 'macOS'
+        run: |
+          if [ "$(xcodebuild -version | head -1 | cut -d' ' -f2 | cut -d. -f1)" -lt 26 ]; then
+            sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          fi
+          xcodebuild -version
+      # scrcpy's server for Android, checked by its SHA-256, and the helpers built from native/ with
+      # the runner's Rust and, on macOS, its Xcode; the package ships them as the helpers resource.
+      - name: Show the Rust toolchain
+        run: cargo --version
+      - name: Fetch and build the device helpers
+        run: node tools/install/device-helpers.mjs
+      # The helper builder can warn and continue. Verify the binaries before packaging.
+      - name: Check the helpers
+        run: |
+          exe=''
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          for helper in kettu-mcp-bridge kettu-browser-host; do
+            if [ ! -f "out/helpers/$helper$exe" ]; then
+              echo "::error::The package would ship without $helper$exe"
+              exit 1
+            fi
+          done
+          ls -l out/helpers
+      # Rebuild node-pty inside an AlmaLinux 8 (glibc 2.28) container so both the Linux daemon
+      # package (whose install script requires glibc >= 2.28) and the AppImage run on Ubuntu
+      # 20.04/22.04, WSL2, Debian 10/11 and RHEL 8+, not only the Ubuntu 24.04 runner's glibc 2.39.
+      - name: Build glibc 2.28 node-pty for Linux
+        if: runner.os == 'Linux'
+        run: node tools/daemon/build-pty-linux.mjs --node-out "$RUNNER_TEMP/daemon-node"
+      # After the helpers, which the daemon's package carries beside it. It is unpacked and asked
+      # its version, which runs its own Node.js.
+      - name: Package the daemon
+        if: matrix.daemon
+        env:
+          DAEMON: ${{ matrix.daemon }}
+        run: |
+          node=()
+          if [ "$RUNNER_OS" = Linux ]; then node=(--node "$RUNNER_TEMP/daemon-node"); fi
+          node tools/daemon/package.mjs --out "$RUNNER_TEMP/daemon" "${node[@]}"
+          tar -xzf "$RUNNER_TEMP/daemon/yuyu-$DAEMON.tar.gz" -C "$RUNNER_TEMP/daemon"
+          said="$("$RUNNER_TEMP/daemon/yuyu-$DAEMON/bin/yuyu" --version)"
+          if [ "$said" != "$VERSION" ]; then
+            echo "::error::The daemon says it is $said, not $VERSION"
+            exit 1
+          fi
+          node tools/yuyu/release-files.mjs pack "$DAEMON" "$VERSION" release-daemon \
+            "$RUNNER_TEMP/daemon"
+      # Ad hoc signed on macOS and unsigned elsewhere; no identity is taken from the keychain.
+      - name: Package
+        run: pnpm exec electron-builder "--${TARGET%-*}" "--${TARGET#*-}" --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Start the AppImage
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+          xvfb-run --auto-servernum node tools/yuyu/smoke-start.mjs dist/*.AppImage "$VERSION"
+      - name: Install and start the app
+        if: runner.os == 'Windows'
+        run: node tools/yuyu/smoke-start.mjs dist/*-setup.exe "$VERSION"
+      # Only the installer and, where it is signed by nobody, its update file leave the runner;
+      # signing the Mac's makes its zip and update file.
+      - name: Gather the package
+        run: node tools/yuyu/release-files.mjs pack "$TARGET" "$VERSION" release-desktop dist
+      # Installers are already compressed.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-${{ matrix.target }}
+          path: release-desktop/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+      - if: matrix.daemon
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-${{ matrix.daemon }}
+          path: release-daemon/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+
+  # The protocol bridge is no part of the installers or the daemon's package: the app and the
+  # daemon download it the first time a provider needs it. Each asset is named by the bridge's own
+  # version, which the release's manifest pins.
+  protocol-bridge:
+    name: Protocol bridge
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: native/bridge/go.mod
+          cache: false
+      - name: Test
+        working-directory: native/bridge
+        run: go test -race ./...
+      - name: Build every target
+        run: |
+          bridge="$(node -p "require('./native/bridge/version.json').version")"
+          for target in darwin/arm64 darwin/x64 linux/arm64 linux/x64 win32/arm64 win32/x64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            name="yuyu-protocol-bridge-$bridge-$os-$arch"
+            if [ "$os" = win32 ]; then name="$name.exe"; fi
+            node native/bridge/build.mjs "$RUNNER_TEMP/bridge" --os "$os" --arch "$arch" --name "$name"
+          done
+          node tools/yuyu/release-files.mjs pack protocol-bridge "$VERSION" release-part \
+            "$RUNNER_TEMP/bridge"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-protocol-bridge
+          path: release-part/
+          retention-days: 14
+          if-no-files-found: error
+
+  # The relay is released with the app and has its version, which its install script reads from the
+  # release's SHA256SUMS.
+  relay:
+    name: Relay
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: services/relay/go.mod
+          cache: false
+      - name: Test
+        working-directory: services/relay
+        run: go test -race ./...
+      - name: Build every target
+        run: |
+          tools/yuyu/package-relay.sh "$VERSION" "$RUNNER_TEMP/relay"
+          tar -xzf "$RUNNER_TEMP/relay/yuyu-relay-$VERSION-linux-amd64.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/yuyu-relay-$VERSION-linux-amd64/yuyu-relay" version | grep -F "$VERSION"
+          node tools/yuyu/release-files.mjs pack relay "$VERSION" release-part "$RUNNER_TEMP/relay"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-relay
+          path: release-part/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+
+  # The web client a self-hosted relay downloads and serves.
+  web:
+    name: Web client
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Set the version
+        run: npm pkg set "version=$VERSION"
+      - run: pnpm build:web:relay
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+      - name: Package
+        run: |
+          mkdir "$RUNNER_TEMP/web"
+          tar -czf "$RUNNER_TEMP/web/yuyu-web-relay.tar.gz" -C out/web-relay .
+          node tools/yuyu/release-files.mjs pack web "$VERSION" release-part "$RUNNER_TEMP/web"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-web
+          path: release-part/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+
+  extension:
+    name: Browser extension
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # The extension has a lockfile and a pnpm version of its own.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          package_json_file: apps/browser-extension/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Test and build
+        working-directory: apps/browser-extension
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
+          pnpm build:release
+      - name: Gather the packages
+        run: >-
+          node tools/yuyu/release-files.mjs pack extension "$VERSION" release-part
+          apps/browser-extension/dist-release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-extension
+          path: release-part/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+
+  test:
+    name: Test
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node tools/yuyu/check-leaks.mjs
+      - run: pnpm typecheck
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+      - run: pnpm test
+
+  # Passes only when every part is there, whole, and no more. Its record names each file's SHA-256,
+  # which release.mjs checks its own downloads against.
+  record:
+    name: Record the build
+    needs: [desktop, protocol-bridge, relay, web, extension, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: parts
+          pattern: release-*
+      - name: Check every part
+        run: |
+          node tools/yuyu/release-files.mjs join "$VERSION" "$GITHUB_SHA" parts build.json | tee sums
+          printf '```\n%s\n```\n' "$(cat sums)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-build
+          path: build.json
+          retention-days: 14
+          if-no-files-found: error

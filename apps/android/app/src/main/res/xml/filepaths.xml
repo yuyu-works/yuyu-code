@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 保留旧版启动闪屏目录兼容 -->
+    <files-path name="twa_splash" path="twa_splash/" />
+    <!-- 应用内在线更新下载的 APK 目录 -->
+    <cache-path name="updates" path="updates/" />
+    <!-- 通用缓存分享目录（诊断报告、文件导出等） -->
+    <cache-path name="shared" path="." />
+</paths>

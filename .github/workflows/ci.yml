@@ -1,0 +1,66 @@
+name: CI
+
+# Forks run the same checks in a fresh hosted VM. Keep credentials out of PR code.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Classify changes against the first parent of the PR merge
+        id: changes
+        run: |
+          changed=$(git diff --no-renames --name-only HEAD^1 HEAD)
+          if grep -qE '(^native/bridge/|\.go$|(^|/)go\.(mod|sum)$)' <<< "$changed"; then
+            echo 'go=true' >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '\.(ts|tsx|mts|cts|js|mjs|cjs|json|yaml|yml)$' <<< "$changed"; then
+            echo 'code=true' >> "$GITHUB_OUTPUT"
+            echo 'lint=true' >> "$GITHUB_OUTPUT"
+          elif grep -qE '\.(css|html|svg|md)$' <<< "$changed"; then
+            echo 'lint=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: steps.changes.outputs.go == 'true'
+        with:
+          go-version-file: native/bridge/go.mod
+          cache: false
+      - name: Test protocol bridge
+        if: steps.changes.outputs.go == 'true'
+        working-directory: native/bridge
+        run: go test -race ./...
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        if: steps.changes.outputs.lint == 'true'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check client branding
+        run: node tools/yuyu/check-leaks.mjs
+      - if: steps.changes.outputs.lint == 'true'
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - if: steps.changes.outputs.lint == 'true'
+        run: pnpm format:check
+      - if: steps.changes.outputs.lint == 'true'
+        run: pnpm lint
+      - if: steps.changes.outputs.code == 'true'
+        run: pnpm typecheck
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+      - if: steps.changes.outputs.code == 'true'
+        run: pnpm test

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Community & QQ group · 社区与 QQ 群
+    url: https://code.anzhiyu.com/#community
+    about: Ask questions and share tips, or join the QQ group listed on the website. · 日常提问、经验交流，或加官网上的 QQ 群。
+  - name: Security problem · 安全问题
+    url: https://github.com/yuyu-works/yuyu-code/blob/main/SECURITY.md
+    about: Report it privately by email, never in a public issue. · 请发邮件私下报告，不要公开提。

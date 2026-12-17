@@ -1,0 +1,209 @@
+package com.anzhiyu.yuyucode.kit.update
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.longOrNull
+import com.anzhiyu.yuyucode.kit.core.primOrNull
+import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import java.net.URI
+import java.security.MessageDigest
+import java.util.Locale
+
+/**
+ * Android 端在线更新元数据（对应 `GET https://download.kettu.sh/android/latest.json`）。
+ */
+data class AndroidReleaseInfo(
+    val version: String,
+    val tag: String,
+    val publishedAtMs: Long,
+    val url: String,
+    val sizeBytes: Long,
+    val sha256: String?,
+    val notes: String?,
+) {
+    /**
+     * 按当前界面语言提取干净的更新说明条目列表（自动剥离 Markdown 列表符与粗体星号）。
+     */
+    fun localizedHighlights(chinese: Boolean): List<String> {
+        val raw = notes?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        val section = extractLanguageSection(raw, chinese)
+        val lines = section.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .map { line ->
+                line.removePrefix("- ")
+                    .removePrefix("* ")
+                    .removePrefix("• ")
+                    .replace(BOLD_REGEX, "$1")
+                    .replace("`", "")
+                    .trim()
+            }
+            .filter { it.isNotEmpty() }
+        return lines
+    }
+
+    companion object {
+        private val BOLD_REGEX = Regex("\\*\\*([^*]+)\\*\\*")
+
+        private fun extractLanguageSection(markdown: String, chinese: Boolean): String {
+            val lines = markdown.lines()
+            val zhHeaderIndex = lines.indexOfFirst {
+                val lower = it.trim().lowercase(Locale.ROOT)
+                lower.startsWith("## ") && (lower.contains("中文") || lower.contains("chinese"))
+            }
+            val enHeaderIndex = lines.indexOfFirst {
+                val lower = it.trim().lowercase(Locale.ROOT)
+                lower.startsWith("## ") && lower.contains("english")
+            }
+            if (zhHeaderIndex < 0 && enHeaderIndex < 0) return markdown
+            return if (chinese && zhHeaderIndex >= 0) {
+                val end = if (enHeaderIndex > zhHeaderIndex) enHeaderIndex else lines.size
+                lines.subList(zhHeaderIndex + 1, end).joinToString("\n")
+            } else if (!chinese && enHeaderIndex >= 0) {
+                val end = if (zhHeaderIndex > enHeaderIndex) zhHeaderIndex else lines.size
+                lines.subList(enHeaderIndex + 1, end).joinToString("\n")
+            } else {
+                markdown
+            }
+        }
+    }
+}
+
+/**
+ * Android 应用内在线更新核心工具：语义版本比较、元数据解析、来源白名单与 SHA-256 校验。
+ */
+object AppUpdateHelper {
+    /** 生产环境 Android 更新检查地址。 */
+    const val DEFAULT_LATEST_URL: String = "https://${YuyuBrand.DOWNLOADS_HOST}/android/latest.json"
+
+    private const val TRUSTED_HOST: String = YuyuBrand.DOWNLOADS_HOST
+    private val SEMVER_REGEX = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?(?:\\+.*)?$")
+    private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
+    private val strictJson = Json { ignoreUnknownKeys = true; isLenient = false }
+
+    /**
+     * 严格解析 `/android/latest.json` 响应体。
+     * 为保证更新安全，默认仅接受 `https://download.kettu.sh/...` 下载地址（单测可通过 [allowAnyHttpsHost] 放宽）。
+     */
+    fun parseLatestJson(
+        jsonText: String,
+        allowAnyHttpsHost: Boolean = false,
+    ): AndroidReleaseInfo? {
+        val root = try {
+            strictJson.parseToJsonElement(jsonText) as? JsonObject
+        } catch (_: Exception) {
+            null
+        } ?: return null
+
+        val rawVersion = root.str("version")?.trim()?.removePrefix("v")?.takeIf { isValidVersion(it) }
+            ?: return null
+        val tag = root.str("tag")?.trim()?.takeIf { it.isNotEmpty() } ?: "v$rawVersion"
+        val url = root.str("url")?.trim()?.takeIf { isTrustedDownloadUrl(it, allowAnyHttpsHost) }
+            ?: return null
+        val publishedAt = root["publishedAt"]?.primOrNull()?.longOrNull?.coerceAtLeast(0L) ?: 0L
+        val size = root["size"]?.primOrNull()?.longOrNull?.coerceAtLeast(0L) ?: 0L
+        val sha256Raw = root.str("sha256")?.trim()?.takeIf { it.isNotEmpty() }
+        val sha256 = if (sha256Raw != null) {
+            if (!SHA256_REGEX.matches(sha256Raw)) return null
+            sha256Raw.lowercase(Locale.ROOT)
+        } else {
+            null
+        }
+        val notes = root.str("notes")?.trim()?.takeIf { it.isNotEmpty() }
+
+        return AndroidReleaseInfo(
+            version = rawVersion,
+            tag = tag,
+            publishedAtMs = publishedAt,
+            url = url,
+            sizeBytes = size,
+            sha256 = sha256,
+            notes = notes,
+        )
+    }
+
+    /** 校验字符串是否为合法的 `x.y.z` 语义版本号。 */
+    fun isValidVersion(version: String): Boolean = SEMVER_REGEX.matches(version.trim())
+
+    /**
+     * 按语义版本规则比较两个版本号：
+     * 返回正数表示 [a] 高于 [b]，0 表示相等，负数表示 [a] 低于 [b]。
+     */
+    fun compareVersions(a: String, b: String): Int {
+        val ma = SEMVER_REGEX.matchEntire(a.trim()) ?: return a.compareTo(b)
+        val mb = SEMVER_REGEX.matchEntire(b.trim()) ?: return a.compareTo(b)
+        for (i in 1..3) {
+            val diff = ma.groupValues[i].toLong().compareTo(mb.groupValues[i].toLong())
+            if (diff != 0) return diff
+        }
+        val preA = ma.groupValues[4]
+        val preB = mb.groupValues[4]
+        if (preA.isEmpty() && preB.isEmpty()) return 0
+        if (preA.isEmpty()) return 1
+        if (preB.isEmpty()) return -1
+        return preA.compareTo(preB)
+    }
+
+    /** 判断远端版本 [remoteVersion] 是否严格高于本机版本 [currentVersion]。 */
+    fun isNewer(remoteVersion: String, currentVersion: String): Boolean {
+        if (!isValidVersion(remoteVersion) || !isValidVersion(currentVersion)) return false
+        return compareVersions(remoteVersion, currentVersion) > 0
+    }
+
+    /** 校验清单里的下载地址：仅接受下载站自己的 https 地址。 */
+    fun isTrustedDownloadUrl(url: String, allowAnyHttpsHost: Boolean = false): Boolean {
+        val host = httpsHost(url) ?: return false
+        if (allowAnyHttpsHost) return host.isNotEmpty()
+        return host == TRUSTED_HOST
+    }
+
+    /** 校验跳转后的地址：除下载站外，还接受它会跳去的几个域名（[YuyuBrand.DOWNLOAD_REDIRECT_HOSTS]）。 */
+    fun isTrustedRedirectUrl(url: String): Boolean {
+        val host = httpsHost(url) ?: return false
+        return host == TRUSTED_HOST || host in YuyuBrand.DOWNLOAD_REDIRECT_HOSTS
+    }
+
+    /** https 地址的小写域名；不是 https 或无法解析时为 null。 */
+    private fun httpsHost(url: String): String? {
+        val uri = try {
+            URI(url)
+        } catch (_: Exception) {
+            return null
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true)) return null
+        return uri.host?.lowercase(Locale.ROOT)
+    }
+
+    /** 计算字节数组的 64 位小写 SHA-256 十六进制摘要。 */
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            sb.append(HEX[(b.toInt() ushr 4) and 0x0f])
+            sb.append(HEX[b.toInt() and 0x0f])
+        }
+        return sb.toString()
+    }
+
+    /** 校验实际 SHA-256 摘要是否与预期一致（预期为空时拒绝通过以保证完整性）。 */
+    fun verifySha256(actualHex: String, expectedHex: String?): Boolean {
+        if (expectedHex.isNullOrBlank()) return false
+        if (!SHA256_REGEX.matches(actualHex) || !SHA256_REGEX.matches(expectedHex)) return false
+        return actualHex.equals(expectedHex, ignoreCase = true)
+    }
+
+    /** 构造符合 download.kettu.sh 统计规范的客户端 User-Agent，避免命中爬虫过滤并区分应用内升级统计。 */
+    fun buildUserAgent(version: String, abi: String): String {
+        val cleanVersion = version.trim().removePrefix("v").ifEmpty { "0.0.0" }
+        val cleanArch = abi.lowercase(Locale.ROOT)
+            .replace('-', '_')
+            .replace(Regex("[^a-z0-9_]"), "")
+            .take(16)
+            .ifEmpty { "arm64_v8a" }
+        return "Kettu/$cleanVersion (android; $cleanArch)"
+    }
+
+    private const val HEX = "0123456789abcdef"
+}

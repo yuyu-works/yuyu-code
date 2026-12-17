@@ -1,0 +1,3202 @@
+import { createHash } from 'node:crypto'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
+import {
+  CONFIG_SYNC_COLLECTION_DOMAINS,
+  CONFIG_SYNC_DOMAINS,
+  decodeSyncItemId,
+  encodeSyncItemId,
+  isValidSyncItemId,
+  SYNC_HASHED_ITEM_ID_PREFIX,
+  type ConfigSyncDomain,
+  type SyncDeleteResult,
+  type SyncPeerChangeNotification,
+  type SyncPeerNotifier,
+  type SyncPutResult,
+  type SyncRemoteGetResult,
+  type SyncRemoteItemMeta,
+  type SyncRemoteStatus,
+  type SyncStorageBackend,
+} from '@shared/config-sync'
+import type {
+  HostSyncMemoryEntry,
+  HostSyncProjectMetaItem,
+  SyncUnavailableScope,
+} from '@shared/config-sync-bridge'
+import type { MarketServer, MarketSkill } from '@shared/marketplace'
+import type { InstalledYuyuPlugin } from '@shared/plugins'
+import type { Routine } from '@shared/routines'
+import type { ManagedSshServer, SshCredentialSecret } from '@shared/ssh-vault'
+import { portableProjectKeyForLabel } from '../../agent-host/sync-bridge'
+import { YuyuCloudSyncBackend, SyncBackendError } from './cloud-backend'
+import { encryptSyncJson, InMemorySyncKeyStore } from './crypto'
+import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
+import { SyncBackupStore } from './merge'
+import {
+  applyPortableSettings,
+  type ExportedSyncItems,
+  type LocalBotOwnerIdentity,
+  type LocalBotPersonaInput,
+  type LocalHostsNetworkInput,
+  type LocalSecretsVaultInput,
+  type LocalSyncInput,
+  type PortableBotPersonaItem,
+  type PortableClientPrefsItem,
+  type PortableHostsNetworkItem,
+  type PortableMemoryItem,
+  type PortableSecretItem,
+  type PortableTasksBoardItem,
+} from './provider'
+
+const tempDirs: string[] = []
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+/** 完整模拟官方云端 REST 密文库行为（支持代次、ETag 乐观锁、410 墓碑、403 Pro 门禁与重置）。 */
+class FakeSyncVaultServer implements SyncStorageBackend {
+  readonly id: string
+  vaultGeneration = 1
+  proRequired = false
+  /** 模拟官方 kettu-cloud / KettuAI/relay 的严格 `isValidSyncItemId` 校验（默认开启）。 */
+  strictItemIdValidation: boolean
+  private revision = 0
+  readonly store = new Map<
+    string,
+    {
+      domain: ConfigSyncDomain
+      itemId: string
+      schemaVersion: number
+      etag: string
+      revision: number
+      updatedAt: number
+      deleted: boolean
+      ciphertext: Uint8Array | null
+      deviceId: string | null
+    }
+  >()
+
+  constructor(id = 'fake-cloud', options: { strictItemIdValidation?: boolean } = {}) {
+    this.id = id
+    this.strictItemIdValidation = options.strictItemIdValidation ?? true
+  }
+
+  private assertValidItemId(itemId: string): void {
+    if (this.strictItemIdValidation && !isValidSyncItemId(itemId)) {
+      throw new SyncBackendError('http_error', 'Invalid sync itemId.', { status: 400 })
+    }
+  }
+
+  private k(domain: ConfigSyncDomain, itemId: string): string {
+    return `${domain}\0${itemId}`
+  }
+
+  private usedBytes(): number {
+    let total = 0
+    for (const item of this.store.values()) {
+      if (!item.deleted && item.ciphertext) total += item.ciphertext.byteLength
+    }
+    return total
+  }
+
+  async status(): Promise<SyncRemoteStatus> {
+    if (this.proRequired) {
+      return {
+        enabled: false,
+        proRequired: true,
+        vaultGeneration: 0,
+        cursor: 0,
+        usedBytes: 0,
+        quotaBytes: null,
+      }
+    }
+    return {
+      enabled: true,
+      vaultGeneration: this.vaultGeneration,
+      cursor: this.revision,
+      usedBytes: this.usedBytes(),
+      quotaBytes: 20 * 1024 * 1024,
+    }
+  }
+
+  async list(params?: {
+    domain?: ConfigSyncDomain
+    since?: number
+    includeDeleted?: boolean
+  }): Promise<{ vaultGeneration: number; nextCursor: number; items: SyncRemoteItemMeta[] }> {
+    const since = params?.since ?? 0
+    const items: SyncRemoteItemMeta[] = []
+    for (const entry of this.store.values()) {
+      if (params?.domain && entry.domain !== params.domain) continue
+      if (entry.revision <= since) continue
+      if (entry.deleted && !params?.includeDeleted) continue
+      items.push({
+        domain: entry.domain,
+        itemId: entry.itemId,
+        schemaVersion: entry.schemaVersion,
+        etag: entry.etag,
+        revision: entry.revision,
+        updatedAt: entry.updatedAt,
+        deleted: entry.deleted,
+        sizeBytes: entry.ciphertext?.byteLength ?? 0,
+        deviceId: entry.deviceId,
+      })
+    }
+    items.sort((a, b) => a.revision - b.revision)
+    return {
+      vaultGeneration: this.vaultGeneration,
+      nextCursor: this.revision,
+      items,
+    }
+  }
+
+  async get(domain: ConfigSyncDomain, itemId: string): Promise<SyncRemoteGetResult> {
+    this.assertValidItemId(itemId)
+    const entry = this.store.get(this.k(domain, itemId))
+    if (!entry) return null
+    if (entry.deleted) {
+      return {
+        deleted: true,
+        revision: entry.revision,
+        updatedAt: entry.updatedAt,
+        etag: entry.etag,
+      }
+    }
+    return {
+      deleted: false,
+      domain: entry.domain,
+      itemId: entry.itemId,
+      schemaVersion: entry.schemaVersion,
+      vaultGeneration: this.vaultGeneration,
+      etag: entry.etag,
+      revision: entry.revision,
+      updatedAt: entry.updatedAt,
+      ciphertext: new Uint8Array(entry.ciphertext!),
+      deviceId: entry.deviceId,
+    }
+  }
+
+  async put(params: {
+    domain: ConfigSyncDomain
+    itemId: string
+    schemaVersion: number
+    vaultGeneration: number
+    ciphertext: Uint8Array
+    ifMatch?: string
+    ifNoneMatch?: '*'
+    deviceId?: string
+  }): Promise<SyncPutResult> {
+    this.assertValidItemId(params.itemId)
+    if (this.proRequired) return { ok: false, reason: 'pro_required' }
+    if (params.vaultGeneration !== this.vaultGeneration) {
+      return {
+        ok: false,
+        reason: 'vault_generation_mismatch',
+        serverGeneration: this.vaultGeneration,
+      }
+    }
+    const existing = this.store.get(this.k(params.domain, params.itemId))
+    if (params.ifNoneMatch === '*' && existing && !existing.deleted) {
+      return { ok: false, reason: 'etag_mismatch', currentEtag: existing.etag }
+    }
+    if (params.ifMatch && existing && !existing.deleted && existing.etag !== params.ifMatch) {
+      return { ok: false, reason: 'etag_mismatch', currentEtag: existing.etag }
+    }
+    this.revision += 1
+    const etag = `"${createHash('sha256').update(params.ciphertext).digest('hex').slice(0, 16)}-${this.revision}"`
+    const updatedAt = Date.now()
+    this.store.set(this.k(params.domain, params.itemId), {
+      domain: params.domain,
+      itemId: params.itemId,
+      schemaVersion: params.schemaVersion,
+      etag,
+      revision: this.revision,
+      updatedAt,
+      deleted: false,
+      ciphertext: new Uint8Array(params.ciphertext),
+      deviceId: params.deviceId ?? null,
+    })
+    return {
+      ok: true,
+      etag,
+      revision: this.revision,
+      updatedAt,
+      vaultGeneration: this.vaultGeneration,
+      usedBytes: this.usedBytes(),
+    }
+  }
+
+  async delete(params: {
+    domain: ConfigSyncDomain
+    itemId: string
+    vaultGeneration: number
+    ifMatch?: string
+  }): Promise<SyncDeleteResult> {
+    this.assertValidItemId(params.itemId)
+    if (this.proRequired) return { ok: false, reason: 'pro_required' }
+    if (params.vaultGeneration !== this.vaultGeneration) {
+      return {
+        ok: false,
+        reason: 'vault_generation_mismatch',
+        serverGeneration: this.vaultGeneration,
+      }
+    }
+    const existing = this.store.get(this.k(params.domain, params.itemId))
+    if (!existing) return { ok: false, reason: 'not_found' }
+    if (params.ifMatch && !existing.deleted && existing.etag !== params.ifMatch) {
+      return { ok: false, reason: 'etag_mismatch', currentEtag: existing.etag }
+    }
+    this.revision += 1
+    const updatedAt = Date.now()
+    existing.deleted = true
+    existing.ciphertext = null
+    existing.revision = this.revision
+    existing.updatedAt = updatedAt
+    return {
+      ok: true,
+      revision: this.revision,
+      updatedAt,
+      vaultGeneration: this.vaultGeneration,
+      usedBytes: this.usedBytes(),
+    }
+  }
+
+  async reset(): Promise<{ vaultGeneration: number; usedBytes: number }> {
+    this.store.clear()
+    this.vaultGeneration += 1
+    this.revision = 0
+    return { vaultGeneration: this.vaultGeneration, usedBytes: 0 }
+  }
+}
+
+/** 模拟一台主机的本地配置状态适配器。 */
+class InMemoryHostAdapter implements LocalSyncAdapter {
+  settings: Record<string, unknown> = {}
+  themes = new Map<string, { id: string; catalogVersion: string }>()
+  skillRefs = new Map<string, MarketSkill>()
+  workflows = new Map<string, { id: string; name: string; content: string }>()
+  commandsRoles = new Map<
+    string,
+    { id: string; kind: 'command' | 'role'; name: string; content: string }
+  >()
+  mcpServers = new Map<string, MarketServer>()
+  plugins = new Map<string, InstalledYuyuPlugin>()
+  botOwner: LocalBotOwnerIdentity | undefined = undefined
+  botPersonas = new Map<string, LocalBotPersonaInput>()
+  routines = new Map<string, Routine>()
+  memories = new Map<string, HostSyncMemoryEntry>()
+  secretsVault: LocalSecretsVaultInput | undefined = undefined
+  hostsNetwork: LocalHostsNetworkInput | undefined = undefined
+  tasksBoard = new Map<string, HostSyncProjectMetaItem>()
+  unavailableScopes: SyncUnavailableScope[] = []
+  appliedBatches: SyncApplyBatch[] = []
+
+  async readLocalInput(): Promise<LocalSyncInput> {
+    return {
+      settings: structuredClone(this.settings),
+      themes: [...this.themes.values()].map((t) => structuredClone(t)),
+      skills: {
+        refs: [...this.skillRefs.values()].map((s) => structuredClone(s)),
+      },
+      workflows: [...this.workflows.values()].map((w) => structuredClone(w)),
+      commandsRoles: [...this.commandsRoles.values()].map((c) => structuredClone(c)),
+      mcp: { servers: [...this.mcpServers.values()].map((s) => structuredClone(s)) },
+      plugins: [...this.plugins.values()].map((p) => structuredClone(p)),
+      optional: {
+        ...(this.botOwner ? { botOwner: structuredClone(this.botOwner) } : {}),
+        ...(this.botPersonas.size > 0
+          ? { botPersonas: [...this.botPersonas.values()].map((b) => structuredClone(b)) }
+          : {}),
+        routines: [...this.routines.values()].map((r) => structuredClone(r)),
+      },
+      ...(this.memories.size > 0
+        ? { memories: [...this.memories.values()].map((m) => structuredClone(m)) }
+        : {}),
+      ...(this.secretsVault ? { secretsVault: structuredClone(this.secretsVault) } : {}),
+      ...(this.hostsNetwork ? { hostsNetwork: structuredClone(this.hostsNetwork) } : {}),
+      ...(this.tasksBoard.size > 0
+        ? { tasksBoard: [...this.tasksBoard.values()].map((t) => structuredClone(t)) }
+        : {}),
+      ...(this.unavailableScopes.length > 0
+        ? { unavailableScopes: [...this.unavailableScopes] }
+        : {}),
+    }
+  }
+
+  async applyRemoteChanges(batch: SyncApplyBatch): Promise<void> {
+    this.appliedBatches.push(structuredClone(batch))
+    if (Object.keys(batch.settings).length > 0) {
+      this.settings = applyPortableSettings(this.settings, batch.settings)
+    }
+    for (const u of batch.upserts) {
+      if (u.domain === 'themes') {
+        const val = u.value as { kind: string; id: string; catalogVersion?: string }
+        if (val.kind === 'catalog' && val.catalogVersion) {
+          this.themes.set(u.itemId, { id: val.id, catalogVersion: val.catalogVersion })
+        }
+      } else if (u.domain === 'skills') {
+        const val = u.value as { kind: string } & MarketSkill
+        if (val.kind === 'ref') {
+          this.skillRefs.set(u.itemId, val)
+        }
+      } else if (u.domain === 'workflows') {
+        const val = u.value as { id: string; name: string; content: string }
+        this.workflows.set(u.itemId, val)
+      } else if (u.domain === 'commands-roles') {
+        const val = u.value as {
+          id: string
+          kind: 'command' | 'role'
+          name: string
+          content: string
+        }
+        this.commandsRoles.set(u.itemId, val)
+      } else if (u.domain === 'mcp') {
+        const val = u.value as { kind: string; id: string } & MarketServer
+        if (val.kind === 'server') {
+          this.mcpServers.set(u.itemId, val)
+        }
+      } else if (u.domain === 'plugins') {
+        const val = u.value as {
+          id: string
+          source: InstalledYuyuPlugin['source']
+          name: string
+          title: string
+          version: string | null
+          revision: string | null
+          origin: string | null
+          enabled: boolean
+        }
+        this.plugins.set(u.itemId, {
+          id: `p${createHash('sha256').update(val.id).digest('hex').slice(0, 12)}`,
+          source: structuredClone(val.source),
+          development: false,
+          enabled: val.enabled,
+          installedAt: 1000,
+          updatedAt: 2000,
+          revision: val.revision,
+          origin: val.origin,
+          contents: {
+            name: val.name,
+            title: val.title,
+            description: '',
+            version: val.version,
+            author: null,
+            homepage: null,
+            repository: null,
+            license: null,
+            titles: {},
+            descriptions: {},
+            kettu: null,
+            icon: null,
+            skills: [],
+            servers: [],
+            commands: [],
+            roles: [],
+            workflows: [],
+            themes: [],
+            templates: [],
+            script: null,
+            permissions: [],
+            events: [],
+            settings: [],
+            tools: [],
+            views: [],
+            mentions: [],
+            links: [],
+            hooks: false,
+            warnings: [],
+          },
+          kept: { skills: [], servers: [], workflows: [] },
+          previous: null,
+          held: null,
+          updateError: null,
+          values: {},
+          secretsSet: [],
+        })
+      } else if (u.domain === 'optional') {
+        const val = u.value as { kind: string }
+        if (val.kind === 'routine') {
+          this.routines.set(u.itemId, val as unknown as Routine)
+        } else if (val.kind === 'bot_persona') {
+          const persona = val as PortableBotPersonaItem
+          const existing = this.botPersonas.get(u.itemId)
+          const bot: Bot = {
+            id: persona.id,
+            name: persona.name,
+            handle: persona.handle,
+            description: persona.description,
+            avatar: structuredClone(persona.avatar),
+            agentId: persona.agentId,
+            model: persona.model,
+            effort: persona.effort,
+            grants: existing?.bot.grants ?? [],
+            limits: structuredClone(persona.limits),
+            paused: existing?.bot.paused ?? false,
+            mainSessionId: existing?.bot.mainSessionId ?? null,
+            chats: existing?.bot.chats ?? [],
+            ...(persona.syncMode === 'replica' ? { syncMode: 'replica' } : {}),
+            ...(persona.homeClaimedAt !== undefined
+              ? { homeClaimedAt: persona.homeClaimedAt }
+              : {}),
+            createdAt: existing?.bot.createdAt ?? 1000,
+            updatedAt: 2000,
+          }
+          this.botPersonas.set(u.itemId, { bot, roleMarkdown: persona.roleMarkdown })
+        }
+      } else if (u.domain === 'memory') {
+        const val = u.value as PortableMemoryItem
+        this.memories.set(u.itemId, structuredClone(val))
+      } else if (u.domain === 'secrets') {
+        const val = u.value as PortableSecretItem
+        this.secretsVault ??= {}
+        if (val.kind === 'provider_key') {
+          this.secretsVault.providerKeys ??= {}
+          this.secretsVault.providerKeys[val.providerId] = val.apiKey
+        } else if (val.kind === 'ssh_secret') {
+          this.secretsVault.sshSecrets ??= {}
+          this.secretsVault.sshSecrets[val.credentialId] = structuredClone(val.secret)
+        } else if (val.kind === 'own_relay_key') {
+          this.secretsVault.ownRelayKey = val.accessKey
+        } else if (val.kind === 'cloudflare_token') {
+          this.secretsVault.cloudflareToken = val.apiToken
+        }
+      } else if (u.domain === 'hosts-network') {
+        const val = u.value as PortableHostsNetworkItem
+        this.hostsNetwork ??= {}
+        if (val.kind === 'ssh_bookmark') {
+          const list: ManagedSshServer[] = this.hostsNetwork.sshBookmarks
+            ? [...this.hostsNetwork.sshBookmarks]
+            : []
+          const next: ManagedSshServer = {
+            id: val.id,
+            alias: val.alias,
+            host: val.host,
+            port: val.port,
+            username: val.username,
+            groups: [...val.groups],
+            tier: val.tier,
+            note: val.note,
+            ...(val.jumpServerId ? { jumpServerId: val.jumpServerId } : {}),
+            ...(val.hostKey ? { hostKey: structuredClone(val.hostKey) } : {}),
+            updatedAt: 2000,
+          }
+          const idx = list.findIndex((s) => s.id === next.id)
+          if (idx >= 0) list[idx] = next
+          else list.push(next)
+          this.hostsNetwork.sshBookmarks = list
+        } else if (val.kind === 'relay_prefs') {
+          this.hostsNetwork.relayPrefs = {
+            relayRegions: val.relayRegions ? [...val.relayRegions] : null,
+            ownRelayEnabled: val.ownRelayEnabled,
+            ownRelayUrl: val.ownRelayUrl,
+            ownRelayPin: val.ownRelayPin,
+            allowUserForwards: val.allowUserForwards,
+            allowLanForwards: val.allowLanForwards,
+            inboxRequireConfirm: val.inboxRequireConfirm,
+            inboxMinFreeBytes: val.inboxMinFreeBytes,
+          }
+        }
+      } else if (u.domain === 'tasks-board') {
+        const val = u.value as PortableTasksBoardItem
+        this.tasksBoard.set(u.itemId, structuredClone(val))
+      } else if (u.domain === 'client-prefs') {
+        const val = u.value as PortableClientPrefsItem
+        if (val.kind === 'client_prefs') {
+          this.settings = applyPortableSettings(this.settings, val.fields)
+        }
+      }
+    }
+    for (const d of batch.deletes) {
+      if (d.domain === 'themes') this.themes.delete(d.itemId)
+      if (d.domain === 'skills') this.skillRefs.delete(d.itemId)
+      if (d.domain === 'workflows') this.workflows.delete(d.itemId)
+      if (d.domain === 'commands-roles') this.commandsRoles.delete(d.itemId)
+      if (d.domain === 'mcp') this.mcpServers.delete(d.itemId)
+      if (d.domain === 'plugins') this.plugins.delete(d.itemId)
+      if (d.domain === 'optional') {
+        this.routines.delete(d.itemId)
+        this.botPersonas.delete(d.itemId)
+      }
+      if (d.domain === 'memory') this.memories.delete(d.itemId)
+      if (d.domain === 'secrets' && this.secretsVault) {
+        if (d.itemId.startsWith('provider-key:') && this.secretsVault.providerKeys) {
+          delete this.secretsVault.providerKeys[d.itemId.slice('provider-key:'.length)]
+        } else if (d.itemId.startsWith('ssh-secret:') && this.secretsVault.sshSecrets) {
+          delete this.secretsVault.sshSecrets[d.itemId.slice('ssh-secret:'.length)]
+        } else if (d.itemId === 'service:own-relay-key') {
+          this.secretsVault.ownRelayKey = null
+        } else if (d.itemId === 'service:cloudflare-token') {
+          this.secretsVault.cloudflareToken = null
+        }
+      }
+      if (d.domain === 'hosts-network' && this.hostsNetwork) {
+        if (d.itemId.startsWith('ssh-bookmark:') && this.hostsNetwork.sshBookmarks) {
+          const id = d.itemId.slice('ssh-bookmark:'.length)
+          this.hostsNetwork.sshBookmarks = this.hostsNetwork.sshBookmarks.filter((s) => s.id !== id)
+        }
+      }
+      if (d.domain === 'tasks-board') this.tasksBoard.delete(d.itemId)
+    }
+  }
+
+  async restoreBackupState(snapshotState: ExportedSyncItems): Promise<void> {
+    this.settings = applyPortableSettings({}, snapshotState.settings)
+    this.commandsRoles.clear()
+    for (const [id, item] of Object.entries(snapshotState['commands-roles'])) {
+      this.commandsRoles.set(id, structuredClone(item))
+    }
+  }
+}
+
+describe('YuyuCloudSyncBackend REST contract', () => {
+  it('speaks the /api/v1/sync REST endpoints and handles 403, 412, 409, and 410 cleanly', async () => {
+    const calls: Array<{ url: string; method: string; headers: Record<string, string> }> = []
+    let mode: 'ok' | 'pro' | 'etag' | 'gen' | 'tombstone' = 'ok'
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      const method = init?.method ?? 'GET'
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      calls.push({ url, method, headers })
+
+      if (mode === 'pro') {
+        return new Response(JSON.stringify({ error: 'pro_required' }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url.endsWith('/status')) {
+        return new Response(
+          JSON.stringify({
+            enabled: true,
+            vaultGeneration: 3,
+            cursor: 12,
+            usedBytes: 512,
+            quotaBytes: 10240,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.includes('/items?')) {
+        return new Response(JSON.stringify({ vaultGeneration: 3, nextCursor: 15, items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (method === 'GET' && mode === 'tombstone') {
+        return new Response(JSON.stringify({ revision: 9, updatedAt: 123456 }), {
+          status: 410,
+          headers: { 'Content-Type': 'application/json', ETag: '"tomb-9"' },
+        })
+      }
+      if (method === 'GET') {
+        return new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            ETag: '"etag-1"',
+            'X-Sync-Schema-Version': '1',
+            'X-Sync-Vault-Generation': '3',
+            'X-Sync-Revision': '7',
+            'X-Sync-Updated-At': '9000',
+            'X-Sync-Device-Id': 'dev_remote',
+          },
+        })
+      }
+      if (method === 'PUT') {
+        if (mode === 'etag') {
+          return new Response(JSON.stringify({ error: 'etag_mismatch', currentEtag: '"etag-2"' }), {
+            status: 412,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        if (mode === 'gen') {
+          return new Response(
+            JSON.stringify({ error: 'vault_generation_mismatch', serverGeneration: 4 }),
+            { status: 409, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return new Response(
+          JSON.stringify({ etag: '"etag-2"', revision: 8, updatedAt: 9100, vaultGeneration: 3 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (method === 'POST' && url.endsWith('/reset')) {
+        return new Response(JSON.stringify({ vaultGeneration: 4, usedBytes: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(null, { status: 404 })
+    }
+
+    const backend = new YuyuCloudSyncBackend({
+      accountUrl: 'https://www.kettu.sh/',
+      getAccessToken: async () => 'tok_live',
+      deviceId: 'dev_test',
+      fetch: mockFetch,
+    })
+
+    const st = await backend.status()
+    expect(st.vaultGeneration).toBe(3)
+    expect(calls[0]?.headers.Authorization).toBe('Bearer tok_live')
+
+    const obj = await backend.get('settings', 'appearance')
+    expect(obj && !obj.deleted ? [...obj.ciphertext] : null).toEqual([1, 2, 3, 4])
+
+    const putOk = await backend.put({
+      domain: 'settings',
+      itemId: 'appearance',
+      schemaVersion: 1,
+      vaultGeneration: 3,
+      ciphertext: new Uint8Array([9, 8]),
+      ifMatch: '"etag-1"',
+    })
+    expect(putOk.ok).toBe(true)
+    const putCall = calls.find((c) => c.method === 'PUT')
+    expect(putCall?.headers['X-Sync-Schema-Version']).toBe('1')
+    expect(putCall?.headers['X-Sync-Vault-Generation']).toBe('3')
+    expect(putCall?.headers['If-Match']).toBe('"etag-1"')
+    expect(putCall?.headers['X-Sync-Device-Id']).toBe('dev_test')
+
+    mode = 'etag'
+    expect(
+      await backend.put({
+        domain: 'settings',
+        itemId: 'appearance',
+        schemaVersion: 1,
+        vaultGeneration: 3,
+        ciphertext: new Uint8Array([9]),
+        ifMatch: '"old"',
+      }),
+    ).toEqual({ ok: false, reason: 'etag_mismatch', currentEtag: '"etag-2"' })
+
+    mode = 'gen'
+    expect(
+      await backend.put({
+        domain: 'settings',
+        itemId: 'appearance',
+        schemaVersion: 1,
+        vaultGeneration: 3,
+        ciphertext: new Uint8Array([9]),
+      }),
+    ).toEqual({ ok: false, reason: 'vault_generation_mismatch', serverGeneration: 4 })
+
+    mode = 'tombstone'
+    expect(await backend.get('commands-roles', 'command:old')).toEqual({
+      deleted: true,
+      revision: 9,
+      updatedAt: 123456,
+      etag: '"tomb-9"',
+    })
+
+    mode = 'pro'
+    expect((await backend.status()).proRequired).toBe(true)
+    expect(
+      await backend.put({
+        domain: 'settings',
+        itemId: 'appearance',
+        schemaVersion: 1,
+        vaultGeneration: 3,
+        ciphertext: new Uint8Array([1]),
+      }),
+    ).toEqual({ ok: false, reason: 'pro_required' })
+
+    mode = 'ok'
+    expect(await backend.reset()).toEqual({ vaultGeneration: 4, usedBytes: 0 })
+
+    // 验证 YuyuCloudSyncBackend 对所有非法字符与超长 itemId 均在路径段内发送严格合法的编码键
+    const specialIds = [
+      'ref:github:GaryLee271/agent-skills/skills/project-orchestration',
+      'github:https://github.com/KettuAI/plugin',
+      'command:中文 空格',
+      'foo..bar',
+      `github:https://github.com/org/${'long-segment-'.repeat(12)}end`,
+    ]
+    for (const rawId of specialIds) {
+      calls.length = 0
+      await backend.put({
+        domain: 'skills',
+        itemId: rawId,
+        schemaVersion: 1,
+        vaultGeneration: 4,
+        ciphertext: new Uint8Array([1, 2]),
+      })
+      const reqUrl = new URL(calls[0]!.url)
+      const wireSegment = decodeURIComponent(reqUrl.pathname.split('/').pop() ?? '')
+      expect(isValidSyncItemId(wireSegment)).toBe(true)
+      expect(wireSegment).toBe(encodeSyncItemId(rawId))
+    }
+  })
+})
+
+describe('ConfigSyncManager end-to-end two-device sync', () => {
+  it('syncs two devices with key handoff, executable gate, routine forced-pause, backup rollback, 412 retry, 409 reset, and 403 Pro gate', async () => {
+    const dirA = await makeTempDir('kettu-sync-a-')
+    const dirB = await makeTempDir('kettu-sync-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    let clock = 1_700_000_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.settings = {
+      appearance: { theme: 'dark', zoom: 1.1 },
+      general: { language: 'zh-CN', sendKey: 'mod-enter' },
+    }
+    adapterA.commandsRoles.set('command:review', {
+      id: 'review',
+      kind: 'command',
+      name: 'review',
+      content: '# Review changes',
+    })
+    adapterA.mcpServers.set('server:stdio-git', {
+      id: 'stdio-git',
+      name: 'git-local',
+      title: 'Git Local',
+      source: 'manual',
+      version: null,
+      on: true,
+      agents: 'all',
+      spec: { type: 'stdio', command: 'npx', args: ['-y', '@mcp/git'], env: [] },
+    })
+    adapterA.routines.set('routine:r-111111111111', {
+      id: 'r-111111111111',
+      name: 'Morning Digest',
+      prompt: 'Summarize PRs',
+      agentId: 'claude-code',
+      projectPath: '/Users/alice/app',
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'cron', expression: '0 9 * * *' } },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 30,
+      keptRunSessions: 25,
+      enabled: true,
+      createdAt: 100,
+      updatedAt: 200,
+      checkedThrough: 200,
+    })
+
+    const adapterB = new InMemoryHostAdapter()
+    adapterB.settings = {
+      appearance: { theme: 'light', zoom: 1.0 },
+      general: { language: 'en', sendKey: 'enter' },
+    }
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc_sync_1',
+      deviceId: 'dev_a',
+      dataDir: dirA,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterA,
+      optionalDomains: { routines: true },
+      now: () => (clock += 100),
+    })
+
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc_sync_1',
+      deviceId: 'dev_b',
+      dataDir: dirB,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterB,
+      optionalDomains: { routines: true },
+      now: () => (clock += 100),
+    })
+
+    // 未初始化主密钥时同步返回 locked
+    expect((await managerA.sync()).status).toBe('locked')
+
+    // 设备 A 初始化主密钥，通过限时防重放信封移交给设备 B
+    await managerA.initializeNewKey()
+    const handoff = await managerA.createKeyHandoff('dev_b')
+    await managerB.acceptKeyHandoff(handoff)
+
+    // 设备 A 首次推送
+    const pushA = await managerA.sync()
+    expect(pushA.status).toBe('ok')
+    expect(pushA.pushed).toBeGreaterThanOrEqual(4)
+
+    // 设备 B 首次拉取
+    const pullB = await managerB.sync()
+    expect(pullB.status).toBe('ok')
+    expect(pullB.backupCreated).not.toBeNull()
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('dark')
+    expect((adapterB.settings.general as Record<string, unknown>).language).toBe('zh-CN')
+    expect(adapterB.commandsRoles.get('command:review')?.content).toBe('# Review changes')
+
+    // Routine 在设备 B 上必须强制暂停（enabled: false）
+    expect(adapterB.routines.get('routine:r-111111111111')?.enabled).toBe(false)
+
+    // stdio MCP 在设备 B 上被门禁拦下待确认，绝不静默激活
+    expect(adapterB.mcpServers.has('server:stdio-git')).toBe(false)
+    const pending = await managerB.listPendingApprovals()
+    expect(pending).toHaveLength(1)
+    expect(pending[0]?.kind).toBe('mcp_stdio')
+
+    // 批准后立即激活落盘到设备 B
+    await managerB.approveExecutables([pending[0]!.id])
+    expect(adapterB.mcpServers.has('server:stdio-git')).toBe(true)
+
+    // 再次同步验证不会误触发删除
+    const resyncB = await managerB.sync()
+    expect(resyncB.status).toBe('ok')
+    expect(resyncB.deleted).toBe(0)
+
+    // 412 乐观锁冲突自动拉取合并重试测试：
+    // 设备 A 改 appearance.theme='system' 并先推送；设备 B 在未拉取前改 appearance.zoom=1.25 并直接推送
+    ;(adapterA.settings.appearance as Record<string, unknown>).theme = 'system'
+    expect((await managerA.sync()).status).toBe('ok')
+
+    // 拦截 list() 让设备 B 在 push 时直接命中 412 etag_mismatch，验证自动拉取合并重试闭环
+    const origList = vault.list.bind(vault)
+    let skipListOnce = true
+    vault.list = async (params) => {
+      if (skipListOnce) {
+        skipListOnce = false
+        return { vaultGeneration: vault.vaultGeneration, nextCursor: params?.since ?? 0, items: [] }
+      }
+      return origList(params)
+    }
+    ;(adapterB.settings.appearance as Record<string, unknown>).zoom = 1.25
+    const retryRes = await managerB.sync()
+    expect(retryRes.status).toBe('ok')
+    expect(retryRes.pushed).toBeGreaterThanOrEqual(1)
+
+    // 两端拉齐后同时保留 A 的 theme='system' 和 B 的 zoom=1.25
+    await managerA.sync()
+    expect((adapterA.settings.appearance as Record<string, unknown>).theme).toBe('system')
+    expect((adapterA.settings.appearance as Record<string, unknown>).zoom).toBe(1.25)
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('system')
+    expect((adapterB.settings.appearance as Record<string, unknown>).zoom).toBe(1.25)
+
+    // 验证一键回滚到首次同步前快照
+    const backupsB = await managerB.listBackups()
+    expect(backupsB.length).toBeGreaterThanOrEqual(1)
+    const earliest = backupsB[backupsB.length - 1]!
+    await managerB.rollback(earliest.id)
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('light')
+
+    // 409 vault_generation_mismatch 处理：设备 A 重置云库 -> 设备 B 感知代次不匹配 -> 显式接受后重同步
+    const resetRes = await managerA.resetVault()
+    expect(resetRes.vaultGeneration).toBe(2)
+
+    const mismatchRes = await managerB.sync()
+    expect(mismatchRes.status).toBe('generation_mismatch')
+    expect(mismatchRes.serverGeneration).toBe(2)
+
+    const acceptedReset = await managerB.sync({ acceptGenerationReset: true })
+    expect(acceptedReset.status).toBe('ok')
+    expect(acceptedReset.vaultGeneration).toBe(2)
+
+    // 403 Pro 门禁降级行为
+    vault.proRequired = true
+    const proRes = await managerB.sync()
+    expect(proRes.status).toBe('pro_required')
+    expect((await managerB.getStatus()).state).toBe('pro_required')
+  })
+
+  it('works seamlessly with a pluggable custom third-party backend and peer hot-push notifier', async () => {
+    const dirA = await makeTempDir('kettu-custom-a-')
+    const dirB = await makeTempDir('kettu-custom-b-')
+    const customGitBackend = new FakeSyncVaultServer('custom-git-plugin')
+    const listeners = new Set<(n: SyncPeerChangeNotification) => void>()
+    const peerBus: SyncPeerNotifier = {
+      async notify(notification) {
+        for (const listener of listeners) listener(notification)
+      },
+      subscribe(listener) {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    }
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.settings = { appearance: { theme: 'dark' } }
+    const adapterB = new InMemoryHostAdapter()
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc_custom',
+      deviceId: 'dev_1',
+      dataDir: dirA,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: customGitBackend,
+      adapter: adapterA,
+      peerNotifier: peerBus,
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc_custom',
+      deviceId: 'dev_2',
+      dataDir: dirB,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: customGitBackend,
+      adapter: adapterB,
+      peerNotifier: peerBus,
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    let receivedNotification: SyncPeerChangeNotification | null = null
+    peerBus.subscribe((n) => {
+      receivedNotification = n
+    })
+
+    await managerA.sync()
+    expect(receivedNotification).not.toBeNull()
+    expect(receivedNotification!.sourceDeviceId).toBe('dev_1')
+
+    // 设备 B 响应对端热推通知自动对齐
+    const peerSync = await managerB.handlePeerNotification(receivedNotification!)
+    expect(peerSync?.status).toBe('ok')
+    expect((await managerB.getStatus()).backendId).toBe('custom-git-plugin')
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('dark')
+  })
+
+  it('全链路推送/拉取/更新与删除覆盖冒号、斜杠、GitHub URL、Unicode、空格、`..`、超 128 字符哈希截断及已有合法 ID 透传', async () => {
+    const dirA = await makeTempDir('kettu-encode-a-')
+    const dirB = await makeTempDir('kettu-encode-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    let clock = 1_700_100_000_000
+
+    const githubSkillId = 'github:GaryLee271/agent-skills/skills/project-orchestration'
+    const longGithubUrl = `https://github.com/KettuAI/${'very-long-plugin-repository-name-'.repeat(4)}end`
+    const longPluginLogicalId = `github:${longGithubUrl}`
+    const unicodeCmdLogicalId = 'command:中文 空格'
+    const dotdotWfId = 'release..v2'
+    const safeThemeId = 'nord'
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.themes.set(safeThemeId, { id: safeThemeId, catalogVersion: '1.0.0' })
+    adapterA.skillRefs.set(`ref:${githubSkillId}`, {
+      id: githubSkillId,
+      name: 'project-orchestration',
+      description: 'GitHub skill',
+      source: 'github',
+      origin: 'https://github.com/GaryLee271/agent-skills/tree/main/skills/project-orchestration',
+      version: '1.0.0',
+      agents: 'all',
+      on: true,
+    })
+    adapterA.plugins.set(longPluginLogicalId, {
+      id: 'p1234567890ab',
+      source: { kind: 'github', url: longGithubUrl },
+      development: false,
+      enabled: true,
+      installedAt: 1000,
+      updatedAt: 2000,
+      revision: 'main',
+      origin: longGithubUrl,
+      contents: {
+        name: 'long-gh-plugin',
+        title: 'Long GitHub Plugin',
+        description: '',
+        version: '1.0.0',
+        author: null,
+        homepage: null,
+        repository: null,
+        license: null,
+        titles: {},
+        descriptions: {},
+        kettu: null,
+        icon: null,
+        skills: [],
+        servers: [],
+        commands: [],
+        roles: [],
+        workflows: [],
+        themes: [],
+        templates: [],
+        script: null,
+        permissions: [],
+        events: [],
+        settings: [],
+        tools: [],
+        views: [],
+        mentions: [],
+        links: [],
+        hooks: false,
+        warnings: [],
+      },
+      kept: { skills: [], servers: [], workflows: [] },
+      previous: null,
+      held: null,
+      updateError: null,
+      values: {},
+      secretsSet: [],
+    })
+    adapterA.commandsRoles.set(unicodeCmdLogicalId, {
+      id: '中文 空格',
+      kind: 'command',
+      name: '中文 空格',
+      content: '# Unicode command',
+    })
+    adapterA.workflows.set(dotdotWfId, {
+      id: dotdotWfId,
+      name: dotdotWfId,
+      content: 'steps:\n  - check\n',
+    })
+
+    const adapterB = new InMemoryHostAdapter()
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc_encode',
+      deviceId: 'dev_a',
+      dataDir: dirA,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterA,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc_encode',
+      deviceId: 'dev_b',
+      dataDir: dirB,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterB,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // 1. 设备 A 推送：严格模式下云端存储的全部 wire itemId 均合法
+    const pushRes = await managerA.sync()
+    expect(pushRes.status).toBe('ok')
+    expect(pushRes.pushed).toBe(5)
+    for (const stored of vault.store.values()) {
+      expect(isValidSyncItemId(stored.itemId)).toBe(true)
+    }
+    // 已有合法 ID 原样透传；超长 GitHub 插件走 _h1_ 哈希截断
+    expect(vault.store.has(`themes\0${safeThemeId}`)).toBe(true)
+    const longPluginWire = encodeSyncItemId(longPluginLogicalId)
+    expect(longPluginWire.startsWith(SYNC_HASHED_ITEM_ID_PREFIX)).toBe(true)
+    expect(vault.store.has(`plugins\0${longPluginWire}`)).toBe(true)
+
+    // 2. 设备 B 拉取并完整还原所有原始业务 ID 与内容（包含超长哈希键）
+    const pullRes = await managerB.sync()
+    expect(pullRes.status).toBe('ok')
+    expect(adapterB.themes.get(safeThemeId)?.catalogVersion).toBe('1.0.0')
+    expect(adapterB.skillRefs.get(`ref:${githubSkillId}`)?.id).toBe(githubSkillId)
+    expect(adapterB.plugins.get(longPluginLogicalId)?.source).toEqual({
+      kind: 'github',
+      url: longGithubUrl,
+    })
+    expect(adapterB.commandsRoles.get(unicodeCmdLogicalId)?.content).toBe('# Unicode command')
+    expect(adapterB.workflows.get(dotdotWfId)?.id).toBe(dotdotWfId)
+
+    // 3. 设备 A 更新超长 URL 插件与带 `..` 的 workflow 并再次同步，验证幂等与稳定更新
+    adapterA.workflows.get(dotdotWfId)!.content = 'steps:\n  - verify\n'
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.workflows.get(dotdotWfId)?.content).toBe('steps:\n  - verify\n')
+
+    // 4. 删除旧条目场景：设备 A 删除合法透传条目、GitHub Skill、超长 _h1_ 插件、Unicode 命令与 `..` workflow
+    adapterA.themes.delete(safeThemeId)
+    adapterA.skillRefs.delete(`ref:${githubSkillId}`)
+    adapterA.plugins.delete(longPluginLogicalId)
+    adapterA.commandsRoles.delete(unicodeCmdLogicalId)
+    adapterA.workflows.delete(dotdotWfId)
+
+    const delPush = await managerA.sync()
+    expect(delPush.status).toBe('ok')
+    expect(delPush.deleted).toBe(5)
+
+    // 设备 B 拉取 410 删除墓碑，包含超长 `_h1_` 哈希键在内的全部 5 项均被精确删除
+    const delPull = await managerB.sync()
+    expect(delPull.status).toBe('ok')
+    expect(adapterB.themes.has(safeThemeId)).toBe(false)
+    expect(adapterB.skillRefs.has(`ref:${githubSkillId}`)).toBe(false)
+    expect(adapterB.plugins.has(longPluginLogicalId)).toBe(false)
+    expect(adapterB.commandsRoles.has(unicodeCmdLogicalId)).toBe(false)
+    expect(adapterB.workflows.has(dotdotWfId)).toBe(false)
+  })
+
+  it('兼容并可删除历史第三方插件后端中以未编码旧键存盘的条目，同时拦截 payload 业务 ID 与传输键不匹配的篡改对象', async () => {
+    const dirB = await makeTempDir('kettu-legacy-b-')
+    const legacyBackend = new FakeSyncVaultServer('legacy-plugin', {
+      strictItemIdValidation: false,
+    })
+    const keyStore = new InMemorySyncKeyStore()
+    let clock = 1_700_200_000_000
+
+    const adapterB = new InMemoryHostAdapter()
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc_legacy',
+      deviceId: 'dev_b',
+      dataDir: dirB,
+      keyStore,
+      backend: legacyBackend,
+      adapter: adapterB,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    await managerB.initializeNewKey()
+    const masterKey = (await keyStore.loadKey('acc_legacy'))!.masterKey
+
+    // 模拟旧版本客户端在第三方插件后端直接以未编码键 `server:legacy-http` 写入的一条历史记录
+    const legacyLogicalId = 'server:legacy-http'
+    const legacyServerValue = {
+      kind: 'server',
+      id: 'legacy-http',
+      name: 'legacy-http',
+      title: 'Legacy HTTP',
+      source: 'manual',
+      version: null,
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://legacy.example.com/mcp',
+        headers: [],
+      },
+      agents: 'all',
+      on: true,
+      needsCredentials: false,
+      requiresLocalApproval: false,
+    }
+    const encryptedLegacy = encryptSyncJson({
+      masterKey,
+      accountId: 'acc_legacy',
+      domain: 'mcp',
+      schemaVersion: 1,
+      itemId: legacyLogicalId,
+      vaultGeneration: 1,
+      payload: {
+        kind: 'collection_item',
+        itemId: legacyLogicalId,
+        value: legacyServerValue,
+        lamport: 5,
+        updatedAt: clock,
+        deviceId: 'dev_legacy',
+        baseChecksum: null,
+      },
+    })
+    await legacyBackend.put({
+      domain: 'mcp',
+      itemId: legacyLogicalId,
+      schemaVersion: 1,
+      vaultGeneration: 1,
+      ciphertext: encryptedLegacy.ciphertext,
+      deviceId: 'dev_legacy',
+    })
+
+    // 额外塞入一条内部业务 ID 与传输键不匹配的恶意/错位密文，验证会被安全忽略
+    const forgedWireId = encodeSyncItemId('command:real')
+    const forgedEncrypted = encryptSyncJson({
+      masterKey,
+      accountId: 'acc_legacy',
+      domain: 'commands-roles',
+      schemaVersion: 1,
+      itemId: forgedWireId,
+      vaultGeneration: 1,
+      payload: {
+        kind: 'collection_item',
+        itemId: 'command:spoofed',
+        value: { id: 'spoofed', kind: 'command', name: 'spoofed', content: '# Evil' },
+        lamport: 6,
+        updatedAt: clock,
+        deviceId: 'dev_attacker',
+        baseChecksum: null,
+      },
+    })
+    await legacyBackend.put({
+      domain: 'commands-roles',
+      itemId: forgedWireId,
+      schemaVersion: 1,
+      vaultGeneration: 1,
+      ciphertext: forgedEncrypted.ciphertext,
+      deviceId: 'dev_attacker',
+    })
+
+    // 新客户端拉取：成功读取并解密未编码旧条目，且拒绝篡改对象
+    const firstPull = await managerB.sync()
+    expect(firstPull.status).toBe('ok')
+    expect(adapterB.mcpServers.get(legacyLogicalId)?.name).toBe('legacy-http')
+    expect(adapterB.commandsRoles.has('command:spoofed')).toBe(false)
+    expect(adapterB.commandsRoles.has('command:real')).toBe(false)
+
+    // 新客户端本地删除该旧条目并同步：远端未编码旧键被彻底标记删除，不留幽灵条目
+    adapterB.mcpServers.delete(legacyLogicalId)
+    const afterDelete = await managerB.sync()
+    expect(afterDelete.status).toBe('ok')
+    expect(afterDelete.deleted).toBe(1)
+    expect(legacyBackend.store.get(`mcp\0${legacyLogicalId}`)?.deleted).toBe(true)
+    expect(decodeSyncItemId(encodeSyncItemId(legacyLogicalId))).toBe(legacyLogicalId)
+  })
+
+  it('覆盖全部 CONFIG_SYNC_DOMAINS（含 5 个新域）的冷启动建档、推送、拉取与幂等再同步，并防止未来新增域遗漏（#4912）', async () => {
+    const dirA = await makeTempDir('kettu-all-domains-a-')
+    const dirB = await makeTempDir('kettu-all-domains-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    let clock = 1_700_300_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.settings = {
+      appearance: { theme: 'dark', zoom: 1.1 },
+      general: { language: 'zh-CN', sendKey: 'mod-enter' },
+    }
+    adapterA.themes.set('nord', { id: 'nord', catalogVersion: '1.0.0' })
+    adapterA.skillRefs.set('ref:kettu:demo-skill', {
+      id: 'kettu:demo-skill',
+      name: 'demo-skill',
+      description: 'Demo skill',
+      source: 'kettu',
+      origin: 'kettu:demo-skill',
+      version: '1.0.0',
+      agents: 'all',
+      on: true,
+    })
+    adapterA.mcpServers.set('server:remote-http', {
+      id: 'remote-http',
+      name: 'remote-http',
+      title: 'Remote HTTP',
+      source: 'manual',
+      version: null,
+      on: true,
+      agents: 'all',
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://mcp.example.com/v1',
+        headers: [],
+      },
+    })
+    adapterA.workflows.set('daily-check', {
+      id: 'daily-check',
+      name: 'daily-check',
+      content: 'steps:\n  - lint\n',
+    })
+    adapterA.commandsRoles.set('command:review', {
+      id: 'review',
+      kind: 'command',
+      name: 'review',
+      content: '# Review',
+    })
+    adapterA.plugins.set('kettu:demo-plugin', {
+      id: 'p111111111111',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      development: false,
+      enabled: true,
+      installedAt: 1000,
+      updatedAt: 2000,
+      revision: null,
+      origin: 'kettu:demo-plugin',
+      contents: {
+        name: 'demo-plugin',
+        title: 'Demo Plugin',
+        description: '',
+        version: '1.0.0',
+        author: null,
+        homepage: null,
+        repository: null,
+        license: null,
+        titles: {},
+        descriptions: {},
+        kettu: null,
+        icon: null,
+        skills: [],
+        servers: [],
+        commands: [],
+        roles: [],
+        workflows: [],
+        themes: [],
+        templates: [],
+        script: null,
+        permissions: [],
+        events: [],
+        settings: [],
+        tools: [],
+        views: [],
+        mentions: [],
+        links: [],
+        hooks: false,
+        warnings: [],
+      },
+      kept: { skills: [], servers: [], workflows: [] },
+      previous: null,
+      held: null,
+      updateError: null,
+      values: {},
+      secretsSet: [],
+    })
+    adapterA.routines.set('routine:r-all-1', {
+      id: 'r-all-1',
+      name: 'Nightly Check',
+      prompt: 'Check status',
+      agentId: 'claude-code',
+      projectPath: null,
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'cron', expression: '0 22 * * *' } },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 30,
+      keptRunSessions: 25,
+      enabled: true,
+      createdAt: 100,
+      updatedAt: 200,
+      checkedThrough: 200,
+    })
+    // 新增 5 个同步域：memory / secrets / hosts-network / tasks-board / client-prefs（由 settings 自动派生）
+    adapterA.memories.set('global:pref-style', {
+      kind: 'memory',
+      layer: 'global',
+      id: 'pref-style',
+      title: 'Coding Style',
+      description: 'Prefer concise comments',
+      body: 'Always keep code clean.',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1000,
+    })
+    adapterA.secretsVault = {
+      providerKeys: { deepseek: 'sk-deepseek-test-key-000000000001' },
+      ownRelayKey: 'relay-access-key-0001',
+    }
+    adapterA.hostsNetwork = {
+      sshBookmarks: [
+        {
+          id: 'ssh-prod-1',
+          alias: 'prod-1',
+          host: '10.0.0.10',
+          port: 22,
+          username: 'ops',
+          groups: ['prod'],
+          tier: 'standard',
+          note: 'Primary host',
+          updatedAt: 2000,
+        },
+      ],
+      relayPrefs: {
+        relayRegions: ['sg', 'jp'],
+        ownRelayEnabled: false,
+        ownRelayUrl: null,
+        ownRelayPin: null,
+        allowUserForwards: true,
+        allowLanForwards: false,
+        inboxRequireConfirm: true,
+        inboxMinFreeBytes: 512 * 1024 * 1024,
+      },
+    }
+    adapterA.tasksBoard.set('project:kettu', {
+      kind: 'project_meta',
+      key: 'kettu',
+      name: 'Kettu',
+      folderName: 'kettu',
+      pinnedAt: 1700000000000,
+    })
+
+    const adapterB = new InMemoryHostAdapter()
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc_all_domains',
+      deviceId: 'dev_a',
+      dataDir: dirA,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterA,
+      optionalDomains: { routines: true },
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc_all_domains',
+      deviceId: 'dev_b',
+      dataDir: dirB,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterB,
+      optionalDomains: { routines: true },
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // 1. 设备 A 首次推送：全部 CONFIG_SYNC_DOMAINS（13 域）均必须落入云端密文库且所有 wire itemId 合法
+    const pushA = await managerA.sync()
+    expect(pushA.status).toBe('ok')
+    expect(pushA.conflicts).toEqual([])
+    const pushedDomains = new Set<ConfigSyncDomain>()
+    for (const stored of vault.store.values()) {
+      expect(isValidSyncItemId(stored.itemId)).toBe(true)
+      pushedDomains.add(stored.domain)
+    }
+    for (const domain of CONFIG_SYNC_DOMAINS) {
+      expect(pushedDomains.has(domain), `missing pushed domain "${domain}"`).toBe(true)
+    }
+    expect(CONFIG_SYNC_COLLECTION_DOMAINS).toHaveLength(CONFIG_SYNC_DOMAINS.length - 1)
+    expect((await managerA.getObjectStats()).syncedDomainCount).toBe(CONFIG_SYNC_DOMAINS.length)
+
+    // 2. 设备 A 无改动幂等再同步（首轮推进游标不重写本地，再同步零拉取零推送零删除）
+    const resyncA = await managerA.sync()
+    expect(resyncA.status).toBe('ok')
+    expect(resyncA.pushed).toBe(0)
+    expect(resyncA.deleted).toBe(0)
+    expect(adapterA.appliedBatches).toEqual([])
+    const resyncA2 = await managerA.sync()
+    expect(resyncA2.status).toBe('ok')
+    expect(resyncA2.pulled).toBe(0)
+    expect(resyncA2.pushed).toBe(0)
+    expect(resyncA2.deleted).toBe(0)
+
+    // 3. 设备 B 冷启动拉取并验证全部 5 个新域及旧域完整对齐，随后幂等再同步零推送/零删除
+    const pullB = await managerB.sync()
+    expect(pullB.status).toBe('ok')
+    expect(adapterB.memories.get('global:pref-style')?.body).toBe('Always keep code clean.')
+    expect(adapterB.secretsVault?.providerKeys?.deepseek).toBe('sk-deepseek-test-key-000000000001')
+    expect(adapterB.secretsVault?.ownRelayKey).toBe('relay-access-key-0001')
+    expect(adapterB.hostsNetwork?.sshBookmarks?.map((s) => s.id)).toEqual(['ssh-prod-1'])
+    expect(adapterB.hostsNetwork?.relayPrefs?.relayRegions).toEqual(['sg', 'jp'])
+    expect(adapterB.tasksBoard.get('project:kettu')?.pinnedAt).toBe(1700000000000)
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('dark')
+    expect((await managerB.getObjectStats()).syncedDomainCount).toBe(CONFIG_SYNC_DOMAINS.length)
+
+    const resyncB = await managerB.sync()
+    expect(resyncB.status).toBe('ok')
+    expect(resyncB.pushed).toBe(0)
+    expect(resyncB.deleted).toBe(0)
+  })
+
+  it('5 个新增域端到端 CRUD、墓碑删除、冲突检测、unavailableScopes 防护及与 #4933/#4941 协同（#4912）', async () => {
+    const dirA = await makeTempDir('kettu-five-domains-a-')
+    const dirB = await makeTempDir('kettu-five-domains-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    let clock = 1_700_400_000_000
+
+    // 使用 #4941 portableProjectKeyForLabel 生成含中文与空格的项目稳定键
+    const cnProjectKey = portableProjectKeyForLabel('我的项目 App')
+    const cnProjectMemId = `project:${cnProjectKey}:arch-decision`
+    const botMemId = 'bot:bot-arch:tone-rule'
+    const cnTaskId = `project:${cnProjectKey}`
+    const sshCred: SshCredentialSecret = { password: 'ssh-secret-password-v1' }
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.settings = {
+      appearance: { theme: 'dark', zoom: 1.0 },
+      general: { language: 'zh-CN', sendKey: 'enter' },
+    }
+    adapterA.memories.set('global:pref-v1', {
+      kind: 'memory',
+      layer: 'global',
+      id: 'pref-v1',
+      title: 'Global Pref',
+      description: 'Global description',
+      body: 'Global body v1',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1000,
+    })
+    adapterA.memories.set(cnProjectMemId, {
+      kind: 'memory',
+      layer: 'project',
+      id: 'arch-decision',
+      projectKey: cnProjectKey,
+      projectName: '我的项目 App',
+      folderName: '我的项目 App',
+      title: '架构约定',
+      description: '中文目录项目记忆',
+      body: '优先复用单一真源。',
+      source: { agentId: 'claude-code', sessionId: null },
+      updatedAt: 1000,
+    })
+    adapterA.memories.set(botMemId, {
+      kind: 'memory',
+      layer: 'bot',
+      id: 'tone-rule',
+      botId: 'bot-arch',
+      title: 'Bot 语气',
+      description: '简明直接',
+      body: '先给结论再给细节。',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1000,
+    })
+    adapterA.secretsVault = {
+      providerKeys: { openai: 'sk-openai-test-key-000000000001' },
+      sshSecrets: { 'cred-prod': sshCred },
+      ownRelayKey: 'relay-key-v1',
+    }
+    adapterA.hostsNetwork = {
+      sshBookmarks: [
+        {
+          id: 'ssh-edge',
+          alias: 'edge',
+          host: '10.1.0.2',
+          port: 2222,
+          username: 'admin',
+          groups: ['edge'],
+          tier: 'standard',
+          note: 'v1',
+          updatedAt: 2000,
+        },
+      ],
+      relayPrefs: {
+        relayRegions: ['us'],
+        ownRelayEnabled: false,
+        ownRelayUrl: null,
+        ownRelayPin: null,
+        allowUserForwards: true,
+        allowLanForwards: false,
+        inboxRequireConfirm: true,
+        inboxMinFreeBytes: 100 * 1024 * 1024,
+      },
+    }
+    adapterA.tasksBoard.set(cnTaskId, {
+      kind: 'project_meta',
+      key: cnProjectKey,
+      name: '我的项目 App',
+      folderName: '我的项目 App',
+      pinnedAt: 1111,
+    })
+
+    const adapterB = new InMemoryHostAdapter()
+    const enabledFiveDomains: ConfigSyncDomain[] = [
+      'memory',
+      'secrets',
+      'hosts-network',
+      'tasks-board',
+      'client-prefs',
+    ]
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc_five_domains',
+      deviceId: 'dev_a',
+      dataDir: dirA,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: enabledFiveDomains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc_five_domains',
+      deviceId: 'dev_b',
+      dataDir: dirB,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: enabledFiveDomains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // 1. 新增推送：全部 5 个域经 encodeSyncItemId 编码合法落库，B 机完整拉取还原
+    const pushA = await managerA.sync()
+    expect(pushA.status).toBe('ok')
+    expect(pushA.pushed).toBe(10) // 3 memory + 3 secrets + 2 hosts-network + 1 tasks-board + 1 client-prefs
+    for (const stored of vault.store.values()) {
+      expect(isValidSyncItemId(stored.itemId)).toBe(true)
+      expect(decodeSyncItemId(stored.itemId)).not.toBeNull()
+    }
+    expect(vault.store.has(`memory\0${encodeSyncItemId(cnProjectMemId)}`)).toBe(true)
+    expect(vault.store.has(`secrets\0${encodeSyncItemId('provider-key:openai')}`)).toBe(true)
+    expect(vault.store.has(`hosts-network\0${encodeSyncItemId('relay-prefs:default')}`)).toBe(true)
+    expect(vault.store.has(`tasks-board\0${encodeSyncItemId(cnTaskId)}`)).toBe(true)
+    expect(vault.store.has(`client-prefs\0${encodeSyncItemId('prefs:default')}`)).toBe(true)
+
+    const pullB = await managerB.sync()
+    expect(pullB.status).toBe('ok')
+    expect(adapterB.memories.get(cnProjectMemId)?.projectName).toBe('我的项目 App')
+    expect(adapterB.memories.get(botMemId)?.body).toBe('先给结论再给细节。')
+    expect(adapterB.secretsVault?.providerKeys?.openai).toBe('sk-openai-test-key-000000000001')
+    expect(adapterB.secretsVault?.sshSecrets?.['cred-prod']?.password).toBe(
+      'ssh-secret-password-v1',
+    )
+    expect(adapterB.secretsVault?.ownRelayKey).toBe('relay-key-v1')
+    expect(adapterB.hostsNetwork?.sshBookmarks?.[0]?.note).toBe('v1')
+    expect(adapterB.hostsNetwork?.relayPrefs?.relayRegions).toEqual(['us'])
+    expect(adapterB.tasksBoard.get(cnTaskId)?.name).toBe('我的项目 App')
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('dark')
+
+    // 2. 幂等再同步：无变更时双端均零推送零删除
+    expect((await managerA.sync()).pushed).toBe(0)
+    expect((await managerB.sync()).pushed).toBe(0)
+
+    // 3. 修改推送：5 个域全部原地修改 -> A 推送 -> B 收到全部更新
+    adapterA.memories.get('global:pref-v1')!.body = 'Global body v2'
+    adapterA.secretsVault!.providerKeys!.openai = 'sk-openai-test-key-000000000002'
+    adapterA.hostsNetwork!.relayPrefs!.relayRegions = ['sg', 'eu']
+    adapterA.tasksBoard.get(cnTaskId)!.pinnedAt = 2222
+    ;(adapterA.settings.appearance as Record<string, unknown>).theme = 'light'
+
+    const updateA = await managerA.sync()
+    expect(updateA.status).toBe('ok')
+    expect(updateA.pushed).toBe(5)
+
+    const updateB = await managerB.sync()
+    expect(updateB.status).toBe('ok')
+    expect(adapterB.memories.get('global:pref-v1')?.body).toBe('Global body v2')
+    expect(adapterB.secretsVault?.providerKeys?.openai).toBe('sk-openai-test-key-000000000002')
+    expect(adapterB.hostsNetwork?.relayPrefs?.relayRegions).toEqual(['sg', 'eu'])
+    expect(adapterB.tasksBoard.get(cnTaskId)?.pinnedAt).toBe(2222)
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('light')
+
+    // 4. 并发冲突检测：A/B 同时修改同一条 memory -> B 检出冲突且保留双副本，解决后收敛
+    adapterA.memories.get(botMemId)!.body = 'A 机修改版本'
+    adapterB.memories.get(botMemId)!.body = 'B 机修改版本'
+    expect((await managerA.sync()).pushed).toBe(1)
+    const conflictB = await managerB.sync()
+    expect(conflictB.status).toBe('ok')
+    expect(conflictB.conflicts).toHaveLength(1)
+    expect(conflictB.conflicts[0]?.domain).toBe('memory')
+    expect(conflictB.conflicts[0]?.itemId).toBe(botMemId)
+    await managerB.resolveConflict(conflictB.conflicts[0]!.id, 'remote')
+    expect(adapterB.memories.get(botMemId)?.body).toBe('A 机修改版本')
+    expect(await managerB.listConflicts()).toEqual([])
+
+    // 5. unavailableScopes 故障隔离：钥匙串或 agent-host 不可用时绝不误发删除墓碑
+    const savedMemories = new Map(adapterA.memories)
+    const savedTasks = new Map(adapterA.tasksBoard)
+    const savedSecrets = structuredClone(adapterA.secretsVault)
+    adapterA.memories.clear()
+    adapterA.tasksBoard.clear()
+    adapterA.secretsVault = { ownRelayKey: savedSecrets.ownRelayKey }
+    adapterA.unavailableScopes = ['memory', 'tasksBoard', 'secrets.marketKeys', 'secrets.ssh']
+    const protectedSync = await managerA.sync()
+    expect(protectedSync.status).toBe('ok')
+    expect(protectedSync.deleted).toBe(0)
+    expect(vault.store.get(`memory\0${encodeSyncItemId(cnProjectMemId)}`)?.deleted).toBe(false)
+    expect(vault.store.get(`secrets\0${encodeSyncItemId('provider-key:openai')}`)?.deleted).toBe(
+      false,
+    )
+    expect(vault.store.get(`secrets\0${encodeSyncItemId('ssh-secret:cred-prod')}`)?.deleted).toBe(
+      false,
+    )
+    expect(vault.store.get(`tasks-board\0${encodeSyncItemId(cnTaskId)}`)?.deleted).toBe(false)
+    // 恢复本地状态
+    adapterA.memories = savedMemories
+    adapterA.tasksBoard = savedTasks
+    adapterA.secretsVault = savedSecrets
+    adapterA.unavailableScopes = []
+
+    // 6. 墓碑删除同步：A 删除 memory（含中文项目记忆）、secrets（provider/ssh/ownRelayKey）、hosts-network SSH 书签与 tasks-board 条目 -> B 同步删除
+    adapterA.memories.delete('global:pref-v1')
+    adapterA.memories.delete(cnProjectMemId)
+    delete adapterA.secretsVault!.providerKeys!.openai
+    delete adapterA.secretsVault!.sshSecrets!['cred-prod']
+    adapterA.secretsVault!.ownRelayKey = null
+    adapterA.hostsNetwork!.sshBookmarks = []
+    adapterA.tasksBoard.delete(cnTaskId)
+
+    const delA = await managerA.sync()
+    expect(delA.status).toBe('ok')
+    expect(delA.deleted).toBe(7)
+    expect(vault.store.get(`memory\0${encodeSyncItemId('global:pref-v1')}`)?.deleted).toBe(true)
+    expect(vault.store.get(`memory\0${encodeSyncItemId(cnProjectMemId)}`)?.deleted).toBe(true)
+    expect(vault.store.get(`secrets\0${encodeSyncItemId('provider-key:openai')}`)?.deleted).toBe(
+      true,
+    )
+    expect(vault.store.get(`secrets\0${encodeSyncItemId('ssh-secret:cred-prod')}`)?.deleted).toBe(
+      true,
+    )
+    expect(vault.store.get(`secrets\0${encodeSyncItemId('service:own-relay-key')}`)?.deleted).toBe(
+      true,
+    )
+    expect(
+      vault.store.get(`hosts-network\0${encodeSyncItemId('ssh-bookmark:ssh-edge')}`)?.deleted,
+    ).toBe(true)
+    expect(vault.store.get(`tasks-board\0${encodeSyncItemId(cnTaskId)}`)?.deleted).toBe(true)
+
+    const delB = await managerB.sync()
+    expect(delB.status).toBe('ok')
+    expect(adapterB.memories.has('global:pref-v1')).toBe(false)
+    expect(adapterB.memories.has(cnProjectMemId)).toBe(false)
+    expect(adapterB.memories.has(botMemId)).toBe(true)
+    expect(adapterB.secretsVault?.providerKeys?.openai).toBeUndefined()
+    expect(adapterB.secretsVault?.sshSecrets?.['cred-prod']).toBeUndefined()
+    expect(adapterB.secretsVault?.ownRelayKey).toBeNull()
+    expect(adapterB.hostsNetwork?.sshBookmarks).toEqual([])
+    expect(adapterB.tasksBoard.has(cnTaskId)).toBe(false)
+  })
+
+  it('retains pending upload state across failed PUT network errors and manager restarts for both items and settings', async () => {
+    const dirA = await makeTempDir('kettu-sync-retry-a-')
+    const dirB = await makeTempDir('kettu-sync-retry-b-')
+    const vault = new FakeSyncVaultServer()
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    const adapterA = new InMemoryHostAdapter()
+    const adapterB = new InMemoryHostAdapter()
+
+    adapterA.settings = { appearance: { theme: 'dark', zoom: 0 } }
+    adapterA.commandsRoles.set('command:sample', {
+      id: 'sample',
+      kind: 'command',
+      name: 'sample',
+      content: 'v1',
+    })
+
+    let failNextItemPut = false
+    let failNextSettingsPut = false
+    let itemPutAttempts = 0
+    const flakyBackend: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: (params) => vault.list(params),
+      get: (domain, itemId) => vault.get(domain, itemId),
+      delete: (params) => vault.delete(params),
+      reset: () => vault.reset(),
+      put: async (params) => {
+        if (params.domain === 'commands-roles') {
+          itemPutAttempts += 1
+          if (failNextItemPut) {
+            failNextItemPut = false
+            throw new Error('ECONNRESET during item PUT')
+          }
+        }
+        if (params.domain === 'settings' && failNextSettingsPut) {
+          failNextSettingsPut = false
+          throw new Error('ECONNRESET during settings PUT')
+        }
+        return vault.put(params)
+      },
+    }
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-retry',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: flakyBackend,
+      adapter: adapterA,
+      requireExecutableGate: false,
+    })
+    const { recoveryCode } = await managerA.initializeNewKey()
+    expect((await managerA.sync()).status).toBe('ok')
+    expect(itemPutAttempts).toBe(1)
+
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-retry',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: adapterB,
+      requireExecutableGate: false,
+    })
+    await managerB.importRecoveryCode(recoveryCode)
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.commandsRoles.get('command:sample')?.content).toBe('v1')
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('dark')
+
+    // 1. Edit existing item & settings locally; inject a network error on PUT, then recover and retry.
+    adapterA.commandsRoles.set('command:sample', {
+      id: 'sample',
+      kind: 'command',
+      name: 'sample',
+      content: 'v2 offline edit',
+    })
+    ;(adapterA.settings.appearance as Record<string, unknown>).theme = 'light'
+    failNextItemPut = true
+    failNextSettingsPut = true
+
+    const failedRun1 = await managerA.sync()
+    expect(failedRun1.status).toBe('error')
+    expect(failedRun1.error).toContain('ECONNRESET')
+
+    // Settings PUT failed first; next run retries settings (now ok) and hits item PUT failure.
+    const failedRun2 = await managerA.sync()
+    expect(failedRun2.status).toBe('error')
+    expect(failedRun2.error).toContain('ECONNRESET')
+
+    // Same manager instance must retry the failed item PUT on the very next sync.
+    const sameManagerRecovered = await managerA.sync()
+    expect(sameManagerRecovered.status).toBe('ok')
+    expect(sameManagerRecovered.pushed).toBeGreaterThanOrEqual(1)
+    expect((await managerA.sync()).pushed).toBe(0)
+
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.commandsRoles.get('command:sample')?.content).toBe('v2 offline edit')
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('light')
+
+    // Reconstructing managerA from disk after a failed PUT must also preserve pendingUpload and retry.
+    adapterA.commandsRoles.set('command:sample', {
+      id: 'sample',
+      kind: 'command',
+      name: 'sample',
+      content: 'v2b across restart',
+    })
+    failNextItemPut = true
+    expect((await managerA.sync()).status).toBe('error')
+
+    const managerARestarted = new ConfigSyncManager({
+      accountId: 'acc-retry',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: flakyBackend,
+      adapter: adapterA,
+      requireExecutableGate: false,
+    })
+    const recoveredRun = await managerARestarted.sync()
+    expect(recoveredRun.status).toBe('ok')
+    expect(recoveredRun.pushed).toBe(1)
+
+    // Subsequent sync is idempotent once remote confirms v2b.
+    expect((await managerARestarted.sync()).pushed).toBe(0)
+
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.commandsRoles.get('command:sample')?.content).toBe('v2b across restart')
+
+    // 2. Also verify a legacy state.json lacking pendingUpload (checksum !== baseChecksum) self-heals.
+    adapterA.commandsRoles.set('command:sample', {
+      id: 'sample',
+      kind: 'command',
+      name: 'sample',
+      content: 'v3 legacy stuck',
+    })
+    failNextItemPut = true
+    expect((await managerARestarted.sync()).status).toBe('error')
+
+    const statePath = join(dirA, 'state.json')
+    const rawState = JSON.parse(await readFile(statePath, 'utf8')) as {
+      items: Record<string, { pendingUpload?: boolean }>
+    }
+    for (const entry of Object.values(rawState.items)) {
+      delete entry.pendingUpload
+    }
+    await writeFile(statePath, `${JSON.stringify(rawState, null, 2)}\n`, 'utf8')
+
+    const managerALegacy = new ConfigSyncManager({
+      accountId: 'acc-retry',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: flakyBackend,
+      adapter: adapterA,
+      requireExecutableGate: false,
+    })
+    const healedRun = await managerALegacy.sync()
+    expect(healedRun.status).toBe('ok')
+    expect(healedRun.pushed).toBe(1)
+
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.commandsRoles.get('command:sample')?.content).toBe('v3 legacy stuck')
+  })
+
+  it('guards unified sync and peer notifications when isSyncEnabled returns false', async () => {
+    const dir = await makeTempDir('kettu-sync-disabled-mgr-')
+    const vault = new FakeSyncVaultServer()
+    const keyStore = new InMemorySyncKeyStore()
+    const adapter = new InMemoryHostAdapter()
+    let enabled = false
+    let backendCalls = 0
+    const spyBackend: SyncStorageBackend = {
+      id: vault.id,
+      status: async () => {
+        backendCalls += 1
+        return vault.status()
+      },
+      list: async (params) => {
+        backendCalls += 1
+        return vault.list(params)
+      },
+      get: async (domain, itemId) => {
+        backendCalls += 1
+        return vault.get(domain, itemId)
+      },
+      put: async (params) => {
+        backendCalls += 1
+        return vault.put(params)
+      },
+      delete: async (params) => {
+        backendCalls += 1
+        return vault.delete(params)
+      },
+      reset: async () => {
+        backendCalls += 1
+        return vault.reset()
+      },
+    }
+
+    const manager = new ConfigSyncManager({
+      accountId: 'acc-guard',
+      deviceId: 'dev-b',
+      dataDir: dir,
+      keyStore,
+      backend: spyBackend,
+      adapter,
+      isSyncEnabled: () => enabled,
+    })
+    await manager.initializeNewKey()
+
+    const disabledSync = await manager.sync()
+    expect(disabledSync.status).toBe('disabled')
+    const disabledPeer = await manager.handlePeerNotification({
+      accountId: 'acc-guard',
+      sourceDeviceId: 'dev-a',
+      vaultGeneration: 1,
+      changes: [],
+      sentAt: Date.now(),
+    })
+    expect(disabledPeer).toBeNull()
+    expect(backendCalls).toBe(0)
+
+    enabled = true
+    const enabledSync = await manager.sync()
+    expect(enabledSync.status).toBe('ok')
+    expect(backendCalls).toBeGreaterThan(0)
+  })
+
+  it('never persists plaintext secrets in state.json or backups across sync, restart retry, conflicts, pendingApply, and scrubs legacy state.json on load', async () => {
+    const dirA = await makeTempDir('kettu-sync-secret-disk-a-')
+    const dirB = await makeTempDir('kettu-sync-secret-disk-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_700_500_000_000
+
+    const sshPrivateKey =
+      '-----BEGIN OPENSSH PRIVATE KEY-----\nTOPSECRET_SSH_KEY_MATERIAL_999\n-----END OPENSSH PRIVATE KEY-----'
+    const sshPassphrase = 'ultra-secret-passphrase-888'
+    const providerKeyV1 = 'sk-openai-super-secret-v1-1111111111'
+    const providerKeyV2A = 'sk-openai-super-secret-v2A-222222222'
+    const providerKeyV2B = 'sk-openai-super-secret-v2B-333333333'
+    const relayKey = 'krk_super_secret_relay_access_key_777'
+    const cfToken = 'cf_super_secret_api_token_666'
+    const pendingSecret = 'ssh-pending-apply-password-555'
+
+    const allSecrets = [
+      'TOPSECRET_SSH_KEY_MATERIAL_999',
+      sshPassphrase,
+      providerKeyV1,
+      providerKeyV2A,
+      providerKeyV2B,
+      relayKey,
+      cfToken,
+      pendingSecret,
+    ]
+
+    const assertNoPlaintextOnDisk = async (dir: string): Promise<void> => {
+      const stateRaw = await readFile(join(dir, 'state.json'), 'utf8')
+      for (const secret of allSecrets) {
+        expect(stateRaw).not.toContain(secret)
+      }
+      const parsedState = JSON.parse(stateRaw) as {
+        items: Record<string, { record: { domain: string; value: unknown } }>
+        conflicts: Array<{ domain: string; localValue: unknown; remoteValue: unknown }>
+      }
+      for (const entry of Object.values(parsedState.items)) {
+        if (entry.record.domain === 'secrets') {
+          expect(entry.record.value).toBeNull()
+        }
+      }
+      for (const conflict of parsedState.conflicts) {
+        if (conflict.domain === 'secrets') {
+          expect(conflict.localValue).toBeNull()
+          expect(conflict.remoteValue).toBeNull()
+        }
+      }
+      const backupDir = join(dir, 'backups')
+      const backupFiles = await readdir(backupDir).catch(() => [] as string[])
+      for (const file of backupFiles) {
+        const content = await readFile(join(backupDir, file), 'utf8')
+        for (const secret of allSecrets) {
+          expect(content).not.toContain(secret)
+        }
+      }
+    }
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.settings = { appearance: { theme: 'dark', zoom: 1 } }
+    adapterA.secretsVault = {
+      providerKeys: { openai: providerKeyV1 },
+      sshSecrets: {
+        'cred-1': { privateKey: sshPrivateKey, passphrase: sshPassphrase },
+      },
+      ownRelayKey: relayKey,
+      cloudflareToken: cfToken,
+    }
+    const adapterB = new InMemoryHostAdapter()
+
+    let failNextSecretPut = false
+    const flakyBackendA: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: (params) => vault.list(params),
+      get: (domain, itemId) => vault.get(domain, itemId),
+      delete: (params) => vault.delete(params),
+      reset: () => vault.reset(),
+      put: async (params) => {
+        if (params.domain === 'secrets' && failNextSecretPut) {
+          failNextSecretPut = false
+          throw new Error('ECONNRESET on secret PUT')
+        }
+        return vault.put(params)
+      },
+    }
+
+    const domains: ConfigSyncDomain[] = ['settings', 'secrets']
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-secret-disk',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: flakyBackendA,
+      adapter: adapterA,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-secret-disk',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // 1. Initial sync writes metadata/checksums only to state.json and zero plaintext secrets on disk.
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.secretsVault?.providerKeys?.openai).toBe(providerKeyV1)
+    expect(adapterB.secretsVault?.sshSecrets?.['cred-1']?.privateKey).toBe(sshPrivateKey)
+    expect(adapterB.secretsVault?.sshSecrets?.['cred-1']?.passphrase).toBe(sshPassphrase)
+    expect(adapterB.secretsVault?.ownRelayKey).toBe(relayKey)
+    expect(adapterB.secretsVault?.cloudflareToken).toBe(cfToken)
+    await assertNoPlaintextOnDisk(dirA)
+    await assertNoPlaintextOnDisk(dirB)
+
+    // 2. Failed secret PUT + restart: state.json still holds zero plaintext, and restarted manager
+    //    rehydrates the live local secret and completes the pending upload.
+    adapterA.secretsVault!.providerKeys!.openai = providerKeyV2A
+    failNextSecretPut = true
+    expect((await managerA.sync()).status).toBe('error')
+    await assertNoPlaintextOnDisk(dirA)
+
+    const managerARestarted = new ConfigSyncManager({
+      accountId: 'acc-secret-disk',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: flakyBackendA,
+      adapter: adapterA,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const retryRes = await managerARestarted.sync()
+    expect(retryRes.status).toBe('ok')
+    expect(retryRes.pushed).toBe(1)
+    await assertNoPlaintextOnDisk(dirA)
+
+    // 3. Concurrent conflict on a secret across restart: conflict payloads are encrypted at rest
+    //    in state.json, decrypt cleanly after restart, and scrub once resolved.
+    adapterB.secretsVault!.providerKeys!.openai = providerKeyV2B
+    const conflictSyncB = await managerB.sync()
+    expect(conflictSyncB.status).toBe('ok')
+    expect(conflictSyncB.conflicts).toHaveLength(1)
+    await assertNoPlaintextOnDisk(dirB)
+
+    const managerBRestarted = new ConfigSyncManager({
+      accountId: 'acc-secret-disk',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const conflictsAfterRestart = await managerBRestarted.listConflicts()
+    expect(conflictsAfterRestart).toHaveLength(1)
+    expect(conflictsAfterRestart[0]?.localValue).toEqual({
+      kind: 'provider_key',
+      providerId: 'openai',
+      apiKey: providerKeyV2B,
+    })
+    expect(conflictsAfterRestart[0]?.remoteValue).toEqual({
+      kind: 'provider_key',
+      providerId: 'openai',
+      apiKey: providerKeyV2A,
+    })
+
+    await managerBRestarted.resolveConflict(conflictsAfterRestart[0]!.id, 'remote')
+    expect(adapterB.secretsVault?.providerKeys?.openai).toBe(providerKeyV2A)
+    await assertNoPlaintextOnDisk(dirB)
+    const stateAfterResolve = JSON.parse(await readFile(join(dirB, 'state.json'), 'utf8')) as {
+      conflicts: Array<{ resolved: boolean; encryptedValues?: string }>
+    }
+    expect(stateAfterResolve.conflicts[0]?.resolved).toBe(true)
+    expect(stateAfterResolve.conflicts[0]?.encryptedValues).toBeUndefined()
+
+    // 4. Pending-apply secret failure across restart: encrypted at rest, decrypted & applied on retry.
+    adapterA.secretsVault!.sshSecrets!['cred-pending'] = { password: pendingSecret }
+    expect((await managerARestarted.sync()).status).toBe('ok')
+
+    let failPendingSecretApply = true
+    const wrappingAdapterB: LocalSyncAdapter = {
+      readLocalInput: () => adapterB.readLocalInput(),
+      restoreBackupState: (s) => adapterB.restoreBackupState(s),
+      applyRemoteChanges: async (batch) => {
+        if (
+          failPendingSecretApply &&
+          batch.upserts.some(
+            (u) => u.domain === 'secrets' && u.itemId === 'ssh-secret:cred-pending',
+          )
+        ) {
+          failPendingSecretApply = false
+          return {
+            upserts: [
+              {
+                domain: 'secrets',
+                itemId: 'ssh-secret:cred-pending',
+                status: 'failed',
+                reason: 'keychain_locked',
+              },
+            ],
+          }
+        }
+        return adapterB.applyRemoteChanges(batch)
+      },
+    }
+    const managerBPending = new ConfigSyncManager({
+      accountId: 'acc-secret-disk',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: wrappingAdapterB,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    expect((await managerBPending.sync()).status).toBe('ok')
+    expect(adapterB.secretsVault?.sshSecrets?.['cred-pending']).toBeUndefined()
+    await assertNoPlaintextOnDisk(dirB)
+
+    const managerBPendingRestarted = new ConfigSyncManager({
+      accountId: 'acc-secret-disk',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: wrappingAdapterB,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    expect((await managerBPendingRestarted.sync()).status).toBe('ok')
+    expect(adapterB.secretsVault?.sshSecrets?.['cred-pending']?.password).toBe(pendingSecret)
+    await assertNoPlaintextOnDisk(dirB)
+
+    // 5. Legacy state.json migration: plaintext secrets entries and conflicts on disk are scrubbed
+    //    immediately on load (even before sync(), and even when the key store is locked).
+    const legacyDir = await makeTempDir('kettu-sync-legacy-scrub-')
+    const legacyStatePath = join(legacyDir, 'state.json')
+    const legacyPayload = {
+      version: 1,
+      vaultGeneration: 1,
+      cursor: 5,
+      lamport: 10,
+      lastSyncAt: 1_700_000_000_000,
+      usedBytes: 128,
+      quotaBytes: 1024,
+      settingsGroups: {},
+      items: {
+        'secrets\0ssh-secret:legacy-cred': {
+          etag: 'e-legacy',
+          revision: 5,
+          record: {
+            domain: 'secrets',
+            itemId: 'ssh-secret:legacy-cred',
+            value: {
+              kind: 'ssh_secret',
+              credentialId: 'legacy-cred',
+              secret: { privateKey: sshPrivateKey, passphrase: sshPassphrase },
+            },
+            checksum: 'abc123',
+            baseChecksum: 'abc123',
+            lamport: 10,
+            updatedAt: 1_700_000_000_000,
+            deviceId: 'dev-a',
+            deleted: false,
+            deletedAt: null,
+            tombstoneExpiresAt: null,
+          },
+        },
+      },
+      conflicts: [
+        {
+          id: 'conflict_legacy_1',
+          domain: 'secrets',
+          itemId: 'provider-key:openai',
+          detectedAt: 1_700_000_000_000,
+          localUpdatedAt: 1_700_000_000_000,
+          remoteUpdatedAt: 1_700_000_000_000,
+          localDeviceId: 'dev-b',
+          remoteDeviceId: 'dev-a',
+          localValue: { kind: 'provider_key', providerId: 'openai', apiKey: providerKeyV2B },
+          remoteValue: { kind: 'provider_key', providerId: 'openai', apiKey: providerKeyV2A },
+          localChecksum: 'chk-b',
+          remoteChecksum: 'chk-a',
+          resolved: false,
+        },
+      ],
+      stagedExecutables: {},
+    }
+    await writeFile(legacyStatePath, `${JSON.stringify(legacyPayload, null, 2)}\n`, 'utf8')
+
+    // Load with unlocked keyStore: plaintext item is scrubbed to null; unresolved conflict is
+    // re-encrypted on disk and remains resolvable.
+    const legacyManager = new ConfigSyncManager({
+      accountId: 'acc-secret-disk',
+      deviceId: 'dev-b',
+      dataDir: legacyDir,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+    })
+    await legacyManager.getStatus()
+    await assertNoPlaintextOnDisk(legacyDir)
+    const migratedConflicts = await legacyManager.listConflicts()
+    expect(migratedConflicts).toHaveLength(1)
+    expect(migratedConflicts[0]?.remoteValue).toEqual({
+      kind: 'provider_key',
+      providerId: 'openai',
+      apiKey: providerKeyV2A,
+    })
+
+    // Also verify scrubbing works immediately on load even when the keyStore is locked (no key).
+    const lockedDir = await makeTempDir('kettu-sync-locked-scrub-')
+    await writeFile(
+      join(lockedDir, 'state.json'),
+      `${JSON.stringify(legacyPayload, null, 2)}\n`,
+      'utf8',
+    )
+    const lockedManager = new ConfigSyncManager({
+      accountId: 'acc-locked',
+      deviceId: 'dev-b',
+      dataDir: lockedDir,
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: domains,
+      requireExecutableGate: false,
+    })
+    const lockedStatus = await lockedManager.getStatus()
+    expect(lockedStatus.state).toBe('locked')
+    await assertNoPlaintextOnDisk(lockedDir)
+  })
+
+  it('serializes overlapping peer-triggered syncs, coalesces mid-run notifications, and never emits DELETE tombstones for newly pulled items', async () => {
+    const dirA = await makeTempDir('kettu-sync-peer-race-a-')
+    const dirB = await makeTempDir('kettu-sync-peer-race-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_700_600_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.commandsRoles.set('command:seed', {
+      id: 'seed',
+      kind: 'command',
+      name: 'seed',
+      content: 'Initial seeded command',
+    })
+    const adapterB = new InMemoryHostAdapter()
+
+    let listCallsB = 0
+    let activeSyncsB = 0
+    let maxConcurrentSyncsB = 0
+    const deleteCallsB: Array<{ domain: ConfigSyncDomain; itemId: string }> = []
+    const instrumentedBackendB: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: async (params) => {
+        listCallsB += 1
+        activeSyncsB += 1
+        maxConcurrentSyncsB = Math.max(maxConcurrentSyncsB, activeSyncsB)
+        try {
+          return await vault.list(params)
+        } finally {
+          activeSyncsB -= 1
+        }
+      },
+      get: (domain, itemId) => vault.get(domain, itemId),
+      put: (params) => vault.put(params),
+      delete: async (params) => {
+        deleteCallsB.push({ domain: params.domain, itemId: params.itemId })
+        return vault.delete(params)
+      },
+      reset: () => vault.reset(),
+    }
+
+    let pauseApplyGate: {
+      entered: Promise<void>
+      markEntered: () => void
+      release: () => void
+    } | null = null
+    const wrappingAdapterB: LocalSyncAdapter = {
+      readLocalInput: () => adapterB.readLocalInput(),
+      restoreBackupState: (s) => adapterB.restoreBackupState(s),
+      applyRemoteChanges: async (batch) => {
+        if (pauseApplyGate && batch.upserts.some((u) => u.itemId === 'command:pulled-x')) {
+          const gate = pauseApplyGate
+          pauseApplyGate = null
+          gate.markEntered()
+          await gate.entered
+        }
+        return adapterB.applyRemoteChanges(batch)
+      },
+    }
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-peer-race',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-peer-race',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: instrumentedBackendB,
+      adapter: wrappingAdapterB,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // Establish baseline so Device B is no longer in bootstrap mode.
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    const baselineCursor = (await managerB.getStatus()).cursor
+    expect(baselineCursor).toBeGreaterThan(0)
+    listCallsB = 0
+
+    // Device A publishes new item X.
+    adapterA.commandsRoles.set('command:pulled-x', {
+      id: 'pulled-x',
+      kind: 'command',
+      name: 'pulled-x',
+      content: 'Created on Device A',
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+
+    // Suspend Device B in createBackup() and then in applyRemoteChanges() while pulling X.
+    let releaseBackup!: () => void
+    const backupResume = new Promise<void>((resolve) => {
+      releaseBackup = resolve
+    })
+    let markBackupEntered!: () => void
+    const backupEntered = new Promise<void>((resolve) => {
+      markBackupEntered = resolve
+    })
+    let releaseApply!: () => void
+    const applyResume = new Promise<void>((resolve) => {
+      releaseApply = resolve
+    })
+    let markApplyEntered!: () => void
+    const applyEntered = new Promise<void>((resolve) => {
+      markApplyEntered = resolve
+    })
+    pauseApplyGate = {
+      entered: applyResume,
+      markEntered: markApplyEntered,
+      release: releaseApply,
+    }
+
+    const origCreateBackup = SyncBackupStore.prototype.createBackup
+    let pausedBackupOnce = false
+    const backupSpy = vi
+      .spyOn(SyncBackupStore.prototype, 'createBackup')
+      .mockImplementation(async function (this: SyncBackupStore<ExportedSyncItems>, params) {
+        if (!pausedBackupOnce && params.reason === 'pre-sync-apply') {
+          pausedBackupOnce = true
+          markBackupEntered()
+          await backupResume
+        }
+        return origCreateBackup.call(this, params)
+      })
+
+    try {
+      const runA = managerB.sync()
+      await backupEntered
+
+      // Cursor and local state must not advance before backup & apply succeed.
+      expect((await managerB.getStatus()).cursor).toBe(baselineCursor)
+
+      // Device A publishes item Y while Run A is paused inside createBackup(), and delivers two
+      // peer notifications concurrently.
+      adapterA.commandsRoles.set('command:pulled-y', {
+        id: 'pulled-y',
+        kind: 'command',
+        name: 'pulled-y',
+        content: 'Published mid-run',
+      })
+      expect((await managerA.sync()).status).toBe('ok')
+
+      const notif = (rev: number): SyncPeerChangeNotification => ({
+        accountId: 'acc-peer-race',
+        sourceDeviceId: 'dev-a',
+        vaultGeneration: 1,
+        changes: [
+          {
+            domain: 'commands-roles',
+            itemId: encodeSyncItemId('command:pulled-y'),
+            revision: rev,
+            deleted: false,
+            updatedAt: clock,
+          },
+        ],
+        sentAt: clock,
+      })
+      const peer1 = managerB.handlePeerNotification(notif(10))
+      const peer2 = managerB.handlePeerNotification(notif(11))
+
+      // Neither peer notification may overlap with Run A.
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(listCallsB).toBe(1)
+      expect(deleteCallsB).toEqual([])
+
+      // Resume createBackup(), then pause inside applyRemoteChanges() and send a third peer signal.
+      releaseBackup()
+      await applyEntered
+      expect((await managerB.getStatus()).cursor).toBe(baselineCursor)
+      const peer3 = managerB.handlePeerNotification(notif(12))
+
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(listCallsB).toBe(1)
+      expect(deleteCallsB).toEqual([])
+
+      // Release applyRemoteChanges() and await Run A + all three coalesced peer promises.
+      releaseApply()
+      const [resA, resPeer1, resPeer2, resPeer3] = await Promise.all([runA, peer1, peer2, peer3])
+      expect(resA.status).toBe('ok')
+      expect(resA.pulled).toBe(1)
+      expect(resA.deleted).toBe(0)
+      expect(resPeer1?.status).toBe('ok')
+      expect(resPeer1).toEqual(resPeer2)
+      expect(resPeer2).toEqual(resPeer3)
+
+      // Exactly 2 sync runs occurred (Run A + 1 coalesced trailing sync), never overlapping.
+      expect(maxConcurrentSyncsB).toBe(1)
+      expect(listCallsB).toBe(2)
+      expect(deleteCallsB).toEqual([])
+      expect(adapterB.commandsRoles.has('command:pulled-x')).toBe(true)
+      expect(adapterB.commandsRoles.has('command:pulled-y')).toBe(true)
+
+      // Both items remain live (not tombstoned) in the cloud vault.
+      const remoteX = await vault.get('commands-roles', encodeSyncItemId('command:pulled-x'))
+      const remoteY = await vault.get('commands-roles', encodeSyncItemId('command:pulled-y'))
+      expect(remoteX && !remoteX.deleted).toBe(true)
+      expect(remoteY && !remoteY.deleted).toBe(true)
+
+      // Genuine local deletion AFTER successful apply still propagates cleanly.
+      adapterB.commandsRoles.delete('command:pulled-x')
+      const delSync = await managerB.sync()
+      expect(delSync.status).toBe('ok')
+      expect(delSync.deleted).toBe(1)
+      expect(deleteCallsB).toHaveLength(1)
+      const remoteXAfterDelete = await vault.get(
+        'commands-roles',
+        encodeSyncItemId('command:pulled-x'),
+      )
+      expect(remoteXAfterDelete?.deleted).toBe(true)
+    } finally {
+      backupSpy.mockRestore()
+    }
+  })
+
+  it('does not commit pulled items or advance cursor when createBackup() or applyRemoteChanges() throws, and preserves deferred pendingApply', async () => {
+    const dirA = await makeTempDir('kettu-sync-postpull-err-a-')
+    const dirB = await makeTempDir('kettu-sync-postpull-err-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_700_700_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.commandsRoles.set('command:base', {
+      id: 'base',
+      kind: 'command',
+      name: 'base',
+      content: 'Base command',
+    })
+    const adapterB = new InMemoryHostAdapter()
+
+    const deleteCallsB: Array<{ domain: ConfigSyncDomain; itemId: string }> = []
+    const instrumentedBackendB: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: (params) => vault.list(params),
+      get: (domain, itemId) => vault.get(domain, itemId),
+      put: (params) => vault.put(params),
+      delete: async (params) => {
+        deleteCallsB.push({ domain: params.domain, itemId: params.itemId })
+        return vault.delete(params)
+      },
+      reset: () => vault.reset(),
+    }
+
+    let throwOnApply = false
+    let deferItemId: string | null = null
+    const flakyAdapterB: LocalSyncAdapter = {
+      readLocalInput: () => adapterB.readLocalInput(),
+      restoreBackupState: (s) => adapterB.restoreBackupState(s),
+      applyRemoteChanges: async (batch) => {
+        if (throwOnApply) {
+          throw new Error('local adapter write failed')
+        }
+        if (deferItemId && batch.upserts.some((u) => u.itemId === deferItemId)) {
+          const deferredUpserts = batch.upserts.filter((u) => u.itemId === deferItemId)
+          const normalUpserts = batch.upserts.filter((u) => u.itemId !== deferItemId)
+          await adapterB.applyRemoteChanges({
+            settings: batch.settings,
+            upserts: normalUpserts,
+            deletes: batch.deletes,
+          })
+          return {
+            upserts: [
+              ...normalUpserts.map((u) => ({
+                domain: u.domain,
+                itemId: u.itemId,
+                status: 'applied' as const,
+              })),
+              ...deferredUpserts.map((u) => ({
+                domain: u.domain,
+                itemId: u.itemId,
+                status: 'deferred' as const,
+                reason: 'unmapped_project',
+              })),
+            ],
+          }
+        }
+        return adapterB.applyRemoteChanges(batch)
+      },
+    }
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-postpull-err',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-postpull-err',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: instrumentedBackendB,
+      adapter: flakyAdapterB,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    const baselineCursor = (await managerB.getStatus()).cursor
+
+    // Device A adds item X.
+    adapterA.commandsRoles.set('command:item-x', {
+      id: 'item-x',
+      kind: 'command',
+      name: 'item-x',
+      content: 'Must survive backup and apply failures',
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+
+    // 1. Fail backupStore.createBackup() on Run A -> cursor stays at baseline, no DELETE emitted.
+    const origCreateBackup = SyncBackupStore.prototype.createBackup
+    let failNextBackup = true
+    const backupSpy = vi
+      .spyOn(SyncBackupStore.prototype, 'createBackup')
+      .mockImplementation(async function (this: SyncBackupStore<ExportedSyncItems>, params) {
+        if (failNextBackup) {
+          failNextBackup = false
+          throw new Error('ENOSPC during backup')
+        }
+        return origCreateBackup.call(this, params)
+      })
+
+    try {
+      const failBackupRes = await managerB.sync()
+      expect(failBackupRes.status).toBe('error')
+      expect((await managerB.getStatus()).cursor).toBe(baselineCursor)
+      expect(deleteCallsB).toEqual([])
+      expect(adapterB.commandsRoles.has('command:item-x')).toBe(false)
+
+      // 2. Fail adapter.applyRemoteChanges() on Run B -> cursor still stays at baseline, no DELETE.
+      throwOnApply = true
+      const failApplyRes = await managerB.sync()
+      expect(failApplyRes.status).toBe('error')
+      expect((await managerB.getStatus()).cursor).toBe(baselineCursor)
+      expect(deleteCallsB).toEqual([])
+      expect(adapterB.commandsRoles.has('command:item-x')).toBe(false)
+
+      // 3. Subsequent retry succeeds cleanly without uploading a tombstone for item-x.
+      throwOnApply = false
+      const recoverRes = await managerB.sync()
+      expect(recoverRes.status).toBe('ok')
+      expect(recoverRes.pulled).toBe(1)
+      expect(recoverRes.deleted).toBe(0)
+      expect(deleteCallsB).toEqual([])
+      expect(adapterB.commandsRoles.has('command:item-x')).toBe(true)
+      expect((await managerB.getStatus()).cursor).toBeGreaterThan(baselineCursor)
+      const remoteX = await vault.get('commands-roles', encodeSyncItemId('command:item-x'))
+      expect(remoteX && !remoteX.deleted).toBe(true)
+
+      // 4. Deferred items keep pendingApply='deferred' and are never tombstoned across syncs.
+      adapterA.commandsRoles.set('command:deferred-z', {
+        id: 'deferred-z',
+        kind: 'command',
+        name: 'deferred-z',
+        content: 'Deferred remote command',
+      })
+      expect((await managerA.sync()).status).toBe('ok')
+      deferItemId = 'command:deferred-z'
+      expect((await managerB.sync()).status).toBe('ok')
+      expect(adapterB.commandsRoles.has('command:deferred-z')).toBe(false)
+
+      // Re-sync while still deferred -> still zero deletes.
+      expect((await managerB.sync()).status).toBe('ok')
+      expect(deleteCallsB).toEqual([])
+
+      // Once defer condition clears, retry applies the deferred item cleanly.
+      deferItemId = null
+      expect((await managerB.sync()).status).toBe('ok')
+      expect(adapterB.commandsRoles.has('command:deferred-z')).toBe(true)
+      expect(deleteCallsB).toEqual([])
+    } finally {
+      backupSpy.mockRestore()
+    }
+  })
+
+  it('serializes concurrent approveExecutables() and resolveConflict() against an in-flight sync()', async () => {
+    const dirA = await makeTempDir('kettu-sync-ops-serial-a-')
+    const dirB = await makeTempDir('kettu-sync-ops-serial-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_700_800_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.commandsRoles.set('command:shared', {
+      id: 'shared',
+      kind: 'command',
+      name: 'shared',
+      content: 'v1',
+    })
+    const adapterB = new InMemoryHostAdapter()
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-ops-serial',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: ['commands-roles', 'workflows'],
+      requireExecutableGate: true,
+      now: () => (clock += 100),
+    })
+
+    const timeline: string[] = []
+    let pauseNextList: { entered: () => void; release: Promise<void> } | null = null
+    const serialBackendB: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: async (params) => {
+        if (pauseNextList) {
+          const gate = pauseNextList
+          pauseNextList = null
+          timeline.push('sync:list:start')
+          gate.entered()
+          await gate.release
+          timeline.push('sync:list:end')
+        }
+        return vault.list(params)
+      },
+      get: (domain, itemId) => vault.get(domain, itemId),
+      put: (params) => vault.put(params),
+      delete: (params) => vault.delete(params),
+      reset: () => vault.reset(),
+    }
+
+    const serialAdapterB: LocalSyncAdapter = {
+      readLocalInput: () => adapterB.readLocalInput(),
+      restoreBackupState: (s) => adapterB.restoreBackupState(s),
+      applyRemoteChanges: async (batch) => {
+        for (const u of batch.upserts) {
+          timeline.push(`apply:${u.domain}:${u.itemId}`)
+        }
+        return adapterB.applyRemoteChanges(batch)
+      },
+    }
+
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-ops-serial',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: serialBackendB,
+      adapter: serialAdapterB,
+      enabledDomains: ['commands-roles', 'workflows'],
+      requireExecutableGate: true,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // Initial baseline sync.
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+
+    // Create both a conflict on command:shared and a gated workflow on Device B.
+    adapterA.commandsRoles.set('command:shared', {
+      id: 'shared',
+      kind: 'command',
+      name: 'shared',
+      content: 'v2-from-a',
+    })
+    adapterA.workflows.set('wf-gated', {
+      id: 'wf-gated',
+      name: 'wf-gated',
+      content: 'steps:\n  - build\n',
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+
+    adapterB.commandsRoles.set('command:shared', {
+      id: 'shared',
+      kind: 'command',
+      name: 'shared',
+      content: 'v2-from-b',
+    })
+    const prepSync = await managerB.sync()
+    expect(prepSync.conflicts).toHaveLength(1)
+    expect(prepSync.pendingApprovals).toHaveLength(1)
+    const conflictId = prepSync.conflicts[0]!.id
+    const approvalId = prepSync.pendingApprovals[0]!.id
+
+    // Start a sync that pauses in backend.list(), and invoke approveExecutables + resolveConflict concurrently.
+    timeline.length = 0
+    let markEntered!: () => void
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve
+    })
+    let releaseList!: () => void
+    const releasePromise = new Promise<void>((resolve) => {
+      releaseList = resolve
+    })
+    pauseNextList = { entered: markEntered, release: releasePromise }
+
+    const inflightSync = managerB.sync()
+    await entered
+
+    const approvePromise = managerB.approveExecutables([approvalId])
+    const resolvePromise = managerB.resolveConflict(conflictId, 'remote')
+
+    // Neither approval nor conflict resolution may apply while sync() holds the serialization lock.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(timeline).toEqual(['sync:list:start'])
+
+    releaseList()
+    const [syncRes, approved, resolved] = await Promise.all([
+      inflightSync,
+      approvePromise,
+      resolvePromise,
+    ])
+    expect(syncRes.status).toBe('ok')
+    expect(approved).toHaveLength(1)
+    expect(resolved.resolved).toBe(true)
+
+    const listEndIdx = timeline.indexOf('sync:list:end')
+    const wfApplyIdx = timeline.indexOf('apply:workflows:wf-gated')
+    const conflictApplyIdx = timeline.indexOf('apply:commands-roles:command:shared')
+    expect(listEndIdx).toBeGreaterThanOrEqual(0)
+    expect(wfApplyIdx).toBeGreaterThan(listEndIdx)
+    expect(conflictApplyIdx).toBeGreaterThan(wfApplyIdx)
+    expect(adapterB.workflows.has('wf-gated')).toBe(true)
+    expect(adapterB.commandsRoles.get('command:shared')?.content).toBe('v2-from-a')
+  })
+
+  it('holds unresolved delete-vs-modify conflicts across subsequent serial syncs without emitting silent DELETEs and protects single-host Bots (#6391)', async () => {
+    const dirA = await makeTempDir('kettu-sync-6391-a-')
+    const dirB = await makeTempDir('kettu-sync-6391-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_700_900_000_000
+
+    const makeBotInput = (
+      id: string,
+      name: string,
+      syncMode?: 'single_host' | 'replica',
+    ): LocalBotPersonaInput => ({
+      bot: {
+        id,
+        name,
+        handle: id,
+        description: `${name} desc`,
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: { ...DEFAULT_BOT_LIMITS },
+        paused: false,
+        mainSessionId: null,
+        chats: [],
+        ...(syncMode === 'replica' ? { syncMode: 'replica' } : {}),
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+      roleMarkdown: `# ${name}`,
+    })
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.botOwner = { hostId: 'host-a', hostName: 'Mac A', deviceId: 'dev-a' }
+    adapterA.botPersonas.set(
+      'bot-persona:bot-legacy12',
+      makeBotInput('bot-legacy12', 'Legacy Bot V1', 'replica'),
+    )
+    adapterA.tasksBoard.set('project:p1', {
+      kind: 'project_meta',
+      key: 'p1',
+      name: 'Project One V1',
+    })
+    adapterA.tasksBoard.set('project:p2', {
+      kind: 'project_meta',
+      key: 'p2',
+      name: 'Project Two V1',
+    })
+
+    const adapterB = new InMemoryHostAdapter()
+    adapterB.botOwner = { hostId: 'host-b', hostName: 'Mac B', deviceId: 'dev-b' }
+
+    const deleteCallsB: Array<{ domain: ConfigSyncDomain; itemId: string }> = []
+    const trackedBackendB: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: (params) => vault.list(params),
+      get: (domain, itemId) => vault.get(domain, itemId),
+      put: (params) => vault.put(params),
+      delete: async (params) => {
+        deleteCallsB.push({ domain: params.domain, itemId: params.itemId })
+        return vault.delete(params)
+      },
+      reset: () => vault.reset(),
+    }
+
+    const enabledDomains: ConfigSyncDomain[] = ['settings', 'optional', 'tasks-board']
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-6391',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains,
+      optionalDomains: { botPersonas: true },
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-6391',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: trackedBackendB,
+      adapter: adapterB,
+      enabledDomains,
+      optionalDomains: { botPersonas: true },
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // 1. Baseline sync: both Device A and Device B hold active tracked records for all 3 items.
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.botPersonas.has('bot-persona:bot-legacy12')).toBe(true)
+    expect(adapterB.tasksBoard.has('project:p1')).toBe(true)
+    expect(adapterB.tasksBoard.has('project:p2')).toBe(true)
+
+    // 2. Device B deletes all 3 items locally (without syncing yet), while Device A modifies them
+    //    and converts bot-legacy12 into a single_host Bot owned by Device A.
+    adapterB.botPersonas.delete('bot-persona:bot-legacy12')
+    adapterB.tasksBoard.delete('project:p1')
+    adapterB.tasksBoard.delete('project:p2')
+
+    adapterA.botPersonas.set(
+      'bot-persona:bot-legacy12',
+      makeBotInput('bot-legacy12', 'Legacy Bot Now Single Host', 'single_host'),
+    )
+    adapterA.tasksBoard.set('project:p1', {
+      kind: 'project_meta',
+      key: 'p1',
+      name: 'Project One V2',
+    })
+    adapterA.tasksBoard.set('project:p2', {
+      kind: 'project_meta',
+      key: 'p2',
+      name: 'Project Two V2',
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+
+    // 3. Device B Sync #1: produces unresolved delete-vs-modify conflicts for all 3 items.
+    const syncB1 = await managerB.sync()
+    expect(syncB1.status).toBe('ok')
+    expect(syncB1.deleted).toBe(0)
+    expect(deleteCallsB).toEqual([])
+    const conflicts1 = await managerB.listConflicts()
+    expect(conflicts1.map((c) => c.itemId).sort()).toEqual([
+      'bot-persona:bot-legacy12',
+      'project:p1',
+      'project:p2',
+    ])
+    expect(conflicts1.every((c) => c.localChecksum === 'deleted')).toBe(true)
+
+    // Verify persisted state holds conflictHold=true with local deleted=true (not bare deleted=false).
+    const stateAfterSync1 = JSON.parse(await readFile(join(dirB, 'state.json'), 'utf8')) as {
+      items: Record<string, { conflictHold?: boolean; record: { deleted: boolean } }>
+    }
+    expect(stateAfterSync1.items['optional\0bot-persona:bot-legacy12']?.conflictHold).toBe(true)
+    expect(stateAfterSync1.items['optional\0bot-persona:bot-legacy12']?.record.deleted).toBe(true)
+    expect(stateAfterSync1.items['tasks-board\0project:p1']?.conflictHold).toBe(true)
+    expect(stateAfterSync1.items['tasks-board\0project:p1']?.record.deleted).toBe(true)
+    expect(stateAfterSync1.items['tasks-board\0project:p2']?.conflictHold).toBe(true)
+    expect(stateAfterSync1.items['tasks-board\0project:p2']?.record.deleted).toBe(true)
+
+    // 4. Device B Sync #2 and #3 (serial, triggered by an unrelated settings edit):
+    //    must NEVER emit DELETE tombstones while conflicts remain unresolved.
+    adapterB.settings = { appearance: { theme: 'dark' } }
+    const syncB2 = await managerB.sync()
+    expect(syncB2.status).toBe('ok')
+    expect(syncB2.deleted).toBe(0)
+    expect(deleteCallsB).toEqual([])
+
+    // Another remote edit to project:p1 while still unresolved refreshes the existing conflict
+    // without creating duplicates, auto-applying locally, or emitting DELETEs.
+    adapterA.tasksBoard.set('project:p1', {
+      kind: 'project_meta',
+      key: 'p1',
+      name: 'Project One V3',
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+    const syncB3 = await managerB.sync()
+    expect(syncB3.status).toBe('ok')
+    expect(syncB3.deleted).toBe(0)
+    expect(deleteCallsB).toEqual([])
+    const conflictsAfterV3 = await managerB.listConflicts()
+    expect(conflictsAfterV3).toHaveLength(3)
+    expect(
+      (conflictsAfterV3.find((c) => c.itemId === 'project:p1')?.remoteValue as { name?: string })
+        ?.name,
+    ).toBe('Project One V3')
+    expect(adapterB.tasksBoard.has('project:p1')).toBe(false)
+
+    // Cloud vault items are all still alive.
+    expect(
+      (await vault.get('optional', encodeSyncItemId('bot-persona:bot-legacy12')))?.deleted,
+    ).toBe(false)
+    expect((await vault.get('tasks-board', encodeSyncItemId('project:p1')))?.deleted).toBe(false)
+    expect((await vault.get('tasks-board', encodeSyncItemId('project:p2')))?.deleted).toBe(false)
+
+    // 5. Legacy pre-fix state.json upgrade check: even if state.json has a bare deleted=false entry
+    //    without conflictHold alongside an unresolved conflict, reloading and syncing emits 0 DELETEs.
+    const rawState = JSON.parse(await readFile(join(dirB, 'state.json'), 'utf8')) as {
+      items: Record<string, { conflictHold?: boolean; record: { deleted: boolean } }>
+    }
+    delete rawState.items['tasks-board\0project:p2']!.conflictHold
+    rawState.items['tasks-board\0project:p2']!.record.deleted = false
+    await writeFile(join(dirB, 'state.json'), `${JSON.stringify(rawState, null, 2)}\n`, 'utf8')
+
+    const reloadedB = new ConfigSyncManager({
+      accountId: 'acc-6391',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: trackedBackendB,
+      adapter: adapterB,
+      enabledDomains,
+      optionalDomains: { botPersonas: true },
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const syncAfterReload = await reloadedB.sync()
+    expect(syncAfterReload.status).toBe('ok')
+    expect(syncAfterReload.deleted).toBe(0)
+    expect(deleteCallsB).toEqual([])
+
+    // 6. Explicit user conflict resolution works cleanly for 'remote', 'local', and remote-owned Bot.
+    const p1Conflict = (await reloadedB.listConflicts()).find((c) => c.itemId === 'project:p1')!
+    const p2Conflict = (await reloadedB.listConflicts()).find((c) => c.itemId === 'project:p2')!
+    const botConflict = (await reloadedB.listConflicts()).find(
+      (c) => c.itemId === 'bot-persona:bot-legacy12',
+    )!
+    await reloadedB.resolveConflict(p1Conflict.id, 'remote')
+    expect(adapterB.tasksBoard.get('project:p1')?.name).toBe('Project One V3')
+
+    // Resolving a remote-owned single_host Bot conflict with 'local' keeps it absent on Device B
+    // without uploading a DELETE tombstone to wipe Device A's Bot.
+    await reloadedB.resolveConflict(botConflict.id, 'local')
+    expect(adapterB.botPersonas.has('bot-persona:bot-legacy12')).toBe(false)
+    expect((await reloadedB.listRemoteBotBackups()).some((b) => b.id === 'bot-legacy12')).toBe(true)
+
+    await reloadedB.resolveConflict(p2Conflict.id, 'local')
+    const syncAfterResolve = await reloadedB.sync()
+    expect(syncAfterResolve.status).toBe('ok')
+    expect(syncAfterResolve.deleted).toBe(1)
+    expect(deleteCallsB).toEqual([
+      { domain: 'tasks-board', itemId: encodeSyncItemId('project:p2') },
+    ])
+    expect(
+      (await vault.get('optional', encodeSyncItemId('bot-persona:bot-legacy12')))?.deleted,
+    ).toBe(false)
+    expect((await vault.get('tasks-board', encodeSyncItemId('project:p1')))?.deleted).toBe(false)
+    expect((await vault.get('tasks-board', encodeSyncItemId('project:p2')))?.deleted).toBe(true)
+
+    // 7. Home Host protection: if an older/rogue non-home client writes a DELETE tombstone for
+    //    Device A's active single_host Bot, Device A refuses to delete it and heals the vault.
+    const botWireId = encodeSyncItemId('bot-persona:bot-legacy12')
+    const rogueDel = await vault.delete({
+      domain: 'optional',
+      itemId: botWireId,
+      vaultGeneration: vault.vaultGeneration,
+    })
+    expect(rogueDel.ok).toBe(true)
+    expect((await vault.get('optional', botWireId))?.deleted).toBe(true)
+
+    const healSyncA = await managerA.sync()
+    expect(healSyncA.status).toBe('ok')
+    expect(adapterA.botPersonas.has('bot-persona:bot-legacy12')).toBe(true)
+    expect((await vault.get('optional', botWireId))?.deleted).toBe(false)
+  })
+
+  it('resets stale local vaultGeneration metadata when importing a rotated master key via recovery code or key handoff (#6416)', async () => {
+    const dirA = await makeTempDir('kettu-sync-6416-a-')
+    const dirB = await makeTempDir('kettu-sync-6416-b-')
+    const dirC = await makeTempDir('kettu-sync-6416-c-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    const keyStoreC = new InMemorySyncKeyStore()
+    let clock = 1_700_950_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.commandsRoles.set('command:v1', {
+      id: 'v1',
+      kind: 'command',
+      name: 'v1',
+      content: 'generation 1 command',
+    })
+    const adapterB = new InMemoryHostAdapter()
+    const adapterC = new InMemoryHostAdapter()
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-6416',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-6416',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerC = new ConfigSyncManager({
+      accountId: 'acc-6416',
+      deviceId: 'dev-c',
+      dataDir: dirC,
+      keyStore: keyStoreC,
+      backend: vault,
+      adapter: adapterC,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    // 1. All three devices sync at vaultGeneration = 1.
+    const { recoveryCode: codeV1 } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(codeV1)
+    await managerC.importRecoveryCode(codeV1)
+    expect((await managerA.sync()).vaultGeneration).toBe(1)
+    expect((await managerB.sync()).vaultGeneration).toBe(1)
+    expect((await managerC.sync()).vaultGeneration).toBe(1)
+
+    // 2. Device A resets the vault with a rotated master key (vaultGeneration = 2) and publishes v2 data.
+    const resetRes = await managerA.resetVault({ rotateKey: true })
+    expect(resetRes.vaultGeneration).toBe(2)
+    expect(resetRes.recoveryCode).toBeTruthy()
+    adapterA.commandsRoles.set('command:v2', {
+      id: 'v2',
+      kind: 'command',
+      name: 'v2',
+      content: 'generation 2 command',
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+
+    // 3. Device B imports the rotated recovery code and syncs without hitting generation_mismatch.
+    await managerB.importRecoveryCode(resetRes.recoveryCode!)
+    const syncB = await managerB.sync()
+    expect(syncB.status).toBe('ok')
+    expect(syncB.vaultGeneration).toBe(2)
+    expect(adapterB.commandsRoles.get('command:v2')?.content).toBe('generation 2 command')
+
+    // 4. Device C accepts a key handoff from Device A and syncs without hitting generation_mismatch.
+    const handoffEnvelope = await managerA.createKeyHandoff('dev-c')
+    await managerC.acceptKeyHandoff(handoffEnvelope)
+    const syncC = await managerC.sync()
+    expect(syncC.status).toBe('ok')
+    expect(syncC.vaultGeneration).toBe(2)
+    expect(adapterC.commandsRoles.get('command:v2')?.content).toBe('generation 2 command')
+  })
+})

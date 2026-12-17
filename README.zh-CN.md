@@ -1,0 +1,132 @@
+<div align="center">
+  <img src="./src/renderer/src/assets/yuyu-icon.svg" alt="" width="80">
+  <h1>鱼鱼 Code</h1>
+  <p>鱼鱼 Code 是一款编程 Agent 桌面工作台。你可以在一个窗口里并排运行多个会话，逐行审阅改动，出门后用手机审批。</p>
+  <p><a href="https://code.anzhiyu.com/download/">下载</a> · <a href="https://code.anzhiyu.com/">官网</a> · <a href="https://code.anzhiyu.com/#community">QQ 群</a> · <a href="./LICENSE">AGPL-3.0</a> · <a href="./README.md">English</a></p>
+</div>
+
+<a href="https://code.anzhiyu.com/">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/cover-dark.webp">
+  <img src="./assets/readme/cover-light.webp" alt="观看鱼鱼 Code 45 秒演示，了解如何在桌面并排运行多个 Agent、用手机审批改动。" width="100%">
+</picture>
+</a>
+
+_画面使用模拟项目和会话数据。_
+
+## 工作台里能做什么
+
+### 在一个窗口里并排运行多个 Agent
+
+把不同 Agent 的会话并排打开，侧栏会标出哪些在等你确认。窗口空间足够时，最多能同时显示 9 个会话。要在不同分支上工作，可以给每个会话单独创建 Git 工作树。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/workbench-dark.webp">
+  <img src="./assets/readme/workbench-light.webp" alt="分屏工作台并排显示三个会话，侧栏用橙点标出等待审批的会话。" width="100%">
+</picture>
+
+### 先看差异，再决定是否批准
+
+展开带有代码差异的编辑请求，逐行查看哪些内容会新增、哪些会删除，再决定允许或拒绝。可选操作取决于 Agent 和权限设置。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/approval-dark.webp">
+  <img src="./assets/readme/approval-light.webp" alt="改动审批面板逐行显示代码差异，下方可选「拒绝」或「允许一次」。" width="100%">
+</picture>
+
+### 在手机或浏览器上继续会话
+
+把手机或浏览器与电脑配对，就能在同一个会话里查看进度、回复消息、批准或拒绝请求。远程访问时，电脑需要保持在线，代码仍在那台电脑上运行。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/remote-dark.webp">
+  <img src="./assets/readme/remote-light.webp" alt="远程访问同一个会话，左侧手机显示待审批的改动，右侧浏览器显示审批后的进度。" width="100%">
+</picture>
+
+## 工作流、扩展与 Bot
+
+### 把工作流分给多台电脑
+
+为每个自动步骤指定 Agent 和电脑，让一台电脑复查改动，另一台已配对的电脑跑测试。每台电脑使用独立的项目目录，请先确认跑测试的电脑上已有待测版本。启用人工审阅后，工作流会在指定步骤停下来，等你批准或退回。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/workflow-dark.webp">
+  <img src="./assets/readme/workflow-light.webp" alt="跨电脑工作流在审阅点暂停，流程图标出当前步骤，右侧可以退回或批准。" width="100%">
+</picture>
+
+### 从市场安装和管理扩展
+
+你可以从官方目录安装技能、插件、MCP 服务器和工作流，再到「已安装」里管理它们。当前版本不开放上传或发布。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/market-dark.webp">
+  <img src="./assets/readme/market-light.webp" alt="在市场管理已安装的技能，两个本地技能的开关一开一关。" width="100%">
+</picture>
+
+### 为常驻 Bot 设置职责和项目权限
+
+为常驻 Bot 选择 Agent，在 `ROLE.md` 里写明职责。你可以指定它能访问哪些项目，并分别设置权限。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/bot-dark.webp">
+  <img src="./assets/readme/bot-light.webp" alt="常驻 Bot 的设置页显示角色说明，以及对一个项目的只读授权。" width="100%">
+</picture>
+
+## 支持的 Agent
+
+鱼鱼 Code 可以接入 40 多种编程 Agent，包括 **Claude Code、Codex、OpenCode、Gemini CLI、Pi 和 Cline**。在新会话里选择要用的 Agent，按它的要求完成安装或登录。
+
+你还可以把当前会话交给另一个 Agent。等这一轮结束，发送下一条消息时切换 Agent，就能沿用之前的对话上下文。
+
+## 从源码运行
+
+准备好 **Node.js 22.13 或更高版本**和 **pnpm 10**。克隆仓库后，在仓库根目录运行以下命令。
+
+```sh
+pnpm install
+pnpm dev
+```
+
+首次启动向导里不会显示 `Fake agent`。请先完成初始化。如果看到「先跳过」，也可以选它。然后在开发版里打开项目，新建会话，选择 `Fake agent` 并发送 `/basic-turn`，就能体验一次离线会话。
+
+要在本机构建并预览桌面客户端，请按系统运行以下命令。渲染器类型检查可能超出 Node.js 默认的堆内存上限，因此构建时将上限设为 8 GiB。
+
+**macOS 和 Linux**
+
+```sh
+NODE_OPTIONS=--max-old-space-size=8192 pnpm build
+pnpm preview
+```
+
+**Windows（PowerShell）**
+
+```powershell
+$env:NODE_OPTIONS="--max-old-space-size=8192"
+pnpm build
+pnpm preview
+```
+
+## 社区与反馈
+
+- **提问和交流**　从[官网社区](https://code.anzhiyu.com/#community)加入 QQ 群。
+- **报告问题**　使用客户端里的「报告问题…」，或点[官网](https://code.anzhiyu.com/)页脚的「反馈问题」。提交前请检查描述和附件，移除敏感内容。
+- **提交错误或功能建议**　使用 [GitHub 议题表单](https://github.com/yuyu-works/yuyu-code/issues/new/choose)。目前仅协作者可提交 PR，详见[贡献指南](./CONTRIBUTING.md)。
+- **安全问题**　请向[安全政策](./SECURITY.md)中列出的邮箱私下报告，附上版本、现象和复现步骤。请勿公开发到议题、PR 或讨论区。
+
+## 鸣谢
+
+鱼鱼 Code 基于 [Kettu](https://github.com/KettuAI/Kettu) 开发，感谢 Kettu 和它的作者。
+
+## 上游与许可
+
+鱼鱼 Code 基于 Amigoer 开发的 [Kettu](https://github.com/KettuAI/Kettu)，自 2026 年 12 月 15 日起修改。鱼鱼 Code 有独立的应用标识、数据目录和服务，可以和 Kettu 在同一台电脑上并用。
+
+代码按 [AGPL-3.0](./LICENSE) 发布（affectUI 的例外见 [LICENSE-EXCEPTION](./LICENSE-EXCEPTION)）。标有许可声明的 affectUI 组件仍受 [affectUI 自身许可](https://www.affectui.com/license)约束。
+
+Copyright (C) 2026 Amigoer。修改部分版权归鱼鱼 Code 贡献者所有。
+
+### 品牌素材
+
+鱼鱼 Code 的名称、标识、应用图标、吉祥物和原创品牌插画（包括由品牌源文件生成的衍生素材）不在 AGPL-3.0 许可范围内，不得用于建立其他产品的品牌身份。第三方素材和上游项目的品牌归各自权利人所有。
+
+独立发行 fork 时，请将鱼鱼 Code 的品牌资源替换为自己的品牌资源。这些品牌限制不影响你按 AGPL-3.0 复制、修改和再分发代码的权利。

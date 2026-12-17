@@ -1,0 +1,1901 @@
+package com.anzhiyu.yuyucode.android.ui.overview
+
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.DoneBlockingRecord
+import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.NeedItem
+import com.anzhiyu.yuyucode.android.app.RequestStore
+import com.anzhiyu.yuyucode.android.app.SessionAnswers
+import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
+import com.anzhiyu.yuyucode.android.theme.YuyuIcon
+import com.anzhiyu.yuyucode.android.theme.YuyuIconView
+import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.bots.BotWorkApprovalRoute
+import com.anzhiyu.yuyucode.android.ui.bots.findBotWorkRequest
+import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkApprovalRoute
+import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkMainAnswerSession
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
+import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
+import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
+import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
+import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
+import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
+import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
+import com.anzhiyu.yuyucode.android.ui.requests.RequestInteractiveContent
+import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
+import com.anzhiyu.yuyucode.android.ui.requests.formatCompactRelativeMs
+import com.anzhiyu.yuyucode.kit.client.retryStep
+import com.anzhiyu.yuyucode.kit.client.reviewRound
+import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
+import com.anzhiyu.yuyucode.kit.model.AgentInboxArtifact
+import com.anzhiyu.yuyucode.kit.model.AgentInboxFact
+import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
+import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
+import com.anzhiyu.yuyucode.kit.model.AgentInboxOption
+import com.anzhiyu.yuyucode.kit.model.AgentInboxPrimaryAction
+import com.anzhiyu.yuyucode.kit.model.AgentInboxPrimaryNudge
+import com.anzhiyu.yuyucode.kit.model.AgentInboxSentFeedback
+import com.anzhiyu.yuyucode.kit.model.AgentInboxViewMode
+import com.anzhiyu.yuyucode.kit.model.BotDeliveryAction
+import com.anzhiyu.yuyucode.kit.model.PermissionKind
+import com.anzhiyu.yuyucode.kit.model.PermissionRisk
+import com.anzhiyu.yuyucode.kit.model.SessionOutputs
+import com.anzhiyu.yuyucode.kit.model.TaskNeed
+import com.anzhiyu.yuyucode.kit.model.TaskView
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.ToolContent
+import com.anzhiyu.yuyucode.kit.model.UserContent
+import com.anzhiyu.yuyucode.kit.model.agentInboxViewModeOf
+import com.anzhiyu.yuyucode.kit.model.isSafeAgentInboxUrl
+import com.anzhiyu.yuyucode.kit.model.resolveAgentInboxPrimary
+import com.anzhiyu.yuyucode.kit.model.resolveAgentInboxSentFeedback
+import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
+import java.net.URI
+
+/**
+ * Single-layer Decision Desk detail stage covering all review item types:
+ * - Safe, risky, and destructive (red hairline callout) permissions
+ * - Plan approvals, visual decisions, questions, file access, workflow & task needs
+ * - Bot worktree pending deliveries (direct Merge / Push & PR / Discard / Continue)
+ * - Non-blocking `agentInbox` items (`hand_off`, `default_chosen`, `report`, `failed`)
+ *
+ * Used both as a full-screen phone page (with BackHandler + top progress bar) and as the
+ * embedded right-hand stage in tablet / foldable dual-pane split view.
+ */
+@Composable
+internal fun OverviewDecisionStage(
+    app: AppModel,
+    item: OverviewReviewItem,
+    currentIndex: Int,
+    totalCount: Int,
+    embeddedInSplit: Boolean,
+    allHostStates: Map<String, HostUiState>,
+    outputsByHost: Map<String, Map<String, SessionOutputs>>,
+    answersByHost: Map<String, Map<String, SessionAnswers>>,
+    requestSnapshot: RequestStore.Snapshot,
+    nowMs: Long,
+    onBack: () -> Unit,
+    onStep: (delta: Int) -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+    onShowToast: (message: String, undoLabel: String?, onUndo: (() -> Unit)?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    if (!embeddedInSplit) {
+        BackHandler(onBack = onBack)
+    }
+
+    // Mark unread non-blocking inbox messages as read once opened in the stage.
+    LaunchedEffect(item.key) {
+        if (item is OverviewReviewItem.InboxMessage && item.item.unread) {
+            app.agentInbox.markRead(item.host, item.item.id, unread = false)
+        }
+        if (item is OverviewReviewItem.Blocking && item.entry.request is ThreadRequest.Permission) {
+            val sid = item.entry.sessionId
+            if (sid != null) {
+                app.requests.ensureLastAgentText(item.host, sid, item.entry.askedAt)
+            }
+        }
+    }
+
+    var contextSheetTab by remember(item.key) { mutableStateOf<OverviewContextTab?>(null) }
+    var contextSheetArtifactId by remember(item.key) { mutableStateOf<String?>(null) }
+    var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
+
+    // Draft state reset per item key
+    var draftNote by remember(item.key) { mutableStateOf("") }
+    var selectedOptionId by remember(item.key) {
+        mutableStateOf(
+            if (item is OverviewReviewItem.InboxMessage && item.item.kind == AgentInboxKind.DEFAULT_CHOSEN) {
+                item.item.options?.firstOrNull { it.recommended == true }?.id
+            } else {
+                null
+            },
+        )
+    }
+    var busy by remember(item.key) { mutableStateOf(false) }
+    var inlineError by remember(item.key) { mutableStateOf<String?>(null) }
+
+    val row = remember(item, allHostStates, requestSnapshot, answersByHost) {
+        buildReviewRowPresentation(
+            item = item,
+            allHostStates = allHostStates,
+            snapshot = requestSnapshot,
+            answersByHost = answersByHost,
+            showHost = allHostStates.size > 1,
+        )
+    }
+
+    // Resolve session/task/outputs/artifacts context for Context Chips & ModalBottomSheet.
+    val sessionId: String? = when (item) {
+        is OverviewReviewItem.Blocking -> item.entry.sessionId
+        is OverviewReviewItem.BotWorktreeDelivery -> item.request.sessionId
+        is OverviewReviewItem.InboxMessage -> item.item.sessionId.takeIf { it.isNotBlank() }
+    }
+    val taskId: String? = when (item) {
+        is OverviewReviewItem.Blocking -> (item.entry.needItem.kind as? NeedItem.Kind.Task)?.task?.id
+            ?: (item.entry.needItem.kind as? NeedItem.Kind.Session)?.summary?.task?.taskId
+        is OverviewReviewItem.BotWorktreeDelivery -> null
+        is OverviewReviewItem.InboxMessage -> item.item.taskId
+    }
+    val projectPath: String = when (item) {
+        is OverviewReviewItem.Blocking -> item.entry.needItem.folder.orEmpty()
+        is OverviewReviewItem.BotWorktreeDelivery -> item.request.projectPath
+        is OverviewReviewItem.InboxMessage -> item.item.projectPath.orEmpty()
+    }
+    val sessionOutputs: SessionOutputs? = sessionId?.let { outputsByHost[item.host.id]?.get(it) }
+    val cachedTaskView: TaskView? = taskId?.let { requestSnapshot.taskViewFor(item.host.id, it) }
+
+    val contextArtifacts: List<AgentInboxArtifact> = remember(item, sessionOutputs, cachedTaskView) {
+        val map = LinkedHashMap<String, AgentInboxArtifact>()
+        if (item is OverviewReviewItem.InboxMessage) {
+            item.item.artifacts?.forEach { map[it.id] = it }
+        }
+        cachedTaskView?.rounds?.forEach { round ->
+            round.document?.let { doc ->
+                map.putIfAbsent(doc.artifactId, AgentInboxArtifact(id = doc.artifactId, title = doc.title))
+            }
+        }
+        sessionOutputs?.artifacts?.forEach { art ->
+            map.putIfAbsent(art.id, AgentInboxArtifact(id = art.id, title = art.title))
+        }
+        map.values.toList()
+    }
+    val deliveryInfo = (item as? OverviewReviewItem.BotWorktreeDelivery)?.request?.delivery
+    val blockingDiffs = ((item as? OverviewReviewItem.Blocking)?.entry?.request as? ThreadRequest.Permission)
+        ?.tool?.content?.filterIsInstance<ToolContent.Diff>().orEmpty()
+    val diffFileCount = when {
+        blockingDiffs.isNotEmpty() -> blockingDiffs.size
+        deliveryInfo != null && (deliveryInfo.files ?: 0) > 0 -> deliveryInfo.files ?: 0
+        else -> 0
+    }
+    val diffAdded = when {
+        blockingDiffs.isNotEmpty() -> blockingDiffs.sumOf { it.computeLineDiff(context = 2).insertions }
+        deliveryInfo != null -> deliveryInfo.added ?: 0
+        else -> 0
+    }
+    val diffRemoved = when {
+        blockingDiffs.isNotEmpty() -> blockingDiffs.sumOf { it.computeLineDiff(context = 2).deletions }
+        deliveryInfo != null -> deliveryInfo.removed ?: 0
+        else -> 0
+    }
+    val hasThread = sessionId != null || taskId != null
+
+    val contextSubject = remember(item, sessionId, taskId, projectPath, contextArtifacts, deliveryInfo) {
+        OverviewContextSubject(
+            host = item.host,
+            hostState = item.hostState,
+            sessionId = sessionId,
+            taskId = taskId,
+            projectPath = projectPath,
+            extraArtifacts = contextArtifacts,
+            delivery = deliveryInfo,
+            focusEntryId = (item as? OverviewReviewItem.Blocking)?.entry?.request?.id,
+        )
+    }
+
+    val openSourceLabelAndAction: Pair<String, () -> Unit> = remember(item, allHostStates) {
+        when (item) {
+            is OverviewReviewItem.Blocking -> {
+                val route = item.entry.needItem.openRoute(allHostStates)
+                val label = when (item.entry.needItem.kind) {
+                    is NeedItem.Kind.Task -> YuyuStrings.t("Open task")
+                    is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
+                    else -> if (item.entry.needItem.bot(allHostStates) != null) {
+                        YuyuStrings.t("Open Bot")
+                    } else {
+                        YuyuStrings.t("Open session")
+                    }
+                }
+                label to { onNavigate(route) }
+            }
+            is OverviewReviewItem.BotWorktreeDelivery -> {
+                val req = item.request
+                val sid = req.sessionId
+                val route = if (sid != null) {
+                    AppRoute.Session(SessionRef(item.host.id, sid))
+                } else {
+                    AppRoute.BotPage(item.host.id, req.botId)
+                }
+                val label = if (sid != null) YuyuStrings.t("Open session") else YuyuStrings.t("Open Bot")
+                label to { onNavigate(route) }
+            }
+            is OverviewReviewItem.InboxMessage -> {
+                val msg = item.item
+                val msgTaskId = msg.taskId
+                val msgBotId = msg.botId
+                val route = when {
+                    !msgTaskId.isNullOrBlank() -> AppRoute.Task(TaskRef(item.host.id, msgTaskId))
+                    msg.sessionId.isNotBlank() -> AppRoute.Session(SessionRef(item.host.id, msg.sessionId))
+                    !msgBotId.isNullOrBlank() -> AppRoute.BotPage(item.host.id, msgBotId)
+                    else -> null
+                }
+                val label = when {
+                    !msgTaskId.isNullOrBlank() -> YuyuStrings.t("Open task")
+                    else -> YuyuStrings.t("Open session")
+                }
+                label to { route?.let(onNavigate) }
+            }
+        }
+    }
+
+    fun sendUndoHoldOff(host: com.anzhiyu.yuyucode.android.app.HostModel, sid: String) {
+        scope.launch {
+            runCatching {
+                host.client.prompt(
+                    sessionId = sid,
+                    content = listOf(
+                        UserContent.Text(
+                            YuyuStrings.t("Hold on — I undid my last approval. Pause before proceeding with that action and wait for my next instruction."),
+                        ),
+                    ),
+                )
+            }.onSuccess {
+                onShowToast(YuyuStrings.t("Undone — asked the agent to hold off"), null, null)
+            }
+        }
+    }
+
+    fun recordBlockingResolved(
+        title: String,
+        answerLabel: String,
+        declined: Boolean,
+        note: String? = null,
+    ) {
+        val botId = when (item) {
+            is OverviewReviewItem.Blocking -> item.entry.needItem.bot(allHostStates)?.botId
+            is OverviewReviewItem.BotWorktreeDelivery -> item.request.botId
+            is OverviewReviewItem.InboxMessage -> item.item.botId
+        }
+        val agentId = when (item) {
+            is OverviewReviewItem.Blocking -> item.entry.needItem.agentIds.firstOrNull()
+            is OverviewReviewItem.BotWorktreeDelivery -> item.request.agentId
+            is OverviewReviewItem.InboxMessage -> item.item.agentId
+        }
+        app.agentInbox.recordDoneBlocking(
+            DoneBlockingRecord(
+                key = "${item.key}@${System.currentTimeMillis()}",
+                hostId = item.host.id,
+                sessionId = sessionId,
+                taskId = taskId,
+                botId = botId,
+                agentId = agentId,
+                projectPath = projectPath.takeIf { it.isNotBlank() },
+                title = title,
+                answerLabel = answerLabel,
+                declined = declined,
+                note = note?.trim()?.takeIf { it.isNotEmpty() },
+                answeredAtMs = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    val connected = item.hostState.linkVisual == HostLinkVisual.Online
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.app)
+            .imePadding(),
+    ) {
+        // Stage top bar with progress counter, ↑/↓ continuous step buttons, and Open session link
+        StageTopBar(
+            embeddedInSplit = embeddedInSplit,
+            currentIndex = currentIndex,
+            totalCount = totalCount,
+            openSourceLabel = openSourceLabelAndAction.first,
+            onBack = onBack,
+            onPrev = { onStep(-1) },
+            onNext = { onStep(1) },
+            onOpenSource = openSourceLabelAndAction.second,
+        )
+
+        // Single flat scrollable reading surface
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // Unified Header
+            StageItemHeader(
+                item = item,
+                row = row,
+                allHostStates = allHostStates,
+                nowMs = nowMs,
+            )
+
+            // Type-specific single-layer content
+            when (item) {
+                is OverviewReviewItem.Blocking -> BlockingStageBody(
+                    app = app,
+                    item = item,
+                    allHostStates = allHostStates,
+                    answersByHost = answersByHost,
+                    requestSnapshot = requestSnapshot,
+                    connected = connected,
+                    busy = busy,
+                    onBusyChange = { busy = it },
+                    onError = { inlineError = it },
+                    onOpenSource = openSourceLabelAndAction.second,
+                    onNavigate = onNavigate,
+                    onResolved = { label, declined, undoSid ->
+                        recordBlockingResolved(row.title, label, declined)
+                        if (!embeddedInSplit && totalCount <= 1) onBack()
+                        onShowToast(
+                            label,
+                            if (undoSid != null) YuyuStrings.t("Undo") else null,
+                            undoSid?.let { sid -> { sendUndoHoldOff(item.host, sid) } },
+                        )
+                    },
+                )
+                is OverviewReviewItem.BotWorktreeDelivery -> BotWorktreeDeliveryStageBody(
+                    item = item,
+                )
+                is OverviewReviewItem.InboxMessage -> AgentInboxStageBody(
+                    item = item.item,
+                    selectedOptionId = selectedOptionId,
+                    onPickOption = { selectedOptionId = it },
+                    onPickSuggestion = { draftNote = it },
+                    onOpenLink = { url ->
+                        if (isSafeAgentInboxUrl(url)) pendingExternalUrl = url
+                    },
+                )
+            }
+
+            if (!inlineError.isNullOrBlank()) {
+                HostBanner(text = inlineError!!)
+            }
+
+            // Context chips row (Changes diff / Artifacts / Recent thread)
+            ReviewContextChipsRow(
+                diffFileCount = diffFileCount,
+                diffAdded = diffAdded,
+                diffRemoved = diffRemoved,
+                artifacts = contextArtifacts,
+                hasThread = hasThread,
+                onOpenDiff = { contextSheetTab = OverviewContextTab.Diff },
+                onOpenArtifact = { artId ->
+                    contextSheetArtifactId = artId
+                    contextSheetTab = OverviewContextTab.Artifact
+                },
+                onOpenThread = { contextSheetTab = OverviewContextTab.Thread },
+            )
+
+            Spacer(Modifier.height(8.dp))
+        }
+
+        // Sticky unified bottom action dock
+        when (item) {
+            is OverviewReviewItem.Blocking -> {
+                val req = item.entry.request
+                when (req) {
+                    is ThreadRequest.Permission -> PermissionStickyDock(
+                        request = req,
+                        connected = connected,
+                        busy = busy,
+                        note = draftNote,
+                        onNoteChange = { draftNote = it },
+                        onLater = {
+                            app.agentInbox.deferBlocking(item.key)
+                            onShowToast(YuyuStrings.t("Moved to the end of the list"), null, null)
+                            if (totalCount > 1) onStep(1) else if (!embeddedInSplit) onBack()
+                        },
+                        onAnswerPermission = { decision, payload, answerLabel, declined ->
+                            val sid = item.entry.sessionId ?: return@PermissionStickyDock
+                            val fullPayload = if (draftNote.isNotBlank()) {
+                                payload + ("note" to draftNote.trim())
+                            } else {
+                                payload
+                            }
+                            item.host.answers.answer(
+                                sessionId = sid,
+                                request = req,
+                                decision = decision,
+                                payload = fullPayload,
+                                onAnswered = {
+                                    app.requests.invalidateSession(item.host.id, sid)
+                                    item.host.scheduleRefresh()
+                                    recordBlockingResolved(row.title, answerLabel, declined, draftNote)
+                                    draftNote = ""
+                                    if (!embeddedInSplit && totalCount <= 1) onBack()
+                                    onShowToast(
+                                        answerLabel,
+                                        if (!declined) YuyuStrings.t("Undo") else null,
+                                        if (!declined) ({ sendUndoHoldOff(item.host, sid) }) else null,
+                                    )
+                                },
+                            )
+                        },
+                    )
+                    is ThreadRequest.PlanApproval -> PlanApprovalStickyDock(
+                        connected = connected,
+                        busy = busy,
+                        note = draftNote,
+                        onNoteChange = { draftNote = it },
+                        onLater = {
+                            app.agentInbox.deferBlocking(item.key)
+                            onShowToast(YuyuStrings.t("Moved to the end of the list"), null, null)
+                            if (totalCount > 1) onStep(1) else if (!embeddedInSplit) onBack()
+                        },
+                        onApprove = {
+                            val sid = item.entry.sessionId ?: return@PlanApprovalStickyDock
+                            val noteText = draftNote.trim().takeIf { it.isNotEmpty() }
+                            val payload = if (noteText != null) mapOf<String, Any?>("note" to noteText) else emptyMap()
+                            item.host.answers.answer(
+                                sessionId = sid,
+                                request = req,
+                                decision = "approve",
+                                payload = payload,
+                                onAnswered = {
+                                    app.requests.invalidateSession(item.host.id, sid)
+                                    item.host.scheduleRefresh()
+                                    val label = YuyuStrings.t("Approve plan")
+                                    recordBlockingResolved(row.title, label, declined = false, note = noteText)
+                                    draftNote = ""
+                                    if (!embeddedInSplit && totalCount <= 1) onBack()
+                                    onShowToast(label, YuyuStrings.t("Undo")) { sendUndoHoldOff(item.host, sid) }
+                                },
+                            )
+                        },
+                        onRequestChanges = {
+                            val sid = item.entry.sessionId ?: return@PlanApprovalStickyDock
+                            val noteText = draftNote.trim().takeIf { it.isNotEmpty() }
+                            val payload = if (noteText != null) mapOf<String, Any?>("note" to noteText) else emptyMap()
+                            item.host.answers.answer(
+                                sessionId = sid,
+                                request = req,
+                                decision = "revise",
+                                payload = payload,
+                                onAnswered = {
+                                    app.requests.invalidateSession(item.host.id, sid)
+                                    item.host.scheduleRefresh()
+                                    val label = YuyuStrings.t("Request changes")
+                                    recordBlockingResolved(row.title, label, declined = true, note = noteText)
+                                    draftNote = ""
+                                    if (!embeddedInSplit && totalCount <= 1) onBack()
+                                    onShowToast(label, null, null)
+                                },
+                            )
+                        },
+                    )
+                    else -> {
+                        // Other blocking types render their own inline controls inside BlockingStageBody;
+                        // provide a clean slim footer with Later + Open session.
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.card)
+                                .navigationBarsPadding(),
+                        ) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                YuyuButton(
+                                    text = YuyuStrings.t("Later (overview)"),
+                                    style = YuyuButtonStyle.Subtle,
+                                    compact = true,
+                                    onClick = {
+                                        app.agentInbox.deferBlocking(item.key)
+                                        onShowToast(YuyuStrings.t("Moved to the end of the list"), null, null)
+                                        if (totalCount > 1) onStep(1) else if (!embeddedInSplit) onBack()
+                                    },
+                                )
+                                Spacer(Modifier.weight(1f))
+                                YuyuButton(
+                                    text = openSourceLabelAndAction.first,
+                                    icon = YuyuIcon.External,
+                                    style = YuyuButtonStyle.Subtle,
+                                    compact = true,
+                                    onClick = openSourceLabelAndAction.second,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            is OverviewReviewItem.BotWorktreeDelivery -> BotWorktreeDeliveryStickyDock(
+                item = item,
+                connected = connected,
+                busy = busy,
+                onAction = { action, label ->
+                    if (busy || !connected) return@BotWorktreeDeliveryStickyDock
+                    busy = true
+                    inlineError = null
+                    scope.launch {
+                        val res = item.host.botDeliveryAction(item.request.id, action)
+                        busy = false
+                        res.onSuccess {
+                            recordBlockingResolved(
+                                title = row.title,
+                                answerLabel = label,
+                                declined = action == BotDeliveryAction.DISCARD,
+                            )
+                            onShowToast(YuyuStrings.t("Delivery action submitted"), null, null)
+                            if (!embeddedInSplit && totalCount <= 1) onBack()
+                        }.onFailure { err ->
+                            inlineError = err.message ?: YuyuStrings.t("Delivery failed")
+                        }
+                    }
+                },
+            )
+            is OverviewReviewItem.InboxMessage -> AgentInboxStickyDock(
+                item = item.item,
+                selectedOptionId = selectedOptionId,
+                draftText = draftNote,
+                onDraftTextChange = { draftNote = it },
+                connected = connected,
+                busy = busy,
+                onLater = {
+                    if (busy || !connected) return@AgentInboxStickyDock
+                    busy = true
+                    inlineError = null
+                    scope.launch {
+                        val res = app.agentInbox.later(item.host, item.item.id)
+                        busy = false
+                        res.onSuccess {
+                            onShowToast(YuyuStrings.t("Moved to the end of the list"), null, null)
+                            if (totalCount > 1) onStep(1) else if (!embeddedInSplit) onBack()
+                        }.onFailure { err ->
+                            inlineError = err.message
+                        }
+                    }
+                },
+                onArchive = {
+                    if (busy || !connected) return@AgentInboxStickyDock
+                    busy = true
+                    inlineError = null
+                    scope.launch {
+                        val res = app.agentInbox.archive(item.host, item.item.id)
+                        busy = false
+                        res.onSuccess {
+                            if (!embeddedInSplit && totalCount <= 1) onBack()
+                            onShowToast(YuyuStrings.t("Archived"), YuyuStrings.t("Undo")) {
+                                scope.launch { app.agentInbox.reopen(item.host, item.item.id) }
+                            }
+                        }.onFailure { err ->
+                            inlineError = err.message
+                        }
+                    }
+                },
+                onDecline = {
+                    if (busy || !connected) return@AgentInboxStickyDock
+                    busy = true
+                    inlineError = null
+                    scope.launch {
+                        val res = app.agentInbox.answer(item.host, item.item.id, AgentInboxAnswer.Decline)
+                        busy = false
+                        res.onSuccess {
+                            if (!embeddedInSplit && totalCount <= 1) onBack()
+                            onShowToast(YuyuStrings.t("Declined"), YuyuStrings.t("Undo")) {
+                                scope.launch { app.agentInbox.reopen(item.host, item.item.id) }
+                            }
+                        }.onFailure { err ->
+                            inlineError = err.message
+                        }
+                    }
+                },
+                onPrimary = {
+                    val resolution = resolveAgentInboxPrimary(item.item, selectedOptionId, draftNote)
+                    val answer = resolution.answer
+                    if (!resolution.ready || answer == null) {
+                        val nudgeMsg = when (resolution.nudge) {
+                            AgentInboxPrimaryNudge.WRITE_ANSWER -> YuyuStrings.t("Write an answer first")
+                            AgentInboxPrimaryNudge.PICK_OPTION, null -> YuyuStrings.t("Pick an option first")
+                        }
+                        onShowToast(nudgeMsg, null, null)
+                        return@AgentInboxStickyDock
+                    }
+                    if (busy || !connected) return@AgentInboxStickyDock
+                    busy = true
+                    inlineError = null
+                    scope.launch {
+                        val res = if (answer is AgentInboxAnswer.Archive) {
+                            app.agentInbox.archive(item.host, item.item.id)
+                        } else {
+                            app.agentInbox.answer(item.host, item.item.id, answer)
+                        }
+                        busy = false
+                        res.onSuccess {
+                            val feedback = resolveAgentInboxSentFeedback(item.item, answer)
+                            val toastText = when (feedback) {
+                                AgentInboxSentFeedback.SENT -> YuyuStrings.t("Sent — it'll take it from here")
+                                AgentInboxSentFeedback.ARCHIVED -> YuyuStrings.t("Archived")
+                                AgentInboxSentFeedback.KEPT_DEFAULT -> YuyuStrings.t("Kept the default")
+                                AgentInboxSentFeedback.DECLINED -> YuyuStrings.t("Declined")
+                            }
+                            draftNote = ""
+                            if (!embeddedInSplit && totalCount <= 1) onBack()
+                            onShowToast(toastText, YuyuStrings.t("Undo")) {
+                                scope.launch { app.agentInbox.reopen(item.host, item.item.id) }
+                            }
+                        }.onFailure { err ->
+                            inlineError = err.message
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    // Half-screen native ModalBottomSheet context preview
+    val activeSheetTab = contextSheetTab
+    if (activeSheetTab != null) {
+        OverviewContextBottomSheet(
+            subject = contextSubject,
+            initialTab = activeSheetTab,
+            initialArtifactId = contextSheetArtifactId,
+            sessionOutputs = sessionOutputs,
+            cachedTaskView = cachedTaskView,
+            onDismiss = { contextSheetTab = null },
+            onNavigate = onNavigate,
+        )
+    }
+
+    pendingExternalUrl?.let { url ->
+        LinkConfirmationDialog(
+            url = url,
+            onConfirm = {
+                pendingExternalUrl = null
+                runCatching {
+                    CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
+                }
+            },
+            onDismiss = { pendingExternalUrl = null },
+        )
+    }
+}
+
+@Composable
+private fun StageTopBar(
+    embeddedInSplit: Boolean,
+    currentIndex: Int,
+    totalCount: Int,
+    openSourceLabel: String,
+    onBack: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onOpenSource: () -> Unit,
+) {
+    val colors = Palette.colors
+    val canStep = totalCount > 1
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.app)
+            .then(if (!embeddedInSplit) Modifier.topSafeInsetPadding() else Modifier),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (!embeddedInSplit) {
+                YuyuGlassIconButton(
+                    icon = YuyuIcon.Back,
+                    contentDescription = YuyuStrings.t("Back"),
+                    onClick = onBack,
+                    hazeState = null,
+                )
+            }
+            if (totalCount > 0) {
+                Text(
+                    text = "${currentIndex + 1} / $totalCount",
+                    style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold).tabular,
+                    color = colors.ink2,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+            if (canStep) {
+                StepIconChip(
+                    icon = YuyuIcon.ArrowUp,
+                    enabled = currentIndex > 0,
+                    onClick = onPrev,
+                )
+                StepIconChip(
+                    icon = YuyuIcon.ArrowDown,
+                    enabled = currentIndex < totalCount - 1,
+                    onClick = onNext,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.subtle)
+                    .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
+                    .clickable(onClick = onOpenSource)
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = openSourceLabel,
+                    style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                    maxLines = 1,
+                )
+                YuyuIconView(icon = YuyuIcon.External, size = 12.dp, tint = colors.ink2)
+            }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+    }
+}
+
+@Composable
+private fun StepIconChip(
+    icon: YuyuIcon,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = Palette.colors
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .alpha(if (enabled) 1f else 0.35f)
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.subtle)
+            .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        YuyuIconView(icon = icon, size = 14.dp, tint = colors.ink)
+    }
+}
+
+@Composable
+private fun StageItemHeader(
+    item: OverviewReviewItem,
+    row: OverviewReviewRowPresentation,
+    allHostStates: Map<String, HostUiState>,
+    nowMs: Long,
+) {
+    val colors = Palette.colors
+    val (tagFg, tagBg) = when (row.kindTone) {
+        InboxKindTone.Destructive -> colors.danger to colors.dangerTint
+        InboxKindTone.Risky -> colors.warning to colors.warningTint
+        InboxKindTone.Info -> colors.info to colors.infoTint
+        InboxKindTone.Normal -> colors.ink2 to colors.subtle
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ReviewItemLeadMark(item = item, allHostStates = allHostStates)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(tagBg)
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = row.kindLabel,
+                    style = YuyuType.tag.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                    color = tagFg,
+                )
+            }
+            Text(
+                text = formatCompactRelativeMs(row.timestampMs, nowMs),
+                style = YuyuType.tag.tabular,
+                color = colors.ink3,
+            )
+            Spacer(Modifier.weight(1f))
+            if (row.showHost) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    HostSystemIcon(system = row.hostPlatform, size = 11.dp, tint = colors.faint)
+                    Text(row.hostName, style = YuyuType.tag, color = colors.ink3)
+                }
+            }
+        }
+
+        Text(
+            text = row.title,
+            style = if (row.isTitleMono) {
+                YuyuType.mono.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            } else {
+                YuyuType.navTitle.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
+            },
+            color = colors.ink,
+        )
+
+        val meta = buildList {
+            if (row.sourceLabel.isNotBlank()) add(row.sourceLabel)
+            if (!row.projectLabel.isNullOrBlank()) add(row.projectLabel)
+        }.joinToString(" · ")
+        if (meta.isNotEmpty()) {
+            Text(
+                text = meta,
+                style = YuyuType.facts,
+                color = colors.ink3,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BlockingStageBody(
+    app: AppModel,
+    item: OverviewReviewItem.Blocking,
+    allHostStates: Map<String, HostUiState>,
+    answersByHost: Map<String, Map<String, SessionAnswers>>,
+    requestSnapshot: RequestStore.Snapshot,
+    connected: Boolean,
+    busy: Boolean,
+    onBusyChange: (Boolean) -> Unit,
+    onError: (String?) -> Unit,
+    onOpenSource: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+    onResolved: (label: String, declined: Boolean, undoSessionId: String?) -> Unit,
+) {
+    val colors = Palette.colors
+    val scope = rememberCoroutineScope()
+    val entry = item.entry
+    val req = entry.request
+    val needItem = entry.needItem
+    val bot = needItem.bot(allHostStates)
+    val sessionAnswers = entry.sessionId?.let { answersByHost[item.host.id]?.get(it) } ?: SessionAnswers()
+
+    when (req) {
+        is ThreadRequest.Permission -> {
+            val risk = remember(req.permission, req.tool.toolKind) {
+                resolvePermissionRisk(req.permission, req.tool.toolKind)
+            }
+            val presentation = remember(req.tool) { buildPermissionRequestPresentation(req.tool) }
+            val lastAgentText = entry.sessionId?.let { sid ->
+                item.host.cachedLastAgentMessage(sid) ?: requestSnapshot.lastAgentTextFor(item.host.id, sid)
+            }
+
+            if (risk == PermissionRisk.DESTRUCTIVE) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.dangerTint)
+                        .border(1.dp, colors.dangerBorder, RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        YuyuIconView(icon = YuyuIcon.Alert, size = 15.dp, tint = colors.danger)
+                        Text(
+                            text = YuyuStrings.t("Destructive action"),
+                            style = YuyuType.rowTitle.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = colors.danger,
+                        )
+                    }
+                    Text(
+                        text = YuyuStrings.t("This action cannot be undone and cannot be batch-allowed. Review the command and target carefully before approving."),
+                        style = YuyuType.facts,
+                        color = colors.ink2,
+                    )
+                }
+            }
+
+            // Command / target preview block
+            val rawDetail = req.tool.rawInput?.trim()?.takeIf { it.isNotEmpty() }
+                ?: presentation.targetText?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawDetail != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.codeBlock)
+                        .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = rawDetail.take(1200),
+                        style = YuyuType.code.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                        color = colors.ink,
+                    )
+                }
+            }
+
+            val facts = buildList {
+                if (presentation.headline.isNotBlank()) {
+                    add(AgentInboxFact(label = YuyuStrings.t("Target"), value = presentation.headline))
+                }
+                needItem.folder?.takeIf { it.isNotBlank() }?.let { dir ->
+                    add(AgentInboxFact(label = YuyuStrings.t("Directory"), value = dir, mono = true))
+                }
+                add(AgentInboxFact(label = YuyuStrings.t("Computer"), value = item.hostState.name))
+            }
+            StageFactsTable(facts = facts)
+
+            if (!lastAgentText.isNullOrBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.subtle)
+                        .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = YuyuStrings.t("What it just said"),
+                        style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink3,
+                    )
+                    Text(
+                        text = lastAgentText.take(500),
+                        style = YuyuType.body.copy(fontSize = 13.5.sp),
+                        color = colors.ink2,
+                    )
+                }
+            }
+
+            sessionAnswers.failure(req)?.let { err ->
+                HostBanner(text = err)
+            }
+        }
+        is ThreadRequest.PlanApproval -> {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.planPaper)
+                    .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
+                    .padding(14.dp),
+            ) {
+                YuyuMarkdown(markdown = req.plan.markdown)
+            }
+            sessionAnswers.failure(req)?.let { err ->
+                HostBanner(text = err)
+            }
+        }
+        else -> {
+            val sid = entry.sessionId
+            when {
+                req != null && sid != null -> {
+                    val sessionSummary = (needItem.kind as? NeedItem.Kind.Session)?.summary
+                    val isBotWorkSession = sessionSummary?.isBotWork == true
+                    val botMainTarget = resolveBotWorkMainAnswerSession(
+                        isBotWorkSession = isBotWorkSession,
+                        request = req,
+                        needBot = bot,
+                    )
+                    val botHomeHost = (bot?.hostId ?: botMainTarget?.first)?.let { app.hostById(it) }
+                    val botHomeState = botHomeHost?.state?.collectAsState()?.value
+                    val matchingWorkReq = if (isBotWorkSession) {
+                        findBotWorkRequest(
+                            requests = botHomeState?.botRequests ?: item.hostState.botRequests,
+                            workSessionId = sid,
+                            explicitRequestId = sessionSummary?.bot?.requestId,
+                        )
+                    } else {
+                        null
+                    }
+                    var directRestricted by remember(item.key) { mutableStateOf(false) }
+                    val route = resolveBotWorkApprovalRoute(
+                        isBotWorkSession = isBotWorkSession,
+                        request = req,
+                        workHostId = item.host.id,
+                        workSessionId = sid,
+                        workRequest = matchingWorkReq,
+                        botHomeHostId = bot?.hostId ?: botMainTarget?.first,
+                        botHomeHostOnline = botHomeHost?.isOnline == true,
+                        botMainSessionId = botMainTarget?.second ?: bot?.bot?.mainSessionId,
+                        directRestrictedByHost = directRestricted,
+                    )
+                    if (route is BotWorkApprovalRoute.FallbackBanner) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = YuyuStrings.t("Respond to this request in the Bot's chat."),
+                                style = YuyuType.facts,
+                                color = colors.ink2,
+                            )
+                            YuyuButton(
+                                text = YuyuStrings.t("Open Bot chat"),
+                                icon = YuyuIcon.Chat,
+                                style = YuyuButtonStyle.Primary,
+                                onClick = onOpenSource,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    } else {
+                        val directRoute = route as BotWorkApprovalRoute.Direct
+                        val targetHost = if (botHomeHost != null && directRoute.targetHostId == botHomeHost.id) {
+                            botHomeHost
+                        } else {
+                            item.host
+                        }
+                        val fallbackHost = directRoute.fallbackHostId?.let { fhid ->
+                            if (fhid == botHomeHost?.id) botHomeHost else app.hostById(fhid)
+                        }
+                        val targetConnected = if (targetHost.id != item.host.id) targetHost.isOnline else connected
+                        RequestInteractiveContent(
+                            request = req,
+                            compact = false,
+                            hostState = item.hostState,
+                            host = targetHost,
+                            sessionId = directRoute.targetSessionId,
+                            onOpenSession = onOpenSource,
+                            onOpenRoutine = { rid -> onNavigate(AppRoute.RoutineDetail(item.host.id, rid)) },
+                            onAnswer = { decision, payload ->
+                                if (!targetConnected) return@RequestInteractiveContent
+                                item.host.answers.answerWithFallback(
+                                    trackingSessionId = sid,
+                                    targetSessionId = directRoute.targetSessionId,
+                                    targetClient = targetHost.client,
+                                    request = req,
+                                    decision = decision,
+                                    payload = payload,
+                                    fallbackClient = fallbackHost?.client,
+                                    fallbackSessionId = directRoute.fallbackSessionId,
+                                    onRestrictedFailure = { directRestricted = true },
+                                    onAnswered = {
+                                        app.requests.invalidateSession(item.host.id, sid)
+                                        item.host.scheduleRefresh()
+                                        val isDeclined = decision.contains("deny", true) ||
+                                            decision.contains("reject", true) ||
+                                            decision.contains("decline", true) ||
+                                            decision == "discard"
+                                        onResolved(
+                                            if (isDeclined) YuyuStrings.t("Declined") else YuyuStrings.t("Answered"),
+                                            isDeclined,
+                                            if (!isDeclined) sid else null,
+                                        )
+                                    },
+                                )
+                            },
+                        )
+                    }
+                }
+                needItem.kind is NeedItem.Kind.Task -> {
+                    val kind = needItem.kind
+                    val view = requestSnapshot.taskViewFor(item.host.id, kind.task.id)
+                    val need = needItem.taskNeed(view)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = view?.text?.takeIf { it.isNotBlank() } ?: kind.task.title,
+                            style = YuyuType.body,
+                            color = colors.ink2,
+                        )
+                        when (need) {
+                            is TaskNeed.Review -> {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    YuyuButton(
+                                        text = YuyuStrings.t("Approve"),
+                                        style = YuyuButtonStyle.Primary,
+                                        enabled = connected && !busy,
+                                        onClick = {
+                                            onBusyChange(true)
+                                            onError(null)
+                                            scope.launch {
+                                                runCatching {
+                                                    item.host.client.reviewRound(kind.task.id, need.roundId, approve = true, note = null)
+                                                }.onSuccess {
+                                                    item.host.scheduleRefresh()
+                                                    onResolved(YuyuStrings.t("Approved"), false, null)
+                                                }.onFailure {
+                                                    onError(it.message)
+                                                }
+                                                onBusyChange(false)
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    YuyuButton(
+                                        text = YuyuStrings.t("Open task"),
+                                        style = YuyuButtonStyle.Subtle,
+                                        onClick = onOpenSource,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                            is TaskNeed.Stuck -> {
+                                YuyuButton(
+                                    text = YuyuStrings.t("Retry step"),
+                                    style = YuyuButtonStyle.Primary,
+                                    enabled = connected && !busy,
+                                    onClick = {
+                                        onBusyChange(true)
+                                        onError(null)
+                                        scope.launch {
+                                            runCatching {
+                                                item.host.client.retryStep(kind.task.id, need.stepId, note = null)
+                                            }.onSuccess {
+                                                item.host.scheduleRefresh()
+                                                onResolved(YuyuStrings.t("Retry step"), false, null)
+                                            }.onFailure {
+                                                onError(it.message)
+                                            }
+                                            onBusyChange(false)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            else -> {
+                                YuyuButton(
+                                    text = YuyuStrings.t("Open task"),
+                                    icon = YuyuIcon.External,
+                                    style = YuyuButtonStyle.Primary,
+                                    onClick = onOpenSource,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    YuyuButton(
+                        text = openSourceLabel(needItem, allHostStates),
+                        icon = YuyuIcon.External,
+                        style = YuyuButtonStyle.Primary,
+                        onClick = onOpenSource,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun openSourceLabel(needItem: NeedItem, allHostStates: Map<String, HostUiState>): String = when (needItem.kind) {
+    is NeedItem.Kind.Task -> YuyuStrings.t("Open task")
+    is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
+    else -> if (needItem.bot(allHostStates) != null) YuyuStrings.t("Open Bot") else YuyuStrings.t("Open session")
+}
+
+@Composable
+private fun BotWorktreeDeliveryStageBody(
+    item: OverviewReviewItem.BotWorktreeDelivery,
+) {
+    val colors = Palette.colors
+    val req = item.request
+    val delivery = req.delivery
+    val isHeld = delivery?.held == true
+    val stuck = delivery?.stuck
+
+    val explanation = when {
+        isHeld -> YuyuStrings.t("Held before merging. Continue to merge or pick another delivery option.")
+        stuck != null -> YuyuStrings.tf("%@ delivery stopped short", req.projectName.ifBlank { item.hostState.projectName(req.projectPath) })
+        else -> YuyuStrings.t("No automatic delivery rule is configured for this project. Choose how to deliver the worktree changes.")
+    }
+
+    Text(
+        text = explanation,
+        style = YuyuType.body,
+        color = colors.ink2,
+    )
+
+    if (!delivery?.checks.isNullOrEmpty()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            delivery!!.checks.forEach { chk ->
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (chk.ok) colors.successTint else colors.dangerTint)
+                        .border(0.5.dp, if (chk.ok) colors.successEdge else colors.dangerBorder, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    YuyuIconView(
+                        icon = if (chk.ok) YuyuIcon.Check else YuyuIcon.Close,
+                        size = 11.dp,
+                        tint = if (chk.ok) colors.success else colors.danger,
+                    )
+                    Text(
+                        text = if (chk.count != null) "${chk.name} (${chk.count})" else chk.name,
+                        style = YuyuType.tag.copy(fontWeight = FontWeight.Medium).tabular,
+                        color = if (chk.ok) colors.success else colors.danger,
+                    )
+                }
+            }
+        }
+    }
+
+    val facts = buildList {
+        delivery?.base?.takeIf { it.isNotBlank() }?.let { base ->
+            add(AgentInboxFact(label = YuyuStrings.t("Base branch"), value = base, mono = true))
+        }
+        val files = delivery?.files
+        val added = delivery?.added
+        val removed = delivery?.removed
+        if (files != null || added != null || removed != null) {
+            val scale = buildList {
+                if (added != null || removed != null) add("+${added ?: 0} −${removed ?: 0}")
+                if (files != null) add(YuyuStrings.tf("%lld files (overview)", files.toLong()))
+            }.joinToString(" · ")
+            add(AgentInboxFact(label = YuyuStrings.t("Changes scale"), value = scale, mono = true))
+        }
+        req.branch?.takeIf { it.isNotBlank() }?.let { branch ->
+            add(AgentInboxFact(label = YuyuStrings.t("Branch"), value = branch, mono = true))
+        }
+    }
+    StageFactsTable(facts = facts)
+}
+
+@Composable
+private fun AgentInboxStageBody(
+    item: AgentInboxItem,
+    selectedOptionId: String?,
+    onPickOption: (String) -> Unit,
+    onPickSuggestion: (String) -> Unit,
+    onOpenLink: (String) -> Unit,
+) {
+    val colors = Palette.colors
+
+    val itemContext = item.context
+    if (!itemContext.isNullOrBlank()) {
+        YuyuMarkdown(markdown = itemContext)
+    }
+
+    if (item.kind == AgentInboxKind.DEFAULT_CHOSEN) {
+        Text(
+            text = YuyuStrings.t("The agent already continued with the recommended default. Leave it as is, or pick another option to redirect it."),
+            style = YuyuType.facts,
+            color = colors.ink2,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.subtle)
+                .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(10.dp))
+                .padding(10.dp),
+        )
+    }
+
+    item.link?.takeIf { isSafeAgentInboxUrl(it.url) }?.let { link ->
+        val hostLabel = remember(link.url) {
+            runCatching { URI(link.url).host ?: link.url }.getOrDefault(link.url)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.subtle)
+                .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
+                .clickable { onOpenLink(link.url) }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            YuyuIconView(icon = YuyuIcon.Link, size = 15.dp, tint = colors.ink2)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = link.label,
+                    style = YuyuType.rowTitle.copy(fontSize = 13.5.sp),
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = link.subtitle?.takeIf { it.isNotBlank() } ?: hostLabel,
+                    style = YuyuType.tag,
+                    color = colors.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            YuyuIconView(icon = YuyuIcon.External, size = 13.dp, tint = colors.ink3)
+        }
+    }
+
+    val itemOptions = item.options
+    if (!itemOptions.isNullOrEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            itemOptions.forEachIndexed { idx, opt ->
+                InboxOptionCard(
+                    index = idx,
+                    option = opt,
+                    selected = selectedOptionId == opt.id,
+                    onClick = { onPickOption(opt.id) },
+                )
+            }
+        }
+    }
+
+    val itemFacts = item.facts
+    if (!itemFacts.isNullOrEmpty()) {
+        StageFactsTable(facts = itemFacts)
+    }
+
+    val itemSuggestions = item.suggestions
+    if (!itemSuggestions.isNullOrEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = YuyuStrings.t("Suggestions"),
+                style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink3,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                itemSuggestions.forEach { sug ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(colors.subtle)
+                            .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
+                            .clickable { onPickSuggestion(sug) }
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = sug,
+                            style = YuyuType.facts.copy(fontSize = 12.5.sp),
+                            color = colors.ink,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InboxOptionCard(
+    index: Int,
+    option: AgentInboxOption,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = Palette.colors
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (selected) colors.selected else colors.card)
+            .border(if (selected) 1.dp else 0.5.dp, if (selected) colors.ink else colors.line, shape)
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(if (selected) colors.inkFill else colors.subtle),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "${index + 1}",
+                style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold).tabular,
+                color = if (selected) colors.onFill else colors.ink2,
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = option.title,
+                    style = YuyuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (option.recommended == true) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(colors.primaryBg)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = YuyuStrings.t("Recommended"),
+                            style = YuyuType.tag.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = colors.primaryInk,
+                        )
+                    }
+                }
+            }
+            val optSummary = option.summary
+            if (!optSummary.isNullOrBlank()) {
+                Text(
+                    text = optSummary,
+                    style = YuyuType.facts,
+                    color = colors.ink2,
+                )
+            }
+            option.pros?.take(3)?.forEach { pro ->
+                Text(
+                    text = "+ $pro",
+                    style = YuyuType.facts.copy(fontSize = 12.sp),
+                    color = colors.success,
+                )
+            }
+            option.cons?.take(3)?.forEach { con ->
+                Text(
+                    text = "– $con",
+                    style = YuyuType.facts.copy(fontSize = 12.sp),
+                    color = colors.danger,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StageFactsTable(facts: List<AgentInboxFact>) {
+    if (facts.isEmpty()) return
+    val colors = Palette.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.subtle)
+            .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(10.dp)),
+    ) {
+        facts.forEachIndexed { idx, fact ->
+            if (idx > 0) {
+                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = fact.label,
+                    style = YuyuType.tag,
+                    color = colors.ink3,
+                    modifier = Modifier.width(84.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = fact.value,
+                    style = if (fact.mono == true) YuyuType.code else YuyuType.facts,
+                    color = colors.ink,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Sticky Unified Bottom Action Docks
+// ============================================================================
+
+@Composable
+private fun StageNoteInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+) {
+    val colors = Palette.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .background(colors.subtle)
+            .border(0.5.dp, colors.line, RoundedCornerShape(9.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                text = placeholder,
+                style = YuyuType.body.copy(fontSize = 13.5.sp),
+                color = colors.faint,
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            textStyle = YuyuType.body.copy(fontSize = 13.5.sp, color = colors.ink),
+            cursorBrush = SolidColor(colors.ink),
+            maxLines = 3,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun PermissionStickyDock(
+    request: ThreadRequest.Permission,
+    connected: Boolean,
+    busy: Boolean,
+    note: String,
+    onNoteChange: (String) -> Unit,
+    onLater: () -> Unit,
+    onAnswerPermission: (decision: String, payload: Map<String, Any?>, label: String, declined: Boolean) -> Unit,
+) {
+    val colors = Palette.colors
+    val options = request.permission.options
+    val allowOnceOpt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE } ?: options.firstOrNull { it.kind.allows }
+    val allowAlwaysOpt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ALWAYS }
+    val denyOpt = options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE } ?: options.firstOrNull { !it.kind.allows }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.card)
+            .navigationBarsPadding(),
+    ) {
+        HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StageNoteInput(
+                value = note,
+                onValueChange = onNoteChange,
+                placeholder = YuyuStrings.t("Optional note or revision feedback…"),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                YuyuButton(
+                    text = YuyuStrings.t("Later (overview)"),
+                    style = YuyuButtonStyle.Subtle,
+                    compact = true,
+                    onClick = onLater,
+                )
+                YuyuButton(
+                    text = YuyuStrings.t("Deny"),
+                    style = YuyuButtonStyle.Danger,
+                    compact = true,
+                    enabled = connected && !busy,
+                    onClick = {
+                        val decision = denyOpt?.kind?.rawValue ?: "reject_once"
+                        val payload = if (denyOpt != null) mapOf<String, Any?>("optionId" to denyOpt.id) else emptyMap()
+                        onAnswerPermission(decision, payload, YuyuStrings.t("Denied"), true)
+                    },
+                )
+                if (allowAlwaysOpt != null) {
+                    YuyuButton(
+                        text = YuyuStrings.t("Always allow"),
+                        style = YuyuButtonStyle.Subtle,
+                        compact = true,
+                        enabled = connected && !busy,
+                        onClick = {
+                            onAnswerPermission(
+                                allowAlwaysOpt.kind.rawValue,
+                                mapOf("optionId" to allowAlwaysOpt.id),
+                                YuyuStrings.t("Always allow"),
+                                false,
+                            )
+                        },
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                YuyuButton(
+                    text = YuyuStrings.t("Allow once"),
+                    style = YuyuButtonStyle.Primary,
+                    compact = true,
+                    enabled = connected && !busy,
+                    onClick = {
+                        val decision = allowOnceOpt?.kind?.rawValue ?: "allow_once"
+                        val payload = if (allowOnceOpt != null) mapOf<String, Any?>("optionId" to allowOnceOpt.id) else emptyMap()
+                        onAnswerPermission(decision, payload, YuyuStrings.t("Allow once"), false)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlanApprovalStickyDock(
+    connected: Boolean,
+    busy: Boolean,
+    note: String,
+    onNoteChange: (String) -> Unit,
+    onLater: () -> Unit,
+    onApprove: () -> Unit,
+    onRequestChanges: () -> Unit,
+) {
+    val colors = Palette.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.card)
+            .navigationBarsPadding(),
+    ) {
+        HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StageNoteInput(
+                value = note,
+                onValueChange = onNoteChange,
+                placeholder = YuyuStrings.t("Optional note or revision feedback…"),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                YuyuButton(
+                    text = YuyuStrings.t("Later (overview)"),
+                    style = YuyuButtonStyle.Subtle,
+                    compact = true,
+                    onClick = onLater,
+                )
+                YuyuButton(
+                    text = YuyuStrings.t("Request changes"),
+                    style = YuyuButtonStyle.Subtle,
+                    compact = true,
+                    enabled = connected && !busy,
+                    onClick = onRequestChanges,
+                )
+                Spacer(Modifier.weight(1f))
+                YuyuButton(
+                    text = YuyuStrings.t("Approve plan"),
+                    style = YuyuButtonStyle.Primary,
+                    compact = true,
+                    enabled = connected && !busy,
+                    onClick = onApprove,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BotWorktreeDeliveryStickyDock(
+    item: OverviewReviewItem.BotWorktreeDelivery,
+    connected: Boolean,
+    busy: Boolean,
+    onAction: (BotDeliveryAction, String) -> Unit,
+) {
+    val colors = Palette.colors
+    val delivery = item.request.delivery
+    val isHeld = delivery?.held == true
+    val mergeLabel = delivery?.base?.takeIf { it.isNotBlank() }?.let {
+        YuyuStrings.tf("Merge into %@", it)
+    } ?: YuyuStrings.t("Direct merge")
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.card)
+            .navigationBarsPadding(),
+    ) {
+        HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            YuyuButton(
+                text = YuyuStrings.t("Discard worktree"),
+                style = YuyuButtonStyle.Danger,
+                compact = true,
+                enabled = connected && !busy,
+                onClick = { onAction(BotDeliveryAction.DISCARD, YuyuStrings.t("Discard worktree")) },
+            )
+            YuyuButton(
+                text = YuyuStrings.t("Push & open PR"),
+                style = YuyuButtonStyle.Subtle,
+                compact = true,
+                enabled = connected && !busy,
+                onClick = { onAction(BotDeliveryAction.PUSH_PR, YuyuStrings.t("Push & open PR")) },
+            )
+            Spacer(Modifier.weight(1f))
+            if (isHeld) {
+                YuyuButton(
+                    text = YuyuStrings.t("Continue merge"),
+                    style = YuyuButtonStyle.Primary,
+                    compact = true,
+                    enabled = connected && !busy,
+                    loading = busy,
+                    onClick = { onAction(BotDeliveryAction.CONTINUE, YuyuStrings.t("Continue merge")) },
+                )
+            } else {
+                YuyuButton(
+                    text = mergeLabel,
+                    style = YuyuButtonStyle.Primary,
+                    compact = true,
+                    enabled = connected && !busy,
+                    loading = busy,
+                    onClick = { onAction(BotDeliveryAction.MERGE, mergeLabel) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentInboxStickyDock(
+    item: AgentInboxItem,
+    selectedOptionId: String?,
+    draftText: String,
+    onDraftTextChange: (String) -> Unit,
+    connected: Boolean,
+    busy: Boolean,
+    onLater: () -> Unit,
+    onArchive: () -> Unit,
+    onDecline: () -> Unit,
+    onPrimary: () -> Unit,
+) {
+    val colors = Palette.colors
+    val mode = remember(item) { agentInboxViewModeOf(item) }
+    val primary = remember(item, selectedOptionId, draftText) {
+        resolveAgentInboxPrimary(item, selectedOptionId, draftText)
+    }
+    val primaryLabel = when (primary.action) {
+        AgentInboxPrimaryAction.ARCHIVE -> YuyuStrings.t("Archive")
+        AgentInboxPrimaryAction.APPROVE -> YuyuStrings.t("Approve")
+        AgentInboxPrimaryAction.KEEP_DEFAULT -> YuyuStrings.t("Keep default")
+        AgentInboxPrimaryAction.SEND -> YuyuStrings.t("Send")
+    }
+    val placeholder = if (mode == AgentInboxViewMode.QUESTION) {
+        YuyuStrings.t("Write your answer…")
+    } else {
+        YuyuStrings.t("Optional note or revision feedback…")
+    }
+    val showDecline = mode == AgentInboxViewMode.APPROVAL || item.kind == AgentInboxKind.DEFAULT_CHOSEN
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.card)
+            .navigationBarsPadding(),
+    ) {
+        HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StageNoteInput(
+                value = draftText,
+                onValueChange = onDraftTextChange,
+                placeholder = placeholder,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                YuyuButton(
+                    text = YuyuStrings.t("Later (overview)"),
+                    style = YuyuButtonStyle.Subtle,
+                    compact = true,
+                    enabled = connected && !busy,
+                    onClick = onLater,
+                )
+                if (showDecline) {
+                    YuyuButton(
+                        text = YuyuStrings.t("Decline"),
+                        style = YuyuButtonStyle.Danger,
+                        compact = true,
+                        enabled = connected && !busy,
+                        onClick = onDecline,
+                    )
+                } else if (primary.action != AgentInboxPrimaryAction.ARCHIVE) {
+                    YuyuButton(
+                        text = YuyuStrings.t("Archive"),
+                        style = YuyuButtonStyle.Subtle,
+                        compact = true,
+                        enabled = connected && !busy,
+                        onClick = onArchive,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                YuyuButton(
+                    text = primaryLabel,
+                    style = YuyuButtonStyle.Primary,
+                    compact = true,
+                    enabled = connected && !busy,
+                    loading = busy,
+                    onClick = onPrimary,
+                )
+            }
+        }
+    }
+}

@@ -1,0 +1,287 @@
+#!/usr/bin/env node
+// Writes Yuyu Code into the Android app's text where upstream's says Kettu, by the rules
+// ios-strings.mjs applies to the iOS app's catalogs: Kettu as a word of its own becomes Yuyu Code,
+// or 鱼鱼 Code in Chinese, Kettu's site, contact address and repository become ours, and so do
+// the relay's program and the daemon's command (`yuyu pair` for `kettu pair`), while links, joined
+// names, paths and header names keep theirs. Where an English key says Kettu, English gets a value
+// of its own.
+//
+// Most of the text is in YuyuStrings.kt, which upstream writes with tools/l10n/generate.mjs from
+// the iOS app's catalogs and Android's own additions, then adds to by hand, so those sources no
+// longer give the file upstream ships. This reads the tables out of the file instead, writes Yuyu
+// Code into them and has upstream's generator write them again, in its order. The rest is in the
+// resources' strings.xml, in English and in Chinese.
+//
+// These files are upstream's with this run over them: sync-upstream.mjs takes upstream's on every
+// sync and runs it again, so a change belongs in these rules, not in the files.
+//
+//   node tools/yuyu/android-strings.mjs           # write them
+//   node tools/yuyu/android-strings.mjs --check   # exit 1 while one still says Kettu
+
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { brand } from './ios-strings.mjs'
+
+export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
+
+const TABLE = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/YuyuStrings.kt'
+const RESOURCES = [
+  ['app/src/main/res/values/strings.xml', false],
+  ['app/src/main/res/values-zh-rCN/strings.xml', true],
+]
+
+/** The files of upstream's text, under apps/android. */
+export const STRINGS = [TABLE, ...RESOURCES.map(([path]) => path)]
+
+const ENTRY = /^\s+(this|m)\["((?:[^"\\]|\\.)*)"\] = "((?:[^"\\]|\\.)*)"$/gm
+const unescape = (text) =>
+  text.replace(/\\(.)/g, (_, char) => ({ n: '\n', r: '\r', t: '\t' })[char] ?? char)
+
+/** The English overrides and the Chinese table YuyuStrings.kt holds, in its order. */
+function readTable(text) {
+  const english = new Map()
+  const chinese = new Map()
+  const entries = [...text.matchAll(ENTRY)]
+  // An entry written some other way would be left out of the file this writes.
+  if (entries.length !== (text.match(/^\s+(?:this|m)\[/gm) ?? []).length) {
+    throw new Error(`${TABLE} has entries laid out as its generator does not write them`)
+  }
+  for (const [, map, key, value] of entries) {
+    ;(map === 'this' ? english : chinese).set(unescape(key), unescape(value))
+  }
+  return { english, chinese }
+}
+
+const same = (a, b) => a.size === b.size && [...a].every(([key, value]) => b.get(key) === value)
+
+/**
+ * YuyuStrings.kt as upstream's generator writes it from these tables, given to it as the iOS
+ * app's catalog, without Android's additions, which the tables already hold.
+ */
+function generate({ english, chinese }) {
+  const dir = mkdtempSync(join(tmpdir(), 'yuyu-android-strings-'))
+  try {
+    const generator = join(dir, 'android/tools/l10n/generate.mjs')
+    mkdirSync(dirname(generator), { recursive: true })
+    mkdirSync(join(dir, 'android', dirname(TABLE)), { recursive: true })
+    copyFileSync(join(ANDROID, 'tools/l10n/generate.mjs'), generator)
+    const strings = {}
+    for (const key of new Set([...chinese.keys(), ...english.keys()])) {
+      const localizations = {}
+      if (chinese.has(key)) localizations['zh-Hans'] = { stringUnit: { value: chinese.get(key) } }
+      if (english.has(key)) localizations.en = { stringUnit: { value: english.get(key) } }
+      strings[key] = { localizations }
+    }
+    const catalogs = ['YuyuCode/Resources', 'Packages/YuyuKit/Sources/YuyuKit/Resources']
+    for (const [i, folder] of catalogs.entries()) {
+      mkdirSync(join(dir, 'ios', folder), { recursive: true })
+      const catalog = { strings: i === 0 ? strings : {} }
+      writeFileSync(join(dir, 'ios', folder, 'Localizable.xcstrings'), JSON.stringify(catalog))
+    }
+    // It sorts the keys with localeCompare, so the order follows the locale it runs in.
+    execFileSync(process.execPath, [generator, join(dir, 'ios')], {
+      env: { ...process.env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' },
+      stdio: ['ignore', 'ignore', 'inherit'],
+    })
+    return readFileSync(join(dir, 'android', TABLE), 'utf8')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// Where the tables start in YuyuStrings.kt; the code before them stays as the file has it.
+const TABLES = '    private val enOverrides'
+
+/** YuyuStrings.kt with Yuyu Code in its tables, and how many strings that changed. */
+function brandTable(text) {
+  const table = readTable(text)
+  let changed = 0
+  const ours = (value, branded) => {
+    if (branded !== value) changed++
+    return branded
+  }
+  const chinese = new Map(
+    [...table.chinese].map(([key, value]) => [key, ours(value, brand(value, true))]),
+  )
+  const english = new Map(
+    [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
+  )
+  const overrides = [
+    ['Retry with %@', '用 %@ 重试'],
+    ['Retries the failed turn immediately', '选择后立即重试失败的这一轮'],
+    ['Publish a theme', '发布主题'],
+    // Upstream dropped the translation but still shows the text.
+    [
+      'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
+      '专属中继节点需要 Pro 权限。下方的官方中继可免费使用。',
+    ],
+    [
+      'Publish folders containing plugin.json, SKILL.md, workflow.yaml, server.json, or theme.json.',
+      '支持发布包含 plugin.json、SKILL.md、workflow.yaml、server.json 或 theme.json 的文件夹。',
+    ],
+    [
+      'Publish a skill, workflow, plugin, MCP server, or theme from this computer.',
+      '从这台电脑发布技能、工作流、插件、MCP 服务器或主题。',
+    ],
+    [
+      "Sign in on %@ to publish skills, workflows, plugins, MCP servers and themes, and to see how they're used. Browsing and installing work without an account.",
+      '登录 %@ 后即可发布技能、工作流、插件、MCP 服务器和主题，并查看它们的使用情况。无需登录即可浏览和安装。',
+    ],
+    [
+      'We couldn’t confirm whether this device still has access. Check the paired devices on your computer.',
+      '无法确认本设备是否仍有访问权限。请在电脑上核对已配对设备。',
+    ],
+    // The pairing page, worded as the desktop's `pair` strings in yuyu.json are.
+    ['Pair with this computer?', '和这台电脑配对？'],
+    ['Pair with these %lld computers?', '和这 %lld 台电脑配对？'],
+    [
+      'Pair only with your own computers.\nIf you did not start this, choose Cancel.',
+      '只和自己的电脑配对。\n不是你发起的，就点取消。',
+    ],
+    [
+      'The pairing window on your computer shows the same fingerprint, so you can compare them.',
+      '电脑的配对窗口里有同一串指纹，可以对一下。',
+    ],
+    [
+      'Once connected, your computer asks whether to add this device.\nKeep the screen on: locking it cancels this pairing.',
+      '连上以后，电脑上会弹出确认窗口。\n先别锁屏，锁屏会取消这次配对。',
+    ],
+    ['Compare these 6 digits', '核对这 6 位数字'],
+    [
+      'If your computer shows the same digits, agree there.\nIf not, cancel.',
+      '和电脑上的数字一样，就在电脑上点同意。\n不一样就取消。',
+    ],
+    ['Waiting for you to agree on the computer', '正在等电脑那边点同意'],
+    ['Not paired', '没配上'],
+    [
+      'Could not reach this computer.\nCheck that it is on, then try again.',
+      '连不上这台电脑。\n看看它是不是开着，再试一次。',
+    ],
+    [
+      'Could not reach the account service, so no address was found.\nCheck your network, then try again.',
+      '没连上账号服务，没查到地址。\n看看网络，再试一次。',
+    ],
+    ['Try again (pairing)', '再试一次'],
+    ['Find a computer with this code?', '用这个配对码找电脑？'],
+    [
+      'The code goes to the Yuyu Code account service to look up the address.\nYou will be asked again before pairing.',
+      '配对码会发给鱼鱼 Code 账号服务查地址。\n配对前还会让你再确认一次。',
+    ],
+    ['Look it up', '联网查询'],
+    ['Looking up the address…', '正在查地址…'],
+    ['Once it is found, you will be asked again.', '查到以后，会让你再确认一次。'],
+    ['Let this computer sign in again?', '让这台电脑重新登录？'],
+    [
+      'You removed this computer from your account, so you are asked once more.',
+      '你在账号里移除过这台电脑，所以再问你一次。',
+    ],
+    ['The last request expired, so you are asked once more.', '上次的申请过期了，所以再问你一次。'],
+    [
+      'If you choose Allow, it signs in to your account again.',
+      '点「同意」，它会重新登录你的账号。',
+    ],
+    ['Allow (pairing)', '同意'],
+    ['%lld more (addresses)', '还有 %lld 个'],
+    ['Check the devices on your computer', '请在电脑上核对设备'],
+  ]
+  for (const [key, value] of overrides) {
+    if (chinese.get(key) !== value) {
+      chinese.set(key, value)
+      changed++
+    }
+  }
+  // Keys told apart from upstream's same English, which reads as before.
+  for (const [key, en] of [
+    ['Try again (pairing)', 'Try again'],
+    ['Allow (pairing)', 'Allow'],
+    ['%lld more (addresses)', '%lld more'],
+  ]) {
+    english.set(key, ours(english.get(key), en))
+  }
+  // The listing and the visibility picker use separate keys for the same policy.
+  for (const period of ['', '.']) {
+    const key = 'Only people with the link can find and install it' + period
+    const en =
+      'Hidden from the catalog and search. Only the author and people who installed it can open, ' +
+      'use or update it. Others can’t install it from a link' +
+      period
+    const zh =
+      '不在目录和搜索结果中显示。只有作者和安装过的人可以打开、使用和更新。其他人即使有链接也无法安装' +
+      (period ? '。' : '')
+    english.set(key, ours(english.get(key), en))
+    chinese.set(key, ours(chinese.get(key), zh))
+  }
+  for (const key of chinese.keys()) {
+    if (!english.has(key) && brand(key) !== key) english.set(key, ours(key, brand(key)))
+  }
+  if (!changed) return { text, changed }
+  const generated = generate({ english, chinese })
+  const written = readTable(generated)
+  if (!same(written.english, english) || !same(written.chinese, chinese)) {
+    throw new Error(`upstream's generator left out strings of ${TABLE}`)
+  }
+  const [at, from] = [text.indexOf(TABLES), generated.indexOf(TABLES)]
+  if (at < 0 || from < 0)
+    throw new Error(`${TABLE} no longer starts its tables with ${TABLES.trim()}`)
+  return { text: text.slice(0, at) + generated.slice(from), changed }
+}
+
+const RESOURCE = /(<(string|item)\b[^>]*>)([\s\S]*?)(<\/\2>)/g
+
+/**
+ * A strings.xml with Yuyu Code in its values, and how many that changed. Each escape stands in
+ * for a character of its own while the rules run, one that is not part of a word, so it bounds
+ * Kettu as the character it escapes does and comes back as it was.
+ */
+function brandResources(text, chinese) {
+  let changed = 0
+  const branded = text.replace(RESOURCE, (whole, open, _tag, value, close) => {
+    const escapes = []
+    const plain = value.replace(/\\./g, (escape) => {
+      escapes.push(escape)
+      return String.fromCodePoint(0xe000 + escapes.length - 1)
+    })
+    const ours = brand(plain, chinese)
+    if (ours === plain) return whole
+    changed++
+    return (
+      open +
+      ours.replace(/[\ue000-\uf8ff]/g, (char) => escapes[char.codePointAt(0) - 0xe000]) +
+      close
+    )
+  })
+  return { text: branded, changed }
+}
+
+/** Writes each file, or with `check` only counts; returns the strings that changed. */
+export function brandStrings({ check = false } = {}) {
+  let changed = 0
+  const files = [
+    [TABLE, brandTable],
+    ...RESOURCES.map(([path, chinese]) => [path, (text) => brandResources(text, chinese)]),
+  ]
+  for (const [path, brandFile] of files) {
+    const file = join(ANDROID, path)
+    const result = brandFile(readFileSync(file, 'utf8'))
+    changed += result.changed
+    if (!check && result.changed) writeFileSync(file, result.text)
+  }
+  return changed
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const check = process.argv.includes('--check')
+  const changed = brandStrings({ check })
+  if (check && changed) {
+    console.error(
+      `${changed} strings in the Android app still say Kettu: run node tools/yuyu/android-strings.mjs`,
+    )
+    process.exit(1)
+  }
+  console.log(
+    check ? 'The Android app says Yuyu Code.' : `Branded ${changed} strings in the Android app.`,
+  )
+}

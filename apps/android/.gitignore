@@ -1,0 +1,18 @@
+.DS_Store
+
+# Gradle and Android Studio
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+captures/
+.kotlin/
+
+# Signing keys and signed output never enter the repository
+*.keystore
+*.jks
+*.p12
+*.apk
+*.aab
+*.idsig

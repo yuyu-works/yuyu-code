@@ -1,0 +1,115 @@
+# Contributing to Yuyu Code
+
+Thanks for helping shape Yuyu Code.
+
+## How to contribute
+
+Yuyu Code takes issues from outside, not code: fixes and features are written by the project, and pull requests are opened by collaborators only. The code is under the [AGPL-3.0](./LICENSE) with the [additional permission](./LICENSE-EXCEPTION) for affectUI, and a contribution comes under the same terms.
+
+- **Bugs and ideas**: open an issue through the [issue forms](https://github.com/yuyu-works/yuyu-code/issues/new/choose), in any language. A screenshot helps.
+- **Security problems**: follow [SECURITY.md](./SECURITY.md); never post them in a public issue.
+
+Yuyu Code is based on [Kettu](https://github.com/KettuAI/Kettu). See the [Yuyu Code tools guide](./tools/yuyu/README.md) for the local relay, upstream sync and test packages.
+
+## Run from source
+
+Use Node.js 22.13 or later and pnpm 10 (see `packageManager` in `package.json`). Run these commands at the repository root. Allow install scripts so Electron and the native terminal module are ready.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+Development sessions live in `Yuyu Code Dev`, separate from an installed copy. For concurrent worktrees, give each run a distinct data directory and debugging port, for example `KETTU_USER_DATA=/tmp/yuyu-feature REMOTE_DEBUGGING_PORT=9223 pnpm dev` in a POSIX shell. The `KETTU_*` variable names are retained for compatibility.
+
+For debugging use `KETTU_DEBUG=1 pnpm dev` or set `KETTU_DEBUG` to a port. The app lists local inspector ports in Settings → Advanced and in `debug-ports.json` in the logs folder.
+
+Development builds also list a **Fake agent**, which needs no account or network and plays scripted scenarios such as a long answer, a burst of tool calls or three approvals at once. Type `/` in its composer to see them; they are written in [`tools/fake-agent/scenarios.ts`](./tools/fake-agent/scenarios.ts).
+
+Computer use runs Cua Driver's `cua-driver` program, which is not an npm package: `pnpm fetch:cua-driver` downloads the pinned release for your platform into `resources/cua-driver/` and checks its SHA-256. Without it, Settings › Computer use says the build has no driver. The Fake agent's `/computer` scenario calls the `computer_*` tools, for trying the checks, cards and label without a model: calls separated by `;` run in turn, and `wait <ms>` holds the turn between them, such as `/computer computer_get_window_state {"pid": 123, "window_id": 4} ; wait 20000`. Turn computer use off in Settings to see the setup card.
+
+| Command                                               | What it does                                         |
+| ----------------------------------------------------- | ---------------------------------------------------- |
+| `pnpm dev`                                            | Start the app in development mode with hot reload    |
+| `pnpm dev:web`                                        | Serve the web client with hot reload                 |
+| `pnpm test`                                           | Run the core tests                                   |
+| `pnpm lint` / `pnpm typecheck` / `pnpm format`        | Lint, type-check and format the code                 |
+| `pnpm build`                                          | Type-check and build the app into `out/`             |
+| `pnpm package`                                        | Build an unpacked app into `dist/` for local testing |
+| `pnpm dist:mac` / `pnpm dist:win` / `pnpm dist:linux` | Build installers for each platform                   |
+
+Packaging on macOS also needs Xcode 26 or later, whose `actool` compiles the app icon.
+
+### Private Mac builds
+
+For a private Mac test build, choose **updates** → `off` in Package or pass `MAIN_VITE_UPDATE_MODE=off` to the process compiling the app. The setting applies to every user of that build. It stops only this app's own release checks, downloads and installation, including requests from paired clients and pending updates after a move. Other computers, settings sync, session recovery, plugins, CLI tools and pairing keep their usual behavior. Older controllers may show inaccurate guidance.
+
+Package defaults to leaving the variable unset. Only Mac targets accept the other choices, `off` and `install`. Local builds also accept `link`. Spelling must be exact. Any mention of `MAIN_VITE_UPDATE_MODE` in a project-root `.env*` file fails the build. Set the variable again for every rebuild. Signing and verification requirements are unchanged.
+
+Run on macOS with the locked dependencies installed. These commands stop at compiled output.
+
+```sh
+pnpm test src/main/yuyu/build-policy.test.ts src/main/remote-update-flow.test.ts
+MAIN_VITE_UPDATE_MODE=off pnpm build
+cat out/main/build-info.json
+```
+
+Check `version` against `package.json`, `commit` against `git rev-parse HEAD` (or `null` outside Git) and `updateMode` against `off`. Repeat with `install` and with the variable unset (Mac default `link`). Check the same metadata in the final app's `Contents/Resources/app.asar` before signing.
+
+### Daemon and web client
+
+`pnpm build` also writes the `yuyu` CLI to `out/daemon/main.cjs` and the direct web client to `out/web/`. Follow the [foreground daemon example](./tools/yuyu/README.md#daemon) to test in a temporary data directory. Avoid `yuyu service install` during development because it registers a persistent background service.
+
+With remote access enabled, use Settings → Remote access → Add device → Browser or `yuyu pair` for a pairing link. For hot reload, set `KETTU_WEB_HOST` to your own host's direct HTTP origin when running `pnpm dev:web`.
+
+### Accounts and notifications
+
+Use **Fake agent** for local sessions without an account. Settings → Account and `yuyu login` use Yuyu Code sign-in. The hosted web client and push notifications for paired iOS devices depend on hosted services. Building the desktop app does not provision those services. For relay testing without an account, use the [local relay](./tools/yuyu/README.md#optional-local-relay).
+
+## Project work
+
+For the project's collaborators and their coding agents. Every change goes through an issue and a pull request, named and described as the Git conventions in [AGENTS.md](./AGENTS.md#conventions) say. Before a pull request leaves draft, make sure these pass:
+
+```bash
+pnpm format:check
+pnpm lint
+pnpm typecheck
+pnpm test
+```
+
+Run `pnpm build` after changing configuration, the main process or preload. Finish with `node tools/yuyu/check-leaks.mjs`. Target `main` and include the checks you ran in the pull request.
+
+## UI stack
+
+Each concern has exactly one library. Build with these instead of adding an alternative; if one of them really does not fit, open an issue first.
+
+| Concern                     | Library                                                                                                               |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Components and visual style | [shadcn/ui](https://ui.shadcn.com), `base-nova` style on Base UI                                                      |
+| Icons                       | [Hugeicons](https://hugeicons.com) (`@hugeicons/react` with `@hugeicons/core-free-icons`)                             |
+| Animation                   | [Motion](https://motion.dev) (`motion/react`)                                                                         |
+| Resizable layout            | [react-resizable-panels](https://github.com/bvaughn/react-resizable-panels), through the shadcn `Resizable` component |
+| Drag and drop               | [dnd-kit](https://dndkit.com) (`@dnd-kit/react`)                                                                      |
+| Node graphs                 | [React Flow](https://reactflow.dev) (`@xyflow/react`)                                                                 |
+| State management            | [Zustand](https://zustand.docs.pmnd.rs)                                                                               |
+| Markdown                    | [Streamdown](https://streamdown.ai) and its code, CJK and Mermaid plugins; KaTeX for maths                            |
+| Syntax highlighting         | [Shiki](https://shiki.style)                                                                                          |
+| Diffs                       | [Diffs](https://diffs.com) (`@pierre/diffs`)                                                                          |
+| Code editing                | [CodeMirror 6](https://codemirror.net) (`codemirror`), in the Files pane and the composer                             |
+| Terminal                    | [xterm.js](https://xtermjs.org) (`@xterm/xterm`) in the renderer, `node-pty` in the terminal host                     |
+| Localization                | [i18next](https://www.i18next.com) with [react-i18next](https://react.i18next.com)                                    |
+
+- **Components**: add shadcn components with `pnpm shadcn add <component>` rather than writing them by hand; they land in `src/renderer/src/components/ui`. Reach for their variants before custom classes, and style with semantic tokens such as `bg-background` and `text-muted-foreground`, never raw colors, so the light and dark themes stay consistent. Radii, sizes and timings come from the theme tokens as well; see [the theme token and selector reference](./docs/themes.md) for the complete catalog and stable DOM attributes. Class names are merged by `cn`, which must know the theme's own tokens (`text-ui`, `shadow-card`) to tell a size from a color: its tables in `lib/cn-tables.ts` are compiled from the `@theme` in `globals.css`, and the build points the `cn` import the shadcn CLI writes at `lib/utils`. `pnpm dev` and `pnpm build` regenerate the tables; commit the file when it changes.
+- **Icons**: draw Hugeicons' free icons with `HugeiconsIcon`, e.g. `<HugeiconsIcon icon={Search01Icon} strokeWidth={1.9} />` with `Search01Icon` from `@hugeicons/core-free-icons`. Do not mix in other icon sets or inline SVGs for UI icons, and never draw an icon by hand; `ForkIcon` is the one exception, since Hugeicons has no glyph like it. Every icon takes the 1.9 stroke affectUI draws with, at any size. File and folder types and the system logos on devices and hosts are the exceptions to Hugeicons: file types use `FileTypeIcon`, from Material Icon Theme, and `SystemLogo` draws the Apple, Windows and Linux logos from Simple Icons.
+- **Animation**: hover, press, focus, color and opacity changes, enter-only effects and looping indicators are CSS; they run on the compositor and cost no JavaScript per frame. Use what the stack already provides, timed with the motion tokens: tw-animate-css's `animate-in` utilities, shadcn's `shimmer` and `scroll-fade` utilities, `Collapsible`, `Skeleton` and `Spinner`. Write a keyframe of your own only where none of them fits. Use Motion for springs, layout and shared-element animations, gestures, and elements leaving the tree (`AnimatePresence`). The enter and exit transitions that ship with shadcn components (tw-animate-css) are kept, timed like the rest of the interface: `duration-(--duration-fast)` on `ease-standard`. Reduce-motion is honored by the root `<MotionConfig reducedMotion="user">` and by the `prefers-reduced-motion` block in `globals.css`; do not bypass either.
+- **Layout**: build split and resizable layouts from `ResizablePanelGroup`, `ResizablePanel` and `ResizableHandle` in `components/ui/resizable.tsx`.
+- **Drag and drop**: use `@dnd-kit/react`, the current dnd-kit API, not the legacy `@dnd-kit/core` and `@dnd-kit/sortable` packages. It is still on 0.x, so read its changelog before bumping the minor version.
+- **Markdown**: render agent text with Streamdown, in `streaming` mode while it streams and `static` mode afterwards, with `skipHtml` on. Never render agent output with `dangerouslySetInnerHTML`. Formulas are drawn by KaTeX's own DOM builder into an element React leaves alone, and Mermaid diagrams show as an image of the SVG it returns; both load with dynamic `import()` the first time a reply needs them.
+- **Code and diffs**: highlight only with Shiki, through the shadcn `code-block` component, Streamdown's code plugin and `@pierre/diffs`. Render diffs with `@pierre/diffs` and its worker pool. Code is colored only by the theme's six syntax tokens (`--syntax-*` in `tokens.css`), through the built-in light and dark Shiki themes in `features/session/markdown/code-themes.ts`; a theme file may name a bundled Shiki theme instead. The one exception is the Files pane's editor, CodeMirror 6, which highlights with its own Lezer grammars in the same colors, the code theme's rules turned into a CodeMirror highlight style, and loads with dynamic `import()` the first time a file opens. Code, diffs and the terminal sit on the code block's surface (`--bg-code-block`), in the Files pane too; tool-call previews use the diff library's bar indicators and row styling, while the Files pane lays the `--diff-*` tints over its rows and marks changes in `--code-success` and `--code-danger`. The composer's text box is a CodeMirror 6 editor too, with no highlighting: it draws the Markdown being typed, parsed with `@lezer/markdown`, and loads with the app, since the composer shows at launch.
+- **Terminal**: render terminals with xterm.js and its fit, webgl and web-links addons, imported with dynamic `import()` the first time a terminal opens. Pseudo-terminals live only in the terminal host, through `node-pty`; main and the renderer never spawn a shell.
+- **Text**: every word the interface shows goes through i18next, in English and Simplified Chinese, with keys in `src/shared/locales/<locale>/<namespace>.json`, with the same keys in both languages. Write whole sentences with placeholders, and call `useTranslation()` in each component that shows text.
+- **State**: keep state in React when only one component or a small subtree needs it. State shared across the app lives in Zustand stores under `src/renderer/src/stores`, one store per domain. Read it through selectors such as `useSessionStore((s) => s.activeId)` so components re-render only when the values they use change.
+
+## Dependencies
+
+Libraries used only by the renderer go in `devDependencies`: Vite bundles them, while everything in `dependencies` is copied into the packaged app. Only modules a process loads at runtime instead of from the bundle belong in `dependencies`, such as `node-pty`, a native module the terminal host loads, and `electron-updater`, which main loads. `pnpm shadcn add` installs into `dependencies`, so move what it adds.

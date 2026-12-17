@@ -1,0 +1,777 @@
+// Model provider contracts shared across main, agent host, daemon, preload, and clients.
+// Secrets never travel in these views; clients only receive masked key state.
+
+import type { AgentId, HarnessId } from './agents'
+
+export type ProviderProtocol = 'anthropic' | 'chat' | 'responses' | 'gemini'
+
+export const PROVIDER_PROTOCOLS: readonly ProviderProtocol[] = [
+  'anthropic',
+  'chat',
+  'responses',
+  'gemini',
+]
+
+/**
+ * Base URL per protocol (up to the API version segment, e.g. `/v1`, `/anthropic` or `/v1beta`).
+ * Gemini endpoints always take the key in `x-goog-api-key`; `authKind` applies to the others.
+ */
+export type ProviderEndpoints = Partial<Record<ProviderProtocol, string>>
+
+export type ProviderAuthKind = 'bearer' | 'x-api-key' | 'none'
+
+export type ProviderPresetCategory = 'partner' | 'official' | 'coding_plan' | 'aggregator' | 'local'
+
+export type ProviderCatalogGroup = 'partner' | 'common' | 'coding_plan' | 'more' | 'local'
+
+export type ProviderKind = 'preset' | 'custom' | 'local' | 'plugin'
+
+export type ModelReasoningLevel = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
+export const MODEL_REASONING_LEVELS: readonly ModelReasoningLevel[] = [
+  'none',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+
+/** Price per million tokens in the provider's own currency without conversion. */
+export interface ModelPrice {
+  /** ISO 4217 currency code, e.g. `CNY` or `USD`. */
+  currency: string
+  /** Input tokens (excluding cache) per 1M tokens. */
+  input: number
+  /** Output tokens per 1M tokens. */
+  output: number
+  /** Cache read tokens per 1M tokens when priced separately. */
+  cacheRead?: number
+  /** Cache write tokens per 1M tokens when priced separately. */
+  cacheWrite?: number
+}
+
+export type ProviderModelSource = 'preset' | 'synced' | 'custom'
+
+export interface ProviderModel {
+  /** Upstream model id without any `<provider>/` prefix. */
+  id: string
+  /** Optional display label; falls back to `id`. */
+  name?: string
+  /** Context window in tokens, or null when unknown and awaiting user input. */
+  contextWindow: number | null
+  /** Maximum output tokens when known. */
+  maxOutputTokens?: number | null
+  /** Whether this model supports reasoning / extended thinking. */
+  reasoning?: boolean
+  /** Supported reasoning effort levels in ascending order when tunable. */
+  reasoningLevels?: readonly ModelReasoningLevel[]
+  /** Protocols this model supports; inherits the provider's endpoints when omitted. */
+  protocols?: readonly ProviderProtocol[]
+  /** Price per million tokens in the provider's currency, or null when unpriced. */
+  price: ModelPrice | null
+  /** Whether this model is shown in session model menus. */
+  enabled: boolean
+  /** Highlighted during preset setup. */
+  recommended?: boolean
+  source: ProviderModelSource
+  /** Flagged when a `/v1/models` sync newly discovered this model. */
+  isNew?: boolean
+  /** Flagged when a `/v1/models` sync no longer sees this model upstream. */
+  missingUpstream?: boolean
+  /** Preserves user edits when following preset manifest updates. */
+  userModified?: boolean
+}
+
+/** Public key state sent to clients; never contains the secret. */
+export interface ProviderKeySummary {
+  set: boolean
+  /** Last 4 characters of the stored key for display, or null when unset or too short. */
+  last4: string | null
+  /** True when kept in an unencrypted owner-only file (such as on the daemon). */
+  plainText?: boolean
+}
+
+export interface ProviderBalancePart {
+  kind: 'topped_up' | 'granted' | 'credit' | 'remaining' | 'other'
+  label?: string
+  amount: number
+  currency: string
+}
+
+export type ProviderBalanceScope = 'account' | 'key'
+
+export interface ProviderBalance {
+  total: number | null
+  currency: string
+  /** True when the upstream reports unlimited quota for this API key. */
+  unlimited?: boolean
+  /**
+   * Whether the reading reflects the upstream account balance (`account`) or the API key's
+   * quota limit (`key`, e.g. New-API / One-API token quota or Sub2API key usage).
+   */
+  scope?: ProviderBalanceScope
+  parts?: readonly ProviderBalancePart[]
+  fetchedAt: number
+  error: string | null
+}
+
+export interface ProviderBalanceSpec {
+  /** Built-in balance reader id (`auto`, `deepseek`, `openrouter`, `siliconflow`, `moonshot`, `sub2api`, `new-api`, `custom`). */
+  reader: string
+  /** Optional balance endpoint override (required for `custom`). */
+  url?: string
+  /** Dot-separated JSON field path for `custom` reader (e.g. `data.balance` or `items.0.remaining`). */
+  jsonPath?: string
+  /** Optional ISO 4217 currency override (e.g. `USD`, `CNY`). */
+  currency?: string
+  /** Optional positive divisor for raw numeric balance values (e.g. `100` for cents, `500000` for quota points). */
+  scale?: number
+}
+
+export type ProviderConnectionState =
+  'unknown' | 'connected' | 'unreachable' | 'auth_error' | 'error'
+
+export type ProviderErrorKind =
+  | 'auth_invalid'
+  | 'auth_forbidden'
+  | 'insufficient_balance'
+  | 'rate_limited'
+  | 'invalid_address'
+  | 'timeout'
+  | 'not_running'
+  | 'error'
+
+export type ProviderProtocolProbeStatus = 'ok' | 'error' | 'skipped' | 'unsupported'
+
+export interface ProviderProtocolTestResult {
+  protocol: ProviderProtocol
+  status: ProviderProtocolProbeStatus
+  /** Resolved endpoint URL for this protocol, or null when unsupported. */
+  url: string | null
+  latencyMs: number | null
+  httpStatus?: number | null
+  error?: string | null
+  errorKind?: ProviderErrorKind | null
+}
+
+export interface ProviderStatus {
+  state: ProviderConnectionState
+  checkedAt: number | null
+  latencyMs: number | null
+  error: string | null
+  errorKind?: ProviderErrorKind | null
+  httpStatus?: number | null
+  protocols?: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>>
+}
+
+export interface ProviderBudget {
+  monthlyAmount: number
+  currency: string
+}
+
+export interface ProviderPresetModel {
+  id: string
+  name?: string
+  contextWindow: number | null
+  maxOutputTokens?: number | null
+  reasoning?: boolean
+  reasoningLevels?: readonly ModelReasoningLevel[]
+  protocols?: readonly ProviderProtocol[]
+  price: ModelPrice | null
+  recommended?: boolean
+}
+
+export interface ProviderPresetRoute {
+  id: string
+  name: string
+  /** Optional localized route label (for example Simplified Chinese). */
+  zhName?: string
+  endpoints: ProviderEndpoints
+}
+
+export interface ProviderPreset {
+  id: string
+  name: string
+  /** Optional localized display name (for example Simplified Chinese). */
+  zhName?: string
+  icon: string
+  category: ProviderPresetCategory
+  /** Display section in the add-provider catalog. */
+  catalogGroup?: ProviderCatalogGroup
+  /** Short one-line description (shown on partner cards or catalog hints). */
+  description?: string
+  zhDescription?: string
+  currency?: string
+  /** Console or API key creation page hint for onboarding. */
+  keyUrl?: string
+  /** Friendly console name for "Create at <consoleName>" links. */
+  consoleName?: string
+  zhConsoleName?: string
+  /** Billing or balance dashboard URL when the provider has no balance API. */
+  dashboardUrl?: string
+  /** True when the provider does not offer a programmatic balance endpoint. */
+  noBalanceApi?: boolean
+  isCodingPlan?: boolean
+  /** Searchable model families / keywords served by this provider. */
+  modelKeywords?: readonly string[]
+  /** Approximate counts by model keyword (for catalog model-search results). */
+  servedModelCounts?: Record<string, number>
+  endpoints: ProviderEndpoints
+  /** Optional signed endpoint routes (such as regional acceleration lines) selectable in the UI. */
+  routes?: readonly ProviderPresetRoute[]
+  authKind: ProviderAuthKind
+  headers?: Record<string, string>
+  balance?: ProviderBalanceSpec | null
+  models: readonly ProviderPresetModel[]
+}
+
+export interface ProviderPresetManifest {
+  sequence: number
+  updatedAt: string
+  pricesAsOf: string
+  presets: readonly ProviderPreset[]
+}
+
+export interface ProviderPresetsState {
+  sequence: number
+  updatedAt: string
+  pricesAsOf: string
+  source: 'bundled' | 'cached'
+  presets: readonly ProviderPreset[]
+  sponsoredHidden?: readonly string[] // yuyu: ids `presets` leaves out while sponsored ones are off
+}
+
+/** A configured model provider on one host, safe to expose to clients. */
+export interface ModelProvider {
+  id: string
+  name: string
+  icon: string
+  kind: ProviderKind
+  presetId: string | null
+  /** Optional selected route id from `preset.routes` when configured from a multi-route preset. */
+  routeId?: string | null
+  followPresetUpdates: boolean
+  /** True when endpoints target loopback (`127.0.0.1`, `localhost`, `[::1]`). */
+  isLocal: boolean
+  endpoints: ProviderEndpoints
+  authKind: ProviderAuthKind
+  /** 非敏感静态自定义请求头，直连上游或测试连通性时一并发送。 */
+  headers: Record<string, string>
+  key: ProviderKeySummary
+  currency: string | null
+  balanceSpec: ProviderBalanceSpec | null
+  balance: ProviderBalance | null
+  budget: ProviderBudget | null
+  status: ProviderStatus
+  models: readonly ProviderModel[]
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ProviderCreateInput {
+  /** Optional explicit slug id; generated from presetId or name when omitted. */
+  id?: string
+  name: string
+  icon?: string
+  presetId?: string | null
+  routeId?: string | null
+  followPresetUpdates?: boolean
+  endpoints: ProviderEndpoints
+  authKind?: ProviderAuthKind
+  headers?: Record<string, string>
+  /** Stored encrypted by the host; optional for local gateways. */
+  apiKey?: string | null
+  currency?: string | null
+  balanceSpec?: ProviderBalanceSpec | null
+  budget?: ProviderBudget | null
+  models?: readonly ProviderModel[]
+}
+
+export interface ProviderUpdatePatch {
+  name?: string
+  icon?: string
+  routeId?: string | null
+  followPresetUpdates?: boolean
+  endpoints?: ProviderEndpoints
+  authKind?: ProviderAuthKind
+  headers?: Record<string, string>
+  currency?: string | null
+  balanceSpec?: ProviderBalanceSpec | null
+  budget?: ProviderBudget | null
+  models?: readonly ProviderModel[]
+}
+
+export type ProviderProbeMode = 'models' | 'minimal_request'
+
+export interface ProviderTestInput {
+  /** Test an already configured provider (using its stored key unless `apiKey` overrides it). */
+  providerId?: string
+  /** Optional preset id so balance lookup works before saving. */
+  presetId?: string | null
+  /** Single base address for automatic 3-protocol detection (custom providers). */
+  baseUrl?: string
+  endpoints?: ProviderEndpoints
+  authKind?: ProviderAuthKind
+  headers?: Record<string, string>
+  apiKey?: string | null
+  balanceSpec?: ProviderBalanceSpec | null
+  /** Optional model id for `minimal_request` probes. */
+  modelId?: string
+  probeMode?: ProviderProbeMode
+}
+
+export interface ProviderDiscoveredModel {
+  id: string
+  name?: string
+  contextWindow: number | null
+  maxOutputTokens?: number | null
+  reasoning?: boolean
+  reasoningLevels?: readonly ModelReasoningLevel[]
+  protocols?: readonly ProviderProtocol[]
+}
+
+export type ProviderTestOutcome =
+  'ok' | 'no_models_endpoint' | 'auth_error' | 'unreachable' | 'error'
+
+export interface ProviderTestResult {
+  outcome: ProviderTestOutcome
+  isLocal: boolean
+  latencyMs: number | null
+  models: readonly ProviderDiscoveredModel[]
+  message: string | null
+  httpStatus?: number | null
+  errorKind?: ProviderErrorKind | null
+  protocols?: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>>
+  detectedEndpoints?: ProviderEndpoints
+  balance?: ProviderBalance | null
+  /** Populated when automatic balance probing detects a supported gateway reader (e.g. `sub2api`, `new-api`). */
+  detectedBalanceSpec?: ProviderBalanceSpec | null
+}
+
+export interface ProviderSyncModelsResult {
+  providerId: string
+  upstreamCount: number
+  added: readonly ProviderDiscoveredModel[]
+  missing: readonly string[]
+  unchanged: readonly string[]
+}
+
+export interface ProviderSyncApplyInput {
+  providerId: string
+  add?: readonly ProviderModel[]
+  remove?: readonly string[]
+}
+
+export interface ProviderRefreshModelsInput {
+  /** Specific provider ids to refresh; omit to refresh all configured providers. */
+  providerIds?: readonly string[]
+  /** Bypass freshness cooldown and query upstream `/v1/models` immediately. */
+  force?: boolean
+}
+
+export interface ProviderRefreshModelsResult {
+  updatedIds: readonly string[]
+}
+
+/** 从智能体配置文件中只读发现的第三方服务商或本地反代脱敏视图（不含明文密钥）。 */
+export interface DiscoveredConfigProvider {
+  /** 智能体作用域内稳定的发现项标识，用于导入操作。 */
+  id: string
+  agentId: AgentId
+  harnessId: HarnessId
+  /** 主机上该配置文件的绝对路径。 */
+  sourceFile: string
+  /** 供界面文案展示的短文件名（如 settings.json、config.toml）。 */
+  sourceFileName: string
+  protocol: ProviderProtocol
+  baseUrl: string
+  /** 供提示展示的域名与路径摘要（如 open.bigmodel.cn/api/anthropic）。 */
+  hostLabel: string
+  /** 记录地址的环境变量或配置键名（如 ANTHROPIC_BASE_URL）。 */
+  endpointField: string
+  /** 记录密钥或令牌的环境变量或配置键名（如有）。 */
+  keyField?: string | null
+  /** 根据配置字段推断出的上游鉴权方式（绝不因本机地址强行清零）。 */
+  authKind: ProviderAuthKind
+  keyFound: boolean
+  /** 密钥末四位脱敏展示（长度不足或未设置时为 null）。 */
+  keyLast4?: string | null
+  /** 若配置文件中声明了额外自定义请求头，原样携带（仅展示键/非敏感值）。 */
+  headers?: Record<string, string>
+  /** 当 baseUrl 指向本机环回地址（127.0.0.1 / localhost / ::1）时为 true。 */
+  isLocal: boolean
+  model?: string | null
+  modelField?: string | null
+  fastModel?: string | null
+  subagentModel?: string | null
+  contextWindow?: number | null
+  /** 在智能体配置表中的原始键名（如 Codex 的 `[model_providers.<key>]`）。 */
+  configKey?: string | null
+  /** 按地址匹配到的预设服务商 ID 与名称（如有）。 */
+  matchedPresetId?: string | null
+  matchedPresetName?: string | null
+  /** 若 Kettu 服务商库中已存在同地址条目，对应的服务商 ID 与名称。 */
+  matchedProviderId?: string | null
+  matchedProviderName?: string | null
+}
+
+export interface ProviderDiscoverInput {
+  /** 指定时仅扫描该智能体的配置目录；省略时扫描全部支持模型服务商的智能体。 */
+  agentId?: AgentId
+}
+
+export interface ProviderImportInput {
+  agentId: AgentId
+  discoveredId: string
+  name: string
+  /** 导入后是否同时绑定到该智能体（默认 true）。 */
+  bindAgent?: boolean
+}
+
+export interface ProviderImportResult {
+  provider: ModelProvider
+  agentId: AgentId
+}
+
+export interface ProvidersApi {
+  list(): Promise<ModelProvider[]>
+  get(providerId: string): Promise<ModelProvider | null>
+  presets(options?: { refresh?: boolean }): Promise<ProviderPresetsState>
+  create(input: ProviderCreateInput): Promise<ModelProvider>
+  update(providerId: string, patch: ProviderUpdatePatch): Promise<ModelProvider>
+  setKey(providerId: string, apiKey: string): Promise<ModelProvider>
+  clearKey(providerId: string): Promise<ModelProvider>
+  remove(providerId: string): Promise<void>
+  test(input: ProviderTestInput): Promise<ProviderTestResult>
+  refreshBalance(providerId: string): Promise<ProviderBalance | null>
+  syncModels(providerId: string): Promise<ProviderSyncModelsResult>
+  applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider>
+  refreshModels(input?: ProviderRefreshModelsInput): Promise<ProviderRefreshModelsResult>
+  discover(input?: ProviderDiscoverInput): Promise<DiscoveredConfigProvider[]>
+  import(input: ProviderImportInput): Promise<ProviderImportResult>
+  onChanged(listener: () => void): () => void
+}
+
+export const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+export const PROVIDER_MAX_COUNT = 128
+export const PROVIDER_MAX_MODELS = 500
+export const PROVIDER_MAX_HEADERS = 32
+export const PROVIDER_MAX_NAME_CHARS = 128
+export const PROVIDER_MAX_MODEL_ID_CHARS = 256
+export const PROVIDER_MAX_URL_CHARS = 2048
+export const PROVIDER_MAX_KEY_BYTES = 8192
+export const PROVIDER_MAX_HEADER_NAME_CHARS = 128
+export const PROVIDER_MAX_HEADER_VALUE_CHARS = 4096
+export const PROVIDER_MIN_MASKED_KEY_LEN = 8
+export const PROVIDER_MAX_BALANCE_JSON_PATH_CHARS = 128
+export const PROVIDER_MAX_BALANCE_JSON_PATH_DEPTH = 16
+export const PROVIDER_MAX_BALANCE_SCALE = 1e12
+
+export type CustomBalanceReaderId = 'auto' | 'sub2api' | 'new-api' | 'custom'
+
+export const CUSTOM_BALANCE_READERS: readonly CustomBalanceReaderId[] = [
+  'auto',
+  'sub2api',
+  'new-api',
+  'custom',
+]
+
+const BALANCE_JSON_PATH_SEGMENT_RE = /^[A-Za-z0-9_$-]+$/
+const BALANCE_JSON_PATH_FORBIDDEN = new Set(['__proto__', 'prototype', 'constructor'])
+
+/**
+ * Validates and splits a dot-separated JSON field path for custom balance readers.
+ * Rejects prototype keys, empty segments, and excessive depth.
+ */
+export function parseBalanceJsonPath(raw: string): string[] | null {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed.length > PROVIDER_MAX_BALANCE_JSON_PATH_CHARS) return null
+  const segments = trimmed.split('.')
+  if (segments.length === 0 || segments.length > PROVIDER_MAX_BALANCE_JSON_PATH_DEPTH) return null
+  for (const segment of segments) {
+    if (
+      segment.length === 0 ||
+      BALANCE_JSON_PATH_FORBIDDEN.has(segment) ||
+      !BALANCE_JSON_PATH_SEGMENT_RE.test(segment)
+    ) {
+      return null
+    }
+  }
+  return segments
+}
+
+const BALANCE_BASE_SUFFIX_RE =
+  /\/(?:v\d+(?:beta\d*)?(?:\/(?:openai|messages|chat\/completions|responses|models))?|anthropic|openai|messages|chat\/completions|responses|models)$/i
+
+/**
+ * Extracts a clean origin + optional subpath prefix for deriving gateway balance endpoints
+ * (e.g. `https://relay.example.com/v1` -> `https://relay.example.com`).
+ */
+export function deriveProviderOriginBase(
+  endpoints: ProviderEndpoints,
+  fallbackBaseUrl?: string,
+): string | null {
+  const candidates: string[] = []
+  const shared = sharedEndpointsBaseAddress(endpoints)
+  if (shared) candidates.push(shared)
+  if (fallbackBaseUrl?.trim()) candidates.push(fallbackBaseUrl.trim())
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const val = endpoints[proto]?.trim()
+    if (val) candidates.push(val)
+  }
+
+  for (const candidate of candidates) {
+    let clean = candidate.trim().replace(/\/+$/, '')
+    try {
+      const parsed = new URL(clean)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue
+      if (parsed.username || parsed.password) continue
+      clean = `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`
+    } catch {
+      continue
+    }
+    let prev = ''
+    while (clean !== prev) {
+      prev = clean
+      clean = clean.replace(BALANCE_BASE_SUFFIX_RE, '').replace(/\/+$/, '')
+    }
+    if (clean) return clean
+  }
+  return null
+}
+
+/** Derives the default balance query URL for a reader from endpoints or a base URL. */
+export function deriveBalanceEndpointUrl(
+  reader: string,
+  endpoints: ProviderEndpoints,
+  fallbackBaseUrl?: string,
+): string | null {
+  switch (reader) {
+    case 'deepseek':
+      return 'https://api.deepseek.com/user/balance'
+    case 'openrouter':
+      return 'https://openrouter.ai/api/v1/credits'
+    case 'siliconflow':
+      return 'https://api.siliconflow.cn/v1/user/info'
+    case 'moonshot':
+      return 'https://api.moonshot.cn/v1/users/me/balance'
+    case 'sub2api': {
+      const base = deriveProviderOriginBase(endpoints, fallbackBaseUrl)
+      return base ? `${base}/v1/usage` : null
+    }
+    case 'new-api': {
+      const base = deriveProviderOriginBase(endpoints, fallbackBaseUrl)
+      return base ? `${base}/v1/dashboard/billing/subscription` : null
+    }
+    default:
+      return null
+  }
+}
+
+export function isProviderProtocol(value: unknown): value is ProviderProtocol {
+  return value === 'anthropic' || value === 'chat' || value === 'responses' || value === 'gemini'
+}
+
+export function isProviderAuthKind(value: unknown): value is ProviderAuthKind {
+  return value === 'bearer' || value === 'x-api-key' || value === 'none'
+}
+
+export function isModelReasoningLevel(value: unknown): value is ModelReasoningLevel {
+  return (
+    value === 'none' ||
+    value === 'low' ||
+    value === 'medium' ||
+    value === 'high' ||
+    value === 'xhigh' ||
+    value === 'max'
+  )
+}
+
+const IPV4_LOOPBACK = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
+
+/** Whether a hostname refers to the local loopback interface. */
+export function isLoopbackHost(hostname: string): boolean {
+  const host = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+  if (host === 'localhost' || host === '::1' || host === '0:0:0:0:0:0:0:1') return true
+  if (host.endsWith('.localhost')) return true
+  return IPV4_LOOPBACK.test(host)
+}
+
+/** Whether a URL points to a loopback address (treated as a local gateway). */
+export function isLoopbackUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    return isLoopbackHost(parsed.hostname)
+  } catch {
+    return false
+  }
+}
+
+/** Whether every configured endpoint in `endpoints` targets a loopback address. */
+export function isLocalEndpoints(endpoints: ProviderEndpoints): boolean {
+  const urls = PROVIDER_PROTOCOLS.map((protocol) => endpoints[protocol]).filter(
+    (url): url is string => typeof url === 'string' && url.trim().length > 0,
+  )
+  return urls.length > 0 && urls.every(isLoopbackUrl)
+}
+
+/**
+ * Splits a Gemini endpoint into its base and API version segment (`v1beta`, `v1`, ...). Google's
+ * SDKs add `v1beta` to a base without one, so that is the version assumed then.
+ */
+export function splitGeminiEndpoint(url: string): { base: string; version: string } {
+  const trimmed = url.trim().replace(/\/+$/, '')
+  const match = /^(.*)\/(v\d+(?:alpha|beta)?\d*)$/i.exec(trimmed)
+  return match ? { base: match[1]!, version: match[2]! } : { base: trimmed, version: 'v1beta' }
+}
+
+/** Protocols that a provider has a non-empty endpoint for. */
+export function providerProtocols(provider: Pick<ModelProvider, 'endpoints'>): ProviderProtocol[] {
+  return PROVIDER_PROTOCOLS.filter((protocol) => {
+    const url = provider.endpoints[protocol]
+    return typeof url === 'string' && url.trim().length > 0
+  })
+}
+
+/** Protocols a model can be called with on its provider. */
+export function modelProtocols(
+  provider: Pick<ModelProvider, 'endpoints'>,
+  model: Pick<ProviderModel, 'protocols'>,
+): ProviderProtocol[] {
+  const available = providerProtocols(provider)
+  if (!model.protocols || model.protocols.length === 0) return available
+  const allowed = new Set(available)
+  return model.protocols.filter((protocol) => allowed.has(protocol))
+}
+
+/** Last 4 characters of a secret key when long enough to mask safely, else null. */
+export function maskKeyLast4(secret: string | null | undefined): string | null {
+  if (!secret || secret.length < PROVIDER_MIN_MASKED_KEY_LEN) return null
+  return secret.slice(-4)
+}
+
+function endpointPathSegments(pathname: string): string[] {
+  return pathname
+    .replace(/^\/+|\/+$/g, '')
+    .split('/')
+    .filter(Boolean)
+}
+
+/**
+ * Returns the shared base address (origin + common path prefix) when all configured endpoints
+ * live on the same HTTP(S) host, or null if endpoints are empty, malformed, or span multiple hosts.
+ */
+export function sharedEndpointsBaseAddress(endpoints: ProviderEndpoints): string | null {
+  const entries: { proto: ProviderProtocol; url: URL; segments: string[] }[] = []
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const raw = endpoints[proto]?.trim()
+    if (!raw) continue
+    try {
+      const parsed = new URL(raw)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+      entries.push({ proto, url: parsed, segments: endpointPathSegments(parsed.pathname) })
+    } catch {
+      return null
+    }
+  }
+  if (entries.length === 0) return null
+
+  const origin = entries[0].url.origin
+  if (entries.some((entry) => entry.url.origin !== origin)) return null
+
+  const common = [...entries[0].segments]
+  for (let i = 1; i < entries.length; i++) {
+    const segs = entries[i].segments
+    let len = 0
+    while (len < common.length && len < segs.length && common[len] === segs[len]) len++
+    common.length = len
+  }
+
+  if (
+    common.length > 0 &&
+    /^v\d+(?:beta\d*)?$/i.test(common[common.length - 1]) &&
+    entries.every((entry) => entry.proto === 'chat' || entry.proto === 'responses')
+  ) {
+    common.pop()
+  }
+
+  return common.length > 0 ? `${origin}/${common.join('/')}` : origin
+}
+
+/** Extracts the editable base address for a local preset (e.g. `http://127.0.0.1:11434`). */
+export function presetBaseAddress(endpoints: ProviderEndpoints): string {
+  const shared = sharedEndpointsBaseAddress(endpoints)
+  if (shared) return shared
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const value = endpoints[proto]?.trim()
+    if (!value) continue
+    const clean = value.replace(/\/+$/, '')
+    if (proto === 'chat' || proto === 'responses') {
+      return clean.replace(/\/v\d+(?:beta\d*)?$/i, '')
+    }
+    return clean
+  }
+  return ''
+}
+
+/**
+ * Rewrites per-protocol endpoints when the user edits their shared base address (host/port),
+ * preserving each protocol's relative suffix (e.g. `/v1` on chat/responses, `/anthropic` or empty
+ * on anthropic). Returns empty strings for configured protocols when `rawBaseUrl` is cleared so
+ * callers don't silently fall back to preset defaults.
+ */
+export function rewritePresetEndpointsBaseUrl(
+  presetEndpoints: ProviderEndpoints,
+  rawBaseUrl: string,
+): ProviderEndpoints {
+  const trimmed = rawBaseUrl.trim()
+  if (!trimmed) {
+    const cleared: ProviderEndpoints = {}
+    for (const proto of PROVIDER_PROTOCOLS) {
+      if (presetEndpoints[proto]) cleared[proto] = ''
+    }
+    return cleared
+  }
+
+  const clean = trimmed
+    .replace(/\/+$/, '')
+    .replace(/\/v1\/(?:messages|chat\/completions|responses|models)$/i, '/v1')
+    .replace(/\/(?:messages|chat\/completions|responses|models)$/i, '')
+    .replace(/\/+$/, '')
+
+  const origBase = presetBaseAddress(presetEndpoints)
+  const origEndsWithV1 = /\/v1$/i.test(origBase)
+  const out: ProviderEndpoints = {}
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const orig = presetEndpoints[proto]?.trim()
+    if (!orig) continue
+    let suffix = ''
+    if (origBase && orig.startsWith(origBase)) {
+      suffix = orig.slice(origBase.length).replace(/\/+$/, '')
+    } else {
+      try {
+        suffix = new URL(orig).pathname.replace(/\/+$/, '')
+      } catch {
+        // Keep empty suffix for malformed URLs.
+      }
+    }
+    if (!suffix) {
+      out[proto] =
+        !origEndsWithV1 && /\/v1$/i.test(clean) && clean.length > 3
+          ? clean.replace(/\/v1$/i, '')
+          : clean
+    } else if (clean.toLowerCase().endsWith(suffix.toLowerCase())) {
+      out[proto] = clean
+    } else if (!origEndsWithV1 && !/^\/v\d+/i.test(suffix) && /\/v1$/i.test(clean)) {
+      out[proto] = `${clean.replace(/\/v1$/i, '')}${suffix}`
+    } else {
+      out[proto] = `${clean}${suffix}`
+    }
+  }
+  return out
+}

@@ -1,0 +1,107 @@
+{
+  "about": {
+    "basedOn": "Modified from <kettu>Kettu</kettu> since December 15, 2026 · <license>AGPL-3.0</license>"
+  },
+  "providers": {
+    "sponsored": {
+      "name": "Show sponsored providers",
+      "description": "When off, sponsored providers aren’t listed when you add a provider. Ones you’ve added stay.",
+      "keywords": "sponsored sponsor partner partners promoted ad ads hide preset catalog yuyu",
+      "linkHidden": "Sponsored providers are turned off in Settings › Model providers. Turn on “Show sponsored providers” to add this one."
+    }
+  },
+  "pair": {
+    "ask": {
+      "code": {
+        "title": "Find a computer with this code?",
+        "body": "The code goes to the Yuyu Code account service to look up the address. You will be asked again before pairing.",
+        "agree": "Look it up"
+      },
+      "link": {
+        "title": "Pair with this computer?",
+        "titleMany": "Pair with these {{count}} computers?",
+        "body": "Pair only with your own computers. If you did not start this, choose Cancel.",
+        "agree": "Pair"
+      },
+      "relay": {
+        "title": "Update this computer’s relay?",
+        "body": "Yuyu Code will reach it at this link’s addresses and relay. It stays paired. If you did not start this, choose Cancel.",
+        "agree": "Update"
+      },
+      "ssh": {
+        "title": "Add this computer over SSH?",
+        "titleMany": "Add these {{count}} computers over SSH?",
+        "body": "Yuyu Code logs in with your SSH setup and installs itself there, or updates an older version. If you did not start this, choose Cancel.",
+        "agree": "Add"
+      },
+      "again": {
+        "title": "Let this computer sign in again?",
+        "removed": "You removed this computer from your account, so you are asked once more.",
+        "expired": "The last request expired, so you are asked once more.",
+        "effect": "If you choose Allow, it signs in to your account again.",
+        "paired": "It is already paired with this computer. This only signs it in again.",
+        "agree": "Allow"
+      },
+      "compareKey": "The pairing window on that computer shows the same fingerprint, so you can compare them.",
+      "signsIn": "A computer that is not signed in yet signs in to this account."
+    },
+    "facts": {
+      "computer": "Computer",
+      "system": "System",
+      "address": "Address",
+      "relay": "Relay",
+      "fingerprint": "Key fingerprint",
+      "account": "Account",
+      "none": "None",
+      "unverified": "Not verified",
+      "verified": "Verified",
+      "more": "{{count}} more",
+      "fewer": "Show less"
+    },
+    "looking": {
+      "title": "Looking up the address…",
+      "body": "Once it is found, you will be asked again."
+    },
+    "connecting": {
+      "title": "Connecting…",
+      "body": "Once connected, that computer asks whether to add this one."
+    },
+    "compare": {
+      "title": "Compare these 6 digits",
+      "body": "If that computer shows the same digits, choose Add there. If not, cancel.",
+      "noCode": "Connected. Choose Add on that computer.",
+      "waiting": "Waiting for Add on that computer"
+    },
+    "signingIn": {
+      "title": "Signing in again…",
+      "body": "That computer is signing in to your account."
+    },
+    "expired": {
+      "title": "That took too long",
+      "body": "Nobody confirmed within {{seconds}} seconds, so this was canceled. Start again to go on.",
+      "again": "Start again"
+    },
+    "failed": {
+      "title": "Not paired",
+      "relayTitle": "Relay not updated",
+      "again": "Try again",
+      "unreachable": "Could not reach this computer. Check that it is on, then try again.",
+      "lookup": "Could not reach the account service, so no address was found. Check your network, then try again.",
+      "conflict": "Your account already has this computer under another sign-in. Sign the old one out on your account’s devices page, then add it again.",
+      "request_revoked": "You removed this computer from your account, so it was not signed in again. To bring it back, add it on its own and choose Allow.",
+      "save_failed": "That computer agreed, but this one could not save it. Check that the disk is not full, then add it again.",
+      "unconfirmed": "That computer did not answer. It may be signed in to your account already, and may still let this computer in.",
+      "checkAccount": "Look for it on your account’s devices page, and sign it out there if you do not want it.",
+      "checkThere": "On that computer, run <code>yuyu devices</code> to look for this one, and <code>yuyu devices remove</code> to remove it.",
+      "short": {
+        "conflict": "Your account has an older sign-in of it",
+        "request_revoked": "You removed it from your account",
+        "save_failed": "This computer could not save it",
+        "unconfirmed": "It did not answer, and may be signed in"
+      }
+    },
+    "window": {
+      "compareKey": "Your phone or other computer shows the same fingerprint, so you can compare them."
+    }
+  }
+}

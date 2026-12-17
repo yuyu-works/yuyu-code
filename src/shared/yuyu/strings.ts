@@ -1,0 +1,389 @@
+// Upstream's text that Yuyu Code says otherwise, beyond Kettu's name, which brandText swaps: the
+// fox, Kettu's picture, where the fish is now, and the orange named after it, the app icon picker
+// Yuyu Code leaves out, the community, a QQ group where Kettu had a WeChat one, where the browser
+// extension's updates come from, the relay version webhooks need, which every yuyu-relay has, and
+// the Kettu version a plugin asks for, which is not Yuyu Code's own. By language, catalog namespace
+// and key path.
+// A test checks that upstream still has every key, so a key a sync renames or drops shows rather
+// than leaving its text behind.
+
+import {
+  ACCOUNT_POINTS,
+  BETA_VERIFICATION,
+  CLOUD_SHARING,
+  CLOUD_SYNC,
+  HOSTED_WEB_APP,
+  PAID_PLANS,
+  PRO_RELAY,
+} from './features'
+import names from './monster-names.json'
+
+function monsterLabels(locale: 'en' | 'zh') {
+  return Object.fromEntries(
+    Object.entries(names).flatMap(([preset, name]) => [
+      [`avatar.presets.${preset}`, name[locale]],
+      [`avatar.shortPresets.${preset}`, name[locale]],
+    ]),
+  )
+}
+
+export const DEVICE_LIMIT_MESSAGE = {
+  en: 'This account has reached its device limit. Remove an unused device and try again.',
+  zh: '这个账号的设备数已达上限。请移除一台不用的设备，然后重试。',
+}
+
+type Strings = Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, string>>>>>>
+
+export const YUYU_STRINGS: Strings = {
+  en: {
+    // Upstream has a quality and a sponsor relay pool, where we have one official relay.
+    hosts: {
+      'devices.mainRelayRestricted':
+        'The official relay does not carry device video. Connect directly, via VPN or through a self-hosted relay.',
+      'remoteDesktop.mainRelayRestricted':
+        'The official relay does not carry Remote Desktop video. Connect directly, via VPN or through a self-hosted relay.',
+      'remoteDesktop.officialRelayRestricted':
+        'The official relay does not carry Remote Desktop video. Use P2P, a direct LAN/VPN connection, or a self-hosted yuyu-relay.',
+    },
+    session: {
+      ...(!CLOUD_SYNC && {
+        'marketPublish.description.delete':
+          'This private listing and its uploaded files will be permanently deleted.',
+      }),
+      'computerPane.remoteRelayBlocked':
+        'The official relay does not carry live video. Connect over LAN/VPN, P2P, or your own relay to watch {{host}} live.',
+    },
+    remoteDesktop: PRO_RELAY
+      ? {}
+      : {
+          'hub.hosts.p2pHint':
+            'The official relay does not carry video; connecting tries P2P first',
+          'viewer.p2p.restrictedSummary':
+            'The free official relay does not carry Remote Desktop video. Use a direct connection, P2P, or a self-hosted relay.',
+          'viewer.p2p.guidanceOwnRelay':
+            'Enable a self-hosted relay to stream Remote Desktop across networks.',
+        },
+    onboarding: HOSTED_WEB_APP
+      ? {}
+      : {
+          'signIn.doneLead':
+            'Yuyu Code cloud is on. You can now pair your phone with this computer.',
+        },
+    bots: {
+      ...monsterLabels('en'),
+      'avatar.subtitle': 'Choose a geometric monster, a monogram, or a custom square image',
+      'avatar.tabPresets': 'Monsters',
+      'manage.webhookSignInHint':
+        "Webhook calls reach this computer through Yuyu Code's servers or your self-hosted relay with webhooks on.",
+      'manage.webhookRelayUpgradeHint':
+        'Your self-hosted relay does not advertise webhook support. Update yuyu-relay and serve it on an HTTPS domain (or set KETTU_RELAY_WEBHOOKS=on).',
+    },
+    host: {
+      'plugins.kettuVersion':
+        'it needs Kettu {{range}}, and this app is built on Kettu {{version}}.',
+      ...(!CLOUD_SYNC && {
+        'marketPublish.failure.storage_full': 'There is not enough space for this private listing.',
+      }),
+    },
+    main: {
+      ...(!CLOUD_SYNC && {
+        'market.failure.storageFull': 'There is not enough space for this listing.',
+        'market.failure.storageFullUsed':
+          'There is not enough space for this listing ({{used}} of {{limit}} used).',
+      }),
+    },
+    marketplace: {
+      'redesign.smartAdd.devHint': 'Reload it from Installed after each change',
+      ...(!CLOUD_SYNC && {
+        'published.dialogs.details.hint.private':
+          'Only available on computers signed in to your account.',
+        'builtin.marketTools.marketplace_delete':
+          'Permanently deletes one of your private listings.',
+        'redesign.signedOut.card2Body':
+          'Only you can see your private listings on computers signed in to your account.',
+      }),
+      'redesign.listing.visUnlistedDesc':
+        'Hidden from the directory and search. Only you and people who already installed it can open, use and update it.',
+      'redesign.you.anyoneWithLink': 'Only you and people who already installed it',
+    },
+    artifacts: CLOUD_SHARING
+      ? {}
+      : {
+          'share.unpublished': 'Publish a public link with your Cloudflare account.',
+          'history.publishedHere': 'Published on Cloudflare',
+          'viewer.previewOnly.published': 'Open the page published on Cloudflare in a new tab.',
+          'viewer.previewOnly.unpublished':
+            'Publish the page on Cloudflare to open it in a new tab.',
+        },
+    updates: {
+      'browserExtension.dialog.sourceMetaMirror':
+        'Downloads from yuyu-code-download.anzhiyu.com, checked with SHA-256.',
+      ...(!ACCOUNT_POINTS && {
+        'beta.signedOutDesc': 'Sign in to give feedback on this build.',
+        'beta.attachLogsLabel': 'Attach diagnostic logs to the problem report',
+        'beta.wellBlockedMetaPlain': 'Feedback received.',
+        'beta.cardReportNote': 'Include diagnostic logs with your feedback.',
+      }),
+    },
+    settings: {
+      ...(!CLOUD_SYNC && {
+        'pages.account': 'Your Yuyu Code account, devices and cloud services.',
+        'account.plan.description':
+          'Your plan determines how many devices can be signed in at once.',
+        'memory.providers.syncBoundaryNote': 'Managed by {{provider}}.',
+        'memory.providers.syncBoundaryShort': 'Managed by {{provider}}.',
+        'roles.custom.description': 'Stored locally as Markdown files in marketplace/roles/*.md.',
+      }),
+      ...(CLOUD_SHARING &&
+        !HOSTED_WEB_APP && {
+          'general.cloud.note':
+            'A free Yuyu Code account includes the relay, iPhone notifications, page sharing and problem reports.',
+          'general.cloud.keywords':
+            'cloud sign in relay notifications sharing publish reports local self-hosted offline',
+        }),
+      ...(!CLOUD_SHARING && {
+        'general.cloud.note':
+          'A free Yuyu Code account lets you use the relay, receive iPhone notifications and send problem reports.',
+        'general.cloud.keywords':
+          'cloud sign in relay notifications reports local self-hosted offline',
+        'account.note':
+          'Sign in to use the relay and send problem reports. Sessions, agents and local network access work without an account.',
+        'account.storage.description': 'Cloud storage used by this account.',
+        'account.storage.keywords': 'cloud storage quota',
+        'pages.sharing': 'Publish artifacts using your Cloudflare account.',
+      }),
+      ...(!BETA_VERIFICATION && {
+        'about.channel.description':
+          'Try new features early. The update channel applies only to this computer.',
+      }),
+      ...(!(BETA_VERIFICATION && ACCOUNT_POINTS) && {
+        'about.channel.keywords': 'release channel stable beta preview prerelease updates testing',
+      }),
+      ...(!PAID_PLANS && {
+        'hosts.add.device_limit': DEVICE_LIMIT_MESSAGE.en,
+        'account.failures.device-limit': DEVICE_LIMIT_MESSAGE.en,
+        'account.plan.keywords': 'plan free limit',
+      }),
+      ...(CLOUD_SYNC &&
+        !PAID_PLANS && {
+          'sync.backend.description':
+            'Use the free encrypted cloud vault (1 GB), a self-hosted relay or a storage plugin.',
+          'sync.backend.storageDesc': 'Free accounts include 1 GB of encrypted cloud storage.',
+          'sync.free.proDesc':
+            'Sign in for free encrypted cloud sync (1 GB), or use a self-hosted relay or storage plugin.',
+          'sync.free.signedOutDesc':
+            'Free accounts include end-to-end encrypted sync (1 GB). In local mode, use a self-hosted relay or storage plugin.',
+        }),
+      // The main relay belongs to the upstream "community" tier. "official" is the Pro tier.
+      'hosts.via.officialRelay': 'Official relay',
+      'hosts.page.channelOfficialPro': 'Dedicated relay',
+      'hosts.relayNodes.keywords': 'relay node region speed latency test auto official routing',
+      'remote.relay.keywords':
+        'relay cloud anywhere internet region node latency speed account yuyu official self-hosted own server access key',
+      'remote.relay.combo.officialProNote': 'Carries Remote Desktop when there is no direct path',
+      'hosts.via.officialAt': 'Dedicated relay · {{region}}',
+      'hosts.via.officialShort': 'Pro · {{region}}',
+      'hosts.relayNodes.officialGroupLabel': 'Dedicated relay',
+      'hosts.via.communityRelay': 'Official relay',
+      'hosts.via.communityAt': 'Official relay · {{region}}',
+      'hosts.via.communityShort': 'Official relay · {{region}}',
+      'hosts.relayNodes.communityGroupLabel': 'Official relay',
+      'hosts.page.channelCommunity': 'Official relay',
+      'hosts.page.rdPath.directOnlySkipCommunity':
+        'Direct / P2P only. The free official relay does not carry video.',
+      'hosts.page.rdPath.withFallbackSkipCommunity':
+        'Direct / P2P first → {{relays}} (skips the free official relay)',
+      'remote.relay.comboDescription':
+        'Combine official and self-hosted relays. Drag to set the failover order.',
+      'remote.relay.comboDescription_web': 'Combine official and self-hosted relays on {{host}}.',
+      'remote.relay.combo.rdSkipsCommunity': '(skips the free official relay)',
+      'remote.relay.combo.officialName': 'Dedicated relay',
+      'remote.relay.combo.officialShort': 'Pro relay',
+      'remote.relay.combo.officialSignedOut':
+        'Sign in with a Pro account to use the dedicated relay.',
+      'remote.relay.combo.communityName': 'Official relay',
+      'remote.relay.combo.communityShort': 'Official relay',
+      'remote.relay.combo.communityDesc': 'Relays sessions, excluding Remote Desktop video.',
+      'remote.relay.combo.communitySignedOut': 'Sign in to Yuyu Code to use the official relay.',
+      'remote.relay.combo.communityBadge': 'Free',
+      'appearance.trayIcon.descriptionMac':
+        'Shown in the macOS menu bar. Follows the wallpaper by default, or switch to the colored fish or a custom color.',
+      'appearance.trayIcon.keywords':
+        'menu bar tray notification area icon color tint monochrome white black orange fish follow app icon',
+      'appearance.trayIcon.options.brand': 'Colored fish',
+      'appearance.trayIcon.subtitles.app-icon': 'Same as the app icon',
+      'appearance.trayIcon.swatches.fox': 'Orange',
+      'appearance.trayIcon.contrast.suggestFox': 'Use orange',
+      'appearance.fonts.preview.prose': 'The quick fish 2026 — 回复正文与 English 123 混排效果。',
+      'about.wechat.name': 'QQ group',
+      'about.wechat.keywords': 'qq group chat community qr code contact',
+    },
+  },
+  'zh-CN': {
+    hosts: {
+      'devices.mainRelayRestricted': '官方中继不传输设备画面。请使用局域网直连、VPN 或自建中继。',
+      'remoteDesktop.mainRelayRestricted':
+        '官方中继不传输远程桌面画面。请使用局域网直连、VPN 或自建中继。',
+      'remoteDesktop.officialRelayRestricted':
+        '官方中继不传输远程桌面画面。请改用 P2P、局域网/VPN 直连或自建 yuyu-relay。',
+    },
+    session: {
+      ...(!CLOUD_SYNC && {
+        'marketPublish.description.delete': '这个私有条目及其上传的文件会被永久删除。',
+      }),
+      'computerPane.remoteRelayBlocked':
+        '官方中继不传输实时画面。请通过局域网/VPN、P2P 或自建中继实时旁观 {{host}}。',
+    },
+    remoteDesktop: PRO_RELAY
+      ? {}
+      : {
+          'hub.hosts.p2pHint': '官方中继不传输远程画面，连接时会自动尝试 P2P 直连',
+          'viewer.p2p.restrictedSummary':
+            '免费官方中继不传输远程桌面画面。请使用直连、P2P 或自建中继。',
+          'viewer.p2p.guidanceOwnRelay': '启用自建中继即可跨网传输远程桌面画面。',
+        },
+    host: {
+      'plugins.kettuVersion': '它需要 Kettu {{range}}，这个应用基于 Kettu {{version}}。',
+      ...(!CLOUD_SYNC && {
+        'marketPublish.failure.storage_full': '空间不足，无法发布这个私有条目。',
+      }),
+    },
+    main: {
+      ...(!CLOUD_SYNC && {
+        'market.failure.storageFull': '空间不足，无法发布这个条目。',
+        'market.failure.storageFullUsed':
+          '空间不足，无法发布这个条目（已用 {{used}}，上限 {{limit}}）。',
+      }),
+    },
+    marketplace: {
+      ...(!CLOUD_SYNC && {
+        'published.dialogs.details.hint.private': '仅登录你账号的电脑可用。',
+        'builtin.marketTools.marketplace_delete': '永久删除你的一项私有作品。',
+        'redesign.signedOut.card2Body': '私有作品仅你自己可见，登录账号后即可在其他电脑上使用。',
+      }),
+      'nativePlugins.remoteDesktop.permissionsCardDesc':
+        '请在系统设置中为“Yuyu Code Remote Desktop”开启屏幕录制和辅助功能，以便共享屏幕并接收键鼠操作。',
+      'redesign.smartAdd.devHint': '修改代码后可在已安装页一键重载',
+      'redesign.listing.visUnlistedDesc':
+        '不在市场目录和搜索中展示。只有你和装过的人能打开、使用和更新。',
+      'redesign.you.anyoneWithLink': '仅你和装过的人可见',
+    },
+    onboarding: HOSTED_WEB_APP
+      ? {}
+      : { 'signIn.doneLead': '这台电脑已开启鱼鱼 Code 云服务，随时可以配对手机。' },
+    bots: {
+      ...monsterLabels('zh'),
+      'avatar.subtitle': '选择 12 个几何小怪之一、双色字标或自定义图片',
+      'avatar.tabPresets': '几何小怪',
+      'manage.webhookSignInHint':
+        'Webhook 调用经鱼鱼 Code 官方中继或开启了 Webhook 的自建中继转到本机。',
+      'manage.webhookRelayUpgradeHint':
+        '当前自建中继未开启 Webhook 能力。请更新 yuyu-relay 并使用 HTTPS 域名模式（或设置 KETTU_RELAY_WEBHOOKS=on）。',
+    },
+    artifacts: CLOUD_SHARING
+      ? {}
+      : {
+          'share.unpublished': '用自己的 Cloudflare 账号发布公开链接。',
+          'history.publishedHere': '此版本已发布到 Cloudflare',
+          'viewer.previewOnly.published': '在新标签页中打开发布到 Cloudflare 的页面。',
+          'viewer.previewOnly.unpublished': '将页面发布到 Cloudflare 后，即可在新标签页中打开。',
+        },
+    updates: {
+      'browserExtension.dialog.sourceMetaMirror':
+        '从 yuyu-code-download.anzhiyu.com 下载，保存前校验 SHA-256。',
+      ...(!ACCOUNT_POINTS && {
+        'beta.signedOutDesc': '登录后可反馈这个版本的使用情况。',
+        'beta.attachLogsLabel': '在问题报告中附上诊断日志',
+        'beta.wellBlockedMetaPlain': '已收到反馈。',
+        'beta.cardReportNote': '提交反馈时会附上诊断日志。',
+      }),
+    },
+    settings: {
+      ...(!CLOUD_SYNC && {
+        'pages.account': '管理鱼鱼 Code 账号、登录设备和云服务。',
+        'account.plan.description': '档位决定可同时登录的设备数量。',
+        'memory.providers.syncBoundaryNote': '由 {{provider}} 托管。',
+        'memory.providers.syncBoundaryShort': '由 {{provider}} 托管。',
+        'roles.custom.description': '以 Markdown 文件保存在本机 marketplace/roles/*.md 中。',
+      }),
+      ...(CLOUD_SHARING &&
+        !HOSTED_WEB_APP && {
+          'general.cloud.note':
+            '免费登录鱼鱼 Code 后，可使用中继、接收 iPhone 通知、分享页面和提交问题报告。',
+          'general.cloud.keywords':
+            '云服务 账号 登录 中继 推送 通知 分享 发布 问题报告 本地 自建 离线',
+        }),
+      ...(!CLOUD_SHARING && {
+        'general.cloud.note':
+          '免费登录鱼鱼 Code 后，即可使用中继、接收 iPhone 通知和提交问题报告。',
+        'general.cloud.keywords': '云服务 账号 登录 中继 推送 通知 问题报告 本地 自建 离线',
+        'account.note': '登录后可使用中继和提交问题报告。会话、智能体和局域网访问无需登录。',
+        'account.storage.description': '此账号已使用的云存储空间。',
+        'account.storage.keywords': '云存储 空间 容量',
+        'pages.sharing': '用自己的 Cloudflare 账号发布产物。',
+      }),
+      ...(!BETA_VERIFICATION && {
+        'about.channel.description': '提前体验新功能。更新通道仅对本机生效。',
+      }),
+      ...(!(BETA_VERIFICATION && ACCOUNT_POINTS) && {
+        'about.channel.keywords':
+          '更新通道 正式更新 测试更新 测试版 beta stable channel preview prerelease',
+      }),
+      ...(!PAID_PLANS && {
+        'hosts.add.device_limit': DEVICE_LIMIT_MESSAGE.zh,
+        'account.failures.device-limit': DEVICE_LIMIT_MESSAGE.zh,
+        'account.plan.keywords': '档位 套餐 免费 上限',
+      }),
+      'hosts.via.officialRelay': '官方中继',
+      'hosts.page.channelOfficialPro': '专属中继',
+      'hosts.relayNodes.keywords':
+        '中继 节点 区域 延迟 测速 自动 官方 路由 relay node region latency official',
+      'remote.relay.keywords':
+        '中继 云 远程 任何地方 区域 节点 延迟 测速 账号 官方 自建 自己的中继 服务器 访问密钥 relay official',
+      'remote.relay.combo.officialProNote': '无法直连时可转发远程桌面画面',
+      ...(CLOUD_SYNC &&
+        !PAID_PLANS && {
+          'sync.backend.description': '可使用免费的加密云库（1 GB）、自建中继或存储插件。',
+          'sync.backend.storageDesc': '免费账号包含 1 GB 加密云存储空间。',
+          'sync.free.proDesc': '登录即可免费启用加密云同步（1 GB），也可使用自建中继或存储插件。',
+          'sync.free.signedOutDesc':
+            '免费账号可使用端到端加密云同步（1 GB）。本地模式下可使用自建中继或存储插件。',
+        }),
+      'hosts.via.officialAt': '专属中继 · {{region}}',
+      'hosts.via.officialShort': 'Pro · {{region}}',
+      'hosts.relayNodes.officialGroupLabel': '专属中继节点',
+      'hosts.via.communityRelay': '官方中继',
+      'hosts.via.communityAt': '官方中继 · {{region}}',
+      'hosts.via.communityShort': '官方中继 · {{region}}',
+      'hosts.relayNodes.communityGroupLabel': '官方中继节点',
+      'hosts.page.channelCommunity': '官方中继',
+      'hosts.page.rdPath.directOnlySkipCommunity': '仅直连 / P2P（免费官方中继不传输视频）。',
+      'hosts.page.rdPath.withFallbackSkipCommunity':
+        '直连 / P2P 优先 → {{relays}}（跳过免费官方中继）',
+      'remote.relay.comboDescription':
+        '可组合使用官方中继和自建中继，拖动或上下移动即可设置故障切换顺序。',
+      'remote.relay.comboDescription_web': '在 {{host}} 上组合使用官方中继和自建中继。',
+      'remote.relay.combo.rdSkipsCommunity': '（跳过免费官方中继）',
+      'remote.relay.combo.officialName': '专属中继',
+      'remote.relay.combo.officialShort': 'Pro 中继',
+      'remote.relay.combo.officialSignedOut': '登录 Pro 账号后即可启用专属中继。',
+      'remote.relay.combo.communityName': '官方中继',
+      'remote.relay.combo.communityShort': '官方中继',
+      'remote.relay.combo.communityDesc': '转发会话，不传输远程桌面画面。',
+      'remote.relay.combo.communitySignedOut': '登录鱼鱼 Code 账号后即可使用官方中继。',
+      'remote.relay.combo.communityBadge': '免费',
+      'appearance.trayIcon.descriptionMac':
+        '显示在系统顶部菜单栏。默认由系统随壁纸着色，也可切换彩色鱼鱼或自定义颜色。',
+      'appearance.trayIcon.keywords':
+        '菜单栏 托盘 通知区域 图标 颜色 调色 换色 单色 纯白 纯黑 彩色鱼鱼 跟随应用图标 menu bar tray icon color',
+      'appearance.trayIcon.options.brand': '彩色鱼鱼',
+      'appearance.trayIcon.subtitles.app-icon': '和应用图标一样',
+      'appearance.trayIcon.swatches.fox': '橙色',
+      'appearance.trayIcon.contrast.suggestFox': '改用橙色',
+      'appearance.appIcon.options.origami-orange': '折纸白鱼',
+      'appearance.fonts.preview.prose': 'The quick fish 2026 — 回复正文与 English 123 混排效果。',
+      'about.wechat.name': 'QQ 群',
+      'about.wechat.keywords': 'QQ QQ群 群聊 社区 交流 二维码 qq group community',
+    },
+  },
+}

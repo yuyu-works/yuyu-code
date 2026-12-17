@@ -1,0 +1,107 @@
+{
+  "about": {
+    "basedOn": "自 2026 年 12 月 15 日起基于 <kettu>Kettu</kettu> 修改 · <license>AGPL-3.0</license>"
+  },
+  "providers": {
+    "sponsored": {
+      "name": "显示赞助的服务商",
+      "description": "关掉后，添加服务商时不再列出赞助的服务商；已经添加的不受影响。",
+      "keywords": "赞助 赞助商 合作伙伴 推广 广告 隐藏 预设 服务商 模型 API 鱼鱼 sponsored partner",
+      "linkHidden": "赞助的服务商已在「设置 › 模型 API」里关闭，打开「显示赞助的服务商」后即可添加。"
+    }
+  },
+  "pair": {
+    "ask": {
+      "code": {
+        "title": "用这个配对码找电脑？",
+        "body": "配对码会发给鱼鱼 Code 账号服务查地址。配对前还会让你再确认一次。",
+        "agree": "联网查询"
+      },
+      "link": {
+        "title": "和这台电脑配对？",
+        "titleMany": "和这 {{count}} 台电脑配对？",
+        "body": "只和自己的电脑配对。不是你发起的，就点取消。",
+        "agree": "配对"
+      },
+      "relay": {
+        "title": "更新这台电脑的中继？",
+        "body": "以后会用这条链接里的地址和中继连它，不用重新配对。不是你发起的，就点取消。",
+        "agree": "更新"
+      },
+      "ssh": {
+        "title": "用 SSH 添加这台电脑？",
+        "titleMany": "用 SSH 添加这 {{count}} 台电脑？",
+        "body": "会用你的 SSH 登录进去，没装鱼鱼 Code 就装上，旧了就更新。不是你发起的，就点取消。",
+        "agree": "添加"
+      },
+      "again": {
+        "title": "让这台电脑重新登录？",
+        "removed": "你在账号里移除过这台电脑，所以再问你一次。",
+        "expired": "上次的申请过期了，所以再问你一次。",
+        "effect": "点「同意」，它会重新登录你的账号。",
+        "paired": "它和这台电脑早就配过对，这次只是重新登录账号。",
+        "agree": "同意"
+      },
+      "compareKey": "那台电脑的配对窗口里有同一串指纹，可以对一下。",
+      "signsIn": "没登录账号的电脑，会登录这个账号。"
+    },
+    "facts": {
+      "computer": "电脑",
+      "system": "系统",
+      "address": "地址",
+      "relay": "中继",
+      "fingerprint": "密钥指纹",
+      "account": "登录账号",
+      "none": "无",
+      "unverified": "未核实",
+      "verified": "已核实",
+      "more": "还有 {{count}} 个",
+      "fewer": "收起"
+    },
+    "looking": {
+      "title": "正在查地址…",
+      "body": "查到以后，会让你再确认一次。"
+    },
+    "connecting": {
+      "title": "正在连接…",
+      "body": "连上以后，那台电脑上会弹出确认窗口。"
+    },
+    "compare": {
+      "title": "核对这 6 位数字",
+      "body": "和那台电脑上的数字一样，就在那台电脑上点「添加」。不一样就取消。",
+      "noCode": "连上了。去那台电脑上点「添加」。",
+      "waiting": "正在等那台电脑点「添加」"
+    },
+    "signingIn": {
+      "title": "正在重新登录…",
+      "body": "正在让那台电脑登录你的账号。"
+    },
+    "expired": {
+      "title": "等太久了",
+      "body": "{{seconds}} 秒没确认，这次就取消了。想继续就重新开始。",
+      "again": "重新开始"
+    },
+    "failed": {
+      "title": "没配上",
+      "relayTitle": "中继没更新",
+      "again": "再试一次",
+      "unreachable": "连不上这台电脑。看看它是不是开着，再试一次。",
+      "lookup": "没连上账号服务，没查到地址。看看网络，再试一次。",
+      "conflict": "你的账号里已经有这台电脑，是用别的方式登录的。在账号的设备页登出旧的那条，再添加一次。",
+      "request_revoked": "你在账号里移除过这台电脑，所以没让它重新登录。要加回来，就单独添加它，再点「同意」。",
+      "save_failed": "那台电脑同意了，但这台电脑没存下来。看看磁盘是不是满了，再添加一次。",
+      "unconfirmed": "没等到那台电脑的回话。它可能已经登录了你的账号，也可能还留着这台电脑的授权。",
+      "checkAccount": "到账号的设备页看看有没有它，不想要就在那里登出。",
+      "checkThere": "在那台电脑上运行 <code>yuyu devices</code> 看看有没有这台电脑，用 <code>yuyu devices remove</code> 移除。",
+      "short": {
+        "conflict": "账号里有它的旧登录，对不上",
+        "request_revoked": "你在账号里移除过它",
+        "save_failed": "这台电脑没存下来",
+        "unconfirmed": "没等到它回话，可能已经登录了账号"
+      }
+    },
+    "window": {
+      "compareKey": "手机或另一台电脑上会显示同一串指纹，可以对一下。"
+    }
+  }
+}

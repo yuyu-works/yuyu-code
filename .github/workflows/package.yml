@@ -1,0 +1,152 @@
+name: Package
+
+# Start a run by hand to build one desktop installer from the selected ref. Download
+# the installer and SHA256SUMS from the run's artifacts within one day. These builds
+# use no release credentials, have no notarization and are never published.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Package to build
+        type: choice
+        required: true
+        options:
+          - mac-arm64
+          - mac-x64
+          - win-x64
+          - win-arm64
+          - linux-x64
+          - linux-arm64
+      updates:
+        description: Mac update mode (off for private previews, install for releases)
+        type: choice
+        required: true
+        default: default
+        options:
+          - default
+          - 'off'
+          - install
+
+run-name: Package ${{ inputs.target }} from ${{ github.ref_name }}
+
+permissions:
+  contents: read
+
+# A newer run of the same target and branch replaces one still building.
+concurrency:
+  group: package-${{ github.ref }}-${{ inputs.target }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: ${{ inputs.target }}
+    # Build native dependencies and helpers on the selected platform and architecture.
+    runs-on: >-
+      ${{ fromJSON('{"mac-arm64": "macos-latest", "mac-x64": "macos-15-intel",
+      "win-x64": "windows-latest", "win-arm64": "windows-11-arm",
+      "linux-x64": "ubuntu-24.04", "linux-arm64": "ubuntu-24.04-arm"}')[inputs.target] }}
+    # Stop stalled downloads or builds.
+    timeout-minutes: 45
+    steps:
+      - name: Reject Mac-only update options on other targets
+        if: inputs.updates != 'default' && !startsWith(inputs.target, 'mac-')
+        shell: bash
+        run: |
+          echo '::error::Only Mac targets accept off or install. Choose default for Windows or Linux.'
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Computer use's driver for the runner's own platform and architecture, before the build
+      # lists its license in the notices.
+      - name: Fetch Cua Driver
+        run: node tools/install/cua-driver.mjs
+      # CI checks types separately. Build the files as committed on the selected ref.
+      - run: pnpm build:only
+        if: inputs.updates == 'default'
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+      - run: pnpm build:only
+        if: inputs.updates != 'default'
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+          MAIN_VITE_UPDATE_MODE: ${{ inputs.updates }}
+      # The Icon Composer app icon compiles only with Xcode 26's actool or later, which the macOS 15
+      # image has but does not select.
+      - name: Select Xcode 26 or later
+        if: runner.os == 'macOS'
+        run: |
+          if [ "$(xcodebuild -version | head -1 | cut -d' ' -f2 | cut -d. -f1)" -lt 26 ]; then
+            sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          fi
+          xcodebuild -version
+      # scrcpy's server for Android, checked by its SHA-256, and the helpers built from native/: the
+      # MCP bridge and the browser extension's native host on every runner with the runner's Rust,
+      # and on macOS the two iOS helpers. The package ships them as the helpers resource.
+      - name: Show the Rust toolchain
+        shell: bash
+        run: cargo --version
+      - name: Fetch and build the device helpers
+        run: node tools/install/device-helpers.mjs
+      # The helper builder can warn and continue. Verify the binaries before packaging.
+      - name: Check the helpers
+        shell: bash
+        run: |
+          exe=''
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          for helper in kettu-mcp-bridge kettu-browser-host; do
+            if [ ! -f "out/helpers/$helper$exe" ]; then
+              echo "::error::The package would ship without $helper$exe"
+              exit 1
+            fi
+          done
+          ls -l out/helpers
+      # electron-builder.yml signs the macOS app ad hoc, with no certificate: macOS reports an
+      # unsigned download as damaged, and Apple silicon runs no unsigned code. Nothing else is
+      # signed, no identity is taken from the keychain, nothing is notarized and nothing is
+      # published. mac-arm64 builds with --mac --arm64, and so on.
+      - name: Package
+        shell: bash
+        run: >-
+          pnpm exec electron-builder "--${PACKAGE_TARGET%-*}" "--${PACKAGE_TARGET#*-}"
+          --publish never
+        env:
+          PACKAGE_TARGET: ${{ inputs.target }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # Only the installer leaves the runner, with its checksum, which the run's summary shows too;
+      # the update files, block maps and unpacked app stay behind.
+      - name: Checksum the installer
+        id: installer
+        shell: bash
+        run: |
+          shopt -s nullglob
+          installers=(dist/*.dmg dist/*-setup.exe dist/*.AppImage)
+          if [ "${#installers[@]}" = 0 ]; then
+            echo '::error::electron-builder wrote no installer into dist/'
+            exit 1
+          fi
+          mkdir package
+          mv "${installers[@]}" package/
+          cd package
+          files=(*)
+          if command -v sha256sum > /dev/null; then
+            sha256sum -- "${files[@]}" > SHA256SUMS
+          else
+            shasum -a 256 -- "${files[@]}" > SHA256SUMS
+          fi
+          printf '```\n%s\n```\n' "$(cat SHA256SUMS)" >> "$GITHUB_STEP_SUMMARY"
+          echo "commit=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+      # Installers are already compressed.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: yuyu-code-${{ inputs.target }}-${{ steps.installer.outputs.commit }}
+          path: package/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error

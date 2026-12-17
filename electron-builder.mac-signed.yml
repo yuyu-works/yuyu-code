@@ -1,0 +1,25 @@
+# For a manual Developer ID build with signing and notarization credentials configured,
+# pass --config electron-builder.mac-signed.yml to electron-builder.
+extends: electron-builder.yml
+mac:
+  # Squirrel.Mac installs updates from the zip.
+  target:
+    - dmg
+    - zip
+  # Names the zip by architecture, as the dmg is; the dmg keeps its own artifactName.
+  # yuyu: no space, as for the dmg in electron-builder.yml
+  artifactName: Yuyu-Code-${version}-${arch}-mac.${ext}
+  # Empty instead of '-': electron-builder signs with the Developer ID Application identity it
+  # imports from CSC_LINK.
+  identity: ''
+  # A certificate that signs nothing fails the build instead of shipping an unsigned app.
+  forceCodeSigning: true
+  # Notarization requires the hardened runtime. build/entitlements.mac.plist lets V8 run under it
+  # and lets commands that agents and the terminal run still ask for the camera, the microphone
+  # and Apple Events, which it would otherwise deny without a prompt.
+  hardenedRuntime: true
+  # Notarizes and staples the app with the credentials in the environment.
+  notarize: true
+dmg:
+  # A Developer ID build opens without asking, so its background has no first-launch lines.
+  background: build/dmg-background-signed.png

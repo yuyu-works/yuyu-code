@@ -1,0 +1,50 @@
+{
+  "fox": {
+    "en": "Orb",
+    "zh": "独眼橘"
+  },
+  "penguin": {
+    "en": "Wobble",
+    "zh": "歪歪团"
+  },
+  "turtle": {
+    "en": "Prickle",
+    "zh": "仙掌"
+  },
+  "bear": {
+    "en": "Giggle Cloud",
+    "zh": "笑云"
+  },
+  "bat": {
+    "en": "Fang",
+    "zh": "小单牙"
+  },
+  "lamb": {
+    "en": "Dozy Peak",
+    "zh": "困困山"
+  },
+  "owl": {
+    "en": "Bloom",
+    "zh": "瞳花"
+  },
+  "snail": {
+    "en": "Peekaboo",
+    "zh": "望望豆"
+  },
+  "elephant": {
+    "en": "Trio",
+    "zh": "三眼砖"
+  },
+  "rabbit": {
+    "en": "Sulky Ears",
+    "zh": "闷闷耳"
+  },
+  "lion": {
+    "en": "Jolt",
+    "zh": "惊惊刺"
+  },
+  "whale": {
+    "en": "Ripple",
+    "zh": "浪尖"
+  }
+}

@@ -1,0 +1,1791 @@
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DAEMON_GRANT_TIMEOUT_MS, type DaemonTarget } from '@shared/host-control'
+import type { Logger } from '../log'
+import type { IdentityCipher } from '../remote-identity'
+import { beginDaemonPairing } from '../daemon-retry'
+import { Account, NotSignedIn } from './index'
+import { AccountApi, type AccountFetch } from './service'
+import {
+  accountFile,
+  readAccount,
+  withAccountRefreshLock,
+  writeAccount,
+  type StoredAccount,
+} from './store'
+
+const flags = vi.hoisted(() => ({ points: false }))
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  get ACCOUNT_POINTS() {
+    return flags.points
+  },
+}))
+
+let writeHook: ((path: string, stored: StoredAccount) => Promise<void>) | null = null
+
+vi.mock('./store', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./store')>()
+  return {
+    ...actual,
+    writeAccount: async (path: string, stored: StoredAccount) => {
+      if (writeHook) await writeHook(path, stored)
+      return actual.writeAccount(path, stored)
+    },
+  }
+})
+
+const silent: Logger = { debug() {}, info() {}, warn() {}, error() {} }
+
+const plainCipher: IdentityCipher = {
+  available: async () => false,
+  encrypt: async (text) => Buffer.from(text),
+  decrypt: async (encrypted) => ({ result: encrypted.toString(), shouldReEncrypt: false }),
+  plainText: () => true,
+}
+
+const json = (body: unknown, status = 200): Response =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+describe('Account refresh locking, retry, persistence, and error handling', () => {
+  let dir: string
+  let file: string
+  let now: number
+  let statuses: ReturnType<Account['status']>[]
+  let accounts: Account[]
+
+  const seedStored = async (refreshToken = 'refresh-1'): Promise<void> => {
+    await writeAccount(file, {
+      profile: { id: 'acct-1', email: 'me@example.com', name: 'Me', avatarUrl: null },
+      subscription: 'active',
+      token: refreshToken,
+      encrypted: false,
+      plainText: true,
+    })
+  }
+
+  const loadAccount = async (
+    fetchMock: AccountFetch,
+    overrides: Partial<Parameters<typeof Account.load>[0]> = {},
+  ): Promise<Account> => {
+    const account = await Account.load({
+      file,
+      api: new AccountApi('https://www.kettu.sh', fetchMock, () => now),
+      cipher: plainCipher,
+      clientInfo: async () => ({
+        kind: 'desktop',
+        name: 'Test',
+        os: 'test',
+        arch: 'x64',
+        version: '1.0.0',
+      }),
+      locale: () => 'en',
+      openBrowser: async () => {},
+      bringToFront: () => {},
+      avatar: async () => null,
+      failureText: () => 'Failed',
+      cloud: () => true,
+      changed: (status) => {
+        statuses.push(status)
+      },
+      log: silent,
+      now: () => now,
+      ...overrides,
+    })
+    accounts.push(account)
+    return account
+  }
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'kettu-refresh-'))
+    file = accountFile(dir)
+    now = 1_700_000_000_000
+    statuses = []
+    accounts = []
+    await seedStored('refresh-1')
+  })
+
+  afterEach(async () => {
+    writeHook = null
+    flags.points = false
+    vi.useRealTimers()
+    for (const account of accounts) account.stop()
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  const upload = {
+    bundle: new Uint8Array(4),
+    description: 'test',
+    version: '1',
+    platform: 'test',
+  }
+
+  it.each(['invalid_token', 'unauthorized'])('retries a report once after %s', async (code) => {
+    let refreshes = 0
+    const attempts: (string | null)[] = []
+    const account = await loadAccount(async (url, init) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        refreshes++
+        return json({
+          access_token: 'access-' + refreshes,
+          refresh_token: 'next-' + refreshes,
+          expires_in: 3600,
+        })
+      }
+      attempts.push(new Headers(init.headers).get('authorization'))
+      return attempts.length === 1 ? json({ error: code }, 401) : json({ id: 'KR-7F3K2Q' })
+    })
+    expect(await account.submitReport(upload)).toEqual({ ok: true, id: 'KR-7F3K2Q' })
+    expect(attempts).toEqual(['Bearer access-1', 'Bearer access-2'])
+    expect(refreshes).toBe(2)
+  })
+
+  it('does not retry a report under a replacement sign-in', async () => {
+    const refused = deferred<Response>()
+    const uploading = deferred()
+    let reports = 0
+    const account = await loadAccount(async (url) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        return json({ access_token: 'access-1', refresh_token: 'next', expires_in: 3600 })
+      }
+      reports++
+      uploading.resolve()
+      return refused.promise
+    })
+    const pending = account.submitReport(upload)
+    await uploading.promise
+    await seedStored('replacement')
+    await account.reload()
+    refused.resolve(json({ error: 'invalid_token' }, 401))
+    expect(await pending).toEqual({ ok: false, reason: 'signed_out' })
+    expect(reports).toBe(1)
+  })
+
+  it('does not retry a rate-limited report', async () => {
+    const fetch = vi.fn<AccountFetch>(async (url) =>
+      new URL(url).pathname === '/api/oauth/token'
+        ? json({ access_token: 'access-1', refresh_token: 'next', expires_in: 3600 })
+        : json({ error: 'rate_limited' }, 429),
+    )
+    const account = await loadAccount(fetch)
+    expect(await account.submitReport(upload)).toEqual({ ok: false, reason: 'rate_limited' })
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('exposes the balance and redemption link only with points, without extra requests', async () => {
+    const requests: string[] = []
+    const account = await loadAccount(async (url) => {
+      const path = new URL(url).pathname
+      requests.push(path)
+      if (path === '/api/oauth/token') {
+        return json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 })
+      }
+      return json({
+        account: { id: 'acct-1', email: 'me@example.com', name: 'Me', avatarUrl: null },
+        subscription: { status: 'active' },
+        points: { balance: 45 },
+      })
+    })
+    expect(await account.check()).toMatchObject({ points: null, pointsUrl: '' })
+    flags.points = true
+    expect(account.status()).toMatchObject({
+      points: 45,
+      pointsUrl: expect.stringContaining('/account/points/'),
+    })
+    expect(requests).toEqual(['/api/oauth/token', '/api/v1/me'])
+  })
+
+  it('deduplicates concurrent refresh callers across check, relayToken, currentToken, clients, and withAccessToken', async () => {
+    const refreshGate = deferred<Response>()
+    const refreshTokensSent: string[] = []
+
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      const path = new URL(url).pathname
+      if (path === '/api/oauth/token') {
+        const params = new URLSearchParams(String(init.body))
+        expect(params.get('grant_type')).toBe('refresh_token')
+        refreshTokensSent.push(params.get('refresh_token') ?? '')
+        return refreshGate.promise
+      }
+      if (path === '/api/v1/me') {
+        return json({
+          account: { id: 'acct-1', email: 'me@example.com', name: 'Me', avatarUrl: null },
+          subscription: { status: 'active' },
+        })
+      }
+      if (path === '/api/v1/relay/token') {
+        return json({ token: 'relay-tok-1', expiresAt: now + 3_600_000 })
+      }
+      if (path === '/api/v1/me/clients') {
+        return json({ clients: [] })
+      }
+      return new Response(null, { status: 200 })
+    })
+
+    const account = await loadAccount(fetchMock)
+
+    const pCheck = account.check()
+    const pCurrent = account.currentToken()
+    const pRelay = account.relayToken()
+    const pClients = account.clients()
+    const pCustom = account.withAccessToken(
+      async (token) => `ok:${token}`,
+      () => false,
+    )
+
+    await vi.waitFor(() => {
+      expect(refreshTokensSent).toHaveLength(1)
+    })
+
+    refreshGate.resolve(
+      json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 }),
+    )
+
+    const [checked, current, relay, clients, custom] = await Promise.all([
+      pCheck,
+      pCurrent,
+      pRelay,
+      pClients,
+      pCustom,
+    ])
+
+    expect(refreshTokensSent).toEqual(['refresh-1'])
+    expect(checked.state).toBe('signed-in')
+    expect(current?.token).toBe('access-2')
+    expect(relay.token).toBe('relay-tok-1')
+    expect(clients).toEqual([])
+    expect(custom).toBe('ok:access-2')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')
+  })
+
+  it('persists the rotated refresh token to disk before releasing the single-flight lock or serving other callers', async () => {
+    const writeGate = deferred<void>()
+    let writeStarted = false
+    writeHook = async (_path, stored) => {
+      if (stored.token === 'refresh-2') {
+        writeStarted = true
+        await writeGate.promise
+      }
+    }
+
+    let refreshCalls = 0
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        refreshCalls++
+        return json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 })
+      }
+      return new Response(null, { status: 200 })
+    })
+
+    const account = await loadAccount(fetchMock)
+    const first = account.currentToken()
+    await vi.waitFor(() => {
+      expect(writeStarted).toBe(true)
+    })
+
+    // While writeAccount is still persisting the rotated refresh token to disk, neither the
+    // first caller nor a second concurrent caller may resolve or read the new access token yet,
+    // and the disk file still holds the previous token until persistence finishes.
+    let secondSettled = false
+    const second = account.currentToken().then((value) => {
+      secondSettled = true
+      return value
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(secondSettled).toBe(false)
+    expect(refreshCalls).toBe(1)
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
+
+    writeGate.resolve()
+    const [r1, r2] = await Promise.all([first, second])
+    expect(r1?.token).toBe('access-2')
+    expect(r2?.token).toBe('access-2')
+    expect(refreshCalls).toBe(1)
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')
+  })
+
+  it('preserves saved credentials on timeout, AbortError, DNS/proxy failure, and 5xx responses', async () => {
+    const transientFailures: Array<() => Promise<Response>> = [
+      async () => {
+        throw Object.assign(new Error('The operation was aborted due to timeout'), {
+          name: 'TimeoutError',
+        })
+      },
+      async () => {
+        throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
+      },
+      async () => {
+        throw new TypeError('fetch failed: ENOTFOUND www.kettu.sh')
+      },
+      async () => json({ error: 'server_error', error_description: 'upstream down' }, 502),
+      async () => new Response('Bad Gateway', { status: 503 }),
+      async () => new Response('Gateway Timeout', { status: 504 }),
+    ]
+
+    for (const fail of transientFailures) {
+      await seedStored('refresh-1')
+      statuses = []
+      const fetchMock = vi.fn<AccountFetch>(async () => fail())
+      const account = await loadAccount(fetchMock, {
+        refreshRetryDelaysMs: [],
+        refreshCooldownMs: [],
+      })
+
+      expect(await account.currentToken()).toBeNull()
+      expect(account.status().state).toBe('signed-in')
+      expect(statuses).toEqual([])
+      expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
+
+      await expect(
+        account.withAccessToken(
+          async () => 'never',
+          () => false,
+        ),
+      ).rejects.toThrow()
+      expect(account.status().state).toBe('signed-in')
+      expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
+    }
+  })
+
+  it('signs out cleanly and clears saved credentials on explicit invalid_grant and account_disabled', async () => {
+    const fetchMock = vi.fn<AccountFetch>(async () =>
+      json(
+        {
+          error: 'invalid_grant',
+          error_description: 'This computer was signed out from the account page.',
+          reason: 'signed_out_from_account_page',
+        },
+        400,
+      ),
+    )
+
+    const account = await loadAccount(fetchMock)
+    expect(await account.currentToken()).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(account.status()).toMatchObject({ state: 'signed-out', reason: 'account-page' })
+    expect(statuses.at(-1)).toMatchObject({ state: 'signed-out', reason: 'account-page' })
+    expect(await readAccount(file, () => {})).toBeNull()
+
+    await expect(
+      account.withAccessToken(
+        async () => 'never',
+        () => false,
+      ),
+    ).rejects.toBeInstanceOf(NotSignedIn)
+
+    // Also verify account_disabled signs out immediately with reason 'disabled'.
+    await seedStored('refresh-1')
+    const disabledFetch = vi.fn<AccountFetch>(async () =>
+      json({ error: 'account_disabled', error_description: 'Account disabled.' }, 403),
+    )
+    const disabledAccount = await loadAccount(disabledFetch)
+    expect(await disabledAccount.currentToken()).toBeNull()
+    expect(disabledFetch).toHaveBeenCalledTimes(1)
+    expect(disabledAccount.status()).toMatchObject({ state: 'signed-out', reason: 'disabled' })
+    expect(await readAccount(file, () => {})).toBeNull()
+  })
+
+  it('recovers via prompt in-window retry after an initial refresh timeout without losing sign-in', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+
+    const firstStarted = deferred<void>()
+    const attemptTimes: number[] = []
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      expect(new URL(url).pathname).toBe('/api/oauth/token')
+      const params = new URLSearchParams(String(init.body))
+      expect(params.get('refresh_token')).toBe('refresh-1')
+      attemptTimes.push(Date.now())
+      if (attemptTimes.length === 1) {
+        firstStarted.resolve()
+        // First request times out after 30s (server already rotated within its 120s grace window).
+        await new Promise((resolve) => setTimeout(resolve, 30_000))
+        throw Object.assign(new Error('The operation was aborted due to timeout'), {
+          name: 'TimeoutError',
+        })
+      }
+      // Second attempt arrives 2s later (at 32s, well inside 120s grace window) and receives the
+      // rotated token idempotently.
+      return json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 })
+    })
+
+    const account = await loadAccount(fetchMock, { now: () => Date.now() })
+    const promise = account.currentToken()
+
+    await firstStarted.promise
+    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    const token = await promise
+    expect(token?.token).toBe('access-2')
+    expect(attemptTimes.map((t) => t - 1_700_000_000_000)).toEqual([0, 32_000])
+    expect(account.status().state).toBe('signed-in')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')
+  })
+
+  it('prevents tight offline retry storms via cooldown and recovers once network returns', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+
+    let offline = true
+    const attemptGates = [deferred<void>(), deferred<void>(), deferred<void>(), deferred<void>()]
+    const fetchMock = vi.fn<AccountFetch>(async () => {
+      attemptGates[fetchMock.mock.calls.length - 1]?.resolve()
+      if (offline) throw new TypeError('fetch failed: ENETUNREACH')
+      return json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 })
+    })
+
+    const account = await loadAccount(fetchMock, { now: () => Date.now() })
+
+    // First round exhausts 1 initial + 3 retries (0s, 2s, 7s, 17s).
+    const first = account.currentToken()
+    await attemptGates[0]!.promise
+    await vi.advanceTimersByTimeAsync(2_000)
+    await attemptGates[1]!.promise
+    await vi.advanceTimersByTimeAsync(5_000)
+    await attemptGates[2]!.promise
+    await vi.advanceTimersByTimeAsync(10_000)
+    await attemptGates[3]!.promise
+    expect(await first).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(account.status().state).toBe('signed-in')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
+
+    // Subsequent calls during the 15s cooldown do not hammer the network.
+    expect(await account.currentToken()).toBeNull()
+    expect(await account.currentToken()).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+
+    // After cooldown expires and connectivity returns, refresh succeeds and persists the new token.
+    offline = false
+    await vi.advanceTimersByTimeAsync(15_000)
+    const recovered = await account.currentToken()
+    expect(recovered?.token).toBe('access-2')
+    expect(fetchMock).toHaveBeenCalledTimes(5)
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')
+  })
+
+  it('cancels retry backoff immediately on signOut without sending another refresh request', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+
+    const paths: string[] = []
+    const firstAttempt = deferred<void>()
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      const path = new URL(url).pathname
+      paths.push(path)
+      if (path === '/api/oauth/token') {
+        firstAttempt.resolve()
+        throw new TypeError('fetch failed')
+      }
+      return new Response(null, { status: 200 })
+    })
+
+    const account = await loadAccount(fetchMock, { now: () => Date.now() })
+    const refreshing = account.currentToken()
+    await firstAttempt.promise
+    await Promise.resolve()
+
+    // While waiting in the 2s backoff before retry #2, signOut aborts the backoff immediately.
+    const signedOut = await account.signOut()
+    expect(signedOut.state).toBe('signed-out')
+    expect(await refreshing).toBeNull()
+    expect(paths).toEqual(['/api/oauth/token', '/api/oauth/revoke'])
+    expect(await readAccount(file, () => {})).toBeNull()
+  })
+
+  it('does not overwrite a newly rotated refresh token when a profile update persists concurrently', async () => {
+    const meGate = deferred<Response>()
+    let refreshCount = 0
+
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      const path = new URL(url).pathname
+      if (path === '/api/oauth/token') {
+        refreshCount++
+        return json({
+          access_token: `access-${refreshCount + 1}`,
+          refresh_token: `refresh-${refreshCount + 1}`,
+          expires_in: 3600,
+        })
+      }
+      if (path === '/api/v1/me') {
+        return meGate.promise
+      }
+      return new Response(null, { status: 200 })
+    })
+
+    const account = await loadAccount(fetchMock)
+    // Start check() which refreshes to access-2 / refresh-2 and then waits on /api/v1/me.
+    const checkPromise = account.check()
+    await vi.waitFor(() => {
+      expect(refreshCount).toBe(1)
+    })
+
+    // Expire access-2 and force another refresh to refresh-3 while /api/v1/me is still in flight.
+    now += 3_700_000
+    expect((await account.currentToken())?.token).toBe('access-3')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+
+    // Now /api/v1/me resolves with a changed name, triggering update() to write account.json.
+    meGate.resolve(
+      json({
+        account: { id: 'acct-1', email: 'me@example.com', name: 'Updated Name', avatarUrl: null },
+        subscription: { status: 'active' },
+      }),
+    )
+    await checkPromise
+
+    const persisted = await readAccount(file, () => {})
+    expect(persisted?.profile.name).toBe('Updated Name')
+    expect(persisted?.token).toBe('refresh-3')
+  })
+
+  it('forces a token refresh in currentToken(refused) only when refused matches the cached access token', async () => {
+    let refreshCount = 0
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        refreshCount++
+        return json({
+          access_token: `access-${refreshCount + 1}`,
+          refresh_token: `refresh-${refreshCount + 1}`,
+          expires_in: 3600,
+        })
+      }
+      return new Response(null, { status: 200 })
+    })
+
+    const account = await loadAccount(fetchMock)
+    expect((await account.currentToken())?.token).toBe('access-2')
+    expect(refreshCount).toBe(1)
+
+    // Unrelated refused value still returns the valid cached token without refreshing.
+    expect((await account.currentToken('access-1'))?.token).toBe('access-2')
+    expect(refreshCount).toBe(1)
+
+    // Matching refused value forces an immediate refresh even before local expiry.
+    expect((await account.currentToken('access-2'))?.token).toBe('access-3')
+    expect(refreshCount).toBe(2)
+  })
+
+  it('向界面透出带账密 SOCKS/代理刷新故障，并在代理切换修复后立即清零冷却恢复 (#4587)', async () => {
+    let proxyBroken: 'socks-proxy-auth' | 'proxy' | null = 'socks-proxy-auth'
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      if (proxyBroken === 'socks-proxy-auth') {
+        throw new Error('net::ERR_SOCKS_CONNECTION_FAILED')
+      }
+      if (proxyBroken === 'proxy') {
+        throw new Error('net::ERR_PROXY_CONNECTION_FAILED')
+      }
+      const path = new URL(url).pathname
+      if (path === '/api/oauth/token') {
+        return json({
+          access_token: 'access-recovered',
+          refresh_token: 'refresh-recovered',
+          expires_in: 3600,
+        })
+      }
+      return json({
+        account: { id: 'acct-1', email: 'me@example.com', name: 'Me', avatarUrl: null },
+        subscription: { status: 'active' },
+      })
+    })
+
+    const account = await loadAccount(fetchMock, {
+      refreshRetryDelaysMs: [],
+      refreshCooldownMs: [60_000],
+      proxyWarning: () => (proxyBroken === 'socks-proxy-auth' ? 'socks-proxy-auth' : null),
+    })
+
+    // 1. 带账密 SOCKS5 代理导致刷新失败：保留账号并向界面透出 socks-proxy-auth 故障。
+    expect(await account.currentToken()).toBeNull()
+    expect(account.status()).toMatchObject({
+      state: 'signed-in',
+      refreshProblem: 'socks-proxy-auth',
+    })
+    expect(statuses.at(-1)).toMatchObject({
+      state: 'signed-in',
+      refreshProblem: 'socks-proxy-auth',
+    })
+
+    // 2. 普通代理连接失败（无 SOCKS 账密告警）透出 proxy 故障。
+    proxyBroken = 'proxy'
+    account.onProxyChanged()
+    await vi.waitFor(() => {
+      expect(account.status()).toMatchObject({
+        state: 'signed-in',
+        refreshProblem: 'proxy',
+      })
+    })
+
+    // 3. 切回正常代理后，onProxyChanged 立即跳过冷却并重刷成功，清除 refreshProblem。
+    proxyBroken = null
+    account.onProxyChanged()
+    await vi.waitFor(() => {
+      const current = account.status()
+      expect(current.state).toBe('signed-in')
+      if (current.state === 'signed-in') {
+        expect(current.refreshProblem).toBeUndefined()
+      }
+    })
+    expect((await account.currentToken())?.token).toBe('access-recovered')
+  })
+
+  it('re-reads a refresh token rotated on disk before refreshing or retrying after a timeout (#6041)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+
+    const sentTokens: string[] = []
+    const firstAttempt = deferred<void>()
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      expect(new URL(url).pathname).toBe('/api/oauth/token')
+      const refreshToken = new URLSearchParams(String(init.body)).get('refresh_token') ?? ''
+      sentTokens.push(refreshToken)
+      if (sentTokens.length === 1) {
+        firstAttempt.resolve()
+        throw Object.assign(new Error('The operation was aborted due to timeout'), {
+          name: 'TimeoutError',
+        })
+      }
+      return json({ access_token: 'access-3', refresh_token: 'refresh-3', expires_in: 3600 })
+    })
+
+    const account = await loadAccount(fetchMock, { now: () => Date.now() })
+    const pending = account.currentToken()
+    await firstAttempt.promise
+
+    // While waiting in the 2s retry backoff, another local process rotated refresh-1 -> refresh-2
+    // on disk; the retry must pick up refresh-2 instead of reusing refresh-1.
+    await seedStored('refresh-2')
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    const result = await pending
+    expect(result?.token).toBe('access-3')
+    expect(sentTokens).toEqual(['refresh-1', 'refresh-2'])
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+  })
+
+  it('serializes concurrent refreshes across two Account instances sharing the same file without reusing a token (#6041)', async () => {
+    const used = new Set<string>()
+    let seq = 1
+    const firstGate = deferred<void>()
+    const firstStarted = deferred<void>()
+
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      expect(new URL(url).pathname).toBe('/api/oauth/token')
+      const token = new URLSearchParams(String(init.body)).get('refresh_token') ?? ''
+      if (used.has(token)) {
+        return json(
+          {
+            error: 'invalid_grant',
+            error_description:
+              'A refresh token was used twice, so this client was signed out to protect the account.',
+            reason: 'refresh_token_reused',
+          },
+          400,
+        )
+      }
+      used.add(token)
+      if (token === 'refresh-1') {
+        firstStarted.resolve()
+        await firstGate.promise
+      }
+      seq++
+      return json({
+        access_token: `access-${seq}`,
+        refresh_token: `refresh-${seq}`,
+        expires_in: 3600,
+      })
+    })
+
+    const accountA = await loadAccount(fetchMock)
+    const accountB = await loadAccount(fetchMock)
+
+    const pA = accountA.currentToken()
+    await firstStarted.promise
+    const pB = accountB.currentToken()
+
+    firstGate.resolve()
+    const [resA, resB] = await Promise.all([pA, pB])
+
+    expect(resA?.token).toBe('access-2')
+    expect(resB?.token).toBe('access-3')
+    expect([...used]).toEqual(['refresh-1', 'refresh-2'])
+    expect(accountA.status().state).toBe('signed-in')
+    expect(accountB.status().state).toBe('signed-in')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+  })
+
+  it('aborts stale retry backoff across a wall-clock jump without re-sending the timed-out token (#6041)', async () => {
+    vi.useFakeTimers()
+    let wallNow = 1_700_000_000_000
+    vi.setSystemTime(wallNow)
+
+    const firstAttempt = deferred<void>()
+    let calls = 0
+    const fetchMock = vi.fn<AccountFetch>(async () => {
+      calls++
+      if (calls === 1) {
+        firstAttempt.resolve()
+        throw Object.assign(new Error('The operation was aborted due to timeout'), {
+          name: 'TimeoutError',
+        })
+      }
+      return json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 })
+    })
+
+    const account = await loadAccount(fetchMock, { now: () => wallNow })
+    const pending = account.currentToken()
+    await firstAttempt.promise
+    await Promise.resolve()
+
+    // Simulate macOS sleeping 257s during the 2s backoff and notifying onResume() on wake.
+    wallNow += 257_000
+    account.onResume(257_000)
+
+    expect(await pending).toBeNull()
+    expect(calls).toBe(1)
+    expect(account.status().state).toBe('signed-in')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
+  })
+
+  it('joins an active forced refresh instead of returning the refused access token to concurrent callers (#6041)', async () => {
+    const secondRefreshGate = deferred<Response>()
+    let refreshCalls = 0
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        refreshCalls++
+        if (refreshCalls === 1) {
+          return json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 })
+        }
+        return secondRefreshGate.promise
+      }
+      return new Response(null, { status: 200 })
+    })
+
+    const account = await loadAccount(fetchMock)
+    expect((await account.currentToken())?.token).toBe('access-2')
+    expect(refreshCalls).toBe(1)
+
+    // Caller 1 reports access-2 refused, starting a forced refresh.
+    const forced = account.currentToken('access-2')
+    await vi.waitFor(() => {
+      expect(refreshCalls).toBe(2)
+    })
+
+    // Caller 2 arrives while the forced refresh is still in flight; it must share the refresh
+    // instead of receiving the refused access-2 token.
+    let concurrentSettled = false
+    const concurrent = account.currentToken().then((value) => {
+      concurrentSettled = true
+      return value
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(concurrentSettled).toBe(false)
+
+    secondRefreshGate.resolve(
+      json({ access_token: 'access-3', refresh_token: 'refresh-3', expires_in: 3600 }),
+    )
+    const [r1, r2] = await Promise.all([forced, concurrent])
+    expect(r1?.token).toBe('access-3')
+    expect(r2?.token).toBe('access-3')
+    expect(refreshCalls).toBe(2)
+  })
+  describe('desktop daemon handoff', () => {
+    const target: DaemonTarget = {
+      hostId: 'host',
+      publicKey: Buffer.alloc(32, 7).toString('base64'),
+      epoch: 1,
+      clientInfo: { kind: 'daemon', name: 'box', os: 'test', arch: 'arm64', version: '1' },
+    }
+    const reservation = {
+      familyId: '00000000-0000-7000-8000-000000000001',
+      ticket: 'a'.repeat(43),
+      account: { id: 'acct-1', email: 'test@example.invalid' },
+      subscription: { status: 'none' },
+    }
+    const delivered = { refresh_token: 'ycr_' + 'b'.repeat(43) }
+    const ready = async () => true
+    const paired = { ...target, pairId: 1 }
+    const retry = () => beginDaemonPairing(paired.epoch)
+    const folder = () => join(dir, 'remote', 'daemon-requests')
+    function service(
+      reply?: (op: string, n: number) => Response | undefined | Promise<Response | undefined>,
+    ) {
+      const ops: string[] = []
+      const ids: string[] = []
+      let valid = true
+      let rotations = 0
+      const fetch: AccountFetch = async (url, init) => {
+        const path = new URL(url).pathname
+        if (path === '/api/oauth/token') {
+          rotations++
+          return json({
+            access_token: 'access-' + rotations,
+            refresh_token: 'rotation-' + rotations,
+            expires_in: 3600,
+          })
+        }
+        if (path === '/api/oauth/revoke') {
+          ops.push('revoke')
+          return new Response(null, { status: 204 })
+        }
+        const body = JSON.parse(String(init.body))
+        const op =
+          path === '/api/v1/me/clients/daemon/prepare'
+            ? 'prepare'
+            : path === '/api/v1/me/clients/daemon/handoff'
+              ? body.action
+              : 'unexpected'
+        ops.push(op)
+        valid &&=
+          init.method === 'POST' &&
+          init.redirect === 'error' &&
+          new Headers(init.headers).get('authorization') === 'Bearer access-' + rotations
+        if (op === 'prepare') {
+          ids.push(body.client_info.device_id)
+          valid &&=
+            /^d1_[A-Za-z0-9_-]{43}$/.test(body.client_info.device_id) &&
+            Object.keys(body).length === 2 &&
+            body.client_info.kind === 'daemon' &&
+            !JSON.stringify(body).includes(target.publicKey)
+        } else {
+          valid &&=
+            body.familyId === reservation.familyId &&
+            body.ticket === reservation.ticket &&
+            Object.keys(body).length === 3
+        }
+        const response = await reply?.(op, ops.filter((v) => v === op).length)
+        if (response) return response
+        if (op === 'prepare') return json(reservation)
+        if (op === 'deliver') return json(delivered)
+        return new Response(null, { status: 204 })
+      }
+      return { fetch, ops, ids, valid: () => valid }
+    }
+
+    it('prepares and delivers on the original login, with at most one 401 retry per step', async () => {
+      const s = service((_, n) => (n === 1 ? json({ error: 'invalid_token' }, 401) : undefined))
+      const account = await loadAccount(s.fetch)
+      const result = await account.grantDaemon(paired, 'new', ready, retry())
+      expect(
+        result.ok && result.account.id === reservation.account.id && !('ticket' in result),
+      ).toBe(true)
+      expect(s.ops).toEqual(['prepare', 'prepare', 'deliver', 'deliver'])
+      expect(s.valid()).toBe(true)
+      expect(new Set(s.ids).size).toBe(1)
+      const files = await readdir(folder())
+      expect(files.length).toBe(1)
+      const text = await readFile(join(folder(), files[0]!), 'utf8')
+      expect(
+        [target.publicKey, reservation.ticket, delivered.refresh_token, 'acct-1'].some((v) =>
+          text.includes(v),
+        ),
+      ).toBe(false)
+    })
+
+    it('only discards the original undelivered reservation on connection loss, without inferring release from 204', async () => {
+      const s = service()
+      const account = await loadAccount(s.fetch)
+      expect(
+        (await account.grantDaemon(paired, 'existing', async () => !s.ops.length, retry())).ok,
+      ).toBe(false)
+      expect(s.ops).toEqual(['prepare', 'discard'])
+      expect(s.valid()).toBe(true)
+      expect((await account.grantDaemon(target, 'new', ready)).ok).toBe(false)
+      expect(s.ops).toHaveLength(2)
+    })
+
+    it.each(['prepare', 'deliver'])('stops after a second refused token on %s', async (step) => {
+      const s = service((op) => (op === step ? json({ error: 'invalid_token' }, 401) : undefined))
+      const account = await loadAccount(s.fetch)
+      expect((await account.grantDaemon(paired, 'new', ready, retry())).ok).toBe(false)
+      expect(s.ops).toEqual(
+        step === 'prepare' ? ['prepare', 'prepare'] : ['prepare', 'deliver', 'deliver'],
+      )
+    })
+
+    it.each(['lost', 'malformed', 'invalid_grant', 'conflict', 'old'])(
+      'holds the pending id after %s delivery, even across restart',
+      async (cause) => {
+        const s = service((op) => {
+          if (op !== 'deliver') return
+          if (cause === 'lost') throw new Error('connection dropped')
+          if (cause === 'malformed') return json({ ...delivered, ...reservation })
+          if (cause === 'old') return new Response(null, { status: 404 })
+          if (cause === 'conflict') return json({ error: 'device_conflict' }, 409)
+          return json({ error: 'invalid_grant' }, 400)
+        })
+        const account = await loadAccount(s.fetch)
+        expect((await account.grantDaemon(paired, 'new', ready, retry())).ok).toBe(false)
+        const restarted = await loadAccount(s.fetch)
+        expect((await restarted.grantDaemon(target, 'existing', ready)).ok).toBe(false)
+        expect(s.ops).toEqual(['prepare', 'deliver'])
+      },
+    )
+
+    it.each([
+      ['device_conflict', 'request_revoked', 'request_revoked'],
+      ['device_conflict', undefined, 'conflict'],
+      ['invalid_token', 'request_revoked', 'conflict'],
+      ['device_limit', undefined, 'device_limit'],
+    ] as const)('holds 409 %s with optional reason %s', async (error, reason, expected) => {
+      const s = service(() => json({ error, reason }, 409))
+      const account = await loadAccount(s.fetch)
+      const answer = await account.grantDaemon(paired, 'existing', ready, retry())
+      expect(!answer.ok && answer.reason).toBe(expected)
+      const restarted = await loadAccount(s.fetch)
+      for (const mode of ['new', 'existing'] as const) {
+        expect((await restarted.grantDaemon(target, mode, ready)).ok).toBe(false)
+      }
+      expect(s.ops).toEqual(['prepare'])
+    })
+
+    it.each(['other account', 'old replica', 'mixed', 'bad ticket', 'wrong status'])(
+      'does not deliver, downgrade or reissue on %s',
+      async (cause) => {
+        const s = service(() => {
+          if (cause === 'other account')
+            return json({ ...reservation, account: { ...reservation.account, id: 'acct-2' } })
+          if (cause === 'mixed') return json({ ...reservation, ...delivered })
+          if (cause === 'bad ticket') return json({ ...reservation, ticket: 'bad' })
+          if (cause === 'wrong status') return json(reservation, 201)
+          return new Response(null, { status: 404 })
+        })
+        const account = await loadAccount(s.fetch)
+        await account.grantDaemon(paired, 'new', ready, retry())
+        await account.grantDaemon(target, 'existing', ready)
+        expect(s.ops).toEqual(['prepare'])
+      },
+    )
+
+    it('blocks automatic prepare retries, isolates targets and services and fails closed on damaged storage', async () => {
+      const s = service(() => {
+        throw new Error('offline')
+      })
+      const account = await loadAccount(s.fetch)
+      for (let i = 0; i < 5; i++) await account.grantDaemon(target, 'new', ready)
+      expect(s.ops).toHaveLength(0)
+      await account.grantDaemon(paired, 'new', ready, retry())
+      expect(s.ops.length).toBe(1)
+      expect(new Set(s.ids).size).toBe(1)
+      const [file] = await readdir(folder())
+      await writeFile(join(folder(), file!), '{')
+      await account.grantDaemon(paired, 'existing', ready, retry())
+      expect(s.ops.length).toBe(1)
+      await account.grantDaemon(
+        { ...paired, publicKey: Buffer.alloc(32, 8).toString('base64') },
+        'new',
+        ready,
+        retry(),
+      )
+      const alternate = await loadAccount(s.fetch, {
+        api: new AccountApi('https://other.invalid', s.fetch, () => now),
+      })
+      await alternate.grantDaemon(paired, 'new', ready, retry())
+      expect(new Set(s.ids).size).toBe(3)
+      expect(s.valid()).toBe(true)
+    })
+
+    it.each(['prepare', 'deliver'])(
+      'rejects a same-user replacement login during %s without spending its access token',
+      async (step) => {
+        const s = service(async (op) => {
+          if (op !== step) return
+          await seedStored('replacement')
+          await account.reload()
+        })
+        const account = await loadAccount(s.fetch)
+        expect((await account.grantDaemon(paired, 'new', ready, retry())).ok).toBe(false)
+        expect(s.ops).toEqual(step === 'prepare' ? ['prepare'] : ['prepare', 'deliver'])
+      },
+    )
+
+    it('rechecks the authenticated channel after a forced refresh', async () => {
+      const s = service((op) =>
+        op === 'deliver' ? json({ error: 'invalid_token' }, 401) : undefined,
+      )
+      let rotations = 0
+      const account = await loadAccount(async (url, init) => {
+        if (url.endsWith('/api/oauth/token')) rotations++
+        return s.fetch(url, init)
+      })
+      expect(
+        (await account.grantDaemon(paired, 'existing', async () => rotations < 2, retry())).ok,
+      ).toBe(false)
+      expect(s.ops).toEqual(['prepare', 'deliver'])
+    })
+
+    it('keeps explicit desktop logout while invalidating a prepared grant immediately', async () => {
+      const s = service(async (op) => {
+        if (op === 'prepare') await account.signOut()
+      })
+      const account = await loadAccount(s.fetch)
+      expect((await account.grantDaemon(paired, 'new', ready, retry())).ok).toBe(false)
+      expect(s.ops).toEqual(['prepare', 'revoke'])
+      expect(account.signedIn()).toBeNull()
+    })
+
+    it('retains a lost prepare id across restart and freezes the optional revocation reason', async () => {
+      const s = service((_, n) => {
+        if (n === 1) throw new Error('truncated prepare')
+        return json({ error: 'device_conflict', reason: 'request_revoked' }, 409)
+      })
+      const first = await loadAccount(s.fetch)
+      await first.grantDaemon(paired, 'new', ready, retry())
+      const restarted = await loadAccount(s.fetch)
+      await restarted.grantDaemon(target, 'existing', ready)
+      expect(s.ops).toEqual(['prepare'])
+      for (const mode of ['existing', 'new'] as const) {
+        const result = await restarted.grantDaemon(
+          { ...target, pairId: 1 },
+          mode,
+          ready,
+          beginDaemonPairing(target.epoch),
+        )
+        expect(!result.ok && result.reason).toBe('request_revoked')
+      }
+      expect(s.ops).toEqual(['prepare', 'prepare'])
+      expect(new Set(s.ids).size).toBe(1)
+    })
+
+    it('keeps a truncated 409 terminal', async () => {
+      const s = service(
+        () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new Error('response lost'))
+              },
+            }),
+            { status: 409 },
+          ),
+      )
+      const account = await loadAccount(s.fetch)
+      await account.grantDaemon(paired, 'new', ready, retry())
+      await account.grantDaemon(target, 'existing', ready)
+      expect(s.ops).toEqual(['prepare'])
+    })
+
+    it('isolates pending ids across accounts and rejects a switched account before delivery', async () => {
+      const s = service(async (_, n) => {
+        if (n === 1) {
+          await writeAccount(file, {
+            profile: { ...reservation.account, id: 'acct-2', name: null, avatarUrl: null },
+            subscription: 'none',
+            token: 'second',
+            encrypted: false,
+            plainText: true,
+          })
+          await account.reload()
+        }
+      })
+      const account = await loadAccount(s.fetch)
+      await account.grantDaemon(paired, 'new', ready, retry())
+      expect(s.ops).toEqual(['prepare'])
+      const next = { ...paired, epoch: paired.epoch + 1 }
+      await account.grantDaemon({ ...target, epoch: next.epoch }, 'existing', ready)
+      expect(s.ops).toEqual(['prepare'])
+      expect(await readdir(folder())).toHaveLength(1)
+      await account.grantDaemon(next, 'existing', ready, beginDaemonPairing(next.epoch))
+      expect(s.ops).toEqual(['prepare', 'prepare'])
+      expect(new Set(s.ids).size).toBe(2)
+    })
+
+    it('never treats a desktop refresh conflict as a temporary pairing to remove', async () => {
+      const account = await loadAccount(async () => json({ error: 'device_limit' }, 409))
+      const result = await account.grantDaemon(paired, 'new', ready, retry())
+      expect(!result.ok && result.reason).toBe('failed')
+    })
+
+    it('never prepares without a writable pending store', async () => {
+      const s = service()
+      const account = await loadAccount(s.fetch)
+      await writeFile(folder(), 'unavailable')
+      expect((await account.grantDaemon(paired, 'new', ready, retry())).ok).toBe(false)
+      expect(s.ops).toHaveLength(0)
+    })
+
+    it('does not return a credential when the connection is lost during delivery', async () => {
+      const s = service()
+      const account = await loadAccount(s.fetch)
+      const result = await account.grantDaemon(
+        paired,
+        'new',
+        async () => !s.ops.includes('deliver'),
+        retry(),
+      )
+      expect(result.ok).toBe(false)
+      expect(s.ops).toEqual(['prepare', 'deliver'])
+    })
+
+    describe('pair retry', () => {
+      const revoked = () => json({ error: 'device_conflict', reason: 'request_revoked' }, 409)
+
+      describe('grant recovery', () => {
+        const oneWeek = 7 * 24 * 60 * 60 * 1000
+        const record = async () =>
+          join(
+            folder(),
+            (await readdir(folder())).find((n) => n.endsWith('.json'))!,
+          )
+        const options = (
+          confirm: (reason: 'request_revoked' | 'request_expired') => Promise<boolean>,
+        ) => ({
+          deadline: Date.now() + 100_000,
+          confirm,
+        })
+
+        it('accepts a single new request after a live prepare refusal and a separate confirmation', async () => {
+          const s = service((op, n) => (op === 'prepare' && n === 1 ? revoked() : undefined))
+          const account = await loadAccount(s.fetch)
+          const reasons: string[] = []
+          let unlocked = false
+          let blocked = false
+          const answer = await account.grantDaemon(
+            paired,
+            'new',
+            ready,
+            retry(),
+            options(async (reason) => {
+              reasons.push(reason)
+              const path = await record()
+              unlocked = !(await readdir(folder())).some((name) => name.endsWith('.lock'))
+              blocked = JSON.parse(await readFile(path, 'utf8')).state === 'request_revoked'
+              return true
+            }),
+          )
+          expect(reasons).toEqual(['request_revoked'])
+          expect(unlocked && blocked && answer.ok).toBe(true)
+          expect(s.ops).toEqual(['prepare', 'prepare', 'deliver'])
+          expect(new Set(s.ids).size).toBe(2)
+          expect(s.valid()).toBe(true)
+        })
+
+        it('requires a live same-id prepare before reconfirming a persisted refusal', async () => {
+          const s = service((op, n) => (op === 'prepare' && n < 3 ? revoked() : undefined))
+          const account = await loadAccount(s.fetch)
+          await account.grantDaemon(paired, 'new', ready, retry())
+          const reopened = await loadAccount(s.fetch)
+          const confirm = vi.fn(async () => true)
+          await reopened.grantDaemon(target, 'existing', ready, undefined, options(confirm))
+          expect(confirm).not.toHaveBeenCalled()
+          expect(s.ops).toEqual(['prepare'])
+          const result = await reopened.grantDaemon(paired, 'new', ready, retry(), options(confirm))
+          expect(result.ok).toBe(true)
+          expect(confirm).toHaveBeenCalledExactlyOnceWith('request_revoked')
+          expect(s.ops).toEqual(['prepare', 'prepare', 'prepare', 'deliver'])
+          expect(s.ids[0] === s.ids[1] && s.ids[1] !== s.ids[2]).toBe(true)
+        })
+
+        it.each(['reject', 'disconnect', 'login', 'record', 'version', 'write', 'expiry'] as const)(
+          'does not rotate when confirmation loses its binding through %s',
+          async (cause) => {
+            let connected = true
+            const s = service((op, n) => (op === 'prepare' && n === 1 ? revoked() : undefined))
+            const account = await loadAccount(s.fetch)
+            const confirm = vi.fn(async () => {
+              if (cause === 'disconnect') connected = false
+              if (cause === 'login') {
+                await seedStored('replacement')
+                await account.reload()
+              }
+              const path = await record()
+              if (cause === 'record' || cause === 'version') {
+                const old = JSON.parse(await readFile(path, 'utf8'))
+                if (cause === 'record') old.id = 'd1_' + 'x'.repeat(43)
+                else old.revision++
+                await writeFile(path, JSON.stringify(old))
+              }
+              if (cause === 'write') await mkdir(path + '.tmp')
+              if (cause === 'expiry') now += oneWeek
+              return cause !== 'reject'
+            })
+            const result = await account.grantDaemon(
+              paired,
+              'new',
+              async () => connected,
+              retry(),
+              options(confirm),
+            )
+            expect(confirm).toHaveBeenCalledExactlyOnceWith('request_revoked')
+            expect(result.ok).toBe(false)
+            expect(s.ops).toEqual(['prepare'])
+            expect(new Set(s.ids).size).toBe(1)
+          },
+        )
+
+        it('does not prompt twice if the replacement is also revoked', async () => {
+          const s = service(() => revoked())
+          const account = await loadAccount(s.fetch)
+          const confirm = vi.fn(async () => true)
+          const result = await account.grantDaemon(paired, 'new', ready, retry(), options(confirm))
+          expect(!result.ok && result.reason).toBe('request_revoked')
+          expect(confirm).toHaveBeenCalledTimes(1)
+          expect(s.ops).toEqual(['prepare', 'prepare'])
+          expect(new Set(s.ids).size).toBe(2)
+        })
+
+        it.each(['handoff', 'limit', 'generic', 'unknown', 'stale'])(
+          'does not treat %s as reapproval evidence',
+          async (cause) => {
+            const s = service((op) => {
+              if (cause === 'handoff') return op === 'deliver' ? revoked() : undefined
+              if (cause === 'limit')
+                return json({ error: 'device_limit', reason: 'request_revoked' }, 409)
+              if (cause === 'generic') return json({ error: 'device_conflict' }, 409)
+              if (cause === 'unknown') throw new Error('unknown')
+              return revoked()
+            })
+            const account = await loadAccount(s.fetch)
+            const confirm = vi.fn(async () => true)
+            const result = await account.grantDaemon(
+              paired,
+              'new',
+              async () => cause !== 'stale' || s.ops.length === 0,
+              retry(),
+              options(confirm),
+            )
+            expect(confirm).not.toHaveBeenCalled()
+            expect(result.ok).toBe(false)
+            if (cause === 'handoff') expect(!result.ok && result.reason).toBe('conflict')
+            expect(s.ops).toEqual(cause === 'handoff' ? ['prepare', 'deliver'] : ['prepare'])
+            expect(new Set(s.ids).size).toBe(1)
+          },
+        )
+
+        it.each(['missing', 'invalid', 'future', 'week', 'older'] as const)(
+          'requires confirmation before replacing a request with creation time classified as %s',
+          async (kind) => {
+            const s = service((op, n) =>
+              op === 'prepare' && n === 1 ? json({ error: 'device_limit' }, 409) : undefined,
+            )
+            const account = await loadAccount(s.fetch)
+            await account.grantDaemon(paired, 'new', ready, retry())
+            const path = await record()
+            const original = JSON.parse(await readFile(path, 'utf8'))
+            expect(original.createdAt).toBe(now)
+            if (kind === 'missing') delete original.createdAt
+            if (kind === 'invalid') original.createdAt = 'unknown'
+            if (kind === 'future') original.createdAt = now + 1
+            if (kind === 'week') now += oneWeek
+            if (kind === 'older') now += oneWeek * 5
+            await writeFile(path, JSON.stringify(original))
+            const decline = vi.fn(async () => false)
+            await account.grantDaemon(target, 'existing', ready, undefined, options(decline))
+            expect(decline).not.toHaveBeenCalled()
+            await account.grantDaemon(paired, 'new', ready, retry(), options(decline))
+            expect(decline).toHaveBeenCalledExactlyOnceWith('request_expired')
+            expect(s.ops).toEqual(['prepare'])
+            expect((await readFile(path, 'utf8')) === JSON.stringify(original)).toBe(true)
+            const accept = vi.fn(async () => true)
+            expect(
+              (await account.grantDaemon(paired, 'new', ready, retry(), options(accept))).ok,
+            ).toBe(true)
+            expect(accept).toHaveBeenCalledExactlyOnceWith('request_expired')
+            expect(s.ops).toEqual(['prepare', 'prepare', 'deliver'])
+            expect(new Set(s.ids).size).toBe(2)
+            expect(JSON.parse(await readFile(path, 'utf8')).createdAt).toBe(now)
+          },
+        )
+
+        it('does not extend the creation time on a retry or reuse it across the seven-day boundary during refresh', async () => {
+          const s = service((op, n) => {
+            if (op === 'prepare' && n === 1) return json({ error: 'device_limit' }, 409)
+            if (op === 'prepare' && n === 2) return json({ error: 'invalid_token' }, 401)
+          })
+          const createdAt = now
+          const account = await loadAccount(async (url, init) => {
+            if (url.endsWith('/api/oauth/token') && s.ids.length === 2) now++
+            return s.fetch(url, init)
+          })
+          await account.grantDaemon(paired, 'new', ready, retry())
+          now += oneWeek - 1
+          await account.grantDaemon(paired, 'new', ready, retry())
+          expect(s.ops).toEqual(['prepare', 'prepare'])
+          expect(new Set(s.ids).size).toBe(1)
+          expect(JSON.parse(await readFile(await record(), 'utf8')).createdAt).toBe(createdAt)
+        })
+
+        it('checks an abandoned in-flight record once on a live manual retry, never from background', async () => {
+          const s = service((op, n) =>
+            op === 'prepare' && n === 1 ? json({ error: 'device_limit' }, 409) : undefined,
+          )
+          const account = await loadAccount(s.fetch)
+          await account.grantDaemon(paired, 'new', ready, retry())
+          const path = await record()
+          const old = JSON.parse(await readFile(path, 'utf8'))
+          await writeFile(path, JSON.stringify({ ...old, state: 'in_flight', createdAt: now }))
+          const reopened = await loadAccount(s.fetch)
+          const background = await reopened.grantDaemon(target, 'existing', ready)
+          expect(!background.ok && background.reason).toBe('unconfirmed')
+          await reopened.grantDaemon(paired, 'new', async () => false, retry())
+          expect(s.ops).toEqual(['prepare'])
+          const action = retry()
+          expect((await reopened.grantDaemon(paired, 'new', ready, action)).ok).toBe(true)
+          await reopened.grantDaemon(paired, 'new', ready, action)
+          expect(s.ops).toEqual(['prepare', 'prepare', 'deliver'])
+          expect(new Set(s.ids).size).toBe(1)
+        })
+
+        it('allows a 12s refresh and two 10s requests within the shared grant deadline', async () => {
+          vi.useFakeTimers({ toFake: ['Date'] })
+          const start = Date.now()
+          const deadline = start + DAEMON_GRANT_TIMEOUT_MS
+          const s = service(() => {
+            vi.setSystemTime(Date.now() + 10_000)
+          })
+          const account = await loadAccount(async (url, init) => {
+            if (url.endsWith('/api/oauth/token')) vi.setSystemTime(Date.now() + 12_000)
+            return s.fetch(url, init)
+          })
+          const result = await account.grantDaemon(paired, 'new', ready, retry(), { deadline })
+          expect(result.ok).toBe(true)
+          expect(s.ops).toEqual(['prepare', 'deliver'])
+          expect(Date.now() - start).toBe(32_000)
+        })
+
+        it('does not start delivery after a slow refresh and prepare consume the reply budget', async () => {
+          vi.useFakeTimers({ toFake: ['Date'] })
+          const deadline = Date.now() + 30_000
+          const s = service((op) => {
+            if (op === 'prepare') vi.setSystemTime(Date.now() + 10_000)
+          })
+          const account = await loadAccount(async (url, init) => {
+            if (url.endsWith('/api/oauth/token')) vi.setSystemTime(Date.now() + 12_000)
+            return s.fetch(url, init)
+          })
+          const result = await account.grantDaemon(paired, 'new', ready, retry(), { deadline })
+          expect(result.ok).toBe(false)
+          expect(s.ops).toEqual(['prepare', 'discard'])
+        })
+
+        it('keeps unknown delivery after a late reply and never reissues or revokes', async () => {
+          vi.useFakeTimers({ toFake: ['Date'] })
+          const deadline = Date.now() + 40_000
+          const s = service((op) => {
+            if (op === 'deliver') vi.setSystemTime(deadline + 1)
+          })
+          const account = await loadAccount(s.fetch)
+          const result = await account.grantDaemon(paired, 'new', ready, retry(), { deadline })
+          expect(!result.ok && result.reason).toBe('unconfirmed')
+          await account.grantDaemon(target, 'existing', ready)
+          expect(s.ops).toEqual(['prepare', 'deliver'])
+        })
+
+        it('excludes competing pairs during confirmation, then rejects their queued retries', async () => {
+          const s = service((op, n) => (op === 'prepare' && n === 1 ? revoked() : undefined))
+          const account = await loadAccount(s.fetch)
+          let blocked = false
+          let queued = retry()
+          const confirm = vi.fn(async () => {
+            blocked = !(await account.grantDaemon(paired, 'new', ready, retry())).ok
+            queued = retry()
+            return true
+          })
+          const result = await account.grantDaemon(paired, 'new', ready, retry(), options(confirm))
+          expect(blocked && result.ok).toBe(true)
+          await account.grantDaemon(paired, 'new', ready, queued)
+          expect(s.ops).toEqual(['prepare', 'prepare', 'deliver'])
+          expect(new Set(s.ids).size).toBe(2)
+        })
+
+        it('keeps a live owner exclusive even when the lock age exceeds three minutes', async () => {
+          const lock = file + '.refresh.lock'
+          const owner = JSON.stringify({
+            pid: process.pid,
+            createdAt: Date.now() - 300_000,
+            owner: 'active',
+          })
+          await writeFile(lock, owner)
+          vi.useFakeTimers({ toFake: ['Date'] })
+          const work = vi.fn(async () => true)
+          const pending = withAccountRefreshLock(file, work, true).catch(() => false)
+          await new Promise((resolve) => setTimeout(resolve, 20))
+          vi.setSystemTime(Date.now() + 300_000)
+          expect(await pending).toBe(false)
+          expect(work).not.toHaveBeenCalled()
+          expect((await readFile(lock, 'utf8')) === owner).toBe(true)
+        })
+
+        it('releases a failed initial claim without issuing anything before storage recovery', async () => {
+          const s = service()
+          const account = await loadAccount(s.fetch)
+          await writeFile(folder(), 'blocked')
+          const result = await account.grantDaemon(paired, 'new', ready, retry())
+          expect(!result.ok && s.ops.length === 0).toBe(true)
+          await rm(folder())
+          expect((await account.grantDaemon(paired, 'new', ready, retry())).ok).toBe(true)
+          expect(s.ops).toEqual(['prepare', 'deliver'])
+        })
+
+        it('bounds strict lock acquisition even when a stale lock cannot be deleted', async () => {
+          const lock = file + '.refresh.lock'
+          await mkdir(lock)
+          await utimes(lock, 1, 1)
+          vi.useFakeTimers({ toFake: ['Date'] })
+          const work = vi.fn(async () => true)
+          const pending = withAccountRefreshLock(file, work, true).catch(() => false)
+          await new Promise((resolve) => setTimeout(resolve, 20))
+          vi.setSystemTime(Date.now() + 300_000)
+          await new Promise((resolve) => setTimeout(resolve, 120))
+          await rm(lock, { recursive: true, force: true })
+          expect(await pending).toBe(false)
+          expect(work).not.toHaveBeenCalled()
+          expect(await withAccountRefreshLock(file, work, true)).toBe(true)
+        })
+      })
+
+      it('keeps the stored revocation unchanged across reopen, login and time changes', async () => {
+        const s = service((op, n) => (op === 'prepare' && n === 1 ? revoked() : undefined))
+        const account = await loadAccount(s.fetch)
+        await account.grantDaemon(paired, 'new', ready, retry())
+        const path = join(folder(), (await readdir(folder()))[0]!)
+        const original = await readFile(path, 'utf8')
+        expect(JSON.parse(original).state).toBe('request_revoked')
+        now += 86400000
+        await seedStored('replacement')
+        const opened = await loadAccount(s.fetch)
+        const next = { ...paired, pairId: 2, epoch: 2 }
+        await opened.grantDaemon(next, 'existing', ready, beginDaemonPairing(2))
+        await opened.grantDaemon(target, 'new', ready)
+        expect(s.ops).toEqual(['prepare'])
+        expect(new Set(s.ids).size).toBe(1)
+        expect((await readFile(path, 'utf8')) === original).toBe(true)
+      })
+
+      it('never replays a failed prepare from backfill, a duplicate or a queued task', async () => {
+        const s = service((op, n) => {
+          if (op === 'prepare' && n === 1) throw new Error('offline')
+        })
+        const account = await loadAccount(s.fetch)
+        const queued = retry()
+        const operation = retry()
+        await account.grantDaemon(paired, 'new', ready, operation)
+        await account.grantDaemon(target, 'existing', ready)
+        await account.grantDaemon(paired, 'new', ready, operation)
+        await account.grantDaemon(paired, 'new', ready, queued)
+        expect(s.ops).toEqual(['prepare'])
+        expect(
+          (await account.grantDaemon({ ...paired, pairId: 2 }, 'new', ready, retry())).ok,
+        ).toBe(true)
+        expect(s.ops).toEqual(['prepare', 'prepare', 'deliver'])
+        expect(new Set(s.ids).size).toBe(1)
+      })
+
+      it.each(['device_limit', 'device_conflict', 'other'])(
+        'stops at %s and lets a new operation check capacity under the same request',
+        async (error) => {
+          const s = service((op, n) =>
+            op === 'prepare' && n === 1
+              ? json({ error, reason: error === 'other' ? 'request_revoked' : undefined }, 409)
+              : undefined,
+          )
+          const account = await loadAccount(s.fetch)
+          const original = retry()
+          const result = await account.grantDaemon(paired, 'new', ready, original)
+          expect(!result.ok && result.reason).toBe(error === 'device_limit' ? error : 'conflict')
+          now += 86400000
+          const restarted = await loadAccount(s.fetch)
+          const renamed = { ...paired, clientInfo: { ...paired.clientInfo, name: 'renamed' } }
+          await restarted.grantDaemon(renamed, 'existing', ready)
+          await restarted.grantDaemon(paired, 'new', ready, original)
+          expect(s.ops).toEqual(['prepare'])
+          const fresh = retry()
+          expect((await restarted.grantDaemon(renamed, 'existing', ready, fresh)).ok).toBe(true)
+          await restarted.grantDaemon(paired, 'new', ready, fresh)
+          expect(s.ops).toEqual(['prepare', 'prepare', 'deliver'])
+          expect(new Set(s.ids).size).toBe(1)
+          expect(s.valid()).toBe(true)
+        },
+      )
+
+      it.each(['conflict', 'revoked'] as const)(
+        'preserves the original id after a lost prepare and %s',
+        async (reason) => {
+          const s = service((op, n) => {
+            if (op !== 'prepare') return
+            if (n === 1) throw new Error('reply lost')
+            if (n === 2)
+              return reason === 'revoked' ? revoked() : json({ error: 'device_conflict' }, 409)
+          })
+          const account = await loadAccount(s.fetch)
+          const first = await account.grantDaemon(paired, 'new', ready, retry())
+          expect(!first.ok && first.reason).toBe('network')
+          expect(s.ops).toEqual(['prepare'])
+          const second = await account.grantDaemon(paired, 'existing', ready, retry())
+          expect(!second.ok && second.reason).toBe(
+            reason === 'revoked' ? 'request_revoked' : 'conflict',
+          )
+          expect(new Set(s.ids).size).toBe(1)
+          now += 301000
+          await account.grantDaemon(paired, 'new', ready)
+          expect(s.ops).toEqual(['prepare', 'prepare'])
+          const last = await account.grantDaemon(paired, 'new', ready, retry())
+          expect(last.ok).toBe(reason !== 'revoked')
+          expect(s.ops).toEqual(
+            reason === 'revoked'
+              ? ['prepare', 'prepare']
+              : ['prepare', 'prepare', 'prepare', 'deliver'],
+          )
+          expect(new Set(s.ids).size).toBe(1)
+          expect(s.valid()).toBe(true)
+        },
+      )
+
+      it('keeps an uncertain delivery on its original id through repeated post-expiry conflicts', async () => {
+        const s = service((op, n) => {
+          if (op === 'deliver') throw new Error('reply lost')
+          if (n > 1) return json({ error: 'device_conflict' }, 409)
+        })
+        const account = await loadAccount(s.fetch)
+        await account.grantDaemon(paired, 'new', ready, retry())
+        for (let i = 0; i < 4; i++) {
+          now += 600000
+          await account.grantDaemon(paired, 'existing', ready)
+          expect(s.ids.length).toBe(i + 1)
+          await account.grantDaemon(paired, 'new', ready, retry())
+        }
+        expect(s.ops).toEqual(['prepare', 'deliver', 'prepare', 'prepare', 'prepare', 'prepare'])
+        expect(new Set(s.ids).size).toBe(1)
+      })
+
+      it('refuses a copied retry and cannot spend the original on backfill', async () => {
+        const s = service((op, n) =>
+          op === 'prepare' && n === 1 ? json({ error: 'device_limit' }, 409) : undefined,
+        )
+        const account = await loadAccount(s.fetch)
+        await account.grantDaemon(target, 'existing', ready)
+        const input = retry()
+        await account.grantDaemon(paired, 'new', ready, { ...input })
+        await account.grantDaemon(target, 'existing', ready, input)
+        await account.grantDaemon(paired, 'new', ready, input)
+        expect(s.ops).toEqual([])
+        await account.grantDaemon(paired, 'new', ready, retry())
+        expect(s.ops).toEqual(['prepare'])
+      })
+
+      it('does not promote a pairing already queued when the authenticated refusal arrives', async () => {
+        const started = deferred()
+        const response = deferred<Response>()
+        const s = service((op, n) => {
+          if (op === 'prepare' && n === 1) {
+            started.resolve()
+            return response.promise
+          }
+        })
+        const account = await loadAccount(s.fetch)
+        const old = retry()
+        const running = account.grantDaemon(paired, 'existing', ready, old)
+        await started.promise
+        const queued = retry()
+        response.resolve(json({ error: 'device_conflict' }, 409))
+        const result = await running
+        expect(!result.ok && result.reason).toBe('conflict')
+        await account.grantDaemon(paired, 'new', ready, old)
+        await account.grantDaemon(paired, 'new', ready, queued)
+        await account.grantDaemon(paired, 'new', ready)
+        expect(s.ops).toEqual(['prepare'])
+        const fresh = retry()
+        expect((await account.grantDaemon(paired, 'existing', ready, fresh)).ok).toBe(true)
+        await account.grantDaemon(paired, 'new', ready, fresh)
+        expect(s.ops).toEqual(['prepare', 'prepare', 'deliver'])
+        expect(new Set(s.ids).size).toBe(1)
+        expect(s.valid()).toBe(true)
+      })
+
+      it.each(['lost', 'rejected', 'unconfirmed', 'discarded'])(
+        'holds a %s handoff until a new action with the original id',
+        async (cause) => {
+          const s = service((op, n) => {
+            if (op !== 'deliver' || n !== 1 || cause === 'discarded') return
+            if (cause === 'lost') throw new Error('lost response')
+            if (cause === 'rejected') return revoked()
+            return json({})
+          })
+          const account = await loadAccount(s.fetch)
+          const live = async () => cause !== 'discarded' || !s.ops.length
+          expect((await account.grantDaemon(paired, 'new', live, retry())).ok).toBe(false)
+          now += 86400000
+          await account.grantDaemon(paired, 'existing', ready)
+          expect(s.ops).toEqual(['prepare', cause === 'discarded' ? 'discard' : 'deliver'])
+          const next = await account.grantDaemon(paired, 'new', ready, retry())
+          expect(new Set(s.ids).size).toBe(1)
+          expect(next.ok).toBe(true)
+          expect(s.ops).toEqual([
+            'prepare',
+            cause === 'discarded' ? 'discard' : 'deliver',
+            'prepare',
+            'deliver',
+          ])
+        },
+      )
+
+      it('does not rearm background retries if a manual quota check loses its response', async () => {
+        const s = service((op, n) => {
+          if (op !== 'prepare') return
+          if (n === 1) return json({ error: 'device_limit' }, 409)
+          if (n === 2) throw new Error('lost response')
+        })
+        const account = await loadAccount(s.fetch)
+        await account.grantDaemon(paired, 'existing', ready, retry())
+        await account.grantDaemon(paired, 'new', ready, retry())
+        await account.grantDaemon(paired, 'existing', ready)
+        expect(s.ops).toEqual(['prepare', 'prepare'])
+        expect((await account.grantDaemon(paired, 'existing', ready, retry())).ok).toBe(true)
+        expect(new Set(s.ids).size).toBe(1)
+      })
+
+      it('requires a live probe and consumes cancelled retries', async () => {
+        const s = service((op, n) =>
+          op === 'prepare' && n === 1 ? json({ error: 'device_conflict' }, 409) : undefined,
+        )
+        const account = await loadAccount(s.fetch)
+        await account.grantDaemon(paired, 'new', async () => !s.ops.length, retry())
+        const cancelled = retry()
+        await account.grantDaemon(paired, 'existing', async () => false, cancelled)
+        await account.grantDaemon(paired, 'new', ready, cancelled)
+        await account.grantDaemon(paired, 'existing', ready, beginDaemonPairing(paired.epoch + 1))
+        expect(s.ops).toEqual(['prepare'])
+        expect((await account.grantDaemon(paired, 'new', ready, retry())).ok).toBe(true)
+        expect(new Set(s.ids).size).toBe(1)
+      })
+
+      it('isolates the refusal by site, account and verified key across a switch', async () => {
+        const s = service((op) => (op === 'prepare' ? revoked() : undefined))
+        const first = await loadAccount(s.fetch)
+        await first.grantDaemon(paired, 'new', ready, retry())
+        const key = { ...paired, publicKey: Buffer.alloc(32, 9).toString('base64') }
+        await first.grantDaemon(key, 'existing', ready, retry())
+        const second = await loadAccount(s.fetch, {
+          api: new AccountApi('https://other.invalid', s.fetch, () => now),
+        })
+        await second.grantDaemon(paired, 'new', ready, retry())
+        await writeAccount(file, {
+          profile: { ...reservation.account, id: 'acct-2', name: null, avatarUrl: null },
+          subscription: 'none',
+          token: 'other',
+          encrypted: false,
+          plainText: true,
+        })
+        await first.reload()
+        await first.grantDaemon(paired, 'new', ready, retry())
+        expect(s.ops).toEqual(['prepare', 'prepare', 'prepare', 'prepare'])
+        expect(new Set(s.ids).size).toBe(4)
+        await seedStored()
+        await first.reload()
+        await first.grantDaemon({ ...paired, epoch: paired.epoch + 1 }, 'existing', ready)
+        expect(s.ops).toHaveLength(4)
+      })
+
+      it('retains a revocation received during a login change', async () => {
+        const s = service(async (op, n) => {
+          if (op === 'prepare' && n === 1) {
+            await seedStored('replacement')
+            await account.reload()
+            return revoked()
+          }
+        })
+        const account = await loadAccount(s.fetch)
+        await account.grantDaemon(paired, 'new', ready, retry())
+        await account.grantDaemon(paired, 'existing', ready)
+        expect(s.ops).toEqual(['prepare'])
+        const next = { ...paired, epoch: paired.epoch + 1 }
+        expect(
+          (await account.grantDaemon(next, 'new', ready, beginDaemonPairing(next.epoch))).ok,
+        ).toBe(false)
+        expect(s.ops).toEqual(['prepare'])
+        expect(new Set(s.ids).size).toBe(1)
+      })
+
+      it.each(['held', 'conflict', 'request_revoked', 'retry'])(
+        'never reuses undated legacy %s records at the retry limit',
+        async (state) => {
+          const s = service((op, n) =>
+            op === 'prepare' && n === 1 ? json({ error: 'device_limit' }, 409) : undefined,
+          )
+          const account = await loadAccount(s.fetch)
+          await account.grantDaemon(paired, 'new', ready, retry())
+          const path = join(folder(), (await readdir(folder()))[0]!)
+          await writeFile(path, JSON.stringify({ id: s.ids[0], attempts: 3, state }))
+          await account.grantDaemon(paired, 'new', ready)
+          expect(s.ops).toEqual(['prepare'])
+          expect((await account.grantDaemon(paired, 'existing', ready, retry())).ok).toBe(false)
+          expect(s.ops).toEqual(['prepare'])
+          expect(new Set(s.ids).size).toBe(1)
+        },
+      )
+
+      it.each(['hold', 'refusal'])(
+        'requires a fresh same-id check when persisting the %s fails',
+        async (phase) => {
+          let temporary = ''
+          const s = service(async (op, n) => {
+            if (op !== 'prepare' || n !== 1) return
+            const name = (await readdir(folder())).find((entry) => entry.endsWith('.json'))!
+            temporary = join(folder(), name + '.tmp')
+            if (phase === 'refusal') await mkdir(temporary)
+            return phase === 'refusal' ? revoked() : json({ error: 'device_limit' }, 409)
+          })
+          const account = await loadAccount(s.fetch)
+          await account.grantDaemon(paired, 'new', ready, retry())
+          if (phase === 'hold') await mkdir(temporary)
+          const failed = retry()
+          await account.grantDaemon(paired, 'new', ready, failed)
+          await rm(temporary, { recursive: true })
+          await account.grantDaemon(paired, 'existing', ready, failed)
+          await account.grantDaemon(paired, 'existing', ready)
+          expect(s.ops).toEqual(['prepare'])
+          const restarted = await loadAccount(s.fetch)
+          expect((await restarted.grantDaemon(paired, 'existing', ready, retry())).ok).toBe(true)
+          expect(s.ops).toEqual(['prepare', 'prepare', 'deliver'])
+          expect(new Set(s.ids).size).toBe(1)
+        },
+      )
+
+      it('serializes competing retries and rejects malformed pending data', async () => {
+        const s = service((op, n) =>
+          op === 'prepare' && n === 1 ? json({ error: 'device_conflict' }, 409) : undefined,
+        )
+        const account = await loadAccount(s.fetch)
+        await account.grantDaemon(paired, 'existing', ready, retry())
+        const answers = await Promise.all(
+          [retry(), retry()].map((proof) => account.grantDaemon(paired, 'new', ready, proof)),
+        )
+        expect(answers.filter((answer) => answer.ok)).toHaveLength(1)
+        const path = join(folder(), (await readdir(folder()))[0]!)
+        await writeFile(path, JSON.stringify({ id: s.ids[1], attempts: 1, state: 'unexpected' }))
+        await account.grantDaemon(paired, 'new', ready, retry())
+        expect(s.ops).toEqual(['prepare', 'prepare', 'deliver'])
+        expect(new Set(s.ids).size).toBe(1)
+      })
+    })
+
+    it('permits only one concurrent attempt per target', async () => {
+      const s = service()
+      const account = await loadAccount(s.fetch)
+      const replies = await Promise.all([
+        account.grantDaemon(paired, 'new', ready, retry()),
+        account.grantDaemon(paired, 'existing', ready, retry()),
+      ])
+      expect(replies.filter((reply) => reply.ok)).toHaveLength(1)
+      expect(s.ops).toEqual(['prepare', 'deliver'])
+    })
+  })
+})
