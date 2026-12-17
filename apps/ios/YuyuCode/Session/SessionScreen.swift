@@ -954,6 +954,7 @@ struct SessionScreen: View {
         GeometrySafety.nonNegativeFinite($0.size.height)
       } action: {
         if GeometrySafety.valueChangedMeaningfully(from: bottomHeight, to: $0) { bottomHeight = $0 }
+        if app.isSample { app.sampleDockHeight = $0 }
       }
     }
     .frame(maxWidth: .infinity)

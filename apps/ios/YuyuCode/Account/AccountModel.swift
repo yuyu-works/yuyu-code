@@ -101,21 +101,26 @@ final class AccountModel {
   @ObservationIgnored private var signing: Task<AccountStatus, Never>?
   @ObservationIgnored private var watching: Task<Void, Never>?
 
-  init(services: CloudServices = .current) {
+  /// - Parameter sample: the example's account: signed out, and it reads, keeps and sends nothing.
+  init(services: CloudServices = .current, sample: Bool = false) {
     self.services = services
     let core = YuyuAccount(
-      service: AccountService(base: services.account), client: Self.client, language: { Self.language })
+      service: AccountService(base: services.account, fetch: sample ? SampleAccount.fetch : nil),
+      store: sample ? SampleAccount.store() : AccountStore(), client: Self.client, language: { Self.language })
     self.core = core
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
     status = core.launchStatus
     signedInId = SignedInAccountId(core.launchStatus.account?.profile.id)
     let initialPreference = RelayPreference(
       rawValue: UserDefaults.standard.string(forKey: AccountModel.preferredRelayKey))
-    let regions = RelayRegionService(
-      main: services.relay, keys: services.regionKeys,
-      file: (AppGroup.container ?? URL.applicationSupportDirectory).appending(path: "relay-regions.json"),
-      accessToken: { await core.accessToken(refused: $0) }, exchange: { try await core.relayToken() },
-      preference: initialPreference)
+    let regions =
+      sample
+      ? SampleAccount.regions(main: services.relay)
+      : RelayRegionService(
+        main: services.relay, keys: services.regionKeys,
+        file: (AppGroup.container ?? URL.applicationSupportDirectory).appending(path: "relay-regions.json"),
+        accessToken: { await core.accessToken(refused: $0) }, exchange: { try await core.relayToken() },
+        preference: initialPreference)
     self.regions = regions
     regionStatus = RelayRegionStatus(regions)
     relayAccess = RemoteChannel.RelayAccess(

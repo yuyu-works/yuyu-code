@@ -162,7 +162,7 @@ nonisolated struct ArtifactListCopy: Codable {
   }
 
   func save(hostId: String) {
-    guard let data = try? JSONEncoder().encode(self) else { return }
+    guard !Sample.contains(hostId), let data = try? JSONEncoder().encode(self) else { return }
     try? data.write(to: Self.file(hostId), options: .atomic)
   }
 
