@@ -68,6 +68,7 @@ type relayRuntime struct {
 	tokens   *tokencheck.Verifier
 	webhooks *webhooks.Gateway
 	sync     *syncstore.Store
+	vault    *syncstore.Vault
 	limiter  *minuteLimiter
 	handler  http.Handler
 }
@@ -265,6 +266,14 @@ func newRelayRuntime(
 			return nil, stErr
 		}
 		rt.sync = st
+	}
+
+	if cfg.SyncSocket != "" {
+		vault, vaultErr := newVault(cfg)
+		if vaultErr != nil {
+			return nil, vaultErr
+		}
+		rt.vault = vault
 	}
 
 	var pages http.Handler
