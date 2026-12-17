@@ -205,6 +205,7 @@ private struct OnboardingAppIcon: View {
 
 struct OnboardingWelcome: View {
   let start: () -> Void
+  @Environment(AppModel.self) private var app
 
   var body: some View {
     OnboardingContent(
@@ -213,6 +214,14 @@ struct OnboardingWelcome: View {
     ) {
       Button(action: start) { TrailingSymbol(title: Text("Get started"), icon: .chevronRight) }
         .buttonStyle(.primary(.large, fill: true))
+      if app.offersSample {
+        Button {
+          app.enterSample()
+        } label: {
+          Text("See an example first", tableName: "Yuyu")
+        }
+        .buttonStyle(.startText)
+      }
       OnboardingFine(icon: .shieldCheck, text: Text("Free and open source. Your code stays with you."))
         .padding(.top, 10)
     }

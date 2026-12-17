@@ -16,6 +16,8 @@ final class SiteIcons {
   private static let maxKept = 200
   /// Sites currently being loaded so duplicate callers share one load.
   @ObservationIgnored private var loading: Set<String> = []
+  /// No icon is loaded while the example shows.
+  @ObservationIgnored var paused = false
   /// Incremented on `clear()` so in-flight loads do not populate stale icons.
   @ObservationIgnored private var generation = 0
   /// Where the icons are kept on disk.
@@ -44,6 +46,7 @@ final class SiteIcons {
   /// Loads the icons of the links' sites not in memory yet: from the caches, else the service,
   /// falling back to each site's registrable domain when the full host has no icon.
   func load(_ links: [URL]) async {
+    guard !paused else { return }
     for link in links {
       guard let site = SiteIcon.site(of: link) else { continue }
       if icons[site] != nil { continue }

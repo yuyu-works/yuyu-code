@@ -47,7 +47,9 @@ final class AppModel {
   /// The section in front: the iPhone's tab, the iPad sidebar's choice.
   var section: AppSection = .sessions
   /// 每个 Tab 导航栈当前压入的路由序列（iPhone 按 Tab 分栈，iPad 详情列统一使用 `.sessions`）。
-  var paths: [AppSection: [AppRoute]] = [:]
+  var paths: [AppSection: [AppRoute]] = [:] {
+    didSet { if isSample { keepToSample(oldValue) } }
+  }
   /// 冷启动外部入口因缺少本地缓存而暂以单层打开的会话标记，待拉回归属信息后静默补入父级页。
   private var pendingExternalBackfill: PendingExternalBackfill?
 
@@ -119,23 +121,39 @@ final class AppModel {
   /// Which parents on Home are folded, as the user left them.
   let folds = HomeFolds()
   /// New session while it is open as the iPad's sheet; the iPhone pushes it as a page.
-  var newSession: NewSessionTarget?
+  var newSession: NewSessionTarget? {
+    didSet { if isSample && newSession != nil { turnDown { newSession = nil } } }
+  }
   /// The iPad's layout, where every page is pushed on the detail column.
   var regular = false
   /// True when `SplitMain` is wide enough (`>= 820pt`) to dock two columns and present sessions
   /// via `selection` beside the sidebar rather than pushing `.session` onto `paths[.sessions]`.
   var usesSplitSelection = false
   /// The pairing page over the tabs, when it is open.
-  var pairing: PairingStart?
+  var pairing: PairingStart? {
+    didSet { if isSample && pairing != nil { leaveSample?(.addComputer) } }
+  }
   /// The full-screen Remote Desktop viewer over the tabs, when it is open.
-  var remoteDesktop: RemoteDesktopTarget?
+  var remoteDesktop: RemoteDesktopTarget? {
+    didSet { if isSample && remoteDesktop != nil { turnDown { remoteDesktop = nil } } }
+  }
+  /// The built-in example while it shows in place of the welcome page: a model of its own, so this
+  /// one, with what it keeps, syncs and connects to, has no part in it.
+  private(set) var sample: AppModel?
+  /// Whether this is the example's model.
+  let isSample: Bool
+  /// Closes the example, from a page of it.
+  @ObservationIgnored private(set) var leaveSample: ((SampleExit) -> Void)?
+  /// The height of the buttons or the composer under the example's session in front, which its
+  /// toast sits above.
+  var sampleDockHeight: CGFloat = 0
   /// A pairing link another app opened Kettu with, until the welcome page or the tabs open it.
   var openedPairing: PairingStart?
   let pairingLinks: PairingLinks
   /// Face ID before Kettu shows, when the user turned it on.
   let lock = AppLock()
   /// The Kettu account, which reaches hosts through the relay while signed in.
-  let account = AccountModel()
+  let account: AccountModel
   /// What the Overview read of its sessions and tasks, kept while it is closed.
   let overview = OverviewReads()
   /// Non-blocking Agent Inbox messages across all paired computers (`agentInbox.*`).
@@ -236,11 +254,15 @@ final class AppModel {
       platform: UIDevice.current.canonicalPlatform)
   }
 
-  init() {
+  init(sample: Bool = false) {
+    isSample = sample
+    account = AccountModel(sample: sample)
     pairingLinks = PairingLinks(
       isLocked: { [lock] in lock.locked }, account: { [account] in account.pairingAccount },
       mainRelay: account.services.relay, defaults: defaults)
     pairingRequests.app = self
+    // The example follows no account, network or notification, and keeps nothing.
+    if sample { return }
     let regions = account.regions
     peerSystem = LibDataChannelPeerSystem {
       await regions.stunServers()
@@ -725,6 +747,83 @@ final class AppModel {
     if !hosts.isEmpty { finishWelcome() }
   }
 
+  // MARK: The example
+
+  /// Whether the welcome page offers the example: only before a first computer. Who finished the
+  /// welcome pages once, and removed every computer since, is not offered it.
+  var offersSample: Bool {
+    phase == .welcome && allHosts.isEmpty && defaults.object(forKey: "welcomeFinished") == nil
+      && knownHosts.hosts.isEmpty
+  }
+
+  /// Opens the example over the welcome page, with the settings as they are now kept to put back.
+  func enterSample() {
+    guard sample == nil, offersSample else { return }
+    SampleDefaults().keep()
+    let sample = AppModel(sample: true)
+    sample.leaveSample = { [weak self] in self?.exitSample(to: $0) }
+    let refused: @Sendable () async -> Void = { [weak sample] in await sample?.turnDown() }
+    sample.allHosts = [
+      HostModel(info: Sample.mac, channel: SampleChannel.mac(refused: refused)),
+      HostModel(info: Sample.pc, channel: SampleChannel.pc(refused: refused)),
+    ]
+    sample.phase = .main
+    sample.foreground = foreground
+    sample.allHosts.forEach {
+      $0.app = sample
+      $0.start()
+    }
+    SiteIcons.shared.paused = true
+    Task { [regions = account.regions] in await regions.setForeground(false) }
+    self.sample = sample
+  }
+
+  /// Closes the example for the welcome page, or for the step of it that does what was asked.
+  func exitSample(to exit: SampleExit = .welcome) {
+    guard let sample else { return }
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    sample.allHosts.forEach { $0.stop() }
+    self.sample = nil
+    SampleDefaults().restore()
+    SiteIcons.shared.paused = false
+    Task { [regions = account.regions, foreground] in await regions.setForeground(foreground) }
+    switch exit {
+    case .welcome: break
+    case .addComputer: defaults.set("welcome,choose", forKey: "onboardingSteps")
+    case .signIn:
+      localMode = false
+      defaults.set("welcome,choose,signIn", forKey: "onboardingSteps")
+      defaults.set(OnboardingWay.account.rawValue, forKey: "onboardingWay")
+    case .link(let url): openPairing(url)
+    }
+  }
+
+  /// Says that the example cannot do what was tapped, and undoes it.
+  func turnDown(_ undo: () -> Void = {}) {
+    undo()
+    // Over the toast there would be nothing to read: a sheet it came from closes.
+    for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+      scene.keyWindow?.rootViewController?.dismiss(animated: true)
+    }
+    toast = Toast(
+      message: String(localized: "Not available in the example", table: "Yuyu"),
+      action: String(localized: "Exit the example", table: "Yuyu")
+    ) { [weak self] in self?.leaveSample?(.welcome) }
+  }
+
+  /// Keeps the example to the pages it has something to show on.
+  private func keepToSample(_ before: [AppSection: [AppRoute]]) {
+    for (section, path) in paths {
+      guard let exit = path.lazy.compactMap(\.sampleAnswer).first else { continue }
+      paths[section] = before[section]
+      switch exit {
+      case .leave(let exit): leaveSample?(exit)
+      case .turnDown: turnDown()
+      }
+      return
+    }
+  }
+
   /// Leaves the welcome pages for the tabs, with or without a host, where the next launch opens too.
   func finishWelcome() {
     defaults.set(true, forKey: "welcomeFinished")
@@ -758,11 +857,15 @@ final class AppModel {
       NotificationsModel.shared.prepareForBackground()
     }
     allHosts.forEach { $0.setForeground(foreground) }
-    Task { [regions = account.regions] in await regions.setForeground(foreground) }
+    sample?.foreground = foreground
+    sample?.allHosts.forEach { $0.setForeground(foreground) }
+    // Nothing is read or timed behind the example.
+    let reads = foreground && sample == nil
+    Task { [regions = account.regions] in await regions.setForeground(reads) }
     if foreground {
       startHosts()
       receiveShares()
-      if account.isSignedIn { Task { await account.refresh() } }
+      if account.isSignedIn && sample == nil { Task { await account.refresh() } }
       Task.detached(priority: .utility) { DeviceKeyStore.shared.ensureSharedKeychain() }
       Task { await NotificationsModel.shared.cameForward() }
       NotificationsModel.shared.syncLiveActivitiesNow(force: false)
@@ -831,7 +934,9 @@ final class AppModel {
   }
 
   /// This device's id on every host, which the hosts derive from its key.
-  var deviceId: String? { (try? deviceKeys.key()).map { KnownHost.deviceId($0.publicKey) } }
+  var deviceId: String? {
+    isSample ? Sample.deviceId : (try? deviceKeys.key()).map { KnownHost.deviceId($0.publicKey) }
+  }
 
   /// The stack that pages are pushed on: shared by `TabsMain`'s outer `NavigationStack` on iPhone
   /// and `SplitMain`'s detail column on iPad.
@@ -960,6 +1065,10 @@ final class AppModel {
   /// 处理来自小组件、灵动岛或推送通知的深链：`kettu://usage?host=<id>`、
   /// `kettu://session?host=<id>&id=<id>`、`kettu://task?host=<id>&id=<id>`、`kettu://routines?host=<id>` 或配对链接。
   func handle(_ url: URL, regular: Bool) {
+    if isSample {
+      leaveSample?(.link(url))
+      return
+    }
     if openPairing(url) { return }
     guard url.scheme == YuyuBrand.urlScheme, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
     else { return }
@@ -1274,6 +1383,7 @@ final class AppModel {
   /// this device stop. With no host left and no account, the app starts over at the welcome page,
   /// as on first launch.
   func remove(_ host: HostModel) {
+    if isSample { return turnDown() }
     // Retire the stored pairing before waiting for notification deregistration.
     if host.remote != nil {
       do {
@@ -1319,6 +1429,7 @@ final class AppModel {
   /// Archives a session, closes it if it is open, and offers to undo for a few seconds; with
   /// `subSessions` false what hangs under it stays in the list.
   func archive(_ host: HostModel, _ summary: SessionSummary, subSessions: Bool = true) {
+    if isSample { return turnDown() }
     let note = Toast(message: String(localized: "Archived \u{201C}\(summary.shownTitle)\u{201D}")) {
       host.unarchive(summary.id)
     }
