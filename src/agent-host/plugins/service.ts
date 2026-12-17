@@ -1474,6 +1474,10 @@ export class PluginsService {
     const { source } = record
     if (source.kind === 'kettu') {
       const found = await this.deps.listing(source.id)
+      // Kept as the update error, so whoever installed it learns it was taken down.
+      if (found.state === 'taken-down') {
+        throw new HostError('not_found', t('marketCommunity.takenDown'))
+      }
       if (found.state !== 'listed') return false
       return found.listing.version !== record.revision && found.listing.version !== record.declined
     }

@@ -1201,6 +1201,7 @@
       "details": {
         "title": "Edit {{name}}",
         "description": "What people see in the Marketplace. Its files change only with a new version.",
+        "descriptionLocked": "The name, line and about are reviewed, so they can’t be edited here. Change your files and publish them with “New version…”. The new text replaces this once approved.",
         "name": "Name",
         "line": "One line",
         "about": "About",

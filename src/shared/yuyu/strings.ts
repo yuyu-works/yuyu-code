@@ -81,22 +81,28 @@ export const YUYU_STRINGS: Strings = {
     host: {
       'plugins.kettuVersion':
         'it needs Kettu {{range}}, and this app is built on Kettu {{version}}.',
-      ...(!CLOUD_SYNC && {
-        'marketPublish.failure.storage_full': 'There is not enough space for this private listing.',
-      }),
+      'marketPublish.failure.storage_full':
+        'Your Marketplace storage is full. Every listing counts, so delete one you no longer need.',
     },
     main: {
-      ...(!CLOUD_SYNC && {
-        'market.failure.storageFull': 'There is not enough space for this listing.',
-        'market.failure.storageFullUsed':
-          'There is not enough space for this listing ({{used}} of {{limit}} used).',
-      }),
+      'market.failure.storageFull': 'There is not enough space for this listing.',
+      'market.failure.storageFullUsed':
+        'There is not enough space for this listing ({{used}} of {{limit}} used).',
     },
     marketplace: {
       'redesign.smartAdd.devHint': 'Reload it from Installed after each change',
+      'published.dialogs.details.hint.private':
+        'Only available on computers signed in to your account.',
+      'published.dialogs.details.hint.privateToPublic':
+        'Public listings are reviewed first, and appear once approved.',
+      'published.me.storage': 'Marketplace storage: {{used}} / {{limit}}',
+      'published.me.storageTitle': 'Space the files of everything you published take up',
+      'published.review.heldFindingsTitle': 'The review of {{version}} will look at these:',
+      'published.review.privateFindingsNote':
+        'Live for your own computers. If you make it public, the review will look at these:',
+      'redesign.publish.themeCheck.channelDirect':
+        'Style only, reviewed like any other listing before it appears',
       ...(!CLOUD_SYNC && {
-        'published.dialogs.details.hint.private':
-          'Only available on computers signed in to your account.',
         'builtin.marketTools.marketplace_delete':
           'Permanently deletes one of your private listings.',
         'redesign.signedOut.card2Body':
@@ -264,20 +270,23 @@ export const YUYU_STRINGS: Strings = {
         },
     host: {
       'plugins.kettuVersion': '它需要 Kettu {{range}}，这个应用基于 Kettu {{version}}。',
-      ...(!CLOUD_SYNC && {
-        'marketPublish.failure.storage_full': '空间不足，无法发布这个私有条目。',
-      }),
+      'marketPublish.failure.storage_full':
+        '你的市场空间满了。发布的每一项都算在里面，可以删掉不再需要的。',
     },
     main: {
-      ...(!CLOUD_SYNC && {
-        'market.failure.storageFull': '空间不足，无法发布这个条目。',
-        'market.failure.storageFullUsed':
-          '空间不足，无法发布这个条目（已用 {{used}}，上限 {{limit}}）。',
-      }),
+      'market.failure.storageFull': '空间不足，无法发布这个条目。',
+      'market.failure.storageFullUsed':
+        '空间不足，无法发布这个条目（已用 {{used}}，上限 {{limit}}）。',
     },
     marketplace: {
+      'published.dialogs.details.hint.private': '仅登录你账号的电脑可用。',
+      'published.dialogs.details.hint.privateToPublic': '转为公开后先审核，通过才会上架。',
+      'published.me.storage': '市场空间：{{used}} / {{limit}}',
+      'published.me.storageTitle': '你发布的所有条目的文件一共占用的空间',
+      'published.review.heldFindingsTitle': '审核 {{version}} 时会看这几处：',
+      'published.review.privateFindingsNote': '你自己已经可以用。转为公开后，审核会看这几处：',
+      'redesign.publish.themeCheck.channelDirect': '只有样式，和其他条目一样审核通过后上架',
       ...(!CLOUD_SYNC && {
-        'published.dialogs.details.hint.private': '仅登录你账号的电脑可用。',
         'builtin.marketTools.marketplace_delete': '永久删除你的一项私有作品。',
         'redesign.signedOut.card2Body': '私有作品仅你自己可见，登录账号后即可在其他电脑上使用。',
       }),
