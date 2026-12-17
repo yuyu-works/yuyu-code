@@ -1,9 +1,14 @@
 <div align="center">
-  <img src="./src/renderer/src/assets/yuyu-icon.svg" alt="" width="80">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/hero-zh-dark.webp">
+    <img src="./assets/readme/hero-zh-light.webp" alt="鱼鱼 Code：一个工作台，管好每台电脑上的 Agent。iPad、iPhone、Mac 和 iPhone Duo 显示同一个会话，Apple Watch 上是这个会话的审批通知。" width="100%">
+  </picture>
   <h1>鱼鱼 Code</h1>
   <p>鱼鱼 Code 是一款编程 Agent 桌面工作台。你可以在一个窗口里并排运行多个会话，逐行审阅改动，出门后用手机审批。</p>
   <p><a href="https://code.anzhiyu.com/download/">下载</a> · <a href="https://code.anzhiyu.com/">官网</a> · <a href="https://code.anzhiyu.com/#community">QQ 群</a> · <a href="./LICENSE">AGPL-3.0</a> · <a href="./README.md">English</a></p>
 </div>
+
+_同一个会话，在每块屏幕上都能接着处理。iPhone 和 iPad 版还没有发布，可以先[从源码编译](./apps/ios/README.zh-CN.md)。Apple Watch 显示 iPhone 转来的通知，没有单独的手表 App。_
 
 <a href="https://code.anzhiyu.com/">
 <picture>
