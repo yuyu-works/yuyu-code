@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionUsage, TokenTotals } from './thread'
 import {
+  estimateSessionCostFromTurns,
   hasReportedSessionCost,
   isPlaceholderSessionCost,
   mergeMemberUsageSource,
@@ -462,5 +463,26 @@ describe('mergeMemberUsageSource (session-family scope consistency & zero-cost s
       missingCount: 0,
       partial: false,
     })
+  })
+})
+
+describe('session totals with provider prices', () => {
+  it('keeps currencies apart and leads with the one that is not dollars', () => {
+    const cost = estimateSessionCostFromTurns([
+      { costUsd: 1 },
+      { costUsd: null, otherCosts: [{ currency: 'CNY', amount: 2 }], custom: true },
+      { costUsd: 0.5, otherCosts: [{ currency: 'CNY', amount: 3 }], custom: true },
+    ])
+    expect(cost).toEqual({
+      amount: 5,
+      currency: 'CNY',
+      others: [{ currency: 'USD', amount: 1.5 }],
+      source: 'estimated',
+      custom: true,
+    })
+    expect(rollupSessionCosts([cost]).totals).toEqual([
+      { currency: 'USD', amount: 1.5, estimated: true },
+      { currency: 'CNY', amount: 5, estimated: true },
+    ])
   })
 })
