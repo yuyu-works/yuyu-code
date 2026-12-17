@@ -397,8 +397,9 @@ export async function programsIn(app) {
 }
 
 /**
- * What every package ships, so a build that lost a part on the way is not signed. Programs have
- * the app's architecture; serve-sim ships its module for Apple silicon alone.
+ * What the package for an architecture ships, so a build that lost a part on the way is not signed.
+ * Programs have the app's architecture. serve-sim is installed on Apple silicon alone, so the app
+ * for Intel comes without it.
  * @param {string} arch
  */
 export function requiredParts(arch) {
@@ -419,7 +420,7 @@ export function requiredParts(arch) {
       ICON,
       'Contents/Resources/app.asar',
       'Contents/Resources/helpers/scrcpy-server',
-      `${modules}/@expo/serve-sim/dist/native/serve-sim-native.node`,
+      ...(arch === 'arm64' ? [`${modules}/@expo/serve-sim/dist/native/serve-sim-native.node`] : []),
     ],
   }
 }

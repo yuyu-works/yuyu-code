@@ -369,7 +369,8 @@ onMac('with the tools of macOS', () => {
     `${MODULES}/node-pty/build/Release/pty.node`,
     `${MODULES}/node-pty/build/Release/spawn-helper`,
     `${MODULES}/@node-datachannel/darwin-${arch}/node_datachannel.node`,
-    `${MODULES}/@expo/serve-sim/dist/native/serve-sim-native.node`,
+    // The app for Intel comes without serve-sim and has to pass all the same.
+    ...(arch === 'arm64' ? [`${MODULES}/@expo/serve-sim/dist/native/serve-sim-native.node`] : []),
     'Contents/Resources/app.asar',
     'Contents/Resources/icon.icns',
     'Contents/Resources/helpers/scrcpy-server',
