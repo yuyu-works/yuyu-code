@@ -1,6 +1,7 @@
 // 配置 E2EE 云同步渲染层状态 Store，以及设置页三态推导、格式化与三大原生弹窗交互纯函数。
 
 import { create } from 'zustand'
+import { syncErrorCodeOf } from '@shared/config-sync'
 import type {
   ConfigSyncBotTakeoverFallback,
   ConfigSyncConflictItem,
@@ -10,6 +11,7 @@ import type {
   ConfigSyncResolveGateInput,
   ConfigSyncState,
   PendingExecutableApproval,
+  SyncConfirmKind,
 } from '@shared/config-sync'
 import { useBotsStore } from './bots'
 import { formatStorageBytes } from './remote-data-services'
@@ -134,6 +136,11 @@ export function isHighRiskPermission(permission: string): boolean {
   )
 }
 
+/** Whether this computer holds no key that opens the vault, be it none or another vault's. */
+export function needsSyncKey(state: ConfigSyncState | null): boolean {
+  return !state?.keyInitialized || state.status === 'locked'
+}
+
 /** 决定主密钥弹窗应展示的面板模式。 */
 export function resolveKeyDialogMode(
   state: ConfigSyncState | null,
@@ -143,7 +150,7 @@ export function resolveKeyDialogMode(
     if (state.handoff.direction === 'incoming') return 'recovery'
     return 'handoff'
   }
-  if (!state?.keyInitialized && requested === 'recovery') return 'restore'
+  if (needsSyncKey(state) && requested === 'recovery') return 'restore'
   return requested
 }
 
@@ -204,6 +211,7 @@ export interface ConfigSyncStore {
   setRequireExecutableGate: (enabled: boolean) => Promise<void>
   setBackend: (backendId: string) => Promise<void>
   syncNow: () => Promise<void>
+  confirmSync: (kind: SyncConfirmKind) => Promise<void>
   resolveGateItems: (input: ConfigSyncResolveGateInput) => Promise<void>
   resolveConflict: (id: string, strategy: ConfigSyncConflictStrategy) => Promise<void>
   restoreSnapshot: (snapshotId: string) => Promise<void>
@@ -326,6 +334,11 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
         const state = await window.kettu.configSync.syncNow()
         set({ state, loaded: true })
       }),
+    confirmSync: (kind) =>
+      runAction(`confirm:${kind}`, async () => {
+        const state = await window.kettu.configSync.confirmSync(kind)
+        set({ state, loaded: true })
+      }),
     resolveGateItems: (input) =>
       runAction('resolve-gate', async () => {
         const state = await window.kettu.configSync.resolveGateItems(input)
@@ -364,14 +377,20 @@ export async function initConfigSync(): Promise<void> {
 export type ActiveSyncDialog =
   | null
   | { kind: 'gate' }
-  | { kind: 'key'; mode: KeyDialogMode }
+  /** `vaultHasKey` explains why a new key was refused. */
+  | { kind: 'key'; mode: KeyDialogMode; vaultHasKey?: boolean }
+  /** Asks to merge this computer's content into the account, then goes on with `resume`. */
+  | { kind: 'account'; resume: () => Promise<void> }
+  | { kind: 'issues' }
   | { kind: 'conflict' }
   | { kind: 'reset' }
 
 interface SyncDialogStore {
   dialog: ActiveSyncDialog
   openGate: () => void
-  openKey: (mode: KeyDialogMode) => void
+  openKey: (mode: KeyDialogMode, vaultHasKey?: boolean) => void
+  openAccount: (resume: () => Promise<void>) => void
+  openIssues: () => void
   openConflict: () => void
   openReset: () => void
   close: () => void
@@ -381,8 +400,37 @@ interface SyncDialogStore {
 export const useSyncDialogStore = create<SyncDialogStore>()((set) => ({
   dialog: null,
   openGate: () => set({ dialog: { kind: 'gate' } }),
-  openKey: (mode) => set({ dialog: { kind: 'key', mode } }),
+  openKey: (mode, vaultHasKey = false) => set({ dialog: { kind: 'key', mode, vaultHasKey } }),
+  openAccount: (resume) => set({ dialog: { kind: 'account', resume } }),
+  openIssues: () => set({ dialog: { kind: 'issues' } }),
   openConflict: () => set({ dialog: { kind: 'conflict' } }),
   openReset: () => set({ dialog: { kind: 'reset' } }),
   close: () => set({ dialog: null }),
 }))
+
+/**
+ * Runs `action`, whose errors land in `actionError`. When it needs the user to merge this computer's
+ * content into the account first, that is asked, and `action` runs again after it.
+ */
+export async function withAccountConfirm(action: () => Promise<void>): Promise<void> {
+  try {
+    await action()
+  } catch (error) {
+    if (syncErrorCodeOf(errorMessageOf(error)) !== 'account_confirm') return
+    useConfigSyncStore.getState().setActionError(null)
+    useSyncDialogStore.getState().openAccount(action)
+  }
+}
+
+/** Makes a new key and shows its recovery code, or asks for the one the vault already has. */
+export async function startFreshSync(): Promise<void> {
+  const { openKey } = useSyncDialogStore.getState()
+  try {
+    await useConfigSyncStore.getState().enableFresh()
+  } catch (error) {
+    if (syncErrorCodeOf(errorMessageOf(error)) !== 'vault_has_key') throw error
+    openKey('restore', true)
+    return
+  }
+  openKey('recovery')
+}

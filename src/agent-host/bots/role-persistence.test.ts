@@ -559,6 +559,21 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     expect(healed?.paused).toBe(false)
   })
 
+  it.each(['{"id":"b', '', '{"id":"other"}'])(
+    'tells sync about a Bot whose bot.json reads %j instead of leaving it out',
+    async (text) => {
+      const bot = await manager.create({ name: 'Ops', handle: 'ops', agentId: 'claude-code' })
+      const before = await readFile(botJsonOf(bot.id), 'utf8')
+      const storage = new BotStorage(dir, () => {})
+      await storage.loadAllBots()
+      expect(storage.unreadableBotIds).toEqual([])
+      await writeFile(botJsonOf(bot.id), text)
+      expect(await storage.loadAllBots()).toEqual([])
+      expect(storage.unreadableBotIds).toEqual([bot.id])
+      await writeFile(botJsonOf(bot.id), before)
+    },
+  )
+
   it('syncDeletePersona protects active single-host Bots while allowing replica and relocated stub deletions (#6391)', async () => {
     const singleBot = await manager.create({
       name: 'Active Single',

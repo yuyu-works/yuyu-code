@@ -9,7 +9,7 @@ export function canPublish(account: MarketAccount | null | undefined): boolean {
 export const HOSTED_WEB_APP: boolean = false
 
 /** Workspace sync across all backends, including private relays and plugins. */
-export const CLOUD_SYNC: boolean = false
+export const CLOUD_SYNC: boolean = true
 
 /** Hosted services. Keep self-hosted alternatives available independently. */
 export const CLOUD_SHARING: boolean = false

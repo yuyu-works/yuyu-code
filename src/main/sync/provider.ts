@@ -2,13 +2,7 @@
 // 彻底剥离密钥/凭据/本机路径/记忆/会话等红线数据，并在远端条目应用到本地前执行校验与安全降级。
 
 import { basename } from 'node:path'
-import {
-  harnessOf,
-  isDefaultAgent,
-  isHarnessId,
-  type AgentId,
-  type HarnessId,
-} from '@shared/agents'
+import { harnessOf, isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import {
   botSyncMode,
   isBotSyncMode,
@@ -23,15 +17,28 @@ import {
   type HostSyncInstalledPlugin,
   type HostSyncMemoryEntry,
   type HostSyncProjectMetaItem,
+  type HostSyncReadRanges,
+  type SyncUnavailableItem,
+  type SyncUnavailableReason,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
 import {
+  CONFIG_SYNC_COLLECTION_DOMAINS,
   DEFAULT_SYNC_OPTIONAL_DOMAINS,
-  type ConfigSyncDomain,
   type SyncOptionalDomains,
 } from '@shared/config-sync'
 import type { YuyuBuiltinGroup } from '@shared/yuyu-builtin'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
+import {
+  IMAGE_AVATAR_STAND_IN,
+  isLeftOutValue,
+  isPortableAgent,
+  isSensitiveFieldName,
+  lacksSpecKey,
+  looksLikeSecretValue,
+  sanitizeStdioArgs,
+  sanitizeUrlSecrets,
+} from '@shared/left-out-values'
 import type { MarketServer, MarketSkill, McpRun, McpSpec, McpValue } from '@shared/marketplace'
 import type { McpProjects } from '@shared/mcp-insight'
 import type { InstalledYuyuPlugin, PluginSettingValue } from '@shared/plugins'
@@ -243,39 +250,6 @@ const BINARY_EXTENSIONS = new Set([
   '.lib',
 ])
 
-const SENSITIVE_NAME_RE =
-  /(?:^|[_-])(?:api[_-]?key|apikey|token|secret|password|passwd|passphrase|credential|private[_-]?key|auth|authorization|bearer|cookie|session[_-]?key|gateway[_-]?key|access[_-]?key|client[_-]?secret|pat|jwt)(?:$|[_-])/i
-
-const SENSITIVE_QUERY_KEYS = new Set([
-  'api_key',
-  'apikey',
-  'key',
-  'token',
-  'access_token',
-  'refresh_token',
-  'secret',
-  'client_secret',
-  'password',
-  'auth',
-  'authorization',
-  'bearer',
-])
-
-const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
-  /^Bearer\s+\S{8,}/i,
-  /^Basic\s+[A-Za-z0-9+/=]{8,}/i,
-  /^sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}/,
-  /^gh[pousr]_[A-Za-z0-9]{20,}/,
-  /^github_pat_[A-Za-z0-9_]{20,}/,
-  /^xox[baprs]-[A-Za-z0-9-]{10,}/,
-  /^AIza[0-9A-Za-z_-]{20,}/,
-  /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
-]
-
-const SENSITIVE_CLI_FLAG_RE =
-  /^--?(?:api[-_]?key|token|access[-_]?token|secret|password|passwd|auth[-_]?token|bearer|client[-_]?secret)(?:=(.*))?$/i
-
 const FORBIDDEN_LEAK_KEYS = new Set([
   'apikey',
   'api_key',
@@ -348,6 +322,8 @@ export interface LocalThemeTweakInput {
   tweak: ThemeTweak
   cssText?: string | null
   assets?: PortableThemePackageFile[]
+  /** An asset could not be read, so this is not the whole tweak. */
+  incomplete?: boolean
 }
 
 export type PortableThemeItem =
@@ -429,6 +405,8 @@ export type PortableMcpItem =
       projects?: PortableProjectScope
       terminal?: boolean
       needsCredentials: boolean
+      /** The address or the arguments held a key, which stays on the computer that has it. */
+      keyLeftOut?: true
       requiresLocalApproval: boolean
     }
 
@@ -765,6 +743,12 @@ export interface LocalSyncInput {
   tasksBoard?: HostSyncProjectMetaItem[]
   /** 当前轮次未能从 agent-host 或本地密钥库成功读取的子域列表（用于阻止误删云端对象）。 */
   unavailableScopes?: readonly SyncUnavailableScope[]
+  /** Parts whose folder is gone: unavailable when something in them synced before. */
+  missingScopes?: readonly SyncUnavailableScope[]
+  /** Items that exist on this computer but could not be read. */
+  unavailableItems?: readonly SyncUnavailableItem[]
+  /** What the agent host read whole; only what is missing from there was deleted. */
+  readRanges?: HostSyncReadRanges
   /** 本地主题目录中存在文件但解析/读取失败的主题 ID 列表（阻止下次同步误推删除墓碑）。 */
   failedThemeIds?: readonly string[]
   /** 以下红线数据即使意外传入也必须被彻底忽略。 */
@@ -803,8 +787,34 @@ export interface ExportedSyncItems {
   warnings: string[]
   /** 仅当存在未能读取的托管子域时附带，用于提醒同步管理器跳过对应子域的删除检测。 */
   unavailableScopes?: SyncUnavailableScope[]
+  /** Parts whose folder is gone; the manager decides whether that can be a deletion. */
+  missingScopes?: SyncUnavailableScope[]
+  /** Items left out of the export although this computer has them. */
+  unavailableItems?: SyncUnavailableItem[]
+  readRanges?: HostSyncReadRanges
   /** 仅当本地存在加载失败的主题文件时附带，用于跳过对应主题的删除墓碑判定。 */
   failedThemeIds?: string[]
+  /** Only in a snapshot on this computer: the items that export without their keys, as they were. */
+  originals?: LocalOriginals
+}
+
+/** Items of this computer whose exported form leaves something out. */
+export interface LocalOriginals {
+  servers: MarketServer[]
+  skills: MarketSkill[]
+  modelProviders: Pick<ModelProvider, 'id' | 'endpoints' | 'headers'>[]
+}
+
+export function localOriginals(input: LocalSyncInput): LocalOriginals {
+  return structuredClone({
+    servers: input.mcp?.servers ?? [],
+    skills: input.skills?.refs ?? [],
+    modelProviders: (input.optional?.modelProviders ?? []).map(({ id, endpoints, headers }) => ({
+      id,
+      endpoints,
+      headers,
+    })),
+  })
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -826,9 +836,7 @@ function filterPortableAgents(agents: 'all' | AgentId[]): 'all' | HarnessId[] {
   if (agents === 'all') return 'all'
   const out: HarnessId[] = []
   for (const id of agents) {
-    if (isDefaultAgent(id) && isHarnessId(id) && !out.includes(id)) {
-      out.push(id)
-    }
+    if (isPortableAgent(id) && !out.includes(harnessOf(id))) out.push(harnessOf(id))
   }
   return out
 }
@@ -936,6 +944,15 @@ export function extractPortableSettings(
   return out
 }
 
+/** Settings kept by agent; what they hold for an account of this computer is never uploaded. */
+const SETTINGS_BY_AGENT = new Set([
+  'workflow.customModels',
+  'workflow.customModelTiers',
+  'startModes',
+])
+
+const agentOfKey = (key: string): string => key.split(':', 1)[0]!
+
 /**
  * 将经过校验的便携设置映射合并回目标机当前 `SettingsFile`，不触碰目标机任何本机绑定字段。
  */
@@ -947,46 +964,13 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
   for (const [key, value] of Object.entries(portable)) {
     if (!PORTABLE_SETTINGS_SET.has(key) || value === undefined) continue
     setNestedValue(next, key, value)
+    if (!SETTINGS_BY_AGENT.has(key) || !isRecord(value)) continue
+    const own = Object.entries(getNestedValue(currentSettings, key) ?? {}).filter(
+      ([name]) => !isHarnessId(agentOfKey(name)),
+    )
+    setNestedValue(next, key, { ...value, ...Object.fromEntries(own) })
   }
   return next
-}
-
-/** 检测键名（环境变量名、HTTP 请求头、插件设置键）是否疑似敏感凭据。 */
-export function isSensitiveFieldName(name: string): boolean {
-  return SENSITIVE_NAME_RE.test(name.trim())
-}
-
-/** 检测字符串值是否呈现私钥、Bearer/Basic 鉴权或常见 API 密钥格式特征。 */
-export function looksLikeSecretValue(value: string): boolean {
-  const trimmed = value.trim()
-  if (!trimmed) return false
-  return SECRET_VALUE_PATTERNS.some((re) => re.test(trimmed))
-}
-
-/** 剥离 URL 中的 userinfo 与敏感查询参数；返回脱敏后 URL 及是否发生了凭据剥离。 */
-export function sanitizeUrlSecrets(rawUrl: string): { url: string; stripped: boolean } {
-  try {
-    const parsed = new URL(rawUrl)
-    let stripped = false
-    if (parsed.username || parsed.password) {
-      parsed.username = ''
-      parsed.password = ''
-      stripped = true
-    }
-    const keysToDelete: string[] = []
-    parsed.searchParams.forEach((val, key) => {
-      if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase()) || looksLikeSecretValue(val)) {
-        keysToDelete.push(key)
-      }
-    })
-    for (const key of keysToDelete) {
-      parsed.searchParams.delete(key)
-      stripped = true
-    }
-    return { url: parsed.toString(), stripped }
-  } catch {
-    return { url: rawUrl, stripped: false }
-  }
 }
 
 function sanitizeMcpValues(values: readonly McpValue[]): {
@@ -1014,7 +998,7 @@ function sanitizeMcpValues(values: readonly McpValue[]): {
       continue
     }
     const fixed = entry as { name: string; value: string }
-    if (isSensitiveFieldName(fixed.name) || looksLikeSecretValue(fixed.value)) {
+    if (isLeftOutValue(fixed)) {
       needsCredentials = true
       out.push({
         name: fixed.name,
@@ -1027,37 +1011,6 @@ function sanitizeMcpValues(values: readonly McpValue[]): {
     }
   }
   return { values: out, needsCredentials }
-}
-
-function sanitizeStdioArgs(args: readonly string[]): { args: string[]; stripped: boolean } {
-  const out: string[] = []
-  let stripped = false
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!
-    const match = SENSITIVE_CLI_FLAG_RE.exec(arg)
-    if (match) {
-      if (match[1] !== undefined) {
-        const flagName = arg.slice(0, arg.indexOf('='))
-        out.push(`${flagName}=<REDACTED>`)
-        stripped = true
-      } else {
-        out.push(arg)
-        if (i + 1 < args.length) {
-          out.push('<REDACTED>')
-          i++
-          stripped = true
-        }
-      }
-      continue
-    }
-    if (looksLikeSecretValue(arg)) {
-      out.push('<REDACTED>')
-      stripped = true
-      continue
-    }
-    out.push(arg)
-  }
-  return { args: out, stripped }
 }
 
 function normalizeProjectScope(
@@ -1087,6 +1040,7 @@ export function sanitizeMcpServer(
 ): Extract<PortableMcpItem, { kind: 'server' }> | null {
   if (server.source === 'plugin') return null
   let needsCredentials = false
+  let keyLeftOut = lacksSpecKey(server)
   let sanitizedSpec: McpSpec
 
   if (server.spec.type === 'http') {
@@ -1094,9 +1048,8 @@ export function sanitizeMcpServer(
     const { values: headers, needsCredentials: headerNeedsCreds } = sanitizeMcpValues(
       server.spec.headers,
     )
-    if (urlStripped || headerNeedsCreds || server.spec.oauth) {
-      needsCredentials = true
-    }
+    if (urlStripped) keyLeftOut = true
+    if (headerNeedsCreds || server.spec.oauth) needsCredentials = true
     sanitizedSpec = {
       type: 'http',
       transport: server.spec.transport,
@@ -1106,8 +1059,9 @@ export function sanitizeMcpServer(
     }
   } else {
     const { values: env, needsCredentials: envNeedsCreds } = sanitizeMcpValues(server.spec.env)
-    const { args, stripped: argsStripped } = sanitizeStdioArgs(server.spec.args)
-    if (envNeedsCreds || argsStripped) needsCredentials = true
+    const { args, stripped: argsStripped } = sanitizeStdioArgs(server.spec.args, server.keyLeftOut)
+    if (argsStripped) keyLeftOut = true
+    if (envNeedsCreds) needsCredentials = true
     sanitizedSpec = {
       type: 'stdio',
       command: server.spec.command,
@@ -1132,7 +1086,8 @@ export function sanitizeMcpServer(
     ...(server.toolsOff && server.toolsOff.length > 0 ? { toolsOff: [...server.toolsOff] } : {}),
     ...(projects ? { projects } : {}),
     ...(server.terminal !== undefined ? { terminal: Boolean(server.terminal) } : {}),
-    needsCredentials,
+    needsCredentials: needsCredentials || keyLeftOut,
+    ...(keyLeftOut ? { keyLeftOut: true } : {}),
     requiresLocalApproval: sanitizedSpec.type === 'stdio',
   }
 }
@@ -1515,9 +1470,7 @@ export function sanitizeBotPersona(
 ): PortableBotPersonaItem {
   const { bot, roleMarkdown } = input
   const safeAvatar: Exclude<BotAvatar, { kind: 'image' }> =
-    bot.avatar.kind === 'image'
-      ? { kind: 'preset', preset: 'fox', palette: 'fox' }
-      : cloneJson(bot.avatar)
+    bot.avatar.kind === 'image' ? { ...IMAGE_AVATAR_STAND_IN } : cloneJson(bot.avatar)
   const syncMode = botSyncMode(bot)
   const cleanHostId =
     owner && typeof owner.hostId === 'string' && owner.hostId.trim().length > 0
@@ -1851,6 +1804,36 @@ export function assertNoSensitiveLeak(payload: unknown, context = 'sync payload'
   }
 }
 
+function isSafeVaultItem(item: unknown): boolean {
+  try {
+    assertSafeSecretsVaultItem(item)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function base64Bytes(files: readonly PortableThemePackageFile[] | undefined): number {
+  return (files ?? []).reduce((sum, file) => sum + Math.floor((file.dataBase64.length * 3) / 4), 0)
+}
+
+function isOversized(contents: readonly string[], maxEach: number, maxTotal: number): boolean {
+  const sizes = contents.map((content) => Buffer.byteLength(content, 'utf8'))
+  return sizes.some((size) => size > maxEach) || sizes.reduce((a, b) => a + b, 0) > maxTotal
+}
+
+/** The name the user knows an item by; never anything from the vault but its ID. */
+export function syncItemTitle(itemId: string, value?: unknown): string {
+  if (isRecord(value)) {
+    if (isRecord(value.theme) && typeof value.theme.name === 'string') return value.theme.name
+    for (const key of ['title', 'name', 'alias', 'displayName']) {
+      const text = value[key]
+      if (typeof text === 'string' && text.trim()) return text.trim()
+    }
+  }
+  return itemId.replace(/^[a-z-]+:/, '')
+}
+
 /**
  * 统一从本机状态导出全部白名单同步域的数据包，并在返回前执行全局安全防泄漏断言。
  */
@@ -1866,6 +1849,18 @@ export function exportPortableWorkspace(
   const maxCommandRoleBytes = options.maxCommandRoleBytes ?? MAX_COMMAND_ROLE_BYTES
   const maxWorkflowBytes = options.maxWorkflowBytes ?? MAX_WORKFLOW_SYNC_BYTES
   const warnings: string[] = []
+  const unavailable = new Map<string, SyncUnavailableItem>()
+  const leaveOut = (
+    domain: SyncUnavailableItem['domain'],
+    itemId: string,
+    reason: SyncUnavailableReason,
+    title?: string,
+  ): void => {
+    unavailable.set(`${domain}\0${itemId}`, { domain, itemId, reason, ...(title ? { title } : {}) })
+  }
+  for (const item of input.unavailableItems ?? []) {
+    leaveOut(item.domain, item.itemId, item.reason, item.title)
+  }
 
   // 1. settings 域
   const settings = extractPortableSettings(input.settings)
@@ -1879,17 +1874,40 @@ export function exportPortableWorkspace(
     const clean = sanitizeThemeItem(theme)
     if (!clean) {
       warnings.push(`Skipped invalid or plugin-owned theme: ${theme.id}`)
+      leaveOut(
+        'themes',
+        theme.id,
+        theme.pluginId || theme.id === BUILTIN_THEME_ID
+          ? 'not_portable'
+          : base64Bytes(theme.packageFiles) > THEME_PACKAGE_MAX_BYTES
+            ? 'too_large'
+            : 'invalid',
+        theme.theme?.name,
+      )
       continue
     }
     themes[clean.id] = clean
   }
   for (const tweak of input.themeTweaks ?? []) {
+    const tweakItemId = `${THEME_TWEAK_SYNC_PREFIX}${tweak.themeId}`
+    if (tweak.incomplete) {
+      leaveOut('themes', tweakItemId, 'read_failed', tweak.themeId)
+      continue
+    }
+    const dropped: string[] = []
     const clean = sanitizeThemeTweakItem(tweak, {
       maxBytes: options.maxThemeTweakBytes,
-      warnings,
+      warnings: dropped,
     })
+    warnings.push(...dropped)
+    if (dropped.length > 0) {
+      // A tweak without its large images is not the tweak the user made, so it stays here whole.
+      leaveOut('themes', tweakItemId, 'too_large', tweak.themeId)
+      continue
+    }
     if (!clean) {
       warnings.push(`Skipped invalid or empty theme tweak: ${tweak.themeId}`)
+      leaveOut('themes', tweakItemId, 'invalid', tweak.themeId)
       continue
     }
     themes[`${THEME_TWEAK_SYNC_PREFIX}${clean.themeId}`] = clean
@@ -1907,6 +1925,7 @@ export function exportPortableWorkspace(
   for (const ref of input.skills?.refs ?? []) {
     if (ref.source === 'plugin' || ref.source === 'local') {
       warnings.push(`Skipped non-portable skill ref (${ref.source}): ${ref.id}`)
+      leaveOut('skills', `ref:${ref.id}`, 'not_portable')
       continue
     }
     const { url: cleanOrigin } =
@@ -1930,6 +1949,18 @@ export function exportPortableWorkspace(
     })
     if (!clean) {
       warnings.push(`Skipped unsafe or oversized custom skill: ${custom.id}`)
+      leaveOut(
+        'skills',
+        `custom:${custom.id}`,
+        isOversized(
+          custom.files.map((file) => file.content),
+          options.maxSkillFileBytes ?? MAX_SKILL_FILE_BYTES,
+          options.maxSkillTotalBytes ?? MAX_SKILL_TOTAL_BYTES,
+        )
+          ? 'too_large'
+          : 'invalid',
+        custom.name,
+      )
       continue
     }
     skills[`custom:${clean.id}`] = clean
@@ -1941,16 +1972,17 @@ export function exportPortableWorkspace(
     const builtin = input.mcp.kettuBuiltin
     mcp['_kettu-builtin'] = {
       kind: 'kettu_builtin',
-      off: (builtin.off ?? []).filter(
-        (id): id is HarnessId => isDefaultAgent(id) && isHarnessId(id),
-      ),
+      off: (builtin.off ?? []).filter((id): id is HarnessId => isPortableAgent(id)),
       disabledGroups: [...new Set(builtin.disabledGroups ?? [])],
       disabledTools: [...new Set(builtin.disabledTools ?? [])],
     }
   }
   for (const server of input.mcp?.servers ?? []) {
     const clean = sanitizeMcpServer(server, projectNormalizer)
-    if (!clean) continue
+    if (!clean) {
+      leaveOut('mcp', `server:${server.id}`, 'not_portable')
+      continue
+    }
     mcp[`server:${clean.id}`] = clean
   }
 
@@ -1959,6 +1991,7 @@ export function exportPortableWorkspace(
   for (const wf of input.workflows ?? []) {
     if (wf.content.includes('\0') || Buffer.byteLength(wf.content, 'utf8') > maxWorkflowBytes) {
       warnings.push(`Skipped oversized or binary workflow: ${wf.id}`)
+      leaveOut('workflows', wf.id, wf.content.includes('\0') ? 'invalid' : 'too_large', wf.name)
       continue
     }
     const defaultStepAgent = wf.defaultStepAgent
@@ -1983,6 +2016,12 @@ export function exportPortableWorkspace(
       Buffer.byteLength(entry.content, 'utf8') > maxCommandRoleBytes
     ) {
       warnings.push(`Skipped oversized or binary ${entry.kind}: ${entry.id}`)
+      leaveOut(
+        'commands-roles',
+        `${entry.kind}:${entry.id}`,
+        entry.content.includes('\0') ? 'invalid' : 'too_large',
+        entry.name,
+      )
       continue
     }
     commandsRoles[`${entry.kind}:${entry.id}`] = {
@@ -1999,6 +2038,7 @@ export function exportPortableWorkspace(
     const clean = sanitizePluginItem(plugin)
     if (!clean) {
       warnings.push(`Skipped local/dev plugin: ${plugin.id}`)
+      leaveOut('plugins', plugin.id, 'not_portable')
       continue
     }
     plugins[clean.id] = clean
@@ -2008,7 +2048,10 @@ export function exportPortableWorkspace(
   const optional: Record<string, PortableOptionalItem> = {}
   if (optionalFlags.botPersonas) {
     for (const botInput of input.optional?.botPersonas ?? []) {
-      if (botInput.bot.relocatedTo) continue
+      if (botInput.bot.relocatedTo) {
+        leaveOut('optional', `bot-persona:${botInput.bot.id}`, 'not_portable')
+        continue
+      }
       const clean = sanitizeBotPersona(botInput, input.optional?.botOwner)
       optional[`bot-persona:${clean.id}`] = clean
     }
@@ -2028,6 +2071,8 @@ export function exportPortableWorkspace(
         if (clean) {
           portableCredentialIds.add(clean.id)
           optional[`ssh-credential:${clean.id}`] = clean
+        } else if (!cred.deletedAt) {
+          leaveOut('optional', `ssh-credential:${cred.id}`, 'not_portable')
         }
       }
     }
@@ -2212,6 +2257,8 @@ export function exportPortableWorkspace(
       if (clean) {
         hostsPortableCredentialIds.add(clean.id)
         hostsNetwork[`ssh-credential:${clean.id}`] = clean
+      } else if (!cred.deletedAt) {
+        leaveOut('hosts-network', `ssh-credential:${cred.id}`, 'not_portable')
       }
     }
   }
@@ -2229,6 +2276,8 @@ export function exportPortableWorkspace(
   for (const entry of rawOwnRelays) {
     const clean = sanitizeOwnRelay(entry)
     if (clean) hostsNetwork[`own-relay:${clean.id}`] = clean
+    else if (entry?.id)
+      leaveOut('hosts-network', `own-relay:${entry.id}`, 'invalid', entry.name ?? '')
   }
   if (input.hostsNetwork?.relayPrefs) {
     const {
@@ -2293,6 +2342,9 @@ export function exportPortableWorkspace(
       ? [...new Set(input.failedThemeIds.filter((id) => THEME_ID.test(id)))]
       : undefined
 
+  for (const id of failedThemeIds ?? []) leaveOut('themes', id, 'read_failed', id)
+  const missingScopes = input.missingScopes?.length ? [...new Set(input.missingScopes)] : undefined
+
   const bundle: ExportedSyncItems = {
     settings,
     themes,
@@ -2309,28 +2361,32 @@ export function exportPortableWorkspace(
     'client-prefs': clientPrefs,
     warnings,
     ...(unavailableScopes ? { unavailableScopes } : {}),
+    ...(missingScopes ? { missingScopes } : {}),
     ...(failedThemeIds && failedThemeIds.length > 0 ? { failedThemeIds } : {}),
+    ...(input.readRanges ? { readRanges: input.readRanges } : {}),
   }
 
-  // 第二道纵深安全防线：断言非凭据域零敏感泄漏，并对 secrets 域执行身份私钥隔离检查
-  const nonSecretPayloads: Record<Exclude<ConfigSyncDomain, 'secrets' | 'memory'>, unknown> = {
-    settings: bundle.settings,
-    themes: bundle.themes,
-    skills: bundle.skills,
-    mcp: bundle.mcp,
-    workflows: bundle.workflows,
-    'commands-roles': bundle['commands-roles'],
-    plugins: bundle.plugins,
-    optional: bundle.optional,
-    'hosts-network': bundle['hosts-network'],
-    'tasks-board': bundle['tasks-board'],
-    'client-prefs': bundle['client-prefs'],
+  // Second line of defense: nothing that looks like a secret leaves in a plain domain, and no
+  // identity key in the vault. What fails stays here on its own instead of stopping the round.
+  for (const [key, value] of Object.entries(bundle.settings)) {
+    if (scanForSensitiveLeaks({ [key]: value }).length === 0) continue
+    delete bundle.settings[key]
+    warnings.push(`Skipped a setting that looks like a secret: ${key}`)
   }
-  assertNoSensitiveLeak(nonSecretPayloads, 'exported sync bundle')
-  assertNoSensitiveLeak(bundle.memory, 'exported memory items')
-  for (const [itemId, item] of Object.entries(bundle.secrets)) {
-    assertSafeSecretsVaultItem(item, `secrets/${itemId}`)
+  for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {
+    const items = bundle[domain] as Record<string, unknown>
+    for (const [itemId, item] of Object.entries(items)) {
+      if (domain === 'secrets' ? isSafeVaultItem(item) : scanForSensitiveLeaks(item).length === 0) {
+        // Content read whole is available, whatever an earlier copy of the same item was.
+        unavailable.delete(`${domain}\0${itemId}`)
+        continue
+      }
+      delete items[itemId]
+      warnings.push(`Skipped an item that looks like a secret: ${domain}/${itemId}`)
+      leaveOut(domain, itemId, 'invalid', syncItemTitle(itemId, item))
+    }
   }
+  if (unavailable.size > 0) bundle.unavailableItems = [...unavailable.values()]
 
   return bundle
 }

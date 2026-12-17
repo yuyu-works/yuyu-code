@@ -233,6 +233,7 @@ import {
   YuyuCloudSyncBackend,
   PluginSyncStorageBackend,
   resolveOwnRelaySyncConfigs,
+  syncErrorKind,
 } from './sync'
 import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized } from './market-api'
@@ -1808,11 +1809,14 @@ async function start(): Promise<void> {
   // What the relay, push and the account's hosts go by: a sign-in with Kettu's services on.
   const accountInUse = (): boolean => cloudOn() && signedIn()
   // Per-entry self-hosted relay access keys, kept encrypted under OS keychain/DPAPI/0600 file.
+  // Config sync must not take unreadable keys for deleted ones.
+  let ownRelayKeysUnreadable = false
   let ownRelayKeys: Record<string, string> = await loadAccessKeys(
     userDataPath,
     identityCipher,
   ).catch((error: unknown) => {
     log.error('The own relay access keys cannot be read', error)
+    ownRelayKeysUnreadable = true
     return {}
   })
   ownRelayKeysRef = () => ownRelayKeys
@@ -2466,9 +2470,9 @@ async function start(): Promise<void> {
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     return accountFetch(url, init ?? {})
   }) as typeof fetch
-  const configSyncAccessToken = async (): Promise<string | null> => {
+  const configSyncAccessToken = async (refused?: string): Promise<string | null> => {
     if (!accountInUse()) return null
-    return (await account.currentToken().catch(() => null))?.token ?? null
+    return (await account.currentToken(refused).catch(() => null))?.token ?? null
   }
   const ownRelaySyncConfigs = () =>
     resolveOwnRelaySyncConfigs({
@@ -2509,7 +2513,10 @@ async function start(): Promise<void> {
       marketKeys,
       sshSecrets,
       ownRelayKeys: {
-        read: async () => ({ ...ownRelayKeys }),
+        read: async () => {
+          if (ownRelayKeysUnreadable) throw new Error('The own relay access keys cannot be read')
+          return { ...ownRelayKeys }
+        },
         set: async (id, key) => {
           const normalized = key.trim()
           if (!normalized) return
@@ -2596,11 +2603,12 @@ async function start(): Promise<void> {
         ...(backend.description ? { description: backend.description } : {}),
         requiresPro: false,
       })),
-    createBackend: (backendId) => {
+    createBackend: (backendId, accountId, getAccessToken) => {
       if (backendId === 'kettu-cloud') {
         return new YuyuCloudSyncBackend({
           accountUrl: accountBase,
-          getAccessToken: configSyncAccessToken,
+          accountId,
+          getAccessToken,
           deviceId: resolvedAccountDeviceId,
           fetch: configSyncFetch,
         })
@@ -2648,7 +2656,7 @@ async function start(): Promise<void> {
     hostAdmin?.syncChanged(state)
   })
   void configSync?.start().catch((error: unknown) => {
-    configSyncLog.warn(`配置云同步初始化失败: ${String(error)}`)
+    configSyncLog.warn(`Config sync failed to start: ${syncErrorKind(error)}`)
   })
   const artifacts = new Artifacts({
     content: (ref, version) => {

@@ -174,6 +174,20 @@ export const YUYU_STRINGS: Strings = {
           'sync.free.signedOutDesc':
             'Free accounts include end-to-end encrypted sync (1 GB). In local mode, use a self-hosted relay or storage plugin.',
         }),
+      // Keys and tokens do not sync until the user turns that on.
+      'sync.onboarding.description':
+        'Keep your settings, themes, skills, memories, MCP servers, workflows, slash commands, agent roles and plugin list in step on all your computers. Keys and tokens are left out unless you turn them on.',
+      'sync.onboarding.syncedItem3':
+        'API keys, SSH private keys and MCP tokens: off by default, turn them on under Synced domains',
+      'sync.core.secrets.name': 'Keys and tokens',
+      'sync.core.secrets.description':
+        'Off by default. Once on, your API keys, SSH private keys, MCP tokens and other credentials are encrypted on this computer and then uploaded, and your other computers receive them.',
+      'sync.core.mcp.description':
+        'Names, URLs, arguments and tool filters. Keys and OAuth tokens sync only with Keys and tokens on.',
+      'sync.optional.modelProviders.description':
+        'Syncs API addresses, custom model lists and prices. API keys sync only with Keys and tokens on.',
+      'sync.optional.sshBookmarks.description':
+        'Syncs aliases, addresses, ports and host fingerprints. SSH private keys and passphrases sync only with Keys and tokens on.',
       // The main relay belongs to the upstream "community" tier. "official" is the Pro tier.
       'hosts.via.officialRelay': 'Official relay',
       'hosts.page.channelOfficialPro': 'Dedicated relay',
@@ -335,6 +349,19 @@ export const YUYU_STRINGS: Strings = {
         'account.plan.keywords': '档位 套餐 免费 上限',
       }),
       'hosts.via.officialRelay': '官方中继',
+      'sync.onboarding.description':
+        '设置、主题、Skill、记忆、MCP 服务器、Workflow、斜杠命令、角色和插件清单，在你的每台电脑上保持一致。密钥和令牌默认不同步，需要时自己打开。',
+      'sync.onboarding.syncedItem3':
+        'API Key、SSH 私钥、MCP 令牌：默认不同步，可在「同步内容」里打开',
+      'sync.core.secrets.name': '密钥和令牌',
+      'sync.core.secrets.description':
+        '默认关闭。打开后，API Key、SSH 私钥、MCP 令牌等会先在这台电脑上加密，再上传到云端，你的其他电脑也会收到。',
+      'sync.core.mcp.description':
+        '名称、URL、命令参数与工具过滤。密钥和 OAuth 令牌要打开「密钥和令牌」才会同步。',
+      'sync.optional.modelProviders.description':
+        '同步 API 地址、自定义模型清单与价格。API Key 要打开「密钥和令牌」才会同步。',
+      'sync.optional.sshBookmarks.description':
+        '同步别名、地址、端口与主机指纹。SSH 私钥与口令要打开「密钥和令牌」才会同步。',
       'hosts.page.channelOfficialPro': '专属中继',
       'hosts.relayNodes.keywords':
         '中继 节点 区域 延迟 测速 自动 官方 路由 relay node region latency official',

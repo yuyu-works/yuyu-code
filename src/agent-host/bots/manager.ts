@@ -18,7 +18,12 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from '@shared/agents'
-import type { HostSyncBotPersonaItem, HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
+import { keepOwnAgent, keepOwnAvatar } from '@shared/left-out-values'
+import type {
+  HostSyncBotPersonaItem,
+  HostSyncBotPersonaSnapshot,
+  SyncUnavailableItem,
+} from '@shared/config-sync-bridge'
 import {
   BOT_DESCRIPTION_CHARS,
   BOT_MAX_AUTHORIZED_HOSTS,
@@ -4694,9 +4699,23 @@ export class BotManager {
     return Boolean(bot && !bot.relocatedTo)
   }
 
-  /** Exports active (non-relocated) Bots and ROLE.md content for E2EE config sync. */
-  async exportPersonasForSync(): Promise<HostSyncBotPersonaSnapshot[]> {
+  /**
+   * Exports active (non-relocated) Bots and ROLE.md content for E2EE config sync; a Bot whose
+   * bot.json cannot be read goes to `unavailable`.
+   */
+  async exportPersonasForSync(
+    unavailable: SyncUnavailableItem[] = [],
+  ): Promise<HostSyncBotPersonaSnapshot[]> {
     await this.load()
+    for (const id of this.storage.unreadableBotIds) {
+      if (this.bots.has(id)) continue
+      unavailable.push({
+        domain: 'optional',
+        itemId: `bot-persona:${id}`,
+        title: id,
+        reason: 'read_failed',
+      })
+    }
     const sorted = [...this.bots.values()]
       .filter((bot) => !bot.relocatedTo)
       .sort((a, b) => a.createdAt - b.createdAt)
@@ -4787,8 +4806,10 @@ export class BotManager {
         description,
         // Preserve local custom image avatars when incoming payload carries only a fallback preset.
         avatar:
-          rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar ? safeAvatar : current.avatar,
-        agentId: item.agentId,
+          rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar
+            ? keepOwnAvatar(safeAvatar, current.avatar)
+            : current.avatar,
+        agentId: keepOwnAgent(item.agentId, current.agentId),
         model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
         effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
         limits,

@@ -2461,7 +2461,7 @@ export function startRemoteHost(
         const notification = fromWireNotification(message.notification)
         withRunning(() =>
           syncRelay.peerNotifier.notify(notification).catch((error: unknown) => {
-            log('warn', `Failed to broadcast sync notification: ${(error as Error).message}`)
+            log('warn', `Failed to broadcast a sync notification: ${(error as Error).name}`)
           }),
         )
         break

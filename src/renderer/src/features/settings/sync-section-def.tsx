@@ -8,6 +8,7 @@ import {
   resolveSyncPageMode,
   shouldShowOnboardingBackendRow,
   useConfigSyncStore,
+  useSyncDialogStore,
 } from '@renderer/stores/config-sync'
 import { Pill, SettingSwitch } from './controls'
 import type { GroupDef, RowDef, SectionDef } from './model'
@@ -31,6 +32,8 @@ import {
   SyncResetVaultRow,
   SyncSnapshotsRow,
 } from './sync-section'
+import { syncWaitsFor } from './sync-text'
+import { SyncIssuesRow, SyncWaitingRow } from './sync-waiting'
 
 function group(id: string, label: string, extra?: Omit<GroupDef, 'id' | 'label'>): GroupDef {
   return { id, label, ...extra }
@@ -117,6 +120,21 @@ export function useSyncSection(visible: boolean): SectionDef {
   }, [visible, refresh])
 
   const mode = resolveSyncPageMode(state)
+  const waitingGroup = group('waiting', t('sync.status.group'), { unlabeled: true })
+  // The dialog asks the same when an action could not go on without the answer.
+  const askingAccount = useSyncDialogStore((s) => s.dialog?.kind === 'account')
+  const waitingRows: RowDef[] =
+    syncWaitsFor(state) !== null && !askingAccount
+      ? [
+          {
+            id: 'waiting',
+            setting: 'sync.master',
+            group: waitingGroup,
+            layout: 'custom',
+            render: () => <SyncWaitingRow />,
+          },
+        ]
+      : []
   const base = {
     id: 'sync' as const,
     title: t('sections.sync'),
@@ -178,6 +196,7 @@ export function useSyncSection(visible: boolean): SectionDef {
     })
     const howKeyWorksGroup = group('how-key-works', t('sync.onboarding.howKeyGroup'))
     const rows: RowDef[] = [
+      ...waitingRows,
       {
         id: 'sync-master',
         setting: 'sync.master',
@@ -261,6 +280,7 @@ export function useSyncSection(visible: boolean): SectionDef {
   const dangerGroup = group('danger', t('sync.danger.group'))
 
   const rows: RowDef[] = [
+    ...waitingRows,
     {
       id: 'sync-master',
       setting: 'sync.master',
@@ -275,6 +295,17 @@ export function useSyncSection(visible: boolean): SectionDef {
       layout: 'custom',
       render: () => <SyncQuotaRow />,
     },
+    ...((state?.issues?.length ?? 0) > 0
+      ? [
+          {
+            id: 'issues',
+            setting: 'sync.quota',
+            group: statusGroup,
+            layout: 'custom' as const,
+            render: () => <SyncIssuesRow />,
+          } satisfies RowDef,
+        ]
+      : []),
     ...(hasPendingGate
       ? [
           {
@@ -315,7 +346,7 @@ export function useSyncSection(visible: boolean): SectionDef {
       render: () => (
         <SettingSwitch
           label={t(`sync.core.${item.i18nKey}.name`)}
-          checked={state?.coreDomains[item.key] ?? true}
+          checked={state?.coreDomains[item.key] ?? item.key !== 'secrets'}
           disabled={busy === `domain:${item.key}`}
           onChange={(next) => void setDomainEnabled(item.key, next)}
         />

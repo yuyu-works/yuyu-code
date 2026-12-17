@@ -166,6 +166,8 @@ All settings are environment variables. Set at most one of the first three, whic
 | `KETTU_RELAY_SYNC` | `on` | `off` disables the zero-knowledge E2EE sync ciphertext store (`/v1/sync/*`) and removes `sync` from `GET /v1`. |
 | `KETTU_RELAY_SYNC_QUOTA` | `2GB` | Per-namespace sync ciphertext quota (e.g. `512MB`, `10GB`, or `unlimited`). |
 | `KETTU_RELAY_SYNC_MAX_ITEMS` | `20000` | Maximum active sync items per namespace. |
+| `KETTU_RELAY_SYNC_SOCKET` | | Absolute path of a Unix socket that serves the sync store to an account service on this computer, whatever `KETTU_RELAY_SYNC` says, and takes it off the public port. Needs `KETTU_RELAY_DATA` and token keys (see [PROTOCOL.md](../PROTOCOL.md)). |
+| `KETTU_RELAY_SYNC_MIN_FREE` | `50GB` | With `KETTU_RELAY_SYNC_SOCKET`, the free disk space below which nothing new is stored. |
 | `KETTU_RELAY_TOKEN_KEYS` | | JSON object `{"<kid>":"<base64url Ed25519 public key>"}` enabling account token mode with offline `kr1.` verification (cannot be combined with `KETTU_RELAY_ACCESS_KEY`). |
 | `KETTU_RELAY_TOKEN_KEYS_FILE` | | Path to a JSON file with the same format as `KETTU_RELAY_TOKEN_KEYS`. |
 | `KETTU_RELAY_VERIFY_URL` | | HTTPS (or loopback HTTP) endpoint used to verify non-`kr1.` account tokens in account token mode (see [PROTOCOL.md](../PROTOCOL.md)). |

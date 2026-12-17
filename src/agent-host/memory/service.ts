@@ -1111,6 +1111,17 @@ export class MemoryService {
     })
   }
 
+  /** A builtin layer read for sync: what it holds, what could not be read, and which folder it is. */
+  async listForSync(
+    scope: MemoryScope,
+  ): Promise<{ entries: MemoryEntry[]; unreadable: string[]; folder: string | null }> {
+    const layer = this.builtin.layerFor(await this.toDriverScope(scope, false))
+    const unreadable: string[] = []
+    const folder = await this.builtin.folderToken(layer)
+    const entries = await this.builtin.readLayer(layer, unreadable)
+    return { entries, unreadable, folder }
+  }
+
   /** Upserts an E2EE synced memory entry into builtin Markdown storage preserving stable ID and timestamp. */
   async syncUpsert(
     scope: MemoryScope,
@@ -1152,6 +1163,27 @@ export class MemoryService {
         ...entries.filter((other) => other.id !== entry.id),
         entry,
       ])
+      this.changed(scope)
+    })
+  }
+
+  /** Saves another version of an entry beside it, under an ID and a title of its own. */
+  async syncAddCopy(
+    scope: MemoryScope,
+    input: { title: string; description: string; body: string; source: MemorySource },
+  ): Promise<void> {
+    const layer = this.builtin.layerFor(await this.toDriverScope(scope, false))
+    const clean = this.clean(input)
+    await this.exclusive(async () => {
+      const taken = new Set(
+        (await this.builtin.readLayer(layer)).map((entry) => entry.title.toLowerCase()),
+      )
+      let title = clean.title
+      for (let n = 2; taken.has(title.toLowerCase()); n++) {
+        const suffix = ` (${n})`
+        title = `${clean.title.slice(0, MEMORY_TITLE_CHARS - suffix.length).trimEnd()}${suffix}`
+      }
+      await this.builtin.createPreservingId(layer, { ...clean, title }, input.source)
       this.changed(scope)
     })
   }

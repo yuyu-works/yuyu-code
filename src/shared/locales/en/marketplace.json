@@ -2320,6 +2320,8 @@
       "signInExpired": "Sign-in expired",
       "needsSignIn": "Needs sign-in",
       "signInNote": "Agents can't use {{name}} until you sign in again",
+      "keyMissing": "Key missing",
+      "keyMissingNote": "On another computer its address or start command holds a key, and that key does not sync. Add the server again here with the key to use it.",
       "connError": "Connection error",
       "connErrorNote": "Kettu could not reach this server",
       "toolsChanged_one": "{{count}} tool changed",

@@ -80,6 +80,7 @@ import type {
   ConfigSyncDomainKey,
   ConfigSyncState,
   ConfigSyncTakeoverBotResult,
+  SyncConfirmKind,
 } from '../config-sync'
 import type {
   CleanableStorageCategoryId,
@@ -1240,6 +1241,7 @@ export interface HostAdminContract {
   /** Remote E2EE Cloud Sync management for paired owner devices. */
   'sync.status': { params: undefined; result: ConfigSyncState }
   'sync.now': { params: undefined; result: ConfigSyncState }
+  'sync.confirm': { params: { kind: SyncConfirmKind }; result: ConfigSyncState }
   'sync.setEnabled': { params: { enabled: boolean }; result: ConfigSyncState }
   'sync.setDomain': {
     params: { domain: ConfigSyncDomainKey; enabled: boolean }
@@ -1370,6 +1372,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'inbox.status': true,
   'sync.status': true,
   'sync.now': true,
+  'sync.confirm': true,
   'sync.setEnabled': true,
   'sync.setDomain': true,
   'sync.setBotPersonasBackupOnly': true,

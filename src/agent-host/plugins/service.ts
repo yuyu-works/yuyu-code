@@ -13,6 +13,7 @@ import { isAgentId, type AgentId } from '@shared/agents'
 import type { HostSyncInstalledPlugin, HostSyncPluginItem } from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
+import { keepOwnAgents } from '@shared/left-out-values'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import {
   checkSetting,
@@ -182,7 +183,8 @@ export interface PluginWorkflowOrigin {
 
 export interface PluginsDeps {
   userDataPath: string
-  file: Pick<JsonFile<PluginsFile>, 'load' | 'save' | 'flush'>
+  file: Pick<JsonFile<PluginsFile>, 'load' | 'save' | 'flush'> &
+    Partial<Pick<JsonFile<PluginsFile>, 'status'>>
   log: LogFn
   appVersion: string
   /** The lists as their owner holds them now. */
@@ -1091,6 +1093,9 @@ export class PluginsService {
   /** 导出供配置 E2EE 云同步使用的已安装插件快照，并附带原生二进制/本地命令特征标记。 */
   async listForSync(): Promise<HostSyncInstalledPlugin[]> {
     const file = await this.load()
+    if (this.deps.file.status === 'newer') {
+      throw new Error('kettu-plugins.json is from a newer version')
+    }
     const records = Object.values(file.plugins).sort((a, b) =>
       a.contents.title.localeCompare(b.contents.title),
     )
@@ -1152,6 +1157,8 @@ export class PluginsService {
           }
           this.save()
         }
+        // Sync counts the plugin as here from now on, so a crash must not lose it.
+        await this.deps.file.flush()
         return { status: 'updated' }
       }
 
@@ -1203,6 +1210,7 @@ export class PluginsService {
         }
         this.save()
       }
+      await this.deps.file.flush()
       return { status: 'installed' }
     })
   }
@@ -1256,10 +1264,10 @@ export class PluginsService {
     }
 
     if (item.toolAgents !== undefined) {
-      const nextAgents: 'all' | AgentId[] =
-        item.toolAgents === 'all'
-          ? 'all'
-          : [...new Set(item.toolAgents.filter((id) => isAgentId(id)))]
+      const nextAgents = keepOwnAgents(
+        item.toolAgents === 'all' ? 'all' : item.toolAgents.filter((id) => isAgentId(id)),
+        record.toolAgents,
+      )
       if (JSON.stringify(nextAgents) !== JSON.stringify(record.toolAgents)) {
         record.toolAgents = nextAgents
         metaChanged = true

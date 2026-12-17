@@ -78,7 +78,7 @@ import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
 import { SshVault, sshVaultFile } from '../main/ssh-vault'
 import { findAccounts } from '../main/sharing/cloudflare'
 import { SharingStore } from '../main/sharing/store'
-import { YuyuCloudSyncBackend } from '../main/sync/cloud-backend'
+import { syncErrorKind, YuyuCloudSyncBackend } from '../main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
 import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
 import {
@@ -711,6 +711,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           params?.acceptGenerationReset ? { acceptGenerationReset: true } : undefined,
         ),
       ),
+    'sync.confirm': ({ kind }) => runSyncAction((service) => service.confirmSync(kind)),
     'sync.setEnabled': ({ enabled }) => runSyncAction((service) => service.setEnabled(enabled)),
     'sync.setDomain': ({ domain, enabled }) =>
       runSyncAction((service) => service.setDomainEnabled(domain, enabled)),
@@ -811,11 +812,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
   const devicePlatform = await nodeSystemNameForRun().catch(() => process.platform)
   // Per-ID self-hosted relay access keys, in a 0600 file only the user can read.
+  // Config sync must not take unreadable keys for deleted ones.
+  let ownRelayKeysUnreadable = false
   let accessKeys: Record<string, string> = await loadAccessKeys(
     options.dataPath,
     NO_SYSTEM_ENCRYPTION,
   ).catch((error: unknown) => {
     log.error(`The own relay access keys cannot be read: ${(error as Error).message}`)
+    ownRelayKeysUnreadable = true
     return {}
   })
   const primaryAccessKey = (): string | null => {
@@ -1251,9 +1255,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     return updaterFetch(url, init ?? {})
   }) as typeof fetch
-  const configSyncAccessToken = async (): Promise<string | null> => {
+  const configSyncAccessToken = async (refused?: string): Promise<string | null> => {
     if (!signedIn() || !account) return null
-    return (await account.currentToken().catch(() => null))?.token ?? null
+    return (await account.currentToken(refused).catch(() => null))?.token ?? null
   }
   const ownRelaySyncConfigs = () => {
     const remote = settings.get().remote
@@ -1298,7 +1302,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       marketKeys,
       sshSecrets,
       ownRelayKeys: {
-        read: async () => ({ ...accessKeys }),
+        read: async () => {
+          if (ownRelayKeysUnreadable) throw new Error('The own relay access keys cannot be read')
+          return { ...accessKeys }
+        },
         set: async (id, key) => {
           const normalized = key.trim()
           if (!normalized) return
@@ -1410,12 +1417,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         ...(backend.description ? { description: backend.description } : {}),
         requiresPro: false,
       })),
-    createBackend: (backendId) => {
+    createBackend: (backendId, accountId, getAccessToken) => {
       if (backendId === 'kettu-cloud') {
         if (!accountBase) throw new Error('Account service URL is not configured')
         return new YuyuCloudSyncBackend({
           accountUrl: accountBase,
-          getAccessToken: configSyncAccessToken,
+          accountId,
+          getAccessToken,
           deviceId: resolvedDaemonDeviceId,
           fetch: configSyncFetch,
         })
@@ -1453,7 +1461,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   if (configSync) running.onHostsChanged(() => configSync?.onOnlinePeersChanged())
   configSync?.onChange((state) => admin?.syncChanged(state))
   void configSync?.start().catch((error: unknown) => {
-    configSyncLog.warn(`Daemon config sync init failed: ${String(error)}`)
+    configSyncLog.warn(`Config sync failed to start: ${syncErrorKind(error)}`)
   })
   const updater = new DaemonUpdater({
     version: options.version,
