@@ -1,4 +1,4 @@
-<!-- What changes and why, in one or two sentences. -->
+<!-- Target the `dev` branch. What changes and why, in one or two sentences. -->
 
 <!-- Link the issue: Closes #123, or Refs #123 when it stays open. -->
 

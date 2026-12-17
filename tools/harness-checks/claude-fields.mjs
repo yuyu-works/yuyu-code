@@ -107,7 +107,7 @@ export async function lackingFields(dir) {
     .filter((d) => !d.file || own.has(path.resolve(d.file.fileName)))
     .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))
   if (errors.length > 0)
-    throw new Error(`The SDK's types do not compile with Kettu's: ${errors.join('; ')}`)
+    throw new Error(`The SDK's types do not compile with Yuyu Code's: ${errors.join('; ')}`)
   const file = program.getSourceFile(fields)
   const alias = file.statements.find(
     (statement) => ts.isTypeAliasDeclaration(statement) && statement.name.text === 'Lacking',

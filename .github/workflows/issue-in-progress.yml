@@ -56,7 +56,7 @@ jobs:
             if [ "$has_label" != "true" ]; then
               args+=(--add-label in-progress)
             fi
-            # A new pull request can reopen work already merged into main.
+            # A new pull request can reopen work already merged into dev.
             if [ "$has_in_dev" = "true" ]; then
               args+=(--remove-label in-dev)
             fi

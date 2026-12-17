@@ -1,14 +1,14 @@
 name: Issue in dev
 
-# On main, mark linked open issues in-dev after a merge, including merges from forks.
+# On dev, mark linked open issues in-dev after a merge, including merges from forks.
 # Only the issue labels change. No pull request code is checked out.
 on:
   push:
-    branches: [main]
+    branches: [dev]
   workflow_dispatch:
     inputs:
       commit:
-        description: Commit SHA on main to inspect (defaults to HEAD)
+        description: Commit SHA on dev to inspect (defaults to HEAD)
         required: false
         type: string
 
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   mark:
-    name: Mark linked issues merged into main
+    name: Mark linked issues merged into dev
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
@@ -65,17 +65,17 @@ jobs:
               return json.loads(proc.stdout)
 
 
-          def is_merged_into_main(pr):
+          def is_merged_into_dev(pr):
               return bool(
                   isinstance(pr, dict)
                   and pr.get('merged_at')
-                  and (pr.get('base') or {}).get('ref') == 'main'
+                  and (pr.get('base') or {}).get('ref') == 'dev'
               )
 
 
-          def find_main_prs_for_commit(sha, message=''):
+          def find_dev_prs_for_commit(sha, message=''):
               pulls = gh_api_json(f'repos/{REPO}/commits/{sha}/pulls', allow_not_found=False)
-              matched = [pr for pr in (pulls or []) if is_merged_into_main(pr)]
+              matched = [pr for pr in (pulls or []) if is_merged_into_dev(pr)]
               if matched:
                   return matched
 
@@ -92,7 +92,7 @@ jobs:
               pr_num = m.group(1)
               for attempt in range(2):
                   pr = gh_api_json(f'repos/{REPO}/pulls/{pr_num}')
-                  if is_merged_into_main(pr) and pr.get('merge_commit_sha') == sha:
+                  if is_merged_into_dev(pr) and pr.get('merge_commit_sha') == sha:
                       return [pr]
                   if attempt == 0:
                       time.sleep(3)
@@ -100,7 +100,7 @@ jobs:
                           f'repos/{REPO}/commits/{sha}/pulls',
                           allow_not_found=False,
                       )
-                      matched = [p for p in (pulls or []) if is_merged_into_main(p)]
+                      matched = [p for p in (pulls or []) if is_merged_into_dev(p)]
                       if matched:
                           return matched
               return []
@@ -136,7 +136,7 @@ jobs:
 
           prs_by_num = {}
           for sha, message in commits:
-              for pr in find_main_prs_for_commit(sha, message):
+              for pr in find_dev_prs_for_commit(sha, message):
                   num = pr.get('number')
                   if num is not None:
                       prs_by_num[int(num)] = pr
@@ -148,7 +148,7 @@ jobs:
                   issue_numbers.add(int(num))
 
           if not issue_numbers:
-              print('No linked issues found in pull requests merged into main.')
+              print('No linked issues found in pull requests merged into dev.')
               sys.exit(0)
 
           for number in sorted(issue_numbers):

@@ -4,7 +4,7 @@ Thanks for helping shape Yuyu Code.
 
 ## How to contribute
 
-Yuyu Code takes issues from outside, not code: fixes and features are written by the project, and pull requests are opened by collaborators only. The code is under the [AGPL-3.0](./LICENSE) with the [additional permission](./LICENSE-EXCEPTION) for affectUI, and a contribution comes under the same terms.
+Yuyu Code takes issues from outside, not code: fixes and features are written by the project, and pull requests are opened by collaborators only and are not accepted from outside for now. Issues are welcome. The code is under the [AGPL-3.0](./LICENSE) with the [additional permission](./LICENSE-EXCEPTION) for affectUI, and a contribution comes under the same terms.
 
 - **Bugs and ideas**: open an issue through the [issue forms](https://github.com/yuyu-works/yuyu-code/issues/new/choose), in any language. A screenshot helps.
 - **Security problems**: follow [SECURITY.md](./SECURITY.md); never post them in a public issue.
@@ -77,7 +77,7 @@ pnpm typecheck
 pnpm test
 ```
 
-Run `pnpm build` after changing configuration, the main process or preload. Finish with `node tools/yuyu/check-leaks.mjs`. Target `main` and include the checks you ran in the pull request.
+Run `pnpm build` after changing configuration, the main process or preload. Finish with `node tools/yuyu/check-leaks.mjs`. Target `dev`, not `main`: `main` only receives releases from `dev`. Include the checks you ran in the pull request.
 
 ## UI stack
 
