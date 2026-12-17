@@ -79,6 +79,10 @@ export interface UtilityHostRuntime {
   createMessageChannel(): { port1: MessagePortMain; port2: MessagePortMain }
   inspectEnv(): Record<string, string>
   onInspector(label: string, url: string | null): void
+  /** Whether the app runs translated, as the Intel build does on an Apple silicon Mac. */
+  translated?(): boolean
+  /** Called when a process starts under translation, which is slow; the runtime shows it once. */
+  onTranslated?(): void
 }
 
 export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> {
@@ -120,6 +124,13 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
 }
 
 const READY_TIMEOUT_MS = 20_000
+/** A translated process starts much slower, so it gets longer before it counts as stuck. */
+const TRANSLATED_READY_TIMEOUT_MS = 90_000
+
+/** How long a process may take to report ready. */
+export function readyTimeoutMs(translated: boolean): number {
+  return translated ? TRANSLATED_READY_TIMEOUT_MS : READY_TIMEOUT_MS
+}
 const STOP_TIMEOUT_MS = 6000
 const KILL_GRACE_MS = 2000
 const HISTORY_LIMIT = 100
@@ -442,10 +453,13 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     })
     child.postMessage(this.config.initMessage())
     for (const message of this.config.startMessages?.() ?? []) child.postMessage(message)
+    const translated = this.runtime.translated?.() === true
+    if (translated) this.runtime.onTranslated?.()
+    const readyTimeout = readyTimeoutMs(translated)
     this.readyTimer = setTimeout(() => {
-      this.log.error(`No ready message within ${READY_TIMEOUT_MS} ms; killing it`)
+      this.log.error(`No ready message within ${readyTimeout} ms; killing it`)
       child.kill()
-    }, READY_TIMEOUT_MS)
+    }, readyTimeout)
   }
 
   private receive(child: UtilityProcess, message: unknown): void {

@@ -305,6 +305,11 @@
     "noSource": "没有可以检查更新的来源",
     "checkFirst": "请先检查更新，再下载"
   },
+  "utilityHost": {
+    "translatedMessage": "这是 Intel 版，换成 Apple 芯片版会快很多。",
+    "translatedDownload": "去下载",
+    "translatedLater": "以后再说"
+  },
   "updater": {
     "offDevelopment": "开发版不会更新",
     "offPackageManager": "这份安装的更新由包管理器提供",
@@ -312,6 +317,7 @@
     "nothingReady": "没有可以安装的更新",
     "readOnlyVolume": "应用在只读磁盘上的“应用程序”文件夹里",
     "stalled": "下载已经 {{seconds}} 秒没有进展",
+    "corruptPackage": "更新包校验没通过，没有安装。请稍后再试，或去官网下载。",
     "noDiskImage": "这个更新没有适用于这台 Mac 的安装程序",
     "diskImageMismatch": "下载的安装程序与发布版的校验和不一致",
     "openFailed": "无法打开已下载的安装程序：{{reason}}",

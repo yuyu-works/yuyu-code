@@ -48,7 +48,7 @@ object YuyuStrings {
         val pattern = APPLE_INT_REGEX.replace(
             APPLE_STR_REGEX.replace(inflected) { "%${it.groupValues[1]}s" },
         ) { "%${it.groupValues[1]}d" }
-        return try {
+        val formatted = try {
             String.format(locale, pattern, *args)
         } catch (_: Throwable) {
             // Fall back to sequential substitution so raw format specifiers never leak to users.
@@ -64,7 +64,11 @@ object YuyuStrings {
             }
             withSeq.replace("%%", "%")
         }
+        return if (locale.language == "zh") HAN_GAP_REGEX.replace(formatted, "") else formatted
     }
+
+    /** A space the template keeps around a placeholder, left between two Han characters once a Chinese word fills it. */
+    private val HAN_GAP_REGEX = Regex("""(?<=\p{IsHan}) +(?=\p{IsHan})""")
 
     /** Applies lightweight English pluralization for Swift ^[...](inflect: true) phrases. */
     private fun inflectEnglishPhrase(phrase: String, args: Array<out Any?>): String {
@@ -4608,6 +4612,7 @@ object YuyuStrings {
         m["Denied SSH access to ^[%lld server](inflect: true)"] = "已拒绝 %lld 台服务器的 SSH 访问"
         m["Density"] = "间距密度"
         m["Deny"] = "拒绝"
+        m["Always deny"] = "始终拒绝"
         m["Deny all"] = "全部拒绝"
         m["Deny all (%lld)"] = "全部拒绝 (%lld)"
         m["Deny and send"] = "拒绝并发送"
@@ -7429,7 +7434,7 @@ object YuyuStrings {
         m["No, just do it"] = "不用，直接做"
         m["No. You can pair directly on your local network or through your own self-hosted relay without signing in. A Kettu account adds the official relay, push notifications and E2EE Cloud sync."] = "不必。你可以通过本地网络或自建中继直接配对。登录鱼鱼 Code 账号后还可以使用官方中继和推送通知。"
         m["Node.js is too old"] = "Node.js 版本过旧"
-        m["None"] = "都不选"
+        m["None"] = "无"
         m["None (local)"] = "无（本地）"
         m["None configured."] = "暂未配置。"
         m["None of Kettu’s servers go to this agent yet."] = "鱼鱼 Code 还没有服务器交给这个智能体。"

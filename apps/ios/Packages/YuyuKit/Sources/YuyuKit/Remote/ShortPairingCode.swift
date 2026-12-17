@@ -23,14 +23,15 @@ public enum ShortPairingCode: Sendable {
   /// Normalizes a user-entered 8-character short pairing code into `XXXX-XXXX` format, ignoring
   /// case, whitespace, and hyphens, or returns nil when invalid.
   public static func normalize(_ raw: String) -> String? {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    let trimmed = raw.precomposedStringWithCompatibilityMapping
+      .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
     var cleaned = ""
     cleaned.reserveCapacity(length)
     for scalar in trimmed.unicodeScalars {
       if CharacterSet.whitespacesAndNewlines.contains(scalar)
         || scalar == "-" || scalar == "\u{2010}" || scalar == "\u{2011}"
         || scalar == "\u{2012}" || scalar == "\u{2013}" || scalar == "\u{2014}"
-        || scalar == "\u{2015}"
+        || scalar == "\u{2015}" || scalar == "\u{2212}" || scalar == "\u{30FC}"
       {
         continue
       }

@@ -415,3 +415,38 @@ describe('UtilityHost idle auto-shutdown and execArgv', () => {
     expect(host.state).toBe('idle')
   })
 })
+
+describe('UtilityHost ready timeout', () => {
+  const config = {
+    label: 'test-host',
+    modulePath: '/fake/host.js',
+    serviceName: 'Test Host',
+    initMessage: () => ({ type: 'init' }) as ToChild,
+    shutdownMessage: { type: 'shutdown' } as ToChild,
+    readyType: 'ready' as const,
+    stoppedType: 'stopped' as const,
+    onMessage: () => {},
+  }
+
+  it('kills a process that is not ready after 20 s', async () => {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    new UtilityHostCore<ToChild, FromChild>(config, runtime).start()
+    await vi.advanceTimersByTimeAsync(21_000)
+    expect(children[0]!.killed).toBe(true)
+  })
+
+  it('gives a translated process 90 s and says so once', async () => {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    const hint = vi.fn()
+    runtime.translated = () => true
+    runtime.onTranslated = hint
+    new UtilityHostCore<ToChild, FromChild>(config, runtime).start()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(children[0]!.killed).toBe(false)
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(children[0]!.killed).toBe(true)
+    expect(hint).toHaveBeenCalledTimes(1)
+  })
+})

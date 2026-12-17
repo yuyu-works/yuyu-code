@@ -1532,6 +1532,15 @@ extension TestHost {
     #expect(ShortPairingCode.normalize("https://kettu.sh/pair#abc") == nil)
   }
 
+  @Test func acceptsFullWidthFormsFromInputMethods() {
+    for raw in [
+      "K7M9\u{FF0D}P4X2", "K7M9\u{2013}P4X2", "K7M9\u{30FC}P4X2",
+      "\u{FF2B}\u{FF17}\u{FF2D}\u{FF19}\u{FF0D}\u{FF30}\u{FF14}\u{FF38}\u{FF12}",
+    ] {
+      #expect(ShortPairingCode.normalize(raw) == "K7M9-P4X2")
+    }
+  }
+
   @Test func redeemsShortCodeAndMapsStatusErrors() async throws {
     let expected = PairingCode(
       hostKey: Data(repeating: 0x11, count: 32),
