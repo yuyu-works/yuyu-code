@@ -85,6 +85,16 @@ public struct AccountPlan: Codable, Hashable, Sendable {
   /// How many clients may be signed in at once; nil when unlimited.
   public var maxDevices: Int?
   public var storageBytes: Int64
+  /// Why the account has a paid plan, shown only; nil for others and from services that do not say.
+  public var source: Source?
+  /// When the plan ends, where an end is set.
+  public var until: Date?
+
+  public enum Source: String, Codable, Hashable, Sendable {
+    /// For a relay node the account shares.
+    case node
+    case manual
+  }
 }
 
 /// What the account uses of its plan.
@@ -194,7 +204,13 @@ public struct AccountReading: Hashable, Sendable {
     } else {
       return nil
     }
-    return AccountPlan(id: id, name: name, maxDevices: maxDevices, storageBytes: storage)
+    return AccountPlan(
+      id: id, name: name, maxDevices: maxDevices, storageBytes: storage,
+      source: value?["source"]?.stringValue.flatMap(AccountPlan.Source.init),
+      until: value?["until"]?.stringValue.flatMap {
+        (try? Date($0, strategy: .iso8601))
+          ?? (try? Date($0, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+      })
   }
 
   private static func usage(_ value: JSONValue?) -> AccountUsage? {
