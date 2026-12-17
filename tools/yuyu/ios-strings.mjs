@@ -341,6 +341,22 @@ const OWN_TEXT = new Map([
   ['App 图标和狐狸换回狐狸橙', 'App 图标重新画过'],
   ['To kettu.page, following each new version', 'Publish each new version automatically'],
   ['发布到 kettu.page，跟着每个新版本更新', '自动发布每个新版本'],
+  [
+    'Your Yuyu Code cloud storage is full. Unpublish a page to free space, then try again.',
+    'Your cloud storage is full. Shared pages and cloud sync use the same space. Unpublish pages or delete synced content you no longer need, then try again.',
+  ],
+  [
+    '你的鱼鱼 Code 云端存储已满。取消发布一个页面腾出空间后再试。',
+    '云端空间满了。分享的页面和云同步共用这份空间。取消发布不用的页面，或删掉不用的同步内容，再试一次。',
+  ],
+  [
+    'Yuyu Code took this page down, so it can no longer be updated. Unpublish it to free its space.',
+    'This page was taken down for breaking the rules, so it can no longer be changed. If this is a mistake, write to yu@anzhiyu.com.',
+  ],
+  [
+    '鱼鱼 Code 已下架这个页面，它不能再更新。取消发布可以腾出它占用的空间。',
+    '这个页面因违反规则被下架，不能再修改。如有疑问，请写信到 yu@anzhiyu.com 申诉。',
+  ],
 ])
 
 // Upstream sorts its relays into a paid pool and one its sponsors pay for. We run one, the official

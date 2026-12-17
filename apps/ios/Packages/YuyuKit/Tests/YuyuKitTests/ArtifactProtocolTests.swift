@@ -105,6 +105,8 @@ private func json(_ text: String) throws -> JSONValue {
     // A level this app does not know reads as the widest.
     #expect(status.page("art_2")?.access == .public)
     #expect(status.auto?.enabled == true)
+    // An older host does not say whether the service is open.
+    #expect(!status.kettu.canShare)
   }
 
   @Test(arguments: [true, false]) func sharingAvailability(cloudSharing: Bool) async throws {
@@ -130,6 +132,20 @@ private func json(_ text: String) throws -> JSONValue {
     #expect((status.kettu.account != nil) == cloudSharing)
     #expect((status.kettu.storage != nil) == cloudSharing)
     #expect((status.auto?.enabled == true) == cloudSharing)
+  }
+
+  @Test(arguments: [("true", true), ("false", false), ("null", false)])
+  func followsTheServiceAndMarksPagesTakenDown(offered: String, open: Bool) throws {
+    let status = try json(
+      """
+      {"kettu":{"account":{"email":"i@example.com"},"storage":null,"offered":\(offered)},
+       "published":[{"id":"down","url":"https://p.example/","version":1,"publishedAt":1,"access":"public","takenDown":true},
+                    {"id":"up","url":"https://q.example/","version":1,"publishedAt":1,"access":"public"}]}
+      """
+    ).decode(as: SharingStatus.self)
+    #expect(status.kettu.canShare == open)
+    #expect(status.page("down")?.openTo == nil)
+    #expect(status.page("up")?.openTo == .public)
   }
 
   @Test func namesAFailureTheHostGave() throws {

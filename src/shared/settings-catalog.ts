@@ -223,6 +223,8 @@ export interface CatalogContext {
   /** Kettu's cloud services are on. */
   cloud: boolean
   hasAccountStorage?: boolean
+  /** The sharing service takes pages from the account signed in. */
+  sharesPages?: boolean
   hasRelayRegions?: boolean
   hasRelayNodes?: boolean
   hasSponsorNodes?: boolean
@@ -3162,7 +3164,7 @@ const ENTRIES = {
     keywords: 'sharing.kettu.keywords',
     part: 'desktop',
     kind: 'info',
-    on: (ctx) => ctx.desktop && ctx.cloud && CLOUD_SHARING,
+    on: (ctx) => ctx.desktop && ctx.cloud && CLOUD_SHARING && ctx.sharesPages === true,
   },
   'sharing.auto': {
     section: 'sharing',
@@ -3173,7 +3175,7 @@ const ENTRIES = {
     keywords: 'sharing.auto.keywords',
     part: 'desktop',
     kind: 'info',
-    on: (ctx) => ctx.desktop && ctx.cloud && CLOUD_SHARING,
+    on: (ctx) => ctx.desktop && ctx.cloud && CLOUD_SHARING && ctx.sharesPages === true,
   },
   'sharing.kettu-storage': {
     section: 'sharing',
@@ -3183,7 +3185,7 @@ const ENTRIES = {
     keywords: 'sharing.kettu.keywords',
     part: 'desktop',
     kind: 'info',
-    on: (ctx) => ctx.desktop && ctx.cloud && CLOUD_SHARING,
+    on: (ctx) => ctx.desktop && ctx.cloud && CLOUD_SHARING && ctx.sharesPages === true,
   },
   'sharing.published': {
     section: 'sharing',

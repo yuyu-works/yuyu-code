@@ -14,14 +14,17 @@ struct ShareSheet: View {
   @State private var busy = false
   @State private var copied = false
   @State private var unpublishing = false
+  @State private var makingPublic = false
   @State private var visitors: Int?
 
   private var host: HostModel { model.host }
   private var page: PublishedArtifact? { model.published }
   private var status: SharingStatus? { model.publishes ? model.sharing : nil }
-  /// Where an unpublished artifact can go: Kettu once signed in and host cloud is on, Cloudflare once connected.
+  /// Whether the sharing service said it takes no pages for now.
+  private var closed: Bool { status?.kettu.offered == false }
+  /// Where an unpublished artifact can go: Kettu while its service takes the host's pages, Cloudflare once connected.
   private var targets: [SharingTarget] {
-    (YuyuBrand.CLOUD_SHARING && host.cloudEnabled && status?.kettu.account != nil ? [.kettu] : [])
+    (YuyuBrand.CLOUD_SHARING && host.cloudEnabled && status?.kettu.canShare == true ? [.kettu] : [])
       + (status?.cloudflare == nil ? [] : [.cloudflare])
   }
 
@@ -30,25 +33,20 @@ struct ShareSheet: View {
       SheetHeader(title: Text("Share"), note: Text(model.title))
     } content: {
       VStack(alignment: .leading, spacing: 0) {
-        if let page {
+        if let page, page.takenDown {
+          takenDown(page)
+        } else if let page {
           published(page)
         } else if model.publishes, let chosen = target ?? targets.first {
           unpublished(chosen)
-        } else if !YuyuBrand.CLOUD_SHARING {
-          note(Text("Connect a Cloudflare account in Settings › Sharing to publish.", tableName: "Yuyu"))
-        } else if !host.cloudEnabled {
-          note(
-            Text(
-              "Kettu cloud is off on \(host.displayName). Connect a Cloudflare account in Settings › Sharing to publish."
-            )
-          )
         } else {
-          note(Text("Publishing to Kettu needs a Kettu account signed in on \(host.displayName)."))
+          note(Text("Connect a Cloudflare account in Settings › Sharing to publish.", tableName: "Yuyu"))
         }
       }
       .padding(.horizontal, 16)
       .padding(.bottom, 12)
     }
+    .task { await model.refreshSharing() }
     .task(id: "\(page?.id ?? ""):\(page?.access.rawValue ?? ""):\(host.cloudEnabled)") { await followVisitors() }
   }
 
@@ -162,13 +160,34 @@ struct ShareSheet: View {
   // MARK: Published
 
   @ViewBuilder private func published(_ page: PublishedArtifact) -> some View {
-    let cloudLocked = page.target == .kettu && !host.cloudEnabled
+    let cloudLocked = page.target == .kettu && (!host.cloudEnabled || closed)
     let locked = busy || page.otherAccount || cloudLocked
     publishTo(page.target, choosing: false)
     if page.target == .kettu {
       label(Text("Who can open"), top: 8)
-      levels(page.access) { level in run { try await host.client.setShareAccess(model.id, level) } }
-        .disabled(locked)
+      levels(page.access) { level in
+        // A page already online opens to everyone at once, so that is asked first.
+        if level == .public {
+          makingPublic = true
+        } else {
+          run { try await host.client.setShareAccess(model.id, level) }
+        }
+      }
+      .disabled(locked)
+      .confirmationDialog(
+        Text("Let anyone with the link open this page?", tableName: "Yuyu"), isPresented: $makingPublic,
+        titleVisibility: .visible
+      ) {
+        Button {
+          run { try await host.client.setShareAccess(model.id, .public) }
+        } label: {
+          Text("Make public", tableName: "Yuyu")
+        }
+      } message: {
+        Text(
+          "Anyone who gets the link can open it, with no sign-in or access code. You can change this later.",
+          tableName: "Yuyu")
+      }
     }
     label(Text("Published URL"))
     address(page)
@@ -200,13 +219,33 @@ struct ShareSheet: View {
     }
     versionLine(page)
     if let storage = status?.kettu.storage, storage.limit > 0, page.target == .kettu { storageLine(storage) }
-    if cloudLocked {
+    if page.target == .kettu, host.cloudEnabled, closed {
+      note(Text("Page sharing is closed for now, so this page cannot be opened or changed.", tableName: "Yuyu"))
+    } else if cloudLocked {
       note(Text("Kettu cloud is off on \(host.displayName), so this page cannot be changed here."))
     } else if page.otherAccount {
       note(
         page.accountEmail.map { Text("This page was published with \($0). Sign in with that account to change it.") }
           ?? Text("This page was published with another Kettu account. Sign in with that account to change it."))
     }
+    unpublishButton(locked: locked)
+  }
+
+  /// A page the service took down: why nobody can open it and where to write, with no link to copy.
+  @ViewBuilder private func takenDown(_ page: PublishedArtifact) -> some View {
+    label(Text("Taken down", tableName: "Yuyu"), top: 8)
+    note(Self.takenDownNote).padding(.top, -8)
+    note(Text(verbatim: page.shortURL))
+    unpublishButton(locked: busy || page.otherAccount || !host.cloudEnabled || closed)
+  }
+
+  static var takenDownNote: Text {
+    Text(
+      "This page was taken down for breaking the rules, so nobody can open it. If this is a mistake, write to yu@anzhiyu.com before you unpublish it, which deletes the page.",
+      tableName: "Yuyu")
+  }
+
+  private func unpublishButton(locked: Bool) -> some View {
     Button {
       unpublishing = true
     } label: {
@@ -306,7 +345,7 @@ struct ShareSheet: View {
     if follows != true, let head = model.head, page.version < head {
       Button("Update to version \(head)") { run { try await host.client.updatePublished(model.id, version: head) } }
         .buttonStyle(.secondary(.small))
-        .disabled(busy || page.otherAccount || (page.target == .kettu && !host.cloudEnabled))
+        .disabled(busy || page.otherAccount || (page.target == .kettu && (!host.cloudEnabled || closed)))
         .padding(.horizontal, 4)
         .padding(.top, 8)
     }
@@ -412,6 +451,18 @@ struct ShareSheet: View {
     case "page_too_large": String(localized: "This page is too large to publish to Kettu.")
     case "taken_down":
       String(localized: "Kettu took this page down, so it can no longer be updated. Unpublish it to free its space.")
+    case "sharing_suspended":
+      String(
+        localized:
+          "Sharing was stopped for this account, so it cannot publish and its pages cannot be opened. If this is a mistake, write to yu@anzhiyu.com.",
+        table: "Yuyu")
+    case "sharing_disabled":
+      String(localized: "Page sharing is closed for now. Try again later.", table: "Yuyu")
+    case "unsupported_file":
+      String(
+        localized:
+          "This page has a file that cannot be shared, such as an installer, a program or an archive. Remove it and publish again.",
+        table: "Yuyu")
     case "rate_limited": String(localized: "Too many publishes in a short time. Try again in a few minutes.")
     case "not_found": String(localized: "The page is no longer online. Publish it again.")
     case "invalid_token": String(localized: "Cloudflare refused the API token. Check it in Settings › Sharing.")

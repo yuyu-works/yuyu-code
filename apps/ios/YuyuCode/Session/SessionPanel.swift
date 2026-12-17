@@ -1076,6 +1076,7 @@ struct SessionArtifactsPane: View {
                   host: host,
                   artifact: artifact,
                   access: model.access(host.id, artifact.id),
+                  takenDown: model.takenDown(host.id, artifact.id),
                   tag: artifact.sessionId == session.id ? LocalizedStringResource("This session") : nil
                 )
               }

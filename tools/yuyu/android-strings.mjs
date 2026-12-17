@@ -186,6 +186,31 @@ function brandTable(text) {
     ['Allow (pairing)', '同意'],
     ['%lld more (addresses)', '还有 %lld 个'],
     ['Check the devices on your computer', '请在电脑上核对设备'],
+    // Page sharing, worded as `sharing` in yuyu.json is.
+    ['Let anyone with the link open this page?', '让任何拿到链接的人都能打开？'],
+    ['Make public', '设为公开'],
+    [
+      'Anyone who gets the link can open it, with no sign-in or access code. You can change this later.',
+      '拿到链接的人不用登录，也不用访问码，就能打开这个页面。之后可以随时改回来。',
+    ],
+    [
+      'Page sharing is closed for now, so this page cannot be opened or changed.',
+      '页面分享暂未开放，这个页面现在打不开，也不能修改。',
+    ],
+    ['Taken down', '已下架'],
+    [
+      'This page was taken down for breaking the rules, so nobody can open it. If this is a mistake, write to yu@anzhiyu.com before you unpublish it, which deletes the page.',
+      '这个页面因违反规则被下架，任何人都打不开。如有疑问，请写信到 yu@anzhiyu.com 申诉。取消发布会删掉页面，申诉有结果前先别取消。',
+    ],
+    [
+      'Sharing was stopped for this account, so it cannot publish and its pages cannot be opened. If this is a mistake, write to yu@anzhiyu.com.',
+      '这个账号的页面分享已被停用，不能再发布，已有的页面也打不开。如有疑问，请写信到 yu@anzhiyu.com 申诉。',
+    ],
+    ['Page sharing is closed for now. Try again later.', '页面分享暂未开放，请稍后再试。'],
+    [
+      'This page has a file that cannot be shared, such as an installer, a program or an archive. Remove it and publish again.',
+      '页面里有不能分享的文件，比如安装包、可执行文件或压缩包。去掉后再发布。',
+    ],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {

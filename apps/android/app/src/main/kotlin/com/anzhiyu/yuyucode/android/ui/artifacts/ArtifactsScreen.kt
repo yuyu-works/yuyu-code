@@ -324,7 +324,7 @@ private data class GalleryArtifactItem(
     val openComments: Int = 0,
 ) {
     val key: String get() = "${host.id}/${artifact.id}"
-    val access: ShareAccess? get() = published?.access
+    val access: ShareAccess? get() = published?.openTo
 }
 
 /** 单台主机在画廊中的拉取快照。 */
@@ -1480,7 +1480,7 @@ fun ArtifactsTabScreen(
                         },
                     )
                 } else {
-                    item.published?.let { pub ->
+                    item.published?.takeUnless { it.takenDown }?.let { pub ->
                         SheetActionRow(
                             icon = YuyuIcon.External,
                             title = YuyuStrings.t("Open in browser"),
@@ -2176,7 +2176,14 @@ private fun ArtifactGalleryCard(
             when (item.access) {
                 ShareAccess.PUBLIC -> YuyuIconView(icon = YuyuIcon.Globe, size = 12.dp, tint = colors.ink3)
                 ShareAccess.CODE -> YuyuIconView(icon = YuyuIcon.Lock, size = 12.dp, tint = colors.ink3)
-                ShareAccess.PRIVATE, null -> Unit
+                ShareAccess.PRIVATE, null -> if (item.published?.takenDown == true) {
+                    YuyuIconView(
+                        icon = YuyuIcon.Alert,
+                        size = 12.dp,
+                        tint = colors.ink3,
+                        contentDescription = YuyuStrings.t("Taken down"),
+                    )
+                }
             }
         }
 
