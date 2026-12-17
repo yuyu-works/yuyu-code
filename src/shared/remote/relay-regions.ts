@@ -29,6 +29,12 @@ export type { RelayGroup, RelayPolicy, RelayRoutingMode }
 /** The text the list's signature covers starts with this line, followed by the payload. */
 export const REGION_LIST_CONTEXT = 'kettu-regions/1\n'
 
+/** The same of the list of nodes other people share, so neither list passes for the other. */
+export const SPONSOR_LIST_CONTEXT = 'yuyu-sponsor-regions/1\n'
+
+/** Which of the two signed lists: the official regions, or the nodes sponsors share. */
+export type RegionListKind = 'regions' | 'sponsors'
+
 /** The keys a list may be signed with, the current and the next: raw Ed25519, base64url. */
 export const REGION_KEYS: Readonly<Record<string, string>> = {
   yr1: 'bscvyVUY8GEopL8QxLJMETsdxs_PCAF50QjATaDXLuc',
@@ -65,6 +71,15 @@ export const DRAINED_MS = 2 * 60_000
 /** The channel feature of hosts that send `relay.regions` and devices that read it. */
 export const REGIONS_CHANNEL_FEATURE = 'relay-regions'
 
+/** The channel feature of hosts that send `relay.sponsors` and devices that read it. */
+export const SPONSORS_CHANNEL_FEATURE = 'relay-sponsors'
+
+/** A host signs in to this many sponsor nodes at most. */
+export const MAX_SPONSOR_REGIONS = 2
+
+/** An official region goes first unless a sponsor node's round trip is this much shorter. */
+export const SPONSOR_HANDICAP_MS = 30
+
 /** The list as the main relay answers it and the channel carries it. */
 export interface SignedRegionList {
   /** The id of the key that signed it. */
@@ -94,9 +109,15 @@ export interface ListedRegion {
   bulk?: boolean
   /** Cloud relay tier (`'official'` or `'community'`); omitted on main or legacy lists. */
   group?: RelayGroup
+  /** Set on every node of the sponsors' list. */
+  operator?: 'sponsor'
   /** Server-reported load penalty in ms (0..60_000, default 0 when omitted in signed list). */
   penaltyMs: number
 }
+
+/** A region's round trip as ranking takes it, with the handicap of a sponsor node. */
+const rankedRtt = (region: { operator?: 'sponsor' }, rtt: number): number =>
+  effectiveRtt(region.operator === 'sponsor' ? rtt + SPONSOR_HANDICAP_MS : rtt)
 
 /**
  * Resolves the effective relay pool tier for a listed or active region:
@@ -322,10 +343,10 @@ export function regionOrigin(url: string, pin: string | null, main: string): str
   return origin
 }
 
-function parseRegion(value: unknown, main: string): ListedRegion | null {
+function parseRegion(value: unknown, main: string, kind: RegionListKind): ListedRegion | null {
   const fields = record(value)
   if (!fields) return null
-  const { id, name, names, country, url, pin, state, bulk, group, penaltyMs } = fields
+  const { id, name, names, country, url, pin, state, bulk, group, operator, penaltyMs } = fields
   if (typeof id !== 'string' || !REGION_ID.test(id)) return null
   if (!isRegionName(name)) return null
   const parsedNames = parseRegionNames(names)
@@ -338,6 +359,12 @@ function parseRegion(value: unknown, main: string): ListedRegion | null {
   const parsedGroup = isRelayGroup(group) ? group : undefined
   if (penaltyMs !== undefined && !isRtt(penaltyMs)) return null
   if (typeof url !== 'string') return null
+  if (kind === 'regions' && operator === 'sponsor') return null
+  if (kind === 'sponsors') {
+    if (operator !== undefined && operator !== 'sponsor') return null
+    // A node someone shares is always at an IP address, and never the main relay.
+    if (pin === undefined || id === 'main') return null
+  }
   const origin = regionOrigin(url, pin ?? null, main)
   if (!origin) return null
   return {
@@ -349,7 +376,12 @@ function parseRegion(value: unknown, main: string): ListedRegion | null {
     pin: pin ?? null,
     state,
     ...(bulk === true ? { bulk: true } : {}),
-    ...(parsedGroup ? { group: parsedGroup } : {}),
+    // Never the paid tier, whatever the sponsors' list says.
+    ...(kind === 'sponsors'
+      ? { group: 'community' as const, operator: 'sponsor' as const }
+      : parsedGroup
+        ? { group: parsedGroup }
+        : {}),
     penaltyMs: penaltyMs ?? 0,
   }
 }
@@ -365,7 +397,11 @@ function parseStun(value: unknown): string | null {
 }
 
 /** The list a verified payload holds, or null when it is not one; bad regions are dropped. */
-export function parseRegionPayload(value: unknown, main: string): RegionList | null {
+export function parseRegionPayload(
+  value: unknown,
+  main: string,
+  kind: RegionListKind = 'regions',
+): RegionList | null {
   const fields = record(value)
   if (!fields || fields.v !== 1) return null
   const { serial, issuedAt, place, regions, stun } = fields
@@ -374,7 +410,7 @@ export function parseRegionPayload(value: unknown, main: string): RegionList | n
   const country = typeof where?.country === 'string' && COUNTRY.test(where.country)
   const kept: ListedRegion[] = []
   for (const entry of regions.slice(0, MAX_LISTED_REGIONS)) {
-    const region = parseRegion(entry, main)
+    const region = parseRegion(entry, main, kind)
     if (!region) continue
     if (kept.some((other) => other.id === region.id || other.url === region.url)) continue
     kept.push(region)
@@ -404,6 +440,7 @@ export async function verifyRegionList(
   value: unknown,
   main: string,
   keys: Readonly<Record<string, string>> = REGION_KEYS,
+  kind: RegionListKind = 'regions',
 ): Promise<RegionList | null> {
   const signed = parseSignedRegionList(value)
   if (!signed || !Object.hasOwn(keys, signed.key)) return null
@@ -411,7 +448,8 @@ export async function verifyRegionList(
   const signature = decodeRelayBytes(signed.signature)
   const payload = decodeRelayBytes(signed.payload)
   if (!key || !signature || !payload) return null
-  const text = new TextEncoder().encode(`${REGION_LIST_CONTEXT}${signed.payload}`)
+  const context = kind === 'sponsors' ? SPONSOR_LIST_CONTEXT : REGION_LIST_CONTEXT
+  const text = new TextEncoder().encode(`${context}${signed.payload}`)
   if (!(await verifyRelaySignature(key, signature, text))) return null
   let parsed: unknown
   try {
@@ -419,7 +457,7 @@ export async function verifyRegionList(
   } catch {
     return null
   }
-  return parseRegionPayload(parsed, main)
+  return parseRegionPayload(parsed, main, kind)
 }
 
 /**
@@ -450,6 +488,7 @@ export const asRelay = (region: ListedRegion): RelayRegion => ({
   ...(region.pin ? { pin: region.pin } : {}),
   ...(region.bulk ? { bulk: true } : {}),
   ...(region.group ? { group: region.group } : {}),
+  ...(region.operator ? { operator: region.operator } : {}),
 })
 
 export interface HostRegionsInput {
@@ -585,6 +624,43 @@ export function hostRegions(input: HostRegionsInput): RelayRegion[] {
   return picked
 }
 
+export interface HostSponsorsInput {
+  /** The sponsors' list this host holds. */
+  list: RegionList
+  /** The nodes the host's devices find fastest, the device seen last first. */
+  preferred: readonly string[]
+  hostRtt: (region: ListedRegion) => number | null
+}
+
+/**
+ * The regions to sign in to with the sponsor nodes added: those the devices find fastest, then
+ * the host's own fastest, MAX_SPONSOR_REGIONS at most. The main relay, which comes first, stays.
+ */
+export function withSponsors(
+  regions: readonly RelayRegion[],
+  { list, preferred, hostRtt }: HostSponsorsInput,
+): RelayRegion[] {
+  const rank = (region: ListedRegion): number => {
+    const index = preferred.indexOf(region.id)
+    return index < 0 ? Infinity : index
+  }
+  const score = (region: ListedRegion): number => {
+    const rtt = hostRtt(region)
+    return rtt === null ? Infinity : effectiveRtt(rtt) + region.penaltyMs
+  }
+  const order = (a: number, b: number): number => (a === b ? 0 : a < b ? -1 : 1)
+  const sponsors = list.regions
+    .filter(
+      (region) =>
+        region.state === 'active' &&
+        !regions.some((kept) => kept.url === region.url || kept.id === region.id),
+    )
+    .sort((a, b) => order(rank(a), rank(b)) || order(score(a), score(b)))
+    .slice(0, MAX_SPONSOR_REGIONS)
+    .map(asRelay)
+  return [...regions.slice(0, MAX_REGIONS - sponsors.length), ...sponsors]
+}
+
 /** A region a host is signed in to, with its leg: the host's round trip, null before the first. */
 export interface HostLegRegion extends RelayRegion {
   hostRtt: number | null
@@ -619,11 +695,12 @@ export function rankRegions(
     const rtt = device === null || region.hostRtt === null ? null : device + region.hostRtt
     const penaltyMs = region.penaltyMs ?? 0
     const failPenalty = options?.failures ? failurePenalty(options.failures(region)) : 0
-    const score = rtt === null ? null : effectiveRtt(rtt) + penaltyMs + failPenalty
+    const score = rtt === null ? null : rankedRtt(region, rtt) + penaltyMs + failPenalty
     const entry: RankedRegion = { id: region.id, url: region.url, rtt, penaltyMs }
     if (region.pin) entry.pin = region.pin
     if (region.bulk) entry.bulk = true
     if (region.group) entry.group = region.group
+    if (region.operator) entry.operator = region.operator
     return { entry, order, score, unknownPenalty: penaltyMs + failPenalty }
   })
   ranked.sort((a, b) => {
@@ -787,6 +864,11 @@ export interface RelayRegionsMessage {
   regions: { id: string; rtt: number | null }[]
 }
 
+/** Host to device: as `relay.regions`, of the sponsors' list; only to one that reads it. */
+export interface RelaySponsorsMessage extends Omit<RelayRegionsMessage, 'type'> {
+  type: 'relay.sponsors'
+}
+
 /** Single self-hosted relay snapshot carried inside `relay.own`. */
 export interface RelayOwnEntry {
   id?: string
@@ -811,6 +893,11 @@ export interface RelayPreferMessage {
   type: 'relay.prefer'
   regions: string[]
   list: SignedRegionList
+}
+
+/** Device to host: as `relay.prefer`, of the sponsors' list; only to one that reads it. */
+export interface RelayPreferSponsorMessage extends Omit<RelayPreferMessage, 'type'> {
+  type: 'relay.prefer-sponsor'
 }
 
 const isRtt = (value: unknown): value is number => isCount(value) && value <= 60_000
@@ -882,8 +969,19 @@ export function parseRelayOwn(value: unknown, main: string): RelayOwnMessage | n
 
 /** A `relay.regions` as a device reads it, or null when it is not one. */
 export function parseRelayRegions(value: unknown): RelayRegionsMessage | null {
+  const body = parseHostLegs(value, 'relay.regions')
+  return body && { type: 'relay.regions', ...body }
+}
+
+/** A `relay.sponsors` as a device reads it, or null when it is not one. */
+export function parseRelaySponsors(value: unknown): RelaySponsorsMessage | null {
+  const body = parseHostLegs(value, 'relay.sponsors')
+  return body && { type: 'relay.sponsors', ...body }
+}
+
+function parseHostLegs(value: unknown, type: string): Omit<RelayRegionsMessage, 'type'> | null {
   const fields = record(value)
-  if (fields?.type !== 'relay.regions' || !Array.isArray(fields.regions)) return null
+  if (fields?.type !== type || !Array.isArray(fields.regions)) return null
   const list = parseSignedRegionList(fields.list)
   if (!list || fields.regions.length > MAX_REGIONS) return null
   const regions: RelayRegionsMessage['regions'] = []
@@ -893,13 +991,24 @@ export function parseRelayRegions(value: unknown): RelayRegionsMessage | null {
     if (rtt !== null && !isRtt(rtt)) return null
     if (!regions.some((kept) => kept.id === id)) regions.push({ id, rtt })
   }
-  return { type: 'relay.regions', list, regions }
+  return { list, regions }
 }
 
 /** A `relay.prefer` as a host reads it, or null when it is not one. */
 export function parseRelayPrefer(value: unknown): RelayPreferMessage | null {
+  const body = parsePreferred(value, 'relay.prefer')
+  return body && { type: 'relay.prefer', ...body }
+}
+
+/** A `relay.prefer-sponsor` as a host reads it, or null when it is not one. */
+export function parseRelayPreferSponsor(value: unknown): RelayPreferSponsorMessage | null {
+  const body = parsePreferred(value, 'relay.prefer-sponsor')
+  return body && { type: 'relay.prefer-sponsor', ...body }
+}
+
+function parsePreferred(value: unknown, type: string): Omit<RelayPreferMessage, 'type'> | null {
   const fields = record(value)
-  if (fields?.type !== 'relay.prefer' || !Array.isArray(fields.regions)) return null
+  if (fields?.type !== type || !Array.isArray(fields.regions)) return null
   const list = parseSignedRegionList(fields.list)
   if (!list || fields.regions.length > PREFERRED_REGIONS) return null
   const regions: string[] = []
@@ -907,7 +1016,7 @@ export function parseRelayPrefer(value: unknown): RelayPreferMessage | null {
     if (typeof id !== 'string' || !REGION_ID.test(id)) return null
     if (!regions.includes(id)) regions.push(id)
   }
-  return { type: 'relay.prefer', regions, list }
+  return { regions, list }
 }
 
 /** The median and the 90th percentile of round trips, by nearest rank; null for none. */

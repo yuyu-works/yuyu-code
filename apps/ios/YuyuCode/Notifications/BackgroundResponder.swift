@@ -88,7 +88,8 @@ enum BackgroundResponder {
       file: (AppGroup.container ?? URL.applicationSupportDirectory).appending(path: "relay-regions.json"),
       accessToken: { await core.accessToken(refused: $0) },
       exchange: { try await core.relayToken() },
-      preference: preference)
+      preference: preference,
+      officialOnly: UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey))
     let relayAccess = RemoteChannel.RelayAccess(
       main: services.relay,
       token: { await regions.token(refused: $0) },

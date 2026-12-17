@@ -308,6 +308,34 @@ const OWN_TEXT = new Map([
     'Community Sponsored Pool does not carry Remote Desktop video.',
     'The official relay does not carry Remote Desktop video.',
   ],
+  // The relay nodes, some of which sponsors share.
+  ['Cloud relay regions', 'Relay nodes'],
+  ['云中继区域', '中继节点'],
+  ['Official relay regions', 'Relay nodes'],
+  ['官方中继节点', '中继节点'],
+  ['Community Sponsored Pool regions', 'Relay nodes'],
+  ['官方中继区域', '中继节点'],
+  ['Official relay region', 'Node preference'],
+  ['Picks the fastest official region', 'Picks the fastest node, official ones first when close'],
+  ['自动选择最快的官方区域节点', '选最快的节点，差不多快时优先官方'],
+  ['Automatic · Picks the fastest official region', 'Automatic · Picks the fastest node'],
+  ['自动择优（选择最快官方区域）', '自动（选最快的节点）'],
+  [
+    'Only localized Yuyu Code cloud regions are shown here. Self-hosted relays are configured per computer or under self-hosted discovery.',
+    'Set up self-hosted relays on each computer or under self-hosted discovery.',
+  ],
+  [
+    '此处仅显示本地化的鱼鱼 Code 云中继区域；自建中继请在各台电脑或自建发现页中配置。',
+    '自建中继请在各台电脑或自建发现页里设置。',
+  ],
+  [
+    'Only localized official Yuyu Code regions are shown here. Owner-hosted relays are configured per computer.',
+    'Set up self-hosted relays on each computer or under self-hosted discovery.',
+  ],
+  [
+    '仅展示本地化官方中继区域，绝不混入自建中继。自建中继偏好请在对应电脑详情页调整。',
+    '自建中继请在各台电脑或自建发现页里设置。',
+  ],
   ['折纸白狐', '折纸白鱼'],
   ['The app icon and the fox back in fox orange', 'The app icon redrawn'],
   ['App 图标和狐狸换回狐狸橙', 'App 图标重新画过'],
@@ -342,6 +370,8 @@ const RELAY_POOLS = [
   [/免费社区节点池/g, '免费官方中继'],
   [/社区(?:赞助)?(?:节点)?池/g, '官方中继'],
   [/在线 · 主中继/g, '在线 · 官方中继'],
+  [/官方鱼鱼 Code 中继/g, '官方中继'],
+  [/官方节点偏好/g, '节点偏好'],
 ]
 
 // Workspace sync is hidden (YuyuBrand.CLOUD_SYNC), so a memory layer does not say it stays out of it.

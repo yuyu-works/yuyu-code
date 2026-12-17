@@ -46,6 +46,12 @@ object Relay {
     /** Stagger delay before spilling into the next priority tier on silent/blackholed endpoints (1.8 s). */
     const val PRIORITY_TIER_STAGGER_MS: Long = 1_800L
 
+    /**
+     * How much later a sponsor node starts than the others of its tier: joining takes some four
+     * round trips, so this stands for the 30 ms one has to be faster by.
+     */
+    const val SPONSOR_START_DELAY_MS: Long = 120L
+
     /** Minimum dwell time before priority-mode auto-failback promotes to a higher-priority tier (60 s). */
     const val FAILBACK_COOLDOWN_MS: Long = 60_000L
 
@@ -267,6 +273,14 @@ object Relay {
             if (group !in out) out.add(group)
         }
         return out
+    }
+
+    /** The node a `kr2.` token names, the only one that takes it; null when it is no such token. */
+    fun nodeOfToken(token: String): String? {
+        val parts = token.removePrefix("kr2.").split('.')
+        if (!token.startsWith("kr2.") || parts.size != 2 || parts[1].isEmpty()) return null
+        val payload = Base64Url.decode(parts[0]) ?: return null
+        return runCatching { jsonParser.parseToJsonElement(payload.toString(Charsets.UTF_8)) }.getOrNull().str("n")
     }
 
     /**

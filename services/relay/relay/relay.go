@@ -80,6 +80,9 @@ type Options struct {
 	// message, which shows the host took the device; a pair that stays silent is closed with
 	// 4408, freeing its slot.
 	JoinTimeout time.Duration
+	// QueuedMessages caps the binary messages held for one socket that reads slowly, which bounds
+	// the relay's memory; 0 for as many as its queue takes.
+	QueuedMessages int
 }
 
 // Defaults of the Options.
@@ -133,11 +136,13 @@ type socket struct {
 	kind          kind
 	room          *room
 	out           chan frame
+	slots         chan struct{}
 	dead          chan struct{}
 	written       chan struct{}
 	once          sync.Once
 	code          int
 	bytes         *atomic.Uint64
+	bytesOut      *atomic.Uint64
 	writeTimeouts *atomic.Uint64
 	queueDrops    *atomic.Uint64
 	writeTimeout  time.Duration
@@ -191,7 +196,9 @@ type Relay struct {
 	revocations   []revocation
 	active        sync.WaitGroup
 	writeTimeout  time.Duration
+	rate          rate
 	bytes         atomic.Uint64
+	bytesOut      atomic.Uint64
 	writeTimeouts atomic.Uint64
 	queueDrops    atomic.Uint64
 }
@@ -358,9 +365,13 @@ func (r *Relay) serveSocket(conn *websocket.Conn, path SocketPath, origin string
 		dead:          make(chan struct{}),
 		written:       make(chan struct{}),
 		bytes:         &r.bytes,
+		bytesOut:      &r.bytesOut,
 		writeTimeouts: &r.writeTimeouts,
 		queueDrops:    &r.queueDrops,
 		writeTimeout:  r.writeTimeout,
+	}
+	if n := r.opts.QueuedMessages; n > 0 && n < queueLength {
+		s.slots = make(chan struct{}, n)
 	}
 
 	r.mu.Lock()
@@ -468,6 +479,9 @@ func (r *Relay) read(s *socket) {
 		r.bytes.Add(uint64(len(data)))
 		if typ == websocket.MessageText && string(data) == Ping {
 			s.trySend(websocket.MessageText, []byte(Pong))
+			continue
+		}
+		if typ == websocket.MessageBinary && !r.rate.wait(len(data), s.dead) {
 			continue
 		}
 		r.message(s, typ, data)
@@ -886,6 +900,8 @@ type Stats struct {
 	Pairs int
 	// Bytes are those of every message read and written since the relay was made.
 	Bytes uint64
+	// BytesIn and BytesOut are its two halves, read and written.
+	BytesIn, BytesOut uint64
 	// WriteTimeouts are outbound frame writes that exceeded the write deadline since the relay was made.
 	WriteTimeouts uint64
 	// QueueDrops are non-blocking sends dropped because a socket's send queue was full since the relay was made.
@@ -896,8 +912,13 @@ type Stats struct {
 func (r *Relay) Stats() Stats {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Out is read first and added last, so it is never more than the total.
+	out := r.bytesOut.Load()
+	total := r.bytes.Load()
 	st := Stats{
-		Bytes:         r.bytes.Load(),
+		Bytes:         total,
+		BytesIn:       total - out,
+		BytesOut:      out,
 		WriteTimeouts: r.writeTimeouts.Load(),
 		QueueDrops:    r.queueDrops.Load(),
 	}
@@ -968,6 +989,13 @@ func (s *socket) send(f frame) {
 		return
 	default:
 	}
+	if s.slots != nil {
+		select {
+		case <-s.dead:
+			return
+		case s.slots <- struct{}{}:
+		}
+	}
 	select {
 	case <-s.dead:
 	case s.out <- f:
@@ -1006,6 +1034,9 @@ func (s *socket) writeFrame(f frame) bool {
 	if s.bytes != nil {
 		s.bytes.Add(uint64(len(f.data)))
 	}
+	if s.bytesOut != nil {
+		s.bytesOut.Add(uint64(len(f.data)))
+	}
 	if err := s.conn.Write(ctx, f.typ, f.data); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded {
 			if s.writeTimeouts != nil {
@@ -1015,6 +1046,9 @@ func (s *socket) writeFrame(f frame) bool {
 		s.close(CloseGoingAway)
 		s.conn.CloseNow()
 		return false
+	}
+	if s.slots != nil && f.typ == websocket.MessageBinary {
+		<-s.slots
 	}
 	return true
 }

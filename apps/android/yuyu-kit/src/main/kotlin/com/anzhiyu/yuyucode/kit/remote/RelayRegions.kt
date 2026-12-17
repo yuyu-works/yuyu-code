@@ -71,6 +71,8 @@ data class ListedRegion(
     val group: RelayGroup? = null,
     /** Optional bulk transfer capability flag for high-throughput Data Lane routing. */
     val bulk: Boolean = false,
+    /** Whether someone else runs and shares it, as every node of the sponsors' list. */
+    val isSponsor: Boolean = false,
 ) {
     enum class State(val rawValue: String) {
         /** Active and eligible for routing and connections. */
@@ -117,6 +119,10 @@ data class RelayEndpoint(
     val origin: String,
     val pin: String? = null,
     val sendsToken: Boolean = true,
+    /** The token this relay alone takes, in place of the caller's; every listed node has its own. */
+    val token: String? = null,
+    /** A node someone shares, which starts a little after the others of its tier. */
+    val isSponsor: Boolean = false,
     val penaltyMs: Int = 0,
     /** Optional 0-based priority tier index assigned under priority routing mode. */
     val tier: Int? = null,
@@ -314,8 +320,9 @@ data class RelayRegionsMessage(
     )
 
     companion object {
-        fun fromJson(json: JsonElement?): RelayRegionsMessage? {
-            if (json.str("type") != "relay.regions") return null
+        /** [type] is `relay.regions`, or `relay.sponsors` for the same of the sponsors' list. */
+        fun fromJson(json: JsonElement?, type: String = "relay.regions"): RelayRegionsMessage? {
+            if (json.str("type") != type) return null
             val entries = (json as? JsonObject)?.get("regions") as? JsonArray ?: return null
             if (entries.size > Relay.MAX_REGIONS) return null
             val list = SignedRegionList.fromJson((json as? JsonObject)?.get("list")) ?: return null
@@ -350,6 +357,15 @@ data class RelayRegionsMessage(
 object RelayRegions {
     /** 区域列表签名域分离前缀。 */
     const val CONTEXT: String = "kettu-regions/1\n"
+
+    /** The same of the list of nodes other people share, so neither list passes for the other. */
+    const val SPONSOR_CONTEXT: String = "yuyu-sponsor-regions/1\n"
+
+    /** The channel feature of hosts that send `relay.sponsors` and devices that read it. */
+    const val SPONSORS_FEATURE: String = "relay-sponsors"
+
+    /** An official region goes first unless a sponsor node's round trip is this much shorter. */
+    const val SPONSOR_HANDICAP_MS: Int = 30
 
     /** 内置区域列表验签 Ed25519 公钥（base64url）：当前密钥与轮换备用密钥。 */
     val KEYS: Map<String, String> = mapOf(
@@ -445,11 +461,12 @@ object RelayRegions {
         signed: SignedRegionList,
         main: String,
         keys: Map<String, String> = KEYS,
+        sponsors: Boolean = false,
     ): RegionList? {
         val publicKey = keys[signed.key]?.let { Base64Url.decode(it) } ?: return null
         val signature = Base64Url.decode(signed.signature) ?: return null
         val payloadBytes = Base64Url.decode(signed.payload) ?: return null
-        val signedMessage = (CONTEXT + signed.payload).toByteArray(Charsets.UTF_8)
+        val signedMessage = ((if (sponsors) SPONSOR_CONTEXT else CONTEXT) + signed.payload).toByteArray(Charsets.UTF_8)
         if (!CryptoPrimitives.ed25519Verify(publicKey, signedMessage, signature)) return null
 
         val payloadText = try {
@@ -466,11 +483,11 @@ object RelayRegions {
         } catch (_: Exception) {
             return null
         }
-        return parseList(json, main)
+        return parseList(json, main, sponsors)
     }
 
     /** 解析已验签负载中的区域列表，丢弃单条非法区域但保留合法区域。 */
-    internal fun parseList(json: JsonElement, main: String): RegionList? {
+    internal fun parseList(json: JsonElement, main: String, sponsors: Boolean = false): RegionList? {
         if (json.int("v") != 1) return null
         val serialLong = nonNegativeLong((json as? JsonObject)?.get("serial")) ?: return null
         if (serialLong > Int.MAX_VALUE) return null
@@ -478,7 +495,7 @@ object RelayRegions {
         val entries = json.arr("regions") ?: return null
         val kept = ArrayList<ListedRegion>()
         for (entry in entries.take(MAX_LISTED)) {
-            val region = parseRegion(entry, main) ?: continue
+            val region = parseRegion(entry, main, sponsors) ?: continue
             if (kept.any { it.id == region.id || it.origin == region.origin }) continue
             kept.add(region)
         }
@@ -499,7 +516,7 @@ object RelayRegions {
         return RegionList(serial = serialLong.toInt(), regions = kept, stun = stunServers)
     }
 
-    private fun parseRegion(json: JsonElement, main: String): ListedRegion? {
+    private fun parseRegion(json: JsonElement, main: String, sponsors: Boolean): ListedRegion? {
         val obj = json as? JsonObject ?: return null
         val id = obj.str("id") ?: return null
         if (!isRegionId(id)) return null
@@ -551,6 +568,14 @@ object RelayRegions {
         }
         val bulk = obj.bool("bulk") == true
 
+        if (sponsors) {
+            // A node someone shares is always at an IP address, never the main relay nor the paid tier.
+            if ("operator" in obj && obj.str("operator") != "sponsor") return null
+            if (pin == null || id == "main") return null
+        } else if (obj.str("operator") == "sponsor") {
+            return null
+        }
+
         val origin = validateOrigin(url, pin, main) ?: return null
         return ListedRegion(
             id = id,
@@ -560,8 +585,9 @@ object RelayRegions {
             pin = pin,
             state = state,
             penaltyMs = penaltyMs,
-            group = group,
+            group = if (sponsors) RelayGroup.COMMUNITY else group,
             bulk = bulk,
+            isSponsor = sponsors,
         )
     }
 
@@ -633,8 +659,9 @@ object RelayRegions {
             val total = if (device != null && leg.hostRtt != null) device + leg.hostRtt else null
             val penalty = maxOf(0, leg.region.penaltyMs).toDouble()
             val failPenalty = PathTimes.failurePenalty(failures(leg.region))
-            val fullScore = total?.let { PathTimes.effectiveRtt(it.toDouble()) + penalty + failPenalty }
-            val deviceScore = device?.let { PathTimes.effectiveRtt(it.toDouble()) + penalty + failPenalty }
+            val handicap = if (leg.region.isSponsor) SPONSOR_HANDICAP_MS else 0
+            val fullScore = total?.let { PathTimes.effectiveRtt((it + handicap).toDouble()) + penalty + failPenalty }
+            val deviceScore = device?.let { PathTimes.effectiveRtt((it + handicap).toDouble()) + penalty + failPenalty }
             Item(
                 region = leg.region,
                 fullScore = fullScore,
@@ -694,8 +721,8 @@ object RelayRegions {
     }
 
     /** 构造发送给主机的 `relay.prefer` 消息。 */
-    fun preferMessage(regions: List<String>, list: SignedRegionList): JsonObject = jsonObj(
-        "type" to "relay.prefer",
+    fun preferMessage(regions: List<String>, list: SignedRegionList, sponsors: Boolean = false): JsonObject = jsonObj(
+        "type" to if (sponsors) "relay.prefer-sponsor" else "relay.prefer",
         "regions" to JsonArray(regions.map { JsonPrimitive(it) }),
         "list" to list.toJson(),
     )

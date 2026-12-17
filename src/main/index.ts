@@ -217,7 +217,7 @@ import {
   sameRelayFeatureList,
 } from './webhook-route'
 import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
-import { hasRelayRegionChoice } from '@shared/remote/relay-ui-model'
+import { hasRelayRegionChoice, showSponsorNodes } from '@shared/remote/relay-ui-model'
 import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
 import { readJsonFile } from './json-file'
@@ -1832,7 +1832,7 @@ async function start(): Promise<void> {
       settings.get().remote.enabled ||
       remoteHost.pairingHosts ||
       (remoteHost.hosts?.length ?? 0) > 0,
-    send: (token, relay) => remoteHost.setToken(token, relay),
+    send: (token, relay, nodes) => remoteHost.setToken(token, relay, nodes),
   })
   // Asks once per other client of the account whether to let it use this computer.
   const remoteOffers = new RemoteOffers({
@@ -1966,6 +1966,9 @@ async function start(): Promise<void> {
     if (hasRelayRegionChoice(regions)) facts['remote.relay-regions'] = regions.length
     const nodes = remoteHost.relayNodes?.official ?? []
     if (hasRelayRegionChoice(nodes)) facts['hosts.relay-nodes'] = nodes.length
+    if (showSponsorNodes(nodes, settings.get().remote.officialNodesOnly)) {
+      facts['hosts.official-nodes-only'] = settings.get().remote.officialNodesOnly
+    }
     const shared = sharing.status()
     if (CLOUD_SHARING) {
       facts['sharing.kettu'] = shared.kettu.account?.email ?? null
@@ -2272,6 +2275,7 @@ async function start(): Promise<void> {
       }
     },
     relayPreference: () => settings.get().remote.relayPreference,
+    officialNodesOnly: () => settings.get().remote.officialNodesOnly,
     useOwnRelay: (input) => {
       const resolveTargetId = (): string => {
         const list = settings.get().remote.ownRelays
@@ -2331,6 +2335,7 @@ async function start(): Promise<void> {
     },
     relayTokenReady: () => relayToken.ready(),
     relayUnauthorized: (token) => relayToken.unauthorized(token),
+    nodeTokensMissing: () => relayToken.nodeTokensMissing(),
     deviceKey: () => loadDeviceKey(userDataPath, identityCipher),
     devicePlatform: devicePlatformForRun,
     hostsKnown: async () => {

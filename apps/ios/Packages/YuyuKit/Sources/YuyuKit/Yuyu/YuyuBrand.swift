@@ -61,6 +61,8 @@ public enum YuyuBrand {
   public static let CLOUD_SHARING = false
   public static let CLOUD_SYNC = false
   public static let PRO_RELAY = false
+  /// Relay nodes other people run and share. Off hides them whole, and only official ones are used.
+  public static let SPONSOR_NODES = true
   public static let BETA_VERIFICATION = false
   public static let ACCOUNT_POINTS = false
   public static let PAID_PLANS = false

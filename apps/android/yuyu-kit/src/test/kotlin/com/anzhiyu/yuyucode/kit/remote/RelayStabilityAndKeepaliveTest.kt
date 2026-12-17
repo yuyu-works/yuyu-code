@@ -372,7 +372,7 @@ class RelayStabilityAndKeepaliveTest {
                 keys = testKeys,
                 file = File(dir, "regions.json"),
                 accessToken = { "oauth" },
-                exchangeRelayToken = { RelayToken("kr1.tok", clock.get() + 3_600_000L) },
+                exchangeRelayToken = { RelayToken("kr1.tok", clock.get() + 3_600_000L, nodeTokens = testNodeTokens) },
                 fetcher = AccountHttpFetcher { req ->
                     when {
                         req.url.endsWith(Relay.INFO_PATH) ->
@@ -532,7 +532,7 @@ class RelayStabilityAndKeepaliveTest {
                     keys = testKeys,
                     file = File(dir, "regions.json"),
                     accessToken = { "oauth" },
-                    exchangeRelayToken = { RelayToken("kr1.1", clock.get() + 7_200_000L) },
+                    exchangeRelayToken = { RelayToken("kr1.1", clock.get() + 7_200_000L, nodeTokens = testNodeTokens) },
                     fetcher = AccountHttpFetcher { req ->
                         when {
                             req.url.endsWith(Relay.INFO_PATH) ->

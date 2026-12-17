@@ -82,7 +82,7 @@ import {
   type SshAddress,
 } from '@shared/remote/hosts'
 import { isPairingState, type PairingState } from '@shared/remote/pairing'
-import type { RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
+import type { NodeTokens, RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
 import {
   relayReport,
@@ -309,6 +309,8 @@ export interface HostsOptions {
   deviceJoined?(device: JoinedDevice, via: JoinedVia): void
   /** An official relay refused the active credential (4401); parent refreshes if still current. */
   relayUnauthorized?(token: string): void
+  /** A listed relay node has no token, or did not take it; new ones are to be had. */
+  nodeTokensMissing?(): void
   /** 同账号已配对主机经 Noise 推送的配置同步增量通知。 */
   syncPeerNotified?(notification: RemoteSyncPeerNotificationWire): void
   /** 入站同步主密钥转交确认请求（高信任开启时自动放行）。 */
@@ -348,12 +350,14 @@ export class Hosts {
   private token: string | null = null
   /** The relay token the relays get in its place, once the main relay takes them. */
   private relayToken: string | null = null
+  private nodeTokens: NodeTokens = {}
   /** The language the hosts were last told, for the text they write. */
   private sentLocale: Locale
   /** The relay, as the remote host was last told, in JSON. */
   private sentRelay: string | null = null
   /** The client relay preference, as the remote host was last told. */
   private sentRelayPreference: string | null = null
+  private sentOfficialOnly = false
   private resetting: Promise<void> | null = null
   private sshPort: number | null
   /** The direct settings the remote host was last given, as JSON. */
@@ -1193,10 +1197,11 @@ export class Hosts {
 
   /** Tells the remote host when the client-side relay preference changed; each start reads it. */
   relayPreferenceChanged(): void {
-    const preference = this.settings().remote.relayPreference
-    if (preference === this.sentRelayPreference) return
-    if (this.remote.post({ type: 'remote-host:relay-preference', preference })) {
+    const { relayPreference: preference, officialNodesOnly: officialOnly } = this.settings().remote
+    if (preference === this.sentRelayPreference && officialOnly === this.sentOfficialOnly) return
+    if (this.remote.post({ type: 'remote-host:relay-preference', preference, officialOnly })) {
       this.sentRelayPreference = preference
+      this.sentOfficialOnly = officialOnly
     }
   }
 
@@ -1222,11 +1227,13 @@ export class Hosts {
    * A fresh access token, or null once signed out, which closes every relay socket; with the relay
    * token the relays get in its place once the main relay takes them.
    */
-  setToken(token: string | null, relay: string | null = null): void {
-    if (token === this.token && relay === this.relayToken) return
+  setToken(token: string | null, relay: string | null = null, nodes: NodeTokens = {}): void {
+    const sameNodes = JSON.stringify(nodes) === JSON.stringify(this.nodeTokens)
+    if (token === this.token && relay === this.relayToken && sameNodes) return
     this.token = token
     this.relayToken = relay
-    this.remote.post({ type: 'remote-host:token', token, relay })
+    this.nodeTokens = nodes
+    this.remote.post({ type: 'remote-host:token', token, relay, nodes })
     // Without a sign-in, direct connections are the devices' only way, and held on.
     this.directChanged()
   }
@@ -2248,8 +2255,9 @@ export class Hosts {
   private initRelay(): RelayInit {
     const relay = this.relayInit()
     this.sentRelay = JSON.stringify(relay)
-    const preference = this.settings().remote.relayPreference
+    const { relayPreference: preference, officialNodesOnly: officialOnly } = this.settings().remote
     this.sentRelayPreference = preference
+    this.sentOfficialOnly = officialOnly
     return {
       url: this.options.relayUrl,
       enabled: relay.enabled,
@@ -2262,8 +2270,10 @@ export class Hosts {
       ...(relay.relayGroups !== undefined ? { relayGroups: relay.relayGroups } : {}),
       regions: relay.regions,
       preference,
+      officialOnly,
       token: this.token,
       relayToken: this.relayToken,
+      nodeTokens: this.nodeTokens,
       ...(this.relayKey ? { key: this.relayKey } : {}),
     }
   }
@@ -2447,6 +2457,9 @@ export class Hosts {
         ) {
           this.options.relayUnauthorized?.(message.token)
         }
+        break
+      case 'remote-host:node-tokens-missing':
+        this.options.nodeTokensMissing?.()
         break
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)

@@ -3,7 +3,13 @@
 // Node.js, since the hosted web client speaks it too.
 
 import type { AccountPlan, AccountUsage, SignedOutReason, SignInFailure } from '@shared/account'
-import { parseAccountRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
+import {
+  parseAccountRelayGroups,
+  parseNodeTokens,
+  relayTokenGroups,
+  type NodeTokens,
+  type RelayGroup,
+} from '@shared/remote/relay'
 import { REPORT_ID, type ReportSubmitFailure } from '@shared/report'
 import {
   isBetaGateStatus,
@@ -386,6 +392,8 @@ function planOf(value: unknown): AccountPlan | null {
     name: plan.name,
     maxDevices: plan.maxDevices,
     storageBytes: plan.storageBytes,
+    ...(plan.source === 'node' || plan.source === 'manual' ? { source: plan.source } : {}),
+    ...(isText(plan.until) && Number.isFinite(Date.parse(plan.until)) ? { until: plan.until } : {}),
   }
 }
 
@@ -718,9 +726,13 @@ export class AccountApi {
    * A relay token for the access token: only the relays take it, and only for about an hour, so
    * the relays never hold anything that can act on the account.
    */
-  async relayToken(
-    accessToken: string,
-  ): Promise<{ token: string; expiresAt: number; relayGroups?: RelayGroup[] }> {
+  async relayToken(accessToken: string): Promise<{
+    token: string
+    expiresAt: number
+    relayGroups?: RelayGroup[]
+    /** What each listed relay node gets instead, by region id. */
+    nodeTokens?: NodeTokens
+  }> {
     const body = await this.request('/api/v1/relay/token', {
       method: 'POST',
       headers: { authorization: `Bearer ${accessToken}` },
@@ -739,6 +751,7 @@ export class AccountApi {
       token,
       expiresAt,
       ...(relayGroups ? { relayGroups } : {}),
+      ...(body?.nodeTokens !== undefined ? { nodeTokens: parseNodeTokens(body.nodeTokens) } : {}),
     }
   }
 

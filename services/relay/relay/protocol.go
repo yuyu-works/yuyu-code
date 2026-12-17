@@ -61,6 +61,8 @@ const (
 	FeatureWebhooks = "webhooks"
 	// FeatureSync: 支持零知识 E2EE 云同步密文存储（/v1/sync/*）。
 	FeatureSync = "sync"
+	// FeatureRegions: the relay's origin serves a signed list of other relays at GET /v1/regions.
+	FeatureRegions = "regions"
 )
 
 // Close codes, each with the reason clients show.

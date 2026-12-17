@@ -84,7 +84,7 @@ import type {
   OwnRelayInput,
   UpdateOwnRelayInput,
 } from '@shared/remote/own-relay'
-import type { RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
+import type { NodeTokens, RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
 import type { DirectSettings, RemoteInboxSettings } from '@shared/settings'
 import remoteHostPath from '../remote-host/index?modulePath'
@@ -147,6 +147,8 @@ export interface RemoteHostDeps {
   }
   /** Serialized client-side relay preference (`'auto'`, `'official:<id>'`, or `'own:<origin>'`). */
   relayPreference?(): string
+  /** Whether Use official nodes only is on. */
+  officialNodesOnly?(): boolean
   /** Checks the owner's own relay and switches to it once it passed. */
   useOwnRelay(input: OwnRelayInput): Promise<OwnRelayCheck>
   /** Adds a new verified self-hosted relay entry. */
@@ -174,6 +176,8 @@ export interface RemoteHostDeps {
   relayTokenReady?(): Promise<void>
   /** An official relay refused the active credential (4401); parent refreshes if still current. */
   relayUnauthorized?(token: string): void
+  /** A listed relay node has no token, or did not take it; new ones are to be had. */
+  nodeTokensMissing?(): void
   /** The key this computer connects to other hosts with, made on first use; rejects like it. */
   deviceKey(): Promise<RemoteIdentity>
   /** The system as this computer's hello names it, such as "macOS 26.1". */
@@ -333,6 +337,7 @@ export class RemoteHost {
   private relayOn: string | null = null
   /** The client relay preference, as the running process was last told. */
   private relayPreferenceOn: string | null = null
+  private officialOnlyOn = false
   /** Whether devices of the account find this computer, as the running process was last told. */
   private discoverableOn: boolean | null = null
   /** The account, as the running process was last told. */
@@ -345,6 +350,7 @@ export class RemoteHost {
   private token: string | null = null
   /** The relay token the relays get in its place, once the main relay takes them. */
   private relayToken: string | null = null
+  private nodeTokens: NodeTokens = {}
   private relayIdentity: RemoteIdentity | null = null
   private quitting = false
   private failed = false
@@ -806,9 +812,11 @@ export class RemoteHost {
   /** Tells the process when the desktop client's relay preference changed; each start reads it. */
   relayPreferenceChanged(): void {
     const preference = this.deps.relayPreference?.() ?? 'auto'
-    if (preference === this.relayPreferenceOn) return
-    if (this.host?.post({ type: 'remote-host:relay-preference', preference })) {
+    const officialOnly = this.deps.officialNodesOnly?.() ?? false
+    if (preference === this.relayPreferenceOn && officialOnly === this.officialOnlyOn) return
+    if (this.host?.post({ type: 'remote-host:relay-preference', preference, officialOnly })) {
       this.relayPreferenceOn = preference
+      this.officialOnlyOn = officialOnly
     }
   }
 
@@ -948,11 +956,13 @@ export class RemoteHost {
    * the process signs in to the relay and reaches other hosts through it with it, or with `relay`,
    * the relay token, once the main relay takes them.
    */
-  setToken(token: string | null, relay: string | null = null): void {
-    if (token === this.token && relay === this.relayToken) return
+  setToken(token: string | null, relay: string | null = null, nodes: NodeTokens = {}): void {
+    const sameNodes = JSON.stringify(nodes) === JSON.stringify(this.nodeTokens)
+    if (token === this.token && relay === this.relayToken && sameNodes) return
     this.token = token
     this.relayToken = relay
-    this.host?.post({ type: 'remote-host:token', token, relay })
+    this.nodeTokens = nodes
+    this.host?.post({ type: 'remote-host:token', token, relay, nodes })
   }
 
   /** Checks the owner's own relay and its key, and switches to it once both pass. */
@@ -1678,6 +1688,7 @@ export class RemoteHost {
     this.relayOn = JSON.stringify(relay)
     const preference = this.deps.relayPreference?.() ?? 'auto'
     this.relayPreferenceOn = preference
+    this.officialOnlyOn = this.deps.officialNodesOnly?.() ?? false
     const key = serving ? this.relayIdentity?.privateKey : undefined
     return {
       url: this.deps.relayUrl,
@@ -1691,8 +1702,10 @@ export class RemoteHost {
       ...(relay.owns !== undefined ? { owns: relay.owns } : {}),
       regions: relay.regions ?? null,
       preference,
+      officialOnly: this.officialOnlyOn,
       token: this.token,
       relayToken: this.relayToken,
+      nodeTokens: this.nodeTokens,
       ...(key ? { key } : {}),
     }
   }
@@ -2222,6 +2235,9 @@ export class RemoteHost {
         ) {
           this.deps.relayUnauthorized?.(message.token)
         }
+        break
+      case 'remote-host:node-tokens-missing':
+        if (this.host === host) this.deps.nodeTokensMissing?.()
         break
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)
