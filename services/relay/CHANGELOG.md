@@ -8,6 +8,14 @@ All notable changes to kettu-relay. Versions follow [semantic versioning](https:
   computer through a Unix socket instead of the public port. This store keeps deletions, ties a vault
   to one encryption key, starts a new generation when its data went back in time, and can be erased
   with its account.
+- Adds relay tokens bound to one node (`kr2.`), which relays refuse unless they are that node.
+- Node mode (`KETTU_RELAY_NODE`): the relay joins an account service with a one-time code, reports
+  once a minute, and keeps to the bandwidth and monthly traffic the service sets.
+- `install-node.sh` sets a server up as a node, upgrades it and uninstalls it. It takes a release
+  only under a signature.
+- `relay.Stats` counts bytes in and out apart, and `Relay.SetRate` caps the total rate.
+- The webhook sockets of a relay in account token mode take account tokens only, no relay tokens.
+- `KETTU_RELAY_REGIONS=on` lists the `regions` feature for a proxy that serves the list.
 
 ## [0.1.8] - 2026-12-13
 

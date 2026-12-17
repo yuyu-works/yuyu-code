@@ -170,7 +170,7 @@
       "optional": "Extra content",
       "role": "Role"
     },
-    "quotaFull": "The cloud storage is full ({{size}}). New content is not uploaded until you delete some or reset it.",
+    "quotaFull": "Cloud storage is full: {{size}} is available to sync. On an account, shared pages use the same space. New content waits until you delete some synced content, reset it, or unpublish pages.",
     "errors": {
       "sync_disabled": "Cloud sync is not available yet",
       "vault_erased": "This account's cloud content was deleted; sign in again to turn sync on",
@@ -186,5 +186,34 @@
     },
     "vaultHasKey": "The cloud already holds synced content, so no new recovery code is needed. Enter the existing one, or take the key over from another computer; with neither, reset the cloud content.",
     "reset": "Reset cloud content"
+  },
+  "nodes": {
+    "official": "Official",
+    "sponsor": "Sponsored",
+    "route": "Sponsored node",
+    "via": "Sponsored node · {{region}}",
+    "officialOnly": {
+      "name": "Official nodes only",
+      "description": "Off by default: the fastest node is used, including ones sponsors run. Session content is end-to-end encrypted either way.",
+      "keywords": "relay node official sponsor sponsored only exclude"
+    },
+    "plan": {
+      "node": "For sharing a node",
+      "manual": "Granted by the maintainers",
+      "until": "Until {{date}}",
+      "link": "Share a node"
+    }
+  },
+  "sharing": {
+    "takenDown": "Taken down",
+    "takenDownBody": "This page was taken down for breaking the rules, so nobody can open it. If this is a mistake, write to {{email}} before you unpublish it, which deletes the page.",
+    "closed": "Page sharing is closed for now, so this page cannot be opened or changed.",
+    "cloudflareLead": "Publish a public link with your Cloudflare account.",
+    "cloudflarePages": "Publish artifacts using your Cloudflare account.",
+    "public": {
+      "title": "Let anyone with the link open this page?",
+      "body": "Anyone who gets the link can open it, with no sign-in or access code. You can change this later.",
+      "agree": "Make public"
+    }
   }
 }

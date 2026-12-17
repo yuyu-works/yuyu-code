@@ -26,6 +26,7 @@ import {
   type RankedRegion,
   type RegionList,
   type RelayPreferMessage,
+  type RelayPreferSponsorMessage,
   type RelayPreference,
   type RelayRegionsMessage,
   type SignedRegionList,
@@ -57,6 +58,75 @@ export function parseSavedRegionList(value: unknown): SavedRegionList | null {
   return { signed: list, etag, serial }
 }
 
+export interface SponsorSourceOptions {
+  main: string
+  keys?: Readonly<Record<string, string>>
+  saved?: SavedRegionList | null
+  save?(saved: SavedRegionList): void
+}
+
+/**
+ * The list of nodes sponsors share, which comes beside the main relay's own list. It has its own
+ * signature, serial and place on disk, so a bad one costs the official regions nothing, nor the
+ * other way round.
+ */
+export class SponsorSource {
+  list: RegionList | null = null
+  signed: SignedRegionList | null = null
+  readonly serial = new RegionSerial()
+  /** The nodes of every verified list seen, by origin, the newest list's first. */
+  private readonly known = new Map<string, { region: ListedRegion; serial: number }>()
+
+  constructor(readonly options: SponsorSourceOptions) {}
+
+  async load(): Promise<void> {
+    const { saved } = this.options
+    if (!saved) return
+    this.serial.take(saved.serial)
+    const list = await this.parse(saved.signed)
+    if (!list || list.serial < this.serial.current) return
+    this.list = this.record(list)
+    this.signed = saved.signed
+  }
+
+  /** Takes the list as this client's own: whether it is new; null when it is refused. */
+  async take(value: unknown): Promise<boolean | null> {
+    const signed = parseSignedRegionList(value)
+    const list = signed && (await this.parse(signed))
+    if (!signed || !list || !this.serial.take(list.serial)) return null
+    const same =
+      this.signed?.payload === signed.payload && this.signed.signature === signed.signature
+    this.list = this.record(list)
+    this.signed = signed
+    this.options.save?.({ signed, etag: null, serial: this.serial.current })
+    return !same
+  }
+
+  /** A list a host or a device forwarded, for the nodes it names. */
+  async verify(value: unknown): Promise<RegionList | null> {
+    const list = await this.parse(value)
+    return list && this.serial.take(list.serial) ? this.record(list) : null
+  }
+
+  regionByUrl(url: string): ListedRegion | null {
+    return this.known.get(url)?.region ?? null
+  }
+
+  private parse(value: unknown): Promise<RegionList | null> {
+    return verifyRegionList(value, this.options.main, this.options.keys, 'sponsors')
+  }
+
+  private record(list: RegionList): RegionList {
+    for (const region of list.regions) {
+      const previous = this.known.get(region.url)
+      if (!previous || list.serial >= previous.serial) {
+        this.known.set(region.url, { region, serial: list.serial })
+      }
+    }
+    return list
+  }
+}
+
 export interface RegionSourceOptions {
   /** The main relay's origin. */
   main: string
@@ -68,6 +138,8 @@ export interface RegionSourceOptions {
    * the monotonic serial before acceptance.
    */
   fallbackUrls?(): { url: string; pin?: string }[]
+  /** Takes the sponsors' list that comes in the same answer; absent, it is passed over. */
+  sponsors?: SponsorSource
   keys?: Readonly<Record<string, string>>
   /** What a run before kept. */
   saved?: SavedRegionList | null
@@ -174,6 +246,10 @@ export class RegionSource {
    * verified lists (including host-forwarded `relay.regions`), preferring the newest serial.
    */
   regionByUrl(url: string): ListedRegion | null {
+    return this.officialByUrl(url) ?? this.options.sponsors?.regionByUrl(url) ?? null
+  }
+
+  private officialByUrl(url: string): ListedRegion | null {
     const currentList = this.list
     const current = currentList?.regions.find((region) => region.url === url) ?? null
     const cached = this.known.get(url) ?? null
@@ -206,7 +282,10 @@ export class RegionSource {
 
   private async fetch(): Promise<void> {
     try {
-      await this.fetchFrom(this.main, this.etag, undefined, true)
+      // A run before that knew no sponsors' list kept the ETag of an answer that had one.
+      const { sponsors } = this.options
+      const etag = sponsors && !sponsors.signed ? null : this.etag
+      await this.fetchFrom(this.main, etag, undefined, true)
       return
     } catch (primaryError) {
       const fallbacks = this.options.fallbackUrls?.() ?? []
@@ -235,6 +314,23 @@ export class RegionSource {
     if (answer.status === 304) return
     // A relay without the list answers 404: the regions of `GET /v1` stay in use.
     if (answer.status !== 200) throw new Error(`it answered ${answer.status}`)
+    const { sponsors } = this.options
+    const offered = (answer.body as { sponsors?: unknown } | null | undefined)?.sponsors
+    const taken = sponsors && offered !== undefined ? await sponsors.take(offered) : false
+    if (taken === null) this.options.log('warn', 'The sponsor relay list was refused')
+    try {
+      await this.takeOfficial(answer, isMain && taken !== null, taken === true)
+    } catch (error) {
+      if (taken) this.options.changed()
+      throw error
+    }
+  }
+
+  private async takeOfficial(
+    answer: RegionListAnswer,
+    keepEtag: boolean,
+    sponsorsChanged: boolean,
+  ): Promise<void> {
     const signed = parseSignedRegionList(answer.body)
     const list = signed && (await verifyRegionList(signed, this.main, this.options.keys))
     if (!signed || !list) throw new Error('the list does not verify')
@@ -245,11 +341,11 @@ export class RegionSource {
       this.signed?.payload === signed.payload && this.signed.signature === signed.signature
     this.list = this.recordVerified(list)
     this.signed = signed
-    // Keep main's ETag on primary fetches; clear stale ETag when updated from a fallback node.
-    const nextEtag = isMain ? answer.etag : same ? this.etag : null
+    // Keep main's ETag when all of its answer was taken; clear a stale one when updated otherwise.
+    const nextEtag = keepEtag ? answer.etag : same && !sponsorsChanged ? this.etag : null
     this.etag = nextEtag
     this.options.save?.({ signed, etag: nextEtag, serial: this.serial.current })
-    if (!same) this.options.changed()
+    if (!same || sponsorsChanged) this.options.changed()
   }
 }
 
@@ -375,12 +471,15 @@ export interface DeviceRegionsOptions {
   drainedMs?: number
   /** Optional shared PathTimes tracking relay failures and cooldowns by region URL. */
   pathTimes?: PathTimes
+  /** Whether sponsor nodes are used now; never, when absent. */
+  sponsorsOn?(): boolean
   now?: () => number
 }
 
 /** As a device: what each host said of its regions, ranked by composite stability score. */
 export class DeviceRegions {
   private readonly hosts = new Map<string, HostLegRegion[]>()
+  private readonly sponsorHosts = new Map<string, HostLegRegion[]>()
   private readonly drained = new Map<string, number>()
   private readonly pathTimes: PathTimes
   private readonly now: () => number
@@ -439,7 +538,28 @@ export class DeviceRegions {
   async received(host: string, message: RelayRegionsMessage): Promise<RelayRegion[]> {
     const { source } = this.options
     const forwarded = await source.verify(message.list)
-    const lists = [forwarded, source.list].filter((list): list is RegionList => list !== null)
+    return this.resolve(this.hosts, host, message, forwarded, source.list)
+  }
+
+  /** A host's `relay.sponsors`, as `received` takes its `relay.regions`. */
+  async receivedSponsors(
+    host: string,
+    message: Omit<RelayRegionsMessage, 'type'>,
+  ): Promise<RelayRegion[]> {
+    const { sponsors } = this.options.source.options
+    if (!sponsors) return []
+    const forwarded = await sponsors.verify(message.list)
+    return this.resolve(this.sponsorHosts, host, message, forwarded, sponsors.list)
+  }
+
+  private resolve(
+    hosts: Map<string, HostLegRegion[]>,
+    host: string,
+    message: Omit<RelayRegionsMessage, 'type'>,
+    forwarded: RegionList | null,
+    own: RegionList | null,
+  ): RelayRegion[] {
+    const lists = [forwarded, own].filter((list): list is RegionList => list !== null)
     const resolved: HostLegRegion[] = []
     for (const { id, rtt } of message.regions) {
       let region: ListedRegion | undefined
@@ -452,7 +572,7 @@ export class DeviceRegions {
       resolved.push({ ...asRelay(region), hostRtt: rtt, penaltyMs: region.penaltyMs })
     }
     // A list that did not verify leaves what the host said before, unless this one resolved.
-    if (resolved.length > 0 || forwarded) this.hosts.set(host, resolved)
+    if (resolved.length > 0 || forwarded) hosts.set(host, resolved)
     return resolved
   }
 
@@ -464,9 +584,17 @@ export class DeviceRegions {
     }))
   }
 
+  /** The regions the host is signed in to, with its sponsor nodes while those are used. */
+  private regionsOf(host: string): HostLegRegion[] | null {
+    const regions = this.hosts.get(host)
+    if (!regions) return null
+    const sponsors = this.options.sponsorsOn?.() ? this.sponsorHosts.get(host) : undefined
+    return sponsors ? [...regions, ...sponsors] : regions
+  }
+
   /** The host's regions in the order to try them; null before the host said. */
   ranked(host: string): RankedRegion[] | null {
-    const regions = this.hosts.get(host)
+    const regions = this.regionsOf(host)
     if (!regions) return null
     const now = this.now()
     const ranked = rankRegions(
@@ -500,7 +628,7 @@ export class DeviceRegions {
    * falling back to regular active nodes (with `fallbackRateLimited: true`) when none are usable.
    */
   rankedForData(host: string): { regions: RankedRegion[]; fallbackRateLimited: boolean } | null {
-    const regions = this.hosts.get(host)
+    const regions = this.regionsOf(host)
     if (!regions) return null
     const now = this.now()
     const ranked = rankRegions(
@@ -558,12 +686,28 @@ export class DeviceRegions {
 
   forget(host: string): void {
     this.hosts.delete(host)
+    this.sponsorHosts.delete(host)
   }
 
   /** What to tell a host: this device's preferred or fastest healthy regions with its list. */
   prefer(): RelayPreferMessage | null {
     const { list, signed } = this.options.source
-    if (!list || !signed) return null
+    const regions = this.preferredOf(list)
+    return signed && regions.length > 0 ? { type: 'relay.prefer', regions, list: signed } : null
+  }
+
+  /** The same of the sponsor nodes, for a host that reads it; null while they are not used. */
+  preferSponsor(): RelayPreferSponsorMessage | null {
+    const { sponsors } = this.options.source.options
+    if (!sponsors?.signed || !this.options.sponsorsOn?.()) return null
+    const regions = this.preferredOf(sponsors.list)
+    return regions.length > 0
+      ? { type: 'relay.prefer-sponsor', regions, list: sponsors.signed }
+      : null
+  }
+
+  private preferredOf(list: RegionList | null): string[] {
+    if (!list) return []
     const fastest = fastestRegions(list, (region) => this.options.times.rtt(region), {
       pinned: this.options.pinned,
       isCoolingDown: (region) => this.pathTimes.isRepeatedFailureCoolingDown(region.url),
@@ -577,19 +721,17 @@ export class DeviceRegions {
           (this.options.pinned || !region.pin),
       )
       if (chosen) {
-        const regions = [chosen.id, ...fastest.filter((id) => id !== chosen.id)].slice(
-          0,
-          PREFERRED_REGIONS,
-        )
-        return { type: 'relay.prefer', regions, list: signed }
+        return [chosen.id, ...fastest.filter((id) => id !== chosen.id)].slice(0, PREFERRED_REGIONS)
       }
     }
-    return fastest.length > 0 ? { type: 'relay.prefer', regions: fastest, list: signed } : null
+    return fastest
   }
 
   /** The regions of this device's own list worth timing: active and probe, usable here. */
   ownRegions(): RelayRegion[] {
-    return (this.options.source.list?.regions ?? [])
+    const { list, options } = this.options.source
+    const sponsors = this.options.sponsorsOn?.() ? options.sponsors?.list : null
+    return [...(list?.regions ?? []), ...(sponsors?.regions ?? [])]
       .filter((region) => this.options.pinned || !region.pin)
       .map(asRelay)
   }

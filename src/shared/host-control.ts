@@ -69,7 +69,7 @@ import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
 import type { ReportBuildResult, ReportRequest } from './report'
 import type { TerminalCall, TerminalCallAnswer } from './terminal-agent'
 import type { RelayConnection, RelayRegionStatus, RelayStatus } from './remote/relay-host'
-import type { RelayGroup, RelayRoutingMode } from './remote/relay'
+import type { NodeTokens, RelayGroup, RelayRoutingMode } from './remote/relay'
 import type {
   DirectSettings,
   HostSettings,
@@ -1193,15 +1193,22 @@ export type MainToRemoteHost =
   // A fresh access token of the account this computer is signed in to, or null once signed out,
   // which closes every relay socket; with it, once the main relay takes them, a relay token that
   // the relays get in its place. Never logged.
-  | { type: 'remote-host:token'; token: string | null; relay?: string | null }
+  | {
+      type: 'remote-host:token'
+      token: string | null
+      relay?: string | null
+      /** What each listed node gets instead, by region id. */
+      nodes?: NodeTokens
+    }
   // The account this computer is signed in to changed, null once signed in to none.
   | { type: 'remote-host:account'; account: string | null; daemonEpoch?: number | null }
   // Retry on the relay: tries every relay now, a conflict included.
   | { type: 'remote-host:relay-retry' }
   // Measures latency to every official relay region; answered by remote-host:relay-measured.
   | { type: 'remote-host:relay-measure'; requestId: number }
-  // Updates the desktop client's preferred relay node for connecting to remote hosts.
-  | { type: 'remote-host:relay-preference'; preference: string }
+  // Updates the desktop client's preferred relay node for connecting to remote hosts, and whether
+  // only official nodes are used, as a host too.
+  | { type: 'remote-host:relay-preference'; preference: string; officialOnly?: boolean }
   // Measures latency to every official region and known own relay for the client; answered by
   // remote-host:relay-measured.
   | { type: 'remote-host:hosts-measure-relays'; requestId: number }
@@ -1415,6 +1422,10 @@ export interface RelayInit {
    * null or absent before. Never logged.
    */
   relayToken?: string | null
+  /** What each listed node gets instead, by region id. Never logged. */
+  nodeTokens?: NodeTokens
+  /** Whether nodes other people share are passed over. */
+  officialOnly?: boolean
   /** Legacy primary self-hosted relay; null or absent for none. */
   own?: OwnRelayInit | null
   /** All enabled self-hosted relays in host priority order, each with its own access key. */
@@ -1592,6 +1603,8 @@ export type RemoteHostToMain =
   // An official relay refused the active credential (4401); parent refreshes if still current.
   // Never logged.
   | { type: 'remote-host:relay-unauthorized'; token: string }
+  // A listed relay node has no token here, or did not take the one it got; new ones are to be had.
+  | { type: 'remote-host:node-tokens-missing' }
   // 受控回环端口转发活跃隧道列表发生变动时推送给主进程。
   | { type: 'remote-host:user-forwards-changed'; tunnels: ActiveUserForwardTunnel[] }
   // 应答主进程的本机回环监听端口探测请求。

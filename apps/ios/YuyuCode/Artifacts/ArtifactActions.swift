@@ -28,7 +28,7 @@ struct ArtifactMenuItems: View {
 
   var body: some View {
     Section {
-      if let published {
+      if let published, !published.takenDown {
         Button {
           Task { await openInSafari(published) }
         } label: {

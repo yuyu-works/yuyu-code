@@ -462,7 +462,7 @@ class ConnectionRelayP0Test {
                 keys = testKeys,
                 file = regionsFile,
                 accessToken = { "oauth_acc" },
-                exchangeRelayToken = { RelayToken("relay_tok_v4", System.currentTimeMillis() + 3_600_000L) },
+                exchangeRelayToken = { RelayToken("relay_tok_v4", System.currentTimeMillis() + 3_600_000L, nodeTokens = testNodeTokens) },
                 fetcher = AccountHttpFetcher { req ->
                     when {
                         req.url.endsWith(Relay.INFO_PATH) ->
@@ -543,7 +543,8 @@ class ConnectionRelayP0Test {
                     val first = openedCalls.first()
                     assertTrue(first.first.startsWith("wss://203.0.113.80:24443/v1/hosts/$relayId/connect"))
                     assertEquals(shPin, first.second)
-                    assertTrue(first.third.contains("relay_tok_v4"))
+                    assertTrue(first.third.contains("kr2."))
+                    assertFalse(first.third.contains("relay_tok_v4"))
                     assertTrue(openedCalls.none { it.first.contains("tyo-2") }, "PROBE regions must never be dialed")
                 } finally {
                     channel.stop()
@@ -584,7 +585,7 @@ class ConnectionRelayP0Test {
                 keys = testKeys,
                 file = regionsFile,
                 accessToken = { "oauth" },
-                exchangeRelayToken = { RelayToken("relay_tok", System.currentTimeMillis() + 3_600_000L) },
+                exchangeRelayToken = { RelayToken("relay_tok", System.currentTimeMillis() + 3_600_000L, nodeTokens = testNodeTokens) },
                 fetcher = AccountHttpFetcher { req ->
                     when {
                         req.url.endsWith(Relay.INFO_PATH) ->
@@ -738,7 +739,7 @@ class ConnectionRelayP0Test {
                 keys = testKeys,
                 file = regionsFile,
                 accessToken = { "oauth" },
-                exchangeRelayToken = { RelayToken("relay_tok", now + 3_600_000L) },
+                exchangeRelayToken = { RelayToken("relay_tok", now + 3_600_000L, nodeTokens = testNodeTokens) },
                 fetcher = AccountHttpFetcher { req ->
                     when {
                         req.url.endsWith(Relay.INFO_PATH) ->
@@ -815,7 +816,7 @@ class ConnectionRelayP0Test {
                 keys = testKeys,
                 file = regionsFile,
                 accessToken = { "oauth" },
-                exchangeRelayToken = { RelayToken("relay_tok", now + 200_000_000L) },
+                exchangeRelayToken = { RelayToken("relay_tok", now + 200_000_000L, nodeTokens = testNodeTokens) },
                 fetcher = AccountHttpFetcher { req ->
                     when {
                         req.url.endsWith(Relay.INFO_PATH) ->
@@ -899,7 +900,7 @@ class ConnectionRelayP0Test {
                 keys = testKeys,
                 file = regionsFile,
                 accessToken = { "oauth" },
-                exchangeRelayToken = { RelayToken("relay_tok", System.currentTimeMillis() + 3_600_000L) },
+                exchangeRelayToken = { RelayToken("relay_tok", System.currentTimeMillis() + 3_600_000L, nodeTokens = testNodeTokens) },
                 fetcher = AccountHttpFetcher { req ->
                     when {
                         req.url.endsWith(Relay.INFO_PATH) ->
@@ -1132,7 +1133,7 @@ class ConnectionRelayP0Test {
                 keys = testKeys,
                 file = regionsFile,
                 accessToken = { "oauth" },
-                exchangeRelayToken = { RelayToken("relay_tok", System.currentTimeMillis() + 3_600_000L) },
+                exchangeRelayToken = { RelayToken("relay_tok", System.currentTimeMillis() + 3_600_000L, nodeTokens = testNodeTokens) },
                 fetcher = AccountHttpFetcher { req ->
                     when {
                         req.url.endsWith(Relay.INFO_PATH) ->
@@ -1359,7 +1360,7 @@ class ConnectionRelayP0Test {
                 keys = testKeys,
                 file = regionsFile,
                 accessToken = { "oauth" },
-                exchangeRelayToken = { RelayToken("relay_tok", System.currentTimeMillis() + 3_600_000L) },
+                exchangeRelayToken = { RelayToken("relay_tok", System.currentTimeMillis() + 3_600_000L, nodeTokens = testNodeTokens) },
                 fetcher = AccountHttpFetcher { req ->
                     requests.add(req.url to req.pin)
                     when {

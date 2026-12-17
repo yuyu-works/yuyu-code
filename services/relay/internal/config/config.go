@@ -94,6 +94,13 @@ type Config struct {
 	VerifySecret string
 	// CORSOrigins 是允许跨源访问 GET /v1/hosts 的额外浏览器源白名单（KETTU_RELAY_CORS_ORIGINS）。
 	CORSOrigins []string
+	// Regions lists the regions feature on GET /v1 (KETTU_RELAY_REGIONS=on). The relay does not
+	// serve GET /v1/regions itself; the proxy in front of it sends that path elsewhere.
+	Regions bool
+	// Node is the origin of the account service this relay is a node of (KETTU_RELAY_NODE), "" for
+	// a relay on its own; NodePort is the port it listens on. See parseNode.
+	Node     string
+	NodePort int
 	// Warnings are settings that work but deserve the operator's attention, for the log.
 	Warnings []string
 
@@ -111,6 +118,9 @@ func FromEnv() (Config, error) { return Parse(os.Getenv) }
 // Parse reads the settings through getenv.
 func Parse(getenv func(string) string) (Config, error) {
 	get := func(name string) string { return strings.TrimSpace(getenv(name)) }
+	if get("KETTU_RELAY_NODE") != "" {
+		return parseNode(get)
+	}
 	c := Config{
 		Listen:    get("KETTU_RELAY_LISTEN"),
 		DataDir:   get("KETTU_RELAY_DATA"),
@@ -343,6 +353,13 @@ func Parse(getenv func(string) string) (Config, error) {
 	}
 	if c.SyncMaxItems, err = number(get, "KETTU_RELAY_SYNC_MAX_ITEMS"); err != nil {
 		return Config{}, err
+	}
+	switch strings.ToLower(get("KETTU_RELAY_REGIONS")) {
+	case "", "off":
+	case "on":
+		c.Regions = true
+	default:
+		return Config{}, errors.New("KETTU_RELAY_REGIONS is on or off")
 	}
 	return c, nil
 }

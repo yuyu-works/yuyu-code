@@ -347,6 +347,8 @@ final class FakeRelays: Sendable {
         return .success(host.host)
       }
       if let token, state.unauthorizedTokens.contains(token) { return .failure(RelaySocketClosed(code: 4401)) }
+      // A listed node takes its own token, which names no account here.
+      if let token, token.hasPrefix("kr2."), let host = state.hosts[id] { return .success(host.host) }
       guard let token, let account = state.accounts[token] else { return .failure(RelaySocketClosed(code: 4403)) }
       guard let host = state.hosts[id] else { return .failure(RelaySocketClosed(code: 4404)) }
       guard host.account == account else { return .failure(RelaySocketClosed(code: 4403)) }

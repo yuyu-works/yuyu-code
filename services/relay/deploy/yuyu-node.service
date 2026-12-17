@@ -1,0 +1,41 @@
+# The systemd unit install-node.sh sets up for a Yuyu Code node. Its settings are in
+# /etc/yuyu-node.env, its program in /opt/yuyu-node and its data in /var/lib/yuyu-node.
+[Unit]
+Description=Yuyu Code node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=yuyu-node
+Group=yuyu-node
+EnvironmentFile=/etc/yuyu-node.env
+Environment=GOMEMLIMIT=200MiB
+ExecStart=/opt/yuyu-node/bin/yuyu-relay
+Restart=always
+RestartSec=5
+# The node was refused or taken offline; starting it again would change nothing.
+RestartPreventExitStatus=78
+TimeoutStopSec=20
+UMask=0077
+MemoryMax=256M
+TasksMax=256
+LimitNOFILE=8192
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ReadWritePaths=/var/lib/yuyu-node
+
+[Install]
+WantedBy=multi-user.target

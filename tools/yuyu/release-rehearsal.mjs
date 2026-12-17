@@ -10,7 +10,7 @@
 // keychain and no key of ours.
 
 import { execFileSync } from 'node:child_process'
-import { createHash, generateKeyPairSync } from 'node:crypto'
+import { createHash, createPublicKey, generateKeyPairSync } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { chmod, cp, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -18,6 +18,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { stringify } from 'yaml'
+import { INSTALL_NODE, withKey } from './node-key.mjs'
 import { RELEASE_WORKFLOW, REPO, requiredParts } from './mac-sign.mjs'
 import {
   artifactName,
@@ -50,7 +51,10 @@ async function write(file, content, mode = 0o644) {
 /** @param {string} command @param {string[]} args */
 const quiet = (command, ...args) => execFileSync(command, args, { stdio: 'pipe' })
 
-/** Three pairs of throwaway keys, as the app holds their public halves, and the one that signs. */
+/**
+ * Three pairs of throwaway keys, as the app holds their public halves, the one that signs, and the
+ * one that signs for the nodes' install script.
+ */
 export function throwawayKeys() {
   const make = () => generateKeyPairSync('ed25519')
   const raw = (/** @type {ReturnType<typeof make>} */ pair) =>
@@ -62,15 +66,18 @@ export function throwawayKeys() {
     sources: { current: raw(make()), next: raw(make()) },
     harnesses: { current: raw(make()), next: raw(make()) },
   }
-  return { pem, keys }
+  const node = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const nodePem = `${node.privateKey.export({ type: 'pkcs8', format: 'pem' })}`
+  return { pem, nodePem, keys }
 }
 
 /**
  * A checkout that says it is the commit a release was built from, with these keys in the app.
  * @param {string} folder
  * @param {object} keys
+ * @param {string} nodePem
  */
-async function makeCheckout(folder, keys) {
+async function makeCheckout(folder, keys, nodePem) {
   const checkout = path.join(folder, 'checkout')
   await mkdir(checkout)
   for (const name of [
@@ -88,6 +95,10 @@ async function makeCheckout(folder, keys) {
   ])
     await cp(path.join(ROOT, name), path.join(checkout, name), { recursive: true })
   await write(path.join(checkout, 'src/main/update-keys.json'), JSON.stringify(keys))
+  await write(
+    path.join(checkout, path.relative(ROOT, INSTALL_NODE)),
+    withKey(readFileSync(INSTALL_NODE, 'utf8'), nodePem),
+  )
   const git = (/** @type {string[]} */ ...args) =>
     `${quiet('git', '-C', checkout, '-c', 'user.name=Rehearsal', '-c', 'user.email=rehearsal@example.com', '-c', 'commit.gpgsign=false', ...args)}`.trim()
   git('init', '-q')
@@ -315,8 +326,8 @@ export function makeStandIns({ commit, version, zips }) {
 
 /** Everything a release is made from, in `folder`. @param {string} folder @param {string} version */
 async function prepare(folder, version) {
-  const { pem, keys } = throwawayKeys()
-  const { checkout, commit } = await makeCheckout(folder, keys)
+  const { pem, nodePem, keys } = throwawayKeys()
+  const { checkout, commit } = await makeCheckout(folder, keys, nodePem)
   const programs = await makePrograms(path.join(folder, 'programs'))
   const publicKey = keys.release.current
   const { parts, record } = await makeBuild(folder, { version, commit, publicKey, programs })
@@ -327,7 +338,7 @@ async function prepare(folder, version) {
     zips[name] = path.join(folder, `${name}.zip`)
     quiet('ditto', '-c', '-k', path.join(parts, name), zips[name])
   }
-  return { checkout, pem, ...makeStandIns({ commit, version, zips }) }
+  return { checkout, pem, nodePem, ...makeStandIns({ commit, version, zips }) }
 }
 
 async function rehearse() {
@@ -340,7 +351,7 @@ async function rehearse() {
   try {
     await mkdir(process.env.TMPDIR)
     console.log('Making a checkout, throwaway keys and builds that do nothing')
-    const { checkout, pem, state, outside } = await prepare(folder, version)
+    const { checkout, pem, nodePem, state, outside } = await prepare(folder, version)
     const script = pathToFileURL(path.join(checkout, 'tools/yuyu/release.mjs')).href
     /** @type {typeof import('./release.mjs')} */
     const { makeRelease, publishRelease } = await import(script)
@@ -348,6 +359,7 @@ async function rehearse() {
       run: RUN,
       folder: path.join(folder, 'release-0.1.0'),
       pem,
+      nodePem,
       notes: `${'# Rehearsal'}\n\nNothing of this is released.\n`,
       identity: { name: '-' },
     }
@@ -366,6 +378,11 @@ async function rehearse() {
       throw new Error(`Apple was sent ${state.submissions.length} zips over the two runs, not 3`)
     }
     if (state.tags.length > 0) throw new Error('a draft was published')
+    // As install-node.sh checks it.
+    const latest = path.join(request.folder, 'site/relay/latest/download', SUMS)
+    const nodeKey = path.join(folder, 'node-key.pem')
+    await write(nodeKey, `${createPublicKey(nodePem).export({ type: 'spki', format: 'pem' })}`)
+    quiet('openssl', 'dgst', '-sha256', '-verify', nodeKey, '-signature', `${latest}.sig`, latest)
     console.log('\n== Publishing, with the tag on another commit ==')
     state.tags = [{ ref: `refs/tags/v${version}`, object: { sha: 'f'.repeat(40) } }]
     const refused = await publishRelease(request.folder, outside).then(

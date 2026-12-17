@@ -308,11 +308,55 @@ const OWN_TEXT = new Map([
     'Community Sponsored Pool does not carry Remote Desktop video.',
     'The official relay does not carry Remote Desktop video.',
   ],
+  // The relay nodes, some of which sponsors share.
+  ['Cloud relay regions', 'Relay nodes'],
+  ['云中继区域', '中继节点'],
+  ['Official relay regions', 'Relay nodes'],
+  ['官方中继节点', '中继节点'],
+  ['Community Sponsored Pool regions', 'Relay nodes'],
+  ['官方中继区域', '中继节点'],
+  ['Official relay region', 'Node preference'],
+  ['Picks the fastest official region', 'Picks the fastest node, official ones first when close'],
+  ['自动选择最快的官方区域节点', '选最快的节点，差不多快时优先官方'],
+  ['Automatic · Picks the fastest official region', 'Automatic · Picks the fastest node'],
+  ['自动择优（选择最快官方区域）', '自动（选最快的节点）'],
+  [
+    'Only localized Yuyu Code cloud regions are shown here. Self-hosted relays are configured per computer or under self-hosted discovery.',
+    'Set up self-hosted relays on each computer or under self-hosted discovery.',
+  ],
+  [
+    '此处仅显示本地化的鱼鱼 Code 云中继区域；自建中继请在各台电脑或自建发现页中配置。',
+    '自建中继请在各台电脑或自建发现页里设置。',
+  ],
+  [
+    'Only localized official Yuyu Code regions are shown here. Owner-hosted relays are configured per computer.',
+    'Set up self-hosted relays on each computer or under self-hosted discovery.',
+  ],
+  [
+    '仅展示本地化官方中继区域，绝不混入自建中继。自建中继偏好请在对应电脑详情页调整。',
+    '自建中继请在各台电脑或自建发现页里设置。',
+  ],
   ['折纸白狐', '折纸白鱼'],
   ['The app icon and the fox back in fox orange', 'The app icon redrawn'],
   ['App 图标和狐狸换回狐狸橙', 'App 图标重新画过'],
   ['To kettu.page, following each new version', 'Publish each new version automatically'],
   ['发布到 kettu.page，跟着每个新版本更新', '自动发布每个新版本'],
+  [
+    'Your Yuyu Code cloud storage is full. Unpublish a page to free space, then try again.',
+    'Your cloud storage is full. Shared pages and cloud sync use the same space. Unpublish pages or delete synced content you no longer need, then try again.',
+  ],
+  [
+    '你的鱼鱼 Code 云端存储已满。取消发布一个页面腾出空间后再试。',
+    '云端空间满了。分享的页面和云同步共用这份空间。取消发布不用的页面，或删掉不用的同步内容，再试一次。',
+  ],
+  [
+    'Yuyu Code took this page down, so it can no longer be updated. Unpublish it to free its space.',
+    'This page was taken down for breaking the rules, so it can no longer be changed. If this is a mistake, write to yu@anzhiyu.com.',
+  ],
+  [
+    '鱼鱼 Code 已下架这个页面，它不能再更新。取消发布可以腾出它占用的空间。',
+    '这个页面因违反规则被下架，不能再修改。如有疑问，请写信到 yu@anzhiyu.com 申诉。',
+  ],
 ])
 
 // Upstream sorts its relays into a paid pool and one its sponsors pay for. We run one, the official
@@ -342,6 +386,8 @@ const RELAY_POOLS = [
   [/免费社区节点池/g, '免费官方中继'],
   [/社区(?:赞助)?(?:节点)?池/g, '官方中继'],
   [/在线 · 主中继/g, '在线 · 官方中继'],
+  [/官方鱼鱼 Code 中继/g, '官方中继'],
+  [/官方节点偏好/g, '节点偏好'],
 ]
 
 // Workspace sync is hidden (YuyuBrand.CLOUD_SYNC), so a memory layer does not say it stays out of it.

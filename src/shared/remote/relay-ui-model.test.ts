@@ -8,6 +8,7 @@ import {
   classifyHostActiveRoute,
   groupClientCloudRelays,
   hasRelayRegionChoice,
+  showSponsorNodes,
   hostHasMultiRelay,
   hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
@@ -473,4 +474,14 @@ describe('relay-ui-model: host detail, route classification, RD path & cloud tie
     expect(grouped.official.map((n) => n.id)).toEqual(['hk-pro'])
     expect(grouped.community.map((n) => n.id)).toEqual(['sg-comm', 'main'])
   })
+})
+
+it('shows what is about shared relay nodes only once the service lists one', () => {
+  const official = { operator: undefined }
+  const sponsor = { operator: 'sponsor' as const }
+  expect(showSponsorNodes(undefined, false)).toBe(false)
+  expect(showSponsorNodes([official], false)).toBe(false)
+  expect(showSponsorNodes([official, sponsor], false)).toBe(true)
+  // Turned on before, the switch stays in reach.
+  expect(showSponsorNodes([official], true)).toBe(true)
 })

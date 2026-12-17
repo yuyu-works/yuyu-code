@@ -273,6 +273,7 @@ export interface HostSettingsPart {
     | 'webhookRelayId'
     | 'relayRegions'
     | 'relayPreference'
+    | 'officialNodesOnly'
     | 'autoUpdateSshDaemons'
     | 'ownRelay'
     | 'ownRelayEnabled'
@@ -375,11 +376,13 @@ function remoteOf(
   part: HostSettingsPart['remote'] | undefined,
   localPreference: string,
   localAutoUpdateSshDaemons: boolean,
+  localOfficialNodesOnly: boolean,
 ): SettingsFile['remote'] {
   if (!part) {
     return {
       ...structuredClone(DEFAULT_SETTINGS.remote),
       relayPreference: localPreference,
+      officialNodesOnly: localOfficialNodesOnly,
       autoUpdateSshDaemons: localAutoUpdateSshDaemons,
     }
   }
@@ -476,6 +479,7 @@ function remoteOf(
     webhookRelayId: resolvedWebhookRelayId,
     relayRegions: selectedRegions && selectedRegions.length > 0 ? selectedRegions : null,
     relayPreference: localPreference,
+    officialNodesOnly: localOfficialNodesOnly,
     autoUpdateSshDaemons: localAutoUpdateSshDaemons,
     ownRelayEnabled: ownOn,
     ownRelay: ownRelay ?? null,
@@ -607,6 +611,7 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
         value as HostSettingsPart['remote'] | undefined,
         file.remote.relayPreference,
         file.remote.autoUpdateSshDaemons,
+        file.remote.officialNodesOnly,
       )
       continue
     }

@@ -45,6 +45,8 @@ public struct PublishedArtifact: Codable, Hashable, Sendable, Identifiable {
   public var code: String?
   /// The service takes no access code for the page for now, after too many wrong ones.
   public var codeLocked: Bool
+  /// The service took the page down: nobody can open it, and it can only be unpublished.
+  public var takenDown: Bool
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -58,7 +60,11 @@ public struct PublishedArtifact: Codable, Hashable, Sendable, Identifiable {
     access = try c.decodeIfPresent(ShareAccess.self, forKey: .access) ?? .public
     code = try c.decodeIfPresent(String.self, forKey: .code)
     codeLocked = try c.decodeIfPresent(Bool.self, forKey: .codeLocked) ?? false
+    takenDown = try c.decodeIfPresent(Bool.self, forKey: .takenDown) ?? false
   }
+
+  /// Who can open it now; nil for a page that was taken down.
+  public var openTo: ShareAccess? { takenDown ? nil : access }
 
   /// The address as the share sheet shows it: without the scheme and the last slash.
   public var shortURL: String {
@@ -85,6 +91,11 @@ public struct SharingStatus: Codable, Hashable, Sendable {
     /// Nil while the host is signed out.
     public var account: Account?
     public var storage: Storage?
+    /// Whether the sharing service takes the account's pages; nil until it said, and from older hosts.
+    public var offered: Bool?
+
+    /// Whether publishing to it is offered at all: signed in, with a service that is open.
+    public var canShare: Bool { account != nil && offered == true }
   }
 
   public struct Cloudflare: Codable, Hashable, Sendable {

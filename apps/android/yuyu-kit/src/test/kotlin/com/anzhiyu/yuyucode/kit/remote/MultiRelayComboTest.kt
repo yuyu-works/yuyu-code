@@ -475,6 +475,7 @@ class MultiRelayComboTest {
                 token = proTokenStr,
                 expiresAtMs = System.currentTimeMillis() + 3_600_000L,
                 relayGroups = listOf(RelayGroup.OFFICIAL, RelayGroup.COMMUNITY),
+                nodeTokens = testNodeTokens,
             )
             val probes = java.util.concurrent.CopyOnWriteArrayList<String>()
             fun service(proRelay: Boolean) = RelayRegionService(
@@ -601,6 +602,7 @@ class MultiRelayComboTest {
                     token = freeTokenStr,
                     expiresAtMs = System.currentTimeMillis() + 3_600_000L,
                     relayGroups = listOf(RelayGroup.COMMUNITY),
+                    nodeTokens = testNodeTokens,
                 )
                 assertEquals(freeTokenStr, service.token(refused = proTokenStr))
 
@@ -645,6 +647,7 @@ class MultiRelayComboTest {
                         token = "kr1.${Base64Url.encode("""{"g":["community"]}""".toByteArray())}.sig",
                         expiresAtMs = System.currentTimeMillis() + 3_600_000L,
                         relayGroups = listOf(RelayGroup.COMMUNITY),
+                        nodeTokens = testNodeTokens,
                     )
                 },
                 fetcher = AccountHttpFetcher { req ->
@@ -752,6 +755,7 @@ class MultiRelayComboTest {
                         token = "kr1.${Base64Url.encode("""{"g":["official","community"]}""".toByteArray())}.sig",
                         expiresAtMs = System.currentTimeMillis() + 3_600_000L,
                         relayGroups = listOf(RelayGroup.OFFICIAL, RelayGroup.COMMUNITY),
+                        nodeTokens = testNodeTokens,
                     )
                 },
                 fetcher = AccountHttpFetcher { req ->

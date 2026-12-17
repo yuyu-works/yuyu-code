@@ -464,6 +464,33 @@ Main and the daemon enforce the grant in `src/main/yuyu/market.ts` for every cal
 agents and phones. Keep new publishing operations behind that gate when syncing upstream.
 While publishing is off, personal listings are empty and public browsing still works.
 
+## The nodes' install key
+
+`services/relay/install-node.sh` runs as root on other people's servers. It takes the relay only when
+`SHA256SUMS` verifies under the ECDSA P-256 key written in it, before it unpacks or runs anything.
+Make the key once, on the Mac that signs releases:
+
+```sh
+node tools/yuyu/node-key.mjs
+```
+
+The private key goes to `~/.yuyu-code-node-key/node-install.pem`, and the public half into the script
+of the checkout: commit that file. Back the folder up encrypted, as
+[the update keys](#update-keys). From then on
+`release.mjs` needs `--node-key ~/.yuyu-code-node-key/node-install.pem` and puts `SHA256SUMS.sig`
+beside both copies of `SHA256SUMS` in `site/relay/`. To release the relay alone:
+
+```sh
+tools/yuyu/package-relay.sh <v> relay
+(cd relay && shasum -a 256 yuyu-relay-* > SHA256SUMS)
+node tools/yuyu/node-key.mjs sign relay/SHA256SUMS
+```
+
+Then the archives and both `SHA256SUMS` files go to `D/relay/download/v<v>/`, and the two `SHA256SUMS`
+files to `D/relay/latest/download/` after them. When the key leaks, move its folder away, put
+`no key yet` back in the script, make a new one and sign `SHA256SUMS` again; nodes already installed
+are not affected, since they keep no key.
+
 ## Update keys
 
 The app takes an update file, a list of download sources or a harness manifest only with an

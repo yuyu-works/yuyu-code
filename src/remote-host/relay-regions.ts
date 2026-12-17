@@ -6,7 +6,7 @@
 // for the round trip report and sends it once the day is over. A region at an IP address is used
 // only with a relay token, which is all such a region ever gets.
 
-import { PRO_RELAY } from '@shared/yuyu/features'
+import { PRO_RELAY, SPONSOR_NODES } from '@shared/yuyu/features'
 import path from 'node:path'
 import type { P2pFailureReason } from '@shared/remote/p2p'
 import { effectiveRtt, failurePenalty } from '@shared/remote/paths'
@@ -18,8 +18,10 @@ import {
   REPORTS_FEATURE,
   parseRelayInfo,
   relayInfoPath,
+  regionsPath,
   reportsPath,
   trustedRelay,
+  type NodeTokens,
   type RelayGroup,
   type RelayRegion,
 } from '@shared/remote/relay'
@@ -27,6 +29,7 @@ import {
   DeviceRegions,
   RegionSource,
   RegionTimes,
+  SponsorSource,
   parseSavedRegionList,
   type SavedRegionList,
 } from '@shared/remote/region-source'
@@ -36,17 +39,22 @@ import {
   hostRegions,
   isRegionId,
   parseRelayPrefer,
+  parseRelayPreferSponsor,
   parseRelayPreference,
   parseRelayRegions,
+  parseRelaySponsors,
   parseSignedRegionList,
   regionGroupOf,
   sortOfficialRelayNodes,
   verifyRegionList,
+  withSponsors,
   type ListedRegion,
   type RankedRegion,
   type RelayPreferMessage,
+  type RelayPreferSponsorMessage,
   type RelayPreference,
   type RelayRegionsMessage,
+  type RelaySponsorsMessage,
   type SignedRegionList,
 } from '@shared/remote/relay-regions'
 import type { RelayRegionStatus, RelayStatus } from '@shared/remote/relay-host'
@@ -106,6 +114,12 @@ export interface RemoteRegionsOptions {
   accessToken(): string | null
   /** The relay token now; null where the relays take the access token. */
   relayToken(): string | null
+  /** The tokens of the listed nodes now, each taken by its own node alone. */
+  nodeTokens?(): NodeTokens
+  /** A listed node has no token here, or one it did not take: new ones are to be had. */
+  nodeTokenMissing?(): void
+  /** Whether Use official nodes only is on: sponsor nodes are neither measured nor used. */
+  officialOnly?(): boolean
   /** Whether Use the Kettu relay is on. */
   relayOn(): boolean
   /** The regions the host signs in to, null for those `GET /v1` lists. */
@@ -151,7 +165,10 @@ export class RemoteRegions {
   readonly source: RegionSource
   readonly times: RegionTimes
   readonly devices: DeviceRegions
+  private readonly sponsors: SponsorSource | null
   private readonly preferences = new Map<string, Preference>()
+  /** The sponsor nodes each device finds fastest, which it says again whenever it connects. */
+  private readonly sponsorPreferences = new Map<string, { seenAt: number; ids: string[] }>()
   private readonly stats: RelayStats
   private features: string[] | null = null
   private featuresAt = -Infinity
@@ -173,23 +190,39 @@ export class RemoteRegions {
     readonly options: RemoteRegionsOptions,
     private readonly files: {
       regions: JsonFile<RegionsFile>
+      sponsors: JsonFile<RegionsFile>
       preferences: JsonFile<PreferencesFile>
       stats: JsonFile<StatsFile>
     },
     saved: SavedRegionList | null,
+    savedSponsors: SavedRegionList | null,
     stats: RelayStatsState | null,
   ) {
     this.now = options.now ?? Date.now
     this.selectedRegions = normalizeSelectedRegions(options.selectedRegions)
     const log = (level: 'info' | 'warn' | 'error', message: string): void =>
       options.log(level, message)
+    this.sponsors = SPONSOR_NODES
+      ? new SponsorSource({
+          main: options.main,
+          keys: options.keys,
+          saved: savedSponsors,
+          save: (next) => files.sponsors.save({ version: 1, saved: next }),
+        })
+      : null
     this.source = new RegionSource({
+      ...(this.sponsors ? { sponsors: this.sponsors } : {}),
       main: options.main,
       keys: options.keys,
       saved,
       fetchList: async (url, etag, pin) => {
+        // The main relay alone hears who asks, to order the list for the account's plan.
+        const token = url === `${options.main}${regionsPath()}` ? options.relayToken() : null
         const response = await relayRequest(url, {
-          headers: etag ? { 'if-none-match': etag } : {},
+          headers: {
+            ...(etag ? { 'if-none-match': etag } : {}),
+            ...(token ? { authorization: `Bearer ${token}` } : {}),
+          },
           ...(pin ? { pin } : {}),
           timeoutMs: REQUEST_TIMEOUT_MS,
         })
@@ -243,6 +276,7 @@ export class RemoteRegions {
       times: this.times,
       pinned: true,
       preference: parseRelayPreference(options.relayPreference),
+      sponsorsOn: () => this.sponsorsOn,
       now: this.now,
     })
     this.stats = new RelayStats({
@@ -256,6 +290,14 @@ export class RemoteRegions {
     const dir = path.join(options.userDataPath, 'remote')
     const regions = new JsonFile<RegionsFile>({
       file: path.join(dir, 'relay-regions.json'),
+      version: 1,
+      migrations: {},
+      parse: (data) => ({ version: 1, saved: parseSavedRegionList(data.saved) }),
+      empty: () => ({ version: 1, saved: null }),
+      log: options.log,
+    })
+    const sponsors = new JsonFile<RegionsFile>({
+      file: path.join(dir, 'relay-sponsors.json'),
       version: 1,
       migrations: {},
       parse: (data) => ({ version: 1, saved: parseSavedRegionList(data.saved) }),
@@ -279,19 +321,21 @@ export class RemoteRegions {
       log: options.log,
       compact: true,
     })
-    const [savedRegions, savedPreferences, savedStats] = await Promise.all([
+    const [savedRegions, savedSponsors, savedPreferences, savedStats] = await Promise.all([
       regions.load(),
+      sponsors.load(),
       preferences.load(),
       stats.load(),
     ])
     const loaded = new RemoteRegions(
       options,
-      { regions, preferences, stats },
+      { regions, sponsors, preferences, stats },
       savedRegions.saved,
+      savedSponsors.saved,
       savedStats.stats,
     )
-    await loaded.source.load()
-    for (const region of loaded.source.list?.regions ?? []) loaded.ids.set(region.url, region.id)
+    await Promise.all([loaded.source.load(), loaded.sponsors?.load()])
+    for (const region of loaded.listed()) loaded.ids.set(region.url, region.id)
     await loaded.loadPreferences(savedPreferences.devices)
     return loaded
   }
@@ -299,6 +343,64 @@ export class RemoteRegions {
   /** Whether the relays may get the regions of the signed list: only with a relay token. */
   private get listUsable(): boolean {
     return this.options.relayToken() !== null && this.source.list !== null
+  }
+
+  /** Whether sponsor nodes are used now. */
+  private get sponsorsOn(): boolean {
+    return this.sponsors !== null && !this.options.officialOnly?.()
+  }
+
+  /** Every region of the two lists this client holds, used now or not. */
+  private listed(): ListedRegion[] {
+    return [...(this.source.list?.regions ?? []), ...(this.sponsors?.list?.regions ?? [])]
+  }
+
+  /** The sponsor nodes to choose from now. */
+  private usableSponsors(): ListedRegion[] {
+    if (!this.sponsorsOn) return []
+    return (this.sponsors?.list?.regions ?? []).filter((region) => region.state === 'active')
+  }
+
+  isSponsor(url: string): boolean {
+    return this.source.regionByUrl(url)?.operator === 'sponsor'
+  }
+
+  /** Whether `url` is a sponsor node while Use official nodes only is on. */
+  barred(url: string): boolean {
+    return this.isSponsor(url) && !this.sponsorsOn
+  }
+
+  /**
+   * What the relay at `url` may be given: the main relay its token; a listed node the token made
+   * for it alone, or null while there is none, never the main relay's. Without relay tokens, the
+   * regions `allowed` lets through take the access token; a sponsor node never does. A barred one
+   * gets nothing.
+   */
+  tokenFor(url: string): string | null {
+    const relay = this.options.relayToken()
+    if (url === this.options.main) return relay ?? this.options.accessToken()
+    if (this.barred(url)) return null
+    if (relay === null) {
+      if (this.isSponsor(url) || this.allowed([url]).length === 0) return null
+      return this.options.accessToken()
+    }
+    const id = this.source.regionByUrl(url)?.id
+    const own = id === undefined ? undefined : this.options.nodeTokens?.()[id]
+    return own && own.expiresAt > this.now() ? own.token : null
+  }
+
+  /** The relay at `url` has no token, or did not take it: asks for new ones when that may help. */
+  tokenMissing(url: string): void {
+    if (this.barred(url)) return
+    if (this.listed().some((region) => region.url === url)) this.options.nodeTokenMissing?.()
+  }
+
+  /** Use official nodes only was turned on or off. */
+  officialOnlyChanged(): void {
+    this.replan()
+    this.options.hostChanged()
+    this.options.statusChanged?.()
+    if (this.shouldMeasure) void this.times.measure(this.measurableRegions())
   }
 
   /** Whether this process should probe region RTTs (as a device or as an official-relay host). */
@@ -340,6 +442,7 @@ export class RemoteRegions {
     this.halt()
     await Promise.all([
       this.files.regions.flush(),
+      this.files.sponsors.flush(),
       this.files.preferences.flush(),
       this.files.stats.flush(),
     ])
@@ -395,7 +498,7 @@ export class RemoteRegions {
   }
 
   private listChanged(): void {
-    for (const region of this.source.list?.regions ?? []) this.ids.set(region.url, region.id)
+    for (const region of this.listed()) this.ids.set(region.url, region.id)
     this.replan()
     this.options.hostChanged()
     this.options.statusChanged?.()
@@ -407,8 +510,8 @@ export class RemoteRegions {
     this.replan()
     this.options.statusChanged?.()
     const prefer = this.preferMessage()
-    const key = prefer ? `${prefer.regions.join(',')} ${prefer.list.payload}` : ''
-    const changed = key !== this.sentPrefer && prefer !== null
+    const key = this.preferKey(prefer)
+    const changed = key !== this.sentPrefer && key !== ''
     this.sentPrefer = key
     this.options.timesChanged(changed)
   }
@@ -432,9 +535,16 @@ export class RemoteRegions {
   /** Updates the client-side relay preference; returns true when the effective preference changed. */
   setPreference(next: RelayPreference): boolean {
     if (!this.devices.setPreference(next)) return false
-    const prefer = this.preferMessage()
-    this.sentPrefer = prefer ? `${prefer.regions.join(',')} ${prefer.list.payload}` : ''
+    this.sentPrefer = this.preferKey(this.preferMessage())
     return true
+  }
+
+  /** What both preferences say, to tell whether hosts heard it. */
+  private preferKey(prefer: RelayPreferMessage | null): string {
+    return [prefer, this.preferSponsorMessage()]
+      .map((message) => (message ? `${message.regions.join(',')} ${message.list.payload}` : ''))
+      .join(' ')
+      .trim()
   }
 
   /** Last measured device-to-own-relay RTT for `origin`, or null when unmeasured. */
@@ -509,6 +619,7 @@ export class RemoteRegions {
     name?: string
     names?: Record<string, string>
     group?: RelayGroup
+    operator?: 'sponsor'
     rtt: number | null
   }[] {
     if (!this.running) return []
@@ -522,6 +633,7 @@ export class RemoteRegions {
       name?: string
       names?: Record<string, string>
       group?: RelayGroup
+      operator?: 'sponsor'
       rtt: number | null
     }[] = []
     const listedMain = own.regions.find((region) => region.url === this.options.main)
@@ -532,7 +644,7 @@ export class RemoteRegions {
       ...(listedMain?.names ? { names: listedMain.names } : {}),
       rtt: this.hostRtt({ url: this.options.main }),
     })
-    for (const region of own.regions) {
+    for (const region of [...own.regions, ...this.usableSponsors()]) {
       if (region.state !== 'active' || region.url === this.options.main) continue
       if (result.some((item) => item.url === region.url || item.id === region.id)) continue
       result.push({
@@ -541,6 +653,7 @@ export class RemoteRegions {
         name: region.name,
         ...(region.names ? { names: region.names } : {}),
         ...(region.group ? { group: region.group } : {}),
+        ...(region.operator ? { operator: region.operator } : {}),
         rtt: this.hostRtt(region),
       })
     }
@@ -617,6 +730,7 @@ export class RemoteRegions {
           ...(entry.name !== undefined ? { name: entry.name } : {}),
           ...(entry.names ? { names: entry.names } : {}),
           ...(entry.group ? { group: entry.group } : group && group !== 'main' ? { group } : {}),
+          ...(this.isSponsor(entry.url) ? { operator: 'sponsor' as const } : {}),
           connection: entry.connection,
           rtt: rttOf(entry.url, entry),
         }
@@ -637,7 +751,7 @@ export class RemoteRegions {
       rtt: rttOf(this.options.main, connectedMain),
     })
 
-    for (const region of own.regions) {
+    for (const region of [...own.regions, ...this.usableSponsors()]) {
       if (region.state !== 'active' || region.url === this.options.main) continue
       if (result.some((item) => item.url === region.url || item.id === region.id)) continue
       const status = connectedByUrl.get(region.url)
@@ -649,6 +763,7 @@ export class RemoteRegions {
         ...(relay.name !== undefined ? { name: relay.name } : {}),
         ...(relay.names ? { names: relay.names } : {}),
         ...(group !== 'main' ? { group } : {}),
+        ...(relay.operator ? { operator: relay.operator } : {}),
         connection: status?.connection ?? { state: 'standby' },
         rtt: rttOf(region.url, status),
       })
@@ -664,6 +779,7 @@ export class RemoteRegions {
         ...(entry.name !== undefined ? { name: entry.name } : {}),
         ...(entry.names ? { names: entry.names } : {}),
         ...(entry.group ? { group: entry.group } : group && group !== 'main' ? { group } : {}),
+        ...(this.isSponsor(entry.url) ? { operator: 'sponsor' as const } : {}),
         connection: entry.connection,
         rtt: rttOf(entry.url, entry),
       })
@@ -707,12 +823,26 @@ export class RemoteRegions {
     const own = this.source.list
     if (!own) return null
     const hostId = this.options.hostId?.() ?? undefined
-    return hostRegions({
+    const regions = hostRegions({
       main: this.options.main,
       own,
       preferred: this.resolvedPreferences(own),
       hostRtt: (region) => this.hostRtt(region),
       ...(hostId ? { hostId } : {}),
+    })
+    return this.plusSponsors(regions)
+  }
+
+  private plusSponsors(regions: RelayRegion[]): RelayRegion[] {
+    const list = this.sponsorsOn ? this.sponsors?.list : null
+    if (!list) return regions
+    const preferred = [...this.sponsorPreferences.values()]
+      .sort((a, b) => b.seenAt - a.seenAt)
+      .flatMap((preference) => preference.ids)
+    return withSponsors(regions, {
+      list,
+      preferred: [...new Set(preferred)],
+      hostRtt: (region) => this.hostRtt(region),
     })
   }
 
@@ -748,7 +878,7 @@ export class RemoteRegions {
     const own = this.source.list
     if (!own) return null
     const hostId = this.options.hostId?.() ?? undefined
-    return hostRegions({
+    const regions = hostRegions({
       main: this.options.main,
       own,
       preferred: this.resolvedPreferences(own),
@@ -757,6 +887,7 @@ export class RemoteRegions {
       group: 'community',
       includeMain: true,
     })
+    return this.plusSponsors(regions)
   }
 
   /** Picks the regions again, telling the host when they changed. */
@@ -808,6 +939,8 @@ export class RemoteRegions {
     }
     const byId = new Map<string, AnnotatedLeg>()
     legs.forEach((leg, order) => {
+      // An older device would give a sponsor node the main relay's token.
+      if (this.isSponsor(leg.url)) return
       const isMain = leg.url === this.options.main || leg.id === 'main'
       const connected = leg.connection ? leg.connection.state === 'connected' : true
       const group: RelayGroup | 'main' = isMain
@@ -875,6 +1008,33 @@ export class RemoteRegions {
       list: signed,
       regions: selected.map((leg) => ({ id: leg.id, rtt: leg.hostRtt })),
     }
+  }
+
+  /** The same of the sponsor nodes, for a device that reads it; none while they are not used. */
+  sponsorsMessage(
+    legs: readonly (RelayRegion & { hostRtt: number | null })[],
+  ): RelaySponsorsMessage | null {
+    const signed = this.sponsors?.signed
+    if (!signed) return null
+    const used = this.sponsorsOn ? legs.filter((leg) => this.isSponsor(leg.url)) : []
+    return {
+      type: 'relay.sponsors',
+      list: signed,
+      regions: used.slice(0, MAX_REGIONS).map((leg) => ({ id: leg.id, rtt: leg.hostRtt })),
+    }
+  }
+
+  /** A device's `relay.prefer-sponsor`, resolved against this host's own list as it plans. */
+  async sponsorPreferred(deviceId: string, value: unknown): Promise<void> {
+    const message = parseRelayPreferSponsor(value)
+    if (!message || !(await this.sponsors?.verify(message.list))) return
+    this.sponsorPreferences.delete(deviceId)
+    this.sponsorPreferences.set(deviceId, { seenAt: this.now(), ids: message.regions })
+    for (const oldest of this.sponsorPreferences.keys()) {
+      if (this.sponsorPreferences.size <= MAX_PREFERENCES) break
+      this.sponsorPreferences.delete(oldest)
+    }
+    this.replan()
   }
 
   /** Whether devices hear of the regions: a host with a verified list. */
@@ -949,6 +1109,15 @@ export class RemoteRegions {
     if (this.options.device) void this.times.measure(resolved)
   }
 
+  /** A host's `relay.sponsors`, resolved the same way. */
+  async hostSponsors(hostId: string, value: unknown): Promise<void> {
+    const message = parseRelaySponsors(value)
+    if (!message || !this.running) return
+    const resolved = await this.devices.receivedSponsors(hostId, message)
+    for (const region of resolved) this.ids.set(region.url, region.id)
+    if (this.options.device && this.sponsorsOn) void this.times.measure(resolved)
+  }
+
   /** A host's regions in the order to try them; null where the regions of `GET /v1` are used. */
   ranked(hostId: string): RankedRegion[] | null {
     if (this.options.relayToken() === null) return null
@@ -1020,13 +1189,18 @@ export class RemoteRegions {
     return this.devices.prefer()
   }
 
+  /** The same of the sponsor nodes, for a host that reads it. */
+  preferSponsorMessage(): RelayPreferSponsorMessage | null {
+    if (!this.listUsable) return null
+    return this.devices.preferSponsor()
+  }
+
   /** Records an unexpected drop or dial failure on an official relay and updates preferences if needed. */
   failed(url: string): void {
     if (!this.isOfficialUrl(url)) return
     this.devices.recordFailure(url)
-    const prefer = this.preferMessage()
-    const key = prefer ? `${prefer.regions.join(',')} ${prefer.list.payload}` : ''
-    if (key !== this.sentPrefer && prefer !== null) {
+    const key = this.preferKey(this.preferMessage())
+    if (key !== this.sentPrefer && key !== '') {
       this.sentPrefer = key
       this.options.timesChanged(true)
     }
