@@ -150,7 +150,11 @@ private struct HostPageContent: View {
             String(localized: "Online · Official relay")
           }
         case .communityRelay(let origin, let region, let regionNames):
-          if let label = app.account.regionStatus.regionLabel(
+          if let sponsor = app.account.regionStatus.sponsorLabel(
+            origin, main: main, region: region, names: regionNames)
+          {
+            String(localized: "Online · \(sponsor)", table: "Yuyu")
+          } else if let label = app.account.regionStatus.regionLabel(
             origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
           {
             String(localized: "Online · Community pool · \(label)")
@@ -449,6 +453,8 @@ private struct HostPageContent: View {
     case .direct: return (String(localized: "Direct"), .ok)
     case .ownRelay: return (String(localized: "Self-hosted"), .blue)
     case .officialRelay: return (String(localized: "Pro"), .fox)
+    case .communityRelay(let origin, _, _) where app.account.regionStatus.isSponsor(origin):
+      return (String(localized: "Sponsored", table: "Yuyu"), .neutral)
     case .communityRelay: return (String(localized: "Community pool"), .ok)
     case .mainRelay: return (String(localized: "Fallback"), .neutral)
     case .disconnected: return nil

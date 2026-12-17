@@ -376,7 +376,10 @@ func helloMessage(
   ]
   if pairingRollback, device != nil { features.append(.string(pairingRollbackFeature)) }
   if deviceListWatch { features.append(.string(deviceListWatchFeature)) }
-  if regions { features.append(.string(RelayRegions.channelFeature)) }
+  if regions {
+    features.append(.string(RelayRegions.channelFeature))
+    if YuyuBrand.SPONSOR_NODES { features.append(.string(RelayRegions.sponsorsFeature)) }
+  }
   if p2p {
     features.append(.string(P2PConstants.feature))
     features.append(.string(P2PConstants.dataFeature))

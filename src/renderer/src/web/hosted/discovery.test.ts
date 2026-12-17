@@ -305,9 +305,14 @@ describe('listAccountHosts', () => {
     const mini = await setupHost(relays, { name: 'Mini', platform: 'linux' })
     const workstation = await setupHost(relays, { name: 'Workstation', platform: 'win32' })
 
+    await expect.poll(() => relays.relay(REGION).hosts.has(studio.relayId), POLL).toBe(true)
     await expect
-      .poll(() => relays.relay(REGION).hosts.get(studio.relayId)?.profile, POLL)
+      .poll(() => relays.relay(MAIN).hosts.get(studio.relayId)?.profile, POLL)
       .toBeTruthy()
+    // Hosts give their profile to the main relay alone; a region may still list one it was given.
+    relays.relay(REGION).hosts.get(studio.relayId)!.profile = relays
+      .relay(MAIN)
+      .hosts.get(studio.relayId)!.profile
 
     const alreadyPairedByKey: HostedHost = {
       hostKey: mini.hostKey.publicKey,

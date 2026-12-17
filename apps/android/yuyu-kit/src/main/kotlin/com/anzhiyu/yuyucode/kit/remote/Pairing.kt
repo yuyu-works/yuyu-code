@@ -708,7 +708,7 @@ object Discovery {
             endpoints.mapIndexed { index, endpoint ->
                 async {
                     try {
-                        val (status, body) = fetch(endpoint, endpoint.origin + HOSTS_PATH, token)
+                        val (status, body) = fetch(endpoint, endpoint.origin + HOSTS_PATH, endpoint.token ?: token)
                         Answer(index, if (status == 200) listed(body) else null, status == 401)
                     } catch (e: CancellationException) {
                         throw e
@@ -1549,7 +1549,7 @@ class AccountPairing(
                     val regionSvc = relayAccess.regions
                     val allowedOrigins = regionSvc?.allowed(host.relays) ?: host.relays
                     val snap = regionSvc?.snapshot()
-                    return allowedOrigins.map { rawOrigin ->
+                    val endpoints = allowedOrigins.map { rawOrigin ->
                         val origin = Relay.origin(rawOrigin) ?: rawOrigin
                         val pin = snap?.findRegionByOrigin(origin)?.pin
                             ?: regionSvc?.pinForOrigin(origin)
@@ -1557,6 +1557,7 @@ class AccountPairing(
                             ?: host.relayPins[rawOrigin]
                         RelayEndpoint(origin = origin, pin = pin, sendsToken = true)
                     }
+                    return regionSvc?.authorized(endpoints) ?: endpoints
                 }
                 var endpoints = resolveEndpoints()
                 if (endpoints.isEmpty()) throw UnreachedException(AccountPairingFailure.UNREACHABLE)

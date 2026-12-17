@@ -201,7 +201,13 @@ export const YUYU_STRINGS: Strings = {
       'hosts.via.communityRelay': 'Official relay',
       'hosts.via.communityAt': 'Official relay · {{region}}',
       'hosts.via.communityShort': 'Official relay · {{region}}',
-      'hosts.relayNodes.communityGroupLabel': 'Official relay',
+      'hosts.relayNodes.communityGroupLabel': 'Relay nodes',
+      'hosts.relayNodes.modalTitle': 'Relay nodes',
+      'hosts.relayNodes.modalDescription':
+        "Which node to reach other computers through. Self-hosted relays are not here, and no node's domain or IP is shown.",
+      'hosts.relayNodes.auto.description': 'Picks the fastest node, official ones first when close',
+      'hosts.relayNodes.auto.descriptionBoth':
+        'Picks the fastest node, official ones first when close',
       'hosts.page.channelCommunity': 'Official relay',
       'hosts.page.rdPath.directOnlySkipCommunity':
         'Direct / P2P only. The free official relay does not carry video.',
@@ -382,7 +388,12 @@ export const YUYU_STRINGS: Strings = {
       'hosts.via.communityRelay': '官方中继',
       'hosts.via.communityAt': '官方中继 · {{region}}',
       'hosts.via.communityShort': '官方中继 · {{region}}',
-      'hosts.relayNodes.communityGroupLabel': '官方中继节点',
+      'hosts.relayNodes.communityGroupLabel': '中继节点',
+      'hosts.relayNodes.modalTitle': '中继节点',
+      'hosts.relayNodes.modalDescription':
+        '连接其他电脑时走哪个节点。自建中继不在这里，也不会显示节点的域名或 IP。',
+      'hosts.relayNodes.auto.description': '按实测延迟选最快的节点，差不多快时优先官方',
+      'hosts.relayNodes.auto.descriptionBoth': '按实测延迟选最快的节点，差不多快时优先官方',
       'hosts.page.channelCommunity': '官方中继',
       'hosts.page.rdPath.directOnlySkipCommunity': '仅直连 / P2P（免费官方中继不传输视频）。',
       'hosts.page.rdPath.withFallbackSkipCommunity':

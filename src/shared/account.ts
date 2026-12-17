@@ -49,6 +49,10 @@ export interface AccountPlan {
   /** How many clients may be signed in at once; null when unlimited. */
   maxDevices: number | null
   storageBytes: number
+  /** Why the account has the plan: a shared relay node, or given by hand. Only to be shown. */
+  source?: 'node' | 'manual'
+  /** When a trial or a grace period ends, as an ISO time. Only to be shown. */
+  until?: string
 }
 
 /** What the account uses of its plan. */

@@ -62,6 +62,8 @@ public actor RelayRegionService {
     public var relayTokenGroups: [RelayGroup]?
     /// Friendly display names of known self-hosted relays keyed by normalized origin.
     public var ownNames: [String: String] = [:]
+    /// The origins of the nodes other people share.
+    public var sponsorOrigins: Set<String> = []
     /// The serial of this device's list, nil before it has one.
     public var serial: Int?
     /// Current user-selected relay node preference.
@@ -130,9 +132,12 @@ public actor RelayRegionService {
     /// The newest serial seen, of any list.
     var serial = -1
     var stats = RelayStats()
+    /// The sponsors' list and the newest serial seen of one, apart from the official list's.
+    var sponsors: SignedRegionList?
+    var sponsorSerial = -1
 
     enum CodingKeys: String, CodingKey {
-      case version, signed, forwarded, etag, serial, stats
+      case version, signed, forwarded, etag, serial, stats, sponsors, sponsorSerial
     }
 
     init() {}
@@ -145,6 +150,8 @@ public actor RelayRegionService {
       etag = try container.decodeIfPresent(String.self, forKey: .etag)
       serial = try container.decodeIfPresent(Int.self, forKey: .serial) ?? -1
       stats = try container.decodeIfPresent(RelayStats.self, forKey: .stats) ?? RelayStats()
+      sponsors = try container.decodeIfPresent(SignedRegionList.self, forKey: .sponsors)
+      sponsorSerial = try container.decodeIfPresent(Int.self, forKey: .sponsorSerial) ?? -1
     }
   }
 
@@ -163,6 +170,10 @@ public actor RelayRegionService {
 
   private var saved = Saved()
   private var list: RegionList?
+  /// The nodes other people share, nil before a list of them verified.
+  private var sponsorList: RegionList?
+  private var officialOnly: Bool
+  private var nodeTokensAskedAt: Date?
   /// The main relay's features, nil until read.
   private var features: Set<String>?
   private var featuresAt: Date?
@@ -180,6 +191,8 @@ public actor RelayRegionService {
   private var measuringOwn: Set<String> = []
   /// Each host's regions with its leg, by the host's id.
   private var hosts: [String: [HostLegRegion]] = [:]
+  /// Each host's sponsor nodes with its leg, by the host's id.
+  private var sponsorHosts: [String: [HostLegRegion]] = [:]
   /// Each host's live own relays, cloud groups, and routing policy reported over `relay.own`.
   private var hostOwn: [String: LiveHostRelayState] = [:]
   private var drainedUntil: [String: Date] = [:]
@@ -209,8 +222,9 @@ public actor RelayRegionService {
     exchange: @escaping @Sendable () async throws -> RelayToken, fetch: Fetch? = nil,
     pinnedFetch: PinnedFetch? = nil, ping: Ping? = nil,
     timing: Timing = Timing(), now: @escaping @Sendable () -> Date = Date.init,
-    preference: RelayPreference = .automatic, proRelay: Bool = YuyuBrand.PRO_RELAY
+    preference: RelayPreference = .automatic, officialOnly: Bool = false, proRelay: Bool = YuyuBrand.PRO_RELAY
   ) {
+    self.officialOnly = officialOnly
     self.proRelay = proRelay
     self.main = main
     self.keys = keys
@@ -281,6 +295,17 @@ public actor RelayRegionService {
             known[region.origin] = KnownRegion(region: region, serial: entry.list.serial)
           }
         }
+        if YuyuBrand.SPONSOR_NODES, let signed = kept.sponsors,
+          let verified = RelayRegions.verify(signed, main: main, keys: keys, sponsors: true),
+          verified.serial >= kept.sponsorSerial
+        {
+          sponsorList = verified
+          for region in verified.regions where known[region.origin] == nil {
+            known[region.origin] = KnownRegion(region: region, serial: verified.serial)
+          }
+        } else {
+          saved.sponsors = nil
+        }
       } catch {
         Logger.remote.error("The relay regions file is invalid: \(error.localizedDescription)")
       }
@@ -338,6 +363,26 @@ public actor RelayRegionService {
     changed()
   }
 
+  /// Whether only the project's own nodes may be used; sponsor nodes in use are left at once.
+  public func setOfficialOnly(_ officialOnly: Bool) {
+    guard self.officialOnly != officialOnly else { return }
+    self.officialOnly = officialOnly
+    changed()
+    if !officialOnly { Task { await measure(usableSponsors) } }
+  }
+
+  /// Whether sponsor nodes are used now.
+  private var sponsorsOn: Bool { YuyuBrand.SPONSOR_NODES && !officialOnly }
+
+  private var usableSponsors: [ListedRegion] {
+    sponsorsOn ? (sponsorList?.regions ?? []).filter { $0.state == .active } : []
+  }
+
+  /// Whether `origin` is a sponsor node this device may not use now.
+  public func isBarred(_ origin: String) -> Bool {
+    !sponsorsOn && verifiedRegion(origin: origin)?.isSponsor == true
+  }
+
   /// Returns the current user relay preference.
   public func currentPreference() -> RelayPreference { preference }
 
@@ -376,6 +421,7 @@ public actor RelayRegionService {
 
   /// Clears cached region and owner-hosted relay state for a host removed from this device.
   public func removeHost(_ hostId: String) {
+    sponsorHosts.removeValue(forKey: hostId)
     let removedRegions = hosts.removeValue(forKey: hostId) != nil
     let removedOwn = hostOwn.removeValue(forKey: hostId) != nil
     if removedRegions || removedOwn { changed() }
@@ -392,7 +438,7 @@ public actor RelayRegionService {
       {
         await read()
       }
-      await measure(ownRegions, all: true)
+      await measure(ownRegions + usableSponsors, all: true)
     }
     let own = Array(ownRelays.values)
     if !own.isEmpty {
@@ -425,7 +471,7 @@ public actor RelayRegionService {
     {
       await read()
     }
-    await measure(ownRegions)
+    await measure(ownRegions + usableSponsors)
     if reporting { await report() }
   }
 
@@ -469,18 +515,54 @@ public actor RelayRegionService {
     if fresh != nil { Logger.remote.info("Got a relay token") }
     let had = relay != nil
     let prevGroups = relay?.relayGroups
+    let prevNodes = relay?.nodeTokens.keys
     if let fresh {
       relay = fresh
     } else if let held = relay, held.expiresAt.timeIntervalSince(now()) <= timing.retryGap {
       relay = nil
     }
-    if had != (relay != nil) || prevGroups != relay?.relayGroups { changed() }
+    if had != (relay != nil) || prevGroups != relay?.relayGroups || prevNodes != relay?.nodeTokens.keys { changed() }
     return relay
   }
 
   private var hasRelayToken: Bool {
     guard let relay else { return false }
     return relay.expiresAt > now()
+  }
+
+  /// `endpoints` with what each gets: the main relay the caller's token, a listed node the one made
+  /// for it alone. A node without one is left out, and new tokens are asked for. While the main
+  /// relay takes no relay tokens, there are none for nodes either, and the caller's token is never
+  /// a sponsor node's to see.
+  func authorized(_ endpoints: [RelayEndpoint]) -> [RelayEndpoint] {
+    guard hasRelayToken else {
+      return endpoints.filter { !$0.sendsToken || verifiedRegion(origin: $0.origin)?.isSponsor != true }
+    }
+    let at = now()
+    var missing = false
+    let usable = endpoints.compactMap { endpoint -> RelayEndpoint? in
+      guard endpoint.sendsToken, endpoint.origin != (Relay.origin(of: main) ?? main) else { return endpoint }
+      guard let region = verifiedRegion(origin: endpoint.origin), let own = relay?.nodeTokens[region.id],
+        own.expiresAt > at
+      else {
+        missing = true
+        return nil
+      }
+      var endpoint = endpoint
+      endpoint.token = own.token
+      endpoint.isSponsor = region.isSponsor
+      return endpoint
+    }
+    if missing { askNodeTokens() }
+    return usable
+  }
+
+  /// Asks for new tokens because a node had none or did not take it, once a minute at most.
+  private func askNodeTokens() {
+    let at = now()
+    if let asked = nodeTokensAskedAt, at.timeIntervalSince(asked) < 60 { return }
+    nodeTokensAskedAt = at
+    Task { _ = await renewRelayToken() }
   }
 
   /// Of the relays a welcome or a pairing code named, those the token in hand may go to: all with
@@ -557,12 +639,22 @@ public actor RelayRegionService {
     guard let url = URL(string: endpoint.origin + Relay.regionsPath) else { return false }
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
     request.setValue("application/json", forHTTPHeaderField: "Accept")
-    if useETag, let etag = saved.etag, list != nil { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+    // Without a sponsors' list yet, the answer is read whole.
+    if useETag, let etag = saved.etag, list != nil, sponsorList != nil || !YuyuBrand.SPONSOR_NODES {
+      request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+    }
+    // The main relay alone hears who asks, to order the list for the account's plan.
+    if endpoint.origin == main, hasRelayToken, let token = relay?.token {
+      request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    }
     do {
       let (data, response) = try await fetchEndpoint(endpoint, request)
       if response.statusCode == 304 { return true }
       guard response.statusCode == 200 else { throw RegionsError("it answered \(response.statusCode)") }
-      guard let json = try? JSONDecoder().decode(JSONValue.self, from: data), let signed = SignedRegionList(json: json),
+      let body = try? JSONDecoder().decode(JSONValue.self, from: data)
+      // Taken first and apart, so that neither list costs the other when it is bad.
+      let sponsorsGood = takeSponsors(body?["sponsors"])
+      guard let body, let signed = SignedRegionList(json: body),
         let verified = RelayRegions.verify(signed, main: main, keys: keys)
       else { throw RegionsError("the list does not verify") }
       guard take(verified.serial) else {
@@ -571,7 +663,7 @@ public actor RelayRegionService {
       let same = saved.signed == signed
       list = verified
       saved.signed = signed
-      saved.etag = useETag ? response.value(forHTTPHeaderField: "ETag") : nil
+      saved.etag = useETag && sponsorsGood ? response.value(forHTTPHeaderField: "ETag") : nil
       let knownChanged = rememberRegions(from: verified)
       save()
       guard !same || knownChanged else { return true }
@@ -588,6 +680,29 @@ public actor RelayRegionService {
       )
       return false
     }
+  }
+
+  /// Takes the sponsors' list of an answer when it verifies; false when there was one and it is bad.
+  private func takeSponsors(_ json: JSONValue?) -> Bool {
+    guard YuyuBrand.SPONSOR_NODES, let json else { return true }
+    guard let signed = SignedRegionList(json: json),
+      let verified = RelayRegions.verify(signed, main: main, keys: keys, sponsors: true),
+      verified.serial >= saved.sponsorSerial
+    else {
+      Logger.remote.warning("The sponsors' relay list was refused")
+      return false
+    }
+    saved.sponsorSerial = verified.serial
+    let same = saved.sponsors == signed && sponsorList != nil
+    sponsorList = verified
+    saved.sponsors = signed
+    rememberRegions(from: verified)
+    save()
+    if !same {
+      changed()
+      Task { await measure(usableSponsors, all: true) }
+    }
+    return true
   }
 
   /// Sends an HTTP request to `endpoint`, routing SPKI-pinned bare-IP nodes over `RelayPin.get`
@@ -663,8 +778,13 @@ public actor RelayRegionService {
   private func rememberRegions(from verified: RegionList) -> Bool {
     var updated = false
     for region in verified.regions {
-      if let existing = known[region.origin], existing.serial > verified.serial {
-        continue
+      // The two lists count their serials apart, and an official region is no sponsor's.
+      if let existing = known[region.origin] {
+        if existing.region.isSponsor == region.isSponsor {
+          if existing.serial > verified.serial { continue }
+        } else if region.isSponsor {
+          continue
+        }
       }
       let next = KnownRegion(region: region, serial: verified.serial)
       if known[region.origin] != next {
@@ -768,6 +888,40 @@ public actor RelayRegionService {
     await measure(resolved.map(\.region))
   }
 
+  /// A host's `relay.sponsors`, as `hostRegions` takes its `relay.regions`.
+  public func hostSponsors(_ hostId: String, message json: JSONValue) async {
+    guard YuyuBrand.SPONSOR_NODES, active,
+      let message = RelayRegionsMessage(json: json, type: "relay.sponsors")
+    else { return }
+    var forwarded = RelayRegions.verify(message.list, main: main, keys: keys, sponsors: true)
+    if let serial = forwarded?.serial, serial < saved.sponsorSerial { forwarded = nil }
+    if let forwarded {
+      saved.sponsorSerial = forwarded.serial
+      rememberRegions(from: forwarded)
+      if forwarded.serial > sponsorList?.serial ?? -1 {
+        saved.etag = nil
+        failed()
+      }
+      save()
+    }
+    let lists = [forwarded, sponsorList].compactMap { $0 }
+    let resolved = message.regions.compactMap { id, rtt -> HostLegRegion? in
+      guard let region = lists.lazy.compactMap({ $0.region(id: id) }).first, region.state == .active else { return nil }
+      return HostLegRegion(region: region, hostRtt: rtt)
+    }
+    guard !resolved.isEmpty || forwarded != nil else { return }
+    let before = sponsorHosts[hostId]
+    sponsorHosts[hostId] = resolved
+    if before != resolved { changed() }
+    if sponsorsOn { await measure(resolved.map(\.region)) }
+  }
+
+  /// The regions a host is signed in to, with its sponsor nodes while those are used.
+  private func legs(of hostId: String) -> [HostLegRegion]? {
+    guard let regions = hosts[hostId] else { return nil }
+    return sponsorsOn ? regions + (sponsorHosts[hostId] ?? []) : regions
+  }
+
   /// Refreshes each host leg's server load penalty from the newest verified signed list.
   private func withLatestPenalty(_ regions: [HostLegRegion]) -> [HostLegRegion] {
     regions.map { leg in
@@ -784,7 +938,7 @@ public actor RelayRegionService {
   /// sorted by composite stability score within each tier; nil before the host said, or without a
   /// relay token.
   public func ranked(_ hostId: String) -> [ListedRegion]? {
-    guard hasRelayToken, let regions = hosts[hostId] else { return nil }
+    guard hasRelayToken, let regions = legs(of: hostId) else { return nil }
     let at = now()
     let ranked = RelayRegions.rank(
       withLatestPenalty(regions),
@@ -991,7 +1145,7 @@ public actor RelayRegionService {
     if !endpoints.contains(where: { $0.origin == main }) {
       endpoints.append(RelayEndpoint(origin: main))
     }
-    return endpoints
+    return authorized(endpoints)
   }
 
   /// Seeds a host's known active regions from account discovery so an offline host can dial
@@ -1101,6 +1255,8 @@ public actor RelayRegionService {
       }
     }
 
+    cloudCandidates = authorized(cloudCandidates.filter { !isBarred($0.origin) })
+
     let ownInfos = effectiveOwnEndpoints(for: hostId, hostRelay: hostRelay)
     let ownEndpoints: [RelayEndpoint] = ownInfos.compactMap { info in
       guard info.url != excluding else { return nil }
@@ -1127,11 +1283,13 @@ public actor RelayRegionService {
         full = device.flatMap { d in pushed.map { d + $0 } }
       } else {
         device = times[endpoint.origin]?.rtt
-        let hostLeg = hosts[hostId]?.first(where: { $0.region.origin == endpoint.origin })?.hostRtt
+        let hostLeg = legs(of: hostId)?.first(where: { $0.region.origin == endpoint.origin })?.hostRtt
         full = device.flatMap { d in hostLeg.map { d + $0 } }
       }
-      let fullScore = full.map { PathTimes.effectiveRtt(Double($0)) + penalty + failPenalty }
-      let deviceScore = device.map { PathTimes.effectiveRtt(Double($0)) + penalty + failPenalty }
+      let sponsor = endpoint.sendsToken && verifiedRegion(origin: endpoint.origin)?.isSponsor == true
+      let handicap = sponsor ? RelayRegions.sponsorHandicapMs : 0
+      let fullScore = full.map { PathTimes.effectiveRtt(Double($0 + handicap)) + penalty + failPenalty }
+      let deviceScore = device.map { PathTimes.effectiveRtt(Double($0 + handicap)) + penalty + failPenalty }
       return (fullScore, deviceScore, penalty + failPenalty)
     }
 
@@ -1452,6 +1610,19 @@ public actor RelayRegionService {
     return selected.isEmpty ? nil : RelayRegions.preferMessage(selected, list: signed)
   }
 
+  /// What this device tells a host that reads it, `relay.prefer-sponsor`: its fastest sponsor nodes.
+  public func preferSponsorMessage() -> JSONValue? {
+    guard hasRelayToken, sponsorsOn, let list = sponsorList, let signed = saved.sponsors else { return nil }
+    let at = now()
+    var selected = RelayRegions.fastest(
+      list, deviceRtt: { times[$0.origin]?.rtt },
+      isCoolingDown: { self.isRepeatedFailureCoolingDown($0.origin, at: at) })
+    if case .official(let id) = preference, let chosen = list.region(id: id), chosen.state == .active {
+      selected = Array(([id] + selected.filter { $0 != id }).prefix(RelayRegions.preferred))
+    }
+    return selected.isEmpty ? nil : RelayRegions.preferMessage(selected, list: signed, sponsors: true)
+  }
+
   /// Records an unexpected connection drop or dial/probe failure on `origin`, activating the
   /// 90-second single-drop cooldown and (after >= 2 failures within 10 minutes) the 15-minute
   /// repeated-failure cooldown. Notifies watchers when an official region enters repeated-failure
@@ -1587,6 +1758,9 @@ public actor RelayRegionService {
   public func dialed(_ origin: String, _ attempt: RelayAttempt) {
     switch attempt {
     case .answered: return
+    case .refusedNodeToken:
+      if let id = verifiedRegion(origin: origin)?.id { relay?.nodeTokens[id] = nil }
+      askNodeTokens()
     case .joined: count(origin) { $0.connected($1, ok: true, at: $2) }
     case .unreachable:
       count(origin) { $0.connected($1, ok: false, at: $2) }
@@ -1652,7 +1826,7 @@ public actor RelayRegionService {
 
   public var snapshot: Snapshot {
     var snapshot = Snapshot()
-    snapshot.regions = ownRegions.filter { $0.state == .active }
+    snapshot.regions = ownRegions.filter { $0.state == .active } + usableSponsors
     snapshot.serial = list?.serial
     snapshot.preference = preference
     for (origin, time) in times { if let rtt = time.rtt { snapshot.roundTrips[origin] = rtt } }
@@ -1691,6 +1865,7 @@ public actor RelayRegionService {
       }
     }
 
+    snapshot.sponsorOrigins = Set(known.values.filter(\.region.isSponsor).map(\.region.origin))
     let orderedKnown = known.values.sorted { lhs, rhs in
       if lhs.serial != rhs.serial { return lhs.serial < rhs.serial }
       return lhs.region.origin < rhs.region.origin

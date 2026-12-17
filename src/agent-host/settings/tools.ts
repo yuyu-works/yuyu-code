@@ -395,6 +395,7 @@ export class SettingsTools {
       hasAccountStorage: snapshot.facts['account.storage'] != null,
       hasRelayRegions: snapshot.facts['remote.relay-regions'] != null,
       hasRelayNodes: snapshot.facts['hosts.relay-nodes'] != null,
+      hasSponsorNodes: snapshot.facts['hosts.official-nodes-only'] != null,
       agents: local.agents,
       harnesses: local.harnesses,
       modes: local.modes,
