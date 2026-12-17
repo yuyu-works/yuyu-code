@@ -1130,6 +1130,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       log.info(`Device ${device.id} joined (${via})`)
     },
     relayUnauthorized: (token) => relayToken?.unauthorized(token),
+    nodeTokensMissing: () => relayToken?.nodeTokensMissing(),
     syncPeerNotified: (notification) => configSync?.handleIncomingPeerNotification(notification),
     syncHandoffConfirm: (prompt) => configSync?.handleIncomingKeyHandoffConfirm(prompt),
     pluginSyncBackendsChanged: () => void configSync?.onPluginBackendsChanged(),
@@ -1145,7 +1146,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         (await mainRelay.has(RELAY_TOKENS_FEATURE)) ? signed.relayToken() : null,
       signedIn,
       needed: () => true,
-      send: (token, relay) => running.setToken(token, relay),
+      send: (token, relay, nodes) => running.setToken(token, relay, nodes),
     })
   }
   const multiOwnDeps = () => ({

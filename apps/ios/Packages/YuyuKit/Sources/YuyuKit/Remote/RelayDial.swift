@@ -31,6 +31,8 @@ public enum RelayAttempt: Sendable {
   case unreachable
   /// It answered without joining, as when the host is not signed in to it.
   case answered
+  /// A listed node did not take the token made for it.
+  case refusedNodeToken
 }
 
 extension Relay {
@@ -82,7 +84,7 @@ extension Relay {
         if !Task.isCancelled { attempted(relay, .unreachable) }
         return .settled(nil, tierIndex: tierIndex)
       }
-      socket.send(.text(connectMessage(token: endpoint.sendsToken ? token : nil)))
+      socket.send(.text(connectMessage(token: endpoint.sendsToken ? endpoint.token ?? token : nil)))
       do {
         while true {
           if case .text(let text) = try await socket.receive(), isJoined(text) {
@@ -91,9 +93,12 @@ extension Relay {
           }
         }
       } catch let closed as RelaySocketClosed {
-        if !Task.isCancelled { attempted(relay, .answered) }
         // A relay that closed without a reason answered, but said nothing of the host.
-        let refusal = closed.code.flatMap(RelayRefusal.init(closeCode:)) ?? .offline
+        var refusal = closed.code.flatMap(RelayRefusal.init(closeCode:)) ?? .offline
+        // What a node says of its own token says nothing of the account or the host.
+        let nodeRefused = endpoint.token != nil && (refusal == .unauthorized || refusal == .forbidden)
+        if !Task.isCancelled { attempted(relay, nodeRefused ? .refusedNodeToken : .answered) }
+        if nodeRefused { refusal = .offline }
         return .settled(SettledRefusal(refusal: refusal, sendsToken: endpoint.sendsToken), tierIndex: tierIndex)
       } catch {
         socket.close()
@@ -144,8 +149,18 @@ extension Relay {
         let batch = batches[batchIndex]
         nextBatch += 1
         let started = nextBatch
+        let mixed = batch.contains { !$0.isSponsor }
         for endpoint in batch {
-          group.addTask { await attempt(endpoint, tierIndex: batchIndex) }
+          group.addTask {
+            if endpoint.isSponsor, mixed {
+              do {
+                try await Task.sleep(for: Relay.sponsorStartDelay)
+              } catch {
+                return .settled(nil, tierIndex: batchIndex)
+              }
+            }
+            return await attempt(endpoint, tierIndex: batchIndex)
+          }
         }
         if nextBatch < batches.count {
           group.addTask {

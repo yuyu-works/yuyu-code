@@ -9,6 +9,8 @@ struct ArtifactCard: View {
   let artifact: ArtifactSummary
   /// Who can open its published page; nil while it isn't published.
   var access: ShareAccess?
+  /// Whether the service took its published page down.
+  var takenDown = false
   /// When the line says, where it is not the latest version's: when it was opened here.
   var time: Double?
   /// The computer it is on, named where several are shown together.
@@ -42,6 +44,7 @@ struct ArtifactCard: View {
           Text(verbatim: hostName)
         }
         Spacer(minLength: 0)
+        if takenDown { Image(icon: .alert).font(Typography.icon(13)) }
         switch access {
         case .code: Image(icon: .lock).font(Typography.icon(13))
         case .public: Image(icon: .globe).font(Typography.icon(13))
@@ -85,6 +88,7 @@ struct ArtifactCard: View {
       parts.insert(String(localized: tag), at: 0)
     }
     if let hostName { parts.append(hostName) }
+    if takenDown { parts.append(String(localized: "Taken down", table: "Yuyu")) }
     if let access { parts.append(String(localized: "shared \(access.word)")) }
     return parts.joined(separator: ", ")
   }

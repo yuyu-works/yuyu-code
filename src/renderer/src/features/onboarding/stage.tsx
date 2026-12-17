@@ -21,7 +21,7 @@ import {
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { ACCOUNT_URL, WEB_APP_URL } from '@shared/yuyu/brand'
-import { CLOUD_SHARING, HOSTED_WEB_APP } from '@shared/yuyu/features'
+import { canShare, HOSTED_WEB_APP } from '@shared/yuyu/features'
 import driftDay from '@renderer/assets/onboarding/snow-drift-day.webp'
 import driftNight from '@renderer/assets/onboarding/snow-drift-night.webp'
 import foxLookingUp from '@renderer/assets/onboarding/fox-looking-up.webp'
@@ -30,6 +30,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { BrandFox, BrandIcon } from '@renderer/components/brand'
 import { useThisComputerName } from '@renderer/features/account/use-account'
+import { useSharingStore } from '@renderer/stores/sharing'
 
 const BOARD = { width: 720, height: 776 }
 // Where a fox picture's own contact shadow meets the drift's crest, on the board.
@@ -321,19 +322,20 @@ function Node({
 export function CloudDiagram({ signedIn }: { signedIn: string }) {
   const { t } = useTranslation('onboarding')
   const computer = useThisComputerName()
-  const phoneX = HOSTED_WEB_APP ? 128 : CLOUD_SHARING ? 222 : BOARD.width / 2
+  const shares = useSharingStore((s) => canShare(s.status?.kettu))
+  const phoneX = HOSTED_WEB_APP ? 128 : shares ? 222 : BOARD.width / 2
   const pageX = BOARD.width - phoneX
   const width = HOSTED_WEB_APP ? 196 : 236
   return (
     <Board>
       <svg className="kob-wires" viewBox={`0 0 ${BOARD.width} ${BOARD.height}`} aria-hidden>
-        {!CLOUD_SHARING && !HOSTED_WEB_APP ? (
+        {!shares && !HOSTED_WEB_APP ? (
           <path d="M360 222 L360 340" />
         ) : (
           <path d={`M${phoneX} 222 C${phoneX} 290 330 282 330 340`} />
         )}
         {HOSTED_WEB_APP && <path d="M360 222 L360 340" />}
-        {CLOUD_SHARING && <path d={`M${pageX} 222 C${pageX} 290 390 282 390 340`} />}
+        {shares && <path d={`M${pageX} 222 C${pageX} 290 390 282 390 340`} />}
         <path d="M360 392 L360 502" />
       </svg>
       <Node
@@ -354,7 +356,7 @@ export function CloudDiagram({ signedIn }: { signedIn: string }) {
           hint={new URL(WEB_APP_URL).host}
         />
       )}
-      {CLOUD_SHARING && (
+      {shares && (
         <Node
           left={pageX - width / 2}
           top={162}

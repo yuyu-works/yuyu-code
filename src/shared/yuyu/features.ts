@@ -1,8 +1,14 @@
 import type { MarketAccount } from '../market-publish'
+import type { YuyuSharing } from '../sharing'
 
 /** Older hosts and accounts whose capabilities could not be read never grant publishing. */
 export function canPublish(account: MarketAccount | null | undefined): boolean {
   return account?.publishing === true
+}
+
+/** Whether the host's account can publish pages to the sharing service, as the service last said. */
+export function canShare(sharing: YuyuSharing | null | undefined): boolean {
+  return sharing?.account != null && sharing.offered === true
 }
 
 /** Show browser pairing and the hosted web client in desktop onboarding once it is live. */
@@ -12,8 +18,10 @@ export const HOSTED_WEB_APP: boolean = false
 export const CLOUD_SYNC: boolean = true
 
 /** Hosted services. Keep self-hosted alternatives available independently. */
-export const CLOUD_SHARING: boolean = false
+export const CLOUD_SHARING: boolean = true
 export const PRO_RELAY: boolean = false
+/** Relay nodes other people run and share. Off hides them whole, and only official nodes are used. */
+export const SPONSOR_NODES: boolean = true
 export const BETA_VERIFICATION: boolean = false
 export const ACCOUNT_POINTS: boolean = false
 export const PAID_PLANS: boolean = false

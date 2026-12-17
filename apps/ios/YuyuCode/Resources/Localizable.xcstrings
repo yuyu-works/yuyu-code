@@ -4332,7 +4332,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ 将断开官方鱼鱼 Code 中继并停止推送通知，但仍可在本地网络中使用。"
+            "value": "%@ 将断开官方中继并停止推送通知，但仍可在本地网络中使用。"
           }
         }
       }
@@ -15318,10 +15318,16 @@
     },
     "Automatic · Picks the fastest official region": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic · Picks the fastest node"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "自动择优（选择最快官方区域）"
+            "value": "自动（选最快的节点）"
           }
         }
       }
@@ -38071,13 +38077,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Yuyu Code took this page down, so it can no longer be updated. Unpublish it to free its space."
+            "value": "This page was taken down for breaking the rules, so it can no longer be changed. If this is a mistake, write to yu@anzhiyu.com."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "鱼鱼 Code 已下架这个页面，它不能再更新。取消发布可以腾出它占用的空间。"
+            "value": "这个页面因违反规则被下架，不能再修改。如有疑问，请写信到 yu@anzhiyu.com 申诉。"
           }
         }
       }
@@ -46625,7 +46631,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "官方鱼鱼 Code 中继"
+            "value": "官方中继"
           }
         }
       }
@@ -46728,20 +46734,32 @@
     },
     "Official relay region": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Node preference"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "官方节点偏好"
+            "value": "节点偏好"
           }
         }
       }
     },
     "Official relay regions": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relay nodes"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "官方中继节点"
+            "value": "中继节点"
           }
         }
       }
@@ -47701,13 +47719,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Only localized official Yuyu Code regions are shown here. Owner-hosted relays are configured per computer."
+            "value": "Set up self-hosted relays on each computer or under self-hosted discovery."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "仅展示本地化官方中继区域，绝不混入自建中继。自建中继偏好请在对应电脑详情页调整。"
+            "value": "自建中继请在各台电脑或自建发现页里设置。"
           }
         }
       }
@@ -51134,10 +51152,16 @@
     },
     "Picks the fastest official region": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Picks the fastest node, official ones first when close"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "自动选择最快的官方区域节点"
+            "value": "选最快的节点，差不多快时优先官方"
           }
         }
       }
@@ -59427,7 +59451,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "安全保存在此设备的钥匙串中。无需登录鱼鱼 Code 账号，即使关闭官方鱼鱼 Code 中继也可使用。"
+            "value": "安全保存在此设备的钥匙串中。无需登录鱼鱼 Code 账号，即使关闭官方中继也可使用。"
           }
         }
       }
@@ -67631,7 +67655,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这是官方鱼鱼 Code 中继。请登录账号以使用官方中继发现。"
+            "value": "这是官方中继。请登录账号以使用官方中继发现。"
           }
         }
       }
@@ -68521,7 +68545,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "使用官方鱼鱼 Code 中继需要登录账号；已配置自建中继的电脑仍可直接连接。"
+            "value": "使用官方中继需要登录账号；已配置自建中继的电脑仍可直接连接。"
           }
         }
       }
@@ -68537,7 +68561,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "使用官方鱼鱼 Code 中继需要登录账号；未登录时这台 %@ 只能通过内网或 VPN 连接到你的电脑。"
+            "value": "使用官方中继需要登录账号；未登录时这台 %@ 只能通过内网或 VPN 连接到你的电脑。"
           }
         }
       }
@@ -69953,7 +69977,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此 %1$@ 当前正通过官方鱼鱼 Code 中继连接，关闭后会立即断开。之后需接入与 %2$@ 相同的本地网络/VPN，或在 %3$@ 上重新开启中继。"
+            "value": "此 %1$@ 当前正通过官方中继连接，关闭后会立即断开。之后需接入与 %2$@ 相同的本地网络/VPN，或在 %3$@ 上重新开启中继。"
           }
         }
       }
@@ -69969,7 +69993,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此 %1$@ 当前正通过官方鱼鱼 Code 中继连接。关闭后连接会立即中断，并尝试切往你的自建中继或本地网络。"
+            "value": "此 %1$@ 当前正通过官方中继连接。关闭后连接会立即中断，并尝试切往你的自建中继或本地网络。"
           }
         }
       }
@@ -72957,7 +72981,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "关闭官方鱼鱼 Code 中继？"
+            "value": "关闭官方中继？"
           }
         }
       }
@@ -75691,7 +75715,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "仅使用鱼鱼 Code 官方中继连接，跳过自建中继并遵循全局官方节点偏好。"
+            "value": "仅使用鱼鱼 Code 官方中继连接，跳过自建中继并遵循全局节点偏好。"
           }
         }
       }
@@ -79655,13 +79679,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your Yuyu Code cloud storage is full. Unpublish a page to free space, then try again."
+            "value": "Your cloud storage is full. Shared pages and cloud sync use the same space. Unpublish pages or delete synced content you no longer need, then try again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你的鱼鱼 Code 云端存储已满。取消发布一个页面腾出空间后再试。"
+            "value": "云端空间满了。分享的页面和云同步共用这份空间。取消发布不用的页面，或删掉不用的同步内容，再试一次。"
           }
         }
       }
@@ -87652,10 +87676,16 @@
     },
     "Cloud relay regions": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relay nodes"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "云中继区域"
+            "value": "中继节点"
           }
         }
       }
@@ -87739,13 +87769,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Official relay regions"
+            "value": "Relay nodes"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "官方中继区域"
+            "value": "中继节点"
           }
         }
       }
@@ -88241,7 +88271,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "官方中继区域"
+            "value": "中继节点"
           }
         }
       }
@@ -88309,13 +88339,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Only localized Yuyu Code cloud regions are shown here. Self-hosted relays are configured per computer or under self-hosted discovery."
+            "value": "Set up self-hosted relays on each computer or under self-hosted discovery."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此处仅显示本地化的鱼鱼 Code 云中继区域；自建中继请在各台电脑或自建发现页中配置。"
+            "value": "自建中继请在各台电脑或自建发现页里设置。"
           }
         }
       }

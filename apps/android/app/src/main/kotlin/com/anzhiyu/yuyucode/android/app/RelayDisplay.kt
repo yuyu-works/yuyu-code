@@ -65,6 +65,7 @@ object RelayDisplay {
         val inUse: Boolean,
         /** Explicit cloud relay group (`official` vs `community`), or null for main / legacy regions. */
         val group: RelayGroup? = null,
+        val sponsor: Boolean = false,
     )
 
     /** Live active route, priority failover status, and RD path summary for Computer Detail. */
@@ -423,6 +424,7 @@ object RelayDisplay {
                     rtt = normalizedLiveRtts[canonical] ?: snapshot.roundTripFor(canonical),
                     inUse = canonical in normalizedInUse,
                     group = if (isMain) null else region.group,
+                    sponsor = region.isSponsor,
                 )
             }
         }
@@ -445,6 +447,7 @@ object RelayDisplay {
                     rtt = normalizedLiveRtts[orig] ?: snapshot.roundTripFor(orig),
                     inUse = true,
                     group = if (isMainRelayOrigin(orig, normalizedMain)) null else known?.group,
+                    sponsor = known?.isSponsor == true,
                 )
             }
 
@@ -625,8 +628,11 @@ object RelayDisplay {
                                 regionNames = r.regionNames,
                                 languageTag = languageTag,
                             )
+                            val sponsor = YuyuNodes.isSponsor(snapshot, r.origin)
                             val explicitGroup = snapshot.findRegionByOrigin(r.origin)?.group
-                            val tierPrefix = if (explicitGroup == RelayGroup.COMMUNITY) {
+                            val tierPrefix = if (sponsor) {
+                                YuyuNodes.sponsoredNode()
+                            } else if (explicitGroup == RelayGroup.COMMUNITY) {
                                 YuyuStrings.t("Community pool")
                             } else {
                                 YuyuStrings.t("Official relay")
@@ -702,11 +708,7 @@ object RelayDisplay {
                             regionNames = r.regionNames,
                             languageTag = languageTag,
                         )
-                        val detail = if (regionName != null) {
-                            YuyuStrings.tf("Official relay · %@", regionName)
-                        } else {
-                            YuyuStrings.t("Official relay")
-                        }
+                        val detail = cloudRouteLabel(r.origin, regionName, snapshot)
                         val rtt = snapshot.roundTripFor(r.origin)
                         val pill = if (rtt != null) {
                             RoutePillSpec(
@@ -714,7 +716,11 @@ object RelayDisplay {
                                 tone = if (rtt < 80) RoutePillTone.Success else RoutePillTone.Neutral,
                             )
                         } else {
-                            RoutePillSpec(YuyuStrings.t("Official relay"), RoutePillTone.Neutral)
+                            val sponsor = YuyuNodes.isSponsor(snapshot, r.origin)
+                            RoutePillSpec(
+                                label = if (sponsor) YuyuNodes.operator(true) else YuyuStrings.t("Official relay"),
+                                tone = RoutePillTone.Neutral,
+                            )
                         }
                         ConnectionHostRouteSummary(detail = detail, pill = pill)
                     }
@@ -791,6 +797,10 @@ object RelayDisplay {
                     )
                     val rtt = snapshot.roundTripFor(r.origin)
                     when {
+                        YuyuNodes.isSponsor(snapshot, r.origin) -> {
+                            val label = cloudRouteLabel(r.origin, regionName, snapshot)
+                            if (rtt != null) "$label ($rtt ms)" else label
+                        }
                         regionName != null && rtt != null -> YuyuStrings.tf("Official relay · %@ (%@)", regionName, "$rtt ms")
                         regionName != null -> YuyuStrings.tf("Official relay · %@", regionName)
                         else -> YuyuStrings.t("Official relay")
@@ -1006,11 +1016,7 @@ object RelayDisplay {
                             regionNames = r.regionNames,
                             languageTag = languageTag,
                         )
-                        if (regionName != null) {
-                            YuyuStrings.tf("Official relay · %@", regionName)
-                        } else {
-                            YuyuStrings.t("Official relay")
-                        }
+                        cloudRouteLabel(r.origin, regionName, snapshot)
                     }
                 }
                 else -> YuyuStrings.t("Online")
@@ -1049,11 +1055,7 @@ object RelayDisplay {
                         regionNames = r.regionNames,
                         languageTag = languageTag,
                     )
-                    if (regionName != null) {
-                        YuyuStrings.tf("Official relay · %@", regionName)
-                    } else {
-                        YuyuStrings.t("Official relay")
-                    }
+                    cloudRouteLabel(r.origin, regionName, snapshot)
                 }
             }
             is HostReach.Missed -> hostUi.displayNotice() ?: YuyuStrings.t("Offline")
@@ -1065,6 +1067,15 @@ object RelayDisplay {
                 HostLinkVisual.Offline -> hostUi.displayNotice() ?: YuyuStrings.t("Offline")
             }
         }
+    }
+
+    private fun cloudRouteLabel(
+        origin: String,
+        regionName: String?,
+        snapshot: RelayRegionService.Snapshot,
+    ): String {
+        val prefix = if (YuyuNodes.isSponsor(snapshot, origin)) YuyuNodes.sponsoredNode() else YuyuStrings.t("Official relay")
+        return if (regionName != null) "$prefix · $regionName" else prefix
     }
 
     /** Summary subtitle for the You -> Connection (Kettu relay) row. */

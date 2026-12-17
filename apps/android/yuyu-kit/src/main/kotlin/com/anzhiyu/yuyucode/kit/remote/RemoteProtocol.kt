@@ -15,6 +15,7 @@ import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 
 // 设备与主机在加密通道上的控制协议定义（协议版本 1~4）：
 // 包含 hello、welcome、closing、ack、pace、ping/pong、standby、resync、rename、byte streams 等。
@@ -342,7 +343,10 @@ fun helloMessage(
     if (toolOutputAppend) features.add(TOOL_OUTPUT_APPEND_FEATURE)
     if (responseStream) features.add(RESPONSE_STREAM_FEATURE)
     if (deviceListWatch) features.add(DEVICE_LIST_WATCH_FEATURE)
-    if (regions) features.add(RelayRegions.CHANNEL_FEATURE)
+    if (regions) {
+        features.add(RelayRegions.CHANNEL_FEATURE)
+        if (YuyuBrand.SPONSOR_NODES) features.add(RelayRegions.SPONSORS_FEATURE)
+    }
     if (p2p) {
         features.add(P2PConstants.FEATURE)
         features.add(P2PConstants.DATA_FEATURE)

@@ -1644,7 +1644,12 @@ data class PublishedArtifact(
     val access: ShareAccess = ShareAccess.PUBLIC,
     val code: String? = null,
     val codeLocked: Boolean = false,
+    /** The service took the page down: nobody can open it, and it can only be unpublished. */
+    val takenDown: Boolean = false,
 ) {
+    /** Who can open it now; null for a page that was taken down. */
+    val openTo: ShareAccess? get() = access.takeUnless { takenDown }
+
     val shortUrl: String
         get() = url.removePrefix("https://").removePrefix("http://").removeSuffix("/")
 }
@@ -1664,7 +1669,12 @@ data class SharingStatus(
     data class Yuyu(
         val account: Account? = null,
         val storage: Storage? = null,
+        /** Whether the sharing service takes the account's pages; null until it said, and from older hosts. */
+        val offered: Boolean? = null,
     ) {
+        /** Whether publishing to it is offered at all: signed in, with a service that is open. */
+        val canShare: Boolean get() = account != null && offered == true
+
         @Serializable
         data class Account(val email: String)
 

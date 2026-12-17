@@ -614,7 +614,7 @@ export class Account {
    * A relay token of the signed-in account, which only the relays take, for about an hour.
    * Rejects when none can be had now; throws `NotSignedIn` when signed out.
    */
-  async relayToken(): Promise<{ token: string; expiresAt: number; relayGroups?: RelayGroup[] }> {
+  async relayToken(): ReturnType<AccountApi['relayToken']> {
     const generation = this.generation
     const result = await this.withAccessToken(
       (token) => this.options.api.relayToken(token),

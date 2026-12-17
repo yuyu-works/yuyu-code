@@ -21,7 +21,7 @@ struct SharingSettingsPage: View {
         }
         .formBareRow()
       } else if let status = admin.sharing {
-        if YuyuBrand.CLOUD_SHARING && host.cloudEnabled { kettu(status) }
+        if YuyuBrand.CLOUD_SHARING && host.cloudEnabled && status.kettu.canShare { kettu(status) }
         published(status)
         CloudflareSection(host: host, account: status.cloudflare)
       } else {
@@ -121,7 +121,7 @@ private struct PublishedPageRow: View {
   /// Only the account that published a page can change it, and pages on Kettu stay read-only
   /// while the host has Kettu cloud turned off.
   private var changeable: Bool {
-    if page.target == .kettu && !host.cloudEnabled { return false }
+    if page.target == .kettu && (!host.cloudEnabled || status.kettu.offered == false) { return false }
     let owner = page.target == .kettu ? status.kettu.account != nil : status.cloudflare != nil
     return owner && !page.otherAccount
   }
@@ -135,6 +135,10 @@ private struct PublishedPageRow: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(verbatim: title).lineLimit(1)
         Text(verbatim: line).font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(1)
+        if page.takenDown {
+          Text("Taken down", tableName: "Yuyu").font(.caption.weight(.medium)).foregroundStyle(Palette.att)
+          ShareSheet.takenDownNote.font(Typography.facts).foregroundStyle(Palette.ink3)
+        }
         if page.otherAccount {
           Text("Another account").font(.caption.weight(.medium)).foregroundStyle(Palette.att)
         }
@@ -157,15 +161,17 @@ private struct PublishedPageRow: View {
 
   private var menu: some View {
     Menu {
-      Section {
-        Button("Copy link", image: .link) {
-          UIPasteboard.general.string =
-            page.code.map { String(localized: "\(page.url)\nAccess code: \($0)") } ?? page.url
-        }
-        Button("Open in Safari", image: .browser) {
-          Task {
-            let own = page.target == .kettu && changeable ? try? await host.client.openSharedLink(page.id) : nil
-            if let url = own ?? URL(string: page.url) { openURL(url) }
+      if !page.takenDown {
+        Section {
+          Button("Copy link", image: .link) {
+            UIPasteboard.general.string =
+              page.code.map { String(localized: "\(page.url)\nAccess code: \($0)") } ?? page.url
+          }
+          Button("Open in Safari", image: .browser) {
+            Task {
+              let own = page.target == .kettu && changeable ? try? await host.client.openSharedLink(page.id) : nil
+              if let url = own ?? URL(string: page.url) { openURL(url) }
+            }
           }
         }
       }
@@ -196,6 +202,10 @@ private struct PublishedPageRow: View {
     }
     if !host.cloudEnabled {
       return String(localized: "Kettu cloud is off on \(host.displayName), so pages on Kettu cannot be changed here.")
+    }
+    if status.kettu.offered == false {
+      return String(
+        localized: "Page sharing is closed for now, so this page cannot be opened or changed.", table: "Yuyu")
     }
     if status.kettu.account == nil {
       return String(localized: "Sign in to Kettu with the account that published it to change it.")

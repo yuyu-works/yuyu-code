@@ -332,6 +332,7 @@ export function parseMineListing(value: unknown): MineListing {
   const days = Array.isArray(installs?.days) ? installs.days.filter(isCount) : []
   return {
     ...base,
+    ...(fields.textLocked === true ? { textLocked: true } : {}),
     current: text(fields.current),
     icon: parseIcon(fields.icon),
     versions: Array.isArray(fields.versions) ? fields.versions.map(parseVersion) : [],
@@ -840,6 +841,8 @@ export class MarketApi {
 
   private async send(path: string, init: RequestInit, timeout = TIMEOUT_MS): Promise<Response> {
     const headers: Record<string, string> = {
+      // The service words what its checks found in this language.
+      'accept-language': locale(),
       ...Object.fromEntries(new Headers(init.headers)),
       ...(this.deps.token ? { authorization: `Bearer ${this.deps.token}` } : {}),
     }

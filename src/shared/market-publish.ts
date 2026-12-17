@@ -168,6 +168,8 @@ export interface MineListing {
   description: string
   about?: string
   visibility: ListingVisibility
+  /** Its name, line and about were reviewed, so they change only with a new version. */
+  textLocked?: boolean
   /** Published by Kettu's own publisher. */
   official: boolean
   /** The version installs get. */

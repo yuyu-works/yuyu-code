@@ -48,6 +48,8 @@ final class AccountModel {
   var manageURL: URL { core.page("/account/") }
   /// The section of the website that deletes the account.
   var deletionURL: URL { core.deletionPage }
+  /// The website's page on sharing a relay node.
+  var sponsorURL: URL { core.page("/sponsor/") }
   /// The website's list of the account's signed-in devices, where one can be signed out to make
   /// room after a sign-in stopped at the plan's device limit.
   var devicesURL: URL { core.page("/account/devices/") }
@@ -88,6 +90,15 @@ final class AccountModel {
       Task { await regions.setPreference(choice) }
     }
   }
+  nonisolated static let officialNodesOnlyKey = "officialNodesOnly"
+  /// Whether relay nodes other people share are left out, kept on this device.
+  var officialNodesOnly = UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey) {
+    didSet {
+      UserDefaults.standard.set(officialNodesOnly, forKey: Self.officialNodesOnlyKey)
+      let only = officialNodesOnly
+      Task { await regions.setOfficialOnly(only) }
+    }
+  }
   /// The relay regions: the signed list, this device's round trips, the relay token and the
   /// day's report.
   let regions: RelayRegionService
@@ -120,7 +131,8 @@ final class AccountModel {
         main: services.relay, keys: services.regionKeys,
         file: (AppGroup.container ?? URL.applicationSupportDirectory).appending(path: "relay-regions.json"),
         accessToken: { await core.accessToken(refused: $0) }, exchange: { try await core.relayToken() },
-        preference: initialPreference)
+        preference: initialPreference,
+        officialOnly: UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey))
     self.regions = regions
     regionStatus = RelayRegionStatus(regions)
     relayAccess = RemoteChannel.RelayAccess(

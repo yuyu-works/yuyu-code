@@ -120,6 +120,48 @@ export function parseRelayPolicy(value: unknown): RelayPolicy | undefined {
 /** A host's id on the relay: the first 16 bytes of its Ed25519 key's SHA-256, in base32. */
 export const RELAY_HOST_ID = /^[a-z2-7]{26}$/
 
+/** A token one node alone takes, and when it lapses, in Unix milliseconds. */
+export interface NodeToken {
+  token: string
+  expiresAt: number
+}
+
+/** The tokens of the listed nodes, by region id. The main relay's token never goes to a node. */
+export type NodeTokens = Readonly<Record<string, NodeToken>>
+
+const NODE_TOKEN_PREFIX = 'kr2.'
+const NODE_ID = /^[a-z0-9][a-z0-9-]{0,31}$/
+const MAX_NODE_TOKENS = 48
+const MAX_NODE_TOKEN = 4096
+
+/** The node tokens an answer or a message carries; one that is not its node's own is left out. */
+export function parseNodeTokens(value: unknown): NodeTokens {
+  const kept: Record<string, NodeToken> = {}
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return kept
+  for (const [id, entry] of Object.entries(value).slice(0, MAX_NODE_TOKENS)) {
+    const { token, expiresAt } = (entry ?? {}) as Record<string, unknown>
+    if (!NODE_ID.test(id) || typeof token !== 'string' || token.length > MAX_NODE_TOKEN) continue
+    if (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt)) continue
+    if (nodeOfToken(token) !== id) continue
+    kept[id] = { token, expiresAt }
+  }
+  return kept
+}
+
+/** The node a `kr2.` token names, or null when it is no such token. */
+function nodeOfToken(token: string): string | null {
+  if (!token.startsWith(NODE_TOKEN_PREFIX)) return null
+  const parts = token.slice(NODE_TOKEN_PREFIX.length).split('.')
+  const payload = parts.length === 2 && parts[1] ? decodeRelayBytes(parts[0]!) : null
+  if (!payload) return null
+  try {
+    const { n } = JSON.parse(new TextDecoder().decode(payload)) as { n?: unknown }
+    return typeof n === 'string' ? n : null
+  } catch {
+    return null
+  }
+}
+
 /** The one-time tokens of `incoming`, nonces and the like: base64url. */
 const RELAY_TOKEN = /^[A-Za-z0-9_-]{16,128}$/
 
@@ -288,6 +330,8 @@ export interface RelayRegion {
   bulk?: boolean
   /** Cloud relay tier (`'official'` or `'community'`); omitted on main or older region lists. */
   group?: RelayGroup
+  /** Set on a node someone shares, from the signed sponsors' list alone. */
+  operator?: 'sponsor'
 }
 
 /** What `GET /v1` answers. */

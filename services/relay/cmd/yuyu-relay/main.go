@@ -24,6 +24,7 @@ import (
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/accesskey"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/certs"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/config"
+	"github.com/yuyu-works/yuyu-code/services/relay/internal/node"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/private"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/web"
 	"github.com/yuyu-works/yuyu-code/services/relay/link"
@@ -64,6 +65,9 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
+	if errors.Is(err, node.ErrStopped) {
+		os.Exit(nodeStopped)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "yuyu-relay:", err)
 		os.Exit(1)
@@ -83,6 +87,9 @@ func load(logf func(string, ...any)) (setup, error) {
 	cfg, err := config.FromEnv()
 	if err != nil {
 		return setup{}, err
+	}
+	if cfg.Node != "" {
+		return setup{}, errors.New("this relay is a node (KETTU_RELAY_NODE), which has no link and no access key")
 	}
 	tightened, err := private.Dir(cfg.DataDir)
 	if err != nil {
@@ -203,6 +210,9 @@ func runWebUpdate(ctx context.Context, cfg config.Config, updater *web.Updater, 
 func run() error {
 	logger := log.New(os.Stderr, "", log.LstdFlags)
 	logf := logger.Printf
+	if os.Getenv("KETTU_RELAY_NODE") != "" {
+		return runNode(logf)
+	}
 	s, err := load(logf)
 	if err != nil {
 		return err

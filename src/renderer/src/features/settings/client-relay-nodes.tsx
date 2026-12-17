@@ -29,6 +29,7 @@ import {
 import { regionGroupOf } from '@shared/remote/relay-regions'
 import { DeviceTile } from './remote-parts'
 import { ItemLine, Thing } from './rows'
+import { OperatorBadge } from './yuyu-nodes'
 import {
   SettingsDialogBody,
   SettingsDialogContent,
@@ -283,7 +284,10 @@ export function ClientRelayNodesCard({
             {tierGroup === 'official' ? (
               <Pill className="ks-badge-pro">{t('remote.relay.combo.officialShort')}</Pill>
             ) : (
-              <Pill>{t('remote.relay.combo.communityBadge')}</Pill>
+              <OperatorBadge
+                operator={node.operator}
+                fallback={<Pill>{t('remote.relay.combo.communityBadge')}</Pill>}
+              />
             )}
           </span>
           <ClientNodePill inUse={node.inUse} rtt={node.rtt} />

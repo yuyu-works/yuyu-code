@@ -496,6 +496,7 @@ class RemoteChannel private constructor(
     private var joiningStandby: Boolean = false
     private var joinTimerJob: Job? = null
     private var sentPrefer: JsonObject? = null
+    private var sentPreferSponsor: JsonObject? = null
 
     // WebRTC P2P signaling & connection state (guarded by `lock`; teardown always happens outside `lock`).
     private val p2pOffers = HashMap<String, PeerOffer>()
@@ -583,6 +584,7 @@ class RemoteChannel private constructor(
                 var lastPreference = regions.currentPreferenceNow()
                 regionWatchJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     regions.changes().collect {
+                        leaveBarredRelays(regions)
                         refreshOnlineReach()
                         val nextPreference = regions.currentPreference()
                         sendPreference()
@@ -1272,6 +1274,7 @@ class RemoteChannel private constructor(
                         emitMessage(ChannelMessage.Terminal(welcome.terminal))
                         sendPaceLocked()
                         sentPrefer = null
+                        sentPreferSponsor = null
                         if (welcome.version >= KEEPALIVE_VERSION) {
                             startKeepAliveLocked(connectionId)
                         }
@@ -1301,6 +1304,7 @@ class RemoteChannel private constructor(
                         active.transport.close()
                         return
                     }
+                    relay?.regions?.let(::leaveBarredRelays)
                     scope.launch { sendPreference() }
                     if (shouldJoinStandby) {
                         scope.launch { joinStandby() }
@@ -1992,7 +1996,7 @@ class RemoteChannel private constructor(
                         }
                     }
                 }
-                return sortFallback(fallback)
+                return sortFallback(regions?.authorized(fallback) ?: fallback)
             }
 
             var endpoints = resolveEndpoints()
@@ -2025,6 +2029,7 @@ class RemoteChannel private constructor(
                 },
             )
 
+            var given = token
             var result = dial(endpoints, token)
             var authRefreshSignedOut = false
             if (endpoints.any { it.sendsToken } &&
@@ -2035,6 +2040,7 @@ class RemoteChannel private constructor(
                 val fresh = access.token(token)
                 if (fresh != null && fresh != token) {
                     endpoints = resolveEndpoints()
+                    given = fresh
                     result = dial(endpoints, fresh)
                 } else if (fresh == null &&
                     result is RelayDialResult.Refused &&
@@ -2043,6 +2049,15 @@ class RemoteChannel private constructor(
                 ) {
                     authRefreshSignedOut = true
                 }
+            }
+            // The official-only switch was turned on meanwhile: the others are tried instead.
+            while (true) {
+                val joined = result as? RelayDialResult.Joined ?: break
+                if (regions?.isBarred(joined.relay) != true) break
+                if (endpoints.none { it.origin == joined.relay && it.sendsToken }) break
+                joined.socket.close()
+                endpoints = resolveEndpoints()
+                result = dial(endpoints, given)
             }
             when (result) {
                 is RelayDialResult.Joined -> {
@@ -3055,6 +3070,7 @@ class RemoteChannel private constructor(
             } finally {
                 if (!handedOff) opened.transport.close()
             }
+            relay?.regions?.let(::leaveBarredRelays)
         } finally {
             synchronized(lock) { joiningStandby = false }
         }
@@ -3182,6 +3198,7 @@ class RemoteChannel private constructor(
             val gate = synchronized(lock) { if (moving) moveGate else null }
             gate?.await()
 
+            var sponsorsToForward: Pair<RelayRegionService, Pair<String, JsonElement>>? = null
             var regionsToForward: Pair<RelayRegionService, Pair<String, JsonElement>>? = null
             var ownRelayToForward: Pair<RelayRegionService, Pair<String, RelayOwnMessage>>? = null
             var p2pToSignal: Pair<PeerOffer, P2pMessage>? = null
@@ -3325,6 +3342,13 @@ class RemoteChannel private constructor(
                                     if (active.reach.isRelay) compareSoonLocked(timing.compareAfterMs)
                                 }
                             }
+                            "relay.sponsors" -> {
+                                val svc = relay?.regions
+                                if (svc != null && RelayRegions.SPONSORS_FEATURE in active.features) {
+                                    sponsorsToForward = svc to (_host.id to value)
+                                    if (active.reach.isRelay) compareSoonLocked(timing.compareAfterMs)
+                                }
+                            }
                             "relay.own" -> {
                                 val mainOrigin = relay?.main ?: Relay.MAIN
                                 val parsed = RelayOwnMessage.fromJson(value, mainOrigin)
@@ -3430,6 +3454,9 @@ class RemoteChannel private constructor(
                 val (svc, pair) = regionsToForward!!
                 scope.launch { svc.hostRegions(pair.first, pair.second) }
             }
+            sponsorsToForward?.let { (svc, pair) ->
+                scope.launch { svc.hostSponsors(pair.first, pair.second) }
+            }
             if (ownRelayToForward != null) {
                 val (svc, pair) = ownRelayToForward!!
                 scope.launch { svc.hostOwnRelay(pair.first, pair.second) }
@@ -3532,12 +3559,38 @@ class RemoteChannel private constructor(
             if (RelayRegions.CHANNEL_FEATURE !in active.features) return
             svc to connectionId
         }
-        val prefer = regions.preferMessage() ?: return
+        val prefer = regions.preferMessage()
+        val sponsors = regions.preferSponsorMessage()
         synchronized(lock) {
-            if (connectionId != currentConn || session == null || prefer == sentPrefer) return
-            sentPrefer = prefer
-            sendJsonLocked(prefer)
+            val active = session
+            if (connectionId != currentConn || active == null) return
+            if (prefer != null && prefer != sentPrefer) {
+                sentPrefer = prefer
+                sendJsonLocked(prefer)
+            }
+            if (sponsors != null && sponsors != sentPreferSponsor && RelayRegions.SPONSORS_FEATURE in active.features) {
+                sentPreferSponsor = sponsors
+                sendJsonLocked(sponsors)
+            }
         }
+    }
+
+    /**
+     * Ends what goes through a sponsor node once those are turned off. Asked again of each path as
+     * it is taken up, since one may have been on its way when they were.
+     */
+    private fun leaveBarredRelays(regions: RelayRegionService) {
+        fun barred(reach: HostReach?): Boolean =
+            reach is HostReach.Relay && reach.own != true && regions.isBarred(reach.origin)
+        val toClose = ArrayList<AsideConnection>()
+        val transport = synchronized(lock) {
+            if (stopped || ended) return
+            aside?.takeIf { barred(it.reach) }?.let { toClose.add(it); aside = null }
+            standby?.takeIf { barred(it.reach) }?.let { toClose.add(it); standby = null }
+            session?.takeIf { barred(it.reach) }?.transport
+        }
+        for (kept in toClose) kept.close()
+        transport?.close()
     }
 
     private suspend fun onRegionDrained(origin: String, isOwn: Boolean = false) {
