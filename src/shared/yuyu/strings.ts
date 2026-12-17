@@ -113,7 +113,19 @@ export const YUYU_STRINGS: Strings = {
       'redesign.you.anyoneWithLink': 'Only you and people who already installed it',
     },
     artifacts: CLOUD_SHARING
-      ? {}
+      ? {
+          'share.failures.storage_full':
+            'Your cloud storage is full. Shared pages and cloud sync use the same space. Unpublish pages or delete synced content you no longer need, then try again.',
+          'share.failures.taken_down':
+            'This page was taken down for breaking the rules, so it can no longer be changed. If this is a mistake, write to yu@anzhiyu.com.',
+          'share.selfHosted.published':
+            'Yuyu Code cloud is off on this computer. Turn it on in Settings › General to change or unpublish this page.',
+          'history.publishedHere': 'Published: the page shows this version',
+          'viewer.previewOnly.published':
+            'This view shows its preview. The published page opens in a new tab.',
+          'viewer.previewOnly.unpublished':
+            'This view shows its preview. Publish the artifact to open its page in a new tab.',
+        }
       : {
           'share.unpublished': 'Publish a public link with your Cloudflare account.',
           'history.publishedHere': 'Published on Cloudflare',
@@ -140,22 +152,26 @@ export const YUYU_STRINGS: Strings = {
         'memory.providers.syncBoundaryShort': 'Managed by {{provider}}.',
         'roles.custom.description': 'Stored locally as Markdown files in marketplace/roles/*.md.',
       }),
-      ...(CLOUD_SHARING &&
-        !HOSTED_WEB_APP && {
-          'general.cloud.note':
-            'A free Yuyu Code account includes the relay, iPhone notifications, page sharing and problem reports.',
-          'general.cloud.keywords':
-            'cloud sign in relay notifications sharing publish reports local self-hosted offline',
-        }),
+      ...(CLOUD_SHARING && {
+        'general.cloud.offSharing':
+          'New artifacts stop publishing to Yuyu Code. Pages you already published stay online. Turn the cloud back on to unpublish them.',
+        'sharing.published.cloudOff':
+          'Yuyu Code cloud is off on this computer. Turn it on to change or unpublish this page.',
+        'sharing.auto.blockedFull_one':
+          '{{count}} artifact was not published: your cloud storage, which cloud sync uses too, is full.',
+        'sharing.auto.blockedFull_other':
+          '{{count}} artifacts were not published: your cloud storage, which cloud sync uses too, is full.',
+      }),
+      // No word of page sharing here: the service may take no pages.
+      'general.cloud.note':
+        'A free Yuyu Code account lets you use the relay, receive iPhone notifications and send problem reports.',
+      'general.cloud.keywords':
+        'cloud sign in relay notifications reports local self-hosted offline',
+      'account.note':
+        'Sign in to use the relay and send problem reports. Sessions, agents and local network access work without an account.',
+      'account.storage.description': 'Cloud storage used by this account.',
+      'account.storage.keywords': 'cloud storage quota',
       ...(!CLOUD_SHARING && {
-        'general.cloud.note':
-          'A free Yuyu Code account lets you use the relay, receive iPhone notifications and send problem reports.',
-        'general.cloud.keywords':
-          'cloud sign in relay notifications reports local self-hosted offline',
-        'account.note':
-          'Sign in to use the relay and send problem reports. Sessions, agents and local network access work without an account.',
-        'account.storage.description': 'Cloud storage used by this account.',
-        'account.storage.keywords': 'cloud storage quota',
         'pages.sharing': 'Publish artifacts using your Cloudflare account.',
       }),
       ...(!BETA_VERIFICATION && {
@@ -310,7 +326,18 @@ export const YUYU_STRINGS: Strings = {
         '当前自建中继未开启 Webhook 能力。请更新 yuyu-relay 并使用 HTTPS 域名模式（或设置 KETTU_RELAY_WEBHOOKS=on）。',
     },
     artifacts: CLOUD_SHARING
-      ? {}
+      ? {
+          'share.failures.storage_full':
+            '云端空间满了。分享的页面和云同步共用这份空间。取消发布不用的页面，或删掉不用的同步内容，再试一次。',
+          'share.failures.taken_down':
+            '这个页面因违反规则被下架，不能再修改。如有疑问，请写信到 yu@anzhiyu.com 申诉。',
+          'share.selfHosted.published':
+            '这台电脑关闭了鱼鱼 Code 云服务。在“设置 › 通用”里打开后，才能修改或取消发布这个页面。',
+          'history.publishedHere': '已发布：页面显示这一版',
+          'viewer.previewOnly.published': '这里显示预览图。已发布的页面在新标签页中打开。',
+          'viewer.previewOnly.unpublished':
+            '这里显示预览图。发布这个产物后，可在新标签页中打开它的页面。',
+        }
       : {
           'share.unpublished': '用自己的 Cloudflare 账号发布公开链接。',
           'history.publishedHere': '此版本已发布到 Cloudflare',
@@ -335,20 +362,20 @@ export const YUYU_STRINGS: Strings = {
         'memory.providers.syncBoundaryShort': '由 {{provider}} 托管。',
         'roles.custom.description': '以 Markdown 文件保存在本机 marketplace/roles/*.md 中。',
       }),
-      ...(CLOUD_SHARING &&
-        !HOSTED_WEB_APP && {
-          'general.cloud.note':
-            '免费登录鱼鱼 Code 后，可使用中继、接收 iPhone 通知、分享页面和提交问题报告。',
-          'general.cloud.keywords':
-            '云服务 账号 登录 中继 推送 通知 分享 发布 问题报告 本地 自建 离线',
-        }),
+      ...(CLOUD_SHARING && {
+        'general.cloud.offSharing':
+          '新的产物不再发布到鱼鱼 Code，已经发布的页面留在线上。重新打开云服务后才能取消发布。',
+        'sharing.published.cloudOff':
+          '这台电脑关闭了鱼鱼 Code 云服务。打开后才能修改或取消发布这个页面。',
+        'sharing.auto.blockedFull_other':
+          '有 {{count}} 个产物没有发布：云端空间满了，分享的页面和云同步共用这份空间。',
+      }),
+      'general.cloud.note': '免费登录鱼鱼 Code 后，即可使用中继、接收 iPhone 通知和提交问题报告。',
+      'general.cloud.keywords': '云服务 账号 登录 中继 推送 通知 问题报告 本地 自建 离线',
+      'account.note': '登录后可使用中继和提交问题报告。会话、智能体和局域网访问无需登录。',
+      'account.storage.description': '此账号已使用的云存储空间。',
+      'account.storage.keywords': '云存储 空间 容量',
       ...(!CLOUD_SHARING && {
-        'general.cloud.note':
-          '免费登录鱼鱼 Code 后，即可使用中继、接收 iPhone 通知和提交问题报告。',
-        'general.cloud.keywords': '云服务 账号 登录 中继 推送 通知 问题报告 本地 自建 离线',
-        'account.note': '登录后可使用中继和提交问题报告。会话、智能体和局域网访问无需登录。',
-        'account.storage.description': '此账号已使用的云存储空间。',
-        'account.storage.keywords': '云存储 空间 容量',
         'pages.sharing': '用自己的 Cloudflare 账号发布产物。',
       }),
       ...(!BETA_VERIFICATION && {

@@ -1,4 +1,4 @@
-import { ACCOUNT_POINTS, CLOUD_SHARING, CLOUD_SYNC } from '@shared/yuyu/features'
+import { ACCOUNT_POINTS, canShare, CLOUD_SYNC } from '@shared/yuyu/features'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { mkdir, statfs } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
@@ -1970,7 +1970,7 @@ async function start(): Promise<void> {
       facts['hosts.official-nodes-only'] = settings.get().remote.officialNodesOnly
     }
     const shared = sharing.status()
-    if (CLOUD_SHARING) {
+    if (canShare(shared.kettu)) {
       facts['sharing.kettu'] = shared.kettu.account?.email ?? null
       facts['sharing.auto'] = shared.auto.enabled
     }
