@@ -1,5 +1,6 @@
 // Kettu's own record: a turn's rows, one per model, from what its agent reported.
 
+import type { ModelPrice } from '@shared/providers'
 import type { AgentId, TokenTotals, TurnModelUsage, TurnUsage } from '@shared/thread'
 import { turnModelTotalTokens } from '@shared/turn-usage'
 import type { ModelTokens } from '../connection'
@@ -84,13 +85,23 @@ type TurnCostRow = Pick<
   'model' | 'input' | 'output' | 'reasoning' | 'cacheRead' | 'cacheWrite' | 'cacheWrite1h' | 'cost'
 >
 
+/** What the row costs at a provider's own price; unpriced cache tokens count as input. */
+function providerCost(row: TurnCostRow, price: ModelPrice): number {
+  const cost =
+    row.input * price.input +
+    (row.output + (row.reasoning ?? 0)) * price.output +
+    row.cacheRead * (price.cacheRead ?? price.input) +
+    row.cacheWrite * (price.cacheWrite ?? price.input)
+  return cost / 1_000_000
+}
+
 /**
  * Builds a `TurnUsage` summary from per-model usage rows for one turn, grouping duplicate models,
  * computing per-model and total API-priced costs, and returning null when no tokens were used.
  */
 export function buildTurnUsage(
   rows: readonly TurnCostRow[],
-  options?: { subscription?: boolean },
+  options?: { subscription?: boolean; priceOf?: (model: string) => ModelPrice | null },
 ): TurnUsage | null {
   const grouped = new Map<
     string,
@@ -105,13 +116,18 @@ export function buildTurnUsage(
       costUsd: number | null
       hasUnpriced: boolean
       fromPriceList: boolean
+      /** The currency of the provider's own price, when it billed the model. */
+      currency?: string
     }
   >()
   for (const row of rows) {
     const reasoning = row.reasoning ?? 0
     const total = row.input + row.output + reasoning + row.cacheRead + row.cacheWrite
     if (total <= 0) continue
-    const estimated = estimateRowCost(row)
+    const price = options?.priceOf?.(row.model)
+    const estimated = price
+      ? { costUsd: providerCost(row, price), fromPriceList: false }
+      : estimateRowCost(row)
     const existing = grouped.get(row.model)
     if (!existing) {
       grouped.set(row.model, {
@@ -125,6 +141,7 @@ export function buildTurnUsage(
         costUsd: estimated.costUsd,
         hasUnpriced: estimated.costUsd === null,
         fromPriceList: estimated.fromPriceList,
+        currency: price?.currency,
       })
       continue
     }
@@ -146,10 +163,22 @@ export function buildTurnUsage(
   let totalCost: number | null = null
   let hasUnpricedModel = false
   let usedPriceList = false
+  let custom = false
+  const otherTotals = new Map<string, number>()
   const models: TurnModelUsage[] = []
   for (const item of grouped.values()) {
-    const modelCost = item.costUsd
-    if (modelCost === null) {
+    if (item.currency) custom = true
+    const otherCost =
+      item.currency && item.currency !== 'USD' && item.costUsd !== null
+        ? { currency: item.currency, amount: item.costUsd }
+        : null
+    const modelCost = otherCost ? null : item.costUsd
+    if (otherCost) {
+      otherTotals.set(
+        otherCost.currency,
+        (otherTotals.get(otherCost.currency) ?? 0) + otherCost.amount,
+      )
+    } else if (modelCost === null) {
       hasUnpricedModel = true
     } else {
       totalCost = (totalCost ?? 0) + modelCost
@@ -164,6 +193,7 @@ export function buildTurnUsage(
       cacheRead: item.cacheRead,
       cacheWrite: item.cacheWrite,
       costUsd: modelCost,
+      ...(otherCost ? { otherCost } : {}),
     })
   }
   // Order by cost descending (priced first), breaking ties by total tokens descending.
@@ -177,8 +207,18 @@ export function buildTurnUsage(
   return {
     models,
     costUsd: totalCost,
-    ...(totalCost !== null && hasUnpricedModel ? { partialCost: true as const } : {}),
-    ...(options?.subscription !== undefined ? { subscription: options.subscription } : {}),
+    ...(otherTotals.size > 0
+      ? { otherCosts: [...otherTotals].map(([currency, amount]) => ({ currency, amount })) }
+      : {}),
+    ...(custom ? { custom: true as const } : {}),
+    ...((totalCost !== null || otherTotals.size > 0) && hasUnpricedModel
+      ? { partialCost: true as const }
+      : {}),
+    ...(custom
+      ? { subscription: false }
+      : options?.subscription !== undefined
+        ? { subscription: options.subscription }
+        : {}),
     ...(usedPriceList ? { pricesAsOf: PRICES.asOf } : {}),
   }
 }
