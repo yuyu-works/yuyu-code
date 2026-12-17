@@ -182,4 +182,36 @@ describe('sync merge engine & local backup rollback', () => {
     expect(rolled.id).toBe(s2.id)
     expect(restored).toEqual({ theme: 'dark', count: 2 })
   })
+
+  it('keeps the snapshots of deletions for 30 days, 60 in all', async () => {
+    const DAY = 86_400_000
+    const now = 100 * DAY
+    const dir = await makeTempDir()
+    const store = new SyncBackupStore<string>(dir)
+    const take = (reason: string, at: number, hasDeletions: boolean) =>
+      store.createBackup({
+        reason,
+        domains: ['memory'],
+        itemCount: 1,
+        state: reason,
+        now: at,
+        hasDeletions,
+      })
+    const reasons = async () => (await store.listBackups()).map(({ reason }) => reason)
+
+    await take('old deletion', now - 31 * DAY, true)
+    const deletion = await take('deletion', now - 29 * DAY, true)
+    await take('change', now - 28 * DAY, false)
+    for (let n = 1; n <= 10; n++) await take(`latest ${n}`, now - DAY + n, false)
+    expect(await reasons()).toEqual([
+      ...Array.from({ length: 10 }, (_, n) => `latest ${10 - n}`),
+      'deletion',
+    ])
+    expect((await store.readBackup(deletion.id))?.state).toBe('deletion')
+
+    for (let n = 1; n <= 70; n++) await take(`deletion ${n}`, now + n, true)
+    expect(await reasons()).toHaveLength(60)
+    expect((await reasons()).at(-1)).toBe('deletion 11')
+    expect(await readdir(dir)).toHaveLength(61)
+  })
 })

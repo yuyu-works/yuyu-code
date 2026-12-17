@@ -445,6 +445,7 @@ const api: YuyuApi = {
       invoke('config-sync:set-require-executable-gate', enabled),
     setBackend: (backendId) => invoke('config-sync:set-backend', backendId),
     syncNow: () => invoke('config-sync:sync-now'),
+    confirmSync: (kind) => invoke('config-sync:confirm', kind),
     resolveGateItems: (input) => invoke('config-sync:resolve-gate-items', input),
     resolveConflict: (input) => invoke('config-sync:resolve-conflict', input),
     restoreSnapshot: (snapshotId) => invoke('config-sync:restore-snapshot', snapshotId),

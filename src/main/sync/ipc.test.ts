@@ -244,7 +244,7 @@ class MemoryLocalAdapter implements LocalSyncAdapter {
   mcpServers = new Map<string, MarketServer>()
   workflows = new Map<string, LocalWorkflowInput>()
   readonly conflictBothWrites: Array<{
-    domain: 'commands-roles' | 'workflows'
+    domain: ConfigSyncDomain
     itemId: string
     remoteDeviceLabel: string
   }> = []
@@ -301,7 +301,7 @@ class MemoryLocalAdapter implements LocalSyncAdapter {
   }
 
   async writeConflictBothCopy(params: {
-    domain: 'commands-roles' | 'workflows'
+    domain: ConfigSyncDomain
     itemId: string
     remoteValue: unknown
     remoteDeviceLabel: string
@@ -1364,7 +1364,11 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       await svc.getState()
       await svc.syncNow()
       expect(backendTwoListCalls[0]).toBe(0)
-      expect(local.commandsRoles.get('sample')?.content).toBe('Endpoint two value')
+      // What this computer has differs there, so the user decides instead of losing it.
+      expect(local.commandsRoles.get('sample')?.content).toBe('Endpoint one value')
+      expect((await svc.getState()).conflicts.map((conflict) => conflict.itemId)).toEqual([
+        'command:sample',
+      ])
 
       // Switching back to the first endpoint preserves its own cursor without resetting to 0.
       activeBackend = backendOne
@@ -1409,6 +1413,8 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
         stagedExecutables: {},
       }),
     )
+
+    ;(backendOne as unknown as { revision: number }).revision = 7
 
     let activeBackend: SyncStorageBackend = backendOne
     let relayUrl = 'https://relay-legacy.invalid'
@@ -1464,7 +1470,7 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     }
   })
 
-  it('drains in-flight sync before replacing manager in ConfigSyncService and prevents stale writes', async () => {
+  it('aborts an in-flight sync before replacing its manager and prevents stale writes', async () => {
     const backendPrimary = new FakeCloudVaultBackend()
     const backendAlternate = new FakeCloudVaultBackend()
     const dirA = await makeTempDir()
@@ -1562,18 +1568,14 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
 
       // Replace the active manager via setBackend() while old manager is mid-sync.
       const replacePromise = serviceB.setBackend('plugin-alt')
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      // Replacement manager must not be instantiated until the old manager finishes draining.
-      expect(events).toEqual(['old-sync:list-enter'])
+      // The old manager is told to stop rather than waited for, so a hung request cannot hold up
+      // the replacement.
+      await Promise.all([inflightSync, replacePromise])
+      expect(events[0]).toBe('old-sync:list-enter')
+      expect(events[1]).toMatch(/^create-backend:plugin-alt:/)
 
       releaseList()
-      await Promise.all([inflightSync, replacePromise])
-
-      // Old manager drained cleanly before the new backend/manager was constructed, and did not
-      // apply stale remote data after disposal.
-      expect(events[0]).toBe('old-sync:list-enter')
-      expect(events[1]).toBe('old-sync:list-exit')
-      expect(events[2]).toMatch(/^create-backend:plugin-alt:/)
+      await new Promise((resolve) => setTimeout(resolve, 20))
       expect(adapterB.commandsRoles.has('late-cmd')).toBe(false)
     } finally {
       serviceA.stop()

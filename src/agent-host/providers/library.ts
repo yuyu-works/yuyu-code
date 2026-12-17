@@ -5,7 +5,14 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
 import { uniqueAtomicTempPath } from '../settings-file'
+import { corruptName } from '../storage'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
+import {
+  isSensitiveFieldName,
+  keepUrlSecrets,
+  looksLikeSecretValue,
+  sanitizeUrlSecrets,
+} from '@shared/left-out-values'
 import {
   PROVIDER_ID_RE,
   PROVIDER_MAX_BALANCE_SCALE,
@@ -73,38 +80,9 @@ export const LOCAL_MODELS_FRESH_MS = 5_000
 export const REMOTE_MODELS_FRESH_MS = 60_000
 const AUTO_ENABLE_MAX_ADDED = 20
 const AUTO_ENABLE_CURATED_MAX_UPSTREAM = 30
-/** 敏感请求头名识别正则（与主进程 provider.ts 保持一致，避免同步覆盖本机敏感头或写入远端凭据）。 */
-const SENSITIVE_HEADER_NAME_RE =
-  /(?:^|[_-])(?:api[_-]?key|apikey|token|secret|password|passwd|passphrase|credential|private[_-]?key|auth|authorization|bearer|cookie|session[_-]?key|gateway[_-]?key|access[_-]?key|client[_-]?secret|pat|jwt)(?:$|[_-])/i
-/** 疑似密钥/令牌值特征（与主进程 provider.ts 保持一致）。 */
-const SECRET_HEADER_VALUE_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
-  /^Bearer\s+\S{8,}/i,
-  /^Basic\s+[A-Za-z0-9+/=]{8,}/i,
-  /^sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}/,
-  /^gh[pousr]_[A-Za-z0-9]{20,}/,
-  /^github_pat_[A-Za-z0-9_]{20,}/,
-  /^xox[baprs]-[A-Za-z0-9-]{10,}/,
-  /^AIza[0-9A-Za-z_-]{20,}/,
-  /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
-]
 
-function isSensitiveHeader(name: string, value: string): boolean {
-  if (SENSITIVE_HEADER_NAME_RE.test(name.trim())) return true
-  const trimmed = value.trim()
-  return trimmed.length > 0 && SECRET_HEADER_VALUE_PATTERNS.some((re) => re.test(trimmed))
-}
-
-function sanitizeSyncEndpointUrl(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl.trim())
-    parsed.username = ''
-    parsed.password = ''
-    return parsed.toString()
-  } catch {
-    return rawUrl.trim()
-  }
-}
+const isSensitiveHeader = (name: string, value: string): boolean =>
+  isSensitiveFieldName(name) || looksLikeSecretValue(value)
 
 /** Persisted provider record; never contains API keys. */
 interface StoredProvider {
@@ -404,6 +382,8 @@ export class ProviderLibrary implements ProviderLibraryService {
   private readonly modelsCheckedAt = new Map<string, number>()
   private readonly inFlightModelRefresh = new Map<string, Promise<boolean>>()
   private keysPlainText = false
+  /** Why providers.json was not read; it is never written over then. */
+  private fileProblem: 'unreadable' | 'newer' | null = null
   private readonly listeners = new Set<() => void>()
   private writeQueue: Promise<void> = Promise.resolve()
 
@@ -482,26 +462,45 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   private async loadProvidersFile(): Promise<void> {
+    let raw: string
     try {
-      const raw = await readFile(this.providersFile, 'utf8')
-      const parsed = JSON.parse(raw) as unknown
-      if (
-        !isRecord(parsed) ||
-        parsed.version !== STORE_VERSION ||
-        !Array.isArray(parsed.providers)
-      ) {
-        return
-      }
-      this.entries.clear()
-      for (const item of parsed.providers) {
-        const sanitized = this.sanitizeStored(item)
-        if (sanitized && !this.entries.has(sanitized.id)) {
-          this.entries.set(sanitized.id, sanitized)
-        }
-      }
-    } catch {
+      raw = await readFile(this.providersFile, 'utf8')
+    } catch (error) {
       // First start without providers.json starts empty.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      this.fileProblem = 'unreadable'
+      this.log('warn', 'providers.json could not be read; it is left untouched')
+      return
     }
+    let parsed: unknown = null
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      // Not JSON, so it is moved aside below.
+    }
+    if (isRecord(parsed) && typeof parsed.version === 'number' && parsed.version > STORE_VERSION) {
+      this.fileProblem = 'newer'
+      this.log('warn', 'providers.json is from a newer version; it is left untouched')
+      return
+    }
+    const listed =
+      isRecord(parsed) && parsed.version === STORE_VERSION && Array.isArray(parsed.providers)
+        ? parsed.providers
+        : null
+    this.entries.clear()
+    let dropped = listed === null
+    for (const item of listed ?? []) {
+      const sanitized = this.sanitizeStored(item)
+      if (!sanitized) dropped = true
+      else if (!this.entries.has(sanitized.id)) this.entries.set(sanitized.id, sanitized)
+    }
+    if (!dropped) return
+    // The next save would lose what could not be read, so the file is kept beside it. Sync sees
+    // the copy and takes the missing providers back from the cloud.
+    const backup = corruptName(this.providersFile, this.now())
+    await writeFile(backup, raw, { mode: 0o600 })
+    await this.persist()
+    this.log('warn', `providers.json was damaged; a copy is in ${path.basename(backup)}`)
   }
 
   private sanitizeStored(raw: unknown): StoredProvider | null {
@@ -656,6 +655,12 @@ export class ProviderLibrary implements ProviderLibraryService {
       createdAt: stored.createdAt,
       updatedAt: stored.updatedAt,
     }
+  }
+
+  /** The providers for sync; throws while the file on disk was not read. */
+  async listForSync(): Promise<ModelProvider[]> {
+    if (this.fileProblem) throw new Error(`providers.json: ${this.fileProblem}`)
+    return this.list()
   }
 
   list(): ModelProvider[] {
@@ -1070,11 +1075,16 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
     }
 
+    const current = this.entries.get(item.id)
+    const own = item.original ?? current
     const endpoints: ProviderEndpoints = {}
     for (const protocol of PROVIDER_PROTOCOLS) {
       const raw = item.endpoints?.[protocol]
       if (typeof raw === 'string' && raw.trim().length > 0) {
-        endpoints[protocol] = sanitizeSyncEndpointUrl(raw)
+        endpoints[protocol] = keepUrlSecrets(
+          sanitizeUrlSecrets(raw.trim()).url,
+          own?.endpoints[protocol],
+        )
       }
     }
     if (Object.keys(endpoints).length === 0) {
@@ -1089,6 +1099,11 @@ export class ProviderLibrary implements ProviderLibraryService {
       if (typeof v !== 'string' || isSensitiveHeader(k, v)) continue
       remoteSafeHeaders[k] = v
     }
+    // Headers that hold keys never upload, so the ones here stay.
+    const ownHeaders = Object.entries(own?.headers ?? {}).filter(([k, v]) =>
+      isSensitiveHeader(k, v),
+    )
+    const headers = { ...remoteSafeHeaders, ...Object.fromEntries(ownHeaders) }
 
     const isLocal = isLocalEndpoints(endpoints)
     const authKind: ProviderAuthKind = isProviderAuthKind(item.authKind)
@@ -1122,15 +1137,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       : []
 
     const now = this.now()
-    const current = this.entries.get(item.id)
     if (current) {
-      // 安全红线：合并请求头时完整保留本机已存在的敏感 Header，绝不触碰本机 API Key
-      const mergedHeaders: Record<string, string> = { ...remoteSafeHeaders }
-      for (const [k, v] of Object.entries(current.headers)) {
-        if (isSensitiveHeader(k, v)) {
-          mergedHeaders[k] = v
-        }
-      }
       const nextKind: ProviderKind =
         isLocal && item.providerKind !== 'plugin'
           ? 'local'
@@ -1150,7 +1157,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         followPresetUpdates: Boolean(item.followPresetUpdates),
         endpoints,
         authKind,
-        headers: mergedHeaders,
+        headers,
         currency: typeof item.currency === 'string' ? item.currency : null,
         budget: item.budget ? { ...item.budget } : null,
         models,
@@ -1193,7 +1200,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       followPresetUpdates: Boolean(item.followPresetUpdates),
       endpoints,
       authKind,
-      headers: remoteSafeHeaders,
+      headers,
       currency: typeof item.currency === 'string' ? item.currency : (preset?.currency ?? null),
       balanceSpec: isLocal ? null : (preset?.balance ?? null),
       balance: null,
@@ -1669,6 +1676,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   private async persist(): Promise<void> {
+    if (this.fileProblem) return
     const snapshot: StoredProvidersFile = {
       version: STORE_VERSION,
       providers: [...this.entries.values()].map(cloneProvider),

@@ -17,15 +17,28 @@ import {
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 const DEFAULT_TIMEOUT_MS = 30_000
+/** Largest ciphertext the official cloud takes for one item. */
+export const MAX_SYNC_CIPHERTEXT_BYTES = 2 * 1024 * 1024
+const MAX_RETRIES = 3
+const DEFAULT_RETRY_AFTER_MS = 5_000
+const MAX_RETRY_AFTER_MS = 60_000
 
 export type SyncBackendErrorCode =
   | 'pro_required'
   | 'unauthorized'
+  /** The signed-in account is no longer the one the request was made for. */
+  | 'account_changed'
+  | 'vault_erased'
+  | 'sync_disabled'
   | 'etag_mismatch'
   | 'vault_generation_mismatch'
+  | 'key_mismatch'
   | 'quota_exceeded'
+  | 'blob_missing'
+  | 'unavailable'
   | 'http_error'
   | 'network'
+  | 'aborted'
 
 export class SyncBackendError extends Error {
   readonly code: SyncBackendErrorCode
@@ -47,6 +60,13 @@ export class SyncBackendError extends Error {
   }
 }
 
+/** What a log may say about an error: its messages can carry paths, names or item IDs. */
+export function syncErrorKind(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code === 'string') return code
+  return error instanceof Error ? error.name : 'unknown'
+}
+
 export interface YuyuCloudSyncBackendOptions {
   /** 可选自定义后端 ID（默认 `'kettu-cloud'`；自建 Relay 使用 `'own-relay'`）。 */
   id?: string
@@ -54,16 +74,27 @@ export interface YuyuCloudSyncBackendOptions {
   accountUrl?: string
   /** 可选直接指定同步 API 基地址（如自建 Relay 的 `${ownRelayUrl}/v1/sync`），覆盖 `accountUrl`。 */
   syncBaseUrl?: string
-  /** 动态获取当前有效的 Bearer Token（官方云 OAuth Access Token 或自建 Relay Access Key）。 */
-  getAccessToken: () => Promise<string | null>
+  /**
+   * The account every request is made for. Set for the official cloud only, which checks it
+   * against the token; a self-hosted relay has no accounts.
+   */
+  accountId?: string
+  /**
+   * The bearer token to send: the account's access token, or a self-hosted relay's access key.
+   * `refused` is a token the service just rejected, which must not be returned again.
+   */
+  getAccessToken: (refused?: string) => Promise<string | null>
   /** 当前安装设备的稳定标识，随写请求透传至 `X-Sync-Device-Id`。 */
   deviceId?: string
   /** 可注入自定义 fetch 以便测试、代理或自签证书 TLS Pin 校验适配。 */
   fetch?: typeof fetch
+  /** Limit for one whole request, including reading its body. */
   timeoutMs?: number
+  /** Waits between retries; tests replace it. */
+  sleep?: (ms: number) => Promise<void>
 }
 
-interface ParsedErrorBody {
+interface ParsedBody {
   error?: string
   code?: string
   message?: string
@@ -71,16 +102,38 @@ interface ParsedErrorBody {
   etag?: string | null
   vaultGeneration?: number
   serverGeneration?: number
+  keyId?: string | null
   usedBytes?: number
   quotaBytes?: number | null
   revision?: number
   updatedAt?: number
 }
 
+interface SyncResponse {
+  status: number
+  ok: boolean
+  headers: Headers
+  bytes: Uint8Array
+}
+
+interface SyncRequestInit {
+  method: string
+  headers?: Record<string, string>
+  body?: Uint8Array<ArrayBuffer>
+}
+
+/** Etags are compared bare: the JSON bodies carry them unquoted and the `ETag` header quoted. */
 function normalizeEtag(raw: string | null | undefined): string | null {
   if (!raw) return null
-  const trimmed = raw.trim()
-  return trimmed.length > 0 ? trimmed : null
+  const bare = raw
+    .trim()
+    .replace(/^W\//, '')
+    .replace(/^"(.*)"$/, '$1')
+  return bare.length > 0 ? bare : null
+}
+
+function quoteEtag(etag: string): string {
+  return `"${normalizeEtag(etag) ?? ''}"`
 }
 
 function parseIntHeader(headers: Headers, name: string, fallback = 0): number {
@@ -90,21 +143,32 @@ function parseIntHeader(headers: Headers, name: string, fallback = 0): number {
   return Number.isFinite(n) ? Math.trunc(n) : fallback
 }
 
-async function readJsonSafe(response: Response): Promise<ParsedErrorBody | null> {
+function readJson(response: SyncResponse): ParsedBody | null {
   try {
-    const text = await response.text()
-    if (!text.trim()) return null
-    const parsed = JSON.parse(text) as unknown
-    return parsed && typeof parsed === 'object' ? (parsed as ParsedErrorBody) : null
+    const parsed = JSON.parse(new TextDecoder().decode(response.bytes)) as unknown
+    return parsed && typeof parsed === 'object' ? (parsed as ParsedBody) : null
   } catch {
     return null
   }
 }
 
-function isProRequiredResponse(status: number, body: ParsedErrorBody | null): boolean {
-  if (status !== 403) return false
-  const tag = (body?.error ?? body?.code ?? '').toLowerCase()
-  return tag === 'pro_required' || tag === 'subscription_required'
+function errorTag(body: ParsedBody | null): string {
+  return String(body?.error ?? body?.code ?? '').toLowerCase()
+}
+
+function isProRequired(status: number, tag: string): boolean {
+  return status === 403 && (tag === 'pro_required' || tag === 'subscription_required')
+}
+
+function isRetryable(status: number, tag: string): boolean {
+  if (status === 503) return tag !== 'sync_disabled'
+  return status === 429 || status === 504
+}
+
+function retryDelay(headers: Headers): number {
+  const seconds = Number(headers.get('Retry-After') ?? '')
+  if (!Number.isFinite(seconds) || seconds <= 0) return DEFAULT_RETRY_AFTER_MS
+  return Math.min(seconds * 1000, MAX_RETRY_AFTER_MS)
 }
 
 /** 复制为独立的 ArrayBuffer 视图，确保严格类型下可直接作为 fetch BodyInit 传入。 */
@@ -114,11 +178,27 @@ function toFetchBody(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   return copy
 }
 
+/** Rejects as soon as `signal` aborts, whether or not `work` ever settles. */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stop = (): void => reject(new Error('aborted'))
+    if (signal.aborted) {
+      work.catch(() => {})
+      stop()
+      return
+    }
+    signal.addEventListener('abort', stop, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
+  })
+}
+
 export class YuyuCloudSyncBackend implements SyncStorageBackend {
   readonly id: string
   private readonly syncBaseUrl: string
   private readonly fetchImpl: typeof fetch
   private readonly timeoutMs: number
+  private readonly sleep: (ms: number) => Promise<void>
+  private readonly lifetime = new AbortController()
 
   constructor(private readonly options: YuyuCloudSyncBackendOptions) {
     this.id = options.id ?? 'kettu-cloud'
@@ -130,43 +210,130 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
     }
     this.fetchImpl = options.fetch ?? fetch
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
   }
 
-  private async request(
-    path: string,
-    init: {
-      method: string
-      headers?: Record<string, string>
-      body?: Uint8Array<ArrayBuffer> | string
-    },
-  ): Promise<Response> {
-    const token = await this.options.getAccessToken()
-    if (!token) {
+  abort(): void {
+    this.lifetime.abort()
+  }
+
+  private checkAborted(): void {
+    if (this.lifetime.signal.aborted) {
+      throw new SyncBackendError('aborted', 'Cloud sync was stopped')
+    }
+  }
+
+  /** Sends one request and reads its whole body within the time limit. */
+  private async send(path: string, init: SyncRequestInit, token: string): Promise<SyncResponse> {
+    const controller = new AbortController()
+    const stop = (): void => controller.abort()
+    this.lifetime.signal.addEventListener('abort', stop, { once: true })
+    const timer = setTimeout(stop, this.timeoutMs)
+    try {
+      const exchange = async (): Promise<SyncResponse> => {
+        const response = await this.fetchImpl(`${this.syncBaseUrl}${path}`, {
+          method: init.method,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...(this.options.accountId ? { 'X-Sync-Account': this.options.accountId } : {}),
+            ...init.headers,
+          },
+          body: init.body,
+          redirect: 'error',
+          signal: controller.signal,
+        })
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        const declared = Number(response.headers.get('Content-Length') ?? NaN)
+        if (
+          Number.isFinite(declared) &&
+          !response.headers.get('Content-Encoding') &&
+          declared !== bytes.byteLength
+        ) {
+          throw new Error('The response ended early')
+        }
+        return { status: response.status, ok: response.ok, headers: response.headers, bytes }
+      }
+      return await untilAborted(exchange(), controller.signal)
+    } catch (error) {
+      this.checkAborted()
+      const reason = controller.signal.aborted
+        ? `no complete answer within ${this.timeoutMs} ms`
+        : error instanceof Error
+          ? error.message
+          : String(error)
+      throw new SyncBackendError('network', `Cloud sync request failed: ${reason}`)
+    } finally {
+      clearTimeout(timer)
+      this.lifetime.signal.removeEventListener('abort', stop)
+    }
+  }
+
+  private async token(refused?: string): Promise<string> {
+    const token = await this.options.getAccessToken(refused)
+    this.checkAborted()
+    if (!token || token === refused) {
       throw new SyncBackendError('unauthorized', `Missing ${PRODUCT_NAME} account access token`, {
         status: 401,
       })
     }
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs)
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
-      ...init.headers,
+    return token
+  }
+
+  /** Sends a request, renewing a refused token once and waiting out a busy service. */
+  private async request(path: string, init: SyncRequestInit): Promise<SyncResponse> {
+    this.checkAborted()
+    let token = await this.token()
+    let renewed = false
+    for (let retries = 0; ;) {
+      const response = await this.send(path, init, token)
+      if (response.ok) return response
+      const body = readJson(response)
+      const tag = errorTag(body)
+      if (response.status === 401) {
+        if (renewed) {
+          throw new SyncBackendError('unauthorized', body?.message ?? 'Unauthorized', {
+            status: 401,
+          })
+        }
+        renewed = true
+        token = await this.token(token)
+        continue
+      }
+      if (isRetryable(response.status, tag) && retries < MAX_RETRIES) {
+        retries += 1
+        await untilAborted(this.sleep(retryDelay(response.headers)), this.lifetime.signal).catch(
+          () => {},
+        )
+        this.checkAborted()
+        continue
+      }
+      this.throwIfFinal(response.status, tag, body)
+      return response
     }
-    try {
-      return await this.fetchImpl(`${this.syncBaseUrl}${path}`, {
-        method: init.method,
-        headers,
-        body: init.body,
-        signal: controller.signal,
+  }
+
+  /** Errors that mean the same for every request: they stop the round, whatever it was doing. */
+  private throwIfFinal(status: number, tag: string, body: ParsedBody | null): void {
+    const message = body?.message ?? `Cloud sync failed with HTTP ${status}`
+    if (tag === 'account_mismatch') {
+      throw new SyncBackendError('account_changed', message, { status })
+    }
+    if (tag === 'vault_erased') throw new SyncBackendError('vault_erased', message, { status })
+    if (tag === 'sync_disabled') throw new SyncBackendError('sync_disabled', message, { status })
+    if (isRetryable(status, tag)) throw new SyncBackendError('unavailable', message, { status })
+  }
+
+  private failure(action: string, response: SyncResponse, body: ParsedBody | null): Error {
+    if (isProRequired(response.status, errorTag(body))) {
+      return new SyncBackendError('pro_required', body?.message ?? 'Pro subscription required', {
+        status: 403,
       })
-    } catch (error) {
-      throw new SyncBackendError(
-        'network',
-        `Cloud sync request failed: ${error instanceof Error ? error.message : String(error)}`,
-      )
-    } finally {
-      clearTimeout(timer)
     }
+    return new SyncBackendError(
+      'http_error',
+      body?.message ?? `Sync ${action} failed with HTTP ${response.status}`,
+      { status: response.status },
+    )
   }
 
   private itemPath(domain: ConfigSyncDomain, itemId: string): string {
@@ -176,8 +343,8 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
 
   async status(): Promise<SyncRemoteStatus> {
     const res = await this.request('/status', { method: 'GET' })
-    const body = (await readJsonSafe(res)) as (Partial<SyncRemoteStatus> & ParsedErrorBody) | null
-    if (isProRequiredResponse(res.status, body)) {
+    const body = readJson(res) as (Partial<SyncRemoteStatus> & ParsedBody) | null
+    if (isProRequired(res.status, errorTag(body))) {
       return {
         enabled: false,
         proRequired: true,
@@ -187,16 +354,7 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
         quotaBytes: null,
       }
     }
-    if (res.status === 401) {
-      throw new SyncBackendError('unauthorized', body?.message ?? 'Unauthorized', { status: 401 })
-    }
-    if (!res.ok || !body) {
-      throw new SyncBackendError(
-        'http_error',
-        body?.message ?? `Sync status failed with HTTP ${res.status}`,
-        { status: res.status },
-      )
-    }
+    if (!res.ok || !body) throw this.failure('status', res, body)
     return {
       enabled: body.enabled ?? true,
       ...(body.proRequired ? { proRequired: true } : {}),
@@ -205,41 +363,26 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
       usedBytes: typeof body.usedBytes === 'number' ? body.usedBytes : 0,
       quotaBytes: typeof body.quotaBytes === 'number' ? body.quotaBytes : null,
       ...(typeof body.itemCount === 'number' ? { itemCount: body.itemCount } : {}),
+      ...(body.keyId !== undefined ? { keyId: body.keyId } : {}),
     }
   }
 
   async list(
     params: { domain?: ConfigSyncDomain; since?: number; includeDeleted?: boolean } = {},
-  ): Promise<{ vaultGeneration: number; nextCursor: number; items: SyncRemoteItemMeta[] }> {
+  ): Promise<{
+    vaultGeneration: number
+    nextCursor: number
+    items: SyncRemoteItemMeta[]
+    keyId?: string | null
+  }> {
     const query = new URLSearchParams()
     if (params.domain) query.set('domain', params.domain)
     if (params.since !== undefined) query.set('since', String(params.since))
     if (params.includeDeleted) query.set('includeDeleted', '1')
     const suffix = query.toString() ? `?${query.toString()}` : ''
     const res = await this.request(`/items${suffix}`, { method: 'GET' })
-    const body = (await readJsonSafe(res)) as
-      | ({
-          vaultGeneration?: number
-          nextCursor?: number
-          items?: unknown[]
-        } & ParsedErrorBody)
-      | null
-
-    if (isProRequiredResponse(res.status, body)) {
-      throw new SyncBackendError('pro_required', body?.message ?? 'Pro subscription required', {
-        status: 403,
-      })
-    }
-    if (res.status === 401) {
-      throw new SyncBackendError('unauthorized', body?.message ?? 'Unauthorized', { status: 401 })
-    }
-    if (!res.ok || !body) {
-      throw new SyncBackendError(
-        'http_error',
-        body?.message ?? `Sync list failed with HTTP ${res.status}`,
-        { status: res.status },
-      )
-    }
+    const body = readJson(res) as (ParsedBody & { nextCursor?: number; items?: unknown[] }) | null
+    if (!res.ok || !body) throw this.failure('list', res, body)
     const items: SyncRemoteItemMeta[] = []
     for (const raw of Array.isArray(body.items) ? body.items : []) {
       if (!raw || typeof raw !== 'object') continue
@@ -252,7 +395,7 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
           typeof entry.schemaVersion === 'number'
             ? entry.schemaVersion
             : CONFIG_SYNC_SCHEMA_VERSION,
-        etag: typeof entry.etag === 'string' ? entry.etag : '',
+        etag: normalizeEtag(typeof entry.etag === 'string' ? entry.etag : null) ?? '',
         revision: typeof entry.revision === 'number' ? entry.revision : 0,
         updatedAt: typeof entry.updatedAt === 'number' ? entry.updatedAt : 0,
         deleted: Boolean(entry.deleted),
@@ -264,95 +407,57 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
       vaultGeneration: typeof body.vaultGeneration === 'number' ? body.vaultGeneration : 1,
       nextCursor: typeof body.nextCursor === 'number' ? body.nextCursor : (params.since ?? 0),
       items,
+      ...(body.keyId !== undefined ? { keyId: body.keyId } : {}),
     }
   }
 
   async get(domain: ConfigSyncDomain, itemId: string): Promise<SyncRemoteGetResult> {
     const wireItemId = encodeSyncItemId(itemId)
     const res = await this.request(this.itemPath(domain, wireItemId), { method: 'GET' })
-    if (res.status === 404) return null
-
-    if (res.status === 410) {
-      const body = await readJsonSafe(res)
-      return {
-        deleted: true,
-        revision:
-          typeof body?.revision === 'number'
-            ? body.revision
-            : parseIntHeader(res.headers, 'X-Sync-Revision', 0),
-        updatedAt:
-          typeof body?.updatedAt === 'number'
-            ? body.updatedAt
-            : parseIntHeader(res.headers, 'X-Sync-Updated-At', 0),
-        etag: normalizeEtag(body?.etag ?? res.headers.get('ETag')),
-      }
-    }
+    const headers = res.headers
 
     if (!res.ok) {
-      const body = await readJsonSafe(res)
-      if (isProRequiredResponse(res.status, body)) {
-        throw new SyncBackendError('pro_required', body?.message ?? 'Pro subscription required', {
-          status: 403,
-        })
+      const body = readJson(res)
+      if (res.status === 410) {
+        return {
+          deleted: true,
+          revision: body?.revision ?? parseIntHeader(headers, 'X-Sync-Revision', 0),
+          updatedAt: body?.updatedAt ?? parseIntHeader(headers, 'X-Sync-Updated-At', 0),
+          etag: normalizeEtag(body?.etag ?? headers.get('ETag')),
+        }
       }
-      if (res.status === 401) {
-        throw new SyncBackendError('unauthorized', body?.message ?? 'Unauthorized', { status: 401 })
+      if (res.status === 404) {
+        if (errorTag(body) === 'blob_missing') {
+          throw new SyncBackendError('blob_missing', 'The cloud lost this item', { status: 404 })
+        }
+        return null
       }
-      throw new SyncBackendError(
-        'http_error',
-        body?.message ?? `Sync get failed with HTTP ${res.status}`,
-        { status: res.status },
-      )
+      throw this.failure('get', res, body)
     }
 
-    const contentType = (res.headers.get('Content-Type') ?? '').toLowerCase()
-    if (contentType.includes('application/json')) {
-      const body = (await res.json()) as Record<string, unknown>
-      const rawCipher = typeof body.ciphertext === 'string' ? body.ciphertext : ''
-      return {
-        deleted: false,
-        domain,
-        itemId: wireItemId,
-        schemaVersion:
-          typeof body.schemaVersion === 'number'
-            ? body.schemaVersion
-            : parseIntHeader(res.headers, 'X-Sync-Schema-Version', CONFIG_SYNC_SCHEMA_VERSION),
-        vaultGeneration:
-          typeof body.vaultGeneration === 'number'
-            ? body.vaultGeneration
-            : parseIntHeader(res.headers, 'X-Sync-Vault-Generation', 1),
-        etag:
-          normalizeEtag(typeof body.etag === 'string' ? body.etag : res.headers.get('ETag')) ?? '',
-        revision:
-          typeof body.revision === 'number'
-            ? body.revision
-            : parseIntHeader(res.headers, 'X-Sync-Revision', 0),
-        updatedAt:
-          typeof body.updatedAt === 'number'
-            ? body.updatedAt
-            : parseIntHeader(res.headers, 'X-Sync-Updated-At', 0),
-        ciphertext: new Uint8Array(Buffer.from(rawCipher, 'base64')),
-        deviceId:
-          typeof body.deviceId === 'string' ? body.deviceId : res.headers.get('X-Sync-Device-Id'),
-      }
+    let ciphertext = res.bytes
+    let body: (ParsedBody & Record<string, unknown>) | null = null
+    if ((headers.get('Content-Type') ?? '').toLowerCase().includes('application/json')) {
+      body = readJson(res) as (ParsedBody & Record<string, unknown>) | null
+      if (typeof body?.ciphertext !== 'string') throw this.failure('get', res, null)
+      ciphertext = new Uint8Array(Buffer.from(body.ciphertext, 'base64'))
     }
-
-    const bytes = new Uint8Array(await res.arrayBuffer())
     return {
       deleted: false,
       domain,
       itemId: wireItemId,
-      schemaVersion: parseIntHeader(
-        res.headers,
-        'X-Sync-Schema-Version',
-        CONFIG_SYNC_SCHEMA_VERSION,
-      ),
-      vaultGeneration: parseIntHeader(res.headers, 'X-Sync-Vault-Generation', 1),
-      etag: normalizeEtag(res.headers.get('ETag')) ?? '',
-      revision: parseIntHeader(res.headers, 'X-Sync-Revision', 0),
-      updatedAt: parseIntHeader(res.headers, 'X-Sync-Updated-At', 0),
-      ciphertext: bytes,
-      deviceId: res.headers.get('X-Sync-Device-Id'),
+      schemaVersion:
+        typeof body?.schemaVersion === 'number'
+          ? body.schemaVersion
+          : parseIntHeader(headers, 'X-Sync-Schema-Version', CONFIG_SYNC_SCHEMA_VERSION),
+      vaultGeneration:
+        body?.vaultGeneration ?? parseIntHeader(headers, 'X-Sync-Vault-Generation', 1),
+      etag: normalizeEtag(body?.etag ?? headers.get('ETag')) ?? '',
+      revision: body?.revision ?? parseIntHeader(headers, 'X-Sync-Revision', 0),
+      updatedAt: body?.updatedAt ?? parseIntHeader(headers, 'X-Sync-Updated-At', 0),
+      ciphertext,
+      deviceId:
+        typeof body?.deviceId === 'string' ? body.deviceId : headers.get('X-Sync-Device-Id'),
     }
   }
 
@@ -365,13 +470,18 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
     ifMatch?: string
     ifNoneMatch?: '*'
     deviceId?: string
+    keyId?: string
   }): Promise<SyncPutResult> {
+    if (this.options.accountId && params.ciphertext.byteLength > MAX_SYNC_CIPHERTEXT_BYTES) {
+      return { ok: false, reason: 'item_too_large' }
+    }
     const headers: Record<string, string> = {
       'Content-Type': 'application/octet-stream',
       'X-Sync-Schema-Version': String(params.schemaVersion),
       'X-Sync-Vault-Generation': String(params.vaultGeneration),
     }
-    if (params.ifMatch) headers['If-Match'] = params.ifMatch
+    if (params.keyId) headers['X-Sync-Key-Id'] = params.keyId
+    if (params.ifMatch) headers['If-Match'] = quoteEtag(params.ifMatch)
     if (params.ifNoneMatch) headers['If-None-Match'] = params.ifNoneMatch
     const deviceId = params.deviceId ?? this.options.deviceId
     if (deviceId) headers['X-Sync-Device-Id'] = deviceId
@@ -381,11 +491,51 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
       headers,
       body: toFetchBody(params.ciphertext),
     })
-    const body = await readJsonSafe(res)
-
-    if (isProRequiredResponse(res.status, body)) {
-      return { ok: false, reason: 'pro_required' }
+    const body = readJson(res)
+    if (!res.ok) {
+      const tag = errorTag(body)
+      if (isProRequired(res.status, tag)) return { ok: false, reason: 'pro_required' }
+      const shared = this.preconditionFailure(res, body)
+      if (shared) return shared
+      if (tag === 'item_limit_exceeded') return { ok: false, reason: 'item_limit' }
+      if (tag === 'storage_quota_exceeded' || tag === 'quota_exceeded') {
+        return {
+          ok: false,
+          reason: 'quota_exceeded',
+          usedBytes: body?.usedBytes,
+          quotaBytes: body?.quotaBytes,
+        }
+      }
+      if (res.status === 507) return { ok: false, reason: 'store_full' }
+      // A proxy in front of the service refuses a large body with an error tag of its own.
+      if (res.status === 413) return { ok: false, reason: 'item_too_large' }
+      if (res.status === 400) return { ok: false, reason: 'invalid_request' }
+      throw this.failure('put', res, body)
     }
+
+    const etag = normalizeEtag(body?.etag ?? res.headers.get('ETag'))
+    if (!etag) throw new SyncBackendError('network', 'Cloud sync answered without an etag')
+    return {
+      ok: true,
+      etag,
+      revision: body?.revision ?? parseIntHeader(res.headers, 'X-Sync-Revision', 0),
+      updatedAt: body?.updatedAt ?? parseIntHeader(res.headers, 'X-Sync-Updated-At', Date.now()),
+      vaultGeneration:
+        body?.vaultGeneration ??
+        parseIntHeader(res.headers, 'X-Sync-Vault-Generation', params.vaultGeneration),
+      ...(typeof body?.usedBytes === 'number' ? { usedBytes: body.usedBytes } : {}),
+    }
+  }
+
+  /** The refusals a conditional write and a conditional delete share. */
+  private preconditionFailure(
+    res: SyncResponse,
+    body: ParsedBody | null,
+  ):
+    | { ok: false; reason: 'etag_mismatch'; currentEtag: string | null }
+    | { ok: false; reason: 'vault_generation_mismatch'; serverGeneration: number }
+    | { ok: false; reason: 'key_mismatch'; serverKeyId: string | null }
+    | null {
     if (res.status === 412) {
       return {
         ok: false,
@@ -393,55 +543,17 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
         currentEtag: normalizeEtag(body?.currentEtag ?? body?.etag ?? res.headers.get('ETag')),
       }
     }
-    if (res.status === 409) {
-      const serverGeneration =
-        typeof body?.serverGeneration === 'number'
-          ? body.serverGeneration
-          : typeof body?.vaultGeneration === 'number'
-            ? body.vaultGeneration
-            : parseIntHeader(res.headers, 'X-Sync-Vault-Generation', 0)
-      return {
-        ok: false,
-        reason: 'vault_generation_mismatch',
-        serverGeneration,
-      }
+    if (res.status !== 409) return null
+    const tag = errorTag(body)
+    if (tag === 'key_mismatch') {
+      return { ok: false, reason: 'key_mismatch', serverKeyId: body?.keyId ?? null }
     }
-    if (res.status === 413 || res.status === 507 || body?.error === 'quota_exceeded') {
-      return {
-        ok: false,
-        reason: 'quota_exceeded',
-        usedBytes: body?.usedBytes,
-        quotaBytes: body?.quotaBytes,
-      }
-    }
-    if (res.status === 401) {
-      throw new SyncBackendError('unauthorized', body?.message ?? 'Unauthorized', { status: 401 })
-    }
-    if (!res.ok) {
-      throw new SyncBackendError(
-        'http_error',
-        body?.message ?? `Sync put failed with HTTP ${res.status}`,
-        { status: res.status },
-      )
-    }
-
-    return {
-      ok: true,
-      etag: normalizeEtag(body?.etag ?? res.headers.get('ETag')) ?? '',
-      revision:
-        typeof body?.revision === 'number'
-          ? body.revision
-          : parseIntHeader(res.headers, 'X-Sync-Revision', 0),
-      updatedAt:
-        typeof body?.updatedAt === 'number'
-          ? body.updatedAt
-          : parseIntHeader(res.headers, 'X-Sync-Updated-At', Date.now()),
-      vaultGeneration:
-        typeof body?.vaultGeneration === 'number'
-          ? body.vaultGeneration
-          : parseIntHeader(res.headers, 'X-Sync-Vault-Generation', params.vaultGeneration),
-      ...(typeof body?.usedBytes === 'number' ? { usedBytes: body.usedBytes } : {}),
-    }
+    const serverGeneration =
+      body?.serverGeneration ??
+      body?.vaultGeneration ??
+      parseIntHeader(res.headers, 'X-Sync-Vault-Generation', 0)
+    if (tag !== 'vault_generation_mismatch' && serverGeneration === 0) return null
+    return { ok: false, reason: 'vault_generation_mismatch', serverGeneration }
   }
 
   async delete(params: {
@@ -449,95 +561,65 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
     itemId: string
     vaultGeneration: number
     ifMatch?: string
+    keyId?: string
   }): Promise<SyncDeleteResult> {
     const headers: Record<string, string> = {
       'X-Sync-Vault-Generation': String(params.vaultGeneration),
     }
-    if (params.ifMatch) headers['If-Match'] = params.ifMatch
+    if (params.keyId) headers['X-Sync-Key-Id'] = params.keyId
+    if (params.ifMatch) headers['If-Match'] = quoteEtag(params.ifMatch)
     if (this.options.deviceId) headers['X-Sync-Device-Id'] = this.options.deviceId
 
     const res = await this.request(this.itemPath(params.domain, params.itemId), {
       method: 'DELETE',
       headers,
     })
-    const body = await readJsonSafe(res)
-
-    if (isProRequiredResponse(res.status, body)) {
-      return { ok: false, reason: 'pro_required' }
-    }
-    if (res.status === 404) {
-      return { ok: false, reason: 'not_found' }
-    }
-    if (res.status === 412) {
-      return {
-        ok: false,
-        reason: 'etag_mismatch',
-        currentEtag: normalizeEtag(body?.currentEtag ?? body?.etag ?? res.headers.get('ETag')),
-      }
-    }
-    if (res.status === 409) {
-      const serverGeneration =
-        typeof body?.serverGeneration === 'number'
-          ? body.serverGeneration
-          : typeof body?.vaultGeneration === 'number'
-            ? body.vaultGeneration
-            : parseIntHeader(res.headers, 'X-Sync-Vault-Generation', 0)
-      return {
-        ok: false,
-        reason: 'vault_generation_mismatch',
-        serverGeneration,
-      }
-    }
-    if (res.status === 401) {
-      throw new SyncBackendError('unauthorized', body?.message ?? 'Unauthorized', { status: 401 })
-    }
+    const body = readJson(res)
     if (!res.ok) {
-      throw new SyncBackendError(
-        'http_error',
-        body?.message ?? `Sync delete failed with HTTP ${res.status}`,
-        { status: res.status },
-      )
+      if (isProRequired(res.status, errorTag(body))) return { ok: false, reason: 'pro_required' }
+      if (res.status === 404) return { ok: false, reason: 'not_found' }
+      const shared = this.preconditionFailure(res, body)
+      if (shared) return shared
+      if (res.status === 400) return { ok: false, reason: 'invalid_request' }
+      throw this.failure('delete', res, body)
     }
-
+    const revision = body?.revision ?? parseIntHeader(res.headers, 'X-Sync-Revision', 0)
+    if (revision === 0) {
+      throw new SyncBackendError('network', 'Cloud sync answered without a revision')
+    }
     return {
       ok: true,
-      revision:
-        typeof body?.revision === 'number'
-          ? body.revision
-          : parseIntHeader(res.headers, 'X-Sync-Revision', 0),
-      updatedAt:
-        typeof body?.updatedAt === 'number'
-          ? body.updatedAt
-          : parseIntHeader(res.headers, 'X-Sync-Updated-At', Date.now()),
+      revision,
+      updatedAt: body?.updatedAt ?? parseIntHeader(res.headers, 'X-Sync-Updated-At', Date.now()),
       vaultGeneration:
-        typeof body?.vaultGeneration === 'number'
-          ? body.vaultGeneration
-          : parseIntHeader(res.headers, 'X-Sync-Vault-Generation', params.vaultGeneration),
+        body?.vaultGeneration ??
+        parseIntHeader(res.headers, 'X-Sync-Vault-Generation', params.vaultGeneration),
       ...(typeof body?.usedBytes === 'number' ? { usedBytes: body.usedBytes } : {}),
     }
   }
 
-  async reset(): Promise<{ vaultGeneration: number; usedBytes: number }> {
-    const res = await this.request('/reset', { method: 'POST' })
-    const body = await readJsonSafe(res)
-    if (isProRequiredResponse(res.status, body)) {
-      throw new SyncBackendError('pro_required', body?.message ?? 'Pro subscription required', {
-        status: 403,
-      })
-    }
-    if (res.status === 401) {
-      throw new SyncBackendError('unauthorized', body?.message ?? 'Unauthorized', { status: 401 })
-    }
-    if (!res.ok) {
+  async reset(params?: { vaultGeneration: number }): Promise<{
+    vaultGeneration: number
+    usedBytes: number
+  }> {
+    const res = await this.request('/reset', {
+      method: 'POST',
+      ...(params ? { headers: { 'X-Sync-Vault-Generation': String(params.vaultGeneration) } } : {}),
+    })
+    const body = readJson(res)
+    if (res.status === 409) {
       throw new SyncBackendError(
-        'http_error',
-        body?.message ?? `Sync reset failed with HTTP ${res.status}`,
-        { status: res.status },
+        'vault_generation_mismatch',
+        body?.message ?? 'The sync vault has changed',
+        { status: 409, serverGeneration: body?.vaultGeneration },
       )
     }
+    if (!res.ok || typeof body?.vaultGeneration !== 'number') {
+      throw this.failure('reset', res, body)
+    }
     return {
-      vaultGeneration: typeof body?.vaultGeneration === 'number' ? body.vaultGeneration : 1,
-      usedBytes: typeof body?.usedBytes === 'number' ? body.usedBytes : 0,
+      vaultGeneration: body.vaultGeneration,
+      usedBytes: typeof body.usedBytes === 'number' ? body.usedBytes : 0,
     }
   }
 }

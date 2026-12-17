@@ -81,6 +81,18 @@ export function generateMasterKey(): Uint8Array {
   return new Uint8Array(randomBytes(SYNC_MASTER_KEY_BYTES))
 }
 
+/**
+ * Names the key a vault is encrypted with, so the cloud can refuse a write under another one. It
+ * is a hash, from which the key cannot be recovered.
+ */
+export function syncKeyId(masterKey: Uint8Array): string {
+  return createHash('sha256')
+    .update('yuyu-sync/key-id/1\n')
+    .update(masterKey)
+    .digest('hex')
+    .slice(0, 32)
+}
+
 /** 计算主密钥的非敏感 16 位十六进制展示指纹（不可逆推主密钥）。 */
 export function masterKeyFingerprint(masterKey: Uint8Array): string {
   assertMasterKey(masterKey)

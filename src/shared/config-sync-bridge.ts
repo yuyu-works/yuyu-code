@@ -5,6 +5,7 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import type { AgentId, HarnessId } from './agents'
 import type { Bot, BotAvatar, BotRelocationInfo, BotSyncMode } from './bots'
+import type { ConfigSyncDomain } from './config-sync'
 import type { MemoryProvidersConfig, MemorySource } from './memory'
 import type { InstalledYuyuPlugin, PluginSettingValue } from './plugins'
 import type { ProjectIcon } from './project-icon'
@@ -35,11 +36,29 @@ export type SyncUnavailableScope =
   | 'optional.routines'
   | 'optional.modelProviders'
   | 'memory'
+  | 'memory.global'
+  | 'memory.project'
+  | 'memory.bot'
   | 'tasksBoard'
   | 'secrets.marketKeys'
   | 'secrets.ssh'
   | 'secrets.cloudflare'
+  | 'secrets.ownRelayKeys'
   | 'hostsNetwork.hostAliases'
+  | 'commandsRoles.commands'
+  | 'commandsRoles.roles'
+  | 'workflows'
+
+/** Why one item could not be exported; `not_portable` items stay on this computer by design. */
+export type SyncUnavailableReason = 'too_large' | 'read_failed' | 'invalid' | 'not_portable'
+
+/** An item that exists on this computer but was left out of an export. Never a deletion. */
+export interface SyncUnavailableItem {
+  domain: Exclude<ConfigSyncDomain, 'settings'>
+  itemId: string
+  title?: string
+  reason: SyncUnavailableReason
+}
 
 /** 自建纯文本 Skill 目录中的单个文件读取输入。 */
 export interface HostSyncCustomSkillFile {
@@ -180,6 +199,8 @@ export interface HostSyncModelProviderItem {
   budget: ProviderBudget | null
   models: HostSyncProviderModel[]
   needsCredentials: boolean
+  /** What a snapshot of this computer held before sync left out its keys; never uploaded. */
+  original?: { endpoints: ProviderEndpoints; headers: Record<string, string> }
 }
 
 /** 跨机可移植记忆条目（Global / Project / Bot 三层，项目层以仓库或目录名索引，不含本机绝对路径）。 */
@@ -218,6 +239,33 @@ export interface HostSyncProjectMetaItem {
   groupName?: string | null
 }
 
+/** One open project whose content a snapshot read, with what a synced reference is matched by. */
+export interface HostSyncProjectRange {
+  /** Stands for the project's path, so a project keeps it when its portable key changes. */
+  place: string
+  rawName: string
+  normalizedFolder: string
+  normalizedName: string
+  baseKey: string
+  activeKey: string
+  repoId: string | null
+  disambiguatedKeys: string[]
+  /** The folder its memory was read from; null when the memory was not read. */
+  memoryFolder: string | null
+}
+
+/**
+ * What a snapshot read whole. Only an item missing from here was deleted on this computer: an
+ * archived or removed project, a Bot another computer took over and memory kept by an external
+ * backend are not listed, so their synced content stays. Each folder is an opaque token that
+ * changes when the folder is replaced by another one.
+ */
+export interface HostSyncReadRanges {
+  globalMemory: string | null
+  botMemory: Record<string, string>
+  projects: HostSyncProjectRange[]
+}
+
 /** agent-host 返回给主进程的真实状态快照。 */
 export interface HostSyncSnapshot {
   plugins: HostSyncInstalledPlugin[]
@@ -233,6 +281,9 @@ export interface HostSyncSnapshot {
   pluginWorkflowIds?: string[]
   /** 单模块读取失败导致暂时不可用的子域列表，避免被误判为本机已删除。 */
   unavailableScopes: SyncUnavailableScope[]
+  /** Single items that exist but could not be read whole. */
+  unavailableItems?: SyncUnavailableItem[]
+  readRanges?: HostSyncReadRanges
   warnings: string[]
 }
 
@@ -261,6 +312,8 @@ export interface HostSyncApplyRequest {
     projectKey?: string | null
     botId?: string | null
   }>
+  /** Entries to add under new IDs, beside the ones of their own ID. */
+  memoryCopies?: HostSyncMemoryEntry[]
   /** Synced memory backend routing config from the `settings` E2EE sync domain. */
   memoryProviders?: MemoryProvidersConfig
   projectMetaUpserts?: HostSyncProjectMetaItem[]
@@ -294,6 +347,7 @@ export interface HostSyncApplyOutcomes {
   routineUpserts?: HostSyncApplyItemOutcome[]
   providerUpserts?: HostSyncApplyItemOutcome[]
   memoryUpserts?: HostSyncApplyItemOutcome[]
+  memoryCopies?: HostSyncApplyItemOutcome[]
   projectMetaUpserts?: HostSyncApplyItemOutcome[]
 }
 

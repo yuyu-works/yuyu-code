@@ -157,6 +157,8 @@ export interface SyncThemeTweakExport {
   tweak: ThemeTweak
   cssText?: string
   assets?: SyncThemePackageFile[]
+  /** An asset could not be read, so this is not the whole tweak. */
+  incomplete?: boolean
 }
 
 export interface SyncThemeTweakApplyItem {
@@ -2210,13 +2212,16 @@ export class ThemeStore {
     for (const [themeId, entry] of entries) {
       if (isEmptyThemeTweak(entry.tweak) && entry.cssText === null) continue
       const assets: SyncThemePackageFile[] = []
+      let incomplete = false
       for (const [assetPath, kind] of [...entry.assets.entries()].sort(([a], [b]) =>
         a < b ? -1 : a > b ? 1 : 0,
       )) {
         const resolved = await resolveSafeFileInRoot(join(this.tweaksDir, themeId), assetPath)
-        if (!resolved) continue
-        const bytes = await readCapped(resolved, THEME_ASSET_MAX_BYTES[kind])
-        if (!bytes) continue
+        const bytes = resolved ? await readCapped(resolved, THEME_ASSET_MAX_BYTES[kind]) : null
+        if (!bytes) {
+          incomplete = true
+          continue
+        }
         assets.push({ path: assetPath, dataBase64: bytes.toString('base64') })
       }
       out.push({
@@ -2224,6 +2229,7 @@ export class ThemeStore {
         tweak: entry.tweak,
         ...(entry.cssText !== null ? { cssText: entry.cssText } : {}),
         ...(assets.length > 0 ? { assets } : {}),
+        ...(incomplete ? { incomplete } : {}),
       })
     }
     return out

@@ -1,0 +1,161 @@
+// Tells what this computer could not read from what the user deleted. Everything an export leaves
+// out is looked up here, so a file that is too large or a folder without permission never reads as
+// a deletion, and an incoming change never lands on content nobody could compare it with.
+
+import {
+  decodeSyncItemId,
+  SYNC_HASHED_ITEM_ID_PREFIX,
+  type ConfigSyncDomain,
+  type SyncOptionalDomains,
+} from '@shared/config-sync'
+import type {
+  HostSyncProjectMetaItem,
+  SyncUnavailableItem,
+  SyncUnavailableScope,
+} from '@shared/config-sync-bridge'
+
+type CollectionDomain = Exclude<ConfigSyncDomain, 'settings'>
+
+/** Items every computer has from the start: the cloud's copy wins on a first connection. */
+export const SINGLETON_ITEM_IDS: ReadonlySet<string> = new Set([
+  '_builtin-disabled',
+  '_kettu-builtin',
+  'prefs:default',
+  'relay-prefs:default',
+])
+
+/**
+ * Whether an item is only what every computer has by itself: a singleton, or a project nobody
+ * gave an icon, a script, a pin or a group. Such a copy yields to the other side without asking.
+ */
+export function isUntouchedItem(domain: CollectionDomain, itemId: string, value: unknown): boolean {
+  if (SINGLETON_ITEM_IDS.has(itemId)) return true
+  if (domain !== 'tasks-board' || !value || typeof value !== 'object') return false
+  const meta = value as Partial<HostSyncProjectMetaItem>
+  return (
+    !meta.icon &&
+    !meta.scripts?.length &&
+    meta.pinnedAt == null &&
+    meta.groupName == null &&
+    (!meta.folderName || meta.folderName.toLowerCase() === meta.name?.toLowerCase())
+  )
+}
+
+/** Matches a logical ID by its prefix, also when the ID was hashed for being too long. */
+export function hasSyncPrefixToken(itemId: string, prefixWithColon: string): boolean {
+  const logical = decodeSyncItemId(itemId) ?? itemId
+  if (logical.startsWith(prefixWithColon)) return true
+  if (itemId.startsWith(SYNC_HASHED_ITEM_ID_PREFIX)) {
+    const stem = prefixWithColon.slice(0, -1)
+    const rest = itemId.slice(SYNC_HASHED_ITEM_ID_PREFIX.length)
+    return rest.startsWith(`${stem}-`) || rest.startsWith(`${stem}_`)
+  }
+  return false
+}
+
+/** Which switch of the `optional` domain an item belongs to, or null when it has none. */
+export function optionalDomainKeyOf(
+  itemId: string,
+  value?: unknown,
+): keyof SyncOptionalDomains | null {
+  if (value && typeof value === 'object' && 'kind' in value) {
+    const kind = (value as { kind?: unknown }).kind
+    if (kind === 'bot_persona') return 'botPersonas'
+    if (kind === 'routine') return 'routines'
+    if (kind === 'ssh_bookmark' || kind === 'ssh_credential') return 'sshBookmarks'
+    if (kind === 'model_provider') return 'modelProviders'
+  }
+  if (hasSyncPrefixToken(itemId, 'bot-persona:')) return 'botPersonas'
+  if (hasSyncPrefixToken(itemId, 'routine:')) return 'routines'
+  if (
+    hasSyncPrefixToken(itemId, 'ssh-bookmark:') ||
+    hasSyncPrefixToken(itemId, 'ssh-credential:')
+  ) {
+    return 'sshBookmarks'
+  }
+  if (hasSyncPrefixToken(itemId, 'model-provider:')) return 'modelProviders'
+  return null
+}
+
+/** The part of a domain that is read as one, or null for an item that is read on its own. */
+export function scopeOfItem(domain: CollectionDomain, itemId: string): SyncUnavailableScope | null {
+  switch (domain) {
+    case 'plugins':
+      return 'plugins'
+    case 'memory':
+      return 'memory'
+    case 'tasks-board':
+      return 'tasksBoard'
+    case 'workflows':
+      return 'workflows'
+    case 'skills':
+      return hasSyncPrefixToken(itemId, 'custom:') ? 'skills.custom' : null
+    case 'commands-roles':
+      return hasSyncPrefixToken(itemId, 'role:') ? 'commandsRoles.roles' : 'commandsRoles.commands'
+    case 'hosts-network':
+      return hasSyncPrefixToken(itemId, 'host-alias:') ? 'hostsNetwork.hostAliases' : null
+    case 'optional': {
+      const key = optionalDomainKeyOf(itemId)
+      return key === null || key === 'sshBookmarks' ? null : `optional.${key}`
+    }
+    case 'secrets': {
+      if (hasSyncPrefixToken(itemId, 'ssh-secret:')) return 'secrets.ssh'
+      const logical = decodeSyncItemId(itemId) ?? itemId
+      if (logical === 'service:cloudflare-token') return 'secrets.cloudflare'
+      if (logical === 'service:own-relay-key' || hasSyncPrefixToken(itemId, 'service:')) {
+        return 'secrets.ownRelayKeys'
+      }
+      return 'secrets.marketKeys'
+    }
+    default:
+      return null
+  }
+}
+
+const MEMORY_LAYERS = ['global', 'project', 'bot'] as const
+
+export function isScopeUnavailable(
+  domain: CollectionDomain,
+  itemId: string,
+  unavailableScopes: ReadonlySet<SyncUnavailableScope>,
+): boolean {
+  if (unavailableScopes.size === 0) return false
+  if (domain === 'memory') {
+    const layer = MEMORY_LAYERS.find((name) => hasSyncPrefixToken(itemId, `${name}:`))
+    if (layer && unavailableScopes.has(`memory.${layer}`)) return true
+  }
+  const scope = scopeOfItem(domain, itemId)
+  return scope !== null && unavailableScopes.has(scope)
+}
+
+/** What one export could not read, as scopes and as single items. */
+export class SyncGaps {
+  private readonly scopes: Set<SyncUnavailableScope>
+  private readonly items = new Map<string, SyncUnavailableItem>()
+
+  constructor(source: {
+    unavailableScopes?: readonly SyncUnavailableScope[]
+    unavailableItems?: readonly SyncUnavailableItem[]
+  }) {
+    this.scopes = new Set(source.unavailableScopes ?? [])
+    for (const item of source.unavailableItems ?? []) {
+      this.items.set(`${item.domain}\0${item.itemId}`, item)
+    }
+  }
+
+  addScope(scope: SyncUnavailableScope): void {
+    this.scopes.add(scope)
+  }
+
+  has(domain: CollectionDomain, itemId: string): boolean {
+    return (
+      this.items.has(`${domain}\0${decodeSyncItemId(itemId) ?? itemId}`) ||
+      this.items.has(`${domain}\0${itemId}`) ||
+      isScopeUnavailable(domain, itemId, this.scopes)
+    )
+  }
+
+  listItems(): SyncUnavailableItem[] {
+    return [...this.items.values()]
+  }
+}
