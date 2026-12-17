@@ -393,6 +393,7 @@ export class SettingsTools {
       desktop: snapshot.desktop,
       cloud: snapshot.file.cloud.enabled,
       hasAccountStorage: snapshot.facts['account.storage'] != null,
+      sharesPages: snapshot.facts['sharing.kettu'] != null,
       hasRelayRegions: snapshot.facts['remote.relay-regions'] != null,
       hasRelayNodes: snapshot.facts['hosts.relay-nodes'] != null,
       hasSponsorNodes: snapshot.facts['hosts.official-nodes-only'] != null,

@@ -12,11 +12,12 @@ const MAX_MESSAGE = 500
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
-/** Who can open a page as the service says, and whether it takes no code for now. */
+/** Who can open a page as the service says, and whether it takes no code for now or is down. */
 export interface YuyuAccess {
   access: ShareAccess
   code: string | null
   codeLocked: boolean
+  takenDown: boolean
 }
 
 /** A page as the service lists it. */
@@ -46,6 +47,9 @@ const FAILURES: Partial<Record<string, SharingFailure>> = {
   storage_full: 'storage_full',
   page_too_large: 'page_too_large',
   taken_down: 'taken_down',
+  sharing_suspended: 'sharing_suspended',
+  sharing_disabled: 'sharing_disabled',
+  unsupported_file: 'unsupported_file',
   rate_limited: 'rate_limited',
   account_disabled: 'signed_out',
   not_found: 'not_found',
@@ -74,7 +78,12 @@ function accessOf(body: Record<string, unknown> | null): YuyuAccess {
   if (code !== null && (typeof code !== 'string' || !ACCESS_CODE.test(code))) {
     throw unexpected('the page’s access code')
   }
-  return { access, code: code as string | null, codeLocked: body?.codeLocked === true }
+  return {
+    access,
+    code: code as string | null,
+    codeLocked: body?.codeLocked === true,
+    takenDown: body?.takenDown === true,
+  }
 }
 
 export interface YuyuShareDeps {

@@ -2,9 +2,11 @@
 // Cloudflare account, choose who can open a Kettu page, copy the URL, update it or take it down.
 // Main holds the accounts and makes every request.
 
-import { CLOUD_SHARING } from '@shared/yuyu/features'
+import { CONTACT_EMAIL } from '@shared/yuyu/brand'
+import { canShare, CLOUD_SHARING } from '@shared/yuyu/features'
 import { useEffect, useRef, useState } from 'react'
 import {
+  Alert02Icon,
   CloudIcon,
   Copy01Icon,
   Globe02Icon,
@@ -39,7 +41,6 @@ import {
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { longAgo, storageBytes } from '@renderer/lib/format'
-import { useHostContext } from '@renderer/lib/host-features'
 import { SettingsStyles } from '@renderer/features/routines/kit'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -158,7 +159,7 @@ function ShareButtonBody({
   compact = false,
 }: ShareButtonProps) {
   const { t } = useTranslation('artifacts')
-  const onHost = useHostContext()
+  const { t: own } = useTranslation('yuyu')
   const { sharing } = useHostScope()
   const status = sharing.useSharingStore((s) => s.status)
   const account = status?.cloudflare ?? null
@@ -168,14 +169,17 @@ function ShareButtonBody({
   const autoOn = status?.auto.enabled === true
   const skipped = status?.auto.blocked.find((entry) => entry.id === id)?.reason ?? null
   const now = useNow()
-  const [own, setOwn] = useState(false)
-  const open = asked ?? own
-  const setOpen = onOpenChange ?? setOwn
+  const [shownHere, setShownHere] = useState(false)
+  const open = asked ?? shownHere
+  const setOpen = onOpenChange ?? setShownHere
   const [chosen, setChosen] = useState<SharingTarget>('kettu')
   const cloudOff = useCloudOffHere() || !CLOUD_SHARING
+  // Signed out, or with a service that takes no pages, nothing offers to publish to it.
+  const hosted = !cloudOff && canShare(status?.kettu)
+  const closed = !cloudOff && status?.kettu.offered === false
   // Without a Cloudflare account there is no choice: pages go to Kettu. Self-hosted, they go only
   // to the own Cloudflare account.
-  const target: SharingTarget = cloudOff ? 'cloudflare' : account ? chosen : 'kettu'
+  const target: SharingTarget = !hosted ? 'cloudflare' : account ? chosen : 'kettu'
   const [access, setAccess] = useState<ShareAccess>(DEFAULT_SHARE_ACCESS)
   const [codeCopied, setCodeCopied] = useState(false)
   // The address field shows the address without its scheme, and the whole URL while focused.
@@ -185,6 +189,7 @@ function ShareButtonBody({
   const [failure, setFailure] = useState<Failure | null>(null)
   const [confirming, setConfirming] = useState(false)
   const [unpublishing, setUnpublishing] = useState(false)
+  const [askingPublic, setAskingPublic] = useState(false)
   const [unpublishFailure, setUnpublishFailure] = useState<Failure | null>(null)
   const [copied, setCopied] = useState(false)
   const [noticeSeen, setNoticeSeen] = useState(() => readJson<boolean>(NOTICE_KEY, false) === true)
@@ -266,6 +271,22 @@ function ShareButtonBody({
     setConfirming(true)
   }
 
+  // A page already online opens to everyone at once, so that is asked first.
+  const changeAccess = (next: ShareAccess): void => {
+    if (next === 'public') {
+      setOpen(false)
+      setAskingPublic(true)
+      return
+    }
+    run(() => sharing.setAccess(id, next))
+  }
+
+  const makePublic = (): void => {
+    setAskingPublic(false)
+    setOpen(true)
+    run(() => sharing.setAccess(id, 'public'))
+  }
+
   const unpublish = (): void => {
     setUnpublishing(true)
     setUnpublishFailure(null)
@@ -281,7 +302,7 @@ function ShareButtonBody({
     status !== null &&
     published !== null &&
     canChange(published, status) &&
-    !(cloudOff && published.target === 'kettu')
+    !((cloudOff || closed) && published.target === 'kettu')
   const reason = failure
     ? t(`share.failures.${failure.failed}`, { count: CLOUDFLARE_FREE_WORKERS })
     : null
@@ -298,6 +319,27 @@ function ShareButtonBody({
         <Spinner className="size-3.5" />
         {t('share.loading')}
       </p>
+    )
+  } else if (published?.takenDown) {
+    body = (
+      <>
+        <h2 className="k-share__title">
+          <Icon icon={Alert02Icon} size={15} />
+          {own('sharing.takenDown')}
+        </h2>
+        <p className="k-share__meta">{own('sharing.takenDownBody', { email: CONTACT_EMAIL })}</p>
+        <p className="k-share__meta" dir="ltr">
+          {shortAddress(published.url)}
+        </p>
+        {canManage && (
+          <div className="k-share__foot">
+            <span />
+            <Button variant="ghost" size="sm" onClick={askUnpublish}>
+              {t('share.unpublishAsk')}
+            </Button>
+          </div>
+        )}
+      </>
     )
   } else if (published) {
     body = (
@@ -330,11 +372,7 @@ function ShareButtonBody({
           </Button>
         </div>
         {published.target === 'kettu' && canManage && (
-          <AccessChoice
-            value={published.access}
-            disabled={busy}
-            onChange={(next) => run(() => sharing.setAccess(id, next))}
-          />
+          <AccessChoice value={published.access} disabled={busy} onChange={changeAccess} />
         )}
         {published.target === 'kettu' && !canManage && !cloudOff && (
           <p className="k-share__meta">{t(`share.accessHint.${published.access}`)}</p>
@@ -392,6 +430,9 @@ function ShareButtonBody({
         {published.target === 'kettu' && canManage && <StorageLine />}
         {published.target === 'kettu' && cloudOff && (
           <p className="k-share__meta">{t('share.selfHosted.published')}</p>
+        )}
+        {published.target === 'kettu' && closed && (
+          <p className="k-share__meta k-share__warn">{own('sharing.closed')}</p>
         )}
         {published.target === 'kettu' && !kettu && !cloudOff && (
           <div className="k-share__note">
@@ -454,8 +495,10 @@ function ShareButtonBody({
     const ready = target === 'cloudflare' ? account !== null : signedIn
     body = (
       <>
-        <p className="k-share__lead">{t('share.unpublished')}</p>
-        {account && !cloudOff && (
+        <p className="k-share__lead">
+          {hosted ? t('share.unpublished') : own('sharing.cloudflareLead')}
+        </p>
+        {account && hosted && (
           <div className="k-share__choose">
             <span>{t('share.publishTo')}</span>
             <SegmentedControl<SharingTarget>
@@ -501,12 +544,6 @@ function ShareButtonBody({
             {`${t('share.autoSkipped')} ${t(`share.failures.${skipped}`)}`}
           </p>
         )}
-        {target === 'kettu' && !signedIn && (
-          <div className="k-share__note">
-            <p>{t('share.needKettu', onHost)}</p>
-            <SignInButton />
-          </div>
-        )}
         {target === 'cloudflare' && !account && (
           <div className="k-share__note">
             <p>{t('share.selfHosted.connect')}</p>
@@ -549,9 +586,11 @@ function ShareButtonBody({
                 {compact
                   ? null
                   : // Only who can open it is worth a word; a private page reads as Share.
-                    published && published.access !== 'private'
-                    ? t(`share.access.${published.access}`)
-                    : t('share.button')}
+                    published?.takenDown
+                    ? own('sharing.takenDown')
+                    : published && published.access !== 'private'
+                      ? t(`share.access.${published.access}`)
+                      : t('share.button')}
               </TooltipTrigger>
               <TooltipContent>{t('share.open')}</TooltipContent>
             </Tooltip>
@@ -577,6 +616,20 @@ function ShareButtonBody({
           )}
         </Popover>
       </span>
+      <AlertDialog open={askingPublic} onOpenChange={(next) => !next && setAskingPublic(false)}>
+        <AlertDialogContent finalFocus={trigger}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{own('sharing.public.title')}</AlertDialogTitle>
+            <AlertDialogDescription>{own('sharing.public.body')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('share.cancel')}</AlertDialogCancel>
+            <AlertDialogAction onClick={makePublic}>
+              {own('sharing.public.agree')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog open={confirming} onOpenChange={(next) => !next && setConfirming(false)}>
         <AlertDialogContent finalFocus={trigger}>
           <AlertDialogHeader>

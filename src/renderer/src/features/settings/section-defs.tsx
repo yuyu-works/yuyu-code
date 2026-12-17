@@ -1,4 +1,4 @@
-import { ACCOUNT_POINTS, CLOUD_SHARING, CLOUD_SYNC } from '@shared/yuyu/features'
+import { ACCOUNT_POINTS, canShare, CLOUD_SHARING, CLOUD_SYNC } from '@shared/yuyu/features'
 import { useEffect, useMemo, useState } from 'react'
 import {
   AiBrain01Icon,
@@ -2105,6 +2105,7 @@ function usePublishedTitles(some: boolean): ReadonlyMap<string, string> {
 
 export function useSharingSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const { t: own } = useTranslation('yuyu')
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'artifacts')
   const { hostId, sharing } = useHostScope()
   const { useSharingStore } = sharing
@@ -2116,10 +2117,16 @@ export function useSharingSection(): SectionDef {
   const titles = usePublishedTitles(active && hostId === null && pages.length > 0)
   const shares = useHostHas('sharing')
   const cloudOff = useCloudOffHere() || !CLOUD_SHARING
+  // Signed out, or with a service that takes no pages, only the own Cloudflare account shows.
+  const hosted = useSharingStore((s) => canShare(s.status?.kettu)) && !cloudOff
+  const signedIn = kettu !== null && !cloudOff
+  useEffect(() => {
+    if (active && signedIn) void sharing.refresh()
+  }, [active, signedIn, sharing])
   const base = {
     id: 'sharing' as const,
     title: t('sections.sharing'),
-    description: t('pages.sharing'),
+    description: hosted ? t('pages.sharing') : own('sharing.cloudflarePages'),
     icon: Share08Icon,
   }
   // A host that publishes nothing, as the daemon, says so in place of the account and the pages.
@@ -2139,8 +2146,7 @@ export function useSharingSection(): SectionDef {
     }
   }
   const rows: RowDef[] = []
-  // Self-hosted, nothing publishes to Kettu, so only the own Cloudflare account and the pages show.
-  if (!cloudOff) {
+  if (hosted) {
     const kettuGroup = group('kettu', t('sharing.groups.kettu'))
     const full = blocked.filter((entry) => entry.reason === 'storage_full').length
     const large = blocked.length - full

@@ -1,7 +1,7 @@
 // Settings > General > Kettu cloud: the switch for Kettu's own services on this computer, and the
 // connections that stay either way.
 
-import { CLOUD_SHARING } from '@shared/yuyu/features'
+import { canShare } from '@shared/yuyu/features'
 import { useState, type ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
@@ -30,6 +30,7 @@ import {
 import { errorMessage } from '@renderer/lib/host'
 import { signOut, useAccountStore } from '@renderer/stores/account'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { useSharingStore } from '@renderer/stores/sharing'
 import { CONFIRM, ControlError, SettingSwitch } from './controls'
 import { BlockLine } from './rows'
 
@@ -102,6 +103,7 @@ export function CloudSwitchRow() {
     await apply(false)
     setBusy(false)
   }
+  const shares = useSharingStore((s) => canShare(s.status?.kettu))
   const description = !on
     ? t('general.cloud.off')
     : shown
@@ -138,9 +140,7 @@ export function CloudSwitchRow() {
               {t('general.cloud.offSignOut', { email: shown ?? '' })}
             </TileLine>
             <TileLine icon={Wifi01Icon}>{t('general.cloud.offDevices')}</TileLine>
-            {CLOUD_SHARING && (
-              <TileLine icon={Share08Icon}>{t('general.cloud.offSharing')}</TileLine>
-            )}
+            {shares && <TileLine icon={Share08Icon}>{t('general.cloud.offSharing')}</TileLine>}
           </ul>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
