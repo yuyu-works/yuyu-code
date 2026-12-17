@@ -406,6 +406,36 @@
           }
         }
       }
+    },
+    "Access to this file was refused.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有权限访问这个文件。"
+          }
+        }
+      }
+    },
+    "File not found on the host.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑上找不到这个文件。"
+          }
+        }
+      }
+    },
+    "That path is a folder.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个路径是文件夹。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
