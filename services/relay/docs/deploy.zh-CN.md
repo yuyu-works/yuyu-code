@@ -142,6 +142,24 @@ go run ./cmd/yuyu-relay
 
 在 Docker 里，在容器中运行：`docker exec yuyu-relay yuyu-relay link`。
 
+## 运行节点
+
+节点是鱼鱼 Code 服务列出来给大家用的中继。申请通过以后，节点页会给你一条命令，24 小时内有效，只能用一次：
+
+```sh
+curl -fsSL https://code.anzhiyu.com/relay/node | sudo sh -s -- yn1_…
+```
+
+需要 x86_64 或 aarch64 的 Linux，有 systemd（Ubuntu 20.04、Debian 11 起，RHEL、Rocky、Alma、OpenCloudOS 8 起），有公网 IPv4，还要一个 TCP 端口：不加 `--port` 就在 20000 到 32000 里随机挑。脚本先核对签名，再解压和运行；不装软件包，不改防火墙。端口没放行时，它会印出该放行什么，然后等着。
+
+| 命令 | 做什么 |
+| --- | --- |
+| `… \| sudo sh -s -- upgrade` | 换成最新版，起不来就换回旧的。 |
+| `… \| sudo sh -s -- uninstall` | 停掉节点，删除程序、设置、身份和用户。 |
+| `systemctl status yuyu-node`、`journalctl -u yuyu-node` | 看运行情况。日志里没有客户端地址，也没有口令。 |
+
+程序在 `/opt/yuyu-node`，数据在 `/var/lib/yuyu-node`，设置在 `/etc/yuyu-node.env`：`KETTU_RELAY_NODE`（账号服务的地址）、`KETTU_RELAY_LISTEN`、`KETTU_RELAY_DATA`，需要的话还有下面的连接数限制。别的设置节点不收。
+
 ## 设置
 
 所有设置都是环境变量。前三个决定中继怎么拿到证书，最多只设一个。
@@ -172,6 +190,7 @@ go run ./cmd/yuyu-relay
 | `KETTU_RELAY_TOKEN_KEYS_FILE` | | 指向与 `KETTU_RELAY_TOKEN_KEYS` 同格式 JSON 文件的路径。 |
 | `KETTU_RELAY_VERIFY_URL` | | 账号令牌模式下用于在线校验非 `kr1.` 令牌的 HTTPS（或回环 HTTP）地址（格式见 [PROTOCOL.md](../PROTOCOL.md)）。 |
 | `KETTU_RELAY_VERIFY_SECRET` | | 可选共享密钥，请求 `KETTU_RELAY_VERIFY_URL` 时通过 `X-Relay-Verify-Secret` 头发送。 |
+| `KETTU_RELAY_REGIONS` | `off` | 设为 `on` 时在 `GET /v1` 中声明 `regions`。中继自己不处理 `GET /v1/regions`，由你的反向代理把这个路径转给签发列表的服务。 |
 | `KETTU_RELAY_CORS_ORIGINS` | | 逗号分隔的额外浏览器源白名单（HTTPS 或回环 HTTP），允许跨源调用 `GET /v1/hosts`。 |
 | `KETTU_RELAY_CONNECTIONS_PER_MINUTE` | `120` | 同一地址每分钟的新连接数。 |
 | `KETTU_RELAY_DEVICES_PER_MINUTE` | `60` | 同一地址每分钟连向同一台电脑的新设备连接数。 |

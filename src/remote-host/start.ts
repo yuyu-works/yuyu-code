@@ -66,8 +66,10 @@ import {
   relayHostId,
   relayInfoPath,
   relayOrigin,
+  parseNodeTokens,
   relayTokenFamily,
   relayTokenGroups,
+  type NodeTokens,
   type HostRelay,
   type OwnRelayEndpoint,
   type RelayGroup,
@@ -144,7 +146,7 @@ import {
 } from './sync-relay'
 import { clearUploads } from './uploads'
 import { discoverRemoteLoopbackPorts, UserForwardsService } from './user-forwards'
-import { CLOUD_SYNC } from '@shared/yuyu/features'
+import { CLOUD_SYNC, SPONSOR_NODES } from '@shared/yuyu/features'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 /** How long an owner's call may wait for the parent, which may reach the network for it. */
@@ -157,6 +159,8 @@ const RELAY_INFO_TIMEOUT_MS = 15_000
 const RELAY_HOSTS_TIMEOUT_MS = 8_000
 /** How long a move waits for the devices on the old relay to have what was sent them. */
 const RELAY_MOVE_FLUSH_MS = 2_000
+/** The least time between two requests for new node tokens. */
+const NODE_TOKENS_GAP_MS = 60_000
 
 async function fetchRelayInfo(url: string, pin?: string): Promise<unknown> {
   const response = await relayRequest(url, {
@@ -414,7 +418,27 @@ export function startRemoteHost(
   let relayPreference = 'auto'
   let relayToken: string | null = null
   let relayOnlyToken: string | null = null
-  /** What cloud relays get: the relay token, or the access token where they take no other. */
+  let nodeTokens: NodeTokens = {}
+  let officialOnly = false
+  let nodeTokensAskedAt = -Infinity
+  /** Asks the parent for new node tokens, at most once a minute. */
+  const askNodeTokens = (): void => {
+    const now = Date.now()
+    if (relayOnlyToken === null || now - nodeTokensAskedAt < NODE_TOKENS_GAP_MS) return
+    nodeTokensAskedAt = now
+    send({ type: 'remote-host:node-tokens-missing' })
+  }
+  /** What the cloud relay at `url` gets: the main relay the credential, a node its own token. */
+  const relayTokenFor = (url: string): string | null => {
+    if (regions) return regions.tokenFor(url)
+    return url === relayUrl || relayOnlyToken === null ? relayCredential() : null
+  }
+  /** A cloud relay did not take `token`; a newer one may have come meanwhile. */
+  const reportRelayRefused = (url: string, token: string): void => {
+    if (url === relayUrl || relayOnlyToken === null) reportRelayUnauthorized(token)
+    else if (token === relayTokenFor(url)) regions?.tokenMissing(url)
+  }
+  /** What the main relay gets: the relay token, or the access token where it takes no other. */
   const relayCredential = (): string | null =>
     relayToken === null ? null : (relayOnlyToken ?? relayToken)
   /** Effective cloud relay groups entitled by the signed-in account. */
@@ -1026,6 +1050,7 @@ export function startRemoteHost(
             ...(leg.name !== undefined ? { name: leg.name } : {}),
             ...(leg.names ? { names: leg.names } : {}),
             ...(leg.url !== relayUrl ? { group: leg.group ?? group } : {}),
+            ...(leg.operator ? { operator: leg.operator } : {}),
             connection: st?.connection ?? { state: 'connecting' },
             ...(st?.rtt !== undefined ? { rtt: st.rtt } : {}),
             hostRtt: leg.hostRtt,
@@ -1186,6 +1211,15 @@ export function startRemoteHost(
         preferred: (deviceId: string, value: unknown) => {
           if (anyCloudEnabled()) void regions?.preferred(deviceId, value)
         },
+        ...(SPONSOR_NODES
+          ? {
+              sponsorsMessage: () =>
+                anyCloudEnabled() ? (regions?.sponsorsMessage(allCloudLegs()) ?? null) : null,
+              sponsorPreferred: (deviceId: string, value: unknown) => {
+                if (anyCloudEnabled()) void regions?.sponsorPreferred(deviceId, value)
+              },
+            }
+          : {}),
         seen: (deviceId: string) => regions?.seen(deviceId),
       },
       notifications: () => notifications,
@@ -1245,7 +1279,9 @@ export function startRemoteHost(
         drained: () => regions?.hostDrained(),
         failed: () => regions?.regionFailed(),
         connected: (region, ok) => regions?.hostConnected(region, ok),
-        unauthorized: (_region, token) => reportRelayUnauthorized(token),
+        tokenFor: (region) => relayTokenFor(region.url),
+        tokenMissing: (region) => regions?.tokenMissing(region.url),
+        unauthorized: (region, token) => reportRelayRefused(region.url, token),
         measured: (region, rtt) => regions?.hostMeasured(region, rtt),
         legsChanged: () => {
           changed()
@@ -1288,7 +1324,9 @@ export function startRemoteHost(
         drained: () => regions?.hostDrained(),
         failed: () => regions?.regionFailed(),
         connected: (region, ok) => regions?.hostConnected(region, ok),
-        unauthorized: (_region, token) => reportRelayUnauthorized(token),
+        tokenFor: (region) => relayTokenFor(region.url),
+        tokenMissing: (region) => regions?.tokenMissing(region.url),
+        unauthorized: (region, token) => reportRelayRefused(region.url, token),
         measured: (region, rtt) => regions?.hostMeasured(region, rtt),
         legsChanged: () => {
           changed()
@@ -1616,6 +1654,8 @@ export function startRemoteHost(
               openSocket: openRelaySocket,
               fetchJson: fetchRelayJson,
               unauthorized: reportRelayUnauthorized,
+              tokenFor: relayTokenFor,
+              nodeRefused: (url) => regions?.tokenMissing(url),
               ...(regions ? { regions } : {}),
             },
           }
@@ -1755,6 +1795,8 @@ export function startRemoteHost(
       const relayOnly = message.relay.relayToken
       relayOnlyToken =
         relayToken && typeof relayOnly === 'string' && relayOnly.length > 0 ? relayOnly : null
+      nodeTokens = relayOnlyToken ? parseNodeTokens(message.relay.nodeTokens) : {}
+      officialOnly = message.relay.officialOnly === true
       regions = await loadRegions(message, relayUrl)
     }
     // Without its own key the app still serves devices, and the other way round.
@@ -1790,6 +1832,9 @@ export function startRemoteHost(
         device: message.device !== undefined,
         accessToken: () => relayToken,
         relayToken: () => relayOnlyToken,
+        nodeTokens: () => nodeTokens,
+        nodeTokenMissing: askNodeTokens,
+        officialOnly: () => officialOnly,
         relayOn: () => anyCloudEnabled(),
         plan: () => {},
         planOfficial: (plan) => live?.officialSwitch.current?.setPlan(plan),
@@ -2035,6 +2080,7 @@ export function startRemoteHost(
           relayToken && typeof message.relay === 'string' && message.relay.length > 0
             ? message.relay
             : null
+        nodeTokens = relayOnlyToken ? parseNodeTokens(message.nodes) : {}
         if (relayToken === null) relayGroupsFromMain = null
         const now = relayCredential()
         const nowOfficial = officialPoolActive()
@@ -2105,9 +2151,19 @@ export function startRemoteHost(
       case 'remote-host:relay-preference': {
         const next = serializeRelayPreference(parseRelayPreference(message.preference))
         relayPreference = next
+        const officialOnlyBefore = officialOnly
+        officialOnly = message.officialOnly === true
         withRunning(() => {
           if (client) client.setRelayPreference(next)
           else regions?.setPreference(parseRelayPreference(next))
+          if (officialOnly === officialOnlyBefore) return
+          regions?.officialOnlyChanged()
+          if (!officialOnly) return
+          // Nothing stays on a sponsor node, as a host or through one.
+          const sponsor = (region: { url: string }): boolean =>
+            regions?.isSponsor(region.url) === true
+          live?.communitySwitch.current?.drop(sponsor)
+          client?.leaveRelays(sponsor)
         })
         break
       }

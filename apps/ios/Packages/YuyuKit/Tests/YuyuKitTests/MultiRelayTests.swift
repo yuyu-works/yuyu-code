@@ -397,7 +397,9 @@ import Testing
       file: nil,
       accessToken: { _ in "access" },
       exchange: {
-        RelayToken(token: proToken, expiresAt: Date().addingTimeInterval(3600), relayGroups: [.official, .community])
+        RelayToken(
+          token: proToken, expiresAt: Date().addingTimeInterval(3600), relayGroups: [.official, .community],
+          nodeTokens: nodeTokens(["sg-pro", "hk-free"]))
       },
       fetch: { request in
         let url = try #require(request.url)
@@ -957,7 +959,9 @@ import Testing
       file: nil,
       accessToken: { _ in "access" },
       exchange: {
-        RelayToken(token: proToken, expiresAt: Date().addingTimeInterval(3600), relayGroups: [.official, .community])
+        RelayToken(
+          token: proToken, expiresAt: Date().addingTimeInterval(3600), relayGroups: [.official, .community],
+          nodeTokens: nodeTokens(["sg-pro", "hk-free"]))
       },
       fetch: { request in
         let url = try #require(request.url)

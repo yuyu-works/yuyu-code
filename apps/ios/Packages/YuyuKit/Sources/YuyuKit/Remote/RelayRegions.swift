@@ -60,6 +60,8 @@ public struct ListedRegion: Hashable, Sendable {
   public var bulk: Bool
   /// Optional cloud relay tier group (`"official"` or `"community"`). Omitted on legacy lists.
   public var group: RelayGroup?
+  /// Whether someone else runs and shares it, as every node of the sponsors' list.
+  public var isSponsor: Bool
 
   public init(
     id: String,
@@ -70,8 +72,10 @@ public struct ListedRegion: Hashable, Sendable {
     state: State = .active,
     penaltyMs: Int = 0,
     bulk: Bool = false,
-    group: RelayGroup? = nil
+    group: RelayGroup? = nil,
+    isSponsor: Bool = false
   ) {
+    self.isSponsor = isSponsor
     self.id = id
     self.name = name
     self.names = names
@@ -125,6 +129,10 @@ public struct RelayEndpoint: Hashable, Sendable {
   public var origin: String
   public var pin: String?
   public var sendsToken: Bool
+  /// The token this relay alone takes, in place of the caller's; every listed node has its own.
+  public var token: String?
+  /// A node someone shares, which starts a little after the others of its tier.
+  public var isSponsor = false
   public var penaltyMs: Int
   /// Priority tier index (`0` = highest priority) used by tiered staggered dialing.
   public var tier: Int?
@@ -170,8 +178,9 @@ public struct RelayRegionsMessage: Hashable, Sendable {
   /// The regions the host is signed in to, in its order, with its leg to each.
   public var regions: [(id: String, rtt: Int?)]
 
-  public init?(json: JSONValue) {
-    guard json["type"]?.stringValue == "relay.regions", case .array(let entries)? = json["regions"],
+  /// - Parameter type: `relay.regions`, or `relay.sponsors` for the same of the sponsors' list.
+  public init?(json: JSONValue, type: String = "relay.regions") {
+    guard json["type"]?.stringValue == type, case .array(let entries)? = json["regions"],
       let list = SignedRegionList(json: json["list"]), entries.count <= Relay.maxRegions
     else { return nil }
     var regions: [(id: String, rtt: Int?)] = []
@@ -391,6 +400,8 @@ public enum RelayPreference: Hashable, Sendable {
 public enum RelayRegions {
   /// The text the list's signature covers starts with this line, followed by the payload.
   public static let context = "kettu-regions/1\n"
+  /// The same of the list of nodes other people share, so neither list passes for the other.
+  public static let sponsorContext = "yuyu-sponsor-regions/1\n"
   /// The keys a list may be signed with, the current and the next: raw Ed25519, base64url.
   public static let keys: [String: String] = [
     "yr1": "bscvyVUY8GEopL8QxLJMETsdxs_PCAF50QjATaDXLuc",
@@ -398,6 +409,10 @@ public enum RelayRegions {
   ]
   /// The channel feature of hosts that send `relay.regions` and devices that read it.
   public static let channelFeature = "relay-regions"
+  /// The channel feature of hosts that send `relay.sponsors` and devices that read it.
+  public static let sponsorsFeature = "relay-sponsors"
+  /// An official region goes first unless a sponsor node's round trip is this much shorter.
+  static let sponsorHandicapMs = 30
   /// The most regions taken from one list.
   public static let maxListed = 48
   /// The most STUN servers taken from one list.
@@ -470,9 +485,10 @@ public enum RelayRegions {
 
   /// The list a signed answer holds, when its key is one of `keys` and its signature verifies; nil
   /// for anything else. The serial is the caller's to compare.
-  public static func verify(_ signed: SignedRegionList, main: String, keys: [String: String] = keys)
-    -> RegionList?
-  {
+  public static func verify(
+    _ signed: SignedRegionList, main: String, keys: [String: String] = keys, sponsors: Bool = false
+  ) -> RegionList? {
+    let context = sponsors ? sponsorContext : context
     guard let key = keys[signed.key].flatMap({ Data(base64URL: $0) }),
       let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: key),
       let signature = Data(base64URL: signed.signature), let payload = Data(base64URL: signed.payload),
@@ -480,17 +496,17 @@ public enum RelayRegions {
       String(data: payload, encoding: .utf8) != nil,
       let json = try? JSONDecoder().decode(JSONValue.self, from: payload)
     else { return nil }
-    return list(json, main: main)
+    return list(json, main: main, sponsors: sponsors)
   }
 
   /// The list a verified payload holds, or nil when it is not one; bad regions are dropped.
-  static func list(_ json: JSONValue, main: String) -> RegionList? {
+  static func list(_ json: JSONValue, main: String, sponsors: Bool = false) -> RegionList? {
     guard json["v"]?.intValue == 1, let serial = json["serial"].flatMap(count),
       json["issuedAt"].flatMap(count) != nil, case .array(let entries)? = json["regions"]
     else { return nil }
     var kept: [ListedRegion] = []
     for entry in entries.prefix(maxListed) {
-      guard let region = region(entry, main: main),
+      guard let region = region(entry, main: main, sponsors: sponsors),
         !kept.contains(where: { $0.id == region.id || $0.origin == region.origin })
       else { continue }
       kept.append(region)
@@ -506,7 +522,7 @@ public enum RelayRegions {
     return RegionList(serial: serial, regions: kept, stun: keptStun)
   }
 
-  private static func region(_ json: JSONValue, main: String) -> ListedRegion? {
+  private static func region(_ json: JSONValue, main: String, sponsors: Bool) -> ListedRegion? {
     guard let id = json["id"]?.stringValue, isRegionId(id), let name = json["name"]?.stringValue,
       isValidName(name),
       let state = json["state"]?.stringValue.flatMap(ListedRegion.State.init(rawValue:)),
@@ -543,10 +559,18 @@ public enum RelayRegions {
       guard let text = rawGroup.stringValue else { return nil }
       group = RelayGroup(rawValue: text)
     }
+    if sponsors {
+      // A node someone shares is always at an IP address, never the main relay nor the paid tier.
+      if let operatedBy = json["operator"], operatedBy.stringValue != "sponsor" { return nil }
+      guard pin != nil, id != "main" else { return nil }
+      group = .community
+    } else if json["operator"]?.stringValue == "sponsor" {
+      return nil
+    }
     guard let origin = origin(url, pin: pin, main: main) else { return nil }
     return ListedRegion(
       id: id, name: name, names: localized, origin: origin, pin: pin, state: state,
-      penaltyMs: penaltyMs, bulk: bulk, group: group)
+      penaltyMs: penaltyMs, bulk: bulk, group: group, isSponsor: sponsors)
   }
 
   /// Whether a pin is one: the base64url of a SHA-256.
@@ -601,8 +625,9 @@ public enum RelayRegions {
         let rtt = device.flatMap { device in leg.hostRtt.map { device + $0 } }
         let penalty = Double(max(0, leg.region.penaltyMs))
         let failPenalty = PathTimes.failurePenalty(for: failures(leg.region))
-        let fullScore = rtt.map { PathTimes.effectiveRtt(Double($0)) + penalty + failPenalty }
-        let deviceScore = device.map { PathTimes.effectiveRtt(Double($0)) + penalty + failPenalty }
+        let handicap = leg.region.isSponsor ? sponsorHandicapMs : 0
+        let fullScore = rtt.map { PathTimes.effectiveRtt(Double($0 + handicap)) + penalty + failPenalty }
+        let deviceScore = device.map { PathTimes.effectiveRtt(Double($0 + handicap)) + penalty + failPenalty }
         return (leg.region, fullScore, deviceScore, penalty + failPenalty, order)
       }
     return whole.sorted { a, b in
@@ -649,8 +674,12 @@ public enum RelayRegions {
   }
 
   /// A `relay.prefer`: this device's fastest regions and the list they are from.
-  public static func preferMessage(_ regions: [String], list: SignedRegionList) -> JSONValue {
-    ["type": "relay.prefer", "regions": .array(regions.map(JSONValue.string)), "list": list.json]
+  /// With `sponsors`, a `relay.prefer-sponsor`, the same of the sponsors' list.
+  public static func preferMessage(_ regions: [String], list: SignedRegionList, sponsors: Bool = false) -> JSONValue {
+    [
+      "type": sponsors ? "relay.prefer-sponsor" : "relay.prefer", "regions": .array(regions.map(JSONValue.string)),
+      "list": list.json,
+    ]
   }
 
   /// The median and the 90th percentile of round trips, by nearest rank; nil for none.

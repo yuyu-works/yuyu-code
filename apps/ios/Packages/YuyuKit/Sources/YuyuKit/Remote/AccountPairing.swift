@@ -355,14 +355,16 @@ extension Discovery {
           uniqueEndpoints[existing].pin = pin
         }
       } else {
-        uniqueEndpoints.append(RelayEndpoint(origin: origin, pin: endpoint.pin, sendsToken: endpoint.sendsToken))
+        var unique = RelayEndpoint(origin: origin, pin: endpoint.pin, sendsToken: endpoint.sendsToken)
+        unique.token = endpoint.token
+        uniqueEndpoints.append(unique)
       }
     }
     let answers = await withTaskGroup(of: (Int, [ListedHost]?, Bool).self) { group in
       for (index, endpoint) in uniqueEndpoints.enumerated() {
         group.addTask {
           guard let url = URL(string: endpoint.origin + hostsPath),
-            let (status, body) = try? await fetch(endpoint, url, token)
+            let (status, body) = try? await fetch(endpoint, url, endpoint.token ?? token)
           else {
             return (index, nil, false)
           }

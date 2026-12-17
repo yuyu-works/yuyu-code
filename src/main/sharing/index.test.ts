@@ -141,6 +141,7 @@ it('keeps cloud sharing out of settings and the network until available, even af
       platform: 'darwin',
       desktop: true,
       cloud: true,
+      sharesPages: true,
       agents: [],
       harnesses: [],
       modes: {},
@@ -285,6 +286,70 @@ describe('Publishing on its own', () => {
     expect(calls[0]).toMatchObject({ method: 'POST' })
     expect(sharing.status().auto).toMatchObject({ enabled: true, notice: false })
     expect(sharing.status().published[0]).toMatchObject({ id: ARTIFACT, access: 'private' })
+  })
+})
+
+describe('What the service says about sharing', () => {
+  const refused = (status: number, error: string): Answer => ({
+    status,
+    body: { error, message: 'No.' },
+  })
+  const page = { id: PAGE, url: PAGE_URL, bytes: 1, access: 'public', code: null }
+
+  it('offers it only once the service lists the pages, and follows it closing', async () => {
+    const { sharing } = await sharingWith([
+      listing([]),
+      refused(503, 'sharing_disabled'),
+      listing([]),
+      refused(404, 'not_found'),
+      listing([]),
+      { status: 502 },
+      refused(503, 'sharing_disabled'),
+    ])
+    expect(sharing.status().kettu.offered).toBeNull()
+    const offered = async () => (await sharing.refresh()).kettu.offered
+    expect(await offered()).toBe(true)
+    expect(await offered()).toBe(false)
+    expect(await offered()).toBe(true)
+    // A service from before sharing has no list at all.
+    expect(await offered()).toBe(false)
+    expect(await offered()).toBe(true)
+    // One that cannot answer now says nothing about it.
+    expect(await offered()).toBe(true)
+    expect(await sharing.publish(ARTIFACT, 1, 'kettu', 'private')).toMatchObject({
+      failed: 'sharing_disabled',
+    })
+    expect(sharing.status().kettu).toMatchObject({ offered: false, storage: null })
+  })
+
+  it('names the refusals people can act on', async () => {
+    const { sharing } = await sharingWith([
+      refused(403, 'sharing_suspended'),
+      refused(400, 'unsupported_file'),
+    ])
+    for (const failed of ['sharing_suspended', 'unsupported_file']) {
+      expect(await sharing.publish(ARTIFACT, 1, 'kettu', 'private')).toMatchObject({ failed })
+    }
+  })
+
+  it('keeps a page that was taken down listed, until it is restored', async () => {
+    const { sharing } = await sharingWith([
+      ...made(),
+      listing([{ ...page, takenDown: true }]),
+      listing([{ ...page, takenDown: false }]),
+    ])
+    await sharing.publish(ARTIFACT, 1, 'kettu', 'private')
+    expect(sharing.status().published).toMatchObject([{ id: ARTIFACT, takenDown: false }])
+    expect((await sharing.refresh()).published).toMatchObject([{ id: ARTIFACT, takenDown: true }])
+    expect((await sharing.refresh()).published).toMatchObject([{ id: ARTIFACT, takenDown: false }])
+  })
+
+  it('stops publishing on its own while the service is closed', async () => {
+    await stored({ enabled: true, confirmed: true })
+    const { sharing, calls } = await sharingWith([refused(503, 'sharing_disabled')])
+    await sharing.refresh()
+    await lookAgain(sharing)
+    expect(calls.map(({ method }) => method)).toEqual(['GET'])
   })
 })
 

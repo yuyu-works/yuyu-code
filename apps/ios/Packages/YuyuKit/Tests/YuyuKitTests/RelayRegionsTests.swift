@@ -429,6 +429,8 @@ private final class FakeRegionRelays: Sendable {
     var exchanges = 0
     var exchangeFails = false
     var relayTokenLife: TimeInterval = 3600
+    /// The nodes the account service gives a token for.
+    var nodes = ["hk-1", "sh-1", "tyo-2"]
   }
 
   let state: Mutex<State>
@@ -452,7 +454,8 @@ private final class FakeRegionRelays: Sendable {
           state.exchanges += 1
           if state.exchangeFails { throw URLError(.notConnectedToInternet) }
           return RelayToken(
-            token: "kr1.\(state.exchanges)", expiresAt: clock.withLock { $0 }.addingTimeInterval(state.relayTokenLife))
+            token: "kr1.\(state.exchanges)", expiresAt: clock.withLock { $0 }.addingTimeInterval(state.relayTokenLife),
+            nodeTokens: nodeTokens(state.nodes, at: clock.withLock { $0 }))
         }
       },
       fetch: { [self] request in
@@ -774,7 +777,11 @@ private final class FakeRegionRelays: Sendable {
         keys: keys,
         file: fileURL,
         accessToken: { _ in "access" },
-        exchange: { RelayToken(token: "kr1.1", expiresAt: Date().addingTimeInterval(3600)) },
+        exchange: {
+          RelayToken(
+            token: "kr1.1", expiresAt: Date().addingTimeInterval(3600),
+            nodeTokens: nodeTokens(["hk-1", "sh-1", "tyo-2"]))
+        },
         pinnedFetch: { endpoint, request in
           let url = request.url!
           if url.path == Relay.infoPath {
@@ -975,7 +982,11 @@ private final class FakeRegionRelays: Sendable {
         keys: keys,
         file: fileURL,
         accessToken: { _ in "access" },
-        exchange: { RelayToken(token: "kr1.1", expiresAt: Date().addingTimeInterval(3600)) },
+        exchange: {
+          RelayToken(
+            token: "kr1.1", expiresAt: Date().addingTimeInterval(3600),
+            nodeTokens: nodeTokens(["hk-1", "sh-1", "tyo-2"]))
+        },
         fetch: { request in
           let url = request.url!
           if url.path == Relay.infoPath {
@@ -1087,7 +1098,10 @@ private final class FakeRegionRelays: Sendable {
     let service = RelayRegionService(
       main: main, keys: keys, file: fileURL,
       accessToken: { _ in "access" },
-      exchange: { RelayToken(token: "kr1.1", expiresAt: Date().addingTimeInterval(3600)) },
+      exchange: {
+        RelayToken(
+          token: "kr1.1", expiresAt: Date().addingTimeInterval(3600), nodeTokens: nodeTokens(["hk-1", "sh-1", "tyo-2"]))
+      },
       fetch: { _ in throw URLError(.cannotConnectToHost) },
       ping: { _ in 15 })
     await service.setActive(true)
@@ -1284,6 +1298,7 @@ private final class FakeRegionRelays: Sendable {
       await setup.host.hellos.first?["features"]
         == [
           "image-refs", "tool-digests", "tool-output-append", "response-stream", "device-list-watch", "relay-regions",
+          "relay-sponsors",
         ])
     try await waitFor { await !setup.host.prefers.isEmpty }
     #expect(await setup.host.prefers.first?["regions"] == ["sh-1", "main"])
@@ -1791,7 +1806,10 @@ private final class FakeRegionRelays: Sendable {
       keys: keys,
       file: nil,
       accessToken: { _ in "access" },
-      exchange: { RelayToken(token: "kr1.1", expiresAt: Date().addingTimeInterval(3600)) },
+      exchange: {
+        RelayToken(
+          token: "kr1.1", expiresAt: Date().addingTimeInterval(3600), nodeTokens: nodeTokens(["hk-1", "sh-1", "tyo-2"]))
+      },
       fetch: { request in
         let url = request.url!
         if url.path == Relay.infoPath {
@@ -2026,7 +2044,11 @@ private final class FakeRegionRelays: Sendable {
       keys: keys,
       file: nil,
       accessToken: { _ in "access" },
-      exchange: { RelayToken(token: "kr1.1", expiresAt: clock.withLock { $0 }.addingTimeInterval(3600)) },
+      exchange: {
+        RelayToken(
+          token: "kr1.1", expiresAt: clock.withLock { $0 }.addingTimeInterval(3600),
+          nodeTokens: nodeTokens(["hk-1", "sh-1"], at: clock.withLock { $0 }))
+      },
       fetch: { request in
         let url = request.url!
         if url.path == Relay.infoPath {

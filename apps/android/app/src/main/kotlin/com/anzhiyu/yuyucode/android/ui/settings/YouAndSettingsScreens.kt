@@ -109,6 +109,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.YuyuNodes
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoveryStore
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoverySummary
@@ -2273,6 +2274,7 @@ private fun AccountSettingsSubScreen(
     val _lang = LocalLanguageVersion.current
     val ui by app.state.collectAsState()
     val accountStatus by app.account.status.collectAsState()
+    val regionSnapshot by app.regionSnapshot.collectAsState()
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
@@ -2462,6 +2464,30 @@ private fun AccountSettingsSubScreen(
                                     color = colors.ink,
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            val plan = signedIn?.plan
+            val sponsorLink = YuyuNodes.shown(regionSnapshot, ui.officialNodesOnly) || plan?.source == "node"
+            if (plan != null && (sponsorLink || YuyuNodes.source(plan) != null || plan.untilMs != null)) {
+                item(key = "acct_plan_source") {
+                    SettingsGroupSection {
+                        val source = YuyuNodes.source(plan)
+                        val until = YuyuNodes.until(plan)
+                        source?.let { SettingsItemRow(title = YuyuNodes.sourceLabel(), value = it) }
+                        until?.let {
+                            if (source != null) SettingsRowDivider()
+                            SettingsItemRow(title = YuyuNodes.untilLabel(), value = it)
+                        }
+                        if (sponsorLink) {
+                            if (source != null || until != null) SettingsRowDivider()
+                            SettingsItemRow(
+                                title = YuyuNodes.shareNode(),
+                                showExternal = true,
+                                onClick = { pendingExternalUrl = app.account.page("/sponsor/") },
+                            )
                         }
                     }
                 }
@@ -2856,6 +2882,8 @@ private fun OfficialRegionPickerRow(
     subtitle: String? = null,
     selected: Boolean,
     inUse: Boolean = false,
+    /** Whether someone else runs the node; null for a row that is no node. */
+    sponsor: Boolean? = null,
     enabled: Boolean = true,
     locked: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
@@ -2900,6 +2928,9 @@ private fun OfficialRegionPickerRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                if (sponsor != null) {
+                    YuyuTag(text = YuyuNodes.operator(sponsor), color = colors.ink2, background = colors.subtle)
+                }
                 if (inUse) {
                     ConnectionStatusDot(state = HostLinkVisual.Online, size = 7.dp)
                 }
@@ -2958,9 +2989,10 @@ private fun OfficialRelayRegionPickerSheet(
         containerColor = colors.desk,
     ) {
         val officialGroupRows = regionRows.filter { it.group == RelayGroup.OFFICIAL }
-        val communityGroupRows = regionRows.filter { it.group == RelayGroup.COMMUNITY }
+        val communityGroupRows = regionRows.filter { it.group == RelayGroup.COMMUNITY && !it.sponsor }
+        val sponsorRows = regionRows.filter { it.sponsor }
         val otherRows = regionRows.filter { it.group == null }
-        val hasGroupedRegions = officialGroupRows.isNotEmpty() || communityGroupRows.isNotEmpty()
+        val hasGroupedRegions = officialGroupRows.isNotEmpty() || communityGroupRows.isNotEmpty() || sponsorRows.isNotEmpty()
 
         Column(
             modifier = Modifier
@@ -3051,6 +3083,7 @@ private fun OfficialRelayRegionPickerSheet(
                                 subtitle = if (row.inUse) YuyuStrings.t("In use") else null,
                                 selected = selected,
                                 inUse = row.inUse,
+                                sponsor = row.sponsor.takeIf { sponsorRows.isNotEmpty() },
                                 trailing = {
                                     val rtt = row.rtt
                                     if (rtt != null) {
@@ -3110,6 +3143,7 @@ private fun OfficialRelayRegionPickerSheet(
                                         subtitle = if (row.inUse) YuyuStrings.t("In use") else YuyuStrings.t("Low-latency · Supports Remote Desktop"),
                                         selected = selected,
                                         inUse = row.inUse,
+                                        sponsor = row.sponsor.takeIf { sponsorRows.isNotEmpty() },
                                         enabled = !locked,
                                         locked = locked,
                                         trailing = {
@@ -3178,6 +3212,7 @@ private fun OfficialRelayRegionPickerSheet(
                                         subtitle = if (row.inUse) YuyuStrings.t("In use") else YuyuStrings.t("Sessions & messages · Excludes Remote Desktop"),
                                         selected = selected,
                                         inUse = row.inUse,
+                                        sponsor = row.sponsor.takeIf { sponsorRows.isNotEmpty() },
                                         trailing = {
                                             val rtt = row.rtt
                                             if (rtt != null) {
@@ -3215,6 +3250,7 @@ private fun OfficialRelayRegionPickerSheet(
                                     subtitle = if (row.inUse) YuyuStrings.t("In use") else null,
                                     selected = selected,
                                     inUse = row.inUse,
+                                    sponsor = row.sponsor.takeIf { sponsorRows.isNotEmpty() },
                                     trailing = {
                                         val rtt = row.rtt
                                         if (rtt != null) {
@@ -3228,6 +3264,41 @@ private fun OfficialRelayRegionPickerSheet(
                                                 text = YuyuStrings.t("In use"),
                                                 color = colors.success,
                                                 background = colors.successTint,
+                                            )
+                                        }
+                                    },
+                                    onClick = { onSelect(RelayPreference.Official(row.regionId)) },
+                                )
+                            }
+                        }
+                    }
+
+                    if (sponsorRows.isNotEmpty()) {
+                        Text(
+                            text = YuyuNodes.sponsoredNodes(),
+                            style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.ink2,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                        YuyuCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 15.dp,
+                            padding = PaddingValues(0.dp),
+                        ) {
+                            sponsorRows.forEachIndexed { idx, row ->
+                                if (idx > 0) SettingsRowDivider()
+                                OfficialRegionPickerRow(
+                                    title = row.name,
+                                    subtitle = if (row.inUse) YuyuStrings.t("In use") else null,
+                                    selected = normalizedPref == RelayPreference.Official(row.regionId),
+                                    inUse = row.inUse,
+                                    sponsor = true,
+                                    trailing = row.rtt?.let { rtt ->
+                                        {
+                                            YuyuTag(
+                                                text = "$rtt ms",
+                                                color = if (rtt < 80) colors.success else colors.ink2,
+                                                background = if (rtt < 80) colors.successTint else colors.subtle,
                                             )
                                         }
                                     },
@@ -3409,6 +3480,16 @@ private fun ConnectionSettingsSubScreen(
                                 showChevron = true,
                                 enabled = officialOn,
                                 onClick = { showRegionPicker = true },
+                            )
+                        }
+                        if (YuyuNodes.shown(snapshot, ui.officialNodesOnly)) {
+                            SettingsRowDivider()
+                            SettingsToggleRow(
+                                title = YuyuNodes.officialOnly(),
+                                subtitle = YuyuNodes.officialOnlyNote(),
+                                icon = YuyuIcon.ShieldCheck,
+                                checked = ui.officialNodesOnly,
+                                onCheckedChange = app::setOfficialNodesOnly,
                             )
                         }
                     } else {

@@ -136,7 +136,9 @@ import { decodeRelayBytes, encodeRelayBytes, type HostRelay } from '@shared/remo
 import {
   REGIONS_CHANNEL_FEATURE,
   type RelayOwnMessage,
+  SPONSORS_CHANNEL_FEATURE,
   type RelayRegionsMessage,
+  type RelaySponsorsMessage,
 } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
@@ -214,6 +216,10 @@ export interface ServerRegions {
   ownMessage?(): RelayOwnMessage | null
   /** A device's `relay.prefer`, checked there. */
   preferred(deviceId: string, value: unknown): void
+  /** The sponsor nodes, only for a device that says it reads them; null without their list. */
+  sponsorsMessage?(): RelaySponsorsMessage | null
+  /** A device's `relay.prefer-sponsor`, checked there. */
+  sponsorPreferred?(deviceId: string, value: unknown): void
   /** A device connected, which keeps its preference. */
   seen(deviceId: string): void
 }
@@ -831,6 +837,8 @@ class DeviceConnection {
   device: PairedDevice | null = null
   /** Whether the device's hello said it reads `relay.regions`. */
   readsRegions = false
+  /** Whether it said it reads `relay.sponsors` too. */
+  readsSponsors = false
   /** 客户端是否在 hello 中声明支持超过 64 KiB 的大响应走字节流分块传输。 */
   responseStream = false
   /** Whether the device's hello advertised explicit device list watch polling. */
@@ -1132,6 +1140,7 @@ class DeviceConnection {
     if (!hello) return this.failPairing('invalid')
     clearTimeout(this.timer)
     this.readsRegions = hello.features?.includes(REGIONS_CHANNEL_FEATURE) === true
+    this.readsSponsors = hello.features?.includes(SPONSORS_CHANNEL_FEATURE) === true
     this.responseStream = hello.features?.includes(RESPONSE_STREAM_FEATURE) === true
     this.deviceListWatch = hello.features?.includes(DEVICE_LIST_WATCH_FEATURE) === true
     const version = negotiate(hello.protocol)
@@ -1493,6 +1502,7 @@ class DeviceSession {
   /** Whether the last welcome named the regions, and whether the device reads them. */
   private regionsOffered = false
   private readsRegions = false
+  private readsSponsors = false
   /** 设备当前连接是否支持 `response-stream` 大响应流式分块传输。 */
   private responseStream = false
   /** What the device last heard of the regions, and when; and the send held back meanwhile. */
@@ -1750,8 +1760,14 @@ class DeviceSession {
     if (this.state !== 'open' || !this.readsRegions) return
     const message = this.server.options.regions?.message()
     if (!message) return
-    const shape = `${message.list.payload} ${message.regions.map((region) => region.id).join()}`
-    const rtts = message.regions.map((region) => region.rtt).join()
+    const sponsors = this.readsSponsors
+      ? (this.server.options.regions?.sponsorsMessage?.() ?? null)
+      : null
+    const messages = sponsors ? [message, sponsors] : [message]
+    const shape = messages
+      .map(({ list, regions }) => `${list.payload} ${regions.map((region) => region.id).join()}`)
+      .join(' ')
+    const rtts = messages.map(({ regions }) => regions.map((region) => region.rtt).join()).join(' ')
     const now = (this.server.options.now ?? Date.now)()
     const sent = this.regionsSent
     // Only a change of round trips alone waits; the list or the regions go at once.
@@ -1771,7 +1787,7 @@ class DeviceSession {
     if (this.ownRelayTimer) clearTimeout(this.ownRelayTimer)
     this.ownRelayTimer = null
     this.regionsSent = { shape, rtts, at: now }
-    this.send(message)
+    for (const each of messages) this.send(each)
   }
 
   /** Keeps `connection` beside the session's own as its standby; false when it cannot. */
@@ -1971,6 +1987,9 @@ class DeviceSession {
     if (this.resumable) this.token = this.server.issueToken(this, this.token)
     this.regionsOffered = this.server.options.regions?.offered() === true
     this.readsRegions = this.regionsOffered && connection.readsRegions
+    const sponsorsOffered =
+      this.regionsOffered && this.server.options.regions?.sponsorsMessage !== undefined
+    this.readsSponsors = sponsorsOffered && connection.readsSponsors
     this.responseStream = connection.responseStream
     this.offersP2p = this.server.peers() !== null
     const clientId =
@@ -1998,6 +2017,7 @@ class DeviceSession {
           ? [PUSH_FEATURE, WEB_PUSH_FEATURE]
           : []),
         ...(this.regionsOffered ? [REGIONS_CHANNEL_FEATURE] : []),
+        ...(sponsorsOffered ? [SPONSORS_CHANNEL_FEATURE] : []),
         ...(this.standbys ? [STANDBY_FEATURE] : []),
         ...(this.offersP2p ? [P2P_FEATURE, P2P_DATA_FEATURE] : []),
         ...(this.server.options.reverseHosts?.() ? [REVERSE_HOST_FEATURE] : []),
@@ -2061,6 +2081,11 @@ class DeviceSession {
       }
       case 'relay.prefer':
         if (this.regionsOffered) this.server.options.regions?.preferred(this.device.id, value)
+        return
+      case 'relay.prefer-sponsor':
+        if (this.readsSponsors) {
+          this.server.options.regions?.sponsorPreferred?.(this.device.id, value)
+        }
         return
       case 'rename':
         void this.server.renameDevice(this.device.id, name, 'device').then((renamed) => {

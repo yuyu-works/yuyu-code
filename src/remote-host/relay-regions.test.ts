@@ -10,7 +10,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import { generateKeyPair } from '@shared/remote/noise'
 import { MAX_REGIONS, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
-import { dialRelay } from '@shared/remote/relay-device'
+import { dialRelay, type RelayEndpoint } from '@shared/remote/relay-device'
+import type { SponsorSource } from '@shared/remote/region-source'
 import { RelayHost } from '@shared/remote/relay-host'
 import {
   DRAINED_MS,
@@ -23,6 +24,7 @@ import {
   type RelayPreferMessage,
 } from '@shared/remote/relay-regions'
 import vectors from '@shared/remote/relay-vectors.json'
+import nodes from '@shared/remote/node-vectors.json'
 import { ActivityLog } from './activity'
 import { HostClient, type ClientRegions } from './client'
 import { DeviceStore } from './devices'
@@ -34,6 +36,7 @@ import { memoryPorts, memoryTransports } from './testing/memory'
 
 const MAIN = vectors.regions.main
 const KEYS = { ...REGION_KEYS, [vectors.regions.key.id]: vectors.regions.key.publicKey }
+const SPONSORS = nodes.lists.response.sponsors
 const HK = 'https://hk-1.relay.kettu.sh'
 const SH = 'https://203.0.113.7:7443'
 const PIN = vectors.regions.list.regions[1]!.pin!
@@ -162,6 +165,26 @@ describe('a host on the relay regions', () => {
     await expect.poll(() => t.relays.relay(SH).hosts.has(t.id)).toBe(false)
   })
 
+  it('lets an official node of the same tier go before a sponsor node', async () => {
+    const t = await host()
+    await expect.poll(() => t.relays.relay(SH).hosts.has(t.id)).toBe(true)
+    await expect.poll(() => t.relays.relay(HK).hosts.has(t.id)).toBe(true)
+    const dial = (relays: RelayEndpoint[]) =>
+      dialRelay({
+        relays,
+        id: t.id,
+        token: 'relay-token',
+        openSocket: t.relays.openSocket,
+        timeoutMs: 5000,
+        mode: 'priority',
+      })
+    const sponsor = { url: SH, pin: PIN, tier: 0, sponsor: true }
+    const both = await dial([sponsor, { url: HK, tier: 0 }])
+    expect(both.kind === 'joined' && both.relay).toBe(HK)
+    const alone = await dial([sponsor])
+    expect(alone.kind === 'joined' && alone.relay).toBe(SH)
+  })
+
   it('leaves a draining region after a while even with a device joined', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     cleanups.push(() => void vi.useRealTimers())
@@ -226,7 +249,12 @@ describe('a host on the relay regions', () => {
 })
 
 describe('the channel messages for regions', () => {
-  async function pair(options: { offered: boolean; reads: boolean }) {
+  async function pair(options: {
+    offered: boolean
+    reads: boolean
+    /** The host, or the device, knows of sponsor nodes. */
+    sponsors?: { host: boolean; device: boolean }
+  }) {
     const hostKey = await generateKeyPair()
     const deviceKey = await generateKeyPair()
     const hostDir = tempDir()
@@ -251,6 +279,16 @@ describe('the channel messages for regions', () => {
       }),
       preferred: (deviceId, value) => prefers.push([deviceId, value]),
       seen: (deviceId) => seen.push(deviceId),
+      ...(options.sponsors?.host
+        ? {
+            sponsorsMessage: () => ({
+              type: 'relay.sponsors' as const,
+              list: SPONSORS,
+              regions: [{ id: 's-1a2b3c4d', rtt: 20 }],
+            }),
+            sponsorPreferred: (deviceId: string, value: unknown) => prefers.push([deviceId, value]),
+          }
+        : {}),
     }
     const server = new RemoteServer({
       staticKey: hostKey,
@@ -292,6 +330,17 @@ describe('the channel messages for regions', () => {
       dialed: () => {},
       drained: () => {},
       allowed: (urls) => urls,
+      ...(options.sponsors?.device
+        ? {
+            hostSponsors: async (hostId: string, value: unknown) =>
+              void received.push([hostId, value]),
+            preferSponsorMessage: () => ({
+              type: 'relay.prefer-sponsor' as const,
+              list: SPONSORS,
+              regions: ['s-1a2b3c4d'],
+            }),
+          }
+        : {}),
     }
     const changed: string[] = []
     const client = new HostClient({
@@ -372,6 +421,27 @@ describe('the channel messages for regions', () => {
         { id: 'sh-1', rtt: null },
       ],
     })
+  })
+
+  it.each([
+    { host: true, device: true },
+    { host: true, device: false },
+    { host: false, device: true },
+    { host: false, device: false },
+  ])('names sponsor nodes only between two that know them: %o', async (sponsors) => {
+    const t = await pair({ offered: true, reads: true, sponsors })
+    await expect.poll(() => t.received.length).toBeGreaterThan(0)
+    await expect.poll(() => t.prefers.length).toBeGreaterThan(0)
+    await new Promise((done) => setTimeout(done, 50))
+    const types = (messages: [string, unknown][]): string[] =>
+      messages.map(([, message]) => (message as { type: string }).type).sort()
+    const both = sponsors.host && sponsors.device
+    expect(types(t.received)).toEqual(
+      both ? ['relay.regions', 'relay.sponsors'] : ['relay.regions'],
+    )
+    expect(types(t.prefers)).toEqual(
+      both ? ['relay.prefer', 'relay.prefer-sponsor'] : ['relay.prefer'],
+    )
   })
 
   it('names the feature only with a list, and sends the regions only to a device that reads them', async () => {
@@ -532,5 +602,107 @@ describe('the channel messages for regions', () => {
     expect(ids).not.toContain('comm-down')
     // Duplicate id upgraded to the connected RTT.
     expect(msg!.regions.find((r) => r.id === 'off-1')?.rtt).toBe(12)
+  })
+})
+
+describe('a device dialing a node someone shares', () => {
+  const sponsor = JSON.parse(Buffer.from(SPONSORS.payload, 'base64url').toString()).regions[0] as {
+    id: string
+    url: string
+    pin: string
+  }
+  const NODE = sponsor.url
+
+  async function dialer() {
+    const t = await host()
+    const loaded = await RemoteRegions.load({
+      userDataPath: tempDir(),
+      main: MAIN,
+      app: 'desktop',
+      keys: { [nodes.key.id]: nodes.key.publicKey },
+      device: true,
+      accessToken: () => 'access-token',
+      relayToken: () => state.relayToken,
+      nodeTokens: () => ({
+        [sponsor.id]: { token: 'node-token', expiresAt: Date.now() + 60_000 },
+      }),
+      officialOnly: () => state.officialOnly,
+      relayOn: () => true,
+      plan: () => {},
+      hostChanged: () => {},
+      timesChanged: () => {},
+      log,
+    })
+    cleanups.push(() => loaded.stop())
+    expect(await (loaded as unknown as { sponsors: SponsorSource }).sponsors.take(SPONSORS)).toBe(
+      true,
+    )
+    // The main relay says for now that it takes access tokens alone.
+    ;(loaded as unknown as { features: string[] }).features = []
+    t.relays.accounts.set('node-token', 'account')
+    t.relays.accounts.set('access-token', 'account')
+    t.relay.setPlan([
+      { id: 'main', url: MAIN },
+      { id: sponsor.id, url: NODE, pin: sponsor.pin },
+    ])
+    await expect.poll(() => t.relays.relay(NODE).hosts.has(t.id)).toBe(true)
+    const client = new HostClient({
+      key: await generateKeyPair(),
+      hosts: await HostStore.load(tempDir(), log),
+      client: { kind: 'desktop', version: '1.0.0', platform: 'macOS 26.1' },
+      name: () => 'Laptop',
+      changed: () => {},
+      pairing: () => {},
+      log,
+      relay: {
+        main: MAIN,
+        token: () => state.relayToken ?? 'access-token',
+        tokenFor: (url) => loaded.tokenFor(url),
+        openSocket: t.relays.openSocket,
+        fetchJson: t.relays.fetchJson,
+        regions: loaded,
+      },
+    })
+    cleanups.push(() => client.stop())
+    const route = (...urls: string[]) =>
+      client.relayVia(
+        t.id,
+        'relay-token',
+        urls.map((url) => ({ url, token: 'relay-token', own: false })),
+      )
+    const dialed = () =>
+      t.relays.relay(NODE).sockets.filter((socket) => socket.url.endsWith('/connect'))
+    return { ...t, client, loaded, route, dialed }
+  }
+  const state = { relayToken: 'relay-token' as string | null, officialOnly: false }
+  afterEach(() => Object.assign(state, { relayToken: 'relay-token', officialOnly: false }))
+
+  it('is not dialed once the relay token went between choosing the path and taking it', async () => {
+    const t = await dialer()
+    const route = t.route(NODE)
+    state.relayToken = null
+    await expect(route(new AbortController().signal)).rejects.toThrow()
+    expect(t.dialed()).toHaveLength(0)
+    expect(t.loaded.tokenFor(NODE)).toBeNull()
+  })
+
+  it('is left for another when official nodes only is turned on while it is dialed', async () => {
+    const t = await dialer()
+    const joining = t.route(NODE, MAIN)(new AbortController().signal)
+    expect(t.dialed()).toHaveLength(1)
+    state.officialOnly = true
+    expect((await joining).relay).toBe(MAIN)
+    expect(t.dialed().every((socket) => socket.readyState === 3)).toBe(true)
+  })
+
+  it('ends during its handshake when official nodes only is turned on', async () => {
+    const t = await dialer()
+    const { transport, relay } = await t.route(NODE)(new AbortController().signal)
+    expect(relay).toBe(NODE)
+    let closed = false
+    transport.onClose(() => (closed = true))
+    state.officialOnly = true
+    t.client.leaveRelays(({ url }) => t.loaded.isSponsor(url))
+    await expect.poll(() => closed).toBe(true)
   })
 })

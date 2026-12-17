@@ -14,6 +14,7 @@ import {
   type RefObject,
 } from 'react'
 import {
+  Alert02Icon,
   Comment01Icon,
   Globe02Icon,
   LockPasswordIcon,
@@ -64,8 +65,17 @@ const ShareButton = lazy(() => import('./share-popover').then((m) => ({ default:
  */
 export type CardForm = 'tile' | 'created' | 'updated' | 'deleted'
 
-/** Who can open its published page besides the user: anyone with its code, or anyone. */
-type Access = 'code' | 'public'
+/**
+ * Who can open its published page besides the user: anyone with its code, or anyone; or that the
+ * service took the page down.
+ */
+type Access = 'code' | 'public' | 'takenDown'
+
+const ACCESS_ICONS = {
+  code: LockPasswordIcon,
+  public: Globe02Icon,
+  takenDown: Alert02Icon,
+} as const
 
 const FAILED: Thumbnail = { state: 'failed' }
 
@@ -144,6 +154,7 @@ export const ArtifactCard = memo(function ArtifactCard({
   }
 }) {
   const { t } = useTranslation('artifacts')
+  const { t: yuyu } = useTranslation('yuyu')
   const card = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const more = useRef<HTMLButtonElement>(null)
@@ -435,9 +446,13 @@ export const ArtifactCard = memo(function ArtifactCard({
                   <span
                     className="k-art__shared"
                     role="img"
-                    aria-label={t(`card.access.${access}`)}
+                    aria-label={
+                      access === 'takenDown'
+                        ? yuyu('sharing.takenDown')
+                        : t(`card.access.${access}`)
+                    }
                   >
-                    <Icon icon={access === 'public' ? Globe02Icon : LockPasswordIcon} size={12} />
+                    <Icon icon={ACCESS_ICONS[access]} size={12} />
                   </span>
                 )}
                 {!!replies && (
@@ -480,9 +495,13 @@ export const ArtifactCard = memo(function ArtifactCard({
                   <span
                     className="k-art__shared"
                     role="img"
-                    aria-label={t(`card.access.${access}`)}
+                    aria-label={
+                      access === 'takenDown'
+                        ? yuyu('sharing.takenDown')
+                        : t(`card.access.${access}`)
+                    }
                   >
-                    <Icon icon={access === 'public' ? Globe02Icon : LockPasswordIcon} size={12} />
+                    <Icon icon={ACCESS_ICONS[access]} size={12} />
                   </span>
                 )}
               </>
@@ -754,13 +773,18 @@ function useAccess(id: string): Access | null {
     const pages = s.status?.published
     if (!pages || pages.length === 0) return null
     let hasCode = false
+    let takenDown = false
     for (let i = 0; i < pages.length; i++) {
       const page = pages[i]!
       if (page.id !== id) continue
+      if (page.takenDown) {
+        takenDown = true
+        continue
+      }
       if (page.access === 'public') return 'public'
       if (page.access === 'code') hasCode = true
     }
-    return hasCode ? 'code' : null
+    return hasCode ? 'code' : takenDown ? 'takenDown' : null
   })
 }
 
