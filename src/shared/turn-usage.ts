@@ -21,6 +21,14 @@ export interface TurnModelUsage {
   cacheWrite: number
   /** USD cost for this model at API prices, or null when the model has no known price. */
   costUsd: number | null
+  /** The cost at a provider's own price in another currency; `costUsd` is then null. */
+  otherCost?: Money
+}
+
+/** An amount in one currency; amounts in different currencies are never added. */
+export interface Money {
+  currency: string
+  amount: number
 }
 
 /** Aggregated per-model token and cost details for a completed turn. */
@@ -32,6 +40,10 @@ export interface TurnUsage {
    * When some models are priced and others are not, this sums the priced models and `partialCost` is true.
    */
   costUsd: number | null
+  /** Totals in currencies other than dollars, from providers' own prices. */
+  otherCosts?: Money[]
+  /** Set when a model was billed at its provider's own price. */
+  custom?: true
   /** Set when some models in the turn were priced while at least one model had no known price. */
   partialCost?: true
   /**
@@ -47,6 +59,12 @@ function isNonNegativeFinite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
 
+function isMoney(value: unknown): value is Money {
+  if (typeof value !== 'object' || value === null) return false
+  const raw = value as Record<string, unknown>
+  return typeof raw.currency === 'string' && isNonNegativeFinite(raw.amount)
+}
+
 /** Validates a single per-model usage item from stored or wire data. */
 export function isTurnModelUsage(value: unknown): value is TurnModelUsage {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
@@ -58,7 +76,8 @@ export function isTurnModelUsage(value: unknown): value is TurnModelUsage {
     (raw.reasoning === undefined || isNonNegativeFinite(raw.reasoning)) &&
     isNonNegativeFinite(raw.cacheRead) &&
     isNonNegativeFinite(raw.cacheWrite) &&
-    (raw.costUsd === null || isNonNegativeFinite(raw.costUsd))
+    (raw.costUsd === null || isNonNegativeFinite(raw.costUsd)) &&
+    (raw.otherCost === undefined || isMoney(raw.otherCost))
   )
 }
 
@@ -69,6 +88,13 @@ export function isTurnUsage(value: unknown): value is TurnUsage {
   if (!Array.isArray(raw.models) || raw.models.length === 0) return false
   if (!raw.models.every(isTurnModelUsage)) return false
   if (raw.costUsd !== null && !isNonNegativeFinite(raw.costUsd)) return false
+  if (
+    raw.otherCosts !== undefined &&
+    !(Array.isArray(raw.otherCosts) && raw.otherCosts.every(isMoney))
+  ) {
+    return false
+  }
+  if (raw.custom !== undefined && raw.custom !== true) return false
   if (raw.partialCost !== undefined && raw.partialCost !== true) return false
   if (raw.subscription !== undefined && typeof raw.subscription !== 'boolean') return false
   if (raw.pricesAsOf !== undefined && typeof raw.pricesAsOf !== 'string') return false
@@ -163,8 +189,27 @@ export function isSubscriptionAccount(
 
 /** 单轮估算费用的最小输入结构，同时兼容内存 `TurnUsage` 与数据库标量提取结果。 */
 export interface TurnCostSample {
-  costUsd: number | null
+  /** Null when unpriced; omitted by a sample that has other currencies only. */
+  costUsd?: number | null
   partialCost?: boolean
+  otherCosts?: readonly Money[]
+  custom?: boolean
+}
+
+/** A session cost's amounts, one per currency. */
+export function sessionCostAmounts(cost: SessionUsageCost): Money[] {
+  return [{ currency: cost.currency, amount: cost.amount }, ...(cost.others ?? [])]
+}
+
+/** A session cost as one more sample, to add a later turn to it. */
+export function sessionCostSample(cost: SessionUsageCost): TurnCostSample {
+  const amounts = sessionCostAmounts(cost)
+  return {
+    costUsd: amounts.find((item) => item.currency === 'USD')?.amount,
+    otherCosts: amounts.filter((item) => item.currency !== 'USD'),
+    partialCost: cost.partial,
+    custom: cost.custom,
+  }
 }
 
 /** 判断会话用量是否携带合法的 Token 统计（显式 0 视作已知）。 */
@@ -239,24 +284,37 @@ export function stripPlaceholderSessionCost(
 export function estimateSessionCostFromTurns(
   turns: Iterable<TurnCostSample>,
 ): SessionUsageCost | null {
-  let totalUsd = 0
-  let pricedTurns = 0
+  const totals = new Map<string, number>()
   let hasUnpriced = false
+  let custom = false
   for (const turn of turns) {
-    if (typeof turn.costUsd === 'number' && Number.isFinite(turn.costUsd) && turn.costUsd >= 0) {
-      totalUsd += turn.costUsd
-      pricedTurns++
-      if (turn.partialCost === true) hasUnpriced = true
-    } else if (turn.costUsd === null) {
-      hasUnpriced = true
+    const amounts = [...(turn.otherCosts ?? [])]
+    if (isNonNegativeFinite(turn.costUsd)) {
+      amounts.push({ currency: 'USD', amount: turn.costUsd })
     }
+    if (amounts.length === 0) {
+      if (turn.costUsd === null) hasUnpriced = true
+      continue
+    }
+    for (const { currency, amount } of amounts) {
+      totals.set(currency, (totals.get(currency) ?? 0) + amount)
+    }
+    if (turn.partialCost === true) hasUnpriced = true
+    if (turn.custom === true) custom = true
   }
-  if (pricedTurns === 0) return null
+  // Dollars go last: phones hide a cost that leads with another currency, so no part of it shows
+  // alone as the whole.
+  const [first, ...others] = [...totals]
+    .map(([currency, amount]) => ({ currency, amount }))
+    .sort((a, b) => -compareCurrencyAmounts(a, b))
+  if (!first) return null
   return {
-    amount: totalUsd,
-    currency: 'USD',
+    amount: first.amount,
+    currency: first.currency,
+    ...(others.length > 0 ? { others } : {}),
     source: 'estimated',
     ...(hasUnpriced ? { partial: true as const } : {}),
+    ...(custom ? { custom: true as const } : {}),
   }
 }
 
@@ -436,13 +494,15 @@ export function rollupSessionCosts(
     } else {
       reportedCount++
     }
-    const trimmed = cost.currency.trim()
-    const code = /^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : trimmed.toLowerCase()
-    const prev = byCurrency.get(code)
-    byCurrency.set(code, {
-      amount: (prev?.amount ?? 0) + cost.amount,
-      estimated: (prev?.estimated ?? false) || estimated,
-    })
+    for (const { currency, amount } of sessionCostAmounts(cost)) {
+      const trimmed = currency.trim()
+      const code = /^[A-Za-z]{3}$/.test(trimmed) ? trimmed.toUpperCase() : trimmed.toLowerCase()
+      const prev = byCurrency.get(code)
+      byCurrency.set(code, {
+        amount: (prev?.amount ?? 0) + amount,
+        estimated: (prev?.estimated ?? false) || estimated,
+      })
+    }
   }
 
   const totals: CurrencyAmount[] = [...byCurrency.entries()]

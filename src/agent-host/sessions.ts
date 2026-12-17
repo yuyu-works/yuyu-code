@@ -862,6 +862,7 @@ import {
   hasReportedSessionCost,
   hasValidSessionCost,
   isPlaceholderSessionCost,
+  sessionCostSample,
   isSubscriptionAccount,
   resolveSessionUsageCost,
   type TurnCostSample,
@@ -873,6 +874,7 @@ import { markPageDigested } from './threads/digest'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
 import type { AntigravitySubagentUsageTarget } from './usage/antigravity-subagents'
 import { normalizeModel, priceFor, type UsageRow } from './usage/model'
+import type { ModelPrice, ProviderModel } from '@shared/providers'
 import { buildTurnUsage, recordRows } from './usage/record'
 
 /** Harnesses that keep one full CLI process per live session and share the idle process budget. */
@@ -1319,6 +1321,8 @@ export interface SessionManagerDeps {
   events: SessionEvents
   /** Agent-scoped model provider manager (direct upstream or local protocol conversion). */
   agentProviders?: AgentProviderManager
+  /** A provider's models with its own prices, which turns are billed at. */
+  providerModels?: (providerId: string) => readonly ProviderModel[]
   /** On-demand local protocol conversion sidecar supervisor. */
   protocolBridge?: ProtocolBridgeSupervisor
   /** Each agent's options for New session, kept from its new sessions and the user's choices. */
@@ -5473,6 +5477,15 @@ export class SessionManager {
           if (nextTurnCache) {
             patch = { ...patch, changes: { ...patch.changes, turnCache: nextTurnCache } }
           }
+        }
+      }
+      if (patch.op === 'session.update' && patch.changes.usage) {
+        // At a provider's own price the agent's figure is a guess from its own list: the cost
+        // stays what the turns add up to.
+        const { usage } = patch.changes
+        const previous = live.thread.session.usage?.cost ?? null
+        if (!usage.cost?.custom && (previous?.custom || this.modelPriceOf(live)?.(''))) {
+          patch = { ...patch, changes: { ...patch.changes, usage: { ...usage, cost: previous } } }
         }
       }
       if (patch.op === 'thread.reset') {
@@ -32149,6 +32162,31 @@ export class SessionManager {
     if (patches.length > 0) this.emit(live, patches)
   }
 
+  /** Looks up the session's provider prices by model; '' stands for the selected model. */
+  private modelPriceOf(live: Live): ((model: string) => ModelPrice | null) | undefined {
+    const ref = live.record.provider
+    if (!ref) return undefined
+    const models = this.deps.providerModels?.(ref.providerId)
+    if (!models) return undefined
+    return (name) => {
+      const wanted = name || normalizeModel(ref.model)
+      return models.find((model) => normalizeModel(model.id) === wanted)?.price ?? null
+    }
+  }
+
+  /** The session's cost once `turn` is added, when provider prices are part of it. */
+  private costAfterTurn(live: Live, turn: TurnUsage | null): SessionUsageCost | null {
+    const cost = live.thread.session.usage?.cost ?? null
+    if (!turn || !(turn.custom || cost?.custom)) return cost
+    const before = cost?.custom
+      ? [sessionCostSample(cost)]
+      : live.thread.order.flatMap((id) => {
+          const entry = live.thread.byId[id]
+          return entry?.kind === 'turn_end' && entry.usage ? [entry.usage] : []
+        })
+    return estimateSessionCostFromTurns([...before, turn])
+  }
+
   /** Settles the turn; returns its `turn_end` entry's id when one is appended. */
   private finishTurn(
     live: Live,
@@ -33116,7 +33154,11 @@ export class SessionManager {
       models,
       model: usageModel,
     })
-    const turnUsage = buildTurnUsage(previewRows, { subscription })
+    const turnUsage = buildTurnUsage(previewRows, {
+      subscription,
+      priceOf: this.modelPriceOf(live),
+    })
+    const sessionCost = this.costAfterTurn(live, turnUsage)
     const turnEntryId = this.finishTurn(live, turn, stopReason, turnUsage)
     const waitingTurnEndId = !turnEntryId ? turn.waitingTurnEndId : null
     if (waitingTurnEndId && turnUsage && live.thread.byId[waitingTurnEndId]?.kind === 'turn_end') {
@@ -33142,7 +33184,7 @@ export class SessionManager {
       changes.usage = {
         used: usage?.used ?? 0,
         size: usage?.size ?? 0,
-        cost: usage?.cost ?? null,
+        cost: sessionCost,
         tokens: addTokenTotals(usage?.tokens ?? null, turnTokens),
         ...(cache ? { cache } : {}),
         ...(pending ? { pending: true } : {}),

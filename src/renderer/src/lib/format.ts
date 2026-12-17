@@ -393,6 +393,18 @@ export function exactTurnCost(amount: number): string {
   return format().usdCents.format(amount)
 }
 
+/** A single turn's cost in any currency, as precise as `turnCost` and `exactTurnCost`. */
+export function turnMoney(amount: number, currency: string, exact = false): string {
+  if (currency === 'USD') return exact ? exactTurnCost(amount) : turnCost(amount)
+  if (!isIsoCurrencyCode(currency)) return money(amount, currency)
+  const digits = exact || (amount > 0 && amount < 0.01) ? 6 : amount < 1 ? 4 : 2
+  return new Intl.NumberFormat(currentLocale(), {
+    style: 'currency',
+    currency,
+    maximumFractionDigits: digits,
+  }).format(amount)
+}
+
 /** A rate or a time, whole from 10 up and to a tenth below: "82", "7.8". */
 export function measure(n: number): string {
   return (n >= 10 ? format().integer : format().tenths).format(n)
