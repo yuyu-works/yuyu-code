@@ -788,3 +788,96 @@ func TestGoldenCodexResponsesToAnthropic(t *testing.T) {
 		t.Fatalf("translated Responses SSE missing expected output: %s", string(body))
 	}
 }
+
+// A stream the upstream closes halfway must not reach the client as a finished reply, while one
+// that only leaves out [DONE] still ends normally.
+func TestStreamEndWithoutDone(t *testing.T) {
+	const (
+		chatText      = `{"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"partial"},"finish_reason":null}]}`
+		chatEmpty     = `{"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[{"index":0,"delta":{"content":" reply"},"finish_reason":""}]}`
+		chatTool      = `{"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Read","arguments":"{\"path\":\"a\"}"}}]},"finish_reason":null}]}`
+		chatFinish    = `{"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`
+		chatUsage     = `{"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`
+		geminiText    = `{"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]},"index":0}],"modelVersion":"m"}`
+		geminiFinish  = `{"candidates":[{"content":{"role":"model","parts":[{"text":" reply"}]},"finishReason":"STOP","index":0}],"modelVersion":"m"}`
+		geminiBlocked = `{"promptFeedback":{"blockReason":"SAFETY"},"modelVersion":"m"}`
+	)
+	agents := []struct {
+		protocol, path, body string
+		// What ends a reply normally in the agent's protocol.
+		end string
+	}{
+		{"claude", "/v1/messages", `{"model":"m","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`, "message_stop"},
+		{"openai-response", "/v1/responses", `{"model":"m","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}`, "response.completed"},
+		{"openai", "/v1/chat/completions", `{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`, `"finish_reason":"stop"`},
+		{"gemini", "/v1beta/models/m:streamGenerateContent?alt=sse", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, `"finishReason":"STOP"`},
+	}
+	streams := []struct {
+		name, upstream string
+		frames         []string
+		truncated      bool
+	}{
+		{"chat cut in text", "openai", []string{chatText, chatEmpty}, true},
+		{"chat cut in a tool call", "openai", []string{chatText, chatTool}, true},
+		{"chat cut before any frame", "openai", nil, true},
+		{"chat finished", "openai", []string{chatText, chatFinish}, false},
+		{"chat finished with usage", "openai", []string{chatText, chatFinish, chatUsage}, false},
+		{"gemini cut in text", "gemini", []string{geminiText}, true},
+		{"gemini finished", "gemini", []string{geminiText, geminiFinish}, false},
+		{"gemini prompt blocked", "gemini", []string{geminiBlocked}, false},
+	}
+
+	for _, stream := range streams {
+		for _, agent := range agents {
+			if agent.protocol == stream.upstream {
+				continue
+			}
+			t.Run(stream.name+" to "+agent.protocol, func(t *testing.T) {
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					for _, frame := range stream.frames {
+						_, _ = w.Write([]byte("data: " + frame + "\n\n"))
+					}
+				}))
+				defer upstream.Close()
+
+				store := newLeaseStore()
+				transports := newTransportPool()
+				defer transports.CloseIdleConnections()
+				var events bytes.Buffer
+				srv := httptest.NewServer(newBridgeServer(store, transports, newControlWriter(&events)))
+				defer srv.Close()
+				store.Set(Lease{
+					Token:            "lease",
+					UpstreamURL:      upstream.URL + "/v1",
+					AgentProtocol:    agent.protocol,
+					UpstreamProtocol: stream.upstream,
+					AuthKind:         "bearer",
+					APIKey:           "key",
+				})
+
+				req, _ := http.NewRequest(http.MethodPost, srv.URL+agent.path, strings.NewReader(agent.body))
+				req.Header.Set("Authorization", "Bearer lease")
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatalf("request: %v", err)
+				}
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				text := string(body)
+
+				// A blocked prompt converts to no Chat event and fails for that reason, not as a cut.
+				failed := strings.Contains(text, `"error":{`) && strings.Contains(text, "before the reply finished")
+				if failed != stream.truncated {
+					t.Fatalf("truncation error: got %v, want %v:\n%s", failed, stream.truncated, text)
+				}
+				if stream.truncated && strings.Contains(text, agent.end) {
+					t.Fatalf("truncated stream ended normally with %s:\n%s", agent.end, text)
+				}
+				if !stream.truncated && len(stream.frames) > 1 && !strings.Contains(text, agent.end) {
+					t.Fatalf("finished stream misses %s:\n%s", agent.end, text)
+				}
+			})
+		}
+	}
+}
