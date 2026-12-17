@@ -32,6 +32,8 @@ pnpm build:store
 
 `build:release` outputs `dist-release/yuyu-code-browser-connector-<version>-chrome.zip` and `-edge.zip` for loading unpacked, with the development key. `build:store` outputs `dist-store/yuyu-code-browser-connector-<version>-store.zip` without the development `"key"` field.
 
+`pnpm release:manifest` then writes `dist-release/latest.json` and `SHA256SUMS` from those zips and [release-notes.md](./release-notes.md). The desktop app reads `latest.json` from the download service to offer unpacked installs the update, so rewrite the notes with each version.
+
 ## Community & Support
 
 - **Issues & feedback**: Open an issue in [yuyu-works/yuyu-code](https://github.com/yuyu-works/yuyu-code/issues/new).
