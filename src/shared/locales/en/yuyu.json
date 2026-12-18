@@ -337,6 +337,8 @@
       "asked": "Asked to quit, still open. It may be waiting for you",
       "refused": "It cannot be stopped now",
       "failed": "Could not stop it"
-    }
+    },
+    "simulator": "{{name}} simulator",
+    "simulatorNote": "This shuts it down. Its apps and data stay."
   }
 }

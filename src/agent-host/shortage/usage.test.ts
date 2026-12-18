@@ -4,6 +4,7 @@ import {
   isLinuxSystem,
   isMacSystem,
   listUsage,
+  macProgram,
   parseMacPs,
   parseMacUsage,
   parseProcStat,
@@ -41,6 +42,15 @@ describe('macOS', () => {
     expect([...usage]).toEqual([
       [42, { memory: 6_400_000_000, written: 123_456, responsible: 7, exe: '/opt/x/y' }],
     ])
+  })
+
+  it('finds the app of a Chrome that runs from a copy of itself', () => {
+    const args = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --flag'
+    const copy =
+      '/private/var/folders/x/code_sign_clone/y/Google Chrome.app.bundle/Contents/MacOS/C'
+    expect(macProgram(copy, args)).toBe(args)
+    expect(macProgram('/usr/local/bin/node', 'node x.js')).toBe('/usr/local/bin/node')
+    expect(macProgram(null, 'node x.js')).toBeNull()
   })
 
   it('takes the system’s services for the system, and Safari for an app', () => {

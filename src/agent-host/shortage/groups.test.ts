@@ -80,6 +80,28 @@ describe('rows of the notice', () => {
     expect(chrome?.roots.map(({ pid }) => pid)).toEqual([200])
   })
 
+  it('asks an app to quit though it was opened from a terminal', () => {
+    const groups = group([
+      row(210, MAIN.pid, 'zsh', { argv: ['-zsh'] }),
+      row(211, 210, 'chrome', { exe: `${CHROME}/MacOS/Google Chrome` }),
+    ])
+    expect(holding(groups, 211)).toMatchObject({ kind: 'app', stop: 'confirm' })
+  })
+
+  it('keeps each simulated device, with all it runs, in a row of its own', () => {
+    const device = (id: string): string => `/Users/me/Library/Developer/CoreSimulator/Devices/${id}`
+    const one = device('B6F416E2-78D4-4A8F-A4E5-28BF30AC8335')
+    const two = device('DA626C17-0C2A-43EC-99D2-83FAC7E4B31E')
+    const groups = group([
+      row(220, 1, `launchd_sim ${one}/data/var/run/launchd_bootstrap.plist`),
+      row(221, 220, '/Library/Developer/CoreSimulator/Runtimes/SpringBoard'),
+      row(222, 1, `launchd_sim ${two}/data/var/run/launchd_bootstrap.plist`),
+    ])
+    expect(holding(groups, 220)).toMatchObject({ kind: 'simulator', stop: 'confirm', device: one })
+    expect(pidsOf(holding(groups, 220))).toEqual([220, 221])
+    expect(pidsOf(holding(groups, 222))).toEqual([222])
+  })
+
   it('tells an agent from each command it runs', () => {
     const agent = row(300, HOST.pid, 'claude')
     const groups = group(

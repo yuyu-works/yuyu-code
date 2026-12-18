@@ -125,6 +125,16 @@ const MAC_SYSTEM = /^\/(?:System|usr\/libexec|usr\/sbin|sbin|Library\/Apple)\//
 /** A part of macOS, its own apps such as Safari and Mail apart. */
 export const isMacSystem = (exe: string): boolean => MAC_SYSTEM.test(exe) && !MAC_APPS.test(exe)
 
+// Chromium browsers run a copy of their program kept outside the app, so an update can replace the
+// app meanwhile; their command still names the app.
+const MAC_CLONE = /\/code_sign_clone\//
+
+/** The program's file: what libproc says, or what its command begins with. */
+export function macProgram(file: string | null, args: string): string | null {
+  const named = args.startsWith('/') ? args : null
+  return file !== null && !(named && MAC_CLONE.test(file)) ? file : named
+}
+
 async function listMac(run: typeof runTool): Promise<UsageRow[]> {
   const text = await run(
     '/bin/ps',
@@ -144,7 +154,7 @@ async function listMac(run: typeof runTool): Promise<UsageRow[]> {
   return rows.map(({ uid: owner, rss, args, ...row }) => {
     const figures = usage.get(row.pid)
     const argv = args.split(/\s+/).filter(Boolean)
-    const exe = figures?.exe ?? (args.startsWith('/') ? args : null)
+    const exe = macProgram(figures?.exe ?? null, args)
     return {
       ...row,
       own: owner === uid,

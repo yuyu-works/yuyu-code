@@ -13277,7 +13277,7 @@ export class AgentManager {
 
   /** The processes that run, with the sessions that end with each. */
   servingProcesses(): ServingProcess[] {
-    return this.processes().flatMap((process) => {
+    return this.processes().flatMap((process): ServingProcess[] => {
       const slot = this.slots.get(process.agentId)
       if (!slot) return []
       const { launched } = slot

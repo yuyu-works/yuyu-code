@@ -9,6 +9,7 @@ import {
   Cancel01Icon,
   CheckmarkCircle02Icon,
 } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { HostShortage, ShortageProcess, ShortageStopResult } from '@shared/yuyu/host-shortage'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -91,7 +92,10 @@ export const ShortageBar = memo(function ShortageBar({
             <>
               <i aria-hidden>·</i>
               <span className="ks-row__sub">
-                {t('shortage.largest', { name: largest.name, size: memoryBytes(largest.memory) })}
+                {t('shortage.largest', {
+                  name: nameOf(largest, t),
+                  size: memoryBytes(largest.memory),
+                })}
               </span>
             </>
           )}
@@ -225,14 +229,20 @@ function ShortageRow({
   onStop(process: ShortageProcess): void
 }) {
   const { t } = useTranslation(['yuyu', 'common'])
-  const { id, name } = process
+  const { id } = process
+  const name = nameOf(process, t)
   const asks = process.stop === 'confirm'
   const word = process.kind === 'app' ? t('shortage.quit') : t('shortage.stop')
 
   if (state === 'confirming') {
     const ask =
       process.kind === 'app' ? t('shortage.quitAsk', { name }) : t('shortage.stopAsk', { name })
-    const note = process.kind === 'app' ? t('shortage.quitNote') : t('shortage.stopNote')
+    const note =
+      process.kind === 'app'
+        ? t('shortage.quitNote')
+        : process.kind === 'simulator'
+          ? t('shortage.simulatorNote')
+          : t('shortage.stopNote')
     return (
       <div role="listitem" className="ks-row" data-tone="amber">
         <span className="ks-row__mark" aria-hidden>
@@ -332,11 +342,15 @@ function ShortageRow({
   )
 }
 
+type Translate = ReturnType<typeof useTranslation<['yuyu', 'common']>>['t']
+
+/** A simulated device is named as one, or it reads like the phone itself. */
+function nameOf({ kind, name }: ShortageProcess, t: TFunction<'yuyu'>): string {
+  return kind === 'simulator' ? t('shortage.simulator', { name }) : name
+}
+
 /** Whose it is, and what stopping it does, or why it cannot be stopped here. */
-function detail(
-  { kind, stop, session, count }: ShortageProcess,
-  t: ReturnType<typeof useTranslation<['yuyu', 'common']>>['t'],
-): string {
+function detail({ kind, stop, session, count }: ShortageProcess, t: Translate): string {
   const parts: string[] = []
   if (session) {
     const title = session.title ?? t('shortage.untitled')

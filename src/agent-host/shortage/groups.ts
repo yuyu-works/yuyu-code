@@ -32,6 +32,8 @@ export interface ProcessGroup {
   stop: ShortageStop
   /** macOS: the app's bundle, which is asked to quit. */
   bundle?: string
+  /** macOS: the folder of the simulated device, named by the id it is shut down by. */
+  device?: string
   /** The agent this is, or the one whose command it is. */
   agent?: ServingProcess
 }
@@ -79,10 +81,16 @@ export function shellUse(argv: readonly string[]): 'prompt' | 'command' | null {
   return 'prompt'
 }
 
+/** The first process of a simulated device, which names the device's folder. */
+const SIMULATOR = /^(\/.*\/CoreSimulator\/Devices\/[0-9A-F-]{36})\//
+
 const BUNDLE = /^(\/.*?\.app)\/Contents\//
 
 /** The outermost app a macOS program belongs to, so a helper counts with its app. */
 export const bundleOf = (exe: string | null): string | null => BUNDLE.exec(exe ?? '')?.[1] ?? null
+
+const simulatorOf = ({ argv }: UsageRow): string | null =>
+  programOf(argv[0]) === 'launchd_sim' ? (SIMULATOR.exec(argv[1] ?? '')?.[1] ?? null) : null
 
 export function groupProcesses(rows: readonly UsageRow[], context: GroupContext): ProcessGroup[] {
   const { platform } = context
@@ -140,6 +148,15 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
   const root = (row: UsageRow): ProcessGroup => {
     const bundle = platform === 'darwin' ? bundleOf(row.exe) : null
     if (bundle !== null && bundle === appBundle) return selfGroup()
+    const device = simulatorOf(row)
+    if (device !== null) {
+      return start(`simulator:${device}`, () => ({
+        kind: 'simulator',
+        name: 'Simulator',
+        stop: 'confirm',
+        device,
+      }))
+    }
     if (row.system) {
       return start(`system:${nameOf(row)}`, () => ({
         kind: 'system',
@@ -192,18 +209,22 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
       return start(`shell:${row.pid}`, () => ({ kind: 'shell', name: nameOf(row), stop: null }))
     }
     if (parent && shellUse(parent.argv) === 'prompt') {
-      return command(row, ours(place(parent)))
+      // An app opened from a terminal is still asked to quit, since it may hold unsaved work.
+      const opened = platform === 'darwin' && bundleOf(row.exe) !== null
+      return opened ? root(row) : command(row, ours(place(parent)))
     }
     const above = place(parent)
     if (above?.kind === 'agent' && shellUse(row.argv) === 'command' && !throughRunner(row)) {
       return command(row, true, above.agent)
     }
     const starts =
+      simulatorOf(row) !== null ||
       !above ||
       above.kind === 'shell' ||
       (above.kind === 'system' && !row.system) ||
       parent?.own === false
     if (!starts) return above
+    if (simulatorOf(row) !== null) return root(row)
     // macOS starts an app's services itself, and a program whose parent ended has none left; the
     // app it holds responsible says whose both are.
     const responsible =
