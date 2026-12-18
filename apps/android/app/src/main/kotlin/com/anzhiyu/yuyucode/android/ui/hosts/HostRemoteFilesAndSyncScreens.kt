@@ -56,6 +56,7 @@ import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.system.ApkInstaller
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -341,7 +342,15 @@ internal fun HostFileBrowserScreen(
                                                                 expectedSize = entry.size,
                                                                 expectedMtimeMs = entry.mtimeMs,
                                                             )
-                                                            shareOrOpenExportedFile(context, file, mime, preferOpen = true)
+                                                            if (ApkInstaller.isApkFile(file.name, mime)) {
+                                                                app.apkInstaller.presentDownloadedApk(
+                                                                    file = file,
+                                                                    displayName = entry.name,
+                                                                    mimeType = mime,
+                                                                )
+                                                            } else {
+                                                                shareOrOpenExportedFile(context, file, mime, preferOpen = true)
+                                                            }
                                                         }
                                                     }
                                                 }.onFailure { error = it.message }
@@ -353,7 +362,11 @@ internal fun HostFileBrowserScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 YuyuIconView(
-                                    icon = if (entry.isDirectory) YuyuIcon.Folder else YuyuIcon.File,
+                                    icon = when {
+                                        entry.isDirectory -> YuyuIcon.Folder
+                                        ApkInstaller.isApkFile(entry.name) -> YuyuIcon.Package
+                                        else -> YuyuIcon.File
+                                    },
                                     size = 18.dp,
                                     tint = if (entry.isDirectory) colors.primaryInk else colors.ink3,
                                 )
@@ -396,7 +409,15 @@ internal fun HostFileBrowserScreen(
                                                             expectedSize = entry.size,
                                                             expectedMtimeMs = entry.mtimeMs,
                                                         )
-                                                        shareOrOpenExportedFile(context, file, mime, preferOpen = false)
+                                                        if (ApkInstaller.isApkFile(file.name, mime)) {
+                                                            app.apkInstaller.presentDownloadedApk(
+                                                                file = file,
+                                                                displayName = entry.name,
+                                                                mimeType = mime,
+                                                            )
+                                                        } else {
+                                                            shareOrOpenExportedFile(context, file, mime, preferOpen = false)
+                                                        }
                                                     }
                                                 }.onFailure { error = it.message }
                                                 busy = false

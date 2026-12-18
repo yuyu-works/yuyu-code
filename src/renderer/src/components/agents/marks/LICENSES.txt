@@ -40,6 +40,7 @@ license applies to the registry, independently of each agent's license.
   [grok] Grok Build                             grok-build/icon.svg
   [junie] Junie                                 junie/icon.svg
   [kilo] Kilo                                   kilo/icon.svg
+  [kiro] Kiro CLI                               kiro/icon.svg
   [mistral-vibe] Mistral Vibe                   mistral-vibe/icon.svg
   [poolside] Poolside                           poolside/icon.svg
   [stakpak] Stakpak                             stakpak/icon.svg
@@ -99,7 +100,7 @@ license applies to the registry, independently of each agent's license.
 MIT
 ---
 
-[codebuddy] CodeBuddy and [codex] Codex
+[codebuddy] CodeBuddy, [codex] Codex and [trae] TRAE
   https://github.com/lobehub/lobe-icons (@lobehub/icons)
   Copyright (c) 2023 LobeHub
 

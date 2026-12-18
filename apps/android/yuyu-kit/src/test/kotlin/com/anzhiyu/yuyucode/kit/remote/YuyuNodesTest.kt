@@ -215,10 +215,14 @@ class YuyuNodesTest {
         val sponsor = service.snapshot().regions.first { it.isSponsor }.origin
         val endpoints = listOf(RelayEndpoint(origin = main), RelayEndpoint(origin = sponsor))
         assertEquals(listOf(main, sponsor), service.authorized(endpoints).map { it.origin })
-        // The main relay takes access tokens alone from now on.
+        // The main relay takes access tokens alone from now on. It is asked beside the exchange, so
+        // a call may still get a relay token before its answer is in.
         cloud.features = "\"regions\""
         cloud.clock.addAndGet(86_400_000L)
-        assertEquals("access", service.token())
+        while (service.token() != "access") {
+            cloud.clock.addAndGet(3_600_000L)
+            delay(10)
+        }
         assertEquals(listOf(main), service.authorized(endpoints).map { it.origin })
     }
 

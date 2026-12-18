@@ -30,6 +30,7 @@ import androidx.fragment.app.FragmentActivity
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.system.AppLockController
 import com.anzhiyu.yuyucode.android.system.AppShortcutsController
+import com.anzhiyu.yuyucode.android.system.AppUpdateDownloadService
 import com.anzhiyu.yuyucode.android.system.YuyuLockCoverScreen
 import com.anzhiyu.yuyucode.android.system.YuyuNotificationManager
 import com.anzhiyu.yuyucode.android.system.LiveUpdatesController
@@ -221,6 +222,11 @@ class MainActivity : AppCompatActivity() {
         }
         if (intent.getBooleanExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, false)) {
             appModel.navigateTo(AppRoute.Overview)
+            return
+        }
+        if (intent.getBooleanExtra(AppUpdateDownloadService.EXTRA_OPEN_APP_UPDATE, false)) {
+            val autoInstall = intent.getBooleanExtra(AppUpdateDownloadService.EXTRA_AUTO_INSTALL_UPDATE, false)
+            appModel.openAppUpdateFromNotification(autoLaunchInstaller = autoInstall)
             return
         }
         if (intent.getBooleanExtra(EXTRA_OPEN_NEW_SESSION, false)) {
