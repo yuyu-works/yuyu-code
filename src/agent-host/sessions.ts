@@ -416,6 +416,15 @@ import type {
   AgentProvidersChangeMeta,
   PreparedSessionProviderLaunch,
 } from './providers/manager'
+import { providerFailureOf } from './providers/turn-failure'
+import {
+  isFinalRefusal,
+  MAX_RETRY_WAIT_MS,
+  MAX_TURN_RETRIES,
+  retriedErrorLine,
+  retryReason,
+  waitTooLong,
+} from './providers/turn-retry'
 import { WORKFLOW_CARD_TOOLS, workflowToolOfCall, type WorkflowCardTool } from '@shared/mcp-call'
 import {
   attachSessionToPlanItems,
@@ -581,7 +590,7 @@ import type { McpTransports } from './marketplace/servers'
 import type { SessionSkill } from './marketplace/skill-tools'
 import { questionsResult } from './question-answers'
 import { HostError, invalidParams, notFound } from './errors'
-import { listOf, t, type HostKey } from './i18n'
+import { listOf, t, tYuyu, type HostKey } from './i18n'
 import type { CommandNeeds } from './commands/format'
 import type { CommandExpansion } from './commands/service'
 import { roleBlock } from './roles/format'
@@ -949,6 +958,8 @@ export interface SessionTimings {
    * running turn surfaces `modelWait` ("Waiting for model response"); 0 disables the silence timer.
    */
   modelWaitMs: number
+  /** yuyu: How long a turn stays silent after a rate limit whose wait its agent does not tell. */
+  limitSilenceMs: number
   /** Undo grace window before a decision answer is dispatched to the session. */
   decisionUndoGraceMs: number
   /** Bounded backoff delays (ms) for retrying a native Antigravity turn after evicting a poisoned process. */
@@ -1027,6 +1038,8 @@ export const SESSION_TIMINGS: SessionTimings = {
   runningHeartbeatMs: 30_000,
   botReportSilentStallMs: 300_000,
   modelWaitMs: 30_000,
+  // The longest wait between two tries, and as long again for the reply to start.
+  limitSilenceMs: 2 * MAX_RETRY_WAIT_MS,
   decisionUndoGraceMs: DECISION_UNDO_GRACE_MS,
   agyPoisonRetryBackoffMs: [2_000, 5_000],
 }
@@ -1658,6 +1671,10 @@ interface Turn {
   markerSuggestion: { text: string | null; status: MarkerSuggestStatus } | null
   /** Provider turn id reported when the turn finished (e.g. Codex turn id for `thread/sample`). */
   providerTurnId: string | null
+  /** yuyu: Why the host stopped the turn's agent from trying its request again: how the turn ends. */
+  gaveUp?: AgentRequestError
+  /** yuyu: When its agent first found the provider out of reach, until it answers again. */
+  offlineSince?: number
   /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
   cacheCheck: TurnCacheCheck
   /** Kettu-initiated automatic `/compact` turn triggered to recover from context overflow. */
@@ -31613,6 +31630,15 @@ export class SessionManager {
     effect: Extract<MapperEffect, { kind: 'modelRetry' }>,
   ): void {
     const turn = live.turn
+    // yuyu: a provider's refusal, a sixth try and a wait of minutes end the turn at once.
+    if (
+      live.record.provider &&
+      turn?.promptDispatched &&
+      !live.replaying &&
+      this.gaveUpRetrying(live, turn, effect)
+    ) {
+      return
+    }
     if (
       live.replaying ||
       !turn ||
@@ -31625,6 +31651,15 @@ export class SessionManager {
     }
     if (effect.observedAt !== undefined && effect.observedAt < turn.lastActivityAt - 2_000) {
       return
+    }
+    // yuyu: the next try writes its reply from the start, so the half of a cut one leaves.
+    const last = live.thread.byId[live.thread.order.at(-1) ?? '']
+    if (
+      live.record.provider &&
+      (last?.kind === 'agent' || last?.kind === 'thought') &&
+      last.streaming
+    ) {
+      this.emit(live, [{ op: 'thread.truncate', id: last.id }])
     }
     const prev = live.thread.session.modelWait ?? null
     const attempt =
@@ -31639,7 +31674,11 @@ export class SessionManager {
       effect.maxAttempts > 0
         ? effect.maxAttempts
         : undefined
-    const cleanedError = effect.error ? sanitizeModelRetryError(effect.error) : ''
+    // yuyu: over a provider, the reason is put in words.
+    const retryError = live.record.provider
+      ? retryReason({ message: effect.error ?? '', status: effect.status })
+      : effect.error
+    const cleanedError = retryError ? sanitizeModelRetryError(retryError) : ''
     const nextRetryAt =
       effect.nextRetryAt !== undefined &&
       Number.isFinite(effect.nextRetryAt) &&
@@ -31655,6 +31694,71 @@ export class SessionManager {
     }
     this.disarmModelWait(turn)
     this.setModelWait(live, next)
+    // yuyu: Codex waits for as long as a provider asks, which can be hours, and does not say so.
+    if (live.record.provider && effect.status === 429 && nextRetryAt === undefined) {
+      const waitMs = this.timings.limitSilenceMs
+      const since = turn.lastActivityAt
+      const timer = setTimeout(() => {
+        if (turn.modelWaitTimer !== timer) return
+        turn.modelWaitTimer = null
+        turn.modelWaitDueAt = 0
+        if (this.stopped || turn.ended || live.turn !== turn || turn.cancelRequested) return
+        if (turn.lastActivityAt !== since) return this.armModelWait(live, turn)
+        const minutes = Math.round(waitMs / 60_000)
+        this.giveUpRetrying(
+          live,
+          turn,
+          `${cleanedError} · ${tYuyu('turnRetry.silent', { minutes })}`,
+        )
+      }, waitMs)
+      timer.unref?.()
+      turn.modelWaitTimer = timer
+      turn.modelWaitDueAt = this.now() + waitMs
+    }
+  }
+
+  /**
+   * yuyu: Stops the turn as Stop does when its agent should not try its request again, and has it
+   * end with the provider's error. False when the agent may go on.
+   */
+  private gaveUpRetrying(
+    live: Live,
+    turn: Turn,
+    effect: Extract<MapperEffect, { kind: 'modelRetry' }>,
+  ): boolean {
+    if (turn.ended || turn.cancelRequested) return false
+    const error = { message: effect.error ?? '', status: effect.status }
+    const wait = effect.nextRetryAt === undefined ? 0 : effect.nextRetryAt - this.now()
+    const tooLong = wait > MAX_RETRY_WAIT_MS
+    // Codex waits for the network without end.
+    const first = !live.thread.session.modelWait?.attempt
+    turn.offlineSince =
+      providerFailureOf(error.message) !== 'offline'
+        ? undefined
+        : first
+          ? this.now()
+          : (turn.offlineSince ?? this.now())
+    const offlineFor = turn.offlineSince === undefined ? 0 : this.now() - turn.offlineSince
+    if (
+      !tooLong &&
+      !isFinalRefusal(error) &&
+      (effect.attempt ?? 0) <= MAX_TURN_RETRIES &&
+      offlineFor <= MAX_RETRY_WAIT_MS
+    ) {
+      return false
+    }
+    this.giveUpRetrying(live, turn, tooLong ? waitTooLong(error, wait) : retriedErrorLine(error))
+    return true
+  }
+
+  private giveUpRetrying(live: Live, turn: Turn, message: string): void {
+    turn.gaveUp = new AgentRequestError('agent_error', message)
+    void this.cancel(live.id).catch((failure: unknown) => {
+      this.deps.diagnostics.log(
+        'warn',
+        `Could not stop ${live.id} from retrying: ${(failure as Error).message}`,
+      )
+    })
   }
 
   /** 记录当前回合已产生真实流式输出、工具调用或交互审批活动，并立即解除静默超时监控。 */
@@ -33979,6 +34083,7 @@ export class SessionManager {
     tokens: TokenTotals | null,
     models: ModelTokens[] = [],
   ): void {
+    if (turn.gaveUp) return this.failTurn(live, turn, turn.gaveUp) // yuyu: not the user's stop
     // When `stop_session` cancelled this turn, preserve an explicit cancelled terminal state even
     // if the agent's prompt response raced and resolved with `end_turn`.
     if (turn.suppressReport) stopReason = 'cancelled'
@@ -34693,6 +34798,12 @@ export class SessionManager {
     error: unknown,
     options: { forceContextOverflow?: boolean; compactFailed?: boolean } = {},
   ): void {
+    // yuyu: the host stopped it over the provider's error, not the user.
+    if (turn.gaveUp) {
+      error = turn.gaveUp
+      turn.gaveUp = undefined
+      turn.cancelRequested = false
+    }
     const mapped = normalizeAgyTransientAuthError(live.record.agentId, error, agentError(error))
     const closed = mapped.code === 'agent_unavailable'
     const processExited =

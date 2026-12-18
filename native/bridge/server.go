@@ -311,6 +311,12 @@ func (s *bridgeServer) handleInference(w http.ResponseWriter, r *http.Request, l
 		if isConversionRelatedHTTPStatus(upResp.StatusCode) {
 			s.reportConversionError(lease, upResp.StatusCode, "upstream", detail)
 		}
+		// yuyu: the agent retries by itself, and waits for as long as the provider asks.
+		for _, name := range []string{"Retry-After", "Retry-After-Ms"} {
+			if value := upResp.Header.Get(name); value != "" {
+				w.Header().Set(name, value)
+			}
+		}
 		writeProtocolError(w, agentProtocol, upResp.StatusCode, errorTypeForStatus(upResp.StatusCode), detail)
 		return
 	}

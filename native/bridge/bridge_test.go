@@ -380,6 +380,7 @@ func TestConversionErrorReportingAndSecretRedaction(t *testing.T) {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = w.Write([]byte(`{"error":{"message":"Unsupported tool schema for sk-super-secret-value"}}`))
 		case "502":
+			w.Header().Set("Retry-After", "7")
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = w.Write([]byte(`{"error":{"message":"Upstream unavailable for sk-super-secret-value"}}`))
 		default:
@@ -438,6 +439,9 @@ func TestConversionErrorReportingAndSecretRedaction(t *testing.T) {
 		}
 		if strings.Contains(string(body), "sk-super-secret-value") {
 			t.Fatalf("%s: API key leaked into HTTP error response: %s", tc.token, string(body))
+		}
+		if got := resp.Header.Get("Retry-After"); tc.failHeader == "502" && got != "7" {
+			t.Fatalf("%s: want the provider's Retry-After, got %q", tc.token, got)
 		}
 	}
 

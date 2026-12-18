@@ -446,13 +446,16 @@ export class SessionMapper {
       }
       case 'session.retry.scheduled': {
         const { attempt, error } = data<'session.retry.scheduled'>()
-        addEntry(ctx, out, {
-          kind: 'notice',
-          id: ctx.nextId(),
-          severity: 'warning',
-          title: t('opencode.notice.retry', { attempt: attempt ?? 1 }),
-          ...(error?.message ? { description: error.message } : {}),
-        })
+        // yuyu: over a model provider the turn's status counts the tries and gives the reason.
+        if (!ctx.thread.session.provider) {
+          addEntry(ctx, out, {
+            kind: 'notice',
+            id: ctx.nextId(),
+            severity: 'warning',
+            title: t('opencode.notice.retry', { attempt: attempt ?? 1 }),
+            ...(error?.message ? { description: error.message } : {}),
+          })
+        }
         const cleaned = error?.message ? sanitizeModelRetryError(error.message) : ''
         out.effects.push({
           kind: 'modelRetry',

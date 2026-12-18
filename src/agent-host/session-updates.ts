@@ -145,6 +145,8 @@ export type MapperEffect =
       maxAttempts?: number
       /** Concise, sanitized description of the most recent failure or timeout. */
       error?: string
+      /** yuyu: The HTTP status the provider answered with, when the agent says it. */
+      status?: number
       /** Epoch ms when the next retry is scheduled, when reported by upstream backoff. */
       nextRetryAt?: number
       /** Epoch ms when the retry was logged/observed, used to drop stale async reads. */

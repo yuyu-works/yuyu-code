@@ -1831,8 +1831,8 @@
       "working": "Working"
     },
     "modelWait": {
-      "retrying": "Waiting for model response · retry {{attempt}}",
-      "retryingOf": "Waiting for model response · retry {{attempt}}/{{max}}",
+      "retrying": "Retrying · {{attempt}}",
+      "retryingOf": "Retrying {{attempt}}/{{max}}",
       "waitedPrefix": "idle ",
       "lastError": "Last error: {{error}}"
     },
