@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.remote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -566,12 +567,15 @@ class RelayColdStartAndReconnectFixTest {
                     maxBackoffMs = 80L,
                 ),
             )
-            val collector = launch(Dispatchers.Default) {
+            // Messages are not replayed: this listens before the channel starts, or it may miss a state.
+            val collector = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
                 channelA.messages.collect { if (it is ChannelMessage.State) seenStates.add(it.state) }
             }
             try {
                 channelA.start()
-                withTimeout(5_000L) { channelA.connectionState.first { it is ConnectionState.Online } }
+                withTimeout(5_000L) {
+                    while (seenStates.none { it is ConnectionState.Online }) delay(10L)
+                }
                 assertTrue(seenStates.any { it is ConnectionState.Reconnecting }, "Expected Reconnecting grace state, got $seenStates")
                 assertFalse(seenStates.any { it is ConnectionState.Failed }, "Transient initial failure within grace must not flash Failed: $seenStates")
             } finally {
