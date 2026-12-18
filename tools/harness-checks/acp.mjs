@@ -37,8 +37,11 @@ export async function acpHandshake(file, args, { version, ctx, env }) {
       answer?.protocolVersion === 1 || answer?.protocolVersion === 2,
       `initialize agreed on protocol ${brief(answer?.protocolVersion)}`,
     )
-    const reported =
-      answer?.protocolVersion === 2 ? answer.info?.version : answer.agentInfo?.version
+    // As in the app (src/agent-host/acp/negotiate.ts): a v1 agent may echo the requested version 2,
+    // yet describe itself in `agentCapabilities` and speak only v1.
+    const echoedV1 = answer.agentCapabilities != null && answer.capabilities == null
+    const speaksV2 = answer.protocolVersion === 2 && !echoedV1
+    const reported = speaksV2 ? answer.info?.version : answer.agentInfo?.version
     if (typeof reported === 'string') {
       // Muse Code reports its version without the release suffix, as 1.4.23 for 1.4.23-R8977.1.
       expect(
@@ -48,8 +51,7 @@ export async function acpHandshake(file, args, { version, ctx, env }) {
     }
 
     ctx.step = 'session'
-    const sessionParams =
-      answer.protocolVersion === 2 ? { cwd: ctx.work } : { cwd: ctx.work, mcpServers: [] }
+    const sessionParams = speaksV2 ? { cwd: ctx.work } : { cwd: ctx.work, mcpServers: [] }
     const session = await rpc.request('session/new', sessionParams)
     if (session.result) {
       expect(
