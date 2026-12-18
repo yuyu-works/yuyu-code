@@ -5,7 +5,7 @@
   "providers": {
     "sponsored": {
       "name": "显示赞助的服务商",
-      "description": "关掉后，添加服务商时不再列出赞助的服务商；已经添加的不受影响。",
+      "description": "关掉后，这里和添加服务商时都不再列出赞助的服务商；已经添加的不受影响。",
       "keywords": "赞助 赞助商 合作伙伴 推广 广告 隐藏 预设 服务商 模型 API 鱼鱼 sponsored partner",
       "linkHidden": "赞助的服务商已在「设置 › 模型 API」里关闭，打开「显示赞助的服务商」后即可添加。"
     },
