@@ -327,6 +327,15 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   overflow-y: auto;
 }
 /* yuyu: what uses the most while memory or disk space runs short */
+.ks-tray__section[data-section='shortage'] {
+  container-type: inline-size;
+}
+/* In a narrow pane what is short matters more than the button's words. */
+@container (max-width: 480px) {
+  .ks-shortage__label {
+    display: none;
+  }
+}
 .ks-shortage-list {
   display: flex;
   flex-direction: column;

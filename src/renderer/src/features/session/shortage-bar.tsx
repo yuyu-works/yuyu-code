@@ -84,7 +84,7 @@ export const ShortageBar = memo(function ShortageBar({
         <span className="ks-row__mark" aria-hidden>
           <Glyph icon={Alert02Icon} size={15} />
         </span>
-        <span className="ks-row__text">
+        <span className="ks-row__text" title={`${title} · ${left}`}>
           <b>{title}</b>
           <i aria-hidden>·</i>
           <span>{left}</span>
@@ -107,10 +107,13 @@ export const ShortageBar = memo(function ShortageBar({
               type="button"
               className="ks-more"
               aria-expanded={open}
+              aria-label={open ? t('shortage.hide') : t('shortage.show')}
               {...(open ? { 'data-tray-collapse': '' } : {})}
               onClick={() => onOpenChange(!open)}
             >
-              {open ? t('shortage.hide') : t('shortage.show')}
+              <span className="ks-shortage__label">
+                {open ? t('shortage.hide') : t('shortage.show')}
+              </span>
               <Glyph icon={open ? ArrowDown01Icon : ArrowUp01Icon} size={12} />
             </button>
           )}

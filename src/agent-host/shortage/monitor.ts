@@ -222,12 +222,11 @@ export class ShortageMonitor {
     }
     const short = this.memory.short || this.disk.short
     if (before.memory !== this.memory.short || before.disk !== this.disk.short) {
+      // The last list was made for something else.
       this.listedAt = -Infinity
-      this.deps.log('info', this.summary())
-    }
-    if (!short) {
       this.processes = null
       this.unlisted = false
+      this.deps.log('info', this.summary())
     }
     if (short || before.memory || before.disk) this.tell()
   }
@@ -262,8 +261,13 @@ export class ShortageMonitor {
       )
       .finally(() => {
         this.listing = null
-        if (this.memory.short || this.disk.short) this.tell()
-        else this.processes = null
+        if (short.memory !== this.memory.short || short.disk !== this.disk.short) {
+          // Something else runs short since, which this list was not made for.
+          this.processes = null
+          this.listSoon()
+        } else {
+          this.tell()
+        }
       })
   }
 

@@ -147,7 +147,9 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
   /** The group a process that no other of its own app started begins or joins. */
   const root = (row: UsageRow): ProcessGroup => {
     const bundle = platform === 'darwin' ? bundleOf(row.exe) : null
-    if (bundle !== null && bundle === appBundle) return selfGroup()
+    const name = bundle !== null ? path.posix.basename(bundle, '.app') : row.label
+    // Another copy of this app may hold sessions of its own, so it is no app to quit from here.
+    if ((bundle !== null && bundle === appBundle) || name === context.appName) return selfGroup()
     const device = simulatorOf(row)
     if (device !== null) {
       return start(`simulator:${device}`, () => ({
@@ -165,8 +167,12 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
       }))
     }
     if (bundle !== null) {
-      const name = path.posix.basename(bundle, '.app')
-      return start(`app:${bundle}`, () => ({ kind: 'app', name, bundle, stop: 'confirm' }))
+      return start(`app:${bundle}`, () => ({
+        kind: 'app',
+        name: path.posix.basename(bundle, '.app'),
+        bundle,
+        stop: 'confirm',
+      }))
     }
     const program = programOf(row.exe ?? row.argv[0])
     if (SHELL_HOLDERS.test(nameOf(row))) {
