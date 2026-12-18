@@ -20,5 +20,7 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    forkEvery = 1
+    filter { includeTestsMatching("*Cold*Probe.probeCold") }
     testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }

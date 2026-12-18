@@ -51,7 +51,7 @@ import java.util.concurrent.atomic.AtomicReference
  * - Non-disruptive `healOfflineRelay()` during active `Connecting` and pending `seedHostRegions()` promotion
  * - Overall deadline cap in `Discovery.accountHosts()` against slow/black-holed relay nodes
  */
-class RelayColdStartAndReconnectFixTest {
+open class RelayColdStartAndReconnectFixTest {
 
     private val testSeed = ByteArray(32) { (0x40 + it).toByte() }
     private val testPublicKey = CryptoPrimitives.ed25519PublicKey(testSeed)
@@ -532,62 +532,54 @@ class RelayColdStartAndReconnectFixTest {
     }
 
     @Test
-    fun probeListening(): Unit = runBlocking {
+    fun probeCold(): Unit = runBlocking {
+        val loaded = javaClass.simpleName.filter { it.isDigit() }.ifEmpty { "0" }.toInt() % 2 == 1
         val stop = AtomicBoolean()
-        val load = List(8) { kotlin.concurrent.thread { while (!stop.get()) Thread.onSpinWait() } }
-        val seen = java.util.TreeMap<String, Int>()
+        val load = List(if (loaded) 8 else 0) { kotlin.concurrent.thread { while (!stop.get()) Thread.onSpinWait() } }
+        val truth = CopyOnWriteArrayList<String>()
+        val asItWas = CopyOnWriteArrayList<String>()
         withHostScope { hostScope, makePair ->
             val hostKey = NoiseKeyPair.generate()
             val deviceKey = NoiseKeyPair.generate()
             val hostRelay = HostRelay(id = Relay.hostId(hostKey.publicKey), urls = listOf(Relay.MAIN))
-            val host = KnownHost(name = "GraceMac", publicKey = hostKey.publicKey, relay = hostRelay)
-            repeat(600) { round ->
-                val early = round % 2 == 1
-                val attemptNum = AtomicInteger(0)
-                val states = CopyOnWriteArrayList<ConnectionState>()
-                val channel = RemoteChannel(
-                    host = host,
-                    client = testClient,
-                    deviceKey = { deviceKey },
-                    relay = RemoteChannel.RelayAccess(
-                        token = { "kr1.tok" },
-                        open = { _, _ ->
-                            if (attemptNum.incrementAndGet() == 1) {
-                                RefusingRelaySocket(closeCode = null)
-                            } else {
-                                val (devEnd, hostEnd) = makePair()
-                                hostScope.launch { serveHost(hostKey, hostEnd, relay = hostRelay)() }
-                                BridgedRelaySocket(devEnd)
-                            }
-                        },
-                    ),
-                    timing = RemoteChannel.Timing(attemptMs = 5_000L, reconnectingMs = 10_000L, backoffMs = 40L, maxBackoffMs = 80L),
-                )
-                val start = if (early) CoroutineStart.UNDISPATCHED else CoroutineStart.DEFAULT
-                val collector = launch(Dispatchers.Default, start = start) {
-                    channel.messages.collect { if (it is ChannelMessage.State) states.add(it.state) }
-                }
-                val how = if (early) "listening first" else "as it was"
-                val what = try {
-                    channel.start()
-                    if (early) {
-                        withTimeout(20_000L) { while (states.none { it is ConnectionState.Online }) delay(5L) }
-                    } else {
-                        withTimeout(20_000L) { channel.connectionState.first { it is ConnectionState.Online } }
-                    }
-                    if (states.any { it is ConnectionState.Reconnecting }) "seen" else "missed"
-                } catch (e: Exception) {
-                    e.javaClass.simpleName
-                } finally {
-                    collector.cancel()
-                    channel.stop()
-                }
-                seen.merge("$how: $what", 1, Int::plus)
+            val attemptNum = AtomicInteger(0)
+            val channel = RemoteChannel(
+                host = KnownHost(name = "GraceMac", publicKey = hostKey.publicKey, relay = hostRelay),
+                client = testClient,
+                deviceKey = { deviceKey },
+                relay = RemoteChannel.RelayAccess(
+                    token = { "kr1.tok" },
+                    open = { _, _ ->
+                        if (attemptNum.incrementAndGet() == 1) {
+                            RefusingRelaySocket(closeCode = null)
+                        } else {
+                            val (devEnd, hostEnd) = makePair()
+                            hostScope.launch { serveHost(hostKey, hostEnd, relay = hostRelay)() }
+                            BridgedRelaySocket(devEnd)
+                        }
+                    },
+                ),
+                timing = RemoteChannel.Timing(attemptMs = 1_500L, reconnectingMs = 2_000L, backoffMs = 40L, maxBackoffMs = 80L),
+            )
+            val first = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+                channel.messages.collect { if (it is ChannelMessage.State) truth.add(it.state.javaClass.simpleName) }
+            }
+            val old = launch(Dispatchers.Default) {
+                channel.messages.collect { if (it is ChannelMessage.State) asItWas.add(it.state.javaClass.simpleName) }
+            }
+            try {
+                channel.start()
+                withTimeout(20_000L) { while ("Online" !in truth) delay(5L) }
+                delay(200L)
+            } finally {
+                first.cancel()
+                old.cancel()
+                channel.stop()
             }
         }
         stop.set(true)
         load.forEach { it.join() }
-        org.junit.jupiter.api.Assertions.fail<Unit>("PROBE listening $seen")
+        org.junit.jupiter.api.Assertions.fail<Unit>("PROBE cold load=$loaded truth=$truth old=$asItWas")
     }
 
     @Test
