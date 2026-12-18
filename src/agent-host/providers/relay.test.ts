@@ -272,6 +272,9 @@ it('tells the refusals that stay from the errors that pass', () => {
     'HTTP 503: {"code":"MARKET_ROUTE_UNAVAILABLE","message":"x"}',
     'HTTP 503: no available channel for model deepseek-v4-pro',
     'HTTP 429: {"error":{"code":"insufficient_quota"}}',
+    // Through the converter, which passes on the words alone, and from dsh.
+    'unexpected status 503 Service Unavailable: 当前没有可用的 Responses 协议渠道, url: x',
+    '403: {"message":"No."}',
     'INSUFFICIENT_BALANCE',
   ]) {
     expect(isFinalRefusal({ message })).toBe(true)

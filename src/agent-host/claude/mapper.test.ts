@@ -512,6 +512,29 @@ describe('holdsIdleBack and Monitor mapping', () => {
     ])
   })
 
+  it('drops the half of a reply that was cut, and keeps one that ended', () => {
+    const event = (event: Record<string, unknown>) => ({ type: 'stream_event', event })
+    const start = (id: string) => event({ type: 'message_start', message: { id } })
+    const delta = (index: number, delta: Record<string, unknown>) =>
+      event({ type: 'content_block_delta', index, delta })
+    const half = (id: string, text: string) => [
+      start(id),
+      delta(0, { type: 'thinking_delta', thinking: 'Hm.' }),
+      delta(1, { type: 'text_delta', text }),
+    ]
+    const ended = [event({ type: 'content_block_stop', index: 1 }), event({ type: 'message_stop' })]
+    const { entries } = run([
+      ...half('m1', 'Hel'),
+      ...half('m2', 'Hello'),
+      ...ended,
+      ...half('m3', 'Bye'),
+      ...ended,
+    ])
+    expect(entries.map((entry) => entry.kind)).toEqual(['thought', 'agent', 'thought', 'agent'])
+    expect(JSON.stringify(entries)).not.toMatch(/"Hel"/)
+    expect(JSON.stringify(entries)).toMatch(/"Hello".*"Bye"/)
+  })
+
   it('registers fallback background work when a streamed preview finishes with run_in_background', () => {
     const { entries, effects } = run([
       {

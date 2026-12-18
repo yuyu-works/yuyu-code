@@ -421,6 +421,7 @@ import {
   isFinalRefusal,
   MAX_RETRY_WAIT_MS,
   MAX_TURN_RETRIES,
+  retriedErrorLine,
   retryReason,
   waitTooLong,
 } from './providers/turn-retry'
@@ -31746,11 +31747,7 @@ export class SessionManager {
     ) {
       return false
     }
-    this.giveUpRetrying(
-      live,
-      turn,
-      tooLong ? waitTooLong(error, wait) : error.message || retryReason(error),
-    )
+    this.giveUpRetrying(live, turn, tooLong ? waitTooLong(error, wait) : retriedErrorLine(error))
     return true
   }
 

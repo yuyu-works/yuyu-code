@@ -362,13 +362,17 @@ export class ClaudeMapper {
     switch (event.type) {
       case 'message_start': {
         const id = event.message?.id
+        // yuyu: Claude Code starts a reply that was cut again without a word.
+        const cutId = lane === '' && this.timing ? this.lanes.get(lane) : undefined
         if (id) this.lanes.set(lane, id)
         if (lane !== '' || !id) return []
         // The first content block arrives with message_start, so it times the first output.
         this.timing = { startedAt: Date.now(), sentAt: this.lastSentAt, tokens: 0 }
         const usage = event.message?.usage
         const sentAt = this.lastSentAt
-        return [{ sessionId, map: (ctx) => this.request(ctx, usage, sentAt) }]
+        const started = { sessionId, map: (ctx: MapperContext) => this.request(ctx, usage, sentAt) }
+        if (!cutId || cutId === id) return [started]
+        return [{ sessionId, map: (ctx) => this.dropCut(ctx, cutId) }, started]
       }
       case 'content_block_start': {
         const block = event.content_block
@@ -446,6 +450,18 @@ export class ClaudeMapper {
         return out
       },
     }
+  }
+
+  /** yuyu: Takes out the half of a reply that was cut, with its thinking: the next one has both. */
+  private dropCut(ctx: MapperContext, messageId: string): MapperOutput {
+    const out = output()
+    const [before, last] = ctx.thread.order.slice(-2)
+    const id = findMessageEntryId(ctx, 'agent', messageId)
+    const entry = id ? ctx.thread.byId[id] : undefined
+    if (!id || id !== (last ?? before) || entry?.kind !== 'agent' || !entry.streaming) return out
+    const thought = findMessageEntryId(ctx, 'thought', messageId)
+    out.patches.push({ op: 'thread.truncate', id: thought && thought === before ? thought : id })
+    return out
   }
 
   /**

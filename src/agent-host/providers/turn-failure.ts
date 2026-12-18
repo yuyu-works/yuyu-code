@@ -37,18 +37,21 @@ const SIGNS: readonly (readonly [ProviderFailure, RegExp])[] = [
     'denied',
     /(?:MODEL|CHANNEL|GROUP)_NOT_ALLOWED|not allowed to (?:use|access)|无权(?:使用|访问)/i,
   ],
-  ['noRoute', /ROUTE_UNAVAILABLE|no available (?:channel|account|route)|无可用(?:渠道|线路)/i],
+  [
+    'noRoute',
+    /ROUTE_UNAVAILABLE|no available (?:channel|account|route)|(?:无|没有)可用.{0,24}(?:渠道|线路)/i,
+  ],
   ['missing', /model_not_found|MODEL_NOT_FOUND|model\b.{0,80}\b(?:does not exist|not found)/i],
   ['key', /INVALID_API_KEY|API_KEY_(?:DISABLED|EXPIRED|REQUIRED)|invalid_api_key|\b401\b/i],
   ['rateLimited', /rate_limit|rate limit|too many requests|\b429\b/i],
   [
     'offline',
-    /error sending request|ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|fetch failed|network error/i,
+    /error sending request|ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|fetch failed|(?:network|connection) error/i,
   ],
-  // Codex says this in place of a 500 and its message.
+  // Codex says the last in place of a 500 and its message; dsh puts the status first.
   [
     'server',
-    /\bstatus(?: code)?:? 5\d\d\b|\bHTTP 5\d\d\b|\bAPI Error: 5\d\d\b|experiencing high demand/i,
+    /\bstatus(?: code)?:? 5\d\d\b|\bHTTP 5\d\d\b|\bAPI Error: 5\d\d\b|^5\d\d: |experiencing high demand/i,
   ],
 ]
 

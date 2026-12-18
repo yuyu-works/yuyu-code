@@ -23,15 +23,31 @@ const FINAL: ReadonlySet<ProviderFailure> = new Set([
   'missing',
 ])
 /** A relay without any route for the model. One whose accounts are busy has another in a moment. */
-const NO_ROUTE = /ROUTE_UNAVAILABLE|no available (?:channel|route)|无可用(?:渠道|线路)/i
+const NO_ROUTE =
+  /ROUTE_UNAVAILABLE|no available (?:channel|route)|(?:无|没有)可用.{0,24}(?:渠道|线路)/i
 /** The client errors that pass: a timeout, a conflict, a request too early, a rate limit. */
 const PASSING: ReadonlySet<number> = new Set([408, 409, 425, 429])
 
+/** The error's status and words: dsh puts the status first, and Claude Code names only a kind. */
+function told({ message, status }: RetriedError): { status?: number; words: string } {
+  const first = /^([45]\d\d): /.exec(message)?.[1]
+  return { status: status ?? (first ? Number(first) : undefined), words: message }
+}
+
+/** The error in one line that names its status, from which a notice tells what is wrong. */
+export function retriedErrorLine(error: RetriedError): string {
+  const { status, words } = told(error)
+  return status === undefined || words.includes(String(status))
+    ? words
+    : `HTTP ${status} · ${words}`
+}
+
 /** Whether the provider will refuse the same request again, so that trying again only costs time. */
-export function isFinalRefusal({ message, status }: RetriedError): boolean {
+export function isFinalRefusal(error: RetriedError): boolean {
+  const { status, words } = told(error)
   if (status !== undefined && status >= 400 && status < 500 && !PASSING.has(status)) return true
-  const kind = providerFailureOf(message)
-  return (kind !== null && FINAL.has(kind)) || NO_ROUTE.test(message)
+  const kind = providerFailureOf(words)
+  return (kind !== null && FINAL.has(kind)) || NO_ROUTE.test(words)
 }
 
 /** How long to wait before try `attempt`, when the provider does not say: twice as long each time. */
@@ -40,22 +56,23 @@ export function retryDelay(attempt: number, random: () => number = Math.random):
 }
 
 /** Why a request goes out again, in the few words the turn's status has room for. */
-export function retryReason({ message, status }: RetriedError): string {
-  const named = status === undefined ? message : `HTTP ${status} · ${message}`
-  const kind = /error sending request/i.test(message)
-    ? 'offline'
-    : /stream (?:disconnected|closed|ended)|decoding response body|terminated|premature/i.test(
-          message,
-        )
-      ? 'cut'
-      : providerFailureOf(named)
-  const words =
+export function retryReason(error: RetriedError): string {
+  const { status, words } = told(error)
+  const kind =
+    /error sending request/i.test(words) || (status === undefined && words === 'unknown')
+      ? 'offline'
+      : /stream (?:disconnected|closed|ended)|decoding response body|terminated|premature/i.test(
+            words,
+          )
+        ? 'cut'
+        : providerFailureOf(retriedErrorLine(error))
+  const reason =
     kind === 'offline' || kind === 'cut' || kind === 'rateLimited' || kind === 'server'
       ? tYuyu(`turnRetry.${kind}`)
-      : message
-  return status === undefined || words.includes(String(status))
-    ? words
-    : `${words} · HTTP ${status}`
+      : words
+  return status === undefined || reason.includes(String(status))
+    ? reason
+    : `${reason} · HTTP ${status}`
 }
 
 /** The error of a turn that gives up since its provider asks for a longer wait than one is given. */
