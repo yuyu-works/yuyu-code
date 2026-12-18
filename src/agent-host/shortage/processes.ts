@@ -13,6 +13,7 @@ import {
   safeSubtreeSignalTargets,
   type ProcessControl,
   type ProcessId,
+  type ProcessRow,
 } from '../process-tree'
 import type { ServingProcess } from '../agents'
 import { groupProcesses, type ProcessGroup } from './groups'
@@ -223,12 +224,34 @@ export class ShortageProcesses {
       await endOnWindows(members, { force: true }, this.deps.run)
       return !(await this.ended(members, TERM_MS))
     }
-    this.signal(safeSubtreeSignalTargets(members, rows), 'SIGTERM')
-    if (await this.ended(members, TERM_MS)) return false
-    const now = await this.usage()
-    const survivors = now.filter((row) => members.some((member) => isProcess(row, member)))
-    this.signal(safeSubtreeSignalTargets(survivors, now), 'SIGKILL')
-    return !(await this.ended(survivors, TERM_MS))
+    const asked = await this.signalTree(members, rows, 'SIGTERM')
+    if (await this.ended(asked, TERM_MS)) return false
+    const killed = await this.signalTree(asked, rows, 'SIGKILL')
+    return !(await this.ended(killed, TERM_MS))
+  }
+
+  /**
+   * Signals those of a tree that still run, and what they started since it was listed: the full
+   * listing takes a moment, in which a build starts the next compiler.
+   */
+  private async signalTree(
+    members: readonly ProcessId[],
+    listed: readonly UsageRow[],
+    signal: NodeJS.Signals,
+  ): Promise<ProcessRow[]> {
+    const rows = await this.deps.control.list()
+    const before = new Map(listed.map((row) => [row.pid, row]))
+    const tree = rows.filter((row) => members.some((member) => isProcess(row, member)))
+    // Grows as it is walked, so what a new process started is found too.
+    for (const { pid } of tree) {
+      for (const row of rows) {
+        const known = before.get(row.pid)
+        if (row.ppid !== pid || tree.includes(row) || (known && isProcess(row, known))) continue
+        tree.push(row)
+      }
+    }
+    this.signal(safeSubtreeSignalTargets(tree, rows), signal)
+    return tree
   }
 
   /** A simulated device's own name, such as "iPhone 17 Pro". */
