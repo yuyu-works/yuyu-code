@@ -5,14 +5,15 @@
 // repository become ours, and so do the relay's program, the daemon's command (`yuyu pair` for
 // `kettu pair`) and the app's folder in the home folder (brandCommand's rules for them), while
 // links, joined names, paths and header names keep theirs. A few whole texts say something else
-// (OWN_TEXT). Where an English key says either, English gets a value of its own.
+// (OWN_TEXT). Where an English key says either, English gets a value of its own. The Chinese we
+// word or translate ourselves is in ios-strings.json, by catalog and key.
 //
 // The catalogs are upstream's with this run over them: sync-upstream.mjs takes upstream's on every
-// sync and runs it again, so a change belongs in these rules, not in the catalogs. Our own text is
-// in YuyuCode/Resources/Yuyu.xcstrings, which this leaves alone.
+// sync and runs it again, so a change belongs in these rules or in ios-strings.json, not in the
+// catalogs. Our own text is in YuyuCode/Resources/Yuyu.xcstrings, which this leaves alone.
 //
 //   node tools/yuyu/ios-strings.mjs           # write them
-//   node tools/yuyu/ios-strings.mjs --check   # exit 1 while one still says Kettu
+//   node tools/yuyu/ios-strings.mjs --check   # exit 1 while one says Kettu or lacks our Chinese
 
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -27,6 +28,9 @@ export const CATALOGS = [
   'YuyuShare/Localizable.xcstrings',
   'Packages/YuyuKit/Sources/YuyuKit/Resources/Localizable.xcstrings',
 ]
+
+// Chinese that always replaces upstream's, or stands where upstream has none or no entry at all.
+const OWN_ZH = JSON.parse(readFileSync(new URL('ios-strings.json', import.meta.url), 'utf8'))
 
 // The iOS publishing flow has untranslated keys upstream. Fill only the missing Chinese
 // localizations so a later upstream translation takes precedence on sync.
@@ -425,8 +429,11 @@ function brandValues(node, chinese) {
   }
 }
 
-/** The entry with Yuyu Code in each language, and in English of its own where the key needs it. */
-function brandEntry(key, entry) {
+/**
+ * The entry with Yuyu Code in each language, in English of its own where the key needs it, and in
+ * our own Chinese where there is one.
+ */
+function brandEntry(key, entry, chinese) {
   const localizations = structuredClone(entry.localizations ?? {})
   for (const [language, value] of Object.entries(localizations)) {
     brandValues(value, language.startsWith('zh'))
@@ -434,6 +441,9 @@ function brandEntry(key, entry) {
   const english = brand(key)
   if (!localizations.en && english !== key) {
     localizations.en = { stringUnit: { state: 'translated', value: english } }
+  }
+  if (chinese) {
+    localizations['zh-Hans'] = { stringUnit: { state: 'translated', value: chinese } }
   }
   if (!Object.keys(localizations).length) return entry
   const sorted = Object.keys(localizations).sort((a, b) => (a < b ? -1 : 1))
@@ -464,8 +474,10 @@ export function brandCatalogs({ check = false } = {}) {
         }
       }
     }
+    const own = new Map(Object.entries(OWN_ZH[path] ?? {}))
+    for (const key of own.keys()) catalog.strings[key] ??= {}
     for (const [key, entry] of Object.entries(catalog.strings)) {
-      const branded = brandEntry(key, entry)
+      const branded = brandEntry(key, entry, own.get(key))
       if (JSON.stringify(branded) === JSON.stringify(entry)) continue
       catalog.strings[key] = branded
       changed++
@@ -480,7 +492,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const changed = brandCatalogs({ check })
   if (check && changed) {
     console.error(
-      `${changed} strings in the iOS catalogs still say Kettu: run node tools/yuyu/ios-strings.mjs`,
+      `${changed} strings in the iOS catalogs say Kettu or lack our Chinese: run node tools/yuyu/ios-strings.mjs`,
     )
     process.exit(1)
   }

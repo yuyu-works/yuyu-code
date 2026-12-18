@@ -117,8 +117,9 @@ node tools/yuyu/sync-upstream.mjs merge
   documents marked `merge=ours` in `.gitattributes`. Carry over relevant changes, rebuild
   artwork as needed and keep the bug form fields `version`, `os` and `logs` compatible.
 - The sync restores upstream mobile catalogs and regenerates them with `ios-strings.mjs` and
-  `android-strings.mjs`. Update the generators for new patterns. Run both with `--check` and
-  check Android serialization compatibility.
+  `android-strings.mjs`. Update the generators for new patterns, and put iOS Chinese of our own in
+  `ios-strings.json`: text edited only in a catalog is lost. Run both with `--check` and check
+  Android serialization compatibility.
 - Review service addresses and provider presets before accepting them. Keep upstream-only
   partner integrations out. Use CLI credentials only for authorized operations with the
   original provider, such as checking limits or a user-requested reset. Never share credentials,
@@ -415,8 +416,11 @@ Changing the text as the app looks it up, as the desktop does, would miss what t
 up by itself (widgets, controls, Siri, Shortcuts) and what `String(localized:)` and
 `LocalizedStringResource` look up, which never calls `Bundle`'s public methods. So the catalogs
 are upstream's with the tool run over them, written again on every sync (see Syncing with Kettu);
-`--check` exits 1 while one still says Kettu. Around it:
+`--check` exits 1 while one says Kettu or lacks our Chinese. Around it:
 
+- Chinese we word otherwise than upstream, or translate where upstream has not, goes in
+  `ios-strings.json` by catalog and key, and the tool writes it over upstream's. To change such a
+  text, edit it there and run the tool.
 - Our own text goes in `YuyuCode/Resources/Yuyu.xcstrings` (the `Yuyu` table), which the tool and
   syncs leave alone, such as the About page's line on what we changed since when.
 - Text written out in code (`Text(verbatim:)`, a name joined into a string) uses
