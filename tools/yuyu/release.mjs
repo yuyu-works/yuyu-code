@@ -72,6 +72,7 @@ import {
 } from './mac-sign.mjs'
 import { INSTALL_NODE, scriptKey, signSums } from './node-key.mjs'
 import { checkAssets, checkRelease, draftRelease, findRelease } from './release-draft.mjs'
+import { checkNotes } from './release-notes.mjs'
 import {
   artifactName,
   bridgeNames,
@@ -751,9 +752,10 @@ async function main() {
   const folder = path.resolve(second)
   if (first === 'publish') return publishRelease(folder, outsideWorld())
   if (!/^\d+$/.test(first) || !values.key || !values.notes) throw new Error(USAGE)
+  const notes = await readFile(path.resolve(values.notes), 'utf8')
+  await checkNotes(notes)
   const identity = await appleIdentity()
   const pem = await readFile(path.resolve(values.key), 'utf8')
-  const notes = await readFile(path.resolve(values.notes), 'utf8')
   const nodeKey = values['node-key']
   const nodePem = nodeKey ? await readFile(path.resolve(nodeKey), 'utf8') : undefined
   await makeRelease({ run: first, folder, pem, notes, identity, nodePem }, outsideWorld())
