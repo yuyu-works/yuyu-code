@@ -496,11 +496,11 @@ class DaemonDelegationTest {
     }
 
     @Test
-    fun probeLostApprovalUnderLoad() = runBlocking {
+    fun probeLostApprovalUnderLoad(): Unit = runBlocking {
         val stop = AtomicBoolean()
         val load = List(8) { thread { while (!stop.get()) Thread.onSpinWait() } }
         val seen = TreeMap<String, Int>()
-        repeat(3_000) {
+        repeat(20_000) {
             val f = Fixture()
             var valid = true
             f.respond = { path, body ->
