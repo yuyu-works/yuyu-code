@@ -368,7 +368,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
         headers: provider.headers,
         currency: provider.currency,
         budget: provider.budget,
-        models: provider.models,
+        models: [...provider.models],
         needsCredentials: true,
       }
     }
