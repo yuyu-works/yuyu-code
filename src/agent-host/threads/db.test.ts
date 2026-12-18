@@ -2642,8 +2642,30 @@ describe('Workflow tasks', () => {
     raw.close()
     const again = open(file)
     expect(again.taskAll()).toEqual([])
+    expect(again.taskIds()).toEqual(['t-000000000001'])
     expect(logs.some((l) => l.level === 'warn' && l.message.includes('t-000000000001'))).toBe(true)
     again.close()
+  })
+
+  it('tells no tasks from tasks it could not read', () => {
+    const file = tempFile()
+    const db = open(file)
+    expect(db.taskIds()).toEqual([])
+    db.close()
+    const raw = new DatabaseSync(file)
+    raw.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`)
+    raw.close()
+    const newer = open(file)
+    expect([newer.taskAll(), newer.taskIds()]).toEqual([[], null])
+    newer.close()
+
+    const damaged = tempFile()
+    mkdirSync(path.dirname(damaged), { recursive: true })
+    writeFileSync(damaged, 'not a database'.repeat(100))
+    const recovered = open(damaged)
+    expect(recovered.status).toBe('recovered')
+    expect([recovered.taskAll(), recovered.taskIds()]).toEqual([[], null])
+    recovered.close()
   })
 
   it('adds the task table to a database of version 8, keeping what it holds', () => {

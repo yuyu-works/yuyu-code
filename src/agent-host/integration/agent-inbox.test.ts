@@ -1,5 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it } from 'vitest'
 import { ALREADY_ANSWERED, type HostEvent } from '@shared/agent-host'
 import type { AgentInboxItem } from '@shared/agent-inbox'
@@ -550,4 +551,35 @@ it('reconciles persisted open auto-failed inbox cards for superseded turns and m
   expect(doneAfter.find((item) => item.id === 'ibx-stale-missing-task')?.done?.outcome).toBe(
     'Task removed',
   )
+})
+
+it.each([
+  ['the task database does not open', 'PRAGMA user_version = 100000'],
+  ['a task does not read', "INSERT INTO workflow_tasks VALUES ('t-1', '/p', 'running', 1, '{}')"],
+])('keeps the open items of tasks while %s', async (_, damage) => {
+  const userDataPath = await tempFolder('yuyu-inbox-data-')
+  const projectDir = await tempFolder('yuyu-inbox-project-')
+  const { host, window, id } = await readySession({ userDataPath, projectDir })
+  await window.request('sessions.prompt', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'hello' }],
+  })
+  await window.untilStatus(id, 'ready')
+  const { id: itemId } = host.host.agentInbox.add({
+    sessionId: id,
+    taskId: 't-1',
+    kind: 'hand_off',
+    title: 'Which one should ship?',
+    taskTitle: 'Release',
+  })
+  await host.stop()
+  hosts.splice(hosts.indexOf(host), 1)
+  const db = new DatabaseSync(path.join(userDataPath, 'state', 'threads.db'))
+  db.exec(damage)
+  db.close()
+
+  const restarted = await startTestHost({ userDataPath, projectDir })
+  hosts.push(restarted)
+  const { items } = await restarted.connect().request('agentInbox.list', { status: 'open' })
+  expect(items.map((item) => item.id)).toContain(itemId)
 })

@@ -711,8 +711,10 @@ export interface ReconcileOpenInboxContext {
     task?: { taskId: string } | null
     lastTurn?: Pick<LastTurn, 'reason' | 'endedAt'> | null
   }
-  /** Null when no persisted task store is loaded (skips missing-task checks). */
+  /** Null when no persisted task store is loaded or it could not be read (skips task checks). */
   tasksById: ReadonlyMap<string, Pick<TaskSummary, 'archivedAt' | 'status'>> | null
+  /** Stored tasks that did not read, which are not missing. */
+  unreadTaskIds?: ReadonlySet<string>
 }
 
 /**
@@ -748,7 +750,7 @@ export function reconcileOpenAgentInbox(
       continue
     }
     const taskId = item.taskId ?? summary.task?.taskId ?? null
-    if (taskId !== null && context.tasksById !== null) {
+    if (taskId !== null && context.tasksById !== null && !context.unreadTaskIds?.has(taskId)) {
       const task = context.tasksById.get(taskId)
       if (!task) {
         missingTaskItemIds.push(item.id)
