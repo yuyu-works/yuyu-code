@@ -12,6 +12,9 @@ import com.anzhiyu.yuyucode.kit.model.ListingVisibility
 import com.anzhiyu.yuyucode.kit.model.MarketLocales
 import com.anzhiyu.yuyucode.kit.model.MarketLocalizedText
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.MineListing
+import com.anzhiyu.yuyucode.kit.model.MineVersion
+import com.anzhiyu.yuyucode.kit.model.VersionStatus
 
 class MarketDiscoverModelTest {
 
@@ -254,11 +257,29 @@ class MarketDiscoverModelTest {
     }
 
     @Test
+    fun listingPillSaysWithdrawnOnceNothingElseIsLeft() {
+        fun listing(current: String?, vararg statuses: VersionStatus) = MineListing(
+            id = "1",
+            handle = "demo",
+            slug = "notes",
+            name = "Notes",
+            kind = "skill",
+            current = current,
+            versions = statuses.mapIndexed { i, status -> MineVersion(version = "1.$i.0", status = status) },
+        )
+        val withdrawn = listingRedesignPill(listing(null, VersionStatus.WITHDRAWN))
+        assertEquals("muted", withdrawn.second)
+        assertFalse(withdrawn == listingRedesignPill(listing(null)))
+        assertEquals("ok", listingRedesignPill(listing("1.0.0", VersionStatus.LIVE, VersionStatus.WITHDRAWN)).second)
+        assertEquals("info", listingRedesignPill(listing(null, VersionStatus.HELD, VersionStatus.WITHDRAWN)).second)
+    }
+
+    @Test
     fun publisherHandleMatchesHostRules() {
         assertTrue(validPublisherHandle("a"))
         assertTrue(validPublisherHandle("a1-b"))
         assertTrue(validPublisherHandle("a".repeat(32)))
-        listOf("", "a-", "-a", "a b", "a".repeat(33), "ABC").forEach {
+        listOf("", "a-", "-a", "a b", "a".repeat(33), "ABC", "7", "138-0013-8000").forEach {
             assertFalse(validPublisherHandle(it))
         }
     }

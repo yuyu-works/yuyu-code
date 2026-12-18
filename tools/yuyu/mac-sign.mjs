@@ -29,9 +29,8 @@
 // tools/yuyu/release.mjs makes a whole release from a run of the release workflow, whose apps it
 // signs with the functions here.
 
-import { execFile, execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createReadStream, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { createReadStream, realpathSync } from 'node:fs'
 import {
   copyFile,
   lstat,
@@ -50,15 +49,27 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { isDeepStrictEqual, parseArgs, promisify } from 'node:util'
+import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { parse, stringify } from 'yaml'
 import { SECRETS } from '../workflow/mac-signing.mjs'
 import { validateTicket } from '../workflow/mac-stapler.mjs'
+import {
+  github,
+  hideName,
+  REPO,
+  run,
+  runLong,
+  runSigning,
+  temporaryFolder,
+  withDmg,
+} from './commands.mjs'
+
+export { github, REPO, run, runLong, runSigning, temporaryFolder, withDmg }
+export { redact } from './commands.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const BASE_CONFIG = 'electron-builder.yml'
 const SIGNED_CONFIG = 'electron-builder.mac-signed.yml'
-export const REPO = 'yuyu-works/yuyu-code'
 const WORKFLOW = '.github/workflows/package.yml'
 export const RELEASE_WORKFLOW = '.github/workflows/release.yml'
 const MANIFEST = 'latest-mac.yml'
@@ -83,140 +94,7 @@ const plist = libRequire('plist')
 /** @typedef {{ name: string, hash?: string }} Identity */
 /** @typedef {{ url: string, sha512: string, size: number }} ManifestFile */
 
-// ---- What it prints ----
-
-/** Names redact cannot know by their form, such as the certificate's. @type {Set<string>} */
-const privateNames = new Set()
-
-/**
- * `text` without what Apple's tools say about a person: certificate names, team ids, addresses and
- * the home folder's name. The certificate's types and labels stay, so an error still reads.
- * @param {string} text
- */
-export function redact(text) {
-  let out = text
-  for (const name of privateNames) out = out.replaceAll(name, '[redacted]')
-  return out
-    .replace(/\b(Authority|origin)=.*/g, '$1=[redacted]')
-    .replace(
-      /\b((?:Developer ID|Apple|Mac|3rd Party Mac|iPhone)(?: \w+)* ?(?:Application|Installer|Development|Distribution|Developer)): [^"'\r\n]+/g,
-      '$1: [redacted]',
-    )
-    .replace(
-      /(\bteam[ _-]?(?:id(?:entifier)?)?["']?\s*[:=]?\s*["'(]?)\b[A-Z0-9]{10}\b/gi,
-      '$1[redacted]',
-    )
-    .replace(/[\w.+-]+@(?:[\w-]+\.)+[a-z]{2,}/gi, '[redacted]')
-    .replace(/\/Users\/[^/\s"':]+/g, '~')
-}
-
-/**
- * Sends all this process prints to `stream` through redact, a line at a time: its own text, its
- * children's and what electron-builder's code and the notarizing one print or throw.
- * @param {NodeJS.WriteStream} stream
- */
-function redactStream(stream) {
-  const write = stream.write.bind(stream)
-  let rest = ''
-  stream.write = (/** @type {string | Uint8Array} */ chunk) => {
-    const text = rest + (typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))
-    const end = Math.max(text.lastIndexOf('\n'), text.lastIndexOf('\r')) + 1
-    rest = text.slice(end)
-    return end === 0 || write(redact(text.slice(0, end)))
-  }
-  process.on('exit', () => rest && write(redact(rest)))
-}
-
-// ---- Commands, and what is undone however the script ends ----
-
-const stop = new AbortController()
-const execute = promisify(execFile)
-
-/**
- * @param {string} command
- * @param {string[]} args
- */
-export function run(command, args) {
-  return execute(command, args, { maxBuffer: 64 * 1024 * 1024, signal: stop.signal })
-}
-
-/**
- * Runs a long command, its output shown as it comes or written to `file`.
- * @param {string} command
- * @param {string[]} args
- * @param {{ env?: NodeJS.ProcessEnv, file?: string }} [options]
- */
-export async function runLong(command, args, { env = process.env, file } = {}) {
-  const output = file ? await open(file, 'wx') : null
-  try {
-    await new Promise((resolve, reject) => {
-      const child = spawn(command, args, {
-        stdio: ['ignore', output ? output.fd : 'pipe', 'pipe'],
-        env,
-        signal: stop.signal,
-      })
-      child.stdout?.setEncoding('utf8').on('data', (text) => process.stdout.write(text))
-      child.stderr?.setEncoding('utf8').on('data', (text) => process.stderr.write(text))
-      child.on('error', reject)
-      child.on('close', (code) =>
-        code === 0
-          ? resolve(undefined)
-          : reject(new Error(`${path.basename(command)} exited with ${code}`)),
-      )
-    })
-  } finally {
-    await output?.close()
-  }
-}
-
-/** Folders to remove and dmgs to eject, the last one first. @type {(() => void)[]} */
-const undos = []
-
-function undoLast() {
-  const undo = undos.pop()
-  try {
-    undo?.()
-  } catch (error) {
-    console.error(`Could not clean up: ${error instanceof Error ? error.message : error}`)
-  }
-}
-
-/** @param {string} prefix @returns {string} a new folder that only this user can open */
-export function temporaryFolder(prefix) {
-  const folder = mkdtempSync(prefix)
-  undos.push(() => rmSync(folder, { recursive: true, force: true }))
-  return folder
-}
-
-/**
- * Mounts a dmg read-only for `use`, and always ejects it. Mounting and ejecting block, so a signal
- * finds the dmg either mounted and listed in `undos` or not mounted.
- * @template T
- * @param {string} dmg
- * @param {string} mount a new folder
- * @param {(mount: string) => Promise<T>} use
- */
-export async function withDmg(dmg, mount, use) {
-  await mkdir(mount)
-  const flags = ['-readonly', '-nobrowse', '-noautoopen', '-mountpoint', mount]
-  execFileSync('hdiutil', ['attach', dmg, ...flags], { stdio: 'pipe' })
-  undos.push(() => {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        execFileSync('hdiutil', ['detach', '-force', mount], { stdio: 'pipe' })
-        return
-      } catch (error) {
-        if (attempt === 3) throw error
-        execFileSync('sleep', ['1'])
-      }
-    }
-  })
-  try {
-    return await use(mount)
-  } finally {
-    undoLast()
-  }
-}
+// ---- Where a build comes from ----
 
 /** @param {string} file @param {'sha256' | 'sha512'} algorithm @param {'hex' | 'base64'} encoding */
 async function hashOf(file, algorithm, encoding) {
@@ -225,23 +103,10 @@ async function hashOf(file, algorithm, encoding) {
   return hash.digest(encoding)
 }
 
-// ---- Where a build comes from ----
-
 /** @param {string} version @param {string} arch */
 const dmgName = (version, arch) => `Yuyu-Code-${version}-${arch}.dmg`
 /** @param {string} version @param {string} arch */
 const zipName = (version, arch) => `Yuyu-Code-${version}-${arch}-mac.zip`
-
-/**
- * GitHub's API, through gh's own sign-in: the answer as JSON, or its bytes in `file`.
- * @param {string} route
- * @param {string} [file]
- * @returns {Promise<any>}
- */
-export async function github(route, file) {
-  if (file) return runLong('gh', ['api', route], { file })
-  return JSON.parse((await run('gh', ['api', route])).stdout)
-}
 
 /**
  * What GitHub says of a run, once it is a successful one of `workflow` on our main at `commit`.
@@ -497,7 +362,7 @@ export async function identityFor(qualifier, list = listIdentities) {
     const match =
       /^\s*\d+\) ([0-9A-F]{40}) "(Developer ID Application: (.+?)(?: \((\w+)\))?)"$/.exec(line)
     if (match?.[1] !== hash) continue
-    for (const name of [match[3], match[4]]) if (name) privateNames.add(name)
+    for (const name of [match[3], match[4]]) if (name) hideName(name)
     return { name: match[2], hash }
   }
   throw new Error('the keychains have no valid Developer ID Application identity with that SHA-1')
@@ -891,30 +756,6 @@ async function main() {
   } else {
     console.log(`\nThe rehearsal passed, and its files are removed:\n${sums}`)
   }
-}
-
-/**
- * Runs a script that holds the certificate: what it prints leaves out names, and what it mounted
- * or left is undone however it ends.
- * @param {() => Promise<void>} script
- */
-export function runSigning(script) {
-  redactStream(process.stdout)
-  redactStream(process.stderr)
-  const finish = (/** @type {number} */ code) => {
-    stop.abort()
-    while (undos.length > 0) undoLast()
-    process.exit(code)
-  }
-  const fail = (/** @type {unknown} */ error) => {
-    console.error(error instanceof Error ? error.message : error)
-    finish(1)
-  }
-  for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP'])) {
-    process.on(signal, () => finish(128 + os.constants.signals[signal]))
-  }
-  process.on('uncaughtException', fail)
-  script().then(() => finish(0), fail)
 }
 
 // Before Node.js 22.18 and 24.2, the entry point is identified by its real path.
