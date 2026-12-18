@@ -490,8 +490,7 @@
     }
   },
   "foot": {
-    "prices": "Costs are estimates at API prices as of {{date}}",
-    "pricesOwn": "Costs are estimates at API prices as of {{date}}, or at the price you set for a model",
+    "prices": "Costs are estimates at API prices as of {{date}}, or at your provider’s own price where it has one",
     "unpriced": "{{tokens}} tokens without a price aren’t counted",
     "logs": "{{agents}} from their own logs",
     "kettu": "{{agents}} from Kettu’s record",

@@ -134,6 +134,8 @@ export function FigureCards({
   const unpriced = unpricedTokensOf(facts.parts)
   const saved = savingsOf([facts.parts], currencies.length > 0 ? currencies : [DOLLARS])
   const cache = fromCache(facts.parts)
+  // Turns read back from before currencies were kept cost an amount with no savings beside it.
+  const savingsKnown = !facts.parts.currencies
 
   /** The line that sets a figure against the period before, or says since when it counts. */
   const versus = (current: number, previous: number | null): Versus | null => {
@@ -327,9 +329,11 @@ export function FigureCards({
               }}
               components={{ ok: <span className="k-u-fig__saved" /> }}
             />
-          ) : (
-            t(cache.read > 0 ? 'figures.savedNone' : 'figures.cacheNone')
-          )
+          ) : cache.read === 0 ? (
+            t('figures.cacheNone')
+          ) : savingsKnown ? (
+            t('figures.savedNone')
+          ) : null
         }
         second={
           cache.share === null ? (
