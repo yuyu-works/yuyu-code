@@ -1812,6 +1812,7 @@ export class PiConnection implements AgentConnection {
       cwd: session.cwd,
       env: { ...env, ...spec.env, ...extra },
       signal: stop.signal,
+      serves: () => session.id,
     })
     const proc: Proc = {
       child,

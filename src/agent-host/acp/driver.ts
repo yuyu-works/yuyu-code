@@ -73,6 +73,7 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
         ...(cwd ? { cwd } : {}),
         env: launchEnv,
         ...(signal ? { signal } : {}),
+        serves: cwd ? 'folder' : 'all',
       })
       return connect(
         { kind: 'stdio', stdin: child.stdin!, stdout: child.stdout! },

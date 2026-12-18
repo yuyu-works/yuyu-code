@@ -326,6 +326,32 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   max-height: 220px;
   overflow-y: auto;
 }
+/* yuyu: what uses the most while memory or disk space runs short */
+.ks-shortage-list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  max-height: 220px;
+  overflow-y: auto;
+}
+.ks-shortage-list .ks-row[data-ended] .ks-row__text {
+  opacity: 0.6;
+}
+.ks-shortage__size {
+  padding-inline: var(--space-1);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-ccc-muted);
+}
+.ks-shortage__done {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 24px;
+  padding-inline: var(--space-1);
+  font-size: var(--text-small);
+  color: var(--ui-ccc-muted);
+}
 .ks-ibtn {
   display: grid;
   place-items: center;

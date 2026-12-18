@@ -518,6 +518,7 @@ import {
 } from './attachments'
 import type { ExitInfo } from './agent-process'
 import { agentError, type AgentManager, type AgentRuntime } from './agents'
+import type { Served } from './hosted-run'
 import { isAgyExplicitAuthRejection, isAgyTransientNetworkError } from './antigravity-token'
 import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
 import {
@@ -45351,6 +45352,37 @@ export class SessionManager {
       }
     }
     await this.closeAll(records, true)
+  }
+
+  /** The open sessions that end with an agent's process, the busy ones first. */
+  servedBy(
+    agentId: AgentId,
+    served: Served,
+  ): { id: string; title: string | null; busy: boolean }[] {
+    const { platform } = this.deps
+    const folder = served.folder === undefined ? null : pathKey(served.folder, platform)
+    const runsThere = ({ record }: Live): boolean => {
+      if (served.sessions === 'all') return true
+      if (served.sessions === 'folder') return pathKey(workDir(record), platform) === folder
+      return record.acpSessionId === served.sessions()
+    }
+    return [...this.live.values()]
+      .filter(
+        (live) =>
+          live.connection !== null &&
+          live.saved &&
+          live.record.origin !== 'subagent' &&
+          (live.connectionAgentId ?? live.record.agentId) === agentId &&
+          runsThere(live),
+      )
+      .map((live) => ({
+        id: live.id,
+        title:
+          live.record.customTitle ??
+          effectiveRecordTitle(live.record, live.thread.session.title ?? live.record.title),
+        busy: this.holdsAgent(live),
+      }))
+      .sort((a, b) => Number(b.busy) - Number(a.busy))
   }
 
   async close(sessionId: string): Promise<void> {

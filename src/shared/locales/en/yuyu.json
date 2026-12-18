@@ -282,5 +282,61 @@
       "corrupt": "What arrived does not match the original file.",
       "failed": "The transfer did not finish."
     }
+  },
+  "shortage": {
+    "title": {
+      "memory": "Memory is running low",
+      "disk": "The disk is almost full",
+      "both": "Memory and disk space are running low"
+    },
+    "titleOn": {
+      "memory": "Memory is running low on “{{host}}”",
+      "disk": "The disk of “{{host}}” is almost full",
+      "both": "Memory and disk space are running low on “{{host}}”"
+    },
+    "left": "{{left}} of {{total}} left",
+    "leftBoth": "{{memory}} of memory and {{disk}} of disk space left",
+    "largest": "{{name}} uses {{size}}",
+    "show": "See what uses it",
+    "hide": "Collapse",
+    "clean": "Free up space",
+    "dismiss": "Dismiss for now",
+    "dismissNote": "Dismiss. It comes back only if it runs low again after there was room.",
+    "loading": "Checking what uses it…",
+    "unlisted": "Could not read which programs use it.",
+    "noneLarge": "No program uses much more than the others.",
+    "noneWriting": "No program is writing much to the disk. Freeing up space helps more.",
+    "untitled": "Untitled",
+    "session": "Session “{{title}}”",
+    "sessions_one": "Session “{{title}}” and {{count}} more",
+    "sessions_other": "Session “{{title}}” and {{count}} more",
+    "agentBusy": "Stopping interrupts its work and keeps the conversation",
+    "agentIdle": "Idle. Stopping keeps the conversation, and your next message starts it again",
+    "command": "Stopping ends this command",
+    "commandElsewhere": "Not started by Yuyu Code",
+    "processes_one": "{{count}} process",
+    "processes_other": "{{count}} processes",
+    "writing": "Writes {{rate}}",
+    "kept": {
+      "self": "In use, cannot be stopped",
+      "system": "Part of the system, cannot be stopped",
+      "shell": "A terminal’s shell, cannot be stopped",
+      "holds": "Yuyu Code runs inside it, cannot be stopped"
+    },
+    "stop": "Stop",
+    "quit": "Quit",
+    "stopping": "Stopping…",
+    "quitAsk": "Quit {{name}}?",
+    "quitNote": "It is not forced, and asks you first about unsaved work.",
+    "stopAsk": "Stop {{name}}?",
+    "stopNote": "Yuyu Code did not start it. Make sure nothing else needs it.",
+    "outcome": {
+      "stopped": "Stopped",
+      "quit": "Quit",
+      "gone": "It has already ended",
+      "asked": "Asked to quit, still open. It may be waiting for you",
+      "refused": "It cannot be stopped now",
+      "failed": "Could not stop it"
+    }
   }
 }
