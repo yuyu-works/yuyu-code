@@ -170,12 +170,14 @@ export class SettingsStore {
 
   /**
    * `unset` has the synced settings whose value here is a default nobody chose. The file leaves
-   * them out, so that this outlives a restart.
+   * them out, so that this outlives a restart. The file also keeps `createdAt`.
    */
   private constructor(
     private current: SettingsFile,
     private readonly writer: JsonFileWriter | null,
     private readonly unset: Set<string>,
+    /** When a start found no settings.json and began a new one, in Unix milliseconds. */
+    readonly createdAt: number | null,
   ) {}
 
   static async load(userDataPath: string): Promise<SettingsStore> {
@@ -183,7 +185,7 @@ export class SettingsStore {
     const read = await readJsonFile(path)
     if (read.kind === 'missing') {
       const { settings } = parseSettingsFile({ version: SETTINGS_VERSION })
-      return new SettingsStore(settings, writer(), unsetIn({}, settings))
+      return new SettingsStore(settings, writer(), unsetIn({}, settings), Date.now())
     }
     const loaded =
       read.kind === 'ok'
@@ -217,7 +219,7 @@ export class SettingsStore {
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
       log.warn('settings.json comes from a newer version; changes this run are not saved')
-      return new SettingsStore(settings, null, new Set())
+      return new SettingsStore(settings, null, new Set(), null)
     }
     const savedMarker =
       read.kind === 'ok' && isRecord(read.value) ? read.value.agentRegistrationVersion : undefined
@@ -282,16 +284,18 @@ export class SettingsStore {
     const clearedRetiredDefault =
       settings.general.defaultAgent !== null && isRetiredHarness(settings.general.defaultAgent)
     if (clearedRetiredDefault) settings.general.defaultAgent = null
-    const raw = read.kind === 'ok' && isRecord(read.value) ? read.value : {}
+    const raw: Record<string, unknown> =
+      read.kind === 'ok' && isRecord(read.value) ? read.value : {}
     const unset = unsetIn(raw, settings)
-    const store = new SettingsStore(settings, writer(), unset)
+    const createdAt = typeof raw.createdAt === 'number' ? raw.createdAt : null
+    const store = new SettingsStore(settings, writer(), unset, createdAt)
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
       try {
         log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
       } catch (error) {
         log.error('Could not move the invalid settings.json aside', error)
-        return new SettingsStore(settings, null, unset)
+        return new SettingsStore(settings, null, unset, createdAt)
       }
       store.save()
     } else if (
@@ -466,6 +470,7 @@ export class SettingsStore {
   }
 
   private save(): void {
-    this.writer?.schedule(without(this.current, this.unset))
+    const file = without(this.current, this.unset)
+    this.writer?.schedule(this.createdAt === null ? file : { ...file, createdAt: this.createdAt })
   }
 }
