@@ -11,6 +11,9 @@ import { ProviderLibrary } from '../../agent-host/providers/library'
 import { RoutinesManager, type RoutinesDeps } from '../../agent-host/routines/manager'
 import { routinesFile } from '../../agent-host/storage'
 import { AgentHostSyncBridge, type AgentHostSyncBridgeDeps } from '../../agent-host/sync-bridge'
+import { MarketKeys, marketKeysFile } from '../market-keys'
+import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
+import { createLogger } from '../log'
 import type { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import type { ConfigSyncManager } from './manager'
@@ -28,6 +31,7 @@ export interface TestHost {
   sync: ConfigSyncManager
   adapter: DesktopLocalSyncAdapter
   readonly memory: MemoryService
+  keys: MarketKeys
   projects: TestProject[]
   bots: HostSyncBotPersonaSnapshot[]
   routines: () => RoutinesManager
@@ -121,10 +125,19 @@ export async function host(
         Boolean,
       ),
   } as unknown as AgentHostSyncBridgeDeps)
+  const keys = await MarketKeys.load({
+    file: marketKeysFile(root),
+    cipher: NO_SYSTEM_ENCRYPTION,
+    plainTextAllowed: true,
+    servers: () => computer.settings.get().marketplace.mcp,
+    changed: () => {},
+    log: createLogger('test-hosts'),
+  })
   const adapter = new DesktopLocalSyncAdapter({
     userDataPath: root,
     settings: computer.settings,
     agentHost: bridge,
+    marketKeys: keys,
   })
   if (shareKeyWith) {
     const key = await shareKeyWith.device.keys.loadKey('acc')
@@ -143,6 +156,7 @@ export async function host(
     get memory() {
       return memory
     },
+    keys,
     projects,
     bots,
     routines: () => routines,
