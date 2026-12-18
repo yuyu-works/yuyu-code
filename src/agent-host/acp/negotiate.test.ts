@@ -262,3 +262,95 @@ describe('DualAcpConnection initialize capability parity (#6419)', () => {
     conn.close()
   })
 })
+
+describe('DualAcpConnection with a v1 agent that echoes the requested version', () => {
+  it('speaks v1 when a version 2 answer only has the v1 shape', async () => {
+    const sessionParams: Record<string, unknown>[] = []
+    const record = (params: unknown): void => {
+      sessionParams.push(params as Record<string, unknown>)
+    }
+    const echoing = v1Agent({ name: 'echoing' })
+      .onRequest(v1Methods.agent.initialize, (ctx) => ({
+        protocolVersion: ctx.params.protocolVersion,
+        agentInfo: { name: 'echoing', version: '0.2.1' },
+        agentCapabilities: {
+          loadSession: true,
+          mcpCapabilities: { http: true, sse: true },
+          sessionCapabilities: { resume: {} },
+        },
+      }))
+      .onRequest(v1Methods.agent.session.new, (ctx) => {
+        record(ctx.params)
+        return { sessionId: 's1' }
+      })
+      .onRequest(v1Methods.agent.session.load, (ctx) => {
+        record(ctx.params)
+        return {}
+      })
+      .onRequest(v1Methods.agent.session.resume, (ctx) => {
+        record(ctx.params)
+        return {}
+      })
+
+    const conn = DualAcpConnection.connect(
+      inProcessTransport(echoing),
+      makeHooks({ agentId: 'autohand', name: 'Autohand Code' }),
+    )
+    const init = await conn.initialize('1.0.0')
+    expect(conn.protocolVersion).toBe(1)
+    expect(init).toMatchObject({
+      protocolVersion: 1,
+      version: '0.2.1',
+      capabilities: { loadSession: true, mcpHttp: true, mcpSse: true, mcpStdio: true },
+    })
+
+    await conn.newSession('/repo')
+    await conn.loadSession('s1', '/repo')
+    await conn.resumeSession('s1', '/repo')
+    expect(sessionParams.map((params) => params.mcpServers)).toEqual([[], [], []])
+
+    const server = {
+      type: 'http' as const,
+      name: 'docs',
+      url: 'http://127.0.0.1:1/mcp',
+      headers: [],
+    }
+    await conn.newSession('/repo', { mcpServers: [server] })
+    expect(sessionParams.at(-1)?.mcpServers).toMatchObject([{ type: 'http', name: 'docs' }])
+    conn.close()
+  })
+
+  it.each([
+    ['with v2 capabilities', { capabilities: { session: { mcp: { http: {} } } } }],
+    ['with both shapes', { capabilities: { session: {} }, agentCapabilities: {} }],
+    ['without capabilities', {}],
+  ])('keeps v2 for an answer %s', async (_name, shape) => {
+    const toAgent = new TransformStream<unknown, unknown>()
+    const toClient = new TransformStream<unknown, unknown>()
+    const reader = toAgent.readable.getReader()
+    const writer = toClient.writable.getWriter()
+    void (async () => {
+      const { value } = await reader.read()
+      await writer.write({
+        jsonrpc: '2.0',
+        id: (value as { id: string }).id,
+        result: { protocolVersion: 2, info: { name: 'v2', version: '1.0.0' }, ...shape },
+      })
+    })()
+
+    const conn = DualAcpConnection.connect(
+      {
+        kind: 'messages',
+        stream: { readable: toClient.readable, writable: toAgent.writable },
+        close: () => {
+          void toAgent.writable.close().catch(() => {})
+        },
+      },
+      makeHooks({ agentId: 'goose', name: 'Goose' }),
+    )
+    const init = await conn.initialize('1.0.0')
+    expect(init.protocolVersion).toBe(2)
+    expect(conn.protocolVersion).toBe(2)
+    conn.close()
+  })
+})
