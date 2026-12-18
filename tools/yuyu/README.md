@@ -235,20 +235,24 @@ the key it only shows what would change:
 node tools/yuyu/update-rollout.mjs stable 0.3.0 --percent 20
 ```
 
-| To                                                  | Change                                                             |
-| --------------------------------------------------- | ------------------------------------------------------------------ |
-| keep everyone on the version that is out            | `stable 0.2.0`, before step 5                                      |
-| offer the new one on the beta channel               | `beta 0.3.0`, after step 5                                         |
-| offer it to some, then to all                       | `stable 0.3.0 --percent 20`, then `percent 100`; or `stable 0.3.0` |
-| stop it, and go on                                  | `pause`, `resume`                                                  |
-| stop it for good, on both channels                  | `block 0.3.0`, until `stable 0.3.1`                                |
-| stop a bad release that went out without a rollout  | `stable 0.2.0`, the last good one                                  |
-| end the rollout                                     | `off`, once the version is the latest on `D` too                   |
-| see what is live, and whether it is behind `latest` | `show`                                                             |
+| To                                                                                    | Change                                                                 |
+| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| keep everyone on the version that is out                                              | `stable 0.2.0`, before step 5                                          |
+| offer the new one on the beta channel                                                 | `beta 0.3.0`, after step 5                                             |
+| offer it to some, then to all                                                         | `stable 0.3.0 --percent 20`, then `percent 100`; or `stable 0.3.0`     |
+| stop it, and go on                                                                    | `pause`, `resume`; while only beta has it, `pause beta`, `resume beta` |
+| stop it for good, on both channels                                                    | `block 0.3.0`, until `stable 0.3.1`                                    |
+| stop a bad release that went out without a rollout                                    | `stable 0.2.0`, the last good one                                      |
+| end the rollout, once everyone is offered the version and it is the latest on `D` too | `off`                                                                  |
+| see what is live, what is paused, and whether it is behind `latest`                   | `show`                                                                 |
 
 Stopping a version does not take it back: who has it keeps it, and what is downloaded already is
 still installed. The fix is a newer release. Pressing the update check passes over the percentage,
 but not over a pause or a block.
+
+`off` is for the end alone, as it offers everyone the latest release. It refuses while that is a
+version that was paused or blocked, and where not everyone was offered it yet it wants the version
+named: `off 0.3.0`.
 
 Sign the change on GitHub, which needs no approval, or where the key is:
 
@@ -260,13 +264,27 @@ node tools/yuyu/update-rollout.mjs stable 0.3.0 --percent 20 --key <sources-curr
 ```
 
 Then put `sources.json` on the download service, whose own command for it is not in this repository.
-The first list of all needs `--from none`, or `-f first=true`.
+The first list of all needs `--from none`, or `-f first=true`. Each list says in `after` which serial
+it was made from, so that the service can refuse one made before somebody else's change. The app
+passes over it.
 
-A mistake in the list is put right by the next one, which apps take at their next check. The app
-keeps the last list it took, so deleting `D/sources.json` undoes nothing: sign `off` instead. It
-refuses a serial below the last it saw. The tool therefore uses the time, and where even the
-highest serial was used, the same one again. A rollout that a release forgot holds everyone back
-without a word, so end each one with `off`, and run `show` after a release.
+The workflow needs its environment first. Make it and let only `main` use it, and only then add the
+key: a run before that makes an environment of that name which any branch may use.
+
+```bash
+env=repos/yuyu-works/yuyu-code/environments/update-rollout
+gh api -X PUT "$env" -F 'deployment_branch_policy[protected_branches]=false' \
+  -F 'deployment_branch_policy[custom_branch_policies]=true'
+gh api "$env/deployment-branch-policies" -f name=main -f type=branch
+gh secret set SOURCES_KEY_PEM --env update-rollout < sources-current.pem
+```
+
+A mistake in the list is put right by the next one, which apps take at their next check: `pause` or
+`block` what should not go out, or sign the right change. The app keeps the last list it took, so
+deleting `D/sources.json` undoes nothing. It refuses a serial below the last it saw. The tool
+therefore uses the time, and where even the highest serial was used, the same one again. A rollout
+that a release forgot holds everyone back without a word, so end each one, and run `show` after a
+release.
 
 ### What release.mjs checks
 
