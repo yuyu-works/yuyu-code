@@ -1189,6 +1189,9 @@ export class ClaudeMapper {
                   ...(attempt !== undefined ? { attempt } : {}),
                   ...(maxAttempts !== undefined ? { maxAttempts } : {}),
                   ...(error !== undefined ? { error } : {}),
+                  ...(typeof message.error_status === 'number'
+                    ? { status: message.error_status }
+                    : {}),
                   ...(retryDelayMs !== undefined ? { nextRetryAt: now + retryDelayMs } : {}),
                   observedAt: now,
                 },

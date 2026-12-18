@@ -81,7 +81,12 @@ function hooks() {
   return { value, accounts, balances, codexCredits, ignored, logs }
 }
 
-async function connect(options: { run?: (o: ProgramOptions) => Promise<ProgramRun> } = {}) {
+async function connect(
+  options: {
+    run?: (o: ProgramOptions) => Promise<ProgramRun>
+    retryDelay?: (attempt: number) => number
+  } = {},
+) {
   const server = new FakeAppServer()
   const h = hooks()
   const connection = new CodexConnection(server.transport, h.value, {
@@ -89,6 +94,7 @@ async function connect(options: { run?: (o: ProgramOptions) => Promise<ProgramRu
     env: { HOME: '/home' },
     platform: 'darwin',
     ...(options.run ? { run: options.run } : {}),
+    ...(options.retryDelay ? { retryDelay: options.retryDelay } : {}),
   })
   const init = await connection.initialize('1.2.3')
   return { server, connection, init, ...h }
@@ -1781,6 +1787,122 @@ describe('a turn', () => {
     expect(
       t.effects.filter((e) => e.kind === 'tool').map((e) => e.kind === 'tool' && e.phase),
     ).toEqual(['started', 'ended', 'started', 'ended'])
+  })
+
+  describe('over a model provider', () => {
+    const providerLaunch = {
+      env: {},
+      codexThreadConfig: {
+        modelProvider: 'kettu_relay',
+        model: 'deepseek-v4-pro',
+        config: { model_provider: 'kettu_relay', model: 'deepseek-v4-pro' },
+      },
+    }
+    const limited = {
+      message: 'exceeded retry limit, last status: 429 Too Many Requests',
+      codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+      additionalDetails: null,
+    }
+    const retries = (effects: MapperEffect[]) =>
+      effects.flatMap((e) =>
+        e.kind === 'modelRetry' ? [[e.attempt, e.maxAttempts, e.status]] : [],
+      )
+
+    async function prompted(retryDelay: (attempt: number) => number) {
+      const { server, connection } = await connect({ retryDelay })
+      await connection.newSession('/project', { providerLaunch })
+      const t = threadTarget()
+      connection.register('thread-1', t.target)
+      const answer = connection.prompt('thread-1', [{ type: 'text', text: 'go' }])
+      await until(() => server.sent('turn/start').length === 1)
+      const start = (id: string) =>
+        server.notify('turn/started', { threadId: 'thread-1', turn: turn(id) })
+      const end = (
+        id: string,
+        status: 'completed' | 'failed',
+        error: typeof limited | null = null,
+      ) => server.notify('turn/completed', { threadId: 'thread-1', turn: turn(id, status, error) })
+      return { server, connection, t, answer, start, end }
+    }
+
+    it('goes on after a rate limit from the history, and adds up what the parts used', async () => {
+      const { server, t, answer, start, end } = await prompted(() => 0)
+      const used = (turnId: string, times: number) =>
+        server.notify('thread/tokenUsage/updated', {
+          threadId: 'thread-1',
+          turnId,
+          tokenUsage: {
+            total: usage(130 * times, 100 * times, 20 * times, 30 * times),
+            last: usage(130, 100, 20, 30),
+          },
+        })
+      start('turn-1')
+      used('turn-1', 1)
+      used('turn-1', 1) // Codex says it again when the next reply is cut.
+      server.notify('error', {
+        threadId: 'thread-1',
+        turnId: 'turn-1',
+        willRetry: true,
+        error: {
+          message: 'Reconnecting... 1/5',
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } },
+          additionalDetails: 'unexpected status 503 Service Unavailable: Busy',
+        },
+      })
+      end('turn-1', 'failed', limited)
+      await until(() => server.sent('turn/start').length === 2)
+      expect(server.sent('turn/start')[1]).toMatchObject({ threadId: 'thread-1', input: [] })
+      start('turn-2')
+      server.notify('item/started', {
+        threadId: 'thread-1',
+        turnId: 'turn-2',
+        item: { type: 'agentMessage', id: 'msg-1', text: '' },
+      })
+      used('turn-2', 2)
+      end('turn-2', 'completed')
+      await expect(answer).resolves.toMatchObject({
+        stopReason: 'end_turn',
+        turnId: 'turn-2',
+        tokens: { total: 260 },
+      })
+      expect(retries(t.effects)).toEqual([
+        [1, 5, 503],
+        [2, 5, 429],
+      ])
+    })
+
+    it('fails after five more tries', async () => {
+      const { server, answer, start, end } = await prompted(() => 0)
+      const failed = expect(answer).rejects.toMatchObject({ message: limited.message })
+      for (let n = 1; n <= 6; n++) {
+        await until(() => server.sent('turn/start').length === n)
+        start(`turn-${n}`)
+        end(`turn-${n}`, 'failed', limited)
+      }
+      await failed
+      expect(server.sent('turn/start')).toHaveLength(6)
+    })
+
+    it('stops while it waits to go on', async () => {
+      const { server, connection, t, answer, start, end } = await prompted(() => 60_000)
+      start('turn-1')
+      end('turn-1', 'failed', limited)
+      await until(() => retries(t.effects).length === 1)
+      await connection.cancel('thread-1')
+      await expect(answer).resolves.toMatchObject({ stopReason: 'cancelled' })
+      expect(server.sent('turn/start')).toHaveLength(1)
+    })
+
+    it('fails with the rate limit on a Codex that does not go on without input', async () => {
+      const { server, answer, start, end } = await prompted(() => 0)
+      const failed = expect(answer).rejects.toMatchObject({ message: limited.message })
+      start('turn-1')
+      end('turn-1', 'failed', limited)
+      await until(() => server.sent('turn/start').length === 2)
+      start('turn-2')
+      end('turn-2', 'completed')
+      await failed
+    })
   })
 
   it('fails a turn Codex failed, with what it said, and asks for a sign-in on an expired one', async () => {

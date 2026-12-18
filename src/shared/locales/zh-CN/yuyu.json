@@ -12,6 +12,14 @@
     "signInOptional": "正在用模型 API，登录是可选的",
     "readyFor": "已添加，{{agents}} 可以直接用了。"
   },
+  "turnRetry": {
+    "offline": "连不上",
+    "cut": "回复中断了",
+    "rateLimited": "请求太频繁",
+    "server": "服务商出错",
+    "silent": "等了 {{minutes}} 分钟还没有回应",
+    "wait": "服务商让至少等 {{minutes}} 分钟再试"
+  },
   "turnFailure": {
     "balance": {
       "title": "{{provider}} 余额不足",
