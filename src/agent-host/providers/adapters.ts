@@ -60,6 +60,7 @@ import {
   validateSecretToken,
 } from './backup'
 import type { ProviderPresetHint } from './port'
+import { modelsEndpointUrl } from './probe'
 
 /** Claude Code 用于自定义模型服务商的环境变量列表。 */
 export const CLAUDE_PROVIDER_ENV_KEYS = [
@@ -598,6 +599,14 @@ export function buildSessionProviderLaunch(
           ? { experimental_bearer_token: token }
           : {}),
         ...(Object.keys(httpHeaders).length > 0 ? { http_headers: httpHeaders } : {}),
+        // yuyu: Codex holds a model it does not know to 272,000 tokens whatever the config says, so
+        // it reads those from the relay. It knows GPT models better than a relay does: one that
+        // leaves tool search out of its entries sends every tool with every request.
+        ...(input.provider.status.codexCatalog &&
+        baseUrl === input.provider.endpoints.responses &&
+        !/gpt|codex/i.test(model)
+          ? { model_catalog_url: modelsEndpointUrl(baseUrl, 'responses') }
+          : {}),
       }
       const config: Record<string, unknown> = {
         model_provider: providerKey,

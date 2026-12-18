@@ -11,7 +11,6 @@ const CLOSE = 1.25
 
 /** Presets whose price is meant to differ from the list's, and why. */
 const DIFFERENT: Record<string, string> = {
-  'yuyu deepseek-reasoner': 'Sellers on this marketplace set their own prices.',
   'openrouter deepseek/deepseek-r1': 'An open model: the list has the price of another host.',
   'mistral mistral-large-latest':
     'The list has the first Mistral Large, the name is now the fourth.',

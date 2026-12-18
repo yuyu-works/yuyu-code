@@ -7,6 +7,7 @@ import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
   resolveProviderRoute,
+  routedModel,
   routeUpstreamProtocol,
   sameSessionProvider,
   type AgentProvidersConfig,
@@ -882,6 +883,7 @@ import {
   type TurnUsage,
 } from '@shared/turn-usage'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import { defaultProviderModel } from '@shared/yuyu/model-order'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
 import { markPageDigested } from './threads/digest'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
@@ -15180,9 +15182,7 @@ export class SessionManager {
             inspected?.model?.trim() ||
             record.model?.trim() ||
             matched.binding?.mainModel?.trim() ||
-            matched.provider.models.find((m) => m.enabled)?.id ||
-            matched.provider.models[0]?.id ||
-            ''
+            defaultProviderModel('codex', matched.provider.models)
           record.provider = {
             providerId: matched.provider.id,
             model: resolvedModel,
@@ -15408,13 +15408,15 @@ export class SessionManager {
       modelOf(setup.config)?.trim() ||
       record.model?.trim() ||
       matched.binding?.mainModel?.trim() ||
-      matched.provider.models.find((m) => m.enabled)?.id ||
-      matched.provider.models[0]?.id ||
-      ''
-    const modelMeta = matched.provider.models.find((m) => m.id === model) ?? null
+      defaultProviderModel('codex', matched.provider.models)
     const protocol =
       routeUpstreamProtocol(
-        resolveProviderRoute('codex', matched.provider, matched.binding, modelMeta),
+        resolveProviderRoute(
+          'codex',
+          matched.provider,
+          matched.binding,
+          routedModel(matched.provider, model),
+        ),
       ) ?? 'responses'
     record.provider = {
       providerId: matched.provider.id,
@@ -15441,9 +15443,7 @@ export class SessionManager {
     const model =
       record.model?.trim() ||
       matched.binding?.mainModel?.trim() ||
-      matched.provider.models.find((m) => m.enabled)?.id ||
-      matched.provider.models[0]?.id ||
-      ''
+      defaultProviderModel('codex', matched.provider.models)
     return agentProviders.prepareSessionLaunch({
       agentId: record.agentId,
       providerId: matched.provider.id,
@@ -19531,7 +19531,7 @@ export class SessionManager {
       : (this.deps.options?.started(
           agentId,
           cacheConfig,
-          pathKey(live.record.projectPath, this.deps.platform),
+          this.ownDefaultsKey(live.record),
           setup.modelLevels,
           setup.modelSpeeds,
         ) ?? [])
@@ -20204,7 +20204,7 @@ export class SessionManager {
       : (this.deps.options?.started(
           agentId,
           cacheConfig,
-          pathKey(live.record.projectPath, this.deps.platform),
+          this.ownDefaultsKey(live.record),
           setup.modelLevels,
           setup.modelSpeeds,
         ) ?? [])
@@ -23800,7 +23800,7 @@ export class SessionManager {
           this.deps.options?.started(
             agentId,
             setup.config,
-            pathKey(live.record.projectPath, this.deps.platform),
+            this.ownDefaultsKey(live.record),
             setup.modelLevels,
             setup.modelSpeeds,
           )
@@ -25029,7 +25029,7 @@ export class SessionManager {
         this.deps.options?.started(
           record.agentId,
           config,
-          pathKey(record.projectPath, this.deps.platform),
+          this.ownDefaultsKey(record),
           modelLevels,
           modelSpeeds,
         )
@@ -25134,7 +25134,7 @@ export class SessionManager {
             this.deps.options?.started(
               record.agentId,
               config,
-              pathKey(record.projectPath, this.deps.platform),
+              this.ownDefaultsKey(record),
               modelLevels,
               modelSpeeds,
             )
@@ -27322,7 +27322,10 @@ export class SessionManager {
           !prev?.protocol || !provider.protocol || prev.protocol === provider.protocol
         const modelOpt = live.thread.session.config.find((o) => o.category === 'model')
         let appliedInPlace = false
-        if (sameWireProtocol && modelOpt && isValueOf(modelOpt, provider.model)) {
+        // yuyu: Codex takes a provider model's context length and catalog as it opens the thread,
+        // so in place the next model would run with the last one's.
+        const readAtLaunch = harnessOf(live.record.agentId) === 'codex'
+        if (!readAtLaunch && sameWireProtocol && modelOpt && isValueOf(modelOpt, provider.model)) {
           appliedInPlace = await this.setConfigOptionInternal(
             live.id,
             modelOpt.id,
@@ -32999,6 +33002,14 @@ export class SessionManager {
     if (patches.length > 0) this.emit(live, patches)
   }
 
+  // yuyu: over a provider an option's own value is the chosen model's default, so it differing from
+  // the last session's says nothing about a change the user made outside the app.
+  private ownDefaultsKey(
+    record: Pick<SessionRecord, 'projectPath' | 'provider'>,
+  ): string | undefined {
+    return record.provider ? undefined : pathKey(record.projectPath, this.deps.platform)
+  }
+
   /** Looks up the session's provider prices by model; '' stands for the selected model. */
   private modelPriceOf(live: Live): ((model: string) => ModelPrice | null) | undefined {
     const ref = live.record.provider
@@ -34901,10 +34912,20 @@ export class SessionManager {
     if (authRequired) live.signInNotices.push(noticeId)
     live.cutNoticeId = closed ? noticeId : null
     if (contextOverflow) live.contextOverflowNoticeShown = true
+    const refusal = !conversionFailure
+      ? mapped.message
+      : conversionFailure.stage === 'upstream'
+        ? conversionDescription
+        : null
+    const providerFailure =
+      live.record.provider && refusal !== null && !closed && !contextOverflow
+        ? (this.deps.agentProviders?.turnFailureNotice(live.record.provider, refusal) ?? null)
+        : null
     const noticeDetails = conversionFailure
       ? {
-          title: this.conversionFailureTitle(conversionFailure),
-          description: conversionDescription ?? conversionFailure.detail,
+          title: providerFailure?.title ?? this.conversionFailureTitle(conversionFailure),
+          description:
+            providerFailure?.description ?? conversionDescription ?? conversionFailure.detail,
           cause: 'protocol_conversion_failed' as const,
         }
       : authRequired
@@ -34917,7 +34938,12 @@ export class SessionManager {
         : cutNotice
           ? cutNotice
           : isOutOfCredit(mapped)
-            ? outOfCreditNotice(agentName, live.thread.session.config, mapped.message)
+            ? {
+                ...outOfCreditNotice(agentName, live.thread.session.config, mapped.message),
+                ...(providerFailure
+                  ? { title: providerFailure.title, description: providerFailure.description }
+                  : {}),
+              }
             : contextOverflow
               ? contextOverflowNotice(agentName, {
                   compactSupported: this.agentSupportsCompact(live),
@@ -34936,8 +34962,8 @@ export class SessionManager {
                     ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                   }
                 : {
-                    title: t('notice.turnFailed'),
-                    description: mapped.message,
+                    title: providerFailure?.title ?? t('notice.turnFailed'),
+                    description: providerFailure?.description ?? mapped.message,
                     // A turn of a message has Retry, which sends it again; the agent's own has none.
                     ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                   }
