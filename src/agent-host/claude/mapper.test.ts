@@ -1,728 +1,149 @@
-// What the Claude Code mapper makes of the SDK's messages, against the same thread model ACP fills.
+commit cb31fca9202898b0771cdf2bc352ab9d2e8da4e6
+Author: anzhiyu <73864136+anzhiyu-c@users.noreply.github.com>
+Date:   Fri Dec 18 23:09:09 2026 +0800
 
-import os from 'node:os'
-import { describe, expect, it } from 'vitest'
-import { applyPatches, threadEntries, threadFromSnapshot, type ThreadState } from '@shared/thread'
-import { newTurnScope, type MapperContext, type MapperEffect } from '../session-updates'
-import { ClaudeMapper } from './mapper'
-import type { SdkMessage, StoredMessage } from './sdk'
+    fix(providers): end a silent wait after a limit
+    
+    Codex waits for as long as a provider asks after a rate limit and does not
+    say how long, so a turn could sit there for hours with no word.
 
-function run(messages: Record<string, unknown>[], usage: ThreadState['session']['usage'] = null) {
-  let thread: ThreadState = threadFromSnapshot({
-    session: {
-      id: 's',
-      agentId: 'claude-code',
-      projectPath: os.tmpdir(),
-      acpSessionId: 'claude-1',
-      status: 'running',
-      title: null,
-      config: [],
-      commands: [],
-      usage,
-      error: null,
-      turnStartedAt: null,
-      turnStartUsed: null,
-      createdAt: 0,
-      updatedAt: 0,
-      parentId: null,
-      origin: 'user',
-      subagent: null,
-      routine: null,
-      queue: [],
-      queuePaused: false,
-    },
-    entries: [],
-    seq: 0,
-  })
-  const mapper = new ClaudeMapper('claude-1', os.tmpdir())
-  const scope = newTurnScope()
-  let n = 0
-  const patches: unknown[] = []
-  const effects: MapperEffect[] = []
-  for (const message of messages) {
-    for (const delivery of mapper.live(message as unknown as SdkMessage) ?? []) {
-      const ctx: MapperContext = {
-        thread,
-        replaying: false,
-        cancelling: false,
-        scope,
-        now: 1_000,
-        nextId: () => `e:${++n}`,
-        sessionIdFor: () => null,
-      }
-      const out = delivery.map(ctx)
-      patches.push(...out.patches)
-      effects.push(...out.effects)
-      thread = applyPatches(thread, out.patches)
-    }
-  }
-  return { thread, entries: threadEntries(thread), patches, effects }
-}
-
-const status = (uuid: string, extra: Record<string, unknown> = {}) => ({
-  type: 'system',
-  subtype: 'status',
-  uuid,
-  status: null,
-  ...extra,
-})
-const compacting = (uuid: string) => status(uuid, { status: 'compacting' })
-const settled = (uuid: string, result: 'success' | 'failed' = 'success', error?: string) =>
-  status(uuid, { compact_result: result, ...(error ? { compact_error: error } : {}) })
-const boundary = (uuid: string) => ({
-  type: 'system',
-  subtype: 'compact_boundary',
-  uuid,
-  compact_metadata: { trigger: 'manual', pre_tokens: 1_000 },
-})
-
-describe('a compaction', () => {
-  it('is one entry when the result comes before the boundary', () => {
-    const { entries } = run([compacting('a'), settled('b'), boundary('c')])
-    expect(entries).toMatchObject([{ kind: 'compaction', id: 'c:a', status: 'completed' }])
-  })
-
-  it('is one entry when the boundary comes before the result', () => {
-    const { entries } = run([compacting('a'), boundary('c'), settled('b')])
-    expect(entries).toMatchObject([{ kind: 'compaction', id: 'c:a', status: 'completed' }])
-  })
-
-  it('is one entry from a boundary alone, as older Claude Code sends it', () => {
-    const { entries } = run([boundary('c')])
-    expect(entries).toMatchObject([{ kind: 'compaction', id: 'c:c', status: 'completed' }])
-  })
-
-  it('stays one entry when the status repeats', () => {
-    const { entries } = run([compacting('a'), compacting('a2'), settled('b'), boundary('c')])
-    expect(entries).toHaveLength(1)
-  })
-
-  it('completes once, so a count of completed compactions is not raised twice', () => {
-    const { patches } = run([compacting('a'), settled('b'), boundary('c')])
-    expect(patches.filter((patch) => JSON.stringify(patch).includes('completed'))).toHaveLength(1)
-  })
-
-  it('keeps each of two in a row as its own entry', () => {
-    const { entries } = run([
-      compacting('a'),
-      settled('b'),
-      boundary('c'),
-      compacting('d'),
-      settled('e'),
-      boundary('f'),
-    ])
-    expect(entries).toMatchObject([
-      { kind: 'compaction', id: 'c:a', status: 'completed' },
-      { kind: 'compaction', id: 'c:d', status: 'completed' },
-    ])
-  })
-
-  it('does not let a boundary alone after one that ended join it', () => {
-    const { entries } = run([compacting('a'), settled('b'), boundary('c'), boundary('d')])
-    expect(entries).toMatchObject([
-      { kind: 'compaction', id: 'c:a', status: 'completed' },
-      { kind: 'compaction', id: 'c:d', status: 'completed' },
-    ])
-  })
-
-  it('ends as failed, with the error, and adds nothing else', () => {
-    const { entries } = run([compacting('a'), settled('b', 'failed', 'too long')])
-    expect(entries).toMatchObject([
-      { kind: 'compaction', id: 'c:a', status: 'failed', summary: 'too long' },
-    ])
-  })
-
-  it('keeps pending post-compaction usage across zero-token and missing-usage events until a real request', () => {
-    const { thread, effects } = run(
-      [
-        {
-          type: 'stream_event',
-          uuid: 's1',
-          event: {
-            type: 'message_start',
-            message: {
-              id: 'm1',
-              usage: {
-                input_tokens: 0,
-                cache_read_input_tokens: 0,
-                cache_creation_input_tokens: 0,
-              },
-            },
-          },
-        },
-        {
-          type: 'stream_event',
-          uuid: 's2',
-          event: {
-            type: 'message_start',
-            message: { id: 'm2' },
-          },
-        },
-        {
-          type: 'assistant',
-          uuid: 'a1',
-          message: {
-            id: 'm2',
-            model: 'claude-opus-5',
-            content: [{ type: 'text', text: 'ok' }],
-            usage: {
-              input_tokens: 0,
-              output_tokens: 0,
-              cache_read_input_tokens: 0,
-              cache_creation_input_tokens: 0,
-            },
-          },
-        },
-      ],
-      { used: 0, size: 200_000, cost: null, tokens: null, pending: true },
-    )
-    expect(thread.session.usage).toEqual({
-      used: 0,
-      size: 200_000,
-      cost: null,
-      tokens: null,
-      pending: true,
-    })
-    expect(thread.session.lastRequest).toBeUndefined()
-    expect(effects).toEqual([])
-
-    const next = run(
-      [
-        {
-          type: 'stream_event',
-          uuid: 's3',
-          event: {
-            type: 'message_start',
-            message: {
-              id: 'm3',
-              usage: {
-                input_tokens: 400,
-                cache_read_input_tokens: 1_200,
-                cache_creation_input_tokens: 50,
-              },
-            },
-          },
-        },
-      ],
-      thread.session.usage,
-    )
-    expect(next.thread.session.usage).toMatchObject({ used: 1_650, size: 200_000 })
-    expect(next.thread.session.usage?.pending).toBeUndefined()
-  })
-})
-
-describe('interruptible wait tools', () => {
-  it('emits interruptibleWait effects for Sleep and MCP sleep tool calls, not Bash', () => {
-    const { effects } = run([
-      {
-        type: 'assistant',
-        uuid: 'a1',
-        message: {
-          id: 'm1',
-          content: [
-            { type: 'tool_use', id: 'tu-sleep', name: 'Sleep', input: { seconds: 60 } },
-            { type: 'tool_use', id: 'tu-mcp', name: 'mcp__clock__sleep', input: { ms: 5_000 } },
-            { type: 'tool_use', id: 'tu-bash', name: 'Bash', input: { command: 'sleep 30' } },
-          ],
-        },
-      },
-      {
-        type: 'user',
-        uuid: 'u1',
-        message: {
-          content: [
-            { type: 'tool_result', tool_use_id: 'tu-sleep', content: 'done' },
-            { type: 'tool_result', tool_use_id: 'tu-mcp', content: 'done' },
-            { type: 'tool_result', tool_use_id: 'tu-bash', content: 'done' },
-          ],
-        },
-      },
-    ])
-    expect(effects.filter((e) => e.kind === 'interruptibleWait')).toEqual([
-      { kind: 'interruptibleWait', id: 't:tu-sleep', active: true },
-      { kind: 'interruptibleWait', id: 't:tu-mcp', active: true },
-      { kind: 'interruptibleWait', id: 't:tu-sleep', active: false },
-      { kind: 'interruptibleWait', id: 't:tu-mcp', active: false },
-    ])
-  })
-})
-
-describe('replayed user messages with Kettu preambles', () => {
-  function runReplay(messages: StoredMessage[]) {
-    let thread: ThreadState = threadFromSnapshot({
-      session: {
-        id: 's',
-        agentId: 'claude-code',
-        projectPath: os.tmpdir(),
-        acpSessionId: 'claude-1',
-        status: 'ready',
-        title: null,
-        config: [],
-        commands: [],
-        usage: null,
-        error: null,
-        turnStartedAt: null,
-        turnStartUsed: null,
-        createdAt: 0,
-        updatedAt: 0,
-        parentId: null,
-        origin: 'bot_main',
-        subagent: null,
-        routine: null,
-        queue: [],
-        queuePaused: false,
-      },
-      entries: [],
-      seq: 0,
-    })
-    const mapper = new ClaudeMapper('claude-1', os.tmpdir())
-    const scope = newTurnScope()
-    let n = 0
-    for (const delivery of mapper.replay(messages)) {
-      const ctx: MapperContext = {
-        thread,
-        replaying: true,
-        cancelling: false,
-        scope,
-        now: 1_000,
-        nextId: () => `e:${++n}`,
-        sessionIdFor: () => null,
-      }
-      thread = applyPatches(thread, delivery.map(ctx).patches)
-    }
-    return threadEntries(thread)
-  }
-
-  it('strips wire-only Bot context and internal preambles from replayed user blocks', () => {
-    const botContext =
-      '<kettu-bot-context>\nYou are Kettu Bot "Dev Manager" (@dev).\n## Role instructions (ROLE.md)\nLead.\n</kettu-bot-context>'
-    const role = '<kettu-role name="Reviewer">\nReview carefully.\n</kettu-role>'
-    const workspace = '<kettu-workspace>\n- kettu (primary cwd): /repo\n</kettu-workspace>'
-
-    const entries = runReplay([
-      {
-        type: 'user',
-        uuid: 'u1',
-        session_id: 'claude-1',
-        parent_tool_use_id: null,
-        message: {
-          content: [
-            { type: 'text', text: `${botContext}\n\n` },
-            { type: 'text', text: 'Check PR #3154' },
-          ],
-        },
-      },
-      {
-        type: 'user',
-        uuid: 'u2',
-        session_id: 'claude-1',
-        parent_tool_use_id: null,
-        message: {
-          content: `<kettu-guide>\nUse Kettu.\n</kettu-guide>\n\n${role}\n\n${workspace}\n\n${botContext}\n\nRun checks`,
-        },
-      },
-      {
-        type: 'user',
-        uuid: 'u3',
-        session_id: 'claude-1',
-        parent_tool_use_id: null,
-        message: {
-          content: [{ type: 'text', text: `${botContext}\n\n` }],
-        },
-      },
-      {
-        type: 'user',
-        uuid: 'u4',
-        session_id: 'claude-1',
-        parent_tool_use_id: null,
-        message: {
-          content: `Keep inline ${botContext}`,
-        },
-      },
-    ])
-
-    expect(entries).toEqual([
-      {
-        kind: 'user',
-        id: 'm:u1',
-        agentRef: 'u1',
-        content: [{ type: 'text', text: 'Check PR #3154' }],
-      },
-      { kind: 'user', id: 'm:u2', agentRef: 'u2', content: [{ type: 'text', text: 'Run checks' }] },
-      {
-        kind: 'user',
-        id: 'm:u4',
-        agentRef: 'u4',
-        content: [{ type: 'text', text: `Keep inline ${botContext}` }],
-      },
-    ])
-  })
-})
-
-describe('holdsIdleBack and Monitor mapping', () => {
-  it('treats running shell, Monitor, and non-shell background tasks as holding idle back, while excluding foreground and ambient tasks', () => {
-    const mapper = new ClaudeMapper('claude-1', os.tmpdir())
-    expect(mapper.holdsIdleBack()).toBe(false)
-
-    // 前台阻塞命令与 ambient 任务不应阻断 idle。
-    mapper.live({
-      type: 'system',
-      subtype: 'task_started',
-      task_id: 'fg-1',
-      task_type: 'local_bash',
-      is_backgrounded: false,
-      description: 'Foreground build',
-    } as unknown as SdkMessage)
-    mapper.live({
-      type: 'system',
-      subtype: 'task_started',
-      task_id: 'amb-1',
-      task_type: 'monitor_ws',
-      ambient: true,
-      description: 'Ambient watcher',
-    } as unknown as SdkMessage)
-    expect(mapper.holdsIdleBack()).toBe(false)
-
-    // 后台 shell（run_in_background）运行中应返回 true，结束后回落为 false。
-    mapper.live({
-      type: 'system',
-      subtype: 'task_started',
-      task_id: 'sh-1',
-      task_type: 'local_bash',
-      is_backgrounded: true,
-      description: 'Background build',
-    } as unknown as SdkMessage)
-    expect(mapper.holdsIdleBack()).toBe(true)
-
-    mapper.live({
-      type: 'system',
-      subtype: 'task_notification',
-      task_id: 'sh-1',
-      status: 'completed',
-    } as unknown as SdkMessage)
-    expect(mapper.holdsIdleBack()).toBe(false)
-
-    // monitor_mcp 与 remote_agent 运行中同样返回 true，结束后回落为 false。
-    mapper.live({
-      type: 'system',
-      subtype: 'task_started',
-      task_id: 'mon-1',
-      task_type: 'monitor_mcp',
-      description: 'Watch logs',
-    } as unknown as SdkMessage)
-    expect(mapper.holdsIdleBack()).toBe(true)
-
-    mapper.live({
-      type: 'system',
-      subtype: 'task_notification',
-      task_id: 'mon-1',
-      status: 'completed',
-    } as unknown as SdkMessage)
-    expect(mapper.holdsIdleBack()).toBe(false)
-
-    mapper.live({
-      type: 'system',
-      subtype: 'task_started',
-      task_id: 'rem-1',
-      task_type: 'remote_agent',
-      description: 'Remote worker',
-    } as unknown as SdkMessage)
-    expect(mapper.holdsIdleBack()).toBe(true)
-  })
-
-  it('maps built-in Monitor local_bash tasks to kind monitor even when background_tasks_changed arrives before task_started', () => {
-    const { effects } = run([
-      {
-        type: 'assistant',
-        uuid: 'a-mon',
-        message: {
-          id: 'm-mon',
-          content: [
-            {
-              type: 'tool_use',
-              id: 'toolu_mon',
-              name: 'Monitor',
-              input: {
-                command: 'tail -f build.log',
-                description: 'Watch build log',
-                timeout_ms: 300_000,
-              },
-            },
-          ],
-        },
-      },
-      // 先到无 tool_use_id 的 background_tasks_changed（按 local_bash 暂记为 shell）。
-      {
-        type: 'system',
-        subtype: 'background_tasks_changed',
-        tasks: [
-          {
-            task_id: 'b-mon',
-            task_type: 'local_bash',
-            description: 'Watch build log',
-          },
-        ],
-      },
-      // 后到带 tool_use_id 的 task_started，必须升级为 monitor 并附带命令。
-      {
-        type: 'system',
-        subtype: 'task_started',
-        task_id: 'b-mon',
-        tool_use_id: 'toolu_mon',
-        task_type: 'local_bash',
-        is_backgrounded: true,
-        description: 'Watch build log',
-      },
-    ])
-    const taskSnapshots = effects.flatMap((effect) =>
-      effect.kind === 'tasks' ? [effect.tasks] : [],
-    )
-    expect(taskSnapshots.at(-1)).toMatchObject([
-      {
-        id: 'b-mon',
-        kind: 'monitor',
-        title: 'Watch build log',
-        command: 'tail -f build.log',
-        status: 'running',
-      },
-    ])
-  })
-
-  it('clears backgroundRunning when a monitor_mcp task started without is_backgrounded completes', () => {
-    const { effects } = run([
-      {
-        type: 'system',
-        subtype: 'task_started',
-        task_id: 'mon-mcp-1',
-        task_type: 'monitor_mcp',
-        description: 'Watch deployment',
-      },
-      {
-        type: 'system',
-        subtype: 'task_notification',
-        task_id: 'mon-mcp-1',
-        status: 'completed',
-        summary: 'Deployment finished',
-      },
-    ])
-    const runs = effects.filter((effect) => effect.kind === 'backgroundRunning')
-    expect(runs).toEqual([
-      { kind: 'backgroundRunning', running: true, listed: false },
-      { kind: 'backgroundRunning', running: false, listed: false },
-    ])
-  })
-
-  it('drops the half of a reply that was cut, and keeps one that ended', () => {
-    const event = (event: Record<string, unknown>) => ({ type: 'stream_event', event })
-    const start = (id: string) => event({ type: 'message_start', message: { id } })
-    const delta = (index: number, delta: Record<string, unknown>) =>
-      event({ type: 'content_block_delta', index, delta })
-    const half = (id: string, text: string) => [
-      start(id),
-      delta(0, { type: 'thinking_delta', thinking: 'Hm.' }),
-      delta(1, { type: 'text_delta', text }),
-    ]
-    const ended = [event({ type: 'content_block_stop', index: 1 }), event({ type: 'message_stop' })]
-    const { entries } = run([
-      ...half('m1', 'Hel'),
-      ...half('m2', 'Hello'),
-      ...ended,
-      ...half('m3', 'Bye'),
-      ...ended,
-    ])
-    expect(entries.map((entry) => entry.kind)).toEqual(['thought', 'agent', 'thought', 'agent'])
-    expect(JSON.stringify(entries)).not.toMatch(/"Hel"/)
-    expect(JSON.stringify(entries)).toMatch(/"Hello".*"Bye"/)
-  })
-
-  it('registers fallback background work when a streamed preview finishes with run_in_background', () => {
-    const { entries, effects } = run([
-      {
-        type: 'stream_event',
-        event: { type: 'message_start', message: { id: 'm-bg' } },
-      },
-      {
-        type: 'stream_event',
-        event: {
-          type: 'content_block_start',
-          index: 0,
-          content_block: { type: 'tool_use', id: 'tu-bg', name: 'Bash', input: {} },
-        },
-      },
-      {
-        type: 'assistant',
-        message: {
-          id: 'm-bg',
-          content: [
-            {
-              type: 'tool_use',
-              id: 'tu-bg',
-              name: 'Bash',
-              input: { command: 'sleep 60', run_in_background: true },
-            },
-          ],
-        },
-      },
-    ])
-    expect(entries).toMatchObject([
-      { kind: 'tool', id: 't:tu-bg', title: 'sleep 60', status: 'pending' },
-    ])
-    expect(effects.filter((effect) => effect.kind === 'background')).toHaveLength(1)
-  })
-
-  it('matches final task status for failed and stopped outcomes regardless of list-removal order', () => {
-    for (const reported of ['failed', 'stopped'] as const) {
-      for (const listFirst of [false, true]) {
-        const listRemoval = {
-          type: 'system',
-          subtype: 'background_tasks_changed',
-          tasks: [],
-        }
-        const terminal = {
-          type: 'system',
-          subtype: 'task_notification',
-          task_id: 'b1',
-          status: reported,
-          summary: `${reported} summary`,
-          usage: { duration_ms: 5_000 },
-        }
-        const { effects } = run([
-          {
-            type: 'system',
-            subtype: 'background_tasks_changed',
-            tasks: [{ task_id: 'b1', task_type: 'local_bash', description: 'Build' }],
-          },
-          ...(listFirst ? [listRemoval, terminal] : [terminal, listRemoval]),
-        ])
-        const snapshots = effects.flatMap((effect) =>
-          effect.kind === 'tasks' ? [effect.tasks] : [],
-        )
-        expect(snapshots.at(-1)).toMatchObject([
-          { id: 'b1', status: reported, summary: `${reported} summary` },
-        ])
-        expect(effects.filter((effect) => effect.kind === 'backgroundRunning')).toEqual([
-          { kind: 'backgroundRunning', running: true, listed: true },
-          { kind: 'backgroundRunning', running: false, listed: true },
-        ])
-      }
-    }
-  })
-
-  it('allows explicit task_updated without summary to correct inferred status and timing, then locks it', () => {
-    const { effects } = run([
-      {
-        type: 'system',
-        subtype: 'background_tasks_changed',
-        tasks: [{ task_id: 'b1', task_type: 'local_bash', description: 'Build' }],
-      },
-      {
-        type: 'system',
-        subtype: 'background_tasks_changed',
-        tasks: [],
-      },
-      {
-        type: 'system',
-        subtype: 'task_updated',
-        task_id: 'b1',
-        patch: { status: 'failed', end_time: 123_456 },
-      },
-      {
-        type: 'system',
-        subtype: 'task_notification',
-        task_id: 'b1',
-        status: 'completed',
-        summary: 'Exit code 2',
-      },
-    ])
-    const snapshots = effects.flatMap((effect) => (effect.kind === 'tasks' ? [effect.tasks] : []))
-    expect(snapshots.at(-1)).toMatchObject([
-      { id: 'b1', status: 'failed', endedAt: 123_456, summary: 'Exit code 2' },
-    ])
-  })
-})
-
-describe('an artifact write whose arguments stream', () => {
-  const stream = (event: Record<string, unknown>) => ({ type: 'stream_event', event })
-  const start = [
-    stream({ type: 'message_start', message: { id: 'm1' } }),
-    stream({
-      type: 'content_block_start',
-      index: 1,
-      content_block: {
-        type: 'tool_use',
-        id: 'tu1',
-        name: 'mcp__kettu__update_artifact',
-        input: {},
-      },
-    }),
-    stream({
-      type: 'content_block_delta',
-      index: 1,
-      delta: { type: 'input_json_delta', partial_json: '{"id":"art_1",' },
-    }),
-    stream({
-      type: 'content_block_delta',
-      index: 1,
-      delta: { type: 'input_json_delta', partial_json: '"edits":[{"old_text":"a"' },
-    }),
-    stream({ type: 'content_block_stop', index: 1 }),
-  ]
-  const writes = (effects: MapperEffect[]) => effects.filter((e) => e.kind === 'artifactWrite')
-
-  it('hands on all of its arguments so far as they arrive, then once whole', () => {
-    expect(writes(run(start).effects)).toEqual([
-      {
-        kind: 'artifactWrite',
-        call: 'tu1',
-        tool: 'update_artifact',
-        json: '{"id":"art_1",',
-        phase: 'delta',
-      },
-      {
-        kind: 'artifactWrite',
-        call: 'tu1',
-        tool: 'update_artifact',
-        json: '{"id":"art_1","edits":[{"old_text":"a"',
-        phase: 'delta',
-      },
-      {
-        kind: 'artifactWrite',
-        call: 'tu1',
-        tool: 'update_artifact',
-        json: '{"id":"art_1","edits":[{"old_text":"a"',
-        phase: 'done',
-      },
-    ])
-  })
-
-  it('says it failed when its result is an error, and leaves other tools alone', () => {
-    const { effects } = run([
-      ...start,
-      {
-        type: 'user',
-        message: {
-          role: 'user',
-          content: [{ type: 'tool_result', tool_use_id: 'tu1', is_error: true, content: 'no' }],
-        },
-        parent_tool_use_id: null,
-      },
-      stream({
-        type: 'content_block_start',
-        index: 2,
-        content_block: {
-          type: 'tool_use',
-          id: 'tu2',
-          name: 'mcp__kettu__read_artifact',
-          input: {},
-        },
-      }),
-      stream({
-        type: 'content_block_delta',
-        index: 2,
-        delta: { type: 'input_json_delta', partial_json: '{"id":"art_1"}' },
-      }),
-    ])
-    expect(writes(effects).at(-1)).toMatchObject({ call: 'tu1', phase: 'failed' })
-    expect(writes(effects).some((e) => 'call' in e && e.call === 'tu2')).toBe(false)
-  })
-})
+diff --git a/src/agent-host/sessions.test.ts b/src/agent-host/sessions.test.ts
+index 2c18f6c44..452a75b19 100644
+--- a/src/agent-host/sessions.test.ts
++++ b/src/agent-host/sessions.test.ts
+@@ -42592,6 +42592,7 @@ describe('retries over a model provider', () => {
+     const { sessions } = manager(
+       {},
+       {
++        timings: { limitSilenceMs: 50 },
+         agents: {
+           name: () => 'Codex',
+           signedIn: () => {},
+@@ -42634,6 +42635,9 @@ describe('retries over a model provider', () => {
+     await ends({ attempt: 6, status: 500, error: 'Broken.' }, 'Broken.')
+     await sessions.prompt(id, [{ type: 'text', text: 'again' }])
+     await ends({ attempt: 1, status: 429, nextRetryAt: Date.now() + 600_000 }, '10 min')
++    // Codex does not say how long the provider has it wait.
++    await sessions.prompt(id, [{ type: 'text', text: 'again' }])
++    await ends({ attempt: 1, status: 429, error: 'Limited.' }, 'nothing came back')
+ 
+     // The user's own stop stays a stop, and only the half of a cut reply leaves.
+     await sessions.prompt(id, [{ type: 'text', text: 'again' }])
+@@ -42650,7 +42654,7 @@ describe('retries over a model provider', () => {
+     expect(replies.map((entry) => entry.id)).toEqual(['whole'])
+     await sessions.cancel(id)
+     await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+-    expect(await notices()).toHaveLength(3)
++    expect(await notices()).toHaveLength(4)
+     sessions.shutdown()
+   })
+ })
+diff --git a/src/agent-host/sessions.ts b/src/agent-host/sessions.ts
+index 575251a20..75aa8c1e9 100644
+--- a/src/agent-host/sessions.ts
++++ b/src/agent-host/sessions.ts
+@@ -589,7 +589,7 @@ import type { McpTransports } from './marketplace/servers'
+ import type { SessionSkill } from './marketplace/skill-tools'
+ import { questionsResult } from './question-answers'
+ import { HostError, invalidParams, notFound } from './errors'
+-import { listOf, t, type HostKey } from './i18n'
++import { listOf, t, tYuyu, type HostKey } from './i18n'
+ import type { CommandNeeds } from './commands/format'
+ import type { CommandExpansion } from './commands/service'
+ import { roleBlock } from './roles/format'
+@@ -957,6 +957,8 @@ export interface SessionTimings {
+    * running turn surfaces `modelWait` ("Waiting for model response"); 0 disables the silence timer.
+    */
+   modelWaitMs: number
++  /** yuyu: How long a turn stays silent after a rate limit whose wait its agent does not tell. */
++  limitSilenceMs: number
+   /** Undo grace window before a decision answer is dispatched to the session. */
+   decisionUndoGraceMs: number
+   /** Bounded backoff delays (ms) for retrying a native Antigravity turn after evicting a poisoned process. */
+@@ -1035,6 +1037,8 @@ export const SESSION_TIMINGS: SessionTimings = {
+   runningHeartbeatMs: 30_000,
+   botReportSilentStallMs: 300_000,
+   modelWaitMs: 30_000,
++  // The longest wait between two tries, and as long again for the reply to start.
++  limitSilenceMs: 2 * MAX_RETRY_WAIT_MS,
+   decisionUndoGraceMs: DECISION_UNDO_GRACE_MS,
+   agyPoisonRetryBackoffMs: [2_000, 5_000],
+ }
+@@ -31689,6 +31693,27 @@ export class SessionManager {
+     }
+     this.disarmModelWait(turn)
+     this.setModelWait(live, next)
++    // yuyu: Codex waits for as long as a provider asks, which can be hours, and does not say so.
++    if (live.record.provider && effect.status === 429 && nextRetryAt === undefined) {
++      const waitMs = this.timings.limitSilenceMs
++      const since = turn.lastActivityAt
++      const timer = setTimeout(() => {
++        if (turn.modelWaitTimer !== timer) return
++        turn.modelWaitTimer = null
++        turn.modelWaitDueAt = 0
++        if (this.stopped || turn.ended || live.turn !== turn || turn.cancelRequested) return
++        if (turn.lastActivityAt !== since) return this.armModelWait(live, turn)
++        const minutes = Math.round(waitMs / 60_000)
++        this.giveUpRetrying(
++          live,
++          turn,
++          `${cleanedError} · ${tYuyu('turnRetry.silent', { minutes })}`,
++        )
++      }, waitMs)
++      timer.unref?.()
++      turn.modelWaitTimer = timer
++      turn.modelWaitDueAt = this.now() + waitMs
++    }
+   }
+ 
+   /**
+@@ -31721,17 +31746,22 @@ export class SessionManager {
+     ) {
+       return false
+     }
+-    turn.gaveUp = new AgentRequestError(
+-      'agent_error',
++    this.giveUpRetrying(
++      live,
++      turn,
+       tooLong ? waitTooLong(error, wait) : error.message || retryReason(error),
+     )
++    return true
++  }
++
++  private giveUpRetrying(live: Live, turn: Turn, message: string): void {
++    turn.gaveUp = new AgentRequestError('agent_error', message)
+     void this.cancel(live.id).catch((failure: unknown) => {
+       this.deps.diagnostics.log(
+         'warn',
+         `Could not stop ${live.id} from retrying: ${(failure as Error).message}`,
+       )
+     })
+-    return true
+   }
+ 
+   /** 记录当前回合已产生真实流式输出、工具调用或交互审批活动，并立即解除静默超时监控。 */
+diff --git a/src/shared/locales/en/yuyu.json b/src/shared/locales/en/yuyu.json
+index 35e913e5c..b00b704dc 100644
+--- a/src/shared/locales/en/yuyu.json
++++ b/src/shared/locales/en/yuyu.json
+@@ -17,6 +17,7 @@
+     "cut": "The reply was cut off",
+     "rateLimited": "Too many requests",
+     "server": "Provider error",
++    "silent": "nothing came back after {{minutes}} min",
+     "wait": "the provider asks to wait at least {{minutes}} min"
+   },
+   "turnFailure": {
+diff --git a/src/shared/locales/zh-CN/yuyu.json b/src/shared/locales/zh-CN/yuyu.json
+index 4529878cd..10d1d239a 100644
+--- a/src/shared/locales/zh-CN/yuyu.json
++++ b/src/shared/locales/zh-CN/yuyu.json
+@@ -17,6 +17,7 @@
+     "cut": "回复中断了",
+     "rateLimited": "请求太频繁",
+     "server": "服务商出错",
++    "silent": "等了 {{minutes}} 分钟还没有回应",
+     "wait": "服务商让至少等 {{minutes}} 分钟再试"
+   },
+   "turnFailure": {
