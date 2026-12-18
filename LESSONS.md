@@ -1,0 +1,31 @@
+# Lessons
+
+Mistakes made in this repository, and what to do instead. Read them before you change code or review a change.
+
+A review of each day's merges keeps this file current, and other changes leave it alone. A mistake gets in once two changes show it, or after one that lost data, leaked a secret or broke a release. Seen on three days, it becomes a lint rule, a test or a line in [AGENTS.md](./AGENTS.md), and leaves once that is in. It also leaves when nobody has seen it for 60 days. There are at most 30.
+
+Reviewed through `784a613e1`.
+
+## Fix a mistake everywhere it was made
+
+The desktop app, the web client, iOS, Android and the daemon often do the same thing in code of their own, and so do the files next to the one you are in. Search all of them for the same mistake before you call it fixed. Fix those too, or name them in the pull request.
+
+Seen 2026-12-17 (#33), 2026-12-18 (#55).
+
+## Read a failed check before you run it again
+
+A test that fails now and then blocks one pull request after another, and a second run hides which test it was. When a test fails that the change cannot have touched, name it in the pull request, so that it gets fixed, and only then run the check again.
+
+Seen 2026-12-17 (#5, #19, #26, #28, #30), 2026-12-18 (#69, #71, #88).
+
+## Try a new check on work that is right
+
+A check that refuses correct work gets worked around or switched off. Before one goes in, run it on the repository as it is, or on the last 20 merged pull requests, and look at everything it refuses.
+
+Seen 2026-12-18 (#50, #51, #74).
+
+## Try what only a release runs before a release
+
+Some things first run when a version is already going out: the signing, packaging and image workflows, and a version number kept in a second place. After a change to one of them, or to the actions this repository allows, rehearse it, or start it by hand if that publishes nothing. After publishing, check that every run the release started has passed.
+
+Seen 2026-12-18 (#44, and the container image of 0.2.0, which GitHub refused to start building).
