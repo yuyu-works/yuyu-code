@@ -19,45 +19,62 @@ func onboardingStageHeight(_ design: CGFloat, in proxy: GeometryProxy) -> CGFloa
 
 // MARK: Frame
 
-/// A step under the stage: its progress, title and lead, its own content, scrolling when it must,
-/// and its buttons at the bottom, within the thumb's reach.
+/// A step: the picture the welcome page hands it, its progress, title and lead and its own
+/// content, centered and scrolling when it must, and its buttons at the bottom, within the thumb's
+/// reach.
 struct OnboardingContent<Content: View, Actions: View>: View {
   var progress: (Int, Int)?
   let title: Text
   var lead: Text?
   @ViewBuilder var content: Content
   @ViewBuilder var actions: Actions
+  @Environment(\.onboardingPicture) private var picture
 
   var body: some View {
     VStack(spacing: 0) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 0) {
-          if let progress {
-            OnboardingProgress(at: progress.0, count: progress.1).padding(.bottom, 14)
-          }
-          title
-            .font(Typography.prose(31, relativeTo: .title))
-            .tracking(-0.47)
-            .foregroundStyle(Palette.ink)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityAddTraits(.isHeader)
-          if let lead {
-            lead
-              .font(Typography.scaled(16, relativeTo: .callout))
-              .foregroundStyle(Palette.ink2)
-              .lineSpacing(3.5)
+      GeometryReader { box in
+        ScrollView {
+          VStack(alignment: .leading, spacing: 0) {
+            if let picture {
+              picture.picture()
+                .frame(height: picture.height)
+                .frame(maxWidth: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .overlay(
+                  RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(
+                    OnboardingInk.edge, lineWidth: 0.5)
+                )
+                .shadow(color: OnboardingInk.shadow.opacity(0.5), radius: 18, y: 10)
+                .padding(.bottom, 26)
+            }
+            if let progress {
+              OnboardingProgress(at: progress.0, count: progress.1).padding(.bottom, 14)
+            }
+            title
+              .font(Typography.prose(31, relativeTo: .title))
+              .tracking(-0.47)
+              .foregroundStyle(Palette.ink)
               .fixedSize(horizontal: false, vertical: true)
-              .padding(.top, 9)
+              .accessibilityAddTraits(.isHeader)
+            if let lead {
+              lead
+                .font(Typography.scaled(16, relativeTo: .callout))
+                .foregroundStyle(Palette.ink2)
+                .lineSpacing(3.5)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 9)
+            }
+            content
           }
-          content
+          .padding(.horizontal, 24)
+          .padding(.top, 14)
+          .padding(.bottom, 16)
+          .frame(maxWidth: 560, alignment: .leading)
+          .frame(maxWidth: .infinity)
+          .frame(minHeight: box.size.height, alignment: .center)
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 14)
-        .padding(.bottom, 16)
-        .frame(maxWidth: 560, alignment: .leading)
-        .frame(maxWidth: .infinity)
+        .scrollBounceBehavior(.basedOnSize)
       }
-      .scrollBounceBehavior(.basedOnSize)
       VStack(spacing: 6) { actions }
         .padding(.horizontal, 20)
         .padding(.top, 8)
