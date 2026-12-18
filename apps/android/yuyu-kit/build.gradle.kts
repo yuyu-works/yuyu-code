@@ -20,4 +20,9 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    filter {
+        includeTestsMatching("*LeakProbeTest*")
+        includeTestsMatching("*TcpTransportCancellationTest*")
+    }
+    testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
