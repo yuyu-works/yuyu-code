@@ -16,6 +16,7 @@ import {
   type PluginRemoteInboxStatus,
   type PluginRemotePortSummary,
 } from '@shared/plugin-remote'
+import { hasPermission } from '@shared/plugins'
 import { PortRequestError, type PortError } from '@shared/port-rpc'
 import { isValidPluginId, type LaneTarget } from '@shared/remote/data-lane'
 import { DEVICE_ID, type PairedDevice } from '@shared/remote/device'
@@ -199,7 +200,7 @@ function devicePlatformMatchesHost(devicePlatform: string, hostPlatform: string)
 }
 
 export class PluginRemoteBridge {
-  private readonly permissionsMap = new Map<string, Set<string>>()
+  private readonly permissionsMap = new Map<string, string[]>()
   private readonly titlesMap = new Map<string, string>()
   private readonly tier2Unsubs = new Map<string, () => void>()
   private readonly activeInboxTransfers = new Map<string, Set<AbortController>>()
@@ -217,7 +218,7 @@ export class PluginRemoteBridge {
     hasPermission: (pluginId, permission) =>
       this.deps.externalPermissions
         ? this.deps.externalPermissions.hasPermission(pluginId, permission)
-        : (this.permissionsMap.get(pluginId)?.has(permission) ?? false),
+        : this.holds(pluginId, permission),
   }
 
   constructor(private readonly deps: PluginRemoteBridgeDeps) {
@@ -251,7 +252,7 @@ export class PluginRemoteBridge {
       if (!isValidPluginId(pluginId) || !Array.isArray(perms)) continue
       this.permissionsMap.set(
         pluginId,
-        new Set(perms.filter((p): p is string => typeof p === 'string')),
+        perms.filter((p): p is string => typeof p === 'string'),
       )
       const title = titles?.[pluginId]
       if (typeof title === 'string' && title.trim().length > 0) {
@@ -261,13 +262,13 @@ export class PluginRemoteBridge {
 
     // 清理不再启用或已丧失 `remote.forward` 权限的插件残留隧道
     for (const pluginId of prevIds) {
-      if (!this.permissionsMap.get(pluginId)?.has('remote.forward')) {
+      if (!this.holds(pluginId, 'remote.forward')) {
         this.forwards.closeByPlugin(
           pluginId,
           'Plugin disabled, uninstalled, or lost remote.forward',
         )
       }
-      if (!this.permissionsMap.get(pluginId)?.has('remote.stream')) {
+      if (!this.holds(pluginId, 'remote.stream')) {
         this.abortPluginInboxTransfers(
           pluginId,
           'Plugin disabled, uninstalled, or lost remote.stream',
@@ -275,7 +276,7 @@ export class PluginRemoteBridge {
       }
     }
     for (const pluginId of [...this.activeInboxTransfers.keys()]) {
-      if (!this.permissionsMap.get(pluginId)?.has('remote.stream')) {
+      if (!this.holds(pluginId, 'remote.stream')) {
         this.abortPluginInboxTransfers(
           pluginId,
           'Plugin disabled, uninstalled, or lost remote.stream',
@@ -287,7 +288,7 @@ export class PluginRemoteBridge {
       const pid = tunnel.deviceId.startsWith('plugin:')
         ? tunnel.deviceId.slice('plugin:'.length)
         : ''
-      if (pid && !this.permissionsMap.get(pid)?.has('remote.forward')) {
+      if (pid && !this.holds(pid, 'remote.forward')) {
         this.forwards.closeByPlugin(pid, 'Plugin disabled, uninstalled, or lost remote.forward')
       }
     }
@@ -689,6 +690,11 @@ export class PluginRemoteBridge {
     }
   }
 
+  /** Whether the last snapshot has the plugin on and with the permission. */
+  private holds(pluginId: string, permission: string): boolean {
+    return hasPermission(this.permissionsMap.get(pluginId) ?? [], permission)
+  }
+
   private assertPermission(pluginId: string, permission: string): void {
     if (!isValidPluginId(pluginId)) {
       throw new PortRequestError({
@@ -713,8 +719,8 @@ export class PluginRemoteBridge {
   private reconcileTier2Handlers(): void {
     if (!this.bus) return
     const wanted = new Set<string>()
-    for (const [pluginId, perms] of this.permissionsMap) {
-      if (perms.has('remote.stream')) wanted.add(pluginId)
+    for (const pluginId of this.permissionsMap.keys()) {
+      if (this.holds(pluginId, 'remote.stream')) wanted.add(pluginId)
     }
     for (const [pluginId, unsub] of [...this.tier2Unsubs]) {
       if (!wanted.has(pluginId)) {

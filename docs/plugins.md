@@ -249,7 +249,7 @@ A failed `kettu.call` rejects with an `Error` whose `code` says why. `message` i
 | `network_error`     | The address could not be reached                                     | Try again                   |
 | `restricted`        | No plugin may do this, such as reach an address in a private network | Do not retry                |
 | `host_offline`      | The other computer is not connected                                  | Wait for it                 |
-| `unavailable`       | This computer does not have it, or not now                           | Hide what needs it          |
+| `unavailable`       | This or the other computer does not have or allow it, or not now     | Hide what needs it          |
 | `failed`            | Anything else                                                        | Tell the user               |
 
 A user who says no is not an error: `projects.add` answers with `outcome: 'declined'`, or `'expired'` when nobody answered.
@@ -258,7 +258,7 @@ A user who says no is not an error: `projects.add` answers with `outcome: 'decli
 
 ```js
 const info = await kettu.call('yuyu.api.info').catch(() => null)
-// null: the app is older than 0.2.2, or upstream Kettu. Use only what 0.2.1 has.
+// null: not told, as by an app older than 0.2.2 and by upstream Kettu. Use only what 0.2.1 has.
 // { app, appVersion, kettuVersion, api, apiVersions, calls, events, granted }
 if (info?.calls.includes('some.newCall')) {
   // ...
@@ -439,7 +439,7 @@ Payloads and answers are in [`index.d.ts`](../packages/plugin-api/index.d.ts) un
 | Field in a view, card or mention               | Left out; the rest is shown                                              |
 
 - When it needs something newer, name the Yuyu Code versions it works with under `app` in `extensions["com.anzhiyu.yuyucode"]`, or the Kettu releases under `kettu`. An app that is too old then says that it has to be updated, and keeps the version of the plugin it has. For something it can do without, ask [`yuyu.api.info`](#what-the-app-has) instead.
-- A plugin whose `api` the app no longer has stays installed with its data and is not run. Its page says that the author has to update it.
+- A plugin whose `api` the app no longer has stays installed with its data and is not run. Its page says why, and who has to update: the author, or after going back to an older app, the user.
 
 ### Changing the API
 

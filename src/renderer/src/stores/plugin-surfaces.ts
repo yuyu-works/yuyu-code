@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import type { PluginActionDecl, PluginViewDecl } from '@shared/plugin-views'
 import {
   missingSettings,
+  pluginScriptUnsupported,
   pluginViewRevision,
   type InstalledYuyuPlugin,
   type PluginSetting,
@@ -61,7 +62,7 @@ const keyOf = (hostId: string | null): string => hostId ?? ''
 export function surfacesOf(plugins: readonly InstalledYuyuPlugin[]): PluginSurface[] {
   return plugins.flatMap((plugin): PluginSurface[] => {
     const { contents } = plugin
-    if (!plugin.enabled || !contents.script) return []
+    if (!plugin.enabled || !contents.script || pluginScriptUnsupported(plugin)) return []
     const panes = contents.views.filter((view) => view.pane)
     const actions = contents.actions ?? []
     if (panes.length === 0 && actions.length === 0) return []

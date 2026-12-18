@@ -29,9 +29,11 @@ import { useTranslation } from 'react-i18next'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
+  hasPermission,
   missingSettings,
   PLUGIN_LOG_BUFFER_LIMIT,
   pluginItemId,
+  pluginScriptUnsupported,
   pluginState,
   pluginViewRevision,
   type InstalledYuyuPlugin,
@@ -308,7 +310,7 @@ function WhereSection({ plugin }: { plugin: InstalledYuyuPlugin }) {
       />,
     )
   }
-  const tools = contents.permissions.includes('tools') ? contents.tools : []
+  const tools = hasPermission(contents.permissions, 'tools') ? contents.tools : []
   if (tools.length > 0) {
     const agents = plugin.toolAgents ?? 'all'
     const given =
@@ -367,7 +369,7 @@ export function StatusSection({ plugin }: { plugin: InstalledYuyuPlugin }) {
   const scope = useHostScope()
   const locale = currentLocale()
   const { contents } = plugin
-  if (!plugin.enabled || !contents.script) return null
+  if (!plugin.enabled || !contents.script || pluginScriptUnsupported(plugin)) return null
   const views = contents.views.filter((view) => view.page)
   const actions = contents.actions ?? []
   if (views.length === 0 && actions.length === 0) return null
@@ -534,7 +536,7 @@ function PluginDiagnosticsSection({
   logsHandle: PluginLogsHandle
 }) {
   const { t } = useTranslation('marketplace')
-  const crashed = state === 'error'
+  const crashed = plugin.scriptState === 'disabled'
   const [open, setOpen] = useState(crashed)
   const [filter, setFilter] = useState<DiagnosticFilter>('all')
   const prevPluginId = useRef(plugin.id)
@@ -1113,7 +1115,16 @@ export function PluginHome({
         </span>
       </header>
       <StatusLine plugin={plugin} state={state} />
-      {state === 'error' && (
+      {pluginScriptUnsupported(plugin) && (
+        <div className="k-plug-banner" data-tone="danger" role="status">
+          <Icon icon={Alert02Icon} size={16} />
+          <span>
+            <b>{t('redesign.installed.stopped')}</b>
+            <small>{plugin.status}</small>
+          </span>
+        </div>
+      )}
+      {plugin.scriptState === 'disabled' && (
         <div className="k-plug-banner" data-tone="danger" role="status">
           <Icon icon={Alert02Icon} size={16} />
           <span>

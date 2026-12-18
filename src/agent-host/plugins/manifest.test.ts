@@ -477,9 +477,11 @@ describe('the sh.kettu entry', () => {
     expect(() => on('0.2.1')({ app: '>=0.2.2' })).toThrowError(/>=0\.2\.2.*0\.2\.1/)
     expect(() => on('0.2.2')({ app: 'soon' })).toThrowError(/app/)
     expect(() => on('0.2.2')('0.2.2')).toThrowError(/com\.anzhiyu\.yuyucode/)
-    expect(on('0.2.2')({ later: 1 }).warnings[0]).toContain('later')
+    expect(on('0.2.2')({ later: 1 }).warnings[0]).toMatch(/com\.anzhiyu\.yuyucode.*later/)
     // Neither a build without a version nor a check for no app in particular can be too old.
-    expect(on('unknown')({ app: '>=0.2.2' }).warnings).toEqual([])
+    for (const none of ['unknown', '0.0.0', '']) {
+      expect(on(none)({ app: '>=0.2.2' }).warnings, none).toEqual([])
+    }
     expect(read(own({ app: '>=9.0.0' })).warnings).toEqual([])
   })
 
@@ -496,6 +498,7 @@ describe('the sh.kettu entry', () => {
       kettu({ script: './m.js', api: 1, views: [{ id: 'a', kind: 'board', title: 'A' }] }),
     ],
     ['invalid_manifest', kettu({ settings: [{ key: 'a', title: 'A' }] })],
+    ['invalid_manifest', kettu({ permissions: ['network:https://a.example.com/'] })],
     ['invalid_manifest', '{'],
   ])('names why it refuses a package: %s', (refused, text) => {
     let error: unknown
@@ -507,6 +510,10 @@ describe('the sh.kettu entry', () => {
     expect(error).toMatchObject({ code: 'invalid_params', data: { refused } })
     const mayPass = !['app_too_new', 'invalid_manifest'].includes(refused)
     expect((error as Error).message.includes('Updat')).toBe(mayPass)
+  })
+
+  it('does not say to update the app for an API version it no longer has', () => {
+    expect(() => read(kettu({ script: './m.js', api: 0 }))).toThrowError(/version 0.*(?<!help\.)$/)
   })
 
   it.each([

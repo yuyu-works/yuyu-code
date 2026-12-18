@@ -117,7 +117,7 @@ export const PLUGIN_CALL_ERROR_CODES = [
   'network_error', // the address could not be reached
   'restricted', // the arguments ask for what no plugin may have
   'host_offline', // the other computer is not connected
-  'unavailable', // this computer does not have it, or not now
+  'unavailable', // this or the other computer does not have it or allow it, or not now
   'failed', // anything else
 ] as const
 export type PluginCallErrorCode = (typeof PLUGIN_CALL_ERROR_CODES)[number]
@@ -139,9 +139,10 @@ export class PluginCallError extends Error {
   }
 }
 
-// What other parts of the app call some of the same things.
+// What other parts of the app call some of the same things. The other computer answers `forbidden`
+// where the plugin or port forwarding is off there, which its user can change.
 const CALL_CODE_OF: Readonly<Record<string, PluginCallErrorCode>> = {
-  forbidden: 'restricted',
+  forbidden: 'unavailable',
   unsupported: 'unavailable',
   agent_unavailable: 'unavailable',
 }
