@@ -163,7 +163,7 @@ export interface LocalSyncAdapter {
   readLocalInput(): Promise<LocalSyncInput>
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
   applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
-  /** When content this adapter reads was last moved aside as corrupt, in Unix milliseconds. */
+  /** When content this adapter reads was last lost or moved aside, in Unix milliseconds. */
   quarantinedAt?(): Promise<number | null>
   /** 回滚时将快照中的完整导出状态写回本机。 */
   restoreBackupState(snapshotState: ExportedSyncItems, context?: SyncRestoreContext): Promise<void>
@@ -1817,8 +1817,9 @@ export class ConfigSyncManager {
   }
 
   /**
-   * A file moved aside as corrupt leaves its content looking deleted. The metadata is dropped, so
-   * this computer joins as a new one and takes that content back from the cloud.
+   * A file that is gone or was moved aside as corrupt leaves its content looking deleted. The
+   * metadata is dropped, so this computer joins as a new one and takes that content back from the
+   * cloud.
    */
   private async forgetQuarantinedContent(state: PersistedSyncState): Promise<boolean> {
     if (state.lastSyncAt === null || !this.options.adapter.quarantinedAt) return false

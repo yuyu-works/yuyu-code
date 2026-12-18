@@ -710,7 +710,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
   }
 
-  /** When a file this adapter reads was last moved aside as corrupt, or null when none was. */
+  /**
+   * When a file this adapter reads was last moved aside as corrupt, or settings.json was gone and
+   * begun anew, or null when neither happened.
+   */
   async quarantinedAt(): Promise<number | null> {
     const dir = this.deps.userDataPath
     const [names, stateNames] = await Promise.all([
@@ -718,6 +721,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       readdir(join(dir, 'state')).catch(() => []),
     ])
     const times = [
+      this.deps.settings.createdAt ?? Number.NaN,
       ...names.map((name) => Number(QUARANTINED_FILE_RE.exec(name)?.[1] ?? Number.NaN)),
       ...stateNames.map((name) => {
         const at = QUARANTINED_STATE_FILE_RE.exec(name)
