@@ -182,6 +182,8 @@ export interface MuxStream {
   consume(bytes: number): void
   /** 接收端显式立即授予 `bytes` 字节信用（可用于小消息及时刷新或动态扩窗）。 */
   grantCredit(bytes: number): void
+  /** Lets the peer have up to `bytes` on their way at once; a window never narrows. */
+  widenWindow?(bytes: number): void
 }
 
 /** 远端请求在本连接上打开新逻辑流时交给处理器的请求上下文。 */
@@ -561,6 +563,14 @@ class MuxStreamImpl implements MuxStream {
     this.unackedConsumed = Math.max(0, this.unackedConsumed - reclaimed)
     this._receiveWindow += allowedExtra
     this.sendCreditUpdate(grant)
+  }
+
+  widenWindow(bytes: number): void {
+    if (this._closed || this._remoteEnded) return
+    const more = Math.min(Math.floor(bytes), MAX_STREAM_WINDOW_BYTES) - this._receiveWindow
+    if (!(more > 0)) return
+    this._receiveWindow += more
+    this.sendCreditUpdate(more)
   }
 
   /** 内部方法：处理远端发来的 `lane.credit` 信用补充。 */
