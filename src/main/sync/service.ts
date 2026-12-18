@@ -71,7 +71,8 @@ import { ConfigSyncManager, type LocalSyncAdapter, type SyncRunOptions } from '.
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { DesktopBotSyncContext } from './local-adapter'
 import { canCopyConflictValue } from './merge'
-import type { LocalBotOwnerIdentity } from './provider'
+import { syncItemTitle, type LocalBotOwnerIdentity } from './provider'
+import { conflictPreview, groupConflicts, providerPreview } from './provider-pairs'
 
 const CONFIG_FILE_VERSION = 1
 const CONFIG_FILE_MODE = 0o600
@@ -392,20 +393,6 @@ function enabledDomainsFromConfig(config: PersistedSyncConfig): ConfigSyncDomain
     out.push('optional')
   }
   return out
-}
-
-function extractConflictPreview(value: unknown): string {
-  if (typeof value === 'string') return value
-  if (value && typeof value === 'object') {
-    const rec = value as Record<string, unknown>
-    if (typeof rec.content === 'string') return rec.content
-    try {
-      return JSON.stringify(value, null, 2)
-    } catch {
-      return String(value)
-    }
-  }
-  return value === null || value === undefined ? '' : String(value)
 }
 
 function conflictTitleOf(conflict: SyncConflictCopy): string {
@@ -1817,25 +1804,35 @@ export class ConfigSyncService {
     const remoteBotBackups = manager ? await manager.listRemoteBotBackups() : []
     const localDeviceName = this.deps.getDeviceName()
 
-    const conflicts: ConfigSyncConflictItem[] = rawConflicts.map((c) => ({
-      id: c.id,
-      domain: c.domain,
-      itemId: c.itemId,
-      title: conflictTitleOf(c),
-      detectedAt: c.detectedAt,
-      localUpdatedAt: c.localUpdatedAt,
-      remoteUpdatedAt: c.remoteUpdatedAt,
-      localDeviceName,
-      // Sync carries the ID alone; a Bot that lives on the computer gives its name.
-      remoteDeviceName:
-        remoteBotBackups.find((bot) => bot.homeDeviceId === c.remoteDeviceId && bot.homeHostName)
-          ?.homeHostName ?? '',
-      localPreview: extractConflictPreview(c.localValue),
-      remotePreview: extractConflictPreview(c.remoteValue),
-      canKeepBoth: this.canKeepBoth(c),
-      ...(c.localChecksum === 'deleted' ? { localDeleted: true } : {}),
-      ...(c.remoteChecksum === 'deleted' ? { remoteDeleted: true } : {}),
-    }))
+    const conflicts = groupConflicts(rawConflicts).map((group): ConfigSyncConflictItem => {
+      const { conflict: c, pair, halves } = group
+      const known = pair && manager?.knownItem(pair.provider)
+      const preview = (side: 'localValue' | 'remoteValue'): string => {
+        const provider = halves?.provider ? halves.provider[side] : known
+        return pair && provider
+          ? providerPreview(provider, halves?.key?.[side])
+          : conflictPreview(c.domain, c[side])
+      }
+      return {
+        id: c.id,
+        domain: c.domain,
+        itemId: c.itemId,
+        title: pair && !halves?.provider ? syncItemTitle(c.itemId, known) : conflictTitleOf(c),
+        detectedAt: c.detectedAt,
+        localUpdatedAt: c.localUpdatedAt,
+        remoteUpdatedAt: c.remoteUpdatedAt,
+        localDeviceName,
+        // Sync carries the ID alone; a Bot that lives on the computer gives its name.
+        remoteDeviceName:
+          remoteBotBackups.find((bot) => bot.homeDeviceId === c.remoteDeviceId && bot.homeHostName)
+            ?.homeHostName ?? '',
+        localPreview: preview('localValue'),
+        remotePreview: preview('remoteValue'),
+        canKeepBoth: this.canKeepBoth(c),
+        ...(c.localChecksum === 'deleted' ? { localDeleted: true } : {}),
+        ...(c.remoteChecksum === 'deleted' ? { remoteDeleted: true } : {}),
+      }
+    })
 
     const quotaBytes =
       acct.config.backendId !== OFFICIAL_BACKEND_ID

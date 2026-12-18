@@ -896,6 +896,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
     let hasMarketSecretsChange = false
     const marketSecretUpsertIds: string[] = []
+    const providerKeyUpserts: Array<{ itemId: string; id: string; key: string }> = []
     const sshSecretsUpserts: Array<{
       itemId: string
       id: string
@@ -1217,10 +1218,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         const isMarketSecret = !['ssh_secret', 'own_relay_key', 'cloudflare_token'].includes(
           sec.kind,
         )
-        if (isMarketSecret) marketSecretUpsertIds.push(upsert.itemId)
+        if (isMarketSecret && sec.kind !== 'provider_key') {
+          marketSecretUpsertIds.push(upsert.itemId)
+        }
         if (sec.kind === 'provider_key') {
-          marketSecretsPatch.providerKeys[sec.providerId] = sec.apiKey
-          hasMarketSecretsChange = true
+          providerKeyUpserts.push({ itemId: upsert.itemId, id: sec.providerId, key: sec.apiKey })
         } else if (sec.kind === 'mcp_values') {
           marketSecretsPatch.mcpValues[sec.serverId] = { ...sec.values }
           hasMarketSecretsChange = true
@@ -2237,6 +2239,26 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           mapOutcomes('tasks-board', projectMetaUpsertIds, stage2.outcomes?.projectMetaUpserts)
         }
       }
+    }
+
+    // yuyu: a key is taken only with the addresses it came with, so it never goes to old ones.
+    const unwritten = new Set(
+      upsertOutcomes.filter(({ status }) => status !== 'applied').map(({ itemId }) => itemId),
+    )
+    const providerKeys = providerKeyUpserts.filter(({ itemId, id }) => {
+      const isWritten = !unwritten.has(`model-provider:${id}`)
+      if (!isWritten) failSecrets([itemId])
+      return isWritten
+    })
+    if (providerKeys.length > 0 && this.deps.marketKeys) {
+      await this.deps.marketKeys
+        .applySyncSecrets({
+          providerKeys: Object.fromEntries(providerKeys.map(({ id, key }) => [id, key])),
+        })
+        .catch((error: unknown) => {
+          this.deps.log?.warn(`Failed to apply synced provider keys: ${syncErrorKind(error)}`)
+          failSecrets(providerKeys.map(({ itemId }) => itemId))
+        })
     }
 
     await this.settle()
