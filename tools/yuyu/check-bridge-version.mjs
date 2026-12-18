@@ -1,6 +1,6 @@
 // The app keeps an installed protocol converter until native/bridge/version.json names another
-// version, so a change to its code reaches nobody without a new version. Compares it with the last
-// release.
+// version, so a change to its code reaches nobody without a new version. Compares the last commit
+// with the last release.
 //   node tools/yuyu/check-bridge-version.mjs
 
 import { execFileSync } from 'node:child_process'
@@ -34,10 +34,7 @@ const releases = git('ls-remote', '--tags', '--refs', 'origin', 'refs/tags/v*')
   .flatMap((line) => /\trefs\/tags\/v(\d+\.\d+\.\d+)$/.exec(line)?.[1] ?? [])
   .sort(compareVersions)
 const release = releases.at(-1)
-if (!release) {
-  console.log('Nothing was released yet.')
-  process.exit()
-}
+if (!release) throw new Error('origin has no release tag to compare with')
 
 // CI has only the last commits. In a full checkout, a depth would cut its history off.
 const depth = git('rev-parse', '--is-shallow-repository') === 'true' ? ['--depth=1'] : []
@@ -51,7 +48,7 @@ const [before, now] = [versionAt(released), versionAt('HEAD')]
 if (changed.length > 0 && compareVersions(now, before) <= 0) {
   console.error(
     `::error file=${VERSION_FILE}::The protocol converter changed since v${release}, which has ` +
-      `version ${before} of it too. Raise the version, or nobody who has it gets the change.`,
+      `version ${before} of it. Raise ${now} above that, or nobody who has it gets the change.`,
   )
   for (const file of changed) console.error(`  ${file}`)
   process.exitCode = 1
