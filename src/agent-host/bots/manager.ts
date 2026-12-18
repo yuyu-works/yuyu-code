@@ -463,6 +463,9 @@ function isReleased(request: BotRequest): boolean {
   )
 }
 
+/** The key of a routine's run in the ledger, dropped when the run ends. */
+const routineRunKey = (runId: string): string => `routine:${runId}`
+
 /** Extracts the turn failure error from a session status update, or null when not failed. */
 function updateTurnFailureError(update: {
   status: string
@@ -1863,6 +1866,8 @@ export class BotManager {
     this.syncRemoteEventsNeeded()
     await this.channels.load()
     if (this.disposed) return
+    await this.endInterruptedRuns()
+    if (this.disposed) return
     this.markCutAtStart()
     for (const request of this.requests.values()) this.syncClock(request)
     this.cancelSupersededContinuations()
@@ -1989,6 +1994,34 @@ export class BotManager {
         this.deps.log('info', `Moved ${topics.length} earlier topics of bot ${botId} into chats`)
       }
     }
+  }
+
+  /**
+   * A routine's run ends with the host that ran it and is never resumed, so its work ends too,
+   * along with what it waited on the user for.
+   */
+  private async endInterruptedRuns(): Promise<void> {
+    const now = this.now()
+    let changed = false
+    for (const request of this.requests.values()) {
+      const { runId } = request.source
+      if (!runId || request.dedupKey !== routineRunKey(runId)) continue
+      // Runs that ended before the key was dropped at their end still hold it.
+      request.dedupKey = null
+      changed = true
+      if (request.archivedAt !== null || BOT_TERMINAL_STATUSES.has(request.status)) continue
+      request.status = 'failed'
+      request.error = 'Routine interrupted'
+      request.waitingTitle = null
+      request.escalatedEntryId = null
+      request.escalatedSessionId = null
+      request.endedAt = now
+      request.updatedAt = now
+      delete request.releasedAt
+      delete request.queuedSince
+      delete request.queueAt
+    }
+    if (changed) await this.persistRequests()
   }
 
   /**
@@ -5536,6 +5569,12 @@ export class BotManager {
       wakeDispatched: false,
     }
 
+    if (snapshot.userOnly) {
+      this.workPermissions.set(key, tracked)
+      await this.escalateTrackedPermission(tracked)
+      return
+    }
+
     // Check live Bot MCP tool grants for remote (or uncached) work sessions before waking or escalating.
     const mcpTarget =
       !snapshot.permission.elicitation &&
@@ -5662,6 +5701,9 @@ export class BotManager {
       if (!tracked || tracked.botId !== params.botId) {
         throw notFound(`Pending work request ${params.requestId} was not found for this Bot.`)
       }
+      if (tracked.snapshot.userOnly) {
+        throw new HostError('restricted', t('session.botWork.cannotSelfApprove'))
+      }
       const { permission } = tracked.snapshot
       const { answer } = params
       if ('optionId' in answer) {
@@ -5757,7 +5799,13 @@ export class BotManager {
         throw this.alreadyAnsweredError(existingHeld.device ?? null)
       }
       // 审批响应在槽位占满或 Bot 暂停时排队等待槽位；问答回复立即放行，由底层会话生成回答结果。
-      if ('optionId' in answer && bot && (bot.paused || !this.hasConcurrencySlot(bot))) {
+      // A routine's run never queues: its time limit runs on while the answer would wait.
+      if (
+        'optionId' in answer &&
+        bot &&
+        !tracked.snapshot.userOnly &&
+        (bot.paused || !this.hasConcurrencySlot(bot))
+      ) {
         const opt = tracked.snapshot.permission.options.find((o) => o.id === answer.optionId)
         if (!opt) {
           throw invalidParams(`${answer.optionId} is not an option of request ${requestId}`)
@@ -6195,6 +6243,9 @@ export class BotManager {
         mainSessionId = null
       }
     }
+    // Opening a chat takes a while; a request answered or ended since gets no card.
+    const key = workPermissionKey(tracked.workSessionId, tracked.snapshot.requestId)
+    if (this.workPermissions.get(key) !== tracked) return
     const waitingTitle =
       options?.title?.trim().slice(0, 120) ||
       defaultWorkWaitingTitle(tracked.snapshot, tracked.workSessionTitle)
@@ -6217,6 +6268,16 @@ export class BotManager {
           ...(options?.reason ? { reason: options.reason } : {}),
         })) ?? null)
       : null
+    if (this.workPermissions.get(key) !== tracked) {
+      if (mainSessionId) {
+        this.deps.sessions.settleBotWorkRequestEntry?.(
+          mainSessionId,
+          tracked.snapshot.requestId,
+          'withdrawn',
+        )
+      }
+      return
+    }
     tracked.state = 'escalated'
     tracked.escalatedSessionId = mainSessionId
     tracked.escalatedEntryId = entryId
@@ -13349,7 +13410,7 @@ export class BotManager {
       status: 'running',
       summary: null,
       error: null,
-      dedupKey: `routine:${params.run.id}`,
+      dedupKey: routineRunKey(params.run.id),
       createdAt: now,
       updatedAt: now,
       startedAt: now,
@@ -13374,7 +13435,7 @@ export class BotManager {
         (r) =>
           r.botId === botId &&
           r.source.kind === 'routine' &&
-          r.dedupKey === `routine:${run.id}` &&
+          r.dedupKey === routineRunKey(run.id) &&
           !r.parentRequestId,
       ) ??
       [...this.requests.values()].find(
@@ -13386,6 +13447,8 @@ export class BotManager {
       )
     if (req) {
       const prevStatus = req.status
+      // What the Bot asks of this session from here on is work of its own, not the run.
+      req.dedupKey = null
       if (run.status === 'succeeded') {
         req.status = 'delivered'
         req.summary = run.output ?? null
@@ -16671,6 +16734,8 @@ export class BotManager {
               for (const snapshot of pendingSnapshots) {
                 await this.onWorkPermissionRequested(snapshot)
               }
+              // The work may have ended while a chat opened for its card.
+              if (BOT_TERMINAL_STATUSES.has(request.status)) return
               if (this.hasEscalatedWorkPermission(request.sessionId)) {
                 request.status = 'waiting_user'
               }
@@ -16739,6 +16804,10 @@ export class BotManager {
             request.error = 'Work session closed before finishing.'
             request.summary = null
             request.endedAt = this.now()
+          } else if (update.status === 'ready' && update.lastTurnEndedAt === null) {
+            // Session became ready before completing any turn (for example during initial setup
+            // before the first prompt runs); keep running until a turn finishes.
+            request.status = 'running'
           } else {
             request.status = 'delivered'
             request.error = null
