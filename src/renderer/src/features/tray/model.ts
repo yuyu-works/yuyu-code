@@ -18,7 +18,8 @@ import {
   type TrayPage,
   type TraySwitchAction,
 } from '@shared/tray'
-import { partsTotal, type UsageSummary } from '@shared/usage'
+import { partsTotal, type DayUsage, type UsageSummary } from '@shared/usage'
+import { costsOf, currenciesOf, partsIn, savingsOf, type Amount } from '@shared/usage-currency'
 import { strongestSignal, type RoutineSignal } from '@renderer/features/routines/signal'
 import {
   addDays,
@@ -273,7 +274,8 @@ export interface TrayUsageBar {
   from: number
   to: number
   value: number
-  cost: number | null
+  /** An amount per currency; none without a price. */
+  costs: Amount[]
   tokens: number
   peak: boolean
 }
@@ -284,7 +286,7 @@ export interface TrayUsageAgentRow {
   dot: AgentColor | null
   color: string
   tokens: number
-  cost: number | null
+  costs: Amount[]
   share: number
 }
 
@@ -292,12 +294,14 @@ export interface TrayUsageView {
   empty: boolean
   /** True when tokens exist in the range but none of the models have a known price. */
   unpricedOnly: boolean
-  cost: number | null
+  /** What the range cost, an amount per currency. */
+  costs: Amount[]
   tokens: number
   turns: number
   requests: number
   cachePct: number | null
-  cacheSaved: number
+  /** What the cache reads saved, while all of the cost is in one currency. */
+  saved: Amount | null
   bars: TrayUsageBar[]
   agents: TrayUsageAgentRow[]
 }
@@ -347,7 +351,7 @@ function agentDisplayName(agentId: AgentId, byId: ReadonlyMap<AgentId, AgentStat
 function buildTodayBars(
   hoursSummary: UsageSummary | null,
   hours: readonly number[],
-  preferCost: boolean,
+  currencies: readonly string[],
 ): TrayUsageBar[] {
   const count = 7
   const buckets = Array.from({ length: count }, (_, idx) => {
@@ -358,8 +362,7 @@ function buildTodayBars(
       from: hours[startIdx] ?? 0,
       to: hours[endIdx] ?? 0,
       tokens: 0,
-      cost: 0,
-      priced: false,
+      rows: [] as DayUsage[],
     }
   })
 
@@ -369,39 +372,42 @@ function buildTodayBars(
       const bucket = buckets[idx]
       if (!bucket) continue
       bucket.tokens += partsTotal(row)
-      if (row.cost !== null) {
-        bucket.cost += row.cost
-        bucket.priced = true
-      }
+      bucket.rows.push(row)
     }
   }
 
   let peakValue = 0
   let peakIndex = -1
   const scored = buckets.map((bucket, idx) => {
-    const value = preferCost && bucket.priced ? bucket.cost : bucket.tokens
+    const costs = costsOf(bucket.rows, currencies)
+    const value = barValue(costs, currencies, bucket.tokens)
     if (value > peakValue) {
       peakValue = value
       peakIndex = idx
     }
-    return { bucket, value }
+    return { bucket, costs, value }
   })
 
-  return scored.map(({ bucket, value }, idx) => ({
+  return scored.map(({ bucket, costs, value }, idx) => ({
     key: bucket.key,
     from: bucket.from,
     to: bucket.to,
     value,
-    cost: bucket.priced ? bucket.cost : null,
+    costs,
     tokens: bucket.tokens,
     peak: idx === peakIndex && peakValue > 0,
   }))
 }
 
+/** A bar's height: its cost, or its tokens without one or where the costs cannot be added up. */
+function barValue(costs: readonly Amount[], currencies: readonly string[], tokens: number): number {
+  return currencies.length <= 1 && costs[0] ? costs[0].amount : tokens
+}
+
 function buildWeekBars(
   weekSummary: UsageSummary | null,
   starts: readonly number[],
-  preferCost: boolean,
+  currencies: readonly string[],
 ): TrayUsageBar[] {
   const dayCount = Math.max(0, starts.length - 1)
   const totals = weekSummary ? dayTotals(weekSummary, [...starts], 'all') : []
@@ -410,8 +416,8 @@ function buildWeekBars(
   const items = Array.from({ length: dayCount }, (_, idx) => {
     const day = totals[idx]
     const tokens = day?.total ?? 0
-    const cost = day?.parts.cost ?? null
-    const value = preferCost && cost !== null ? cost : tokens
+    const costs = day ? costsOf([day.parts], currencies) : []
+    const value = barValue(costs, currencies, tokens)
     if (value > peakValue) {
       peakValue = value
       peakIndex = idx
@@ -421,7 +427,7 @@ function buildWeekBars(
       from: starts[idx]!,
       to: starts[idx + 1]!,
       value,
-      cost,
+      costs,
       tokens,
     }
   })
@@ -452,32 +458,41 @@ export function buildTrayUsageView(
     return {
       empty: true,
       unpricedOnly: false,
-      cost: null,
+      costs: [],
       tokens: 0,
       turns: 0,
       requests: 0,
       cachePct: null,
-      cacheSaved: 0,
+      saved: null,
       bars:
         range === 'today'
-          ? buildTodayBars(null, bounds.todayHours, true)
-          : buildWeekBars(null, bounds.weekDays, true),
+          ? buildTodayBars(null, bounds.todayHours, [])
+          : buildWeekBars(null, bounds.weekDays, []),
       agents: [],
     }
   }
 
   const totals = dayTotals(activeSummary, starts, 'all')
-  const fig = figures(totals, span, 'cost', 'computer')
+  const fig = figures(totals, span)
+  const currencies = currenciesOf(activeSummary.days)
+  const costs = costsOf([fig.parts], currencies)
   const totalTokens = fig.tokens
   const empty = totalTokens <= 0 && fig.parts.requests <= 0
-  const unpricedOnly = totalTokens > 0 && !fig.priced
-  const cost = fig.priced ? fig.total : null
+  const unpricedOnly = totalTokens > 0 && costs.length === 0
   const cache = fromCache(fig.parts)
 
   const byId = new Map(agents.map((a) => [a.id, a]))
   const order = agents.map((a) => a.id)
-  const metric = fig.priced ? 'cost' : 'tokens'
-  const rows = agentRows(activeSummary, 'all', metric, 'computer')
+  // Agents rank by their cost while it is all in one currency, else by their tokens.
+  const only = costs.length === 1 ? costs[0]!.currency : null
+  const rows =
+    only === null
+      ? agentRows(activeSummary, 'all')
+      : agentRows(
+          { models: activeSummary.models.map((row) => partsIn(row, only, true)) },
+          'all',
+          'cost',
+        )
   const top = rows.slice(0, 3)
   const topBasis = top.reduce((sum, r) => sum + (r.value ?? r.total), 0)
 
@@ -491,25 +506,30 @@ export function buildTrayUsageView(
       dot: resolveTrayAgentDot(id, byId, addedAgents),
       color: agentColor(id, order),
       tokens: row.total,
-      cost: fig.priced ? row.value : null,
+      costs:
+        only === null
+          ? costsOf([row.parts], currencies)
+          : row.value === null
+            ? []
+            : [{ currency: only, amount: row.value }],
       share,
     }
   })
 
   const bars =
     range === 'today'
-      ? buildTodayBars(todayHoursSummary, bounds.todayHours, fig.priced)
-      : buildWeekBars(weekSummary, bounds.weekDays, fig.priced)
+      ? buildTodayBars(todayHoursSummary, bounds.todayHours, currencies)
+      : buildWeekBars(weekSummary, bounds.weekDays, currencies)
 
   return {
     empty,
     unpricedOnly,
-    cost,
+    costs,
     tokens: totalTokens,
     turns: fig.parts.turns,
     requests: fig.parts.requests,
     cachePct: cache.perHundred,
-    cacheSaved: fig.parts.cacheSaved,
+    saved: only === null ? null : (savingsOf([fig.parts], [only])[0] ?? null),
     bars,
     agents: agentItems,
   }

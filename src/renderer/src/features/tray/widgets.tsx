@@ -43,9 +43,10 @@ import {
   clockTime,
   compactTokens,
   compactWindowLabel,
+  costsText,
+  costText,
   hourBucketLabel,
   untilText,
-  usdText,
   weekdayLabel,
   windowLabel,
 } from './format'
@@ -570,8 +571,9 @@ function MiniBarCol({
     `bar-${range}-${bar.key}`,
     () => {
       const label = range === 'today' ? hourBucketLabel(bar.from) : weekdayLabel(bar.from)
-      const val = bar.cost !== null ? usdText(bar.cost) : compactTokens(bar.tokens, tokenUnit)
-      const extra = bar.cost !== null ? compactTokens(bar.tokens, tokenUnit) : ''
+      const priced = bar.costs.length > 0
+      const val = priced ? costsText(bar.costs) : compactTokens(bar.tokens, tokenUnit)
+      const extra = priced ? compactTokens(bar.tokens, tokenUnit) : ''
       return (
         <div className="tray-tip-row">
           <span className="tray-tip-label">{label}</span>
@@ -639,7 +641,7 @@ function UsageWidget({
         ? '$0.00'
         : todayView.unpricedOnly
           ? compactTokens(todayView.tokens, tokenUnit)
-          : usdText(todayView.cost ?? 0)
+          : costsText(todayView.costs)
     return (
       <button type="button" onClick={openUsage} className="tray-tile tray-click tray-usage-2x2">
         <div>
@@ -651,7 +653,12 @@ function UsageWidget({
               <Glyph icon={ArrowUpRight01Icon} size={12} />
             )}
           </div>
-          <div className="tray-usage-2x2-val tabular">{primary}</div>
+          <div
+            className="tray-usage-2x2-val tabular"
+            data-several={todayView.costs.length > 1 || undefined}
+          >
+            {primary}
+          </div>
           <div className="tray-usage-2x2-sub tabular">
             {todayView.empty ? (
               <span>{t('usage.today')}</span>
@@ -710,14 +717,14 @@ function UsageWidget({
             <span className="tray-usage-4x1-val tabular">
               {todayView.unpricedOnly
                 ? compactTokens(todayView.tokens, tokenUnit)
-                : usdText(todayView.cost ?? 0)}
+                : costsText(todayView.costs)}
             </span>
             <span style={{ fontSize: 11, color: 'var(--tray-ink-3)' }}>
               {todayView.unpricedOnly ? t('usage.tokensToday') : t('usage.today')}
             </span>
-            {!todayView.unpricedOnly && todayView.cacheSaved >= 0.01 && (
+            {todayView.saved && todayView.saved.amount >= 0.01 && (
               <span className="tray-save-txt tabular" style={{ fontSize: 10.5 }}>
-                -{usdText(todayView.cacheSaved)}
+                -{costText(todayView.saved)}
               </span>
             )}
           </div>
@@ -855,10 +862,13 @@ function UsageWidget({
 
       <div className="tray-usage-hero">
         <div>
-          <div className="tray-usage-big tabular">
+          <div
+            className="tray-usage-big tabular"
+            data-several={active.costs.length > 1 || undefined}
+          >
             {active.unpricedOnly
               ? compactTokens(active.tokens, tokenUnit)
-              : usdText(active.cost ?? 0)}
+              : costsText(active.costs)}
           </div>
           <div className="tray-usage-sub tabular">
             <span>
@@ -911,7 +921,7 @@ function UsageWidget({
                 <span className="tray-agent-right tabular">
                   <span className="tray-agent-tokens">{compactTokens(row.tokens, tokenUnit)}</span>
                   <span className="tray-agent-cost">
-                    {row.cost !== null ? usdText(row.cost) : '—'}
+                    {row.costs.length > 0 ? costsText(row.costs) : '—'}
                   </span>
                 </span>
               </button>

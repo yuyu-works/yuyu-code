@@ -1,6 +1,7 @@
-import { usd } from '@renderer/lib/format'
+import type { Amount } from '@shared/usage-currency'
+import { costsShort } from '@renderer/lib/format'
 
-/** The Usage row's end for today's cost: "$4.20", or null while it is zero or unpriced. */
-export function costText(cost: number | null): string | null {
-  return cost !== null && cost > 0 ? usd(cost) : null
+/** The Usage row's end for today's cost, at most two currencies; null with nothing to pay. */
+export function costText(costs: readonly Amount[]): string | null {
+  return costs.some(({ amount }) => amount > 0) ? costsShort(costs) : null
 }
