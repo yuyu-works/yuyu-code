@@ -457,8 +457,7 @@
     }
   },
   "foot": {
-    "prices": "费用按 {{date}} 的 API 价格估算",
-    "pricesOwn": "费用按 {{date}} 的 API 价格估算，自己填了单价的模型按你填的算",
+    "prices": "费用按 {{date}} 的 API 价格估算，服务商有价格的按服务商的算",
     "unpriced": "{{tokens}} token 没有价格，未计入",
     "logs": "{{agents}} 按自己的日志统计",
     "kettu": "{{agents}} 按 Kettu 的记录统计",

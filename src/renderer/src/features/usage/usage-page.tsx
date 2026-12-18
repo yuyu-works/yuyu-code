@@ -1410,12 +1410,7 @@ function Body({
         currency={shown}
         rangeLabel={rangeText(range.from, range.to)}
       />
-      <Footnote
-        page={page}
-        agent={agent}
-        unpriced={unpricedTokensOf(everyFact.parts)}
-        ownPrices={currencies.some((code) => code !== DOLLARS)}
-      />
+      <Footnote page={page} agent={agent} unpriced={unpricedTokensOf(everyFact.parts)} />
     </div>
   )
 }
@@ -1458,13 +1453,10 @@ function Footnote({
   page,
   agent,
   unpriced,
-  ownPrices,
 }: {
   page: PageData
   agent: AgentFilter
   unpriced: number
-  /** Some costs are at prices the user set, which only those have in other currencies. */
-  ownPrices: boolean
 }) {
   const { t, i18n } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
@@ -1485,9 +1477,7 @@ function Footnote({
     <footer className="k-u-note k-u-span-12">
       <Icon icon={InformationCircleIcon} size={13} />
       <span>
-        {t(ownPrices ? 'foot.pricesOwn' : 'foot.prices', {
-          date: priceDate(page.summary.pricesAsOf, i18n.language),
-        })}
+        {t('foot.prices', { date: priceDate(page.summary.pricesAsOf, i18n.language) })}
         {unpriced > 0 && ` · ${t('foot.unpriced', { tokens: tokens(unpriced, tokenUnit) })}`}
       </span>
       <span className="k-u-note__end" title={zone}>
