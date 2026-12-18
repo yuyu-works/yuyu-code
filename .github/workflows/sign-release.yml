@@ -36,6 +36,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
     outputs:
       commit: ${{ steps.run.outputs.commit }}
       version: ${{ steps.run.outputs.version }}
@@ -51,11 +52,20 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" > run.json
           jq -e '.path == ".github/workflows/release.yml" and .event == "workflow_dispatch"
             and .head_branch == "main" and .conclusion == "success"' run.json
+          # A tag named main gives the same head_branch, so the commit itself has to be on main. The
+          # comparison is with this run's own commit of main, which no tag can stand in for.
+          commit="$(jq -r .head_sha run.json)"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$commit" --jq .status)"
+          if [ "$status" != identical ] && [ "$status" != behind ]; then
+            echo "::error::Commit $commit is not on main: it is $status"
+            exit 1
+          fi
           version="$(jq -r .display_title run.json)"
           version="${version#Release }"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "commit=$(jq -r .head_sha run.json)" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   # Builds with Gradle and its plugins away from the keys.
   android:
@@ -131,7 +141,9 @@ jobs:
           "$tools/apksigner" sign --ks key.p12 --ks-type PKCS12 --ks-pass env:KEYSTORE_PASSWORD \
             --v4-signing-enabled false --out "Yuyu-Code-$VERSION.apk" aligned.apk
           "$tools/apksigner" verify "Yuyu-Code-$VERSION.apk"
-          "$tools/aapt2" dump badging "Yuyu-Code-$VERSION.apk" | grep -q "versionName='$VERSION'"
+          # Kept first: grep -q stops reading early, which would fail aapt2 under pipefail.
+          badging="$("$tools/aapt2" dump badging "Yuyu-Code-$VERSION.apk")"
+          grep -q "versionName='$VERSION'" <<< "$badging"
           shasum -a 256 "Yuyu-Code-$VERSION.apk" | tee -a "$GITHUB_STEP_SUMMARY"
       # A keychain of this job's own, which notarytool and codesign find as the default one.
       - name: Open a keychain

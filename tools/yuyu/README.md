@@ -142,17 +142,32 @@ hand, as step 2 says. `package.json` stays at 0.0.0: the version is written in a
    gh run list --workflow release.yml --limit 1 --json databaseId,headSha,conclusion
    ```
 
-   To sign on GitHub, make a draft Release tagged `v<version>` whose text is the release notes, run the
-   Sign release workflow and approve it. It signs and notarizes, fills the draft, and leaves the signed
-   Android app and the download service's small files in its `signed-extras` artifact. Go on with
-   step 3. Before step 5, put the draft's files in `release/` and the artifact's `release.json` beside
-   it, and publish that folder. Then add the Android app to the Release.
+2. Sign it, on GitHub or by hand.
+
+   **On GitHub:** make a draft Release tagged `v<version>` whose text is the release notes, start the
+   Sign release workflow on `main` and approve it. It signs, notarizes and fills the draft.
 
    ```bash
-   gh workflow run sign-release.yml -f run=<run id>
+   gh workflow run sign-release.yml --ref main -f run=<run id>
    ```
 
-2. Or sign by hand: on that Mac, in a desktop session, check out the commit the run built, then sign
+   Then put the release's folder together, in a checkout of the commit the Release run built. The
+   `signed-extras` artifact has `release.json`, the signed Android app, and the parts of `site/` that
+   are not in the draft:
+
+   ```bash
+   git fetch origin && git switch --detach <commit>
+   pnpm install --frozen-lockfile --ignore-scripts
+   out=~/yuyu-code-releases/0.1.0
+   gh run download <sign run id> -n signed-extras -D "$out"
+   gh release download v0.1.0 -D "$out/release/release"
+   mkdir -p "$out/release/site/download/v0.1.0"
+   cp "$out"/release/release/* "$out/release/site/download/v0.1.0/"
+   ```
+
+   The folder for the steps below is then `$out/release`, and the Android app is in `$out/android`.
+
+   **By hand:** on that Mac, in a desktop session, check out the commit the run built, then sign
    and draft. The notes are Markdown, for the Release and for the app's update window:
 
    ```bash
@@ -174,6 +189,9 @@ hand, as step 2 says. `package.json` stays at 0.0.0: the version is written in a
    ```bash
    node tools/yuyu/release.mjs publish ~/yuyu-code-releases/0.1.0
    ```
+
+   Then add the Android app, which must not be in the draft, as `publish` takes only the files it
+   knows: `gh release upload v0.1.0 Yuyu-Code-0.1.0.apk`.
 
 6. Make it the latest version on the download service, whose large files may lead to the Release on
    GitHub and so need it public. The commands for this and step 4 are not in this repository.
