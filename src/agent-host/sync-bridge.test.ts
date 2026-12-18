@@ -501,6 +501,7 @@ async function createMemoryBridgeHarness(projects: Project[]) {
       listForSync: async () => [],
       syncUpsertStructure: async () => ({ status: 'created' }),
       syncRemoveStructure: async () => false,
+      syncKeyGiven: async () => {},
     },
     memory,
     listProjects: () => projects,
@@ -2141,6 +2142,7 @@ describe('AgentHostSyncBridge', () => {
         listForSync: async () => [],
         syncUpsertStructure: async () => ({ status: 'skipped' }),
         syncRemoveStructure: async () => false,
+        syncKeyGiven: async () => {},
       },
       memory,
       listProjects: () => [],
@@ -2232,6 +2234,7 @@ describe('AgentHostSyncBridge', () => {
         listForSync: async () => [],
         syncUpsertStructure: async () => ({ status: 'skipped' }),
         syncRemoveStructure: async () => false,
+        syncKeyGiven: async () => {},
       },
       memory,
       listProjects: () => [{ path: projPath, name: 'Repo Demo' }],
@@ -2346,6 +2349,7 @@ describe('AgentHostSyncBridge', () => {
           listForSync: async () => [],
           syncUpsertStructure: async () => ({ status: 'skipped' }),
           syncRemoveStructure: async () => false,
+          syncKeyGiven: async () => {},
         },
         memory,
         listProjects: () => [{ path: projPath, name: 'Repo Demo' }],
@@ -2493,6 +2497,7 @@ describe('AgentHostSyncBridge', () => {
         providers: {
           listForSync: async () => [],
           syncUpsertStructure: async () => ({ status: 'skipped' }),
+          syncKeyGiven: async () => {},
           syncRemoveStructure: async (id) => {
             if (id === 'prov-remove-fails') throw new Error('disk write failed')
             removedIds.push(id)

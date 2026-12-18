@@ -35,6 +35,22 @@ export function hasSameDetails(
   return isSameContextWindow(a.id, a.contextWindow, b.contextWindow) && details(a) === details(b)
 }
 
+/** The models that this computer's user edited, and those it found and turned on by itself. */
+export interface ModelsHere {
+  edited: ReadonlySet<string>
+  found: ReadonlySet<string>
+}
+
+export function modelsHere(models: readonly ProviderModel[]): ModelsHere {
+  const idsOf = (some: readonly ProviderModel[]): Set<string> => new Set(some.map(({ id }) => id))
+  return {
+    edited: idsOf(models.filter((model) => model.userModified)),
+    found: idsOf(models.filter((model) => model.isNew && !model.userModified)),
+  }
+}
+
+const NO_MODELS = modelsHere([])
+
 function isProviderItem(value: unknown): value is HostSyncModelProviderItem {
   const item = value as Partial<HostSyncModelProviderItem> | null | undefined
   return item?.kind === 'model_provider' && Array.isArray(item.models)
@@ -42,13 +58,12 @@ function isProviderItem(value: unknown): value is HostSyncModelProviderItem {
 
 /**
  * Whether this computer's copy of a provider differs from `other` only in what the app filled in:
- * the details of models the user did not edit, and models that are off. `edited` has the ids of the
- * models the user did edit here.
+ * the details of models the user did not edit, models that are off, and those the app found here.
  */
 export function isSameProviderChoice(
   own: unknown,
   other: unknown,
-  edited: ReadonlySet<string>,
+  { edited, found }: ModelsHere = NO_MODELS,
 ): boolean {
   if (!isProviderItem(own) || !isProviderItem(other)) return false
   const { models: ownModels, ...rest } = own
@@ -61,6 +76,7 @@ export function isSameProviderChoice(
   return (
     ownModels.every((model) => {
       const match = otherById.get(model.id)
+      if (found.has(model.id)) return true
       if (!match) return isFilledIn(model) && !model.enabled
       if (match.enabled !== model.enabled) return false
       return (isFilledIn(model) && isFilledIn(match)) || hasSameDetails(model, match)
@@ -70,9 +86,10 @@ export function isSameProviderChoice(
 }
 
 /** A provider without what the app filled in, to tell later whether its user changed it since. */
-export function providerChoiceOf(own: unknown, edited: ReadonlySet<string>): unknown {
+export function providerChoiceOf(own: unknown, { edited, found }: ModelsHere = NO_MODELS): unknown {
   if (!isProviderItem(own)) return own
   const models = own.models.flatMap((model) => {
+    if (found.has(model.id)) return []
     if (model.source === 'custom' || edited.has(model.id)) return [model]
     return model.enabled ? [{ id: model.id }] : []
   })

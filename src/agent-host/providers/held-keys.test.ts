@@ -4,7 +4,7 @@ import { holdCredentials, mayGoTo, parseHeldCredentials } from './key-hosts'
 const RELAY = { chat: 'https://relay.example/v1' }
 const HOME = { chat: 'https://api.vendor.example/v1' }
 const ABROAD = { chat: 'https://api.vendor.example.org/v1' }
-const PRESET = { endpoints: HOME, routes: [{ id: 'abroad', label: 'Abroad', endpoints: ABROAD }] }
+const PRESET = { endpoints: HOME, routes: [{ id: 'abroad', name: 'Abroad', endpoints: ABROAD }] }
 const at = ({ chat }: { chat: string }): string[] => [new URL(chat).origin]
 
 describe('where a key may go', () => {
