@@ -107,7 +107,7 @@ describe('Windows', () => {
     const started = (BigInt(Date.UTC(2026, 0, 1)) + 11_644_473_600_000n) * 10_000n
     const exe = 'C:\\Program Files\\App\\app.exe'
     const [found] = parseWindowsUsage(
-      line(10, 4, String(started), 1, 500, 70, exe, 'An App', `"${exe}" --open "a b"`),
+      line(10, 4, String(started), 1, 500, 70, exe, 'An App ', 'app.exe', `"${exe}" --open "a b"`),
       ROOT,
     )
     expect(found).toEqual({
@@ -128,22 +128,26 @@ describe('Windows', () => {
   it('keeps an owner it was not told apart from the user and from another', () => {
     const exe = 'D:\\tool.exe'
     const rows = parseWindowsUsage(
-      [1, 0, ''].map((owner, at) => line(at + 10, 4, 1, owner, 1, 1, exe, '', exe)).join('\r\n'),
+      [1, 0, '']
+        .map((owner, at) => line(at + 10, 4, 1, owner, 1, 1, exe, ' ', 'tool.exe', exe))
+        .join('\r\n'),
       ROOT,
     )
     expect(rows.map(({ own }) => own)).toEqual([true, false, null])
+    expect(rows[0]).not.toHaveProperty('label')
   })
 
   it('counts what has no path, or sits in the Windows folder, as the system’s', () => {
     const rows = parseWindowsUsage(
       [
-        line(4, 0, 0, '', 1, 1, '', '', ''),
-        line(8, 4, 1, 1, 1, 1, 'c:\\windows\\explorer.exe', 'Explorer', ''),
-        line(9, 4, 1, 1, 1, 1, 'C:\\WindowsApps\\x.exe', 'X', ''),
+        line(4, 0, 0, '', 1, 1, '', '', 'System', ''),
+        line(8, 4, 1, 1, 1, 1, 'c:\\windows\\explorer.exe', 'Explorer', 'explorer.exe', ''),
+        line(9, 4, 1, 1, 1, 1, 'C:\\WindowsApps\\x.exe', 'X', 'x.exe', ''),
       ].join('\n'),
       ROOT,
     )
     expect(rows.map(({ system }) => system)).toEqual([true, true, false])
+    expect(rows.map(({ argv }) => argv)).toEqual([['System'], ['explorer.exe'], ['x.exe']])
   })
 })
 

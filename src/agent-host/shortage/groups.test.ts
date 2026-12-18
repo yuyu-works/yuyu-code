@@ -201,6 +201,48 @@ describe('rows of the notice', () => {
     }
   })
 
+  it('knows a program that holds shells by what runs in it, whatever its name', () => {
+    const from = { responsible: MAIN.pid }
+    const groups = group([
+      row(515, 1, 'tmate new-session -d', from),
+      row(516, 515, 'zsh', { argv: ['-zsh'], ...from }),
+      row(517, 516, 'node server.js', from),
+      row(518, 1, 'node /Users/me/.vscode-server/server-main.js'),
+      row(519, 518, 'node ptyHost'),
+      row(525, 519, 'bash -i'),
+    ])
+    for (const pid of [515, 518]) {
+      expect(holding(groups, pid)).toMatchObject({ kind: 'command', stop: null, terminals: true })
+    }
+    expect(holding(groups, 517)).toMatchObject({ kind: 'command', stop: 'confirm' })
+  })
+
+  it('asks before it ends an editor with a terminal open in it', () => {
+    const rows = [
+      row(530, HOST.pid, 'zsh', { argv: ['-zsh'] }),
+      row(531, 530, 'nvim notes.md'),
+      row(532, 531, 'zsh', { argv: ['zsh'] }),
+    ]
+    expect(holding(group(rows), 531)).toMatchObject({ stop: 'confirm', terminals: true })
+    expect(holding(group(rows, { platform: 'win32' }), 531)?.stop).toBeNull()
+  })
+
+  it('leaves the desktop alone when it was restarted from its own terminal', () => {
+    const explorer = { exe: 'C:\\Windows\\explorer.exe', system: true }
+    const groups = group(
+      [
+        row(535, HOST.pid, 'powershell.exe'),
+        row(536, 535, 'explorer', explorer),
+        row(537, 536, 'word', { exe: 'C:\\Office\\word.exe', label: 'Microsoft Word' }),
+        row(538, 535, 'ping -t example.com', { exe: 'C:\\Windows\\ping.exe', system: true }),
+      ],
+      { platform: 'win32' },
+    )
+    expect(holding(groups, 536)).toMatchObject({ kind: 'system', stop: null })
+    expect(holding(groups, 537)).toMatchObject({ name: 'Microsoft Word', stop: 'confirm' })
+    expect(holding(groups, 538)).toMatchObject({ kind: 'command', stop: 'now' })
+  })
+
   it('knows the less common shells as well', () => {
     for (const name of ['tcsh', 'nu', 'elvish']) {
       const groups = group([row(520, 1, name, { argv: [`-${name}`] }), row(521, 520, 'make')])
@@ -265,11 +307,30 @@ describe('rows of the notice', () => {
   })
 
   it('offers only what each system can ask politely', () => {
-    const rows = [row(570, 1, '/usr/bin/gimp'), row(571, 1, 'node server.js')]
-    const stops = (platform: GroupContext['platform']) =>
-      rows.map(({ pid }) => holding(group(rows, { platform }), pid)?.stop)
-    expect(stops('linux')).toEqual([null, 'confirm'])
-    expect(stops('win32')).toEqual(['confirm', null])
+    const rows = [
+      row(570, 1, '/usr/bin/gimp'),
+      row(571, 1, 'node server.js'),
+      row(572, 1, '/usr/lib/electron/electron app.asar'),
+    ]
+    const stops = (context: Partial<GroupContext>) =>
+      rows.map(({ pid }) => holding(group(rows, context), pid)?.stop)
+    expect(stops({ platform: 'linux', desktop: true })).toEqual([null, 'confirm', null])
+    // Without a desktop these are what an agent or a person left running.
+    expect(stops({ platform: 'linux', desktop: false })).toEqual(['confirm', 'confirm', 'confirm'])
+    expect(stops({ platform: 'win32' })).toEqual(['confirm', null, null])
+  })
+
+  it('keeps what a container’s first process took over apart from it', () => {
+    const first = row(1, 0, '/usr/bin/tini -- yuyu')
+    const groups = groupProcesses([first, MAIN, HOST, row(580, 1, '/srv/target/release/server')], {
+      platform: 'linux',
+      self: HOST.pid,
+      parent: MAIN.pid,
+      appName: 'Yuyu Code',
+      agents: [],
+    })
+    expect(holding(groups, 1)?.stop).toBeNull()
+    expect(holding(groups, 580)).toMatchObject({ kind: 'command', stop: 'confirm' })
   })
 
   it('never offers to stop a part of the system', () => {

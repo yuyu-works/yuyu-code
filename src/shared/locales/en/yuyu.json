@@ -313,7 +313,7 @@
     "agentBusy": "Stopping interrupts its work and keeps the conversation",
     "agentIdle": "Idle. Stopping keeps the conversation",
     "command": "Stopping ends this command",
-    "commandElsewhere": "Not started by Yuyu Code",
+    "commandElsewhere": "Something else may be using it",
     "processes_one": "{{count}} process",
     "processes_other": "{{count}} processes",
     "writing": "Writes {{rate}}",
@@ -331,7 +331,7 @@
     "quitNote": "It quits as it would from its own menu, so it may first ask about unsaved work.",
     "quitTerminals": "Its open terminals close with it. Make sure nothing there still runs.",
     "stopAsk": "Stop {{name}}?",
-    "stopNote": "Yuyu Code did not start it. Make sure nothing else needs it.",
+    "stopNote": "It may not ask about unsaved work. Make sure nothing else needs it.",
     "outcome": {
       "stopped": "Stopped",
       "quit": "Quit",

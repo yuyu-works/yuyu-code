@@ -17,7 +17,7 @@ import {
 import type { ServingProcess } from '../agents'
 import { groupProcesses, type ProcessGroup } from './groups'
 import type { Short } from './monitor'
-import { listUsage, type UsageRow } from './usage'
+import { hasLinuxDesktop, listUsage, type UsageRow } from './usage'
 import { endOnWindows } from './windows-end'
 
 /** The rows shown at most, and what a process must use to take one. */
@@ -52,6 +52,7 @@ export interface ShortageProcessesDeps {
   self?: number
   parent?: number
   usage?: () => Promise<UsageRow[]>
+  desktop?: () => Promise<boolean>
   run?: typeof runTool
   now?: () => number
 }
@@ -85,6 +86,7 @@ export class ShortageProcesses {
   private started = new Map<number, number>()
   /** The simulated devices' names, by folder. */
   private devices = new Map<string, string>()
+  private desktop = true
   private writes: { at: number; byPid: Map<number, Writes> } | null = null
 
   constructor(private readonly deps: ShortageProcessesDeps) {}
@@ -93,8 +95,9 @@ export class ShortageProcesses {
     return this.deps.now?.() ?? Date.now()
   }
 
-  private usage(): Promise<UsageRow[]> {
+  private async usage(): Promise<UsageRow[]> {
     const { platform, run } = this.deps
+    if (platform === 'linux') this.desktop = await (this.deps.desktop ?? hasLinuxDesktop)()
     return (this.deps.usage ?? (() => listUsage(platform, run)))()
   }
 
@@ -106,6 +109,7 @@ export class ShortageProcesses {
       self: this.deps.self ?? process.pid,
       parent: this.deps.parent ?? process.ppid,
       agents: this.deps.agents(),
+      desktop: this.desktop,
     })
   }
 
