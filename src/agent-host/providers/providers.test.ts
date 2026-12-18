@@ -400,7 +400,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
       ],
       remove: ['deepseek-coder'],
     })
-    expect(applied.models.map((m) => m.id)).toEqual(['deepseek-chat', 'deepseek-v4-preview'])
+    expect(applied.models.map((m) => m.id)).toEqual(['deepseek-v4-preview', 'deepseek-chat'])
 
     const balance = await library.refreshBalance(ds.id)
     expect(balance?.total).toBe(82.4)
@@ -2205,6 +2205,8 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     //         removed synced models as a complete catalog.
     let sharedRequests = 0
     const sharedFetch: typeof fetch = async (input) => {
+      // yuyu: Codex's own catalog is asked for beside the list.
+      if (String(input).includes('client_version=')) return new Response(null, { status: 404 })
       sharedRequests++
       expect(String(input)).toBe('https://shared.example.com/v1/models')
       return new Response(JSON.stringify({ data: [{ id: 'kept-model' }] }), {
@@ -2571,13 +2573,13 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     // Key B finishes first and writes Key B's catalog.
     pending[1]!.resolve(['model-b-1', 'model-b-2'])
     expect((await refreshB).updatedIds).toEqual([provider.id])
-    expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['model-b-1', 'model-b-2'])
+    expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['model-b-2', 'model-b-1'])
 
     // Delayed Key A finishes afterwards: must be ignored and must not overwrite Key B's catalog.
     pending[0]!.resolve(['model-a-only'])
     expect((await refreshA1).updatedIds).toEqual([])
     expect((await refreshA2).updatedIds).toEqual([])
-    expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['model-b-1', 'model-b-2'])
+    expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['model-b-2', 'model-b-1'])
 
     // 3. Delayed old request resolving AFTER setKey (before any new refresh starts) must neither
     //    overwrite models nor mark the cache fresh (so a non-forced refresh runs immediately).
