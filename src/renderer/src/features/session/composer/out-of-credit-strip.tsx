@@ -8,6 +8,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage } from '@renderer/lib/host'
 import { fadeExit } from '@renderer/lib/motion'
+import { ProviderSettingsButton } from '../provider-settings-button'
 import { splitName } from './levels'
 import { splitChoiceName } from './model-list'
 import { modelOption, type Notice } from './use-out-of-credit'
@@ -62,6 +63,7 @@ export function OutOfCreditStrip({
             {t('outOfCredit.switchModel')}
           </Button>
         )}
+        <ProviderSettingsButton sessionId={sessionId} size="xs" />
       </div>
     </motion.div>
   )

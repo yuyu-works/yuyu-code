@@ -8,7 +8,48 @@
       "description": "When off, sponsored providers aren’t listed when you add a provider. Ones you’ve added stay.",
       "keywords": "sponsored sponsor partner partners promoted ad ads hide preset catalog yuyu",
       "linkHidden": "Sponsored providers are turned off in Settings › Model providers. Turn on “Show sponsored providers” to add this one."
-    }
+    },
+    "readyFor": "Added. {{agents}} can use it now."
+  },
+  "turnFailure": {
+    "balance": {
+      "title": "{{provider}} is out of balance",
+      "next": "Top up, then choose Retry."
+    },
+    "quota": {
+      "title": "This key has used up its quota",
+      "next": "Raise the key's quota at {{provider}}, or change the key in Settings › Model providers, then choose Retry."
+    },
+    "key": {
+      "title": "{{provider}} did not accept the key",
+      "next": "The key may be mistyped, turned off or expired. Change it in Settings › Model providers › {{provider}}, then choose Retry."
+    },
+    "denied": {
+      "title": "This key cannot use {{model}}",
+      "next": "Choose another model, or allow this one for the key at {{provider}}, then choose Retry."
+    },
+    "missing": {
+      "title": "{{provider}} does not have {{model}}",
+      "next": "The model may have been retired. Choose another one."
+    },
+    "noRoute": {
+      "title": "{{model}} has no route right now",
+      "next": "Choose Retry in a while, or use another model."
+    },
+    "rateLimited": {
+      "title": "Too many requests for {{provider}}",
+      "next": "Wait a moment and choose Retry, or use another model."
+    },
+    "offline": {
+      "title": "Could not reach {{provider}}",
+      "next": "Check the network or proxy, then choose Retry.",
+      "route": " You can also pick another route in Settings › Model providers › {{provider}}."
+    },
+    "server": {
+      "title": "{{provider}} ran into an error",
+      "next": "It is likely to pass. Choose Retry in a while, or use another model."
+    },
+    "openSettings": "Provider settings"
   },
   "pair": {
     "ask": {

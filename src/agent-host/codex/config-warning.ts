@@ -132,6 +132,15 @@ export function isMissingModelMetadataWarningMessage(message: string): boolean {
   return trimmed !== '' && MISSING_MODEL_METADATA_WARNING.test(trimmed)
 }
 
+// yuyu: Codex advises against the model the user has just switched a session to.
+const SWITCHED_MODEL_WARNING =
+  /^This session was recorded with model `[^`]+` but is resuming with `[^`]+`\.\s*Consider switching back/i
+
+/** Whether a `warning` notification only says that the session goes on with another model. */
+export function isSwitchedModelWarningMessage(message: string): boolean {
+  return SWITCHED_MODEL_WARNING.test(message.trim())
+}
+
 /** Whether a `warning` notification message is clearly a Codex configuration warning. */
 export function isCodexConfigWarningMessage(message: string): boolean {
   const trimmed = message.trim()

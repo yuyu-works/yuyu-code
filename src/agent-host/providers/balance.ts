@@ -333,7 +333,7 @@ function parseNewApiTokenUsage(
 
 function parseOpenAiBillingSubscription(
   body: unknown,
-): { unlimited: true } | { unlimited: false; hardLimit: number } | null {
+): { unlimited: true } | { unlimited: false; hardLimit: number; hasPaymentMethod: boolean } | null {
   if (!isRecord(body)) return null
   const hardLimit =
     toNumber(body.hard_limit_usd) ??
@@ -343,21 +343,28 @@ function parseOpenAiBillingSubscription(
   if (hardLimit >= OPENAI_BILLING_UNLIMITED_THRESHOLD_USD) {
     return { unlimited: true }
   }
-  return { unlimited: false, hardLimit }
+  return { unlimited: false, hardLimit, hasPaymentMethod: body.has_payment_method === true }
 }
 
 function formatIsoDateUtc(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10)
 }
 
-function billingUsageUrlFromSubscription(subscriptionUrl: string, now: number): string | null {
+function billingUsageUrlFromSubscription(
+  subscriptionUrl: string,
+  now: number,
+  hasPaymentMethod: boolean,
+): string | null {
   try {
     const parsed = new URL(subscriptionUrl)
     if (!/\/subscription\/?$/i.test(parsed.pathname)) return null
     parsed.pathname = parsed.pathname.replace(/\/subscription\/?$/i, '/usage')
-    // Stay within the 100-day OpenAI billing query window; One-API/New-API return total token usage.
-    const start = formatIsoDateUtc(now - 99 * 24 * 60 * 60 * 1000)
-    const end = formatIsoDateUtc(now + 24 * 60 * 60 * 1000)
+    // The limit is set against the usage New-API would ask for: the month to date with a payment
+    // method, else the 100 days OpenAI's billing allows. One-API/New-API ignore the dates.
+    const end = formatIsoDateUtc(hasPaymentMethod ? now : now + 24 * 60 * 60 * 1000)
+    const start = hasPaymentMethod
+      ? `${end.slice(0, 7)}-01`
+      : formatIsoDateUtc(now - 99 * 24 * 60 * 60 * 1000)
     parsed.searchParams.set('start_date', start)
     parsed.searchParams.set('end_date', end)
     return parsed.toString()
@@ -391,7 +398,7 @@ async function fetchOpenAiBillingBalance(
       },
     }
   }
-  const usageUrl = billingUsageUrlFromSubscription(subscriptionUrl, now)
+  const usageUrl = billingUsageUrlFromSubscription(subscriptionUrl, now, sub.hasPaymentMethod)
   if (!usageUrl) return { ok: false, error: 'Balance response format was not recognized.' }
   const usageRes = await fetchBalanceJson(usageUrl, headers, fetchFn, timeoutMs)
   if (!usageRes.ok) return { ok: false, error: usageRes.error }
@@ -442,7 +449,7 @@ async function readNewApiBalance(
       if (sub.unlimited) {
         return { total: null, currency, unlimited: true, scope: 'key', fetchedAt: now, error: null }
       }
-      const usageUrl = billingUsageUrlFromSubscription(spec.url, now)
+      const usageUrl = billingUsageUrlFromSubscription(spec.url, now, sub.hasPaymentMethod)
       if (usageUrl) {
         const usageRes = await fetchBalanceJson(usageUrl, effectiveHeaders, fetchFn, timeoutMs)
         if (!usageRes.ok) {
