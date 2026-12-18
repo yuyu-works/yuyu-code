@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -286,6 +287,12 @@
             android:name=".system.YuyuKeepAliveService"
             android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
+
+        <!-- Foreground service keeping in-app APK update downloads active in the background -->
+        <service
+            android:name=".system.AppUpdateDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- 通知栏快捷回复 / 允许一次 / 拒绝 广播接收器 -->
         <receiver

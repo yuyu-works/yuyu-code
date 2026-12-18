@@ -2,9 +2,11 @@ package com.anzhiyu.yuyucode.kit.remote
 
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -458,6 +460,8 @@ class RelayRegionService(
     // Each host's sponsor nodes with its leg, by the host's id.
     private val sponsorHosts = HashMap<String, List<HostLegRegion>>()
     private val sponsorOrigins = ConcurrentHashMap.newKeySet<String>()
+    // Discovered origins queued when seedHostRegions() runs before the signed region list arrives.
+    private val pendingSeededOrigins = HashMap<String, LinkedHashSet<String>>()
     private val hostOwnState = HashMap<String, HostOwnLiveState>()
     private val drainedUntilMs = HashMap<String, Long>()
     // Per-origin recent connection failure timestamps retained up to 15 minutes.
@@ -474,6 +478,14 @@ class RelayRegionService(
     private val knownRegionGroups = ConcurrentHashMap<String, RelayGroup>()
     // Thread-safe mirror of per-host live own-relay state for synchronous routing/failback checks.
     private val hostOwnSnapshot = ConcurrentHashMap<String, HostOwnLiveState>()
+    // Lock-free wake mirrors used by RemoteChannel.regionWatchJob to detect positive readiness transitions.
+    @Volatile
+    private var latestActive: Boolean = false
+    @Volatile
+    private var latestListSerial: Int? = null
+    @Volatile
+    private var latestRelayExpiresAtMs: Long = 0L
+    private val hostRegionVersions = ConcurrentHashMap<String, Int>()
     @Volatile
     private var preference: RelayPreference = initialPreference
     private var active: Boolean = false
@@ -482,7 +494,33 @@ class RelayRegionService(
     private var tickerJob: Job? = null
     private var readingJob: Job? = null
     private var featuresJob: Job? = null
-    private val exchangeMutex = Mutex()
+    private var relayTokenJob: CompletableDeferred<RelayToken?>? = null
+    private var relayTokenJobGen: Long = -1L
+
+    /** Lightweight readiness snapshot observed by offline channels to wake from backoff without wake storms. */
+    internal data class WakeState(
+        val active: Boolean,
+        val listSerial: Int?,
+        val hasValidRelayToken: Boolean,
+        val hostRegionsVersion: Int,
+    )
+
+    internal fun wakeStateNow(hostId: String): WakeState = WakeState(
+        active = latestActive,
+        listSerial = latestListSerial,
+        hasValidRelayToken = latestActive && latestRelayExpiresAtMs > nowMs(),
+        hostRegionsVersion = hostRegionVersions[hostId] ?: 0,
+    )
+
+    private fun syncWakeMirrorsLocked() {
+        latestActive = active
+        latestListSerial = list?.serial ?: verifiedForwardedLists.firstOrNull()?.serial
+        latestRelayExpiresAtMs = relay?.expiresAtMs ?: 0L
+    }
+
+    private fun bumpHostRegionVersionLocked(hostId: String) {
+        hostRegionVersions[hostId] = (hostRegionVersions[hostId] ?: 0) + 1
+    }
 
     init {
         if (file != null && file.exists()) {
@@ -556,6 +594,7 @@ class RelayRegionService(
                 if (dirty) {
                     saveLocked()
                 }
+                syncWakeMirrorsLocked()
             } catch (_: Exception) {
                 saved = Saved()
             }
@@ -573,8 +612,10 @@ class RelayRegionService(
             activeGeneration += 1L
             if (!active) {
                 relay = null
+                relayTokenJob = null
                 recentRelayTokens.clear()
             }
+            syncWakeMirrorsLocked()
             rescheduleLocked()
         }
         emitChanged()
@@ -920,6 +961,8 @@ class RelayRegionService(
         val changed = mutex.withLock {
             sponsorHosts.remove(hostId)
             val removedRegions = hosts.remove(hostId) != null
+            pendingSeededOrigins.remove(hostId)
+            hostRegionVersions.remove(hostId)
             val removedOwn = hostOwnState.remove(hostId)
             hostOwnSnapshot.remove(hostId)
             var stateChanged = removedRegions || removedOwn != null
@@ -941,34 +984,53 @@ class RelayRegionService(
     /**
      * Seeds verified active official regions discovered for an offline host so immediate reconnect
      * attempts can dial bare-IP pinned regions before the next welcome arrives.
+     * Unknown origins (e.g. discovered before the latest signed list arrives) are retained as
+     * pending and promoted once verified, triggering a debounced region-list refresh.
+     * Returns true when the host's verified region list changed.
      */
-    suspend fun seedHostRegions(hostId: String, origins: List<String>) {
-        if (origins.isEmpty()) return
-        val changed = mutex.withLock {
+    suspend fun seedHostRegions(hostId: String, origins: List<String>): Boolean {
+        if (origins.isEmpty()) return false
+        val (changed, hasPendingUnknown) = mutex.withLock {
             val normalized = origins.mapNotNull { Relay.origin(it) }.distinct()
             val existing = hosts[hostId].orEmpty()
             val merged = ArrayList<HostLegRegion>(existing.size + normalized.size)
             val seen = HashSet<String>()
+            var unknownFound = false
+            val pending = pendingSeededOrigins[hostId]
             for (origin in normalized) {
                 val region = knownByOrigin[origin]?.second ?: list?.regionByOrigin(origin)
                 if (region != null && !region.isSponsor && region.state == ListedRegion.State.ACTIVE && seen.add(region.origin)) {
                     val prevRtt = existing.firstOrNull { it.region.origin == region.origin }?.hostRtt
                     merged.add(HostLegRegion(region = region, hostRtt = prevRtt))
+                    pending?.remove(origin)
+                } else if (region == null) {
+                    val bucket = pendingSeededOrigins.getOrPut(hostId) { LinkedHashSet() }
+                    if (bucket.size < Relay.MAX_REGIONS) {
+                        bucket.add(origin)
+                    }
+                    unknownFound = true
                 }
+            }
+            if (pending != null && pending.isEmpty()) {
+                pendingSeededOrigins.remove(hostId)
             }
             for (entry in existing) {
                 if (seen.add(entry.region.origin)) {
                     merged.add(entry)
                 }
             }
-            if (merged.isEmpty() || merged == existing) {
+            val updated = if (merged.isEmpty() || merged == existing) {
                 false
             } else {
                 hosts[hostId] = merged
+                bumpHostRegionVersionLocked(hostId)
                 true
             }
+            updated to unknownFound
         }
         if (changed) emitChanged()
+        if (hasPendingUnknown) failed()
+        return changed
     }
 
     /** Updates a host's active own relay(s), groups, policy, and host-side leg RTTs from a `relay.own` message. */
@@ -1042,12 +1104,13 @@ class RelayRegionService(
      * 若 [refused] 刚被中继拒绝，则放弃该令牌并重新申请；已有未临期中继令牌时绝不无谓触发账号 OAuth 刷新。
      */
     suspend fun token(refused: String? = null): String? {
-        val (reusableRelayToken, refusedWasRelay) = mutex.withLock {
+        val (reusableRelayToken, refusedWasRelay, isActive, explicitlyUnsupported) = mutex.withLock {
             val current = relay
             val wasCurrentRelay = refused != null && current?.token == refused
             val wasRelay = wasCurrentRelay || (refused != null && refused in recentRelayTokens)
             if (wasCurrentRelay) {
                 relay = null
+                syncWakeMirrorsLocked()
             }
             val kept = if (active && !wasCurrentRelay && current != null &&
                 (current.expiresAtMs - nowMs()) > timing.renewMs
@@ -1056,15 +1119,58 @@ class RelayRegionService(
             } else {
                 null
             }
-            kept to wasRelay
+            val unsupported = features?.let { Relay.RELAY_TOKENS_FEATURE !in it } == true
+            TokenCheck(kept, wasRelay, active, unsupported)
         }
         if (reusableRelayToken != null) return reusableRelayToken
 
-        readFeatures()
-        val refreshedRelay = relayTokenNow()
-        if (refreshedRelay != null) return refreshedRelay
+        if (isActive) {
+            // Probe GET /v1 in the background so cold-start token exchange does not wait serially on it.
+            startReadFeaturesAsync()
+            if (!explicitlyUnsupported) {
+                val refreshedRelay = renewRelayToken()?.token
+                val stillSupported = mutex.withLock {
+                    features?.let { Relay.RELAY_TOKENS_FEATURE !in it } != true
+                }
+                if (refreshedRelay != null && stillSupported) return refreshedRelay
+            }
+        }
 
         return accessToken(if (refusedWasRelay) null else refused)
+    }
+
+    private data class TokenCheck(
+        val reusable: String?,
+        val refusedWasRelay: Boolean,
+        val active: Boolean,
+        val explicitlyUnsupported: Boolean,
+    )
+
+    /**
+     * Clears stale per-region failure cooldowns and `/v1` probe failure suppression (for example on
+     * a real network transition or manual Retry). When [refreshRegions] is true and the service is
+     * active, also clears the region-list debounce and triggers an immediate list refresh.
+     */
+    suspend fun clearTransientCooldowns(refreshRegions: Boolean = false) {
+        val (changed, shouldRefresh) = mutex.withLock {
+            val hadCooldowns = regionFailures.isNotEmpty() || regionRepeatedCooldownUntil.isNotEmpty()
+            regionFailures.clear()
+            regionRepeatedCooldownUntil.clear()
+            if (features == null || refreshRegions) {
+                featuresAtMs = null
+            }
+            if (refreshRegions) {
+                lastReadMs = null
+            }
+            hadCooldowns to (refreshRegions && active)
+        }
+        if (changed) emitChanged()
+        if (shouldRefresh) failed()
+    }
+
+    /** Resets transient cooldowns and refreshes regions after a real network switch or recovery. */
+    suspend fun onNetworkRecovered() {
+        clearTransientCooldowns(refreshRegions = true)
     }
 
     /**
@@ -1198,8 +1304,15 @@ class RelayRegionService(
                 return@withLock emptyList<HostLegRegion>() to knownChanged
             }
             val before = hosts[hostId]
+            if (listResolved.isNotEmpty()) {
+                pendingSeededOrigins.remove(hostId)
+            }
             hosts[hostId] = listResolved
+            if (before != listResolved) {
+                bumpHostRegionVersionLocked(hostId)
+            }
             val refsRefreshed = refreshHostRegionRefsLocked()
+            syncWakeMirrorsLocked()
             listResolved to (before != listResolved || knownChanged || refsRefreshed)
         }
         if (changed) emitChanged()
@@ -1266,6 +1379,65 @@ class RelayRegionService(
         healthy + coolingDown + drained
     }
 
+    private fun sortedActiveVerifiedRegionsLocked(
+        excluding: String?,
+        excludeMain: Boolean,
+        permitted: (String) -> Boolean,
+    ): List<ListedRegion> {
+        val now = nowMs()
+        val normalizedMain = normalizedOrigin(main)
+        val normalizedExcl = excluding?.let { normalizedOrigin(it) }
+        val pool = ArrayList<ListedRegion>()
+        val seen = HashSet<String>()
+        fun consider(candidate: ListedRegion) {
+            val norm = normalizedOrigin(candidate.origin)
+            val latest = knownByOrigin[norm]?.second ?: candidate
+            if (latest.state != ListedRegion.State.ACTIVE) return
+            // knownByOrigin also holds sponsor nodes, which are no fallback for an unseen host.
+            if (latest.isSponsor) return
+            if (!proRelay && latest.effectiveGroup == RelayGroup.OFFICIAL) return
+            if (excludeMain && norm == normalizedMain) return
+            if (normalizedExcl != null && norm == normalizedExcl) return
+            if (!permitted(latest.origin)) return
+            if (seen.add(norm)) {
+                pool.add(latest)
+            }
+        }
+        list?.regions?.forEach(::consider)
+        for ((_, entry) in knownByOrigin) {
+            consider(entry.second)
+        }
+        data class Entry(
+            val region: ListedRegion,
+            val tier: Int,
+            val score: Double?,
+            val unknownPenalty: Double,
+            val order: Int,
+        )
+        return pool.mapIndexed { order, region ->
+            val penalty = maxOf(0, region.penaltyMs).toDouble()
+            val failPenalty = PathTimes.failurePenalty(recentFailureCountLocked(region.origin, now))
+            val score = times[region.origin]?.rtt?.let {
+                PathTimes.effectiveRtt(it.toDouble()) + penalty + failPenalty
+            }
+            val tier = when {
+                isDrainedLocked(region.origin, now) -> 2
+                isCoolingDownLocked(region.origin, now) -> 1
+                else -> 0
+            }
+            Entry(region, tier, score, penalty + failPenalty, order)
+        }.sortedWith { a, b ->
+            when {
+                a.tier != b.tier -> a.tier.compareTo(b.tier)
+                a.score != null && b.score != null && a.score != b.score -> a.score.compareTo(b.score)
+                a.score == null && b.score != null -> 1
+                a.score != null && b.score == null -> -1
+                a.unknownPenalty != b.unknownPenalty -> a.unknownPenalty.compareTo(b.unknownPenalty)
+                else -> a.order.compareTo(b.order)
+            }
+        }.map { it.region }
+    }
+
     /**
      * Returns up to [limit] best active verified official regions ordered by tier (healthy first,
      * cooling-down next, draining last) and composite stability score (including bare-IP SPKI-pinned
@@ -1274,51 +1446,53 @@ class RelayRegionService(
     suspend fun fastestActiveRegions(
         limit: Int = PAIRING_FASTEST_REGIONS,
         excluding: String? = null,
+        permitted: (String) -> Boolean = { true },
     ): List<ListedRegion> = mutex.withLock {
         if (!hasRelayTokenLocked() || limit <= 0) return@withLock emptyList()
-        val currentList = list ?: return@withLock emptyList()
-        val now = nowMs()
-        data class Entry(
-            val region: ListedRegion,
-            val tier: Int,
-            val score: Double?,
-            val unknownPenalty: Double,
-            val order: Int,
+        sortedActiveVerifiedRegionsLocked(
+            excluding = excluding,
+            excludeMain = false,
+            permitted = permitted,
+        ).take(limit)
+    }
+
+    /**
+     * Cold-start active region fallback mirroring Desktop `coldStartActiveRegions`: when a host
+     * has no in-memory ranked region list yet, includes up to [Relay.MAX_REGIONS] permitted
+     * `official` nodes and up to [PAIRING_FASTEST_REGIONS] fastest permitted `community` nodes
+     * (including verified bare-IP SPKI-pinned regions from both local and forwarded signed lists).
+     */
+    private suspend fun coldStartActiveRegions(
+        excluding: String?,
+        permitted: (String) -> Boolean,
+    ): List<ListedRegion> = mutex.withLock {
+        if (!hasRelayTokenLocked()) return@withLock emptyList()
+        val sorted = sortedActiveVerifiedRegionsLocked(
+            excluding = excluding,
+            excludeMain = true,
+            permitted = permitted,
         )
-        currentList.regions
-            .asSequence()
-            .map { r ->
-                val norm = normalizedOrigin(r.origin)
-                knownByOrigin[norm]?.second ?: r
-            }
-            .filter { it.state == ListedRegion.State.ACTIVE && it.origin != excluding }
-            .filter { proRelay || it.effectiveGroup != RelayGroup.OFFICIAL }
-            .mapIndexed { order, region ->
-                val penalty = maxOf(0, region.penaltyMs).toDouble()
-                val failPenalty = PathTimes.failurePenalty(recentFailureCountLocked(region.origin, now))
-                val score = times[region.origin]?.rtt?.let {
-                    PathTimes.effectiveRtt(it.toDouble()) + penalty + failPenalty
+        val out = ArrayList<ListedRegion>(Relay.MAX_REGIONS + PAIRING_FASTEST_REGIONS)
+        var officialCount = 0
+        var communityCount = 0
+        for (region in sorted) {
+            when (cloudRelayTier(region.origin)) {
+                CloudRelayTier.OFFICIAL -> {
+                    if (officialCount < Relay.MAX_REGIONS) {
+                        out.add(region)
+                        officialCount += 1
+                    }
                 }
-                val tier = when {
-                    isDrainedLocked(region.origin, now) -> 2
-                    isCoolingDownLocked(region.origin, now) -> 1
-                    else -> 0
+                CloudRelayTier.COMMUNITY -> {
+                    if (communityCount < PAIRING_FASTEST_REGIONS) {
+                        out.add(region)
+                        communityCount += 1
+                    }
                 }
-                Entry(region, tier, score, penalty + failPenalty, order)
+                CloudRelayTier.MAIN -> Unit
             }
-            .sortedWith { a, b ->
-                when {
-                    a.tier != b.tier -> a.tier.compareTo(b.tier)
-                    a.score != null && b.score != null && a.score != b.score -> a.score.compareTo(b.score)
-                    a.score == null && b.score != null -> 1
-                    a.score != null && b.score == null -> -1
-                    a.unknownPenalty != b.unknownPenalty -> a.unknownPenalty.compareTo(b.unknownPenalty)
-                    else -> a.order.compareTo(b.order)
-                }
-            }
-            .take(limit)
-            .map { it.region }
-            .toList()
+        }
+        out
     }
 
     /**
@@ -1334,6 +1508,7 @@ class RelayRegionService(
         excluding: String? = null,
         routePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
         includeFastestRegions: Boolean = false,
+        lastRelay: String? = null,
     ): List<RelayEndpoint> {
         val isOfficial: (String) -> Boolean = { isOfficialOrigin(it) }
         val live = hostOwnSnapshot[hostId]
@@ -1344,7 +1519,9 @@ class RelayRegionService(
         } else {
             !hostRelay.isOwn(main, isOfficial)
         }
-        val tokenGroups = mutex.withLock { relay?.relayGroups }
+        val (tokenGroups, hasRelayToken) = mutex.withLock {
+            relay?.relayGroups to hasRelayTokenLocked()
+        }
 
         fun cloudGroupPermitted(origin: String): Boolean {
             val tier = cloudRelayTier(origin)
@@ -1365,15 +1542,87 @@ class RelayRegionService(
             val rankedOfficial = (ranked(hostId) ?: emptyList())
                 .filter { it.origin != excluding && cloudGroupPermitted(it.origin) }
             val result = rankedOfficial.map { it.endpoint }.toMutableList()
-            if (includeFastestRegions && (hostRelay.officialUrls(main, isOfficial).isNotEmpty() || activeGroups != null)) {
-                for (region in fastestActiveRegions(limit = PAIRING_FASTEST_REGIONS, excluding = excluding)) {
+            val normalizedExcl = excluding?.let { Relay.origin(it) ?: it }
+            val normalizedLast = lastRelay?.let { Relay.origin(it) ?: it }
+
+            // Preserve persisted lastRelay (including verified bare-IP pinned regions) and place it
+            // ahead of unmeasured cold-start peers when the host has no in-memory ranked list yet.
+            if (normalizedLast != null &&
+                normalizedLast != normalizedExcl &&
+                isOfficial(normalizedLast) &&
+                cloudGroupPermitted(normalizedLast)
+            ) {
+                val allowedLast = allowed(listOf(normalizedLast))
+                if (normalizedLast in allowedLast && result.none { it.origin == normalizedLast }) {
+                    val lastMeta = regionMeta(normalizedLast)
+                    val usable = if (Relay.isTrusted(normalizedLast, main)) {
+                        lastMeta == null || lastMeta.state == ListedRegion.State.ACTIVE
+                    } else {
+                        hasRelayToken &&
+                            lastMeta != null &&
+                            lastMeta.state == ListedRegion.State.ACTIVE &&
+                            lastMeta.pin != null
+                    }
+                    if (usable) {
+                        val tier = cloudRelayTier(normalizedLast)
+                        val ep = lastMeta?.endpoint ?: RelayEndpoint(
+                            origin = normalizedLast,
+                            pin = pinForOrigin(normalizedLast),
+                            penaltyMs = regionPenalty(normalizedLast),
+                            group = when (tier) {
+                                CloudRelayTier.OFFICIAL -> RelayGroup.OFFICIAL
+                                CloudRelayTier.COMMUNITY -> RelayGroup.COMMUNITY
+                                CloudRelayTier.MAIN -> null
+                            },
+                        )
+                        if (rankedOfficial.isEmpty()) {
+                            result.add(0, ep)
+                        } else {
+                            result.add(ep)
+                        }
+                    }
+                }
+            }
+
+            // Retain verified bare-IP SPKI-pinned official URLs advertised in hostRelay.urls
+            // (which Relay.relays() drops because they are not trusted main-domain subdomains).
+            if (hasRelayToken) {
+                for (rawUrl in hostRelay.officialUrls(main, isOfficial)) {
+                    val norm = Relay.origin(rawUrl) ?: rawUrl
+                    if (norm == normalizedExcl || !cloudGroupPermitted(norm)) continue
+                    if (Relay.isTrusted(norm, main)) continue
+                    if (result.any { it.origin == norm }) continue
+                    val meta = regionMeta(norm)
+                    if (meta != null && meta.state == ListedRegion.State.ACTIVE && meta.pin != null) {
+                        result.add(meta.endpoint)
+                    }
+                }
+            }
+
+            // Cold-start & pairing fallback: when no host-reported ranked list is in memory yet
+            // (including cold start for already-paired hosts), fill permitted active verified regions.
+            if (hasRelayToken && (rankedOfficial.isEmpty() || includeFastestRegions)) {
+                val extraRegions = if (rankedOfficial.isEmpty()) {
+                    coldStartActiveRegions(
+                        excluding = excluding,
+                        permitted = ::cloudGroupPermitted,
+                    )
+                } else {
+                    fastestActiveRegions(
+                        limit = PAIRING_FASTEST_REGIONS,
+                        excluding = excluding,
+                        permitted = ::cloudGroupPermitted,
+                    )
+                }
+                for (region in extraRegions) {
                     if (cloudGroupPermitted(region.origin) && result.none { it.origin == region.origin }) {
                         result.add(region.endpoint)
                     }
                 }
             }
-            val named = Relay.relays(hostRelay, main, null)
-                .filter { it != excluding && cloudGroupPermitted(it) }
+
+            val named = Relay.relays(hostRelay, main, normalizedLast)
+                .filter { it != normalizedExcl && cloudGroupPermitted(it) }
             for (origin in allowed(named)) {
                 if (result.none { it.origin == origin }) {
                     val tier = cloudRelayTier(origin)
@@ -1502,12 +1751,32 @@ class RelayRegionService(
                 )
             }
 
+            val hasRelayToken = mutex.withLock { hasRelayTokenLocked() }
             val rankedOfficial = ranked(hostId) ?: emptyList()
             for (r in rankedOfficial.filter { it.bulk }) {
                 considerCloud(r.origin, r.pin, r.penaltyMs)
             }
             for (r in rankedOfficial.filter { !it.bulk }) {
                 considerCloud(r.origin, r.pin, r.penaltyMs)
+            }
+            if (hasRelayToken) {
+                for (rawUrl in hostRelay.officialUrls(main, isOfficial)) {
+                    val norm = Relay.origin(rawUrl) ?: rawUrl
+                    if (Relay.isTrusted(norm, main)) continue
+                    val meta = regionMeta(norm)
+                    if (meta != null && meta.state == ListedRegion.State.ACTIVE && meta.pin != null) {
+                        considerCloud(meta.origin, meta.pin, meta.penaltyMs)
+                    }
+                }
+                if (rankedOfficial.isEmpty()) {
+                    val coldStart = coldStartActiveRegions(excluding = null, permitted = { true })
+                    for (r in coldStart.filter { it.bulk }) {
+                        considerCloud(r.origin, r.pin, r.penaltyMs)
+                    }
+                    for (r in coldStart.filter { !it.bulk }) {
+                        considerCloud(r.origin, r.pin, r.penaltyMs)
+                    }
+                }
             }
             val named = Relay.relays(hostRelay, main, null)
             for (origin in allowed(named)) {
@@ -1956,10 +2225,14 @@ class RelayRegionService(
     }
 
     private suspend fun tick(reporting: Boolean) {
-        readFeatures()
-        relayTokenNow()
+        coroutineScope {
+            val featuresDeferred = async { readFeatures() }
+            val tokenDeferred = async { relayTokenNow() }
+            featuresDeferred.await()
+            tokenDeferred.await()
+        }
         val shouldReadList = mutex.withLock {
-            features?.contains(Relay.REGIONS_FEATURE) ?: (list != null)
+            features?.contains(Relay.REGIONS_FEATURE) != false
         }
         if (shouldReadList) {
             readList()
@@ -1973,8 +2246,8 @@ class RelayRegionService(
 
     private suspend fun relayTokenNow(): String? {
         val (eligible, existingValid) = mutex.withLock {
-            val supportsTokens = features?.contains(Relay.RELAY_TOKENS_FEATURE) ?: (list != null)
-            val ok = active && supportsTokens
+            val explicitlyUnsupported = features?.let { Relay.RELAY_TOKENS_FEATURE !in it } == true
+            val ok = active && !explicitlyUnsupported
             val current = relay
             val valid = if (current != null && (current.expiresAtMs - nowMs()) > timing.renewMs) current.token else null
             ok to valid
@@ -1984,78 +2257,121 @@ class RelayRegionService(
         return renewRelayToken()?.token
     }
 
-    private suspend fun renewRelayToken(force: Boolean = false): RelayToken? = exchangeMutex.withLock {
-        val (eligible, cached, gen) = mutex.withLock {
+    /**
+     * Exchanges a short-lived relay token single-flight on [scope] (matching `readFeatures()` and
+     * `YuyuAccount.accessTokenOrThrow()`), so cancelling or timing out a single channel dial
+     * never aborts an in-flight `POST /api/v1/relay/token` exchange. With [force], a token that is
+     * still good is exchanged too, for the node tokens that come with it.
+     */
+    private suspend fun renewRelayToken(force: Boolean = false): RelayToken? {
+        val deferred: CompletableDeferred<RelayToken?> = mutex.withLock {
+            if (!active) return null
             val current = relay
-            val valid = if (!force && current != null && (current.expiresAtMs - nowMs()) > timing.renewMs) current else null
-            Triple(active, valid, activeGeneration)
-        }
-        if (!eligible) return@withLock null
-        if (cached != null) return@withLock cached
-        val fresh = try {
-            exchangeRelayToken()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            null
-        }
-        val (result, changed) = mutex.withLock {
-            // 若换签期间发生登出/切换账号，丢弃旧代数令牌防止跨账号串用
-            if (!active || activeGeneration != gen) {
-                return@withLock null to false
+            if (!force && current != null && (current.expiresAtMs - nowMs()) > timing.renewMs) {
+                return current
             }
-            val had = relay != null
-            val hadNodes = relay?.nodeTokens?.keys
-            if (fresh != null) {
-                relay = fresh
-                if (fresh.token !in recentRelayTokens) {
-                    recentRelayTokens.addLast(fresh.token)
-                    while (recentRelayTokens.size > 4) recentRelayTokens.removeFirst()
-                }
+            val existing = relayTokenJob
+            if (existing != null && relayTokenJobGen == activeGeneration) {
+                existing
             } else {
-                val held = relay
-                if (held != null && (held.expiresAtMs - nowMs()) <= timing.retryGapMs) {
-                    relay = null
+                val gen = activeGeneration
+                val created = CompletableDeferred<RelayToken?>()
+                relayTokenJob = created
+                relayTokenJobGen = gen
+                scope.launch {
+                    var result: RelayToken? = null
+                    var changed = false
+                    try {
+                        val fresh = try {
+                            exchangeRelayToken()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        val settled = withContext(NonCancellable) {
+                            mutex.withLock {
+                                if (relayTokenJob === created) {
+                                    relayTokenJob = null
+                                }
+                                // 若换签期间发生登出/切换账号，丢弃旧代数令牌防止跨账号串用
+                                if (!active || activeGeneration != gen) {
+                                    return@withLock null to false
+                                }
+                                val hadValid = hasRelayTokenLocked()
+                                val hadNodes = relay?.nodeTokens?.keys
+                                if (fresh != null) {
+                                    relay = fresh
+                                    if (fresh.token !in recentRelayTokens) {
+                                        recentRelayTokens.addLast(fresh.token)
+                                        while (recentRelayTokens.size > 4) recentRelayTokens.removeFirst()
+                                    }
+                                } else {
+                                    val held = relay
+                                    if (held != null && (held.expiresAtMs - nowMs()) <= timing.retryGapMs) {
+                                        relay = null
+                                    }
+                                }
+                                syncWakeMirrorsLocked()
+                                val hasValidNow = hasRelayTokenLocked()
+                                relay to (hadValid != hasValidNow || hadNodes != relay?.nodeTokens?.keys)
+                            }
+                        }
+                        result = settled.first
+                        changed = settled.second
+                    } finally {
+                        if (!created.isCompleted) {
+                            withContext(NonCancellable) {
+                                mutex.withLock {
+                                    if (relayTokenJob === created) {
+                                        relayTokenJob = null
+                                    }
+                                }
+                            }
+                            created.complete(result)
+                        }
+                    }
+                    if (changed) emitChanged()
                 }
+                created
             }
-            relay to (had != (relay != null) || hadNodes != relay?.nodeTokens?.keys)
         }
-        if (changed) emitChanged()
-        result
+        return deferred.await()
+    }
+
+    private suspend fun startReadFeaturesAsync(): Job? = mutex.withLock {
+        val lastAt = featuresAtMs
+        val now = nowMs()
+        val gap = if (features == null) minOf(timing.retryGapMs, FEATURES_FAILURE_RETRY_MS) else timing.checkMs
+        if (lastAt != null && (now - lastAt) < gap) return@withLock null
+        featuresJob?.takeIf { it.isActive } ?: scope.launch {
+            val resp = try {
+                fetcher.fetch(
+                    AccountHttpRequest(
+                        url = main + Relay.INFO_PATH,
+                        method = "GET",
+                        headers = mapOf("Accept" to "application/json"),
+                        timeoutMs = INFO_TIMEOUT_MS,
+                    ),
+                )
+            } catch (_: Throwable) {
+                null
+            }
+            val parsed = if (resp != null && resp.statusCode == 200) {
+                RelayInfo.fromJsonBytes(resp.body)?.features
+            } else {
+                null
+            }
+            mutex.withLock {
+                if (parsed != null) features = parsed
+                featuresAtMs = nowMs()
+                featuresJob = null
+            }
+        }.also { featuresJob = it }
     }
 
     private suspend fun readFeatures() {
-        val existingJob = mutex.withLock {
-            val lastAt = featuresAtMs
-            val now = nowMs()
-            val gap = if (features == null) timing.retryGapMs else timing.checkMs
-            if (lastAt != null && (now - lastAt) < gap) return
-            featuresJob?.takeIf { it.isActive } ?: scope.launch {
-                val resp = try {
-                    fetcher.fetch(
-                        AccountHttpRequest(
-                            url = main + Relay.INFO_PATH,
-                            method = "GET",
-                            headers = mapOf("Accept" to "application/json"),
-                            timeoutMs = INFO_TIMEOUT_MS,
-                        ),
-                    )
-                } catch (_: Throwable) {
-                    null
-                }
-                val parsed = if (resp != null && resp.statusCode == 200) {
-                    RelayInfo.fromJsonBytes(resp.body)?.features
-                } else {
-                    null
-                }
-                mutex.withLock {
-                    if (parsed != null) features = parsed
-                    featuresAtMs = nowMs()
-                    featuresJob = null
-                }
-            }.also { featuresJob = it }
-        }
-        existingJob.join()
+        startReadFeaturesAsync()?.join()
     }
 
     private suspend fun readList() {
@@ -2152,6 +2468,7 @@ class RelayRegionService(
                 if (rememberKnownRegionLocked(r, verified.serial)) knownChanged = true
             }
             val refsRefreshed = refreshHostRegionRefsLocked()
+            syncWakeMirrorsLocked()
             saveLocked()
             Triple(true, !same || knownChanged || refsRefreshed, verified.regions)
         }
@@ -2338,7 +2655,44 @@ class RelayRegionService(
             }
             if (hostChanged) {
                 hosts[hostId] = refreshed
+                bumpHostRegionVersionLocked(hostId)
                 changedAny = true
+            }
+        }
+        if (pendingSeededOrigins.isNotEmpty()) {
+            val iter = pendingSeededOrigins.entries.iterator()
+            while (iter.hasNext()) {
+                val (hostId, pendingOrigins) = iter.next()
+                val existing = hosts[hostId].orEmpty()
+                val merged = ArrayList<HostLegRegion>(existing.size + pendingOrigins.size)
+                val seen = HashSet<String>()
+                val resolvedOrigins = ArrayList<String>()
+                for (origin in pendingOrigins) {
+                    val region = knownByOrigin[origin]?.second ?: list?.regionByOrigin(origin)
+                    if (region != null) {
+                        resolvedOrigins.add(origin)
+                        if (region.state == ListedRegion.State.ACTIVE && seen.add(region.origin)) {
+                            val prevRtt = existing.firstOrNull { it.region.origin == region.origin }?.hostRtt
+                            merged.add(HostLegRegion(region = region, hostRtt = prevRtt))
+                        }
+                    }
+                }
+                for (entry in existing) {
+                    if (seen.add(entry.region.origin)) {
+                        merged.add(entry)
+                    }
+                }
+                for (resolved in resolvedOrigins) {
+                    pendingOrigins.remove(resolved)
+                }
+                if (pendingOrigins.isEmpty()) {
+                    iter.remove()
+                }
+                if (merged.isNotEmpty() && merged != existing) {
+                    hosts[hostId] = merged
+                    bumpHostRegionVersionLocked(hostId)
+                    changedAny = true
+                }
             }
         }
         return changedAny
@@ -2372,6 +2726,7 @@ class RelayRegionService(
                 verifiedForwardedLists.removeAt(verifiedForwardedLists.lastIndex)
             }
             if (refreshHostRegionRefsLocked()) stateChanged = true
+            syncWakeMirrorsLocked()
             val cur = list
             val refresh = cur == null || verified.serial > cur.serial
             if (refresh && saved.etag != null) {
@@ -2560,6 +2915,8 @@ class RelayRegionService(
         private const val MAX_FORWARDED_LISTS: Int = 8
         private const val INFO_TIMEOUT_MS: Long = 5_000L
         private const val NODE_TOKENS_GAP_MS: Long = 60_000L
+        /** Shorter retry cooldown after a cold-start `GET /v1` probe fails (5 s instead of 30 s). */
+        private const val FEATURES_FAILURE_RETRY_MS: Long = 5_000L
         private val strictJson = Json { ignoreUnknownKeys = true; isLenient = false }
 
         @Volatile
