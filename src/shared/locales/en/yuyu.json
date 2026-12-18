@@ -1,7 +1,4 @@
 {
-  "about": {
-    "basedOn": "Modified from <kettu>Kettu</kettu> since December 15, 2026 · <license>AGPL-3.0</license>"
-  },
   "providers": {
     "sponsored": {
       "name": "Show sponsored providers",

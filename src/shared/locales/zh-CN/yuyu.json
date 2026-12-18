@@ -1,7 +1,4 @@
 {
-  "about": {
-    "basedOn": "自 2026 年 12 月 15 日起基于 <kettu>Kettu</kettu> 修改 · <license>AGPL-3.0</license>"
-  },
   "providers": {
     "sponsored": {
       "name": "显示赞助的服务商",
