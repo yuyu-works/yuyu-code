@@ -2,6 +2,8 @@ package com.anzhiyu.yuyucode.kit.remote
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -37,10 +39,12 @@ import java.net.SocketAddress
 import java.net.SocketException
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 
 /**
  * 针对 KettuAI/Kettu#2667 的回归测试：
@@ -559,6 +563,37 @@ class TcpTransportCancellationTest {
         listener2.onOpen(ws2, resp2)
         withTimeout(15_000L) { openJob.join() }
         assertTrue(closedCancelled.get() >= 1, "已关闭后再回调 onOpen 必须立即 cancel WebSocket")
+    }
+
+    @Test
+    fun `a relay that joined is closed when the dial is given up before it hears of it`() {
+        // Runs the dial one step at a time, to give it up between the relay's answer and its reading.
+        val steps = ConcurrentLinkedQueue<Runnable>()
+        val byHand = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                steps.add(block)
+            }
+        }
+        val (client, _) = MemoryTransport.pair()
+        var joined = false
+        val dialing = CoroutineScope(byHand).launch {
+            RelayDial.dial(
+                relays = listOf(RelayEndpoint(origin = Relay.MAIN)),
+                id = Relay.hostId(ByteArray(32) { 0x77 }),
+                token = "tok",
+                timeoutMs = 60_000L,
+                open = { _, _ -> InstantJoinedRelaySocket(client) },
+                attempted = { _, attempt -> joined = attempt == RelayAttempt.JOINED },
+            )
+        }
+        while (!joined) steps.remove().run()
+        assertFalse(client.isClosed)
+
+        dialing.cancel()
+        while (true) (steps.poll() ?: break).run()
+
+        assertTrue(dialing.isCompleted)
+        assertTrue(client.isClosed, "the joined relay was left open")
     }
 
     private class InstantJoinedRelaySocket(
