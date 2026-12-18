@@ -46,6 +46,7 @@ import {
   type ProviderTestResult,
 } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
+import { isChatModelId, orderProviderModels } from '@shared/yuyu/model-order'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
@@ -155,11 +156,15 @@ function mergeDiscoveredWithPreset(
       byId.set(m.id, m)
     }
   }
-  const hasAnySelected = [...byId.values()].some((m) => m.enabled)
+  const hasAnySelected = discovered.length === 0 || discovered.some((d) => byId.get(d.id)?.enabled)
   let autoSelectRemaining = hasAnySelected ? 0 : 4
-  for (const d of discovered) {
-    if (byId.has(d.id)) continue
-    const shouldEnable = autoSelectRemaining > 0
+  for (const d of orderProviderModels(discovered)) {
+    const known = byId.get(d.id)
+    if (known) {
+      byId.set(d.id, { ...d, ...known, contextWindow: known.contextWindow ?? d.contextWindow })
+      continue
+    }
+    const shouldEnable = autoSelectRemaining > 0 && isChatModelId(d.id)
     if (shouldEnable) autoSelectRemaining--
     byId.set(d.id, {
       id: d.id,

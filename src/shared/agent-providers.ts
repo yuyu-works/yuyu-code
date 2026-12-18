@@ -18,6 +18,7 @@ import {
   type ProviderStatus,
 } from './providers'
 import type { AgentId, ConfigOption, HarnessId, SessionProviderView } from './thread'
+import { defaultProviderModel } from './yuyu/model-order'
 
 export type { DiscoveredConfigProvider }
 
@@ -211,6 +212,30 @@ export const CONVERSION_UPSTREAM_PREFERENCE: Partial<
   },
 }
 
+/** A model as routing sees it; its id alone when the provider does not list it. */
+export type RoutedModel = Pick<ProviderModel, 'protocols'> & { id?: string }
+
+/** What routing needs to know of one of a provider's models, listed or not. */
+export function routedModel(
+  provider: { models: readonly Pick<ProviderModel, 'id' | 'protocols'>[] },
+  modelId: string,
+): RoutedModel | null {
+  if (!modelId) return null
+  return provider.models.find((m) => m.id === modelId) ?? { id: modelId }
+}
+
+/**
+ * The upstreams to convert through for a model. A relay that serves several vendors answers on
+ * its Gemini endpoint for Gemini models alone, so that one is the last resort for all others.
+ */
+function upstreamsForModel(
+  upstreams: readonly ProviderProtocol[],
+  modelId: string | undefined,
+): readonly ProviderProtocol[] {
+  if (!modelId || !upstreams.includes('gemini') || /gemini|gemma/i.test(modelId)) return upstreams
+  return [...upstreams.filter((protocol) => protocol !== 'gemini'), 'gemini']
+}
+
 /**
  * When `protocol` did not probe `ok` directly, picks the preferred `ok` upstream protocol that
  * Kettu's local protocol bridge will convert through, carrying that upstream's measured latency.
@@ -240,7 +265,7 @@ function usableProviderProtocols(
   provider: Pick<ModelProvider, 'endpoints'> & {
     status?: Pick<ProviderStatus, 'protocols'> | null
   },
-  model?: Pick<ProviderModel, 'protocols'> | null,
+  model?: RoutedModel | null,
 ): ProviderProtocol[] {
   const configured = model ? modelProtocols(provider, model) : providerProtocols(provider)
   const probed = provider.status?.protocols
@@ -303,7 +328,7 @@ export function resolveProviderRoute(
     status?: Pick<ProviderStatus, 'protocols'> | null
   },
   binding?: Pick<AgentProviderBinding, 'convert'> | null,
-  model?: Pick<ProviderModel, 'protocols'> | null,
+  model?: RoutedModel | null,
 ): ProviderRoute {
   const harnessId = harnessOf(agent)
   const supported = supportedProtocolsForHarness(harnessId)
@@ -335,7 +360,7 @@ export function resolveProviderRoute(
 
   const conversion = CONVERSION_UPSTREAM_PREFERENCE[harnessId]
   if (conversion) {
-    for (const upstreamProtocol of conversion.upstreams) {
+    for (const upstreamProtocol of upstreamsForModel(conversion.upstreams, model?.id)) {
       if (!available.includes(upstreamProtocol)) continue
       if (!isProviderConversionEnabled(binding)) {
         return {
@@ -876,18 +901,13 @@ function pickBindingProviderView(
 ): SessionProviderView | null {
   const provider = providers.find((p) => p.id === binding.providerId)
   if (!provider) return null
-  const route = resolveProviderRoute(harnessId, provider, binding)
-  const protocol = routeUpstreamProtocol(route)
-  if (!protocol) return null
-  const available = provider.models.filter((m) => !m.missingUpstream)
   const model =
     preferredModel?.trim() ||
     binding.mainModel?.trim() ||
-    available.find((m) => m.enabled)?.id ||
-    available[0]?.id ||
-    provider.models[0]?.id ||
-    ''
-  if (!model) return null
+    defaultProviderModel(harnessId, provider.models)
+  const route = resolveProviderRoute(harnessId, provider, binding, routedModel(provider, model))
+  const protocol = routeUpstreamProtocol(route)
+  if (!protocol || !model) return null
   return { providerId: provider.id, protocol, model }
 }
 
@@ -974,7 +994,14 @@ export function resolveBotActiveProvider({
     const provider = providers.find((p) => p.id === decoded.providerId)
     const binding = providerConfig?.bindings.find((b) => b.providerId === decoded.providerId)
     const protocol = provider
-      ? routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
+      ? routeUpstreamProtocol(
+          resolveProviderRoute(
+            harnessId,
+            provider,
+            binding,
+            routedModel(provider, decoded.modelId),
+          ),
+        )
       : null
     return {
       providerId: decoded.providerId,
