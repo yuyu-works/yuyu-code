@@ -589,7 +589,7 @@ import type { McpTransports } from './marketplace/servers'
 import type { SessionSkill } from './marketplace/skill-tools'
 import { questionsResult } from './question-answers'
 import { HostError, invalidParams, notFound } from './errors'
-import { listOf, t, type HostKey } from './i18n'
+import { listOf, t, tYuyu, type HostKey } from './i18n'
 import type { CommandNeeds } from './commands/format'
 import type { CommandExpansion } from './commands/service'
 import { roleBlock } from './roles/format'
@@ -957,6 +957,8 @@ export interface SessionTimings {
    * running turn surfaces `modelWait` ("Waiting for model response"); 0 disables the silence timer.
    */
   modelWaitMs: number
+  /** yuyu: How long a turn stays silent after a rate limit whose wait its agent does not tell. */
+  limitSilenceMs: number
   /** Undo grace window before a decision answer is dispatched to the session. */
   decisionUndoGraceMs: number
   /** Bounded backoff delays (ms) for retrying a native Antigravity turn after evicting a poisoned process. */
@@ -1035,6 +1037,8 @@ export const SESSION_TIMINGS: SessionTimings = {
   runningHeartbeatMs: 30_000,
   botReportSilentStallMs: 300_000,
   modelWaitMs: 30_000,
+  // The longest wait between two tries, and as long again for the reply to start.
+  limitSilenceMs: 2 * MAX_RETRY_WAIT_MS,
   decisionUndoGraceMs: DECISION_UNDO_GRACE_MS,
   agyPoisonRetryBackoffMs: [2_000, 5_000],
 }
@@ -31689,6 +31693,27 @@ export class SessionManager {
     }
     this.disarmModelWait(turn)
     this.setModelWait(live, next)
+    // yuyu: Codex waits for as long as a provider asks, which can be hours, and does not say so.
+    if (live.record.provider && effect.status === 429 && nextRetryAt === undefined) {
+      const waitMs = this.timings.limitSilenceMs
+      const since = turn.lastActivityAt
+      const timer = setTimeout(() => {
+        if (turn.modelWaitTimer !== timer) return
+        turn.modelWaitTimer = null
+        turn.modelWaitDueAt = 0
+        if (this.stopped || turn.ended || live.turn !== turn || turn.cancelRequested) return
+        if (turn.lastActivityAt !== since) return this.armModelWait(live, turn)
+        const minutes = Math.round(waitMs / 60_000)
+        this.giveUpRetrying(
+          live,
+          turn,
+          `${cleanedError} · ${tYuyu('turnRetry.silent', { minutes })}`,
+        )
+      }, waitMs)
+      timer.unref?.()
+      turn.modelWaitTimer = timer
+      turn.modelWaitDueAt = this.now() + waitMs
+    }
   }
 
   /**
@@ -31721,17 +31746,22 @@ export class SessionManager {
     ) {
       return false
     }
-    turn.gaveUp = new AgentRequestError(
-      'agent_error',
+    this.giveUpRetrying(
+      live,
+      turn,
       tooLong ? waitTooLong(error, wait) : error.message || retryReason(error),
     )
+    return true
+  }
+
+  private giveUpRetrying(live: Live, turn: Turn, message: string): void {
+    turn.gaveUp = new AgentRequestError('agent_error', message)
     void this.cancel(live.id).catch((failure: unknown) => {
       this.deps.diagnostics.log(
         'warn',
         `Could not stop ${live.id} from retrying: ${(failure as Error).message}`,
       )
     })
-    return true
   }
 
   /** 记录当前回合已产生真实流式输出、工具调用或交互审批活动，并立即解除静默超时监控。 */

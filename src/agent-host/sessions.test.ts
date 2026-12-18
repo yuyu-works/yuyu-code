@@ -42592,6 +42592,7 @@ describe('retries over a model provider', () => {
     const { sessions } = manager(
       {},
       {
+        timings: { limitSilenceMs: 50 },
         agents: {
           name: () => 'Codex',
           signedIn: () => {},
@@ -42634,6 +42635,9 @@ describe('retries over a model provider', () => {
     await ends({ attempt: 6, status: 500, error: 'Broken.' }, 'Broken.')
     await sessions.prompt(id, [{ type: 'text', text: 'again' }])
     await ends({ attempt: 1, status: 429, nextRetryAt: Date.now() + 600_000 }, '10 min')
+    // Codex does not say how long the provider has it wait.
+    await sessions.prompt(id, [{ type: 'text', text: 'again' }])
+    await ends({ attempt: 1, status: 429, error: 'Limited.' }, 'nothing came back')
 
     // The user's own stop stays a stop, and only the half of a cut reply leaves.
     await sessions.prompt(id, [{ type: 'text', text: 'again' }])
@@ -42650,7 +42654,7 @@ describe('retries over a model provider', () => {
     expect(replies.map((entry) => entry.id)).toEqual(['whole'])
     await sessions.cancel(id)
     await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
-    expect(await notices()).toHaveLength(3)
+    expect(await notices()).toHaveLength(4)
     sessions.shutdown()
   })
 })

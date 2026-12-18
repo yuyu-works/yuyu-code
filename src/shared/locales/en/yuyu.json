@@ -17,6 +17,7 @@
     "cut": "The reply was cut off",
     "rateLimited": "Too many requests",
     "server": "Provider error",
+    "silent": "nothing came back after {{minutes}} min",
     "wait": "the provider asks to wait at least {{minutes}} min"
   },
   "turnFailure": {
