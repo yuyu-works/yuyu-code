@@ -27,6 +27,7 @@ import {
   type McpSpec,
   type McpValue,
 } from '@shared/marketplace'
+import { lacksSpecKey } from '@shared/left-out-values'
 import { MCP_TERMINAL_APPS, terminalApp } from '@shared/mcp-terminal'
 import type { McpCallRecord, McpToolInfo } from '@shared/mcp-insight'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -193,12 +194,14 @@ export function McpInstalledPage({
       (hasOAuth && Boolean(connection) && connection!.state !== 'connected'))
   const signInExpired = connection?.state === 'needs-reconnect'
   const hasError = server.on && check?.state === 'error'
+  const lacksKey = server.on && lacksSpecKey(server)
   const changeCount = changes
     ? changes.added.length + changes.changed.length + changes.removed.length
     : 0
 
   const statePill: { label: string; tone?: 'ok' | 'warn' | 'bad' | 'info' } = (() => {
     if (!server.on) return { label: t('marketplace:installed.off') }
+    if (lacksKey) return { label: t('marketplace:redesign.installed.keyMissing'), tone: 'warn' }
     if (hasError) return { label: t('marketplace:redesign.installed.connError'), tone: 'bad' }
     if (needsSignIn) {
       return {
@@ -470,7 +473,11 @@ export function McpInstalledPage({
               <i aria-hidden />
               {statePill.label}
             </span>
-            {lastUsedText && <span>{lastUsedText}</span>}
+            {lacksKey ? (
+              <span>{t('marketplace:redesign.installed.keyMissingNote')}</span>
+            ) : (
+              lastUsedText && <span>{lastUsedText}</span>
+            )}
           </div>
         </div>
         <div className="mx-hero__act">

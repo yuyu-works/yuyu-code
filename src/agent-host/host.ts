@@ -3072,6 +3072,7 @@ export class AgentHost {
       agents: this.agents,
       computerUseEnabled: () => this.settings.computerUse.enabled,
       agentProviders: this.agentProviders,
+      providerModels: (providerId) => this.providerLibrary.get(providerId)?.models ?? [],
       protocolBridge: this.protocolBridge,
       projects: this.projects,
       scratch: this.scratch,

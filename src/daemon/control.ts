@@ -9,6 +9,8 @@ import {
   type ConfigSyncDomainKey,
   type ConfigSyncRecoveryCodeResult,
   type ConfigSyncState,
+  isSyncConfirmKind,
+  type SyncConfirmKind,
 } from '@shared/config-sync'
 import type { DebugStatus } from '@shared/debug'
 import {
@@ -254,6 +256,8 @@ export interface ControlCalls {
   'sync.handoff': { params: { targetHostId?: string } | undefined; result: ConfigSyncState }
   /** 立即执行一轮双向 E2EE 配置同步。 */
   'sync.now': { params: { acceptGenerationReset?: boolean } | undefined; result: ConfigSyncState }
+  /** Answers what sync waits for. */
+  'sync.confirm': { params: { kind: SyncConfirmKind }; result: ConfigSyncState }
   /** 开启或暂停本 daemon 的 E2EE 配置云同步。 */
   'sync.setEnabled': { params: { enabled: boolean }; result: ConfigSyncState }
   /** 切换指定核心域或可选扩展域的同步开关。 */
@@ -682,6 +686,13 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
       throw new ControlError('invalid_params', 'acceptGenerationReset must be a boolean')
     }
     return { acceptGenerationReset }
+  },
+  'sync.confirm': (raw) => {
+    const { kind } = record(raw)
+    if (!isSyncConfirmKind(kind)) {
+      throw new ControlError('invalid_params', 'kind must be account or generation')
+    }
+    return { kind }
   },
   'sync.setEnabled': (raw) => {
     const { enabled } = record(raw)

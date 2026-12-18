@@ -350,7 +350,13 @@ describe('P0 connection and relay fixes', () => {
       relayHost.stop()
       await server.stop('stopping')
     })
-    await expect.poll(() => relays.relay(SH).hosts.get(relayId)?.profile, POLL).toBeTruthy()
+    await expect.poll(() => relays.relay(SH).hosts.has(relayId), POLL).toBe(true)
+    // Hosts give their profile to the main relay alone; a region may still list one it was given.
+    relays.relay(SH).hosts.get(relayId)!.profile = hostProfile(
+      hostKey.publicKey,
+      'Shanghai Studio',
+      'darwin',
+    )
 
     const clientRegions: ClientRegions = {
       hostRegions: async () => {},
@@ -486,7 +492,13 @@ describe('P0 connection and relay fixes', () => {
       relayHost.stop()
       await server.stop('stopping')
     })
-    await expect.poll(() => relays.relay(SH).hosts.get(relayId)?.profile, POLL).toBeTruthy()
+    await expect.poll(() => relays.relay(SH).hosts.has(relayId), POLL).toBe(true)
+    // Hosts give their profile to the main relay alone; a region may still list one it was given.
+    relays.relay(SH).hosts.get(relayId)!.profile = hostProfile(
+      hostKey.publicKey,
+      'Studio',
+      'darwin',
+    )
 
     // Client already paired with Studio earlier while Studio had no relay (direct-only), so it is
     // stuck offline now that LAN is unreachable.

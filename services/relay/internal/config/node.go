@@ -1,0 +1,73 @@
+package config
+
+import (
+	"errors"
+	"net"
+	"net/netip"
+	"net/url"
+	"path/filepath"
+	"strconv"
+
+	"github.com/yuyu-works/yuyu-code/services/relay/link"
+)
+
+const (
+	// DefaultNodeConnections keeps a node within the memory its service file gives it.
+	DefaultNodeConnections = 1000
+	// minNodePort keeps a node off the ports other services use.
+	minNodePort = 1024
+)
+
+// parseNode reads the settings of a node: a relay that joins an account service, which tells it
+// the rest. It has no domain, key, web client, host listing, webhooks or sync store.
+func parseNode(get func(string) string) (Config, error) {
+	for _, name := range []string{
+		"KETTU_RELAY_DOMAIN", "KETTU_RELAY_URL", "KETTU_RELAY_IP", "KETTU_RELAY_ACCESS_KEY",
+		"KETTU_RELAY_TOKEN_KEYS", "KETTU_RELAY_TOKEN_KEYS_FILE", "KETTU_RELAY_VERIFY_URL",
+	} {
+		if get(name) != "" {
+			return Config{}, errors.New("KETTU_RELAY_NODE cannot be combined with " + name)
+		}
+	}
+	u, err := url.Parse(get("KETTU_RELAY_NODE"))
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") ||
+		(u.Scheme != "https" && (u.Scheme != "http" || !link.Loopback(u.Hostname()))) {
+		return Config{}, errors.New("KETTU_RELAY_NODE is the account service's https origin, as https://account.example.com")
+	}
+	c := Config{
+		Mode:    IP,
+		Node:    u.Scheme + "://" + u.Host,
+		Listen:  get("KETTU_RELAY_LISTEN"),
+		DataDir: get("KETTU_RELAY_DATA"),
+	}
+	if !filepath.IsAbs(c.DataDir) {
+		return Config{}, errors.New("KETTU_RELAY_NODE needs KETTU_RELAY_DATA, an absolute path")
+	}
+	host, port, err := net.SplitHostPort(c.Listen)
+	if err != nil {
+		return Config{}, errors.New("KETTU_RELAY_NODE needs KETTU_RELAY_LISTEN, as 0.0.0.0:24443")
+	}
+	if host != "" {
+		if _, err := netip.ParseAddr(host); err != nil {
+			return Config{}, errors.New("KETTU_RELAY_LISTEN is an address and a port, as 0.0.0.0:24443")
+		}
+	}
+	if c.NodePort, err = strconv.Atoi(port); err != nil || c.NodePort < minNodePort || c.NodePort > 65535 {
+		return Config{}, errors.New("a node listens on a port from 1024 to 65535")
+	}
+	for name, value := range map[string]*int{
+		"KETTU_RELAY_CONNECTIONS_PER_MINUTE":      &c.ConnectionsPerMinute,
+		"KETTU_RELAY_DEVICES_PER_MINUTE":          &c.DevicesPerMinute,
+		"KETTU_RELAY_MAX_CONNECTIONS":             &c.MaxConnections,
+		"KETTU_RELAY_MAX_CONNECTIONS_PER_ADDRESS": &c.MaxConnectionsPerAddress,
+		"KETTU_RELAY_MAX_PENDING_DEVICES":         &c.MaxPendingDevices,
+	} {
+		if *value, err = number(get, name); err != nil {
+			return Config{}, err
+		}
+	}
+	if c.MaxConnections == 0 {
+		c.MaxConnections = DefaultNodeConnections
+	}
+	return c, nil
+}

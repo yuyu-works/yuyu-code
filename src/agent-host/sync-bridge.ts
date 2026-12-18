@@ -3,6 +3,7 @@
 // optional.routines、optional.providers），保证内存态、磁盘落盘与渲染层广播实时一致，
 // 且任一子模块异常时优雅降级，绝不拖垮其他已就绪域。
 
+import { createHash } from 'node:crypto'
 import type { Project, ProjectGroup } from '@shared/agent-host'
 import {
   disambiguatedPortableProjectKey,
@@ -16,15 +17,20 @@ import {
   type HostSyncApplyResult,
   type HostSyncMemoryEntry,
   type HostSyncProjectMetaItem,
+  type HostSyncReadRanges,
   type HostSyncSnapshot,
+  type SyncUnavailableItem,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
-import type { MemoryLayer } from '@shared/memory'
+import type { MemoryEntry, MemoryLayer, MemoryScope } from '@shared/memory'
+import { matchPortableProject, matchPortableProjectByName } from '@shared/portable-project-match'
 import type { ProjectIcon } from '@shared/project-icon'
 import type { ProjectScript } from '@shared/project-scripts'
 import type { BotManager } from './bots/manager'
 import type { MarketSkillsService } from './marketplace/skills'
 import type { MemoryService } from './memory/service'
+import { pathKey } from './paths'
+import type { Platform } from '@shared/platform'
 import {
   buildPortableProjectIdentities,
   readGitOriginRepoId,
@@ -44,12 +50,17 @@ export interface AgentHostSyncBridgeDeps {
   bots: Pick<BotManager, 'exportPersonasForSync' | 'syncUpsertPersona' | 'syncDeletePersona'> &
     Partial<Pick<BotManager, 'hasSyncableBot'>>
   routines: Pick<RoutinesManager, 'listRawForSync' | 'syncUpsertTemplate' | 'syncDeleteTemplate'>
-  providers: Pick<ProviderLibrary, 'list' | 'syncUpsertStructure' | 'syncRemoveStructure'>
+  providers: Pick<ProviderLibrary, 'listForSync' | 'syncUpsertStructure' | 'syncRemoveStructure'>
   /** 可选：工作流库（提供插件工作流过滤列表，并在同步写入/删除工作流后刷新广播）。 */
   workflows?: Pick<WorkflowLibrary, 'pluginWorkflowIds' | 'syncRefresh'>
   /** Optional memory service: builtin layers sync under `memory`; routing config syncs under `settings`. */
-  memory?: Pick<MemoryService, 'list' | 'syncUpsert' | 'syncDelete'> &
-    Partial<Pick<MemoryService, 'isBuiltinLayer' | 'providersConfig' | 'syncApplyProviders'>>
+  memory?: Pick<MemoryService, 'listForSync' | 'syncUpsert' | 'syncDelete'> &
+    Partial<
+      Pick<
+        MemoryService,
+        'syncAddCopy' | 'isBuiltinLayer' | 'providersConfig' | 'syncApplyProviders'
+      >
+    >
   /** 返回当前本机已打开/登记的项目列表，用于 Routine、Memory 与项目元数据按项目名自动关联。 */
   listProjects: () => readonly Pick<
     Project,
@@ -91,10 +102,27 @@ type SyncProjectInput = Pick<
   'path' | 'name' | 'archivedAt' | 'icon' | 'scripts' | 'pinnedAt' | 'groupId'
 >
 
+type MemoryWriter = NonNullable<AgentHostSyncBridgeDeps['memory']>
+
 type ProjectIdentity = PortableProjectIdentity<SyncProjectInput>
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** What goes into the log: the type only, since messages carry names, IDs and paths. */
+function errorKind(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code === 'string') return code
+  return error instanceof Error ? error.name : 'unknown'
+}
+
+/** A project's path without showing it: the snapshot leaves the process that owns the projects. */
+function placeOf(projectPath: string): string {
+  return createHash('sha256')
+    .update(pathKey(projectPath, process.platform as Platform))
+    .digest('hex')
+    .slice(0, 24)
 }
 
 /**
@@ -106,6 +134,7 @@ export class AgentHostSyncBridge {
   /** 读取全部 5 个域的当前真实快照；单模块出错仅标记该子域为不可用，不影响其余域同步。 */
   async readSnapshot(): Promise<HostSyncSnapshot> {
     const unavailableScopes: SyncUnavailableScope[] = []
+    const unavailableItems: SyncUnavailableItem[] = []
     const warnings: string[] = []
 
     const [plugins, customSkills, botPersonas, routines, modelProviders] = await Promise.all([
@@ -113,37 +142,37 @@ export class AgentHostSyncBridge {
         unavailableScopes.push('plugins')
         const msg = `Failed to read plugins for sync: ${errorMessage(error)}`
         warnings.push(msg)
-        this.deps.log?.('warn', msg)
+        this.deps.log?.('warn', `Failed to read plugins for sync: ${errorKind(error)}`)
         return []
       }),
-      this.deps.marketSkills.exportCustomSkillsForSync().catch((error: unknown) => {
+      this.deps.marketSkills.exportCustomSkillsForSync(unavailableItems).catch((error: unknown) => {
         unavailableScopes.push('skills.custom')
         const msg = `Failed to read custom skills for sync: ${errorMessage(error)}`
         warnings.push(msg)
-        this.deps.log?.('warn', msg)
+        this.deps.log?.('warn', `Failed to read custom skills for sync: ${errorKind(error)}`)
         return []
       }),
-      this.deps.bots.exportPersonasForSync().catch((error: unknown) => {
+      this.deps.bots.exportPersonasForSync(unavailableItems).catch((error: unknown) => {
         unavailableScopes.push('optional.botPersonas')
         const msg = `Failed to read Bot personas for sync: ${errorMessage(error)}`
         warnings.push(msg)
-        this.deps.log?.('warn', msg)
+        this.deps.log?.('warn', `Failed to read Bot personas for sync: ${errorKind(error)}`)
         return []
       }),
       this.deps.routines.listRawForSync().catch((error: unknown) => {
         unavailableScopes.push('optional.routines')
         const msg = `Failed to read routines for sync: ${errorMessage(error)}`
         warnings.push(msg)
-        this.deps.log?.('warn', msg)
+        this.deps.log?.('warn', `Failed to read routines for sync: ${errorKind(error)}`)
         return []
       }),
       Promise.resolve()
-        .then(() => this.deps.providers.list())
+        .then(() => this.deps.providers.listForSync())
         .catch((error: unknown) => {
           unavailableScopes.push('optional.modelProviders')
           const msg = `Failed to read model providers for sync: ${errorMessage(error)}`
           warnings.push(msg)
-          this.deps.log?.('warn', msg)
+          this.deps.log?.('warn', `Failed to read model providers for sync: ${errorKind(error)}`)
           return []
         }),
     ])
@@ -158,79 +187,85 @@ export class AgentHostSyncBridge {
 
     // 6. Export builtin-routed memory layers only (Global / Project / Bot); external plugins sync themselves.
     const memories: HostSyncMemoryEntry[] = []
+    const readRanges: HostSyncReadRanges = { globalMemory: null, botMemory: {}, projects: [] }
     const isBuiltinMemoryLayer = (layer: MemoryLayer): boolean =>
       this.deps.memory?.isBuiltinLayer ? this.deps.memory.isBuiltinLayer(layer) : true
     const memoryProviders = this.deps.memory?.providersConfig?.()
+    const exportMemory = (
+      prefix: string,
+      place: Pick<HostSyncMemoryEntry, 'layer'> & Partial<HostSyncMemoryEntry>,
+      read: { entries: MemoryEntry[]; unreadable: string[] },
+    ): void => {
+      for (const entry of read.entries) {
+        memories.push({
+          kind: 'memory',
+          ...place,
+          id: entry.id,
+          title: entry.title,
+          description: entry.description,
+          body: entry.body,
+          source: entry.source,
+          updatedAt: entry.updatedAt,
+        })
+      }
+      for (const id of read.unreadable) {
+        unavailableItems.push({
+          domain: 'memory',
+          itemId: `${prefix}:${id}`,
+          title: id,
+          reason: 'read_failed',
+        })
+      }
+    }
+    const memoryFolders = new Map<string, string | null>()
     if (this.deps.memory) {
       try {
         if (isBuiltinMemoryLayer('global')) {
-          const globalEntries = await this.deps.memory.list({ layer: 'global' })
-          for (const entry of globalEntries) {
-            memories.push({
-              kind: 'memory',
-              layer: 'global',
-              id: entry.id,
-              title: entry.title,
-              description: entry.description,
-              body: entry.body,
-              source: entry.source,
-              updatedAt: entry.updatedAt,
-            })
-          }
+          const read = await this.deps.memory.listForSync({ layer: 'global' })
+          exportMemory('global', { layer: 'global' }, read)
+          readRanges.globalMemory = read.folder
+        } else {
+          unavailableScopes.push('memory.global')
         }
         if (isBuiltinMemoryLayer('project')) {
           const identities = await getProjectIdentities()
           for (const identity of identities) {
             const projectKey = identity.activeKey
             if (!projectKey) continue
-            const projEntries = await this.deps.memory.list({
+            const read = await this.deps.memory.listForSync({
               layer: 'project',
               project: identity.project.path,
             })
-            for (const entry of projEntries) {
-              memories.push({
-                kind: 'memory',
+            exportMemory(
+              `project:${projectKey}`,
+              {
                 layer: 'project',
-                id: entry.id,
                 projectKey,
                 ...(identity.rawName ? { projectName: identity.rawName } : {}),
                 ...(identity.rawFolder ? { folderName: identity.rawFolder } : {}),
                 ...(identity.repoId ? { repoId: identity.repoId } : {}),
-                title: entry.title,
-                description: entry.description,
-                body: entry.body,
-                source: entry.source,
-                updatedAt: entry.updatedAt,
-              })
-            }
+              },
+              read,
+            )
+            memoryFolders.set(identity.project.path, read.folder)
           }
+        } else {
+          unavailableScopes.push('memory.project')
         }
-        if (isBuiltinMemoryLayer('bot')) {
-          for (const persona of botPersonas) {
-            const botEntries = await this.deps.memory.list({
-              layer: 'bot',
-              botId: persona.bot.id,
-            })
-            for (const entry of botEntries) {
-              memories.push({
-                kind: 'memory',
-                layer: 'bot',
-                id: entry.id,
-                botId: persona.bot.id,
-                title: entry.title,
-                description: entry.description,
-                body: entry.body,
-                source: entry.source,
-                updatedAt: entry.updatedAt,
-              })
-            }
+        if (!isBuiltinMemoryLayer('bot') || unavailableScopes.includes('optional.botPersonas')) {
+          unavailableScopes.push('memory.bot')
+        } else {
+          for (const { bot } of botPersonas) {
+            const read = await this.deps.memory.listForSync({ layer: 'bot', botId: bot.id })
+            exportMemory(`bot:${bot.id}`, { layer: 'bot', botId: bot.id }, read)
+            if (read.folder !== null) readRanges.botMemory[bot.id] = read.folder
           }
         }
       } catch (error: unknown) {
         unavailableScopes.push('memory')
         const msg = `Failed to read memories for sync: ${errorMessage(error)}`
         warnings.push(msg)
-        this.deps.log?.('warn', msg)
+        this.deps.log?.('warn', `Failed to read memories for sync: ${errorKind(error)}`)
       }
     }
 
@@ -248,6 +283,17 @@ export class AgentHostSyncBridge {
         const key = identity.activeKey
         if (!key || seenKeys.has(key)) continue
         seenKeys.add(key)
+        readRanges.projects.push({
+          place: placeOf(project.path),
+          rawName: identity.rawName,
+          normalizedFolder: identity.normalizedFolder,
+          normalizedName: identity.normalizedName,
+          baseKey: identity.baseKey,
+          activeKey: key,
+          repoId: identity.repoId,
+          disambiguatedKeys: [...identity.disambiguatedKeys],
+          memoryFolder: memoryFolders.get(project.path) ?? null,
+        })
         const syncIcon =
           project.icon?.kind === 'image' && !project.icon.dataUrl ? undefined : project.icon
         // Emit explicit `null` when ungrouped so removals propagate; omit only when groupId cannot be resolved.
@@ -273,7 +319,7 @@ export class AgentHostSyncBridge {
       unavailableScopes.push('tasksBoard')
       const msg = `Failed to read project metadata for sync: ${errorMessage(error)}`
       warnings.push(msg)
-      this.deps.log?.('warn', msg)
+      this.deps.log?.('warn', `Failed to read project metadata for sync: ${errorKind(error)}`)
     }
 
     const pluginWorkflowIds = this.deps.workflows
@@ -291,6 +337,8 @@ export class AgentHostSyncBridge {
       projectMetas,
       ...(pluginWorkflowIds && pluginWorkflowIds.length > 0 ? { pluginWorkflowIds } : {}),
       unavailableScopes,
+      ...(unavailableItems.length > 0 ? { unavailableItems } : {}),
+      readRanges,
       warnings,
     }
   }
@@ -315,7 +363,7 @@ export class AgentHostSyncBridge {
         } catch (error) {
           const msg = `Failed to apply custom skill "${skill.id}": ${errorMessage(error)}`
           warnings.push(msg)
-          this.deps.log?.('warn', msg)
+          this.deps.log?.('warn', `Failed to apply custom skill: ${errorKind(error)}`)
           skillOutcomes.push({ status: 'failed', reason: errorMessage(error) })
         }
       }
@@ -329,7 +377,7 @@ export class AgentHostSyncBridge {
       } catch (error) {
         const msg = `Failed to delete custom skill "${rawId}": ${errorMessage(error)}`
         warnings.push(msg)
-        this.deps.log?.('warn', msg)
+        this.deps.log?.('warn', `Failed to delete custom skill: ${errorKind(error)}`)
       }
     }
 
@@ -340,7 +388,7 @@ export class AgentHostSyncBridge {
       } catch (error) {
         const msg = `Failed to refresh skills after sync: ${errorMessage(error)}`
         warnings.push(msg)
-        this.deps.log?.('warn', msg)
+        this.deps.log?.('warn', `Failed to refresh skills after sync: ${errorKind(error)}`)
       }
     }
 
@@ -360,7 +408,7 @@ export class AgentHostSyncBridge {
         } catch (error) {
           const msg = `Failed to apply synced plugin "${plugin.id}": ${errorMessage(error)}`
           warnings.push(msg)
-          this.deps.log?.('warn', msg)
+          this.deps.log?.('warn', `Failed to apply synced plugin: ${errorKind(error)}`)
           pluginOutcomes.push({ status: 'failed', reason: errorMessage(error) })
         }
       }
@@ -375,7 +423,7 @@ export class AgentHostSyncBridge {
       } catch (error) {
         const msg = `Failed to remove synced plugin "${stableId}": ${errorMessage(error)}`
         warnings.push(msg)
-        this.deps.log?.('warn', msg)
+        this.deps.log?.('warn', `Failed to remove synced plugin: ${errorKind(error)}`)
       }
     }
 
@@ -383,7 +431,7 @@ export class AgentHostSyncBridge {
       await Promise.resolve(this.deps.onPluginsChanged?.()).catch((error: unknown) => {
         const msg = `Failed to settle plugin scripts after sync: ${errorMessage(error)}`
         warnings.push(msg)
-        this.deps.log?.('warn', msg)
+        this.deps.log?.('warn', `Failed to settle plugin scripts after sync: ${errorKind(error)}`)
       })
     }
 
@@ -402,7 +450,7 @@ export class AgentHostSyncBridge {
         } catch (error) {
           const msg = `Failed to apply synced Bot persona "${persona.id}": ${errorMessage(error)}`
           warnings.push(msg)
-          this.deps.log?.('warn', msg)
+          this.deps.log?.('warn', `Failed to apply synced Bot persona: ${errorKind(error)}`)
           botOutcomes.push({ status: 'failed', reason: errorMessage(error) })
         }
       }
@@ -415,7 +463,7 @@ export class AgentHostSyncBridge {
       } catch (error) {
         const msg = `Failed to delete synced Bot "${botId}": ${errorMessage(error)}`
         warnings.push(msg)
-        this.deps.log?.('warn', msg)
+        this.deps.log?.('warn', `Failed to delete synced Bot: ${errorKind(error)}`)
       }
     }
 
@@ -423,12 +471,13 @@ export class AgentHostSyncBridge {
       (request.routineUpserts?.length ?? 0) > 0 ||
       (request.memoryUpserts?.length ?? 0) > 0 ||
       (request.memoryDeletes?.length ?? 0) > 0 ||
+      (request.memoryCopies?.length ?? 0) > 0 ||
       (request.projectMetaUpserts?.length ?? 0) > 0
     const projectIdentities = needsProjectIdentities ? await this.buildProjectIdentities() : []
 
     // 4. Routines 定时任务模板更新、新建与删除
     const resolveProjectByName = (projectName: string): string | null =>
-      this.matchLocalProjectByName(projectName, projectIdentities)
+      matchPortableProjectByName(projectName, projectIdentities)?.project.path ?? null
 
     if (request.routineUpserts && request.routineUpserts.length > 0) {
       const routineOutcomes: HostSyncApplyItemOutcome[] = []
@@ -444,7 +493,7 @@ export class AgentHostSyncBridge {
         } catch (error) {
           const msg = `Failed to apply synced routine "${routine.id}": ${errorMessage(error)}`
           warnings.push(msg)
-          this.deps.log?.('warn', msg)
+          this.deps.log?.('warn', `Failed to apply synced routine: ${errorKind(error)}`)
           routineOutcomes.push({ status: 'failed', reason: errorMessage(error) })
         }
       }
@@ -457,7 +506,7 @@ export class AgentHostSyncBridge {
       } catch (error) {
         const msg = `Failed to delete synced routine "${routineId}": ${errorMessage(error)}`
         warnings.push(msg)
-        this.deps.log?.('warn', msg)
+        this.deps.log?.('warn', `Failed to delete synced routine: ${errorKind(error)}`)
       }
     }
 
@@ -476,7 +525,7 @@ export class AgentHostSyncBridge {
         } catch (error) {
           const msg = `Failed to apply synced model provider "${provider.id}": ${errorMessage(error)}`
           warnings.push(msg)
-          this.deps.log?.('warn', msg)
+          this.deps.log?.('warn', `Failed to apply synced model provider: ${errorKind(error)}`)
           providerOutcomes.push({ status: 'failed', reason: errorMessage(error) })
         }
       }
@@ -489,7 +538,7 @@ export class AgentHostSyncBridge {
       } catch (error) {
         const msg = `Failed to delete synced model provider "${providerId}": ${errorMessage(error)}`
         warnings.push(msg)
-        this.deps.log?.('warn', msg)
+        this.deps.log?.('warn', `Failed to delete synced model provider: ${errorKind(error)}`)
         continue
       }
       if (this.deps.onProviderRemoved) {
@@ -498,7 +547,10 @@ export class AgentHostSyncBridge {
         } catch (error) {
           const msg = `Failed to clean up bindings for deleted model provider "${providerId}": ${errorMessage(error)}`
           warnings.push(msg)
-          this.deps.log?.('warn', msg)
+          this.deps.log?.(
+            'warn',
+            `Failed to clean up bindings for deleted model provider: ${errorKind(error)}`,
+          )
         }
       }
     }
@@ -510,7 +562,10 @@ export class AgentHostSyncBridge {
       } catch (error) {
         const msg = `Failed to apply synced memory provider routing: ${errorMessage(error)}`
         warnings.push(msg)
-        this.deps.log?.('warn', msg)
+        this.deps.log?.(
+          'warn',
+          `Failed to apply synced memory provider routing: ${errorKind(error)}`,
+        )
       }
     }
 
@@ -527,55 +582,61 @@ export class AgentHostSyncBridge {
       return exists
     }
 
-    if (request.memoryUpserts && request.memoryUpserts.length > 0) {
+    const writeMemories = async (
+      entries: readonly HostSyncMemoryEntry[],
+      write: (
+        memory: MemoryWriter,
+        scope: MemoryScope,
+        entry: HostSyncMemoryEntry,
+      ) => Promise<void>,
+    ): Promise<HostSyncApplyItemOutcome[]> => {
       const memoryOutcomes: HostSyncApplyItemOutcome[] = []
-      if (!this.deps.memory) {
-        for (let i = 0; i < request.memoryUpserts.length; i++) {
+      for (const entry of entries) {
+        if (!this.deps.memory) {
           memoryOutcomes.push({ status: 'failed', reason: 'memory_unavailable' })
+          continue
         }
-      } else {
-        for (const entry of request.memoryUpserts) {
-          try {
-            const scope = this.resolveMemoryScope(entry, projectIdentities)
-            if (!scope) {
-              memoryOutcomes.push({
-                status: 'deferred',
-                reason: entry.layer === 'project' ? 'unmapped_project' : 'unmapped_scope',
-              })
-              continue
-            }
-            if (!isBuiltinMemoryLayer(scope.layer)) {
-              memoryOutcomes.push({
-                status: 'deferred',
-                reason: 'external_memory_backend',
-              })
-              continue
-            }
-            if (scope.layer === 'bot' && !(await hasLocalBotForMemory(scope.botId))) {
-              memoryOutcomes.push({
-                status: 'deferred',
-                reason: 'unmapped_bot',
-              })
-              continue
-            }
-            await this.deps.memory.syncUpsert(scope, {
-              id: entry.id,
-              title: entry.title,
-              description: entry.description,
-              body: entry.body,
-              source: entry.source,
-              updatedAt: entry.updatedAt,
+        try {
+          const scope = this.resolveMemoryScope(entry, projectIdentities)
+          if (!scope) {
+            memoryOutcomes.push({
+              status: 'deferred',
+              reason: entry.layer === 'project' ? 'unmapped_project' : 'unmapped_scope',
             })
-            memoryOutcomes.push({ status: 'applied' })
-          } catch (error) {
-            const msg = `Failed to apply synced memory "${entry.id}": ${errorMessage(error)}`
-            warnings.push(msg)
-            this.deps.log?.('warn', msg)
-            memoryOutcomes.push({ status: 'failed', reason: errorMessage(error) })
+            continue
           }
+          if (!isBuiltinMemoryLayer(scope.layer)) {
+            memoryOutcomes.push({ status: 'deferred', reason: 'external_memory_backend' })
+            continue
+          }
+          if (scope.layer === 'bot' && !(await hasLocalBotForMemory(scope.botId))) {
+            memoryOutcomes.push({ status: 'deferred', reason: 'unmapped_bot' })
+            continue
+          }
+          await write(this.deps.memory, scope, entry)
+          memoryOutcomes.push({ status: 'applied' })
+        } catch (error) {
+          const msg = `Failed to apply synced memory "${entry.id}": ${errorMessage(error)}`
+          warnings.push(msg)
+          this.deps.log?.('warn', `Failed to apply synced memory: ${errorKind(error)}`)
+          memoryOutcomes.push({ status: 'failed', reason: errorMessage(error) })
         }
       }
-      outcomes.memoryUpserts = memoryOutcomes
+      return memoryOutcomes
+    }
+
+    if (request.memoryUpserts && request.memoryUpserts.length > 0) {
+      outcomes.memoryUpserts = await writeMemories(
+        request.memoryUpserts,
+        (memory, scope, { id, title, description, body, source, updatedAt }) =>
+          memory.syncUpsert(scope, { id, title, description, body, source, updatedAt }),
+      )
+    }
+    if (request.memoryCopies && request.memoryCopies.length > 0) {
+      outcomes.memoryCopies = await writeMemories(request.memoryCopies, (memory, scope, entry) => {
+        if (!memory.syncAddCopy) throw new Error('This memory keeps no copies')
+        return memory.syncAddCopy(scope, entry)
+      })
     }
     if (this.deps.memory) {
       for (const del of request.memoryDeletes ?? []) {
@@ -588,7 +649,7 @@ export class AgentHostSyncBridge {
         } catch (error) {
           const msg = `Failed to delete synced memory "${del.id}": ${errorMessage(error)}`
           warnings.push(msg)
-          this.deps.log?.('warn', msg)
+          this.deps.log?.('warn', `Failed to delete synced memory: ${errorKind(error)}`)
         }
       }
     }
@@ -602,7 +663,7 @@ export class AgentHostSyncBridge {
         }
       } else {
         for (const meta of request.projectMetaUpserts) {
-          const matchedPath = this.matchLocalProject(
+          const matched = matchPortableProject(
             {
               folderName: meta.folderName,
               projectName: meta.name,
@@ -611,12 +672,12 @@ export class AgentHostSyncBridge {
             },
             projectIdentities,
           )
-          if (!matchedPath) {
+          if (!matched) {
             projectMetaOutcomes.push({ status: 'deferred', reason: 'unmapped_project' })
             continue
           }
           try {
-            await this.deps.applyProjectMeta(matchedPath, {
+            await this.deps.applyProjectMeta(matched.project.path, {
               name: meta.name,
               ...(meta.icon !== undefined ? { icon: meta.icon } : {}),
               ...(meta.scripts !== undefined ? { scripts: meta.scripts } : {}),
@@ -627,7 +688,7 @@ export class AgentHostSyncBridge {
           } catch (error) {
             const msg = `Failed to apply synced project metadata "${meta.key}": ${errorMessage(error)}`
             warnings.push(msg)
-            this.deps.log?.('warn', msg)
+            this.deps.log?.('warn', `Failed to apply synced project metadata: ${errorKind(error)}`)
             projectMetaOutcomes.push({ status: 'failed', reason: errorMessage(error) })
           }
         }
@@ -646,7 +707,7 @@ export class AgentHostSyncBridge {
       } catch (error) {
         const msg = `Failed to refresh workflows after sync: ${errorMessage(error)}`
         warnings.push(msg)
-        this.deps.log?.('warn', msg)
+        this.deps.log?.('warn', `Failed to refresh workflows after sync: ${errorKind(error)}`)
       }
     }
 
@@ -691,7 +752,7 @@ export class AgentHostSyncBridge {
     if (ref.layer === 'bot') {
       return ref.botId ? { layer: 'bot', botId: ref.botId } : null
     }
-    const matchedPath = this.matchLocalProject(
+    const matched = matchPortableProject(
       {
         folderName: ref.folderName,
         projectName: ref.projectName,
@@ -700,161 +761,6 @@ export class AgentHostSyncBridge {
       },
       identities,
     )
-    return matchedPath ? { layer: 'project', project: matchedPath } : null
-  }
-
-  /**
-   * Resolves a portable project reference to a unique local unarchived project path.
-   * Disambiguates shared folder basenames via Git repo identity, disambiguated projectKey, and
-   * display name; returns `null` (deferring safely) whenever multiple candidates remain ambiguous.
-   */
-  private matchLocalProject(
-    ref: {
-      folderName?: string | null
-      projectName?: string | null
-      projectKey?: string | null
-      repoId?: string | null
-    },
-    identities: readonly ProjectIdentity[],
-  ): string | null {
-    if (identities.length === 0) return null
-
-    const normalizedRepo = ref.repoId ? normalizePortableRepoId(ref.repoId) : null
-    const normalizedFolder = ref.folderName ? normalizePortableProjectLabel(ref.folderName) : ''
-    const normalizedName = ref.projectName ? normalizePortableProjectLabel(ref.projectName) : ''
-    const normalizedKey = ref.projectKey ? normalizePortableProjectLabel(ref.projectKey) : ''
-    const refFolderBaseKey = normalizedFolder ? portableProjectKeyForLabel(normalizedFolder) : ''
-
-    const compatible = normalizedRepo
-      ? identities.filter((item) => !item.repoId || item.repoId === normalizedRepo)
-      : identities
-    if (compatible.length === 0) return null
-
-    const pickUnique = (initial: readonly ProjectIdentity[]): string | null => {
-      let candidates = initial
-      if (candidates.length === 1) return candidates[0]!.project.path
-      if (candidates.length === 0) return null
-      if (normalizedRepo) {
-        const byRepo = candidates.filter((item) => item.repoId === normalizedRepo)
-        if (byRepo.length === 1) return byRepo[0]!.project.path
-        if (byRepo.length > 1) candidates = byRepo
-      }
-      if (normalizedKey) {
-        const byDisambig = candidates.filter((item) => item.disambiguatedKeys.has(normalizedKey))
-        if (byDisambig.length === 1) return byDisambig[0]!.project.path
-        if (byDisambig.length > 1) candidates = byDisambig
-      }
-      if (normalizedName) {
-        const byName = candidates.filter((item) => item.normalizedName === normalizedName)
-        if (byName.length === 1) return byName[0]!.project.path
-      }
-      return null
-    }
-
-    if (normalizedRepo) {
-      const byRepo = compatible.filter((item) => item.repoId === normalizedRepo)
-      if (byRepo.length > 0) {
-        return pickUnique(byRepo)
-      }
-    }
-
-    if (normalizedKey) {
-      const byDisambiguated = compatible.filter((item) => item.disambiguatedKeys.has(normalizedKey))
-      if (byDisambiguated.length > 0) {
-        return pickUnique(byDisambiguated)
-      }
-    }
-
-    const isDisambiguatedKey = Boolean(
-      normalizedKey && refFolderBaseKey && normalizedKey !== refFolderBaseKey,
-    )
-    if (isDisambiguatedKey) {
-      if (normalizedFolder && normalizedName && normalizedName !== normalizedFolder) {
-        const byFolderAndName = compatible.filter(
-          (item) =>
-            item.normalizedFolder === normalizedFolder && item.normalizedName === normalizedName,
-        )
-        if (byFolderAndName.length === 1) return byFolderAndName[0]!.project.path
-      }
-      return null
-    }
-
-    if (normalizedFolder) {
-      const byFolder = compatible.filter((item) => item.normalizedFolder === normalizedFolder)
-      if (byFolder.length > 0) {
-        return pickUnique(byFolder)
-      }
-    }
-
-    if (normalizedKey) {
-      const byKey = compatible.filter(
-        (item) =>
-          item.normalizedFolder === normalizedKey ||
-          item.baseKey === normalizedKey ||
-          item.activeKey === normalizedKey,
-      )
-      if (byKey.length > 0) {
-        return pickUnique(byKey)
-      }
-    }
-
-    if (normalizedName) {
-      const byName = compatible.filter((item) => item.normalizedName === normalizedName)
-      if (byName.length > 0) {
-        return pickUnique(byName)
-      }
-    }
-
-    for (const candidate of [normalizedFolder, normalizedName, normalizedKey]) {
-      if (!candidate) continue
-      const cross = compatible.filter(
-        (item) => item.normalizedName === candidate || item.normalizedFolder === candidate,
-      )
-      if (cross.length > 0) {
-        return pickUnique(cross)
-      }
-    }
-
-    for (const candidate of [normalizedKey, normalizedFolder, normalizedName]) {
-      if (!candidate) continue
-      const matched = this.matchLocalProjectByName(candidate, compatible)
-      if (matched) return matched
-    }
-
-    return null
-  }
-
-  /** Matches a portable project name or key to a unique local unarchived project, returning `null` if missing or ambiguous. */
-  private matchLocalProjectByName(
-    projectName: string,
-    identities: readonly ProjectIdentity[],
-  ): string | null {
-    const target = normalizePortableProjectLabel(projectName)
-    if (!target) return null
-
-    const byName = identities.filter((item) => item.normalizedName === target)
-    if (byName.length === 1) return byName[0]!.project.path
-    if (byName.length > 1) return null
-
-    const byFolder = identities.filter((item) => item.normalizedFolder === target)
-    if (byFolder.length === 1) return byFolder[0]!.project.path
-    if (byFolder.length > 1) return null
-
-    const targetKey = portableProjectKeyForLabel(target)
-    const byKey = identities.filter(
-      (item) =>
-        (item.activeKey.length > 0 &&
-          (item.activeKey === target || item.activeKey === targetKey)) ||
-        (item.baseKey.length > 0 && (item.baseKey === target || item.baseKey === targetKey)) ||
-        item.disambiguatedKeys.has(target),
-    )
-    if (byKey.length === 1) return byKey[0]!.project.path
-    if (byKey.length > 1) return null
-
-    const byNameKey = identities.filter((item) => {
-      const nameKey = portableProjectKeyForLabel(item.rawName)
-      return nameKey.length > 0 && (nameKey === target || nameKey === targetKey)
-    })
-    return byNameKey.length === 1 ? byNameKey[0]!.project.path : null
+    return matched ? { layer: 'project', project: matched.project.path } : null
   }
 }

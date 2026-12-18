@@ -310,7 +310,12 @@ class AccountService(
             throw unexpected("/api/v1/relay/token")
         }
         val bodyGroups = AccountReading.parseRelayGroups(body) ?: Relay.relayTokenGroups(token)
-        return RelayToken(token = token, expiresAtMs = expiresAt, relayGroups = bodyGroups)
+        return RelayToken(
+            token = token,
+            expiresAtMs = expiresAt,
+            relayGroups = bodyGroups,
+            nodeTokens = RelayToken.parseNodeTokens((body as? JsonObject)?.get("nodeTokens")),
+        )
     }
 
     /**

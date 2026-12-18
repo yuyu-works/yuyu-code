@@ -3,7 +3,7 @@ import type { CancellationToken, Provider } from 'electron-updater'
 import { describe, expect, it, vi } from 'vitest'
 import type { UpdateChannel } from '@shared/updates'
 import type { Logger } from './log'
-import { sourcesProvider } from './update-provider'
+import { logUpdaterError, sourcesProvider } from './update-provider'
 import {
   GITHUB_SOURCE,
   rolloutBucket,
@@ -461,5 +461,15 @@ describe('signed channel policy, rollout bucketing, circuit-breaker, and beta di
       url: 'https://api.github.com/repos/yuyu-works/yuyu-code/releases?per_page=10',
       ifNoneMatch: 'W/"beta-etag-1"',
     })
+  })
+})
+
+describe('logUpdaterError', () => {
+  it('logs a manifest with no files as a warning and other failures as errors', () => {
+    const logger = { warn: vi.fn(), error: vi.fn() }
+    logUpdaterError(logger, 'latest-mac.yml lists no files with their checksums')
+    logUpdaterError(logger, 'connection reset')
+    expect(logger.warn).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledWith('connection reset')
   })
 })

@@ -80,6 +80,7 @@ import type {
   ConfigSyncDomainKey,
   ConfigSyncState,
   ConfigSyncTakeoverBotResult,
+  SyncConfirmKind,
 } from '../config-sync'
 import type {
   CleanableStorageCategoryId,
@@ -272,6 +273,7 @@ export interface HostSettingsPart {
     | 'webhookRelayId'
     | 'relayRegions'
     | 'relayPreference'
+    | 'officialNodesOnly'
     | 'autoUpdateSshDaemons'
     | 'ownRelay'
     | 'ownRelayEnabled'
@@ -374,11 +376,13 @@ function remoteOf(
   part: HostSettingsPart['remote'] | undefined,
   localPreference: string,
   localAutoUpdateSshDaemons: boolean,
+  localOfficialNodesOnly: boolean,
 ): SettingsFile['remote'] {
   if (!part) {
     return {
       ...structuredClone(DEFAULT_SETTINGS.remote),
       relayPreference: localPreference,
+      officialNodesOnly: localOfficialNodesOnly,
       autoUpdateSshDaemons: localAutoUpdateSshDaemons,
     }
   }
@@ -475,6 +479,7 @@ function remoteOf(
     webhookRelayId: resolvedWebhookRelayId,
     relayRegions: selectedRegions && selectedRegions.length > 0 ? selectedRegions : null,
     relayPreference: localPreference,
+    officialNodesOnly: localOfficialNodesOnly,
     autoUpdateSshDaemons: localAutoUpdateSshDaemons,
     ownRelayEnabled: ownOn,
     ownRelay: ownRelay ?? null,
@@ -606,6 +611,7 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
         value as HostSettingsPart['remote'] | undefined,
         file.remote.relayPreference,
         file.remote.autoUpdateSshDaemons,
+        file.remote.officialNodesOnly,
       )
       continue
     }
@@ -1240,6 +1246,7 @@ export interface HostAdminContract {
   /** Remote E2EE Cloud Sync management for paired owner devices. */
   'sync.status': { params: undefined; result: ConfigSyncState }
   'sync.now': { params: undefined; result: ConfigSyncState }
+  'sync.confirm': { params: { kind: SyncConfirmKind }; result: ConfigSyncState }
   'sync.setEnabled': { params: { enabled: boolean }; result: ConfigSyncState }
   'sync.setDomain': {
     params: { domain: ConfigSyncDomainKey; enabled: boolean }
@@ -1370,6 +1377,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'inbox.status': true,
   'sync.status': true,
   'sync.now': true,
+  'sync.confirm': true,
   'sync.setEnabled': true,
   'sync.setDomain': true,
   'sync.setBotPersonasBackupOnly': true,

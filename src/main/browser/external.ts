@@ -54,7 +54,11 @@ import {
   EXTERNAL_ISOLATED_WORLD,
   EXTERNAL_OVERLAY_HOST_ID,
 } from './external-overlay'
-import { registerNativeMessagingHosts, type NativeHostRegistrationResult } from './native-messaging'
+import {
+  hasUserDataDirSwitch,
+  registerNativeMessagingHosts,
+  type NativeHostRegistrationResult,
+} from './native-messaging'
 import { opensFreely, originOf } from './origins'
 import { isAllowedNavigation, isHttp, isNeverOpened } from './policy'
 import { listTabs, tabsText, type ListedTab } from './tabs'
@@ -2327,6 +2331,11 @@ export class ExternalBrowserManager {
   }
 
   private async registerNativeHostInternal(): Promise<void> {
+    // A test instance with its own data folder must not rewrite the installed app's manifests.
+    if (hasUserDataDirSwitch(process.argv)) {
+      this.deps.log('info', 'Skipped Native Messaging registration: started with --user-data-dir')
+      return
+    }
     if (this.deps.registerHost) {
       const res = await this.deps.registerHost()
       this.nativeHostPath = res.hostPath

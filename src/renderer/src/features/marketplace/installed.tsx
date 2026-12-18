@@ -23,6 +23,7 @@ import {
   type BatchUpdateOutcome,
   type MarketplaceUpdateKind,
 } from '@shared/marketplace-updates'
+import { lacksSpecKey } from '@shared/left-out-values'
 import { displayTitle, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import { MCP_TERMINAL_APPS, terminalApp, type McpTerminalRow } from '@shared/mcp-terminal'
 import {
@@ -791,7 +792,17 @@ function HostInstalledView({
         const needsSignIn =
           check?.state === 'needs-sign-in' ||
           (Boolean(oauthFlow(server.spec)) && Boolean(conn) && conn!.state !== 'connected')
-        if (check?.state === 'error') {
+        if (lacksSpecKey(server)) {
+          rows.push({
+            key: `mcp-key:${server.id}`,
+            tile: <ItemTile subject={serverSubject({ ...listing, spec: server.spec })} />,
+            title: server.title,
+            marker: t('marketplace:redesign.installed.keyMissing'),
+            note: t('marketplace:redesign.installed.keyMissingNote'),
+            action: null,
+            onOpen: openServer,
+          })
+        } else if (check?.state === 'error') {
           rows.push({
             key: `mcp-err:${server.id}`,
             tile: <ItemTile subject={serverSubject({ ...listing, spec: server.spec })} />,
@@ -2417,7 +2428,9 @@ function InstalledMcpRow({
       (Boolean(oauthFlow(server.spec)) && Boolean(conn) && conn!.state !== 'connected'))
 
   let warn: { label: string; extra?: string } | null = null
-  if (server.on && check?.state === 'error') {
+  if (server.on && lacksSpecKey(server)) {
+    warn = { label: t('redesign.installed.keyMissing') }
+  } else if (server.on && check?.state === 'error') {
     warn = { label: t('redesign.installed.connError') }
   } else if (needsSignIn) {
     warn = {

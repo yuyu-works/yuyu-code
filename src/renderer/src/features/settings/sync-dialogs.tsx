@@ -40,11 +40,13 @@ import {
   describeAgeBucket,
   formatKeyFingerprint,
   isHighRiskPermission,
+  needsSyncKey,
   resolveKeyDialogMode,
   splitRecoverySegments,
   toggleGateSelection,
   useConfigSyncStore,
   useSyncDialogStore,
+  withAccountConfirm,
   type KeyDialogMode,
 } from '@renderer/stores/config-sync'
 import { formatStorageBytes } from '@renderer/stores/remote-data-services'
@@ -55,6 +57,8 @@ import {
   SettingsDialogFooter,
   SettingsDialogHeader,
 } from './settings-dialog'
+import { useSyncActionError } from './sync-text'
+import { SyncWaitingDialogs } from './sync-waiting'
 
 function useFormatRelativeAge() {
   const { t } = useTranslation('settings')
@@ -263,15 +267,20 @@ function SyncGateDialog({ open, onClose }: { open: boolean; onClose: () => void 
 /** 3.2 S5 端到端加密同步主密钥弹窗内容（仅在打开时挂载以自动初始化表单与读取恢复码）。 */
 function SyncKeyDialogBody({
   initialMode,
+  vaultHasKey,
   onClose,
 }: {
   initialMode: KeyDialogMode
+  vaultHasKey: boolean
   onClose: () => void
 }) {
   const { t } = useTranslation('settings')
+  const { t: own } = useTranslation('yuyu')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) => s.actionError)
+  const actionError = useSyncActionError()
+  const openKey = useSyncDialogStore((s) => s.openKey)
+  const openReset = useSyncDialogStore((s) => s.openReset)
   const latestRecovery = useConfigSyncStore((s) => s.latestRecovery)
   const loadRecoveryCode = useConfigSyncStore((s) => s.loadRecoveryCode)
   const restoreWithRecoveryCode = useConfigSyncStore((s) => s.restoreWithRecoveryCode)
@@ -284,7 +293,7 @@ function SyncKeyDialogBody({
   const [restoreInput, setRestoreInput] = useState('')
   const [copied, setCopied] = useState(false)
 
-  const keyInitialized = state?.keyInitialized ?? false
+  const keyInitialized = !needsSyncKey(state)
   const hasCachedRecovery = latestRecovery !== null
 
   useEffect(() => {
@@ -316,8 +325,10 @@ function SyncKeyDialogBody({
   const handleRestoreSubmit = async () => {
     const trimmed = restoreInput.trim()
     if (!trimmed) return
-    await restoreWithRecoveryCode(trimmed)
-    onClose()
+    await withAccountConfirm(async () => {
+      await restoreWithRecoveryCode(trimmed)
+      onClose()
+    })
   }
 
   return (
@@ -326,6 +337,13 @@ function SyncKeyDialogBody({
         {t('sync.dialogs.key.description')}
       </SettingsDialogHeader>
       <SettingsDialogBody>
+        {vaultHasKey && (
+          <div className="k-inset k-inset--callout k-inset--info">
+            <Icon icon={Alert02Icon} size={15} />
+            <span>{own('sync.vaultHasKey')}</span>
+          </div>
+        )}
+
         {/* 模式一：查看 256-bit 恢复码（已初始化主密钥时显示） */}
         {mode === 'recovery' && keyInitialized && (
           <div className="ks-key-box">
@@ -480,7 +498,12 @@ function SyncKeyDialogBody({
                         variant="secondary"
                         size="sm"
                         loading={busy === 'request-handoff'}
-                        onClick={() => void requestKeyHandoff(peer.hostId)}
+                        onClick={() =>
+                          void withAccountConfirm(async () => {
+                            await requestKeyHandoff(peer.hostId)
+                            openKey('handoff')
+                          })
+                        }
                       >
                         {t('sync.dialogs.key.requestFromPeer')}
                       </SetButton>
@@ -516,6 +539,11 @@ function SyncKeyDialogBody({
           )
         }
       >
+        {vaultHasKey && (
+          <SetButton variant="ghost" size="md" onClick={openReset}>
+            {own('sync.reset')}
+          </SetButton>
+        )}
         <SetButton variant="secondary" size="md" onClick={onClose}>
           {t('sync.dialogs.key.done')}
         </SetButton>
@@ -528,10 +556,12 @@ function SyncKeyDialogBody({
 function SyncKeyDialog({
   open,
   initialMode,
+  vaultHasKey,
   onClose,
 }: {
   open: boolean
   initialMode: KeyDialogMode
+  vaultHasKey: boolean
   onClose: () => void
 }) {
   return (
@@ -541,7 +571,9 @@ function SyncKeyDialog({
       open={open}
       onOpenChange={(next) => !next && onClose()}
     >
-      {open && <SyncKeyDialogBody initialMode={initialMode} onClose={onClose} />}
+      {open && (
+        <SyncKeyDialogBody initialMode={initialMode} vaultHasKey={vaultHasKey} onClose={onClose} />
+      )}
     </Dialog>
   )
 }
@@ -608,18 +640,28 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                             </b>
                             <span>{formatClockTime(conflict.localUpdatedAt)}</span>
                           </div>
-                          <pre data-selectable="">{conflict.localPreview}</pre>
+                          {conflict.localDeleted ? (
+                            <p>{t('sync.dialogs.conflict.deleted')}</p>
+                          ) : (
+                            <pre data-selectable="">{conflict.localPreview}</pre>
+                          )}
                         </div>
                         <div className="ks-diff-col">
                           <div className="ks-diff-col__head">
                             <b>
                               {t('sync.dialogs.conflict.remoteVersion', {
-                                device: conflict.remoteDeviceName,
+                                device:
+                                  conflict.remoteDeviceName ||
+                                  t('sync.optional.remoteBotBackups.otherHost'),
                               })}
                             </b>
                             <span>{formatClockTime(conflict.remoteUpdatedAt)}</span>
                           </div>
-                          <pre data-selectable="">{conflict.remotePreview}</pre>
+                          {conflict.remoteDeleted ? (
+                            <p>{t('sync.dialogs.conflict.deleted')}</p>
+                          ) : (
+                            <pre data-selectable="">{conflict.remotePreview}</pre>
+                          )}
                         </div>
                       </div>
                       <div className="ks-diff-actions">
@@ -639,14 +681,16 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                         >
                           {t('sync.dialogs.conflict.useRemote')}
                         </SetButton>
-                        <SetButton
-                          variant="primary"
-                          size="sm"
-                          loading={resolving}
-                          onClick={() => handleResolve(conflict.id, 'both')}
-                        >
-                          {t('sync.dialogs.conflict.keepBoth')}
-                        </SetButton>
+                        {conflict.canKeepBoth && (
+                          <SetButton
+                            variant="primary"
+                            size="sm"
+                            loading={resolving}
+                            onClick={() => handleResolve(conflict.id, 'both')}
+                          >
+                            {t('sync.dialogs.conflict.keepBoth')}
+                          </SetButton>
+                        )}
                       </div>
                     </div>
                   )
@@ -697,10 +741,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
           <SettingsDialogFooter
             start={
               <span className="k-fact">
-                {t('sync.dialogs.conflict.snapshotCount', {
-                  count: snapshots.length,
-                  max: maxSnapshots,
-                })}
+                {t('sync.dialogs.conflict.snapshotCount', { count: snapshots.length })}
               </span>
             }
           >
@@ -763,7 +804,9 @@ function SyncResetVaultDialog({ open, onClose }: { open: boolean; onClose: () =>
             variant="destructive"
             disabled={busy === 'reset-vault'}
             onClick={() => {
-              void resetCloudVault().finally(() => onClose())
+              void resetCloudVault()
+                .catch(() => {})
+                .finally(() => onClose())
             }}
           >
             {t('sync.danger.confirmAction')}
@@ -785,10 +828,12 @@ export function SyncDialogsHost() {
       <SyncKeyDialog
         open={dialog?.kind === 'key'}
         initialMode={dialog?.kind === 'key' ? dialog.mode : 'recovery'}
+        vaultHasKey={dialog?.kind === 'key' && dialog.vaultHasKey === true}
         onClose={close}
       />
       <SyncConflictSnapshotDialog open={dialog?.kind === 'conflict'} onClose={close} />
       <SyncResetVaultDialog open={dialog?.kind === 'reset'} onClose={close} />
+      <SyncWaitingDialogs />
     </>
   )
 }

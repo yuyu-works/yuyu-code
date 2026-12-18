@@ -19,7 +19,14 @@ export interface Outside extends Apple {
 }
 
 export function makeRelease(
-  request: { run: string; folder: string; pem: string; notes: string; identity: Identity },
+  request: {
+    run: string
+    folder: string
+    pem: string
+    notes: string
+    identity: Identity
+    nodePem?: string
+  },
   outside: Outside,
 ): Promise<void>
 export function publishRelease(folder: string, outside: Outside): Promise<void>

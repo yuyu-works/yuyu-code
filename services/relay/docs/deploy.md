@@ -142,6 +142,30 @@ If you run your own compatible account service alongside `KETTU_ACCOUNT_URL` and
 
 In Docker, run them in the container: `docker exec yuyu-relay yuyu-relay link`.
 
+## Run a node
+
+A node is a relay that the Yuyu Code service lists for people to use. After your application is
+approved, your nodes page gives you one command, good for 24 hours and one use:
+
+```sh
+curl -fsSL https://code.anzhiyu.com/relay/node | sudo sh -s -- yn1_...
+```
+
+It needs Linux on x86_64 or aarch64 with systemd (Ubuntu 20.04, Debian 11, RHEL, Rocky, Alma or
+OpenCloudOS 8 and later), a public IPv4 address, and one TCP port, a random one from 20000 to 32000
+unless you add `--port`. The script checks a signature before it unpacks or runs anything, installs
+no packages and changes no firewall: when the port is closed it prints what to allow and waits.
+
+| Command | What it does |
+| --- | --- |
+| `... \| sudo sh -s -- upgrade` | Switches to the latest version, and back if that does not start. |
+| `... \| sudo sh -s -- uninstall` | Stops the node and deletes its program, settings, identity and user. |
+| `systemctl status yuyu-node`, `journalctl -u yuyu-node` | Shows how it does. The log names no client and no code. |
+
+The program is in `/opt/yuyu-node`, its data in `/var/lib/yuyu-node` and its settings in
+`/etc/yuyu-node.env`: `KETTU_RELAY_NODE` (the account service's origin), `KETTU_RELAY_LISTEN` and
+`KETTU_RELAY_DATA`, and, if you like, the connection limits below. A node takes no other setting.
+
 ## Settings
 
 All settings are environment variables. Set at most one of the first three, which decide how the relay gets its certificate.
@@ -166,10 +190,13 @@ All settings are environment variables. Set at most one of the first three, whic
 | `KETTU_RELAY_SYNC` | `on` | `off` disables the zero-knowledge E2EE sync ciphertext store (`/v1/sync/*`) and removes `sync` from `GET /v1`. |
 | `KETTU_RELAY_SYNC_QUOTA` | `2GB` | Per-namespace sync ciphertext quota (e.g. `512MB`, `10GB`, or `unlimited`). |
 | `KETTU_RELAY_SYNC_MAX_ITEMS` | `20000` | Maximum active sync items per namespace. |
+| `KETTU_RELAY_SYNC_SOCKET` | | Absolute path of a Unix socket that serves the sync store to an account service on this computer, whatever `KETTU_RELAY_SYNC` says, and takes it off the public port. Needs `KETTU_RELAY_DATA` and token keys (see [PROTOCOL.md](../PROTOCOL.md)). |
+| `KETTU_RELAY_SYNC_MIN_FREE` | `50GB` | With `KETTU_RELAY_SYNC_SOCKET`, the free disk space below which nothing new is stored. |
 | `KETTU_RELAY_TOKEN_KEYS` | | JSON object `{"<kid>":"<base64url Ed25519 public key>"}` enabling account token mode with offline `kr1.` verification (cannot be combined with `KETTU_RELAY_ACCESS_KEY`). |
 | `KETTU_RELAY_TOKEN_KEYS_FILE` | | Path to a JSON file with the same format as `KETTU_RELAY_TOKEN_KEYS`. |
 | `KETTU_RELAY_VERIFY_URL` | | HTTPS (or loopback HTTP) endpoint used to verify non-`kr1.` account tokens in account token mode (see [PROTOCOL.md](../PROTOCOL.md)). |
 | `KETTU_RELAY_VERIFY_SECRET` | | Optional shared secret sent in `X-Relay-Verify-Secret` to `KETTU_RELAY_VERIFY_URL`. |
+| `KETTU_RELAY_REGIONS` | `off` | `on` adds `regions` to `GET /v1`. The relay does not serve `GET /v1/regions` itself: have your proxy send that path to the service that signs the list. |
 | `KETTU_RELAY_CORS_ORIGINS` | | Comma-separated list of extra HTTPS (or loopback HTTP) browser origins allowed to call `GET /v1/hosts` cross-origin. |
 | `KETTU_RELAY_CONNECTIONS_PER_MINUTE` | `120` | New connections a minute from one address. |
 | `KETTU_RELAY_DEVICES_PER_MINUTE` | `60` | New device connections a minute to one computer from one address. |

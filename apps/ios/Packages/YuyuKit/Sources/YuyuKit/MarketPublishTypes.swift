@@ -124,10 +124,13 @@ public struct MineListing: Hashable, Sendable, Codable, Identifiable {
   public var locales: MarketLocales?
   /// 插件运行档位。
   public var runtimeTier: String?
+  /// Its name, line and about are reviewed, so they change only with a new version.
+  public var textLocked: Bool?
 
   enum CodingKeys: String, CodingKey {
     case id, handle, slug, name, kind, harness, description, about, visibility, current, versions, installs, takenDown,
-      createdAt, updatedAt, official, icon, installable, category, tags, locales, runtimeTier
+      createdAt, updatedAt, official, icon, installable, category, tags, locales, runtimeTier,
+      textLocked
   }
 
   public init(from decoder: any Decoder) throws {
@@ -154,10 +157,16 @@ public struct MineListing: Hashable, Sendable, Codable, Identifiable {
     tags = try c.decodeIfPresent([String].self, forKey: .tags)
     locales = try? c.decodeIfPresent(MarketLocales.self, forKey: .locales)
     runtimeTier = MarketIconDecoder.decodeRuntimeTier(from: c, forKey: .runtimeTier)
+    textLocked = try c.decodeIfPresent(Bool.self, forKey: .textLocked)
   }
 }
 
 extension MineListing {
+  /// `change` without the text a locked listing does not take.
+  public func allowed(_ change: ListingChange) -> ListingChange {
+    textLocked == true ? ListingChange(visibility: change.visibility) : change
+  }
+
   /// The versions that wait for review or were not approved, which the publisher still has to look
   /// at: a version not approved is left out once a later one is live or held.
   public var reviewVersions: [MineVersion] {

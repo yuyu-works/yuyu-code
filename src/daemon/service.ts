@@ -11,6 +11,11 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 
 export const LAUNCH_AGENT_LABEL = DAEMON_LAUNCH_AGENT
 export const SYSTEMD_UNIT = DAEMON_SYSTEMD_UNIT
+/** Where to read the service's output: its log file, or journalctl where systemd keeps it. */
+export function serviceLogHint(log: string | null | undefined): string {
+  return log ?? `journalctl --user -u ${SYSTEMD_UNIT}`
+}
+
 const DEFAULT_LINGER_DIR = '/var/lib/systemd/linger'
 
 // launchd kills an agent 5 s after SIGTERM unless told otherwise; the daemon may take 6 s for a

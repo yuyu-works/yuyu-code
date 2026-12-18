@@ -856,6 +856,8 @@ struct EditListingSheet: View {
   @State private var failure: String?
   @Environment(\.dismiss) private var dismiss
 
+  private var locked: Bool { listing.textLocked == true }
+
   private var nameOk: Bool {
     let value = name.trimmingCharacters(in: .whitespaces)
     return !value.isEmpty && value.count <= PublishLimits.name && !value.contains("\n")
@@ -869,35 +871,44 @@ struct EditListingSheet: View {
   var body: some View {
     NavigationStack {
       Form {
-        Section {
-          TextField("Name", text: $name)
-        } header: {
-          Text("Name")
-        } footer: {
-          FormFootnoteMark {
-            if !nameOk {
-              Text("One line of at most \(PublishLimits.name) characters.").foregroundStyle(Palette.dangerStrong)
+        if locked {
+          Section {
+            Text(
+              "The name, line and about are reviewed, so they can’t be edited here. Change your files and publish them with “New version…”. The new text replaces this once approved."
+            )
+            .foregroundStyle(Palette.ink3)
+          }
+        } else {
+          Section {
+            TextField("Name", text: $name)
+          } header: {
+            Text("Name")
+          } footer: {
+            FormFootnoteMark {
+              if !nameOk {
+                Text("One line of at most \(PublishLimits.name) characters.").foregroundStyle(Palette.dangerStrong)
+              }
             }
           }
-        }
-        Section {
-          TextField("One line", text: $line, axis: .vertical).lineLimit(1...3)
-        } header: {
-          Text("One line")
-        } footer: {
-          FormFootnoteMark {
-            if !lineOk {
-              Text("One line of at most \(PublishLimits.line) characters.").foregroundStyle(Palette.dangerStrong)
+          Section {
+            TextField("One line", text: $line, axis: .vertical).lineLimit(1...3)
+          } header: {
+            Text("One line")
+          } footer: {
+            FormFootnoteMark {
+              if !lineOk {
+                Text("One line of at most \(PublishLimits.line) characters.").foregroundStyle(Palette.dangerStrong)
+              }
             }
           }
-        }
-        Section {
-          TextField("About", text: $about, axis: .vertical).lineLimit(4...12)
-        } header: {
-          Text("About")
-        } footer: {
-          FormFootnoteMark {
-            Text("Shown on its page. Leave it empty to show none.")
+          Section {
+            TextField("About", text: $about, axis: .vertical).lineLimit(4...12)
+          } header: {
+            Text("About")
+          } footer: {
+            FormFootnoteMark {
+              Text("Shown on its page. Leave it empty to show none.")
+            }
           }
         }
         Section {
@@ -924,7 +935,7 @@ struct EditListingSheet: View {
             DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
           } else {
             Button("Save", image: .check, action: save)
-              .disabled(!nameOk || !lineOk || change.isEmpty)
+              .disabled((!locked && (!nameOk || !lineOk)) || change.isEmpty)
           }
         }
       }
@@ -941,10 +952,11 @@ struct EditListingSheet: View {
     let name = name.trimmingCharacters(in: .whitespaces)
     let line = line.trimmingCharacters(in: .whitespaces)
     let about = about.trimmingCharacters(in: .whitespacesAndNewlines)
-    return ListingChange(
-      name: name == listing.name ? nil : name, description: line == listing.description ? nil : line,
-      about: about == (listing.about ?? "") ? nil : about,
-      visibility: visibility == listing.visibility ? nil : visibility)
+    return listing.allowed(
+      ListingChange(
+        name: name == listing.name ? nil : name, description: line == listing.description ? nil : line,
+        about: about == (listing.about ?? "") ? nil : about,
+        visibility: visibility == listing.visibility ? nil : visibility))
   }
 
   private func save() {

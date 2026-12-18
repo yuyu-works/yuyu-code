@@ -21,6 +21,9 @@ public enum Relay {
   public static let maxEnabledOwnRelays = 5
   /// Stagger before trying the next priority tier on silence in priority mode.
   public static let priorityTierStagger: Duration = .milliseconds(1800)
+  /// How much later a sponsor node starts than the others of its tier: joining takes some four
+  /// round trips, so this stands for the 30 ms one has to be faster by.
+  static let sponsorStartDelay: Duration = .milliseconds(120)
   /// Prefix and payload size limit for signed `kr1.` relay tokens.
   static let relayTokenPrefix = "kr1."
   static let maxRelayTokenPayload = 1024
@@ -259,6 +262,16 @@ public enum Relay {
     else { return nil }
     guard let groups = parseRelayGroups(obj["g"]), !groups.isEmpty else { return nil }
     return groups
+  }
+
+  /// The node a `kr2.` token names, the only one that takes it; nil when it is no such token.
+  static func nodeOfToken(_ token: String) -> String? {
+    guard token.hasPrefix("kr2.") else { return nil }
+    let parts = token.dropFirst(4).split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 2, !parts[1].isEmpty, let payload = Data(base64URL: String(parts[0])),
+      let json = try? JSONDecoder().decode(JSONValue.self, from: payload)
+    else { return nil }
+    return json["n"]?.stringValue
   }
 
   /// Effective cloud relay groups for a `kr1.` token, defaulting to `[.community]` when `g` is omitted.

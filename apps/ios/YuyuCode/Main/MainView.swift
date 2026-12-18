@@ -166,7 +166,7 @@ struct MainView: View {
     .overlay(alignment: .bottom) {
       if let toast = app.toast {
         ToastView(toast: toast) { app.toast = nil }
-          .padding(.bottom, 96)
+          .padding(.bottom, app.sampleToastInset ?? 96)
           .aboveRequestBar()
           .transition(.move(edge: .bottom).combined(with: .opacity))
           .id(toast.id)
@@ -797,6 +797,9 @@ private struct SplitMain: View {
         : nil
     )
     .onAppear { sidebarToggle.action = toggleSidebar }
+    .onAppear {
+      if app.isSample { workbench.turnDown = { [weak app] in app?.turnDown() } }
+    }
     .onChange(of: canDockTwoColumns) { sidebarToggle.action = toggleSidebar }
     .onChange(of: canDockThreeColumns) { sidebarToggle.action = toggleSidebar }
     .onChange(of: showsDockedColumn3) { sidebarToggle.action = toggleSidebar }

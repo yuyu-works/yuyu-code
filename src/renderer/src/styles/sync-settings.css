@@ -516,6 +516,13 @@
   overflow-y: auto;
 }
 
+.ks-diff-col p {
+  margin: 0;
+  font-size: calc(11.5px * var(--type-scale-caption));
+  line-height: 17px;
+  color: var(--text-secondary);
+}
+
 .ks-diff-actions {
   display: flex;
   justify-content: flex-end;

@@ -11,6 +11,7 @@ import {
 } from '@shared/bots'
 import {
   isConfigSyncDomainKey,
+  isSyncConfirmKind,
   type ConfigSyncBotTakeoverFallback,
   type ConfigSyncConflictStrategy,
   type ConfigSyncDomainKey,
@@ -39,6 +40,7 @@ export type ConfigSyncIpcHost = Pick<
   | 'setRequireExecutableGate'
   | 'setBackend'
   | 'syncNow'
+  | 'confirmSync'
   | 'resolveGateItems'
   | 'resolveConflict'
   | 'restoreSnapshot'
@@ -223,6 +225,10 @@ export function registerConfigSyncIpc(
     service.setBackend(nonEmptyStringArg(backendId, 'backendId', 128)),
   )
   handle('config-sync:sync-now', 0, () => service.syncNow())
+  handle('config-sync:confirm', 1, (_, kind) => {
+    if (!isSyncConfirmKind(kind)) throw new Error('Unknown sync confirmation')
+    return service.confirmSync(kind)
+  })
   handle('config-sync:resolve-gate-items', 1, (_, input) =>
     service.resolveGateItems(resolveGateInputArg(input)),
   )

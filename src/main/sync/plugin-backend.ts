@@ -19,7 +19,6 @@ import {
   parsePluginSyncPutItem,
   parsePluginSyncResetVault,
   parsePluginSyncStatus,
-  PLUGIN_SYNC_LIMITS,
   type PluginSyncBackendAnswer,
   type PluginSyncBackendCall,
   type PluginSyncListItem,
@@ -179,11 +178,7 @@ export class PluginSyncStorageBackend implements SyncStorageBackend {
   }): Promise<SyncPutResult> {
     const ciphertextBase64 = Buffer.from(params.ciphertext).toString('base64')
     if (!isValidSyncCiphertextBase64(ciphertextBase64, false)) {
-      return {
-        ok: false,
-        reason: 'quota_exceeded',
-        quotaBytes: PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes,
-      }
+      return { ok: false, reason: 'item_too_large' }
     }
     const deviceId = params.deviceId ?? this.options.deviceId
     const raw = await this.callPlugin({

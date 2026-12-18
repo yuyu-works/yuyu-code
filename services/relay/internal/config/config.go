@@ -80,6 +80,12 @@ type Config struct {
 	SyncQuotaBytes int64
 	// SyncMaxItems 限制单个命名空间的活跃同步条目数（0 表示取默认值 20000）。
 	SyncMaxItems int
+	// SyncSocket is the Unix socket an account service on this computer reaches the sync store
+	// through (KETTU_RELAY_SYNC_SOCKET). Setting it takes /v1/sync off the public port.
+	SyncSocket string
+	// SyncMinFreeBytes is the free disk space below which that store takes nothing new; 0 for the
+	// default.
+	SyncMinFreeBytes int64
 	// TokenKeys 是通过 KETTU_RELAY_TOKEN_KEYS 或 KETTU_RELAY_TOKEN_KEYS_FILE 加载的 kr1. 公钥集。
 	TokenKeys map[string]string
 	// VerifyURL 是可选的自建账号令牌校验端点（KETTU_RELAY_VERIFY_URL）。
@@ -88,6 +94,13 @@ type Config struct {
 	VerifySecret string
 	// CORSOrigins 是允许跨源访问 GET /v1/hosts 的额外浏览器源白名单（KETTU_RELAY_CORS_ORIGINS）。
 	CORSOrigins []string
+	// Regions lists the regions feature on GET /v1 (KETTU_RELAY_REGIONS=on). The relay does not
+	// serve GET /v1/regions itself; the proxy in front of it sends that path elsewhere.
+	Regions bool
+	// Node is the origin of the account service this relay is a node of (KETTU_RELAY_NODE), "" for
+	// a relay on its own; NodePort is the port it listens on. See parseNode.
+	Node     string
+	NodePort int
 	// Warnings are settings that work but deserve the operator's attention, for the log.
 	Warnings []string
 
@@ -105,6 +118,9 @@ func FromEnv() (Config, error) { return Parse(os.Getenv) }
 // Parse reads the settings through getenv.
 func Parse(getenv func(string) string) (Config, error) {
 	get := func(name string) string { return strings.TrimSpace(getenv(name)) }
+	if get("KETTU_RELAY_NODE") != "" {
+		return parseNode(get)
+	}
 	c := Config{
 		Listen:    get("KETTU_RELAY_LISTEN"),
 		DataDir:   get("KETTU_RELAY_DATA"),
@@ -270,6 +286,17 @@ func Parse(getenv func(string) string) (Config, error) {
 		return Config{}, errors.New("KETTU_RELAY_ACCESS_KEY cannot be combined with KETTU_RELAY_TOKEN_KEYS or KETTU_RELAY_VERIFY_URL")
 	}
 
+	if c.SyncSocket = get("KETTU_RELAY_SYNC_SOCKET"); c.SyncSocket != "" {
+		if !filepath.IsAbs(c.SyncSocket) {
+			return Config{}, errors.New("KETTU_RELAY_SYNC_SOCKET is an absolute path")
+		}
+		if get("KETTU_RELAY_DATA") == "" || len(c.TokenKeys) == 0 {
+			return Config{}, errors.New("KETTU_RELAY_SYNC_SOCKET requires KETTU_RELAY_DATA and KETTU_RELAY_TOKEN_KEYS")
+		}
+		// KETTU_RELAY_SYNC is about the public port, which the socket replaces.
+		c.Sync = false
+	}
+
 	if corsRaw := get("KETTU_RELAY_CORS_ORIGINS"); corsRaw != "" {
 		for _, part := range strings.Split(corsRaw, ",") {
 			part = strings.TrimSpace(part)
@@ -321,8 +348,18 @@ func Parse(getenv func(string) string) (Config, error) {
 	if c.SyncQuotaBytes, err = parseQuotaBytes(get("KETTU_RELAY_SYNC_QUOTA")); err != nil {
 		return Config{}, err
 	}
+	if c.SyncMinFreeBytes, err = parseQuotaBytes(get("KETTU_RELAY_SYNC_MIN_FREE")); err != nil || c.SyncMinFreeBytes < 0 {
+		return Config{}, errors.New("KETTU_RELAY_SYNC_MIN_FREE must be a positive byte size (e.g. 50GB)")
+	}
 	if c.SyncMaxItems, err = number(get, "KETTU_RELAY_SYNC_MAX_ITEMS"); err != nil {
 		return Config{}, err
+	}
+	switch strings.ToLower(get("KETTU_RELAY_REGIONS")) {
+	case "", "off":
+	case "on":
+		c.Regions = true
+	default:
+		return Config{}, errors.New("KETTU_RELAY_REGIONS is on or off")
 	}
 	return c, nil
 }

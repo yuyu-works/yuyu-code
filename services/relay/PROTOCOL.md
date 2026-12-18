@@ -156,8 +156,8 @@ gets 404.
 | --- | --- |
 | `access-key` | Hosts sign in with the relay's access key in `token`; devices bring no token on `/connect`. |
 | `hosts` | Hosts may publish a `profile` on their control socket and authorized clients may list online discoverable hosts via `GET /v1/hosts`. |
-| `relay-tokens` | The relay verifies short-lived Ed25519-signed `kr1.` relay tokens offline using configured public keys. |
-| `regions` | The relay serves a signed regional relay catalog at `GET /v1/regions`. |
+| `relay-tokens` | The relay verifies short-lived Ed25519-signed relay tokens offline: `kr1.` with configured public keys, and on a node `kr2.`. |
+| `regions` | The relay's origin serves a signed regional relay catalog at `GET /v1/regions`. `yuyu-relay` lists the feature with `KETTU_RELAY_REGIONS=on` and leaves the path to the proxy in front of it. |
 | `drain` | The relay is about to stop and tells ready hosts, and joined devices whose `connect` listed `drain`, `{"type":"drain"}`. They move elsewhere and close their sockets themselves. |
 | `webhooks` | The relay forwards inbound Bot webhook calls at `/hooks/<entryId>` to hosts connected on `/v1/host`. |
 | `sync` | The relay offers a zero-knowledge E2EE sync ciphertext store at `/v1/sync/*`, HTTP-isomorphic with Kettu Cloud sync. |
@@ -221,7 +221,7 @@ receive external webhook calls through the relay without any Kettu cloud account
 
 1. **Host WebSocket (`GET /v1/host?hostId=<id>`, aliased at `/v1/webhooks/host`)**:
    - Authenticate via `Authorization: Bearer <credential>` on upgrade (access key `krk_...` in
-     access-key mode, or account token in account mode), or via a first text frame
+     access-key mode, or account token in account mode, where a relay token is refused), or via a first text frame
      `{"type":"auth","token":"<credential>"}` within 10 seconds.
    - Server replies `{"type":"welcome","hostId":"<id>","connectedAt":<unix-ms>}`.
    - Host registers its webhook entries with `{"type":"webhooks","entryIds":["<entryId>", ...]}` (up
@@ -263,6 +263,30 @@ clients store and pull end-to-end encrypted workspace sync blobs without any Ket
 - All blobs are stored opaque on disk (`0600`) under `<data_dir>/sync/`; the relay never sees
   plaintext or encryption keys.
 
+### Behind an account service
+
+With `KETTU_RELAY_SYNC_SOCKET` set, the relay serves the same paths on that Unix socket only, to an
+account service on the same computer that has already signed the user in. The public port answers
+`/v1/sync/*` with 404 and does not advertise `sync`. The store differs from the one above:
+
+- **Authentication**: a `ks1.<payload>.<signature>` credential, signed with a relay token key over
+  `kettu-sync-token/1\n<payload>`, valid for at most 30 seconds and with no clock grace. The claims
+  are `k`, `a`, `f`, `i` and `e` as in a relay token, plus `q` (the account's space in bytes) and `o`
+  (`rw` or `purge`). Account tokens and `kr1.` tokens are refused.
+- **Writes** are conditional: `PUT` needs `If-Match` or `If-None-Match: *`, `DELETE` needs
+  `If-Match`, and both need `X-Sync-Vault-Generation` and `X-Sync-Key-Id` (32 lowercase hexadecimal
+  characters). The first write of a generation fixes the key id; another one gets 409
+  `key_mismatch`. `POST /v1/sync/reset` needs the current generation.
+- **Generations** are Unix seconds. Each account has a ledger apart from its data; when the data is
+  missing or older than the ledger, it is set aside for 30 days and an empty vault starts with a
+  larger generation.
+- **Deletions** do not expire. Usage is the size of the ciphertexts plus 512 bytes for every record,
+  deletions included, and is also sent as `X-Sync-Used-Bytes`.
+- `POST /v1/sync/purge` takes an `o: "purge"` credential whose `a` is the first 16 bytes of
+  `SHA-256("ns:" + accountId)` in hexadecimal. It answers 204, also when repeated, and from then on
+  every request for that account gets 403 `vault_erased`.
+- Item ids match `[a-zA-Z0-9._-]{1,128}` without `..`. Unknown paths and methods get 404.
+
 ## Signed relay tokens (`kr1.`)
 
 Relays advertising `relay-tokens` verify short-lived Ed25519 tokens without contacting the account
@@ -286,6 +310,68 @@ kr1.<payload>.<signature>
   ```
 - Relays allow a 5-minute clock-skew grace window past `e` (and before `i`).
 
+### Tokens for one node (`kr2.`)
+
+A `kr2.` token is bound to one node of the region catalog. It differs from a `kr1.` token in its
+prefix, in the text signed, `yuyu-relay-token/2\n<payload>`, and in one more claim, `n`: the region id
+of the node it is for, matching `^[a-z0-9][a-z0-9-]{0,31}$`.
+
+| Who checks | `kr1.` | `kr2.` |
+| --- | --- | --- |
+| A relay with `KETTU_RELAY_TOKEN_KEYS` | taken | refused |
+| An official node | taken | taken when `n` is its own id |
+| A sponsor's node | refused | taken when `n` is its own id |
+
+The account service tells a node which of the two it is when the node joins. For a sponsor's node `a`
+and `f` are names that only that node sees, not the account's and the family's own ids. A client sends
+a node nothing but that node's `kr2.` token. Vectors are in
+[`internal/node/testdata`](internal/node/testdata).
+
+## Nodes
+
+A node is a relay that an account service lists in its region catalog. `yuyu-relay` runs as one with
+`KETTU_RELAY_NODE` set to the account service's origin. It serves protocol 1 at its public IPv4
+address under a self-signed certificate, with the features `relay-tokens` and `drain` alone, and
+answers clients with 503 until it joined and whenever it takes none.
+
+Bytes are base64url without padding, times are Unix milliseconds. Errors are `{"error":"<code>"}`.
+
+**`POST /api/v1/nodes/join`** uses a one-time code, `yn1_` and 43 characters:
+`{"code","publicKey","pin","port","version","os","arch","distro","bootId"}`, where `publicKey` is the
+node's Ed25519 key. The service takes the address the request came from for the node's, and before it
+answers calls `https://<address>:<port>/v1/node/hello?nonce=<32 random bytes>`, checking the pin. The
+node answers `{"publicKey","signature"}`, signed over the text `yuyu-node-hello/1`, the nonce, the
+address with its port as in the request's `Host`, and the pin, joined by `\n`. Then the join answers
+`{"node","regionId","operator","address","tokenKeys","limitMbps","heartbeatSeconds","serverTime"}`.
+Until the code expires, the same key, pin, address and port get that answer again, in case it was lost
+on its way; from anyone else a used code is `invalid_code`.
+
+| Status | `error` | The node |
+| --- | --- | --- |
+| 424 | `unreachable`, `pin_mismatch` | tries again every 20 seconds for 10 minutes; the code stays good |
+| 429, 5xx | | tries again after `Retry-After` |
+| other | `invalid_request`, `invalid_code`, `address_changed`, `address_in_use`, `bad_address` | stops |
+
+**`POST /api/v1/nodes/heartbeat`**, once a minute:
+`{"bootId","version","bytesOut","bytesIn","computers","devices","uptimeSeconds"}`. The byte counts are
+those of messages passed since the node started under this `bootId`, plus what its last run had not
+reported; the service adds 5% for TLS and TCP. The headers are `X-Node`, `X-Node-Time` and
+`X-Node-Signature`, signed over the lines `yuyu-node/1`, `POST`, the path, the time and the lowercase
+hex SHA-256 of the body. Each time is above the last. The answer is `{"state","yield","usedBytes",
+"limitBytes","resetsAt","limitMbps","operator","tokenKeys","latestVersion","serverTime"}`, with the 5%
+in `usedBytes` and `null` for no limit.
+
+| Status | `error` | The node |
+| --- | --- | --- |
+| 401 | `clock_skew`, with `serverTime` | goes by the service's time and sends it again |
+| 401 | `invalid_signature` | takes no new clients and tries again in an hour |
+| 409 | `address_changed` | takes no new clients until a heartbeat is taken |
+| 410 | `removed` | sends `drain`, closes every socket a minute later and stops |
+
+From 90% of its limit, or when told `yield`, a node sends `drain`; at 100% it closes every socket and
+takes none until the limit or the month changes. After 24 hours without an answer it takes no new
+clients.
+
 ## Signed region catalog (`GET /v1/regions`)
 
 Relays advertising `regions` serve `GET /v1/regions` (`HEAD` and `OPTIONS` supported, `ETag` / `If-None-Match`
@@ -300,9 +386,14 @@ supported, `Access-Control-Allow-Origin: *`, `Cache-Control: no-cache`) returnin
 ```
 
 - `<signature>` is Ed25519 over `"kettu-regions/1\n" + payload`.
+- The answer may hold `sponsors`, a second list of the same three fields for nodes that sponsors run.
+  Its payload has the same form and a serial of its own; its signature is over
+  `"yuyu-sponsor-regions/1\n" + payload`, so neither list can stand in for the other. Clients that do
+  not know the field ignore it.
 - Decoded `<payload>` JSON:
   ```json
   {
+    "v": 1,
     "serial": 1,
     "issuedAt": 1733572800000,
     "place": { "country": "US", "asn": 64512 },
@@ -313,15 +404,28 @@ supported, `Access-Control-Allow-Origin: *`, `Cache-Control: no-cache`) returnin
         "names": { "en": "US West", "zh-CN": "美国西部" },
         "country": "US",
         "url": "https://us-west.relay.example.com",
-        "pin": null,
         "state": "active"
+      },
+      {
+        "id": "jp-1",
+        "name": "Japan",
+        "country": "JP",
+        "url": "https://203.0.113.7:24443",
+        "pin": "<43-char base64url SPKI SHA-256>",
+        "state": "active",
+        "group": "community",
+        "operator": "yuyu"
       }
     ],
     "stun": ["stun.example.com:3478"]
   }
   ```
-  - `state` is `"active"` or `"probe"`. Regions reached by bare IP set `pin` to the 43-char base64url
-    SPKI SHA-256 certificate pin; domain regions set `pin` to `null`.
+  - `v` is `1`; a payload without it is refused whole.
+  - `state` is `"active"` or `"probe"`. Regions reached by bare IP name their port and set `pin` to the
+    43-char base64url SPKI SHA-256 certificate pin; domain regions leave `pin` out. A region with
+    `"pin": null` is dropped.
+  - `operator` is `"yuyu"` or `"sponsor"`: who runs a node. The main relay has none.
+  - `penaltyMs`, from 0 to 60000, counts as that much more latency when a client ranks regions.
   - Desktop and daemon clients accept additional custom region signing keys via `KETTU_REGION_KEYS`
     (`id=base64urlKey,...`).
 

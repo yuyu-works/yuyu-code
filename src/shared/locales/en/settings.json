@@ -17,7 +17,7 @@
     "archived": "Archived sessions",
     "artifacts": "Artifacts",
     "sharing": "Sharing",
-    "remote": "Remote control",
+    "remote": "Remote access",
     "marketplace": "Marketplace",
     "browser": "Browser",
     "harnesses": "Harnesses",
@@ -5220,7 +5220,7 @@
       "addressPlaceholder": "http://127.0.0.1:8317 or https://api.example.com/v1",
       "addressAutoDetectHint": "Enter one base address. Testing probes Anthropic, OpenAI Chat, and OpenAI Responses automatically.",
       "localPresetAddressHint": "Changing the host or port updates the protocol endpoints below; adjust individual protocols in Advanced.",
-      "customNamePlaceholder": "Magpie / Company gateway",
+      "customNamePlaceholder": "Local proxy / Company gateway",
       "advancedToggle": "Advanced",
       "advancedHintPreset": "Override endpoints, auth mode, headers, or balance query",
       "advancedHintCustom": "Override per-protocol addresses, auth mode, headers, or balance query",
@@ -5286,7 +5286,7 @@
       "customStepTitle": "Add custom provider",
       "customStepDesc": "Local proxy (Magpie / CLIProxy / Ollama), self-hosted service or company gateway. Enter one base address and Kettu detects supported protocols.",
       "nameLabel": "Name",
-      "namePlaceholder": "Magpie / Company gateway",
+      "namePlaceholder": "Local proxy / Company gateway",
       "endpointsLabel": "Endpoints",
       "protocolLabel": "Protocol",
       "endpointPlaceholder": "https://api.example.com/v1",
@@ -5450,7 +5450,7 @@
       },
       "secrets": {
         "name": "E2EE Credentials Vault",
-        "description": "End-to-end encrypted provider API keys, MCP secrets & OAuth sign-ins, plugin secrets, agent env, Bot secrets, SSH credentials and self-hosted relay key (excludes host/device private identity keys)."
+        "description": "End-to-end encrypted provider API keys, MCP secrets & OAuth sign-ins, plugin secrets, agent env, Bot secrets, SSH credentials and self-hosted relay key (excludes host/device private identity keys). Turned off, this computer no longer uploads or receives keys; those already in the cloud stay until you reset the cloud vault."
       },
       "hostsNetwork": {
         "name": "Hosts, SSH & relay preferences",
@@ -5512,7 +5512,7 @@
       "executableGateDesc": "Off by default for your own paired devices. Turn on to review synced stdio MCP commands, scripts and workflows before activating them.",
       "snapshotsName": "Pre-sync local snapshots",
       "snapshotsCatalogDesc": "Automatic local rollback backups saved before applying remote changes.",
-      "snapshotsDesc": "Keeps the latest {{max}} automatic local backups before applying remote changes so you can roll back anytime.",
+      "snapshotsDesc": "Keeps the latest {{max}} automatic local backups before applying remote changes, and those of deletions for 30 days, so you can roll back anytime.",
       "manageSnapshots": "Snapshots & rollback"
     },
     "backend": {
@@ -5651,14 +5651,15 @@
         "occurredAt": "Detected {{age}}",
         "localVersion": "This computer ({{device}})",
         "remoteVersion": "Remote ({{device}})",
+        "deleted": "Deleted",
         "keepLocal": "Keep local",
         "useRemote": "Use remote",
         "keepBoth": "Keep both",
-        "snapshotsTitle": "Automatic pre-sync local snapshots (keeps latest {{max}})",
+        "snapshotsTitle": "Automatic pre-sync local snapshots (keeps latest {{max}}, those of deletions for 30 days)",
         "noSnapshots": "No local pre-sync snapshots yet.",
         "snapshotMeta": "Domains: {{domains}} · {{size}}",
         "restoreSnapshot": "Restore snapshot",
-        "snapshotCount": "{{count}} / {{max}} local snapshots kept",
+        "snapshotCount": "{{count}} local snapshots kept",
         "close": "Close",
         "confirmRestoreTitle": "Restore this local snapshot?",
         "confirmRestoreDesc": "Your local configuration will be restored to the state before “{{reason}}”, replacing current local edits. Continue?",

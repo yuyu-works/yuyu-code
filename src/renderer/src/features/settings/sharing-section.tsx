@@ -13,6 +13,7 @@ import {
   type PublishedArtifact,
   type SharingResult,
 } from '@shared/sharing'
+import { CONTACT_EMAIL } from '@shared/yuyu/brand'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -67,20 +68,13 @@ export function SharingPending() {
   return <PendingCard />
 }
 
-/**
- * The Kettu account the host publishes to Kettu with, or Sign in; its pages and storage are read
- * again each time it shows.
- */
+/** The Kettu account the host publishes to Kettu with, or Sign in. */
 export function YuyuSharingAccount() {
   const { sharing, hostId } = useHostScope()
   const { t } = useTranslation('settings')
   const onHost = useHostContext()
   const account = sharing.useSharingStore((s) => s.status?.kettu.account ?? null)
   const signingIn = useAccountStore((s) => s.status?.state === 'signing-in')
-  const signedIn = account !== null
-  useEffect(() => {
-    if (signedIn) void sharing.refresh()
-  }, [sharing, signedIn])
   // Only the desktop app signs in, and only for itself.
   const maySignIn = hostId === null && !isWeb
   return (
@@ -470,11 +464,13 @@ function FailureBox({ failure }: { failure: Failure }) {
 export function PublishedRow({ page, title }: { page: PublishedArtifact; title?: string }) {
   const { sharing } = useHostScope()
   const { t } = useTranslation(['settings', 'artifacts', 'common'])
+  const { t: own } = useTranslation('yuyu')
   const status = sharing.useSharingStore((s) => s.status)
   const cloudOff = useCloudOffHere()
+  const closed = page.target === 'kettu' && status?.kettu.offered === false
   // Self-hosted, a page on Kettu is unpublished on kettu.sh, since nothing here reaches Kettu.
   const changeable =
-    status !== null && canChange(page, status) && !(cloudOff && page.target === 'kettu')
+    status !== null && canChange(page, status) && !closed && !(cloudOff && page.target === 'kettu')
   // Signed in or connected, but with another account than the page's.
   const owned = (page.target === 'kettu' ? status?.kettu.account : status?.cloudflare) != null
   const why =
@@ -482,11 +478,13 @@ export function PublishedRow({ page, title }: { page: PublishedArtifact; title?:
       ? t('sharing.published.otherAccount')
       : cloudOff
         ? t('sharing.published.cloudOff')
-        : !owned
-          ? t('sharing.published.signedOut')
-          : page.accountEmail
-            ? t('sharing.published.otherKettu', { email: page.accountEmail })
-            : t('sharing.published.otherKettuUnnamed')
+        : closed
+          ? own('sharing.closed')
+          : !owned
+            ? t('sharing.published.signedOut')
+            : page.accountEmail
+              ? t('sharing.published.otherKettu', { email: page.accountEmail })
+              : t('sharing.published.otherKettuUnnamed')
   const now = useNow()
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -527,18 +525,34 @@ export function PublishedRow({ page, title }: { page: PublishedArtifact; title?:
           <>
             <span className="k-name">{title ?? page.url}</span>
             <Pill>{t(`sharing.published.where.${page.target}`)}</Pill>
-            {page.target === 'kettu' && <Pill>{t(`artifacts:share.access.${page.access}`)}</Pill>}
+            {page.takenDown ? (
+              <Pill tone="warning">{own('sharing.takenDown')}</Pill>
+            ) : (
+              page.target === 'kettu' && <Pill>{t(`artifacts:share.access.${page.access}`)}</Pill>
+            )}
             {page.otherAccount && owned && (
               <Pill tone="warning">{t('sharing.published.otherAccountBadge')}</Pill>
             )}
           </>
         }
       >
-        <ItemLine>
-          <a href={page.url} target="_blank" rel="noreferrer" dir="ltr" className="k-link k-mono">
-            {page.url.replace(/^https:\/\//, '')}
-          </a>
-          {` · ${version}`}
+        <ItemLine wrap={page.takenDown}>
+          {page.takenDown ? (
+            own('sharing.takenDownBody', { email: CONTACT_EMAIL })
+          ) : (
+            <>
+              <a
+                href={page.url}
+                target="_blank"
+                rel="noreferrer"
+                dir="ltr"
+                className="k-link k-mono"
+              >
+                {page.url.replace(/^https:\/\//, '')}
+              </a>
+              {` · ${version}`}
+            </>
+          )}
         </ItemLine>
       </Thing>
       <span className="ui-sg-control">
@@ -549,9 +563,11 @@ export function PublishedRow({ page, title }: { page: PublishedArtifact; title?:
             })}
           />
         )}
-        <SetButton variant="ghost" onClick={copy}>
-          {t('sharing.published.copyLink')}
-        </SetButton>
+        {!page.takenDown && (
+          <SetButton variant="ghost" onClick={copy}>
+            {t('sharing.published.copyLink')}
+          </SetButton>
+        )}
         {!changeable ? (
           <Tooltip>
             {/* A disabled button gets no pointer events, so a wrapper holds the tooltip. */}

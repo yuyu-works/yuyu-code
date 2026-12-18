@@ -16,6 +16,7 @@ import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
 import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.RelayGroup
+import com.anzhiyu.yuyucode.kit.remote.RelayRegions
 import java.net.URI
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
@@ -93,6 +94,10 @@ data class AccountPlan(
     /** Null when an active quota grant lifts the device limit. */
     val maxDevices: Int?,
     val storageBytes: Long,
+    /** Why the account has a paid plan, `node` for a relay node it shares or `manual`; shown only. */
+    val source: String? = null,
+    /** When the plan ends, where an end is set. */
+    val untilMs: Long? = null,
 )
 
 /** 账号当前套餐已使用量。 */
@@ -233,7 +238,14 @@ data class AccountReading(
                 nonNegativeCount(rawDevices)?.toInt() ?: return null
             }
             val storage = nonNegativeCount(obj["storageBytes"]) ?: return null
-            return AccountPlan(id = id, name = name, maxDevices = devices, storageBytes = storage)
+            return AccountPlan(
+                id = id,
+                name = name,
+                maxDevices = devices,
+                storageBytes = storage,
+                source = obj.str("source")?.takeIf { it == "node" || it == "manual" },
+                untilMs = obj.str("until")?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() },
+            )
         }
 
         private fun parseUsage(obj: JsonObject?): AccountUsage? {
@@ -324,7 +336,28 @@ data class RelayToken(
     val expiresAtMs: Long,
     /** Relay node groups entitled by this token (`official` and/or `community`); null defaults to `[COMMUNITY]`. */
     val relayGroups: List<RelayGroup>? = null,
+    /** The tokens one listed node alone takes each, by region id; [token] never goes to a node. */
+    val nodeTokens: Map<String, NodeToken> = emptyMap(),
 ) {
+    data class NodeToken(val token: String, val expiresAtMs: Long)
+
+    companion object {
+        /** The node tokens of an answer; one that is not its node's own is left out. */
+        fun parseNodeTokens(json: JsonElement?): Map<String, NodeToken> {
+            val entries = json as? JsonObject ?: return emptyMap()
+            val kept = LinkedHashMap<String, NodeToken>()
+            for ((id, entry) in entries) {
+                if (kept.size >= RelayRegions.MAX_LISTED) break
+                val token = entry.str("token") ?: continue
+                val expiresAt = (entry as? JsonObject)?.get("expiresAt")?.primOrNull()
+                    ?.takeIf { !it.isString }?.longOrNull ?: continue
+                if (!RelayRegions.isRegionId(id) || token.length > Relay.MAX_ACCESS_TOKEN || Relay.nodeOfToken(token) != id) continue
+                kept[id] = NodeToken(token = token, expiresAtMs = expiresAt)
+            }
+            return kept
+        }
+    }
+
     /** Effective relay groups entitled by this token (defaults to community-only when omitted). */
     val effectiveRelayGroups: List<RelayGroup>
         get() = relayGroups?.takeIf { it.isNotEmpty() }

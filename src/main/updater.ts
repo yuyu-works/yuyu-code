@@ -62,7 +62,7 @@ import {
   writeUpdateHandoffSync,
 } from './update-handoff'
 import { diskImageFor, downloadDiskImage, type DownloadFile } from './update-dmg'
-import { guardUpdaterHttpExecutor } from './update-http'
+import { CorruptDesktopPartError, guardUpdaterHttpExecutor } from './update-http'
 import { DESKTOP_RESUME_DIR_NAME } from './update-range-resume'
 import {
   BUILT_IN_SOURCES,
@@ -184,6 +184,13 @@ function manifestFileName(platform: Platform, arch: string): string {
   if (platform === 'darwin') return 'latest-mac.yml'
   if (platform === 'win32') return 'latest.yml'
   return arch === 'arm64' ? 'latest-linux-arm64.yml' : 'latest-linux.yml'
+}
+
+/** What the interface says when a download fails: a package that fails its checks gets its own text. */
+export function downloadFailureMessage(error: unknown): string {
+  return error instanceof CorruptDesktopPartError
+    ? t('updater.corruptPackage')
+    : errorMessage(error)
 }
 
 class GitHubReleaseNotesError extends Error {
@@ -2449,7 +2456,10 @@ export class Updater {
   private load(): Promise<AppUpdater> {
     if (this.buildBlock) return Promise.reject(new Error(this.buildBlock.message))
     this.updater ??= Promise.all([loadAutoUpdater(), import('./update-provider')]).then(
-      async ([{ autoUpdater, CancellationToken, Provider }, { sourcesProvider }]) => {
+      async ([
+        { autoUpdater, CancellationToken, Provider },
+        { sourcesProvider, logUpdaterError },
+      ]) => {
         // Automatic downloads depend on where the app runs.
         await this.located
         this.Token = CancellationToken
@@ -2461,7 +2471,7 @@ export class Updater {
         autoUpdater.logger = {
           info: (message?: unknown) => log.info(String(message)),
           warn: (message?: unknown) => log.warn(String(message)),
-          error: (message?: unknown) => log.error(String(message)),
+          error: (message?: unknown) => logUpdaterError(log, message),
         }
         autoUpdater.setFeedURL({
           provider: 'custom',
@@ -2792,8 +2802,10 @@ export class Updater {
           this.dispatch({ type: 'download-cancelled' })
           return
         }
-        const message = errorMessage(error)
-        log.warn(`${this.manual ? 'Manual' : 'Automatic'} update download failed: ${message}`)
+        log.warn(
+          `${this.manual ? 'Manual' : 'Automatic'} update download failed: ${errorMessage(error)}`,
+        )
+        const message = downloadFailureMessage(error)
         this.dispatch({ type: 'error', message, manual: this.manual })
         if (this.manual) throw new Error(message, { cause: error })
       } finally {

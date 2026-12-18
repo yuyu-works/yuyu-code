@@ -165,6 +165,7 @@ import com.anzhiyu.yuyucode.kit.client.renameArtifact
 import com.anzhiyu.yuyucode.kit.client.reply
 import com.anzhiyu.yuyucode.kit.client.resolve
 import com.anzhiyu.yuyucode.kit.client.restoreArtifactVersion
+import com.anzhiyu.yuyucode.kit.client.refreshSharing
 import com.anzhiyu.yuyucode.kit.client.setShareAccess
 import com.anzhiyu.yuyucode.kit.client.shareVisitors
 import com.anzhiyu.yuyucode.kit.client.sharingStatus
@@ -1014,7 +1015,7 @@ private fun ArtifactViewerTopBar(
     val colors = Palette.colors
     val isDeleted = summary?.deletedAt != null
     val isPublished = publishedRecord != null
-    val publishedAccess = publishedRecord?.access
+    val publishedAccess = publishedRecord?.openTo
     val exportKind = summary?.kind ?: when (payload) {
         is ViewerPayload.Document -> ArtifactKind.DOCUMENT
         is ViewerPayload.Slides -> ArtifactKind.SLIDES
@@ -1187,7 +1188,7 @@ private fun ArtifactViewerTopBar(
                             },
                         )
                     }
-                    if (publishedRecord != null) {
+                    if (publishedRecord != null && !publishedRecord.takenDown) {
                         DropdownMenuItem(
                             text = {
                                 Row(
@@ -4437,12 +4438,17 @@ private fun ShareBottomSheet(
     val cloudEnabled = YuyuBrand.CLOUD_SHARING && hostUi.cloudEnabled
 
     LaunchedEffect(host.id, host.isOnline) {
-        if (YuyuBrand.CLOUD_SHARING && host.isOnline) host.refreshCloudEnabled()
+        if (YuyuBrand.CLOUD_SHARING && host.isOnline) {
+            host.refreshCloudEnabled()
+            // Asks the service again, so the sheet follows it opening, closing or taking a page down.
+            runCatching { host.client.refreshSharing() }.onSuccess(onSharingUpdated)
+        }
     }
 
+    val closed = sharing?.kettu?.offered == false
     val page: PublishedArtifact? = sharing?.page(artifactId)
     val availableTargets = buildList {
-        if (cloudEnabled && sharing?.kettu?.account != null) add(SharingTarget.KETTU)
+        if (cloudEnabled && sharing?.kettu?.canShare == true) add(SharingTarget.KETTU)
         if (sharing?.cloudflare != null) add(SharingTarget.CLOUDFLARE)
     }
     var chosenTarget by remember(availableTargets) { mutableStateOf(availableTargets.firstOrNull() ?: SharingTarget.KETTU) }
@@ -4451,9 +4457,10 @@ private fun ShareBottomSheet(
     var copied by remember { mutableStateOf(false) }
     var visitors by remember { mutableStateOf<Int?>(null) }
     var confirmUnpublish by remember { mutableStateOf(false) }
+    var confirmPublic by remember { mutableStateOf(false) }
 
     LaunchedEffect(page?.id, page?.access, cloudEnabled) {
-        if (YuyuBrand.CLOUD_SHARING && page != null && page.access != ShareAccess.PRIVATE &&
+        if (YuyuBrand.CLOUD_SHARING && page != null && !page.takenDown && page.access != ShareAccess.PRIVATE &&
             (page.target != SharingTarget.KETTU || cloudEnabled)
         ) {
             visitors = runCatching { host.client.shareVisitors(page.id) }.getOrNull()
@@ -4468,8 +4475,7 @@ private fun ShareBottomSheet(
             runCatching { block() }
                 .onSuccess { onSharingUpdated(it) }
                 .onFailure { err ->
-                    val msg = if (err is SharingFailureException) err.detailMessage ?: err.reason else err.message
-                    app.showToast(msg ?: YuyuStrings.t("Something went wrong. Try again."))
+                    app.showToast(sharingFailureText(err))
                 }
             busy = false
         }
@@ -4491,10 +4497,23 @@ private fun ShareBottomSheet(
             Text(text = YuyuStrings.t("Share"), style = YuyuType.navTitle, color = colors.ink)
             Text(text = title, style = YuyuType.facts, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
-            if (page != null) {
-                val cloudLocked = page.target == SharingTarget.KETTU && !cloudEnabled
+            if (page != null && page.takenDown) {
+                Text(text = YuyuStrings.t("Taken down"), style = YuyuType.section, color = colors.ink3)
+                Text(text = YuyuStrings.t(TAKEN_DOWN_NOTE), style = YuyuType.body, color = colors.ink2)
+                Text(text = page.shortUrl, style = YuyuType.facts, color = colors.ink3)
+                YuyuButton(
+                    text = YuyuStrings.t("Unpublish…"),
+                    style = YuyuButtonStyle.Danger,
+                    enabled = !busy && !page.otherAccount && cloudEnabled && !closed,
+                    onClick = { confirmUnpublish = true },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else if (page != null) {
+                val cloudLocked = page.target == SharingTarget.KETTU && (!cloudEnabled || closed)
                 val locked = busy || page.otherAccount || cloudLocked
-                if (cloudLocked) {
+                if (cloudLocked && cloudEnabled) {
+                    Text(text = YuyuStrings.t(SHARING_CLOSED_NOTE), style = YuyuType.facts, color = colors.ink3)
+                } else if (cloudLocked) {
                     Text(
                         text = YuyuStrings.tf(
                             "Kettu cloud is off on %@, so pages on Kettu cannot be changed here.",
@@ -4509,7 +4528,13 @@ private fun ShareBottomSheet(
                     ShareAccessCards(
                         selected = page.access,
                         enabled = !locked,
-                        onSelect = { level -> runShare { host.client.setShareAccess(artifactId, level) } },
+                        onSelect = { level ->
+                            if (level == ShareAccess.PUBLIC) {
+                                confirmPublic = true
+                            } else {
+                                runShare { host.client.setShareAccess(artifactId, level) }
+                            }
+                        },
                     )
                 }
 
@@ -4669,16 +4694,7 @@ private fun ShareBottomSheet(
                 )
             } else if (availableTargets.isEmpty()) {
                 Text(
-                    text = if (!YuyuBrand.CLOUD_SHARING) {
-                        YuyuStrings.t("Connect a Cloudflare account in Settings › Sharing.")
-                    } else if (!cloudEnabled) {
-                        YuyuStrings.tf(
-                            "Kettu cloud is off on %@. Connect a Cloudflare account in Settings › Sharing to publish.",
-                            hostUi.name,
-                        )
-                    } else {
-                        YuyuStrings.tf("Publishing to Kettu needs a Kettu account signed in on %@.", hostUi.name)
-                    },
+                    text = YuyuStrings.t("Connect a Cloudflare account in Settings › Sharing."),
                     style = YuyuType.body,
                     color = colors.ink3,
                 )
@@ -4726,6 +4742,16 @@ private fun ShareBottomSheet(
         }
     }
 
+    if (confirmPublic) {
+        MakePublicDialog(
+            onConfirm = {
+                confirmPublic = false
+                runShare { host.client.setShareAccess(artifactId, ShareAccess.PUBLIC) }
+            },
+            onDismiss = { confirmPublic = false },
+        )
+    }
+
     if (confirmUnpublish && page != null) {
         AlertDialog(
             onDismissRequest = { confirmUnpublish = false },
@@ -4756,6 +4782,60 @@ private fun ShareBottomSheet(
         )
     }
 }
+
+/** Asks before a page already online opens to everyone with its link. */
+@Composable
+fun MakePublicDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    val colors = Palette.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        title = {
+            Text(
+                text = YuyuStrings.t("Let anyone with the link open this page?"),
+                style = YuyuType.navTitle,
+                color = colors.ink,
+            )
+        },
+        text = {
+            Text(
+                text = YuyuStrings.t(
+                    "Anyone who gets the link can open it, with no sign-in or access code. You can change this later.",
+                ),
+                style = YuyuType.body,
+                color = colors.ink2,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text(YuyuStrings.t("Make public"), color = colors.control) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(YuyuStrings.t("Cancel"), color = colors.ink2) }
+        },
+    )
+}
+
+/** A sharing call's failure, said for the user; the service's own words where there are none here. */
+fun sharingFailureText(error: Throwable): String {
+    if (error !is SharingFailureException) {
+        return error.message ?: YuyuStrings.t("Something went wrong. Try again.")
+    }
+    val text = when (error.reason) {
+        "storage_full" -> "Your Kettu cloud storage is full. Unpublish a page to free space, then try again."
+        "taken_down" -> "Kettu took this page down, so it can no longer be updated. Unpublish it to free its space."
+        "sharing_suspended" ->
+            "Sharing was stopped for this account, so it cannot publish and its pages cannot be opened. If this is a mistake, write to yu@anzhiyu.com."
+        "sharing_disabled" -> "Page sharing is closed for now. Try again later."
+        "unsupported_file" ->
+            "This page has a file that cannot be shared, such as an installer, a program or an archive. Remove it and publish again."
+        else -> return error.detailMessage ?: error.reason
+    }
+    return YuyuStrings.t(text)
+}
+
+const val TAKEN_DOWN_NOTE =
+    "This page was taken down for breaking the rules, so nobody can open it. If this is a mistake, write to yu@anzhiyu.com before you unpublish it, which deletes the page."
+const val SHARING_CLOSED_NOTE = "Page sharing is closed for now, so this page cannot be opened or changed."
 
 @Composable
 private fun ShareAccessCards(

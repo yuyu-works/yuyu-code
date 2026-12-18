@@ -1,12 +1,14 @@
-// 细粒度合并引擎与本地增量快照回滚：
-// - 标量偏好字段按 Lamport 逻辑时钟 + 更新时间戳 + 设备 ID 确定性 LWW 合并；
-// - 集合条目按稳定 itemId 合并，支持 90 天 TTL 删除墓碑防复活与并发编辑双副本保留；
-// - 应用远端变更前自动原子落盘最近 N 份本地增量快照，支持一键回滚还原。
+// Merges synced content and keeps the local snapshots a user can go back to:
+// - preferences merge per field, the last write by Lamport clock, time and device ID winning;
+// - items merge by their stable ID, deletions never expire and concurrent edits keep both copies;
+// - a snapshot of this computer is written before incoming changes are applied.
 
 import { createHash, randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
+  SYNC_DELETION_BACKUP_TTL_MS,
+  SYNC_MAX_ALL_BACKUPS,
   SYNC_MAX_BACKUPS,
   SYNC_TOMBSTONE_TTL_MS,
   type ConfigSyncDomain,
@@ -201,11 +203,12 @@ export interface MergeCollectionItemResult<T = unknown> {
 }
 
 /**
- * 合并单条集合资产：
- * 1. 内容一致时无冲突合并；
- * 2. 任一端未相对公共祖先修改时直接快进；
- * 3. 删除墓碑在 90 天有效期内压制未修改旧副本，绝不复活已删项；
- * 4. 双端并发修改（或并发修改与删除）时保留本机值并生成完整 `SyncConflictCopy` 供用户抉择。
+ * Merges one item:
+ * 1. Equal content merges without a conflict;
+ * 2. A side unchanged since both last agreed takes the other one;
+ * 3. A deletion, however old, beats an unchanged copy, so nothing deleted comes back;
+ * 4. Changes on both sides, or a change against a deletion, keep the copy here and leave the
+ *    choice to the user as a `SyncConflictCopy`.
  */
 export function mergeCollectionItem<T = unknown>(
   local: CollectionItemRecord<T> | null,
@@ -261,62 +264,46 @@ export function mergeCollectionItem<T = unknown>(
   if (l.deleted !== r.deleted) {
     const tomb = l.deleted ? l : r
     const live = l.deleted ? r : l
-    const tombActive = isActiveTombstone(tomb, now)
+    // A deletion counts however old it is: only content changed since both sides agreed outlives
+    // it, and then the user decides.
+    const liveUnchangedSinceBase =
+      live.checksum !== null &&
+      (live.checksum === tomb.baseChecksum || live.checksum === live.baseChecksum)
 
-    if (tombActive) {
-      // 若存活侧相对公共祖先并未修改，或墓碑时钟更新且存活侧不是明确的新建/并发改动，则墓碑胜出防止复活
-      const liveUnchangedSinceBase =
-        live.checksum !== null &&
-        (live.checksum === tomb.baseChecksum || live.checksum === live.baseChecksum)
-      const tombIsNewer = compareLwwClock(tomb, live) > 0
-
-      if (liveUnchangedSinceBase || (tombIsNewer && live.baseChecksum === null)) {
-        return {
-          winner: tomb === r ? 'remote' : 'local',
-          record: {
-            ...structuredClone(tomb),
-            baseChecksum: null,
-            tombstoneExpiresAt:
-              tomb.tombstoneExpiresAt ?? (tomb.deletedAt ?? tomb.updatedAt) + ttlMs,
-          },
-          conflict: null,
-        }
-      }
-
-      // 存活侧存在明确并发编辑，而另一端删除 -> 保留存活内容不静默丢数据，同时记录冲突副本
-      const conflict: SyncConflictCopy = {
-        id: `conflict_${randomUUID()}`,
-        domain: l.domain,
-        itemId: l.itemId,
-        detectedAt: now,
-        localUpdatedAt: l.updatedAt,
-        remoteUpdatedAt: r.updatedAt,
-        localDeviceId: l.deviceId,
-        remoteDeviceId: r.deviceId,
-        localValue: structuredClone(l.value),
-        remoteValue: structuredClone(r.value),
-        localChecksum: l.checksum ?? 'deleted',
-        remoteChecksum: r.checksum ?? 'deleted',
-        resolved: false,
-      }
+    if (liveUnchangedSinceBase) {
       return {
-        winner: 'conflict',
+        winner: tomb === r ? 'remote' : 'local',
         record: {
-          ...structuredClone(live),
-          lamport: Math.max(l.lamport, r.lamport) + 1,
+          ...structuredClone(tomb),
+          baseChecksum: null,
+          tombstoneExpiresAt: tomb.tombstoneExpiresAt ?? (tomb.deletedAt ?? tomb.updatedAt) + ttlMs,
         },
-        conflict,
+        conflict: null,
       }
     }
 
-    // 墓碑已过期：允许存活记录生效
+    const conflict: SyncConflictCopy = {
+      id: `conflict_${randomUUID()}`,
+      domain: l.domain,
+      itemId: l.itemId,
+      detectedAt: now,
+      localUpdatedAt: l.updatedAt,
+      remoteUpdatedAt: r.updatedAt,
+      localDeviceId: l.deviceId,
+      remoteDeviceId: r.deviceId,
+      localValue: structuredClone(l.value),
+      remoteValue: structuredClone(r.value),
+      localChecksum: l.checksum ?? 'deleted',
+      remoteChecksum: r.checksum ?? 'deleted',
+      resolved: false,
+    }
     return {
-      winner: live === r ? 'remote' : 'local',
+      winner: 'conflict',
       record: {
         ...structuredClone(live),
-        baseChecksum: live.checksum,
+        lamport: Math.max(l.lamport, r.lamport) + 1,
       },
-      conflict: null,
+      conflict,
     }
   }
 
@@ -384,7 +371,7 @@ export function mergeCollectionItem<T = unknown>(
   }
 }
 
-/** 清理超过 90 天 TTL 的过期墓碑记录，避免元数据无限膨胀。 */
+/** Drops expired deletion records. Pass only ones the backend has confirmed. */
 export function pruneExpiredTombstones<T>(
   records: Record<string, CollectionItemRecord<T>>,
   now = Date.now(),
@@ -447,7 +434,7 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
     await writeFileAtomic(this.indexPath, `${JSON.stringify(data, null, 2)}\n`, BACKUP_FILE_MODE)
   }
 
-  /** 创建一份新的本地增量快照，超出保留上限时自动清理最旧快照文件。 */
+  /** Writes a snapshot and removes the oldest beyond the limit; those of deletions stay 30 days. */
   async createBackup(params: {
     reason: string
     domains: ConfigSyncDomain[]
@@ -455,6 +442,7 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
     itemCount: number
     state: TState
     now?: number
+    hasDeletions?: boolean
   }): Promise<SyncBackupSnapshot> {
     const createdAt = params.now ?? Date.now()
     const id = `snap_${createdAt}_${randomUUID().slice(0, 8)}`
@@ -467,6 +455,7 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
         ...(params.optionalDomains ? { optionalDomains: { ...params.optionalDomains } } : {}),
         itemCount: params.itemCount,
         sizeBytes: 0,
+        ...(params.hasDeletions ? { hasDeletions: true } : {}),
       },
       state: structuredClone(params.state),
     }
@@ -483,8 +472,14 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
 
     const existing = await this.readIndex()
     const updated = [snapshot, ...existing.filter((item) => item.id !== id)]
-    const kept = updated.slice(0, Math.max(1, this.maxBackups))
-    const evicted = updated.slice(kept.length)
+    const kept = updated
+      .filter(
+        (item, index) =>
+          index < Math.max(1, this.maxBackups) ||
+          (item.hasDeletions && createdAt - item.createdAt < SYNC_DELETION_BACKUP_TTL_MS),
+      )
+      .slice(0, SYNC_MAX_ALL_BACKUPS)
+    const evicted = updated.filter((item) => !kept.includes(item))
 
     await this.writeIndex(kept)
     for (const old of evicted) {
@@ -521,4 +516,12 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
     await restore(structuredClone(stored.state), stored.snapshot)
     return stored.snapshot
   }
+}
+
+/** Whether a conflicted item can be saved a second time under another name. */
+export function canCopyConflictValue(domain: ConfigSyncDomain, value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  const item = value as { kind?: unknown; body?: unknown; content?: unknown }
+  if (domain === 'memory') return item.kind === 'memory' && typeof item.body === 'string'
+  return (domain === 'commands-roles' || domain === 'workflows') && typeof item.content === 'string'
 }

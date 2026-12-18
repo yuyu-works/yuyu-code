@@ -458,6 +458,7 @@ public actor RemoteChannel: HostChannel {
   private var regionWatch: Task<Void, Never>?
   /// The `relay.prefer` sent on this connection, sent again only once it changes.
   private var sentPrefer: JSONValue?
+  private var sentPreferSponsor: JSONValue?
   /// Active outbound P2P signaling offers keyed by attempt id.
   private var p2pOffers: [String: PeerOffer] = [:]
   /// Reusable established PeerConnection for single-PC dual-channel sharing.
@@ -924,6 +925,7 @@ public actor RemoteChannel: HostChannel {
         for await _ in changes {
           guard let self else { return }
           let currentPreference = await regions.currentPreference()
+          await self.leaveBarredRelays()
           await self.refreshReach()
           await self.sendPreference()
           if currentPreference != lastPreference {
@@ -1014,7 +1016,11 @@ public actor RemoteChannel: HostChannel {
         continuation.yield(.terminal(allowed: welcome.terminal))
         sendPace()
         sentPrefer = nil
-        Task { await sendPreference() }
+        sentPreferSponsor = nil
+        Task {
+          await leaveBarredRelays()
+          await sendPreference()
+        }
         if welcome.version >= keepaliveVersion { keepAlive(connection) }
         // A session that moved, or resumed after a quiet drop, went on with no drop for the screens
         // to see.
@@ -1461,13 +1467,23 @@ public actor RemoteChannel: HostChannel {
           })
       }
 
+      var given = token
       var result = try await dial(plan.endpoints, plan.mode, token)
       // Refresh the relay token once on a 4401/4403 auth refusal from an official endpoint.
       if result.isOfficialAuthRefusal,
         let currentToken = token, let fresh = await access.token(currentToken), fresh != currentToken
       {
         plan = await resolvePlan()
+        given = fresh
         result = try await dial(plan.endpoints, plan.mode, fresh)
+      }
+      // The official-only switch was turned on meanwhile: the others are tried instead.
+      while case .joined(let socket, let origin) = result, let regions, await regions.isBarred(origin),
+        plan.endpoints.contains(where: { $0.origin == origin && $0.sendsToken })
+      {
+        socket.close()
+        plan = await resolvePlan()
+        result = try await dial(plan.endpoints, plan.mode, given)
       }
       switch result {
       case .joined(let socket, let origin):
@@ -2255,6 +2271,7 @@ public actor RemoteChannel: HostChannel {
     times.sample(opened.reach.pathKey, opened.rtt)
     Logger.remote.info("Keeping \(opened.reach.pathKey, privacy: .public) as the standby")
     standby = makeAside(transport, channel, opened.reach)
+    await leaveBarredRelays()
   }
 
   /// Joins a standby again a while after one ended, so a relay that keeps dropping it is not
@@ -2470,6 +2487,12 @@ public actor RemoteChannel: HostChannel {
           // The host may be signed in to a faster or preferred region now.
           if session?.reach.isRelay == true { compareSoon(timing.compareAfter) }
         }
+      case "relay.sponsors":
+        if let regions = relay?.regions, session?.features.contains(RelayRegions.sponsorsFeature) == true {
+          let hostId = host.id
+          Task { await regions.hostSponsors(hostId, message: value) }
+          if session?.reach.isRelay == true { compareSoon(timing.compareAfter) }
+        }
       case "relay.own":
         let mainOrigin = relay?.main ?? Relay.main
         let knownOfficial = await relay?.regions?.officialOrigins() ?? []
@@ -2576,10 +2599,33 @@ public actor RemoteChannel: HostChannel {
       return
     }
     let current = connection
-    guard let prefer = await regions.preferMessage(), connection == current, session != nil, prefer != sentPrefer
+    if let prefer = await regions.preferMessage(), connection == current, session != nil, prefer != sentPrefer {
+      sentPrefer = prefer
+      sendJSON(prefer)
+    }
+    guard session?.features.contains(RelayRegions.sponsorsFeature) == true,
+      let sponsors = await regions.preferSponsorMessage(), connection == current, session != nil,
+      sponsors != sentPreferSponsor
     else { return }
-    sentPrefer = prefer
-    sendJSON(prefer)
+    sentPreferSponsor = sponsors
+    sendJSON(sponsors)
+  }
+
+  /// Ends what goes through a sponsor node once those are turned off. Asked again of each path as
+  /// it is taken up, since one may have been on its way when they were.
+  private func leaveBarredRelays() async {
+    guard !stopped, !ended, let regions = relay?.regions else { return }
+    func barred(_ reach: HostReach?) async -> Bool {
+      guard case .relay(let origin, _, _, false)? = reach else { return false }
+      return await regions.isBarred(origin)
+    }
+    if let kept = standby, await barred(kept.reach) {
+      kept.close()
+      if standby === kept { standby = nil }
+    }
+    if let kept = aside, await barred(kept.reach) { kept.close() }
+    let current = connection
+    if await barred(session?.reach), connection == current { session?.transport.close() }
   }
 
   /// Re-evaluates active paths and standby connections when the relay preference changes.

@@ -713,6 +713,11 @@ final class HostModel: Identifiable {
       }
       return String(localized: "Official relay")
     case .communityRelay(let origin, let region, let regionNames):
+      if let main = app?.account.services.relay,
+        let sponsor = app?.account.regionStatus.sponsorLabel(origin, main: main, region: region, names: regionNames)
+      {
+        return sponsor
+      }
       if let label = officialRelayRegionLabel(for: origin, region: region, regionNames: regionNames) {
         return String(localized: "Community pool · \(label)")
       }

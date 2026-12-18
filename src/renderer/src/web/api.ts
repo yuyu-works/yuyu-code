@@ -716,6 +716,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setRequireExecutableGate: (enabled) => admin('sync.setRequireExecutableGate', { enabled }),
       setBackend: (backendId) => admin('sync.setBackend', { backendId }),
       syncNow: () => admin('sync.now'),
+      confirmSync: (kind) => admin('sync.confirm', { kind }),
       resolveGateItems: () => unsupported('approve E2EE sync gate items from the browser'),
       resolveConflict: () => unsupported('resolve E2EE sync conflicts from the browser'),
       restoreSnapshot: () => unsupported('restore E2EE sync snapshots from the browser'),

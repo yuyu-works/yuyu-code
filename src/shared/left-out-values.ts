@@ -1,0 +1,254 @@
+// What sync leaves out of an item before it uploads it, keys above all, and how a computer keeps
+// its own when the item comes back without them.
+
+import { harnessOf, isDefaultAgent, isHarnessId, type AgentId } from './agents'
+import type { BotAvatar } from './bots'
+import type { MarketServer, McpSpec, McpValue } from './marketplace'
+
+/** Stands for a key left out of a command's arguments; never written into a configuration. */
+export const LEFT_OUT = '<REDACTED>'
+
+const SENSITIVE_NAME_RE =
+  /(?:^|[_-])(?:api[_-]?key|apikey|token|secret|password|passwd|passphrase|credential|private[_-]?key|auth|authorization|bearer|cookie|session[_-]?key|gateway[_-]?key|access[_-]?key|client[_-]?secret|pat|jwt)(?:$|[_-])/i
+
+const SENSITIVE_QUERY_KEYS = new Set([
+  'api_key',
+  'apikey',
+  'key',
+  'token',
+  'access_token',
+  'refresh_token',
+  'secret',
+  'client_secret',
+  'password',
+  'auth',
+  'authorization',
+  'bearer',
+])
+
+const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /^Bearer\s+\S{8,}/i,
+  /^Basic\s+[A-Za-z0-9+/=]{8,}/i,
+  /^sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}/,
+  /^gh[pousr]_[A-Za-z0-9]{20,}/,
+  /^github_pat_[A-Za-z0-9_]{20,}/,
+  /^xox[baprs]-[A-Za-z0-9-]{10,}/,
+  /^AIza[0-9A-Za-z_-]{20,}/,
+  /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
+]
+
+const SENSITIVE_CLI_FLAG_RE =
+  /^--?(?:api[-_]?key|token|access[-_]?token|secret|password|passwd|auth[-_]?token|bearer|client[-_]?secret)(?:=(.*))?$/i
+
+/** Whether the name of a variable, header or setting says that it holds a key. */
+export function isSensitiveFieldName(name: string): boolean {
+  return SENSITIVE_NAME_RE.test(name.trim())
+}
+
+/** Whether a value looks like a private key, a sign-in header or a known kind of API key. */
+export function looksLikeSecretValue(value: string): boolean {
+  const trimmed = value.trim()
+  return trimmed.length > 0 && SECRET_VALUE_PATTERNS.some((re) => re.test(trimmed))
+}
+
+const isSensitiveParam = (name: string, value: string): boolean =>
+  SENSITIVE_QUERY_KEYS.has(name.toLowerCase()) || looksLikeSecretValue(value)
+
+/** The URL without its user, password and the parameters that hold keys. */
+export function sanitizeUrlSecrets(rawUrl: string): { url: string; stripped: boolean } {
+  const parsed = URL.parse(rawUrl)
+  if (!parsed) return { url: rawUrl, stripped: false }
+  let stripped = false
+  if (parsed.username || parsed.password) {
+    parsed.username = ''
+    parsed.password = ''
+    stripped = true
+  }
+  const left: string[] = []
+  parsed.searchParams.forEach((value, name) => {
+    if (isSensitiveParam(name, value)) left.push(name)
+  })
+  for (const name of left) {
+    parsed.searchParams.delete(name)
+    stripped = true
+  }
+  return { url: parsed.toString(), stripped }
+}
+
+/**
+ * A synced URL with the keys the local one holds. They go to the same host only, and never from
+ * https to http, so a changed address cannot send them elsewhere.
+ */
+export function keepUrlSecrets(incoming: string, local: string | undefined): string {
+  if (local === undefined) return incoming
+  const clean = sanitizeUrlSecrets(local)
+  if (clean.url === incoming) return local
+  const next = URL.parse(incoming)
+  const own = URL.parse(local)
+  if (!clean.stripped || !next || !own || next.hostname !== own.hostname) return incoming
+  if (own.protocol === 'https:' && next.protocol !== 'https:') return incoming
+  next.username = own.username
+  next.password = own.password
+  own.searchParams.forEach((value, name) => {
+    if (isSensitiveParam(name, value)) next.searchParams.append(name, value)
+  })
+  return next.toString()
+}
+
+interface Argument {
+  text: string
+  /** Set for an argument that is left out: what stands before it, the same on every computer. */
+  key?: string
+  bare?: boolean
+  value?: string
+}
+
+/** `emptyToo`: an empty argument is one whose key is missing here, so it stays left out. */
+function splitArgs(args: readonly string[], emptyToo: boolean): Argument[] {
+  const out: Argument[] = []
+  const leave = (before: string, prefix: string, value: string, bare = false): void => {
+    out.push({
+      text: `${prefix}${LEFT_OUT}`,
+      key: before,
+      bare,
+      value: value === LEFT_OUT ? '' : value,
+    })
+  }
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    const flag = SENSITIVE_CLI_FLAG_RE.exec(arg)
+    if (flag && flag[1] !== undefined) {
+      const prefix = arg.slice(0, arg.indexOf('=') + 1)
+      leave(prefix, prefix, flag[1])
+    } else if (flag) {
+      out.push({ text: arg })
+      if (i + 1 < args.length) leave(arg, '', args[++i]!)
+    } else if (looksLikeSecretValue(arg) || arg === LEFT_OUT || (emptyToo && arg === '')) {
+      leave(`after ${out.at(-1)?.text ?? ''}`, '', arg, true)
+    } else {
+      out.push({ text: arg })
+    }
+  }
+  return out
+}
+
+/** A command's arguments with a mark in place of each key. */
+export function sanitizeStdioArgs(
+  args: readonly string[],
+  emptyToo = false,
+): { args: string[]; stripped: boolean } {
+  const split = splitArgs(args, emptyToo)
+  return {
+    args: split.map(({ text }) => text),
+    stripped: split.some(({ key }) => key !== undefined),
+  }
+}
+
+/** Synced arguments with the local keys in place of the marks; one not known here is left empty. */
+function keepArgSecrets(
+  incoming: readonly string[],
+  local: readonly string[],
+): { args: string[]; missing: boolean } {
+  const next = splitArgs(incoming, false)
+  const own = splitArgs(local, false).filter(({ key }) => key !== undefined)
+  const ownBare = own.filter(({ bare }) => bare)
+  const sameBare = next.filter(({ bare }) => bare).length === ownBare.length
+  const used = new Set<Argument>()
+  let bareIndex = 0
+  let missing = false
+  const args = next.map((arg) => {
+    if (arg.key === undefined) return arg.text
+    const nth = arg.bare ? bareIndex++ : -1
+    const match =
+      arg.bare && sameBare
+        ? ownBare[nth]
+        : own.find((entry) => !used.has(entry) && entry.key === arg.key && entry.bare === arg.bare)
+    if (match) used.add(match)
+    const value = match?.value ?? ''
+    if (!value) missing = true
+    return arg.text.slice(0, -LEFT_OUT.length) + value
+  })
+  return { args, missing }
+}
+
+const isInput = (value: McpValue): value is Extract<McpValue, { input: true }> => 'input' in value
+
+/** Whether sync leaves this fixed value out and asks for it instead. */
+export const isLeftOutValue = (value: McpValue): boolean =>
+  !isInput(value) && (isSensitiveFieldName(value.name) || looksLikeSecretValue(value.value))
+
+function keepValueSecrets(incoming: readonly McpValue[], local: readonly McpValue[]): McpValue[] {
+  return incoming.map((value) => {
+    if (!isInput(value) || !value.secret) return value
+    const own = local.find((entry) => entry.name.toLowerCase() === value.name.toLowerCase())
+    if (!own) return value
+    if (isInput(own)) {
+      return own.secret && own.default !== undefined ? { ...value, default: own.default } : value
+    }
+    return isLeftOutValue(own) ? { ...own, name: value.name } : value
+  })
+}
+
+/**
+ * A synced server's spec with the keys of the local one. `missing` says that its address or
+ * arguments still lack a key, which `leftOut` tells for an address.
+ */
+export function keepSpecSecrets(
+  incoming: McpSpec,
+  local: McpSpec | undefined,
+  leftOut: boolean,
+): { spec: McpSpec; missing: boolean } {
+  if (incoming.type === 'http') {
+    const own = local?.type === 'http' ? local : undefined
+    const url = keepUrlSecrets(incoming.url, own?.url)
+    return {
+      spec: { ...incoming, url, headers: keepValueSecrets(incoming.headers, own?.headers ?? []) },
+      missing: leftOut && !sanitizeUrlSecrets(url).stripped,
+    }
+  }
+  const own = local?.type === 'stdio' ? local : undefined
+  const { args, missing } = keepArgSecrets(incoming.args, own?.args ?? [])
+  return {
+    spec: { ...incoming, args, env: keepValueSecrets(incoming.env, own?.env ?? []) },
+    missing,
+  }
+}
+
+/** Whether a synced server still lacks the key its address or arguments hold elsewhere. */
+export function lacksSpecKey(server: Pick<MarketServer, 'spec' | 'keyLeftOut'>): boolean {
+  if (!server.keyLeftOut) return false
+  return server.spec.type === 'http'
+    ? !sanitizeUrlSecrets(server.spec.url).stripped
+    : splitArgs(server.spec.args, true).some(({ value }) => value === '')
+}
+
+/** Uploaded in place of an image, which stays on the computer that has it. */
+export const IMAGE_AVATAR_STAND_IN = { kind: 'preset', preset: 'fox', palette: 'fox' } as const
+
+/** A synced avatar, or the local image it stands for. */
+export function keepOwnAvatar(incoming: BotAvatar, local: BotAvatar): BotAvatar {
+  const standsIn =
+    incoming.kind === 'preset' &&
+    incoming.preset === IMAGE_AVATAR_STAND_IN.preset &&
+    incoming.palette === IMAGE_AVATAR_STAND_IN.palette
+  return local.kind === 'image' && standsIn ? local : incoming
+}
+
+/** Accounts of an agent are this computer's own and never upload. */
+export const isPortableAgent = (id: AgentId): boolean => isDefaultAgent(id) && isHarnessId(id)
+
+/** A synced list of agents with the accounts the local list names. */
+export function keepOwnAgents(
+  incoming: 'all' | readonly AgentId[],
+  local: 'all' | readonly AgentId[] | undefined,
+): 'all' | AgentId[] {
+  if (incoming === 'all') return 'all'
+  const own = Array.isArray(local) ? (local as AgentId[]).filter((id) => !isPortableAgent(id)) : []
+  return [...new Set([...incoming, ...own])]
+}
+
+/** A synced agent, or the account of it that this computer already uses. */
+export function keepOwnAgent(incoming: AgentId, local: AgentId | undefined): AgentId {
+  return local !== undefined && harnessOf(local) === incoming ? local : incoming
+}

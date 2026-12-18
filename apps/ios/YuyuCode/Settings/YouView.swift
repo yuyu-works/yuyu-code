@@ -412,6 +412,10 @@ struct YouView: View {
   }
 
   private func signIn() {
+    if app.isSample {
+      app.leaveSample?(.signIn)
+      return
+    }
     Task {
       if case .signedOut(_, let failed?) = await app.account.signIn(using: webAuthenticationSession) {
         failure = failed

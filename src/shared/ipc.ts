@@ -44,6 +44,7 @@ import type {
   ConfigSyncResolveGateInput,
   ConfigSyncState,
   ConfigSyncTakeoverBotResult,
+  SyncConfirmKind,
 } from './config-sync'
 import type { ControlAgent, ControlOutcome } from './control'
 import type { DebugStatus } from './debug'
@@ -826,6 +827,7 @@ export interface IpcInvokeContract {
   'config-sync:set-require-executable-gate': { args: [enabled: boolean]; result: ConfigSyncState }
   'config-sync:set-backend': { args: [backendId: string]; result: ConfigSyncState }
   'config-sync:sync-now': { args: []; result: ConfigSyncState }
+  'config-sync:confirm': { args: [kind: SyncConfirmKind]; result: ConfigSyncState }
   'config-sync:resolve-gate-items': {
     args: [input: ConfigSyncResolveGateInput]
     result: ConfigSyncState

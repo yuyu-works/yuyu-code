@@ -1201,6 +1201,7 @@
       "details": {
         "title": "Edit {{name}}",
         "description": "What people see in the Marketplace. Its files change only with a new version.",
+        "descriptionLocked": "The name, line and about are reviewed, so they can’t be edited here. Change your files and publish them with “New version…”. The new text replaces this once approved.",
         "name": "Name",
         "line": "One line",
         "about": "About",
@@ -2320,6 +2321,8 @@
       "signInExpired": "Sign-in expired",
       "needsSignIn": "Needs sign-in",
       "signInNote": "Agents can't use {{name}} until you sign in again",
+      "keyMissing": "Key missing",
+      "keyMissingNote": "On another computer its address or start command holds a key, and that key does not sync. Add the server again here with the key to use it.",
       "connError": "Connection error",
       "connErrorNote": "Kettu could not reach this server",
       "toolsChanged_one": "{{count}} tool changed",

@@ -616,9 +616,11 @@ fun MarketListingScreen(
             busy = busy,
             onSave = { name, desc ->
                 showEditSheet = false
-                val change = ListingChange(
-                    name = name.takeIf { it != listing.name },
-                    description = desc.takeIf { it != listing.description },
+                val change = listing.allowed(
+                    ListingChange(
+                        name = name.takeIf { it != listing.name },
+                        description = desc.takeIf { it != listing.description },
+                    ),
                 )
                 if (!change.isEmpty) {
                     busy = true
@@ -927,18 +929,26 @@ private fun ListingEditDetailsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             MarketSheetHeader(title = YuyuStrings.t("Edit details"), onClose = onDismiss)
-            MarketSectionHeader(title = YuyuStrings.t("Name"))
-            MarketTextField(value = nameDraft, onValueChange = { nameDraft = it }, placeholder = listing.name)
-            MarketSectionHeader(title = YuyuStrings.t("Description"))
-            MarketTextField(value = descDraft, onValueChange = { descDraft = it }, placeholder = YuyuStrings.t("One-line summary"))
-            MarketPillButton(
-                text = YuyuStrings.t("Save"),
-                variant = MarketPillButtonVariant.Primary,
-                loading = busy,
-                enabled = !busy && nameDraft.trim().isNotEmpty(),
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { onSave(nameDraft.trim(), descDraft.trim()) },
-            )
+            if (listing.textLocked == true) {
+                Text(
+                    text = YuyuStrings.t("The name, line and about are reviewed, so they can’t be edited here. Change your files and publish them with “New version…”. The new text replaces this once approved."),
+                    style = YuyuType.facts,
+                    color = Palette.colors.ink3,
+                )
+            } else {
+                MarketSectionHeader(title = YuyuStrings.t("Name"))
+                MarketTextField(value = nameDraft, onValueChange = { nameDraft = it }, placeholder = listing.name)
+                MarketSectionHeader(title = YuyuStrings.t("Description"))
+                MarketTextField(value = descDraft, onValueChange = { descDraft = it }, placeholder = YuyuStrings.t("One-line summary"))
+                MarketPillButton(
+                    text = YuyuStrings.t("Save"),
+                    variant = MarketPillButtonVariant.Primary,
+                    loading = busy,
+                    enabled = !busy && nameDraft.trim().isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onSave(nameDraft.trim(), descDraft.trim()) },
+                )
+            }
         }
     }
 }
