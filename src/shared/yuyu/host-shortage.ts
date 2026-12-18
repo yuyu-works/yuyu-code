@@ -121,3 +121,40 @@ export interface ShortageStopResult {
    */
   outcome: 'stopped' | 'asked' | 'gone' | 'refused' | 'failed'
 }
+
+export type ShortageResource = 'memory' | 'disk'
+
+/** What is left to show once what the user sent away is taken out; null when nothing is. */
+export function undismissed(
+  shortage: HostShortage | undefined,
+  dismissed: readonly ShortageResource[] = [],
+): HostShortage | null {
+  if (!shortage) return null
+  const { memory, disk, ...rest } = shortage
+  const shown: HostShortage = {
+    ...rest,
+    ...(memory && !dismissed.includes('memory') ? { memory } : {}),
+    ...(disk && !dismissed.includes('disk') ? { disk } : {}),
+  }
+  return shown.memory || shown.disk ? shown : null
+}
+
+/** What stays sent away: a resource with room again may show the next time it runs short. */
+export function stillDismissed(
+  shortage: HostShortage | null,
+  dismissed: readonly ShortageResource[] = [],
+): ShortageResource[] {
+  return dismissed.filter((resource) => shortage?.[resource])
+}
+
+/** A host's answer to `host.shortage.watch`; an older one has no such request and is never short. */
+export async function shortageAnswer(
+  answer: Promise<HostShortageState>,
+): Promise<HostShortage | null> {
+  try {
+    return (await answer).shortage
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'unknown_method') return null
+    throw error
+  }
+}

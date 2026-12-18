@@ -1,0 +1,208 @@
+import { describe, expect, it } from 'vitest'
+import type { ServingProcess } from '../agents'
+import { groupProcesses, shellUse, type GroupContext, type ProcessGroup } from './groups'
+import type { UsageRow } from './usage'
+
+const APP = '/Applications/Yuyu Code.app/Contents'
+const CHROME = '/Applications/Google Chrome.app/Contents'
+
+const row = (
+  pid: number,
+  ppid: number,
+  command: string,
+  more: Partial<UsageRow> = {},
+): UsageRow => {
+  const argv = command.split(' ')
+  return {
+    pid,
+    ppid,
+    pgid: pid,
+    startedAt: 1_000_000 + pid * 10,
+    own: true,
+    memory: 100,
+    written: null,
+    exe: argv[0]!.startsWith('/') ? argv[0]! : `/usr/local/bin/${argv[0]}`,
+    argv,
+    system: false,
+    ...more,
+  }
+}
+
+const MAIN = row(100, 1, 'main', { exe: `${APP}/MacOS/Yuyu Code`, argv: ['Yuyu Code'] })
+const HOST = row(101, 100, 'host', { exe: `${APP}/Frameworks/Helper`, argv: ['Yuyu Code Helper'] })
+const LAUNCHD = row(1, 0, '/sbin/launchd', { own: false, system: true })
+
+const agentOf = (from: UsageRow, name = 'Claude Code'): ServingProcess => ({
+  agentId: 'claude-code',
+  pid: from.pid,
+  startedAt: from.startedAt,
+  name,
+  served: null,
+})
+
+function group(rows: UsageRow[], context: Partial<GroupContext> = {}): ProcessGroup[] {
+  return groupProcesses([LAUNCHD, MAIN, HOST, ...rows], {
+    platform: 'darwin',
+    self: HOST.pid,
+    parent: MAIN.pid,
+    appName: 'Yuyu Code',
+    agents: [],
+    ...context,
+  })
+}
+
+const holding = (groups: ProcessGroup[], pid: number): ProcessGroup | undefined =>
+  groups.find((item) => item.members.some((member) => member.pid === pid))
+
+const pidsOf = (found: ProcessGroup | undefined): number[] | undefined =>
+  found?.members.map(({ pid }) => pid).sort((a, b) => a - b)
+
+describe('rows of the notice', () => {
+  it('counts an app’s helpers with it, those macOS started for it too', () => {
+    const groups = group([
+      row(200, 1, 'chrome', { exe: `${CHROME}/MacOS/Google Chrome` }),
+      row(201, 200, 'helper', { exe: `${CHROME}/Frameworks/Tab.app/Contents/MacOS/Tab` }),
+      row(202, 1, 'crashpad', { exe: `${CHROME}/Frameworks/crashpad` }),
+      row(203, 1, '/System/Library/Frameworks/WebKit.framework/WebContent', {
+        system: true,
+        responsible: 200,
+      }),
+    ])
+    const chrome = holding(groups, 200)
+    expect(pidsOf(chrome)).toEqual([200, 201, 202, 203])
+    expect(chrome).toMatchObject({
+      kind: 'app',
+      name: 'Google Chrome',
+      stop: 'confirm',
+      bundle: '/Applications/Google Chrome.app',
+    })
+    // Only the app itself is asked to quit.
+    expect(chrome?.roots.map(({ pid }) => pid)).toEqual([200])
+  })
+
+  it('tells an agent from each command it runs', () => {
+    const agent = row(300, HOST.pid, 'claude')
+    const groups = group(
+      [
+        agent,
+        row(301, 300, 'zsh -c pnpm_dev'),
+        row(302, 301, 'node vite.js'),
+        row(303, 300, 'npx some-mcp-server'),
+        row(304, 303, 'sh -c some-mcp-server'),
+      ],
+      { agents: [agentOf(agent)] },
+    )
+    expect(holding(groups, 300)).toMatchObject({ kind: 'agent', name: 'Claude Code', stop: 'now' })
+    // Its MCP servers go with the agent.
+    expect(pidsOf(holding(groups, 300))).toEqual([300, 303, 304])
+    expect(holding(groups, 301)).toMatchObject({ kind: 'command', stop: 'now' })
+    expect(pidsOf(holding(groups, 301))).toEqual([301, 302])
+    expect(holding(groups, 301)?.agent?.pid).toBe(300)
+  })
+
+  it('stops a command of the app’s terminal at once, and one of another terminal after a question', () => {
+    const terminal = '/Applications/iTerm.app/Contents/MacOS/iTerm2'
+    const groups = group([
+      row(400, MAIN.pid, 'zsh', { argv: ['-zsh'] }),
+      row(401, 400, 'cargo build'),
+      row(410, 1, terminal),
+      row(411, 410, 'zsh', { argv: ['-zsh'] }),
+      row(412, 411, 'cargo build'),
+    ])
+    expect(holding(groups, 401)).toMatchObject({
+      kind: 'command',
+      name: 'cargo build',
+      stop: 'now',
+    })
+    expect(holding(groups, 412)).toMatchObject({ kind: 'command', stop: 'confirm' })
+  })
+
+  it('never offers to stop the app, its host or whatever it was started from', () => {
+    const groups = group(
+      [row(90, 1, 'zsh', { argv: ['-zsh'] }), row(91, 90, 'node pnpm dev', { startedAt: 1 })].map(
+        (item) => ({ ...item, startedAt: 500_000 + item.pid }),
+      ),
+    )
+    expect(holding(groups, MAIN.pid)).toMatchObject({ kind: 'self', stop: null })
+    expect(pidsOf(holding(groups, HOST.pid))).toEqual([MAIN.pid, HOST.pid])
+
+    const started = groupProcesses(
+      [
+        LAUNCHD,
+        row(90, 1, 'zsh', { argv: ['-zsh'] }),
+        row(91, 90, 'node pnpm dev'),
+        row(95, 91, 'electron'),
+        row(96, 95, 'electron --type=utility'),
+      ],
+      { platform: 'darwin', self: 96, parent: 95, appName: 'Yuyu Code', agents: [] },
+    )
+    expect(started.filter(({ stop }) => stop !== null)).toEqual([])
+  })
+
+  it('never offers to stop a shell at its prompt, or what holds the shells', () => {
+    const groups = group([
+      row(500, MAIN.pid, 'zsh', { argv: ['-zsh'] }),
+      row(501, 1, 'tmux new'),
+      row(502, 501, 'fish'),
+    ])
+    for (const pid of [500, 501, 502]) {
+      expect(holding(groups, pid)).toMatchObject({ kind: 'shell', stop: null })
+    }
+  })
+
+  it('never offers to stop a part of the system', () => {
+    const groups = group([
+      row(600, 1, '/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder', {
+        system: true,
+      }),
+    ])
+    expect(holding(groups, 600)).toMatchObject({ kind: 'system', stop: null })
+  })
+
+  it('lists no process of another user, or one whose user is not known', () => {
+    const groups = group([
+      row(700, 1, 'postgres', { own: false }),
+      row(701, 1, 'mystery', { own: null }),
+    ])
+    expect(holding(groups, 700)).toBeUndefined()
+    expect(holding(groups, 701)).toBeUndefined()
+  })
+
+  it('keeps two unrelated programs of one runtime apart', () => {
+    const groups = group([row(800, 1, 'node a.js'), row(801, 1, 'node b.js')], {
+      platform: 'linux',
+    })
+    expect(holding(groups, 800)).not.toBe(holding(groups, 801))
+  })
+
+  it('does not take a process that got the pid of a parent for that parent', () => {
+    const agent = row(900, HOST.pid, 'claude', { startedAt: 9_000_000 })
+    const groups = group([agent, row(901, 900, 'cargo build', { startedAt: 1_000_000 })], {
+      agents: [agentOf(agent)],
+    })
+    expect(pidsOf(holding(groups, 900))).toEqual([900])
+    expect(holding(groups, 901)).toMatchObject({ kind: 'command', stop: 'confirm' })
+  })
+
+  it('survives pids that name each other as parents', () => {
+    const at = { startedAt: 1_000_000 }
+    const groups = group([row(910, 911, 'a', at), row(911, 910, 'b', at)])
+    expect(groups.filter(({ stop }) => stop === 'now')).toEqual([])
+  })
+})
+
+describe('what a shell does', () => {
+  it('tells a prompt from a command', () => {
+    const prompt = [['-zsh'], ['bash', '--rcfile', '/tmp/rc', '-i'], ['fish', '-l'], ['cmd.exe']]
+    const command = [
+      ['bash', '-lc', 'x'],
+      ['sh', 'run.sh'],
+      ['cmd.exe', '/d', '/c', 'x'],
+    ]
+    for (const argv of prompt) expect(shellUse(argv), argv.join(' ')).toBe('prompt')
+    for (const argv of command) expect(shellUse(argv), argv.join(' ')).toBe('command')
+    expect(shellUse(['powershell.exe', '-NoProfile', '-Command', 'x'])).toBe('command')
+    expect(shellUse(['pwsh', '-NoExit', '-Command', 'x'])).toBe('prompt')
+    expect(shellUse(['node', '-c'])).toBeNull()
+  })
+})

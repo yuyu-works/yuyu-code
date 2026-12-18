@@ -6,10 +6,14 @@ import { useEffect, useId } from 'react'
 import { create } from 'zustand'
 import {
   SHORTAGE_LEASE_MS,
+  shortageAnswer,
+  stillDismissed,
+  undismissed,
   type HostShortage,
   type HostShortageState,
+  type ShortageResource,
 } from '@shared/yuyu/host-shortage'
-import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
+import { errorMessage, hostAt } from '@renderer/lib/host'
 
 /** A host's key in the store: its id, or '' for this computer. */
 const keyOf = (hostId: string | null): string => hostId ?? ''
@@ -17,12 +21,10 @@ const keyOf = (hostId: string | null): string => hostId ?? ''
 /** A watch is renewed this long before its lease would run out. */
 const RENEW_MS = SHORTAGE_LEASE_MS - 30_000
 
-type Resource = 'memory' | 'disk'
-
 interface HostShortageStore {
   short: Record<string, HostShortage>
   /** What the user sent away, by host. */
-  dismissed: Record<string, readonly Resource[]>
+  dismissed: Record<string, readonly ShortageResource[]>
   /** The places that could show a host's notice, the first of which does. */
   seats: Record<string, readonly string[]>
 }
@@ -51,37 +53,20 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   return rest
 }
 
-/** What is left of a shortage once what the user dismissed is taken out. */
-function visible(
-  shortage: HostShortage | undefined,
-  dismissed: readonly Resource[] | undefined,
-): HostShortage | null {
-  if (!shortage) return null
-  if (!dismissed?.length) return shortage
-  const { memory, disk, ...rest } = shortage
-  const left = {
-    ...rest,
-    ...(memory && !dismissed.includes('memory') ? { memory } : {}),
-    ...(disk && !dismissed.includes('disk') ? { disk } : {}),
-  }
-  return left.memory || left.disk ? left : null
-}
-
 function ask(key: string): void {
   const watch = watches.get(key)
   // A hidden window shows no notice: its watch runs out, and the host stops reading.
   if (!watch || document.visibilityState === 'hidden') return
   const { short, dismissed } = useHostShortageStore.getState()
-  const list = !short[key] || visible(short[key], dismissed[key]) !== null
+  const list = !short[key] || undismissed(short[key], dismissed[key]) !== null
   watch.list = list
-  hostAt(watch.hostId, 'host.shortage.watch', { list }).then(
-    ({ shortage }) => {
+  shortageAnswer(hostAt(watch.hostId, 'host.shortage.watch', { list })).then(
+    (shortage) => {
       warned.delete(key)
       if (watches.get(key) === watch) receive(key, shortage)
     },
     (error: unknown) => {
-      // An older host has no such request, and shows nothing.
-      if (errorCode(error) === 'unknown_method' || warned.has(key)) return
+      if (warned.has(key)) return
       warned.add(key)
       console.warn(`Could not ask a host about its memory and disk: ${errorMessage(error)}`)
     },
@@ -90,7 +75,7 @@ function ask(key: string): void {
 
 function receive(key: string, shortage: HostShortage | null): void {
   useHostShortageStore.setState((state) => {
-    const kept = (state.dismissed[key] ?? []).filter((resource) => shortage?.[resource])
+    const kept = stillDismissed(shortage, state.dismissed[key])
     return {
       short: shortage ? { ...state.short, [key]: shortage } : without(state.short, key),
       dismissed: kept.length ? { ...state.dismissed, [key]: kept } : without(state.dismissed, key),
@@ -104,7 +89,7 @@ function relist(key: string): void {
   const watch = watches.get(key)
   const { short, dismissed } = useHostShortageStore.getState()
   if (!watch || !short[key]) return
-  if (watch.list !== (visible(short[key], dismissed[key]) !== null)) ask(key)
+  if (watch.list !== (undismissed(short[key], dismissed[key]) !== null)) ask(key)
 }
 
 if (typeof document !== 'undefined') {
@@ -182,5 +167,5 @@ export function useShortage(hostId: string | null): HostShortage | null {
   const mine = useHostShortageStore((state) => state.seats[key]?.[0] === seat)
   const shortage = useHostShortageStore((state) => state.short[key])
   const dismissed = useHostShortageStore((state) => state.dismissed[key])
-  return mine ? visible(shortage, dismissed) : null
+  return mine ? undismissed(shortage, dismissed) : null
 }

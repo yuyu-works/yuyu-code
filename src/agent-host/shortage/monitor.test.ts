@@ -1,0 +1,153 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { HostEvent } from '@shared/agent-host'
+import { SHORTAGE_LEASE_MS, type ShortageProcess } from '@shared/yuyu/host-shortage'
+import { CALM_READ_MS, Gauge, RELIEF_MS, ShortageMonitor, type ShortageFigures } from './monitor'
+
+const GB = 1e9
+
+const figures = (free: number, pressure = 1): ShortageFigures => ({
+  memory: { state: 'fine', pressure, available: 2 * GB, total: 16 * GB },
+  disk: { name: 'Data', free: free * GB, total: 500 * GB },
+})
+
+const ROW: ShortageProcess = {
+  id: '10-1',
+  kind: 'command',
+  name: 'pnpm dev',
+  memory: GB,
+  count: 3,
+  stop: 'now',
+}
+
+describe('a gauge around its limit', () => {
+  it('needs two short readings apart, so a spike is nothing', () => {
+    const gauge = new Gauge()
+    gauge.read('short', 0)
+    expect(gauge.short).toBe(false)
+    gauge.read('room', 5_000)
+    gauge.read('short', 10_000)
+    expect(gauge.short).toBe(false)
+    gauge.read('short', 15_000)
+    expect(gauge.short).toBe(true)
+  })
+
+  it('stays short until there was room for a while without a break', () => {
+    const gauge = new Gauge()
+    gauge.read('short', 0)
+    gauge.read('short', 10_000)
+    for (let at = 20_000; at < 200_000; at += 10_000) {
+      gauge.read(at % 40_000 === 0 ? 'between' : 'room', at)
+      expect(gauge.short).toBe(true)
+    }
+    gauge.read('between', 195_000)
+    for (let at = 200_000; at < 260_000; at += 10_000) gauge.read('room', at)
+    expect(gauge.short).toBe(true)
+    gauge.read('room', 260_000)
+    expect(gauge.short).toBe(false)
+  })
+
+  it('keeps what it knew over a reading that failed', () => {
+    const gauge = new Gauge()
+    gauge.read('short', 0)
+    gauge.read('short', 10_000)
+    for (let at = 20_000; at < 200_000; at += 10_000) gauge.read('unknown', at)
+    expect(gauge.short).toBe(true)
+  })
+})
+
+describe('the shortage monitor', () => {
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+
+  function setup(first: ShortageFigures) {
+    const state = { figures: first }
+    const read = vi.fn(async () => state.figures)
+    const list = vi.fn(async () => [ROW])
+    const stop = vi.fn(async () => ({ outcome: 'stopped' as const }))
+    const sent: { ports: string[]; event: HostEvent }[] = []
+    const monitor = new ShortageMonitor({
+      read,
+      list,
+      stop,
+      listMs: 20_000,
+      send: (ports, event) => void sent.push({ ports, event }),
+      log: () => {},
+    })
+    return { state, read, list, stop, sent, monitor }
+  }
+
+  it('reads nothing until a client watches, and lists no process while there is room', async () => {
+    const { read, list, sent, monitor } = setup(figures(100))
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(read).not.toHaveBeenCalled()
+
+    expect(await monitor.watch('a', true)).toEqual({ shortage: null })
+    await vi.advanceTimersByTimeAsync(CALM_READ_MS * 2)
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(list).not.toHaveBeenCalled()
+    expect(sent).toEqual([])
+    monitor.stop()
+  })
+
+  it('says what is short and who uses it, then that there is room again', async () => {
+    const { state, sent, monitor } = setup(figures(4))
+    expect(await monitor.watch('a', true)).toEqual({ shortage: null })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(sent.at(-1)).toEqual({
+      ports: ['a'],
+      event: {
+        type: 'host.shortage',
+        shortage: { disk: { name: 'Data', free: 4 * GB, total: 500 * GB }, processes: [ROW] },
+      },
+    })
+
+    state.figures = figures(50)
+    await vi.advanceTimersByTimeAsync(RELIEF_MS)
+    expect(monitor.state().shortage).not.toBeNull()
+    await monitor.watch('a', true)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(sent.at(-1)?.event).toEqual({ type: 'host.shortage', shortage: null })
+    monitor.stop()
+  })
+
+  it('lists nothing for clients that sent the notice away', async () => {
+    const { list, sent, monitor } = setup(figures(100, 2))
+    await monitor.watch('a', false)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sent.length).toBeGreaterThan(0)
+    expect(list).not.toHaveBeenCalled()
+    await monitor.watch('a', true)
+    expect(list).toHaveBeenCalledTimes(1)
+    monitor.stop()
+  })
+
+  it('stops reading once the last watch ran out', async () => {
+    const { read, monitor } = setup(figures(100))
+    await monitor.watch('a', true)
+    await vi.advanceTimersByTimeAsync(SHORTAGE_LEASE_MS)
+    const before = read.mock.calls.length
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(read.mock.calls.length).toBe(before)
+    monitor.stop()
+  })
+
+  it('tells a list that failed apart from one with nothing in it', async () => {
+    const { list, monitor } = setup(figures(100, 2))
+    list.mockRejectedValue(new Error('ps timed out'))
+    await monitor.watch('a', true)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(monitor.state().shortage).toMatchObject({ processes: null, unlisted: true })
+    monitor.stop()
+  })
+
+  it('lists again at once after a row stopped', async () => {
+    const { list, stop, monitor } = setup(figures(100, 2))
+    await monitor.watch('a', true)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(await monitor.stopProcess('10-1', false)).toEqual({ outcome: 'stopped' })
+    expect(stop).toHaveBeenCalledWith('10-1', false)
+    expect(list).toHaveBeenCalledTimes(2)
+    monitor.stop()
+  })
+})
