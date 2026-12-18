@@ -1,7 +1,7 @@
 // 配置 E2EE 云同步渲染层状态 Store，以及设置页三态推导、格式化与三大原生弹窗交互纯函数。
 
 import { create } from 'zustand'
-import { syncErrorCodeOf } from '@shared/config-sync'
+import { isReceivingSyncKey, needsSyncKey, syncErrorCodeOf } from '@shared/config-sync'
 import type {
   ConfigSyncBotTakeoverFallback,
   ConfigSyncConflictItem,
@@ -22,6 +22,7 @@ export {
   isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
   listInstalledPluginBackends,
+  needsSyncKey,
   OFFICIAL_SYNC_BACKEND_ID,
   OWN_RELAY_SYNC_BACKEND_ID,
   parseOwnRelaySyncBackendId,
@@ -134,11 +135,6 @@ export function isHighRiskPermission(permission: string): boolean {
     normalized.includes('computer') ||
     normalized.includes('network')
   )
-}
-
-/** Whether this computer holds no key that opens the vault, be it none or another vault's. */
-export function needsSyncKey(state: ConfigSyncState | null): boolean {
-  return !state?.keyInitialized || state.status === 'locked'
 }
 
 /** 决定主密钥弹窗应展示的面板模式。 */
@@ -406,10 +402,7 @@ export const useSyncDialogStore = create<SyncDialogStore>()((set) => ({
   openKey: (mode, vaultHasKey = false) =>
     set(({ dialog }) => {
       const { state } = useConfigSyncStore.getState()
-      const receiving =
-        (dialog?.kind === 'key' && dialog.receiving) ||
-        needsSyncKey(state) ||
-        (state?.handoff?.direction === 'outgoing' && state.handoff.status === 'pending')
+      const receiving = (dialog?.kind === 'key' && dialog.receiving) || isReceivingSyncKey(state)
       return { dialog: { kind: 'key', mode, vaultHasKey, receiving } }
     }),
   openAccount: (resume) => set({ dialog: { kind: 'account', resume } }),

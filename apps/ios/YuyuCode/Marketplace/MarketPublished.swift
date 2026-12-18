@@ -9,7 +9,19 @@ enum PublishLimits {
   static let name = 80
   static let line = 120
   static let about = 4000
-  static let handle = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
+}
+
+extension PublisherName.Problem {
+  var text: String {
+    switch self {
+    case .invalid:
+      String(
+        localized:
+          "A publisher name is 1 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit."
+      )
+    case .digits: String(localized: "A publisher name can't be only digits and hyphens.")
+    }
+  }
 }
 
 extension MarketPublishEntry.Visibility {
@@ -404,6 +416,8 @@ private struct MineRow: View {
         Text("In review")
       }
       .foregroundStyle(Palette.warning)
+    } else if listing.isWithdrawn {
+      Text("Withdrawn").foregroundStyle(Palette.ink3)
     } else if listing.visibility == .onlyMe {
       HStack(spacing: 4) {
         Image(icon: .lock).font(Typography.icon(12))
@@ -793,9 +807,12 @@ struct ProfileSheet: View {
   @State private var failure: String?
   @Environment(\.dismiss) private var dismiss
 
-  private var valid: Bool {
-    (try? PublishLimits.handle.wholeMatch(in: handle.trimmingCharacters(in: .whitespaces))) != nil
+  private var problem: PublisherName.Problem? {
+    PublisherName.problem(handle.trimmingCharacters(in: .whitespaces))
   }
+
+  /// What went wrong, with a name of digits alone told before it is sent.
+  private var warning: String? { failure ?? (problem == .digits && handle != current ? problem?.text : nil) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -818,12 +835,12 @@ struct ProfileSheet: View {
         .frame(minHeight: 46)
       }
       Text(
-        failure
+        warning
           ?? String(
             localized:
               "1 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit.")
       )
-      .font(.footnote).foregroundStyle(failure == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Palette.dangerStrong))
+      .font(.footnote).foregroundStyle(warning == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Palette.dangerStrong))
       .fixedSize(horizontal: false, vertical: true)
       .padding(.top, 8)
       SheetButton(title: Text("Save"), busy: busy) {
@@ -838,7 +855,7 @@ struct ProfileSheet: View {
           }
         }
       }
-      .disabled(!valid || handle == current)
+      .disabled(problem != nil || handle == current)
     }
     .onAppear { handle = current }
   }
@@ -1271,6 +1288,8 @@ struct MineListingPage: View {
         (String(localized: "In review"), .warn)
       } else if listing.current == nil, listing.versions.contains(where: { $0.status == .refused }) {
         (String(localized: "Not approved"), .bad)
+      } else if listing.isWithdrawn {
+        (String(localized: "Withdrawn"), .neutral)
       } else {
         switch listing.visibility {
         case .everyone: (listing.visibility.stateTitle, .ok)
