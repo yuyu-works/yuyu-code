@@ -763,6 +763,30 @@ describe('dsh static model provider temporary --patch', () => {
     expect(unsupported.yaml).not.toContain('reasoningEffort:')
   })
 
+  it('has dsh send empty thinking for a DeepSeek reply without it, on the chat protocol alone', () => {
+    const compats = (api: 'openai-completions' | 'anthropic-messages') => {
+      const { yaml } = providerPatch({
+        providerKey: 'kettu_relay',
+        displayName: 'Relay',
+        api,
+        baseUrl: 'https://relay.example/v1',
+        model: 'deepseek-v4-pro',
+        authKind: 'bearer',
+        apiKey: 'sk-secret',
+        models: ['deepseek-v4-pro', 'vendor/deepseek-flash', 'deepseek-r1', 'gpt-6.2-sol'].map(
+          (id) => ({ id, name: id, input: ['text'], reasoningEfforts: ['low', 'high'] }),
+        ),
+      })
+      const [row] = parseDocument(yaml).toJS() as [
+        { config: { providers: Record<string, { models: { compat?: unknown }[] }> } },
+      ]
+      return row.config.providers.kettu_relay!.models.map((model) => model.compat)
+    }
+    const filled = { requiresReasoningContentOnAssistantMessages: true }
+    expect(compats('openai-completions')).toEqual([filled, filled, undefined, undefined])
+    expect(compats('anthropic-messages')).toEqual([undefined, undefined, undefined, undefined])
+  })
+
   it('exposes, passes, and switches reasoningEffort across turns for custom provider sessions', async () => {
     const procs: ReturnType<typeof fakeDsh>[] = []
     const patchContents: string[] = []

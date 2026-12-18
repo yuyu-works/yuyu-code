@@ -9,6 +9,7 @@
       "keywords": "sponsored sponsor partner partners promoted ad ads hide preset catalog yuyu",
       "linkHidden": "Sponsored providers are turned off in Settings › Model providers. Turn on “Show sponsored providers” to add this one."
     },
+    "signInOptional": "Running on your model API. Signing in is optional",
     "readyFor": "Added. {{agents}} can use it now."
   },
   "turnFailure": {

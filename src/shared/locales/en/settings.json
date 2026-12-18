@@ -5349,7 +5349,7 @@
       "modelMetaEditTitle": "Edit {{id}}",
       "modelMetaDesc": "Set context length and optional pricing per million tokens for usage estimates.",
       "modelIdLabel": "Model ID",
-      "modelIdPlaceholder": "deepseek-chat",
+      "modelIdPlaceholder": "deepseek-flash",
       "contextLengthLabel": "Context length",
       "contextCustomPlaceholder": "e.g. 128000",
       "reasoningLabel": "Reasoning model",
