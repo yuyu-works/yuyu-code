@@ -19,6 +19,16 @@ _One session on every screen. The iPhone and iPad app has no release yet. You ca
 
 _The walkthrough and screenshots use a sample project and simulated sessions._
 
+## Install
+
+On a Mac with [Homebrew](https://brew.sh/), run this command. The app updates itself afterwards.
+
+```sh
+brew install --cask yuyu-works/tap/yuyu-code
+```
+
+Installers for macOS, Windows, Linux and Android are on the [download page](https://code.anzhiyu.com/en/download/).
+
 ## Inside the workbench
 
 ### Run multiple sessions in one window
