@@ -59,7 +59,6 @@ import { useApply } from './use-apply'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { useGitHubOnly } from './use-github-only'
 import { appName } from '@renderer/lib/yuyu-name'
-import { YuyuBasedOn } from './yuyu-based-on'
 
 const SOURCE_URL = REPOSITORY_URL
 const NEW_ISSUE_URL = `${SOURCE_URL}/issues/new/choose`
@@ -110,7 +109,6 @@ export function AboutHero({ info }: { info: AppInfo | null }) {
           ) : (
             <Skel width={176} className="mt-1" />
           )}
-          <YuyuBasedOn />
         </span>
         <span data-setting-row="github" className="k-row">
           <FlashMark id="github" />

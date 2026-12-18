@@ -12,6 +12,12 @@ directories:
 extraResources:
   - from: out/third-party-notices.txt
     to: third-party-notices.txt
+  # yuyu: the license, and the notice of what we modified and since when (AGPL section 5), which
+  # the interface doesn't show.
+  - from: LICENSE
+    to: LICENSE.txt
+  - from: LICENSE-EXCEPTION
+    to: LICENSE-EXCEPTION.txt
   # The tray's images, read from the file system by src/main/tray.ts.
   - from: resources/tray
     to: tray
