@@ -32,6 +32,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
 import { stepTime } from './plan-times'
 import { familyMemberStatus, type FamilyMemberStatus } from './session-family-model'
+import { awaitsAnswer } from './turn-phase' // yuyu: what the waiting step waits for
 import {
   useSessionPlanState,
   type SessionPlanState,
@@ -87,6 +88,13 @@ function subagentElapsedMs(
     return child.updatedAt - child.createdAt
   }
   return null
+}
+
+// yuyu: says whether the waiting step needs an approval or an answer
+function useWaitingText(sessionId: string): string {
+  const { t } = useTranslation('yuyu')
+  const asked = useThreadsStore((s) => awaitsAnswer(s.replicas[sessionId]?.state))
+  return t(asked ? 'steps.question' : 'steps.approval')
 }
 
 /**
@@ -146,6 +154,7 @@ export function PlanChipPopoverContent({
   const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
   const parentAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
   const { items, plan, tone } = state
+  const waitingText = useWaitingText(sessionId) // yuyu
 
   const hasExplicitLinks = useMemo(
     () => items.some((item) => (item.sessionIds?.length ?? 0) > 0),
@@ -224,6 +233,7 @@ export function PlanChipPopoverContent({
       stepSessions={stepSessions}
       parentAgentId={parentAgentId}
       tone={tone}
+      waitingText={waitingText}
       open={open}
       flat
       onOpenSubagent={(child) => {
@@ -252,6 +262,7 @@ function Chip({
   // Desktop keeps hover previews (plus instant click-to-open); touch devices and web phone use click-only Popover.
   const tapToOpen = noHover || (isWeb && phone)
   const [open, setOpen] = useState(false)
+  const waitingText = useWaitingText(sessionId) // yuyu
 
   const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
   const parentAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
@@ -336,9 +347,11 @@ function Chip({
   // The count is what is done, as the popover's header counts it.
   const done = items.filter((item) => item.status === 'completed').length
   const text = doing >= 0 || next >= 0 ? items[index]!.content : null
-  const label = text
+  const stepLabel = text
     ? t('planChip.label', { step, total, content: text })
     : t('planChip.labelDone', { total })
+  // yuyu: the ring shows the wait by its color alone
+  const label = tone === 'waiting' ? `${stepLabel} (${waitingText})` : stepLabel
 
   const triggerBody = (
     <>
@@ -378,6 +391,7 @@ function Chip({
       stepSessions={stepSessions}
       parentAgentId={parentAgentId}
       tone={tone}
+      waitingText={waitingText}
       open={open}
       onOpenSubagent={handleOpenSubagent}
     />
@@ -449,6 +463,7 @@ export function PlanPopoverBody({
   stepSessions,
   parentAgentId,
   tone,
+  waitingText,
   open,
   flat = false,
   onOpenSubagent,
@@ -458,6 +473,8 @@ export function PlanPopoverBody({
   stepSessions: readonly (readonly SessionSummary[])[]
   parentAgentId: SessionSummary['agentId'] | null
   tone: Tone
+  /** yuyu: what the waiting step shows at its end. */
+  waitingText: string
   open: boolean
   /** Drops the trail's own card when another panel already frames it. */
   flat?: boolean
@@ -571,7 +588,7 @@ export function PlanPopoverBody({
         labels={{
           title: t('planChip.title'),
           running: t('planChip.trail.running'),
-          waiting: t('planChip.trail.waiting'),
+          waiting: waitingText, // yuyu
           failed: t('planChip.trail.failed'),
           done: t('planChip.trail.done'),
           pending: t('planChip.trail.pending'),
