@@ -1028,6 +1028,51 @@ private struct MoveSetup: Sendable {
     await t.channel.stop()
   }
 
+  /// A host on the Kettu relay and on one its owner runs, which is `mode`, connected through the first.
+  private func onTwoRelays(_ mode: FakeRelays.Mode) async throws -> (RelaySetup, RemoteChannel, Recorder) {
+    let setup = await RelaySetup()
+    let both = HostRelay(
+      id: setup.hostRelay.id, urls: [mainRelay], own: OwnRelayEndpoint(url: ownRelay, pin: ownPin))
+    await setup.base.host.useRelay(both)
+    await setup.base.host.speak(3)
+    setup.relays.latency.withLock { $0 = .milliseconds(100) }
+    setup.relays.own(ownRelay)
+    setup.relays.set(.down, for: ownRelay)
+    var known = setup.base.known
+    known.relay = both
+    let channel = setup.channel(known: known)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches == [MoveSetup.relayed])
+    setup.relays.set(mode, for: ownRelay)
+    return (setup, channel, recorder)
+  }
+
+  @Test func movesToARelayPickedWhileItComparesItsPaths() async throws {
+    // Nobody answers on the other relay, which keeps the comparison open as long as one may take.
+    let (setup, channel, recorder) = try await onTwoRelays(.silent)
+    let opened = setup.relays.opened.count
+    let comparing = Task { await channel.comparePaths() }
+    try await waitFor { setup.relays.opened.count > opened }
+    setup.relays.set(.up, for: ownRelay)
+    await channel.setRelayRoutePreference(.own)
+    try await recorder.until { $0.reaches.last == .relay(origin: ownRelay, region: nil, own: true) }
+    await comparing.value
+    await channel.stop()
+  }
+
+  @Test func movesToARelayPickedWhileItMoves() async throws {
+    let (setup, channel, recorder) = try await onTwoRelays(.up)
+    await channel.setRelayRoutePreference(.own)
+    // The host read the move's hello, and its welcome is on the way.
+    try await waitFor { await setup.base.host.hellos.count == 2 }
+    await channel.setRelayRoutePreference(.official)
+    try await recorder.until { $0.reaches.count == 3 }
+    #expect(recorder.reaches.last == MoveSetup.relayed)
+    #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
+  }
+
   @Test func pingsAndComparesOnANetworkChange() async throws {
     let t = try await MoveSetup.onTheRelay()
     t.direct(true)
