@@ -158,6 +158,7 @@ import {
 } from '@shared/remote/protocol'
 import { AsideConnection } from '@shared/remote/standby'
 import { BYTES_FEATURE } from '@shared/remote/streams'
+import type { RemoteTransferRoute } from '@shared/remote/transfers'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { LogFn } from '../agent-host/storage'
 import { compareVersions } from '../agent-host/versions'
@@ -2506,19 +2507,7 @@ class HostLink {
     }
     if ('peer' in via) return { state: 'online', peer: true, ...allowed }
     if (!('relay' in via)) return { state: 'online', address: via.address, ...allowed }
-    const own = via.own !== undefined ? via.own : this.client.ownRelayUrl(via.relay)
-    if (own) {
-      return { state: 'online', relay: via.relay, own: true, ...allowed }
-    }
-    const region = this.client.options.relay?.regions?.regionName?.(via.relay) ?? null
-    const regionNames = this.client.options.relay?.regions?.regionNames?.(via.relay) ?? null
-    return {
-      state: 'online',
-      relay: via.relay,
-      ...(region ? { region } : {}),
-      ...(regionNames ? { regionNames } : {}),
-      ...allowed,
-    }
+    return { ...this.client.relayedConnection(via), ...allowed }
   }
 }
 
@@ -5847,6 +5836,17 @@ export class HostClient {
     })
   }
 
+  /**
+   * Has a connection through a relay ready for streams to `target` that ask for `relayOnly`, while
+   * the streams already open go on as they are. Fails when no relay reaches the host.
+   */
+  readyDataRelay(hostId: string, target: LaneTarget, signal?: AbortSignal): Promise<void> {
+    return this.dataLanes.readyRelay(hostId, {
+      relayPolicy: dataLaneRelayPolicy(target),
+      ...(signal ? { signal } : {}),
+    })
+  }
+
   /** Returns live Control Lane route & feature metadata for a known host. */
   hostRouteInfo(hostId: string): {
     online: boolean
@@ -5882,6 +5882,36 @@ export class HostClient {
     this.dataLanes.closeHost(hostId)
   }
 
+  /** How `via` reads as a host's connection through a relay. */
+  relayedConnection(
+    via: Extract<Via, { relay: string }>,
+  ): Extract<HostConnection, { state: 'online'; relay: string }> {
+    const own = via.own !== undefined ? via.own : this.ownRelayUrl(via.relay)
+    if (own) return { state: 'online', relay: via.relay, own: true }
+    const region = this.options.relay?.regions?.regionName?.(via.relay) ?? null
+    const regionNames = this.options.relay?.regions?.regionNames?.(via.relay) ?? null
+    return {
+      state: 'online',
+      relay: via.relay,
+      ...(region ? { region } : {}),
+      ...(regionNames ? { regionNames } : {}),
+    }
+  }
+
+  /** The way a data lane runs, as a host's connection reads. */
+  laneRoute(lane: Pick<ClientDataLane, 'via' | 'routeKind'>): RemoteTransferRoute {
+    const { via } = lane
+    return {
+      ...(lane.routeKind === 'ssh' ? { ssh: true as const } : {}),
+      connection:
+        'peer' in via
+          ? { state: 'online', peer: true }
+          : 'relay' in via
+            ? this.relayedConnection(via)
+            : { state: 'online', address: via.address },
+    }
+  }
+
   /** Forgets a host here: its connection ends, and the host is told nothing. */
   async remove(id: string): Promise<boolean> {
     this.dataLanes.closeHost(id)
@@ -5896,8 +5926,8 @@ export class HostClient {
   /** The relay's token is gone: no host stays reached through the relay. */
   leaveRelay(): void {
     for (const host of this.options.hosts.list()) {
-      const lane = this.dataLanes.getActiveLane(host.id)
-      if (lane && 'relay' in lane.via && !lane.via.own) {
+      const lanes = [this.dataLanes.getActiveLane(host.id), this.dataLanes.getRelayedLane(host.id)]
+      if (lanes.some((lane) => lane && 'relay' in lane.via && !lane.via.own)) {
         this.dataLanes.closeHost(host.id)
       }
     }
@@ -5908,8 +5938,8 @@ export class HostClient {
   leaveRelays(match: (region: { url: string }) => boolean): void {
     const through = (via: Via): boolean => 'relay' in via && match({ url: via.relay })
     for (const host of this.options.hosts.list()) {
-      const lane = this.dataLanes.getActiveLane(host.id)
-      if (lane && through(lane.via)) this.dataLanes.closeHost(host.id)
+      const lanes = [this.dataLanes.getActiveLane(host.id), this.dataLanes.getRelayedLane(host.id)]
+      if (lanes.some((lane) => lane && through(lane.via))) this.dataLanes.closeHost(host.id)
     }
     for (const link of this.links.values()) link.leaveVia(through)
     // Also what is joined but still in its handshake, and lanes that only end their last streams.
@@ -6202,7 +6232,11 @@ export class HostClient {
     const rawRelay = route
       ? null
       : this.dataRelayRoute(host.relay, hostId, onRelayDrained, { relayPolicy })
-    const addresses = route ? [{ host: SSH_LOOPBACK, port: route.port }] : host.addresses
+    const addresses = route
+      ? [{ host: SSH_LOOPBACK, port: route.port }]
+      : dialOptions?.relayOnly
+        ? []
+        : host.addresses
     const link = this.links.get(hostId) ?? null
     const linkInfo = link?.routeInfo() ?? null
     const isRemoteDesktopOrdered = relayPolicy === 'no-community' || relayPolicy === 'no-official'

@@ -257,5 +257,20 @@
       "body": "拿到链接的人不用登录，也不用访问密码，就能打开这个页面。之后可以随时改回来。",
       "agree": "设为公开"
     }
+  },
+  "transfers": {
+    "reconnecting": "连接断了，正在重连…",
+    "verifying": "正在核对文件…",
+    "retry": "重试",
+    "failure": {
+      "connection_lost": "连接断了，一直没连回来。",
+      "unreachable": "连不上这台电脑。",
+      "not_found": "文件已经不在了。",
+      "no_access": "没有权限读写这个文件或文件夹。",
+      "disk_full": "磁盘空间不够了。",
+      "changed": "传输时文件一直在变。",
+      "corrupt": "收到的内容和原文件对不上。",
+      "failed": "没有传完。"
+    }
   }
 }

@@ -1,0 +1,639 @@
+// File transfers over connections that are lost, slow or far away: they go on from where they
+// stopped, arrive whole, take a relay when the direct connection is much slower, and work with a
+// computer that still runs 0.2.0.
+
+import { createHash, randomBytes } from 'node:crypto'
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import type { NetworkInterfaceInfo } from 'node:os'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FakeRelays } from '@shared/remote/fake-relay'
+import type { KeepaliveTimings } from '@shared/remote/keepalive'
+import { generateKeyPair } from '@shared/remote/noise'
+import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
+import { RelayHost } from '@shared/remote/relay-host'
+import type { RemoteTransferItem } from '@shared/remote/transfers'
+import { webSocketTransport } from '@shared/remote/websocket-transport'
+import { DEFAULT_INBOX_MIN_FREE_BYTES } from '@shared/settings'
+import { ActivityLog } from './activity'
+import { HostClient } from './client'
+import { DataLaneRouter, type ClientDataLane, type IncomingLaneRequest } from './data-lane'
+import { DeviceStore } from './devices'
+import { FileDownload, FileUpload, HostFileTransferService } from './file-transfer'
+import { HostStore } from './hosts'
+import { PairingCodes } from './pairing'
+import { RemoteServer } from './server'
+import { memoryPorts, memoryTransports } from './testing/memory'
+import { shaped, ShapedLinkState, type Shape } from './testing/shaped'
+import { TransferJobs } from './transfer-jobs'
+import { onSameNetwork, TransferFailure, type TransferRunOptions } from './transfer-run'
+
+const RELAY = 'https://relay.example.com'
+const FAR = '203.0.113.7'
+const NEAR = '192.168.1.20'
+const KB = 1024
+
+const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64')
+const sha256 = (data: Uint8Array): string => createHash('sha256').update(data).digest('hex')
+
+/** Speeds are judged and tries repeated within a test's time. */
+const timing = {
+  windowMs: 250,
+  settleMs: 50,
+  tickMs: 50,
+  nearlyDoneMs: 300,
+  giveUpMs: 2_000,
+  retryMs: [20, 50, 100],
+}
+
+const interfaces = (): NodeJS.Dict<NetworkInterfaceInfo[]> => ({
+  en0: [
+    {
+      address: '192.168.1.5',
+      netmask: '255.255.255.0',
+      cidr: '192.168.1.5/24',
+      family: 'IPv4',
+      mac: '',
+      internal: false,
+    },
+  ],
+})
+
+// The connections are slow on purpose, and a busy computer makes them slower.
+vi.setConfig({ testTimeout: 30_000 })
+
+const cleanups: (() => Promise<void> | void)[] = []
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+})
+
+async function setup(
+  options: {
+    address?: string
+    direct?: Shape
+    relay?: boolean | Shape
+    keepalive?: KeepaliveTimings
+    /** The host runs 0.2.0: it keeps no part of an upload and gives no checksum. */
+    oldHost?: boolean
+    /** The connection goes just as the host says the file is saved. */
+    loseAnswer?: boolean
+  } = {},
+) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'yuyu-transfer-'))
+  const log = (): void => {}
+  const [hostDir, clientDir, remote, local, inbox] = [
+    'host',
+    'client',
+    'remote',
+    'local',
+    'inbox',
+  ].map((name) => path.join(dir, name)) as [string, string, string, string, string]
+  await Promise.all([remote, local, inbox].map((folder) => mkdir(folder, { recursive: true })))
+  const [devices, activity, hosts] = await Promise.all([
+    DeviceStore.load(hostDir, log),
+    ActivityLog.load(hostDir, log),
+    HostStore.load(clientDir, log),
+  ])
+  const hostKey = await generateKeyPair()
+  const deviceKey = await generateKeyPair()
+  await devices.add({
+    publicKey: base64(deviceKey.publicKey),
+    name: 'Laptop',
+    kind: 'desktop',
+    platform: 'macOS',
+    model: 'MacBook Pro',
+  })
+
+  const asked: Record<string, unknown>[] = []
+  let device: string | null = null
+  let loseAnswer = options.loseAnswer === true
+  const router = new DataLaneRouter()
+  const service = new HostFileTransferService({
+    getInboxConfig: () => ({
+      dir: inbox,
+      requireConfirm: false,
+      minFreeBytes: DEFAULT_INBOX_MIN_FREE_BYTES,
+    }),
+    log,
+  })
+  const inner = new DataLaneRouter()
+  service.register(inner)
+  router.registerCore('file-transfer', (request) => {
+    const meta = request.meta ?? {}
+    asked.push({ ...meta, via: request.via })
+    const accept: IncomingLaneRequest['accept'] = (accepted) => {
+      const stream = request.accept(accepted)
+      const write = stream.write.bind(stream)
+      stream.write = (data, writing) => {
+        if (!loseAnswer || !Buffer.from(data).includes('"done":true')) return write(data, writing)
+        loseAnswer = false
+        client.closeDataLane(host.id)
+        return Promise.reject(new Error('The connection was lost'))
+      }
+      return stream
+    }
+    const seen = {
+      ...request,
+      accept,
+      ...(device ? { device: { ...request.device, id: device } } : {}),
+    }
+    return inner.dispatch(options.oldHost ? asOldHost(seen, meta) : seen)
+  })
+
+  const server = new RemoteServer({
+    staticKey: hostKey,
+    devices,
+    activity,
+    pairing: new PairingCodes({ hostKey: hostKey.publicKey, addresses: () => [], send: () => {} }),
+    host: { name: 'Studio', platform: process.platform, version: '1.0.0-test' },
+    uploads: path.join(hostDir, 'uploads'),
+    openAgentPort: async () => memoryPorts()[0],
+    dataLaneRouter: router,
+    keepalive: options.keepalive,
+    changed: () => {},
+    log,
+  })
+
+  const relays = new FakeRelays()
+  relays.accounts.set('tok-host', 'acc-1')
+  relays.accounts.set('tok-device', 'acc-1')
+  const relayKey = await importRelayKey(await newRelaySeed())
+  const relayId = await relayHostId(relayKey.publicKey)
+  if (options.relay) {
+    const relayHost = new RelayHost({
+      id: relayId,
+      key: relayKey,
+      main: RELAY,
+      openSocket: relays.openSocket,
+      fetchInfo: relays.fetchInfo,
+      accepted: (socket) => {
+        void webSocketTransport(socket, true).then((transport) =>
+          server.accept(
+            typeof options.relay === 'object' ? shaped(transport, options.relay) : transport,
+            'community-relay',
+          ),
+        )
+      },
+      changed: () => {},
+      log,
+    })
+    relayHost.setToken('tok-host')
+    relayHost.setPlan([{ id: 'main', url: RELAY }])
+    relayHost.start()
+    await vi.waitFor(() => expect(relays.relay(RELAY).hosts.has(relayId)).toBe(true))
+    cleanups.push(() => relayHost.stop())
+  }
+
+  const host = (await hosts.add({
+    publicKey: base64(hostKey.publicKey),
+    name: 'Studio',
+    platform: process.platform,
+    version: '1.0.0-test',
+    addresses: [{ host: options.address ?? FAR, port: 47821 }],
+    ...(options.relay ? { relay: { id: relayId, urls: [RELAY] } } : {}),
+    deviceName: 'Laptop',
+  }))!
+
+  const link = new ShapedLinkState()
+  const network = { up: true }
+  const client = new HostClient({
+    key: deviceKey,
+    hosts,
+    client: { kind: 'desktop', version: '1.0.0-test', platform: 'macOS' },
+    name: () => 'Laptop',
+    changed: () => {},
+    pairing: () => {},
+    log,
+    networkCheckMs: null,
+    keepalive: options.keepalive,
+    dataLaneDirectHeadStartMs: 2_000,
+    ...(options.relay
+      ? { relay: { main: RELAY, token: () => 'tok-device', openSocket: relays.openSocket } }
+      : {}),
+    connect: async () => {
+      if (!network.up) throw new Error('ENETUNREACH')
+      const [deviceSide, hostSide] = memoryTransports()
+      server.accept(shaped(hostSide, options.direct ?? {}, link), 'direct')
+      return shaped(deviceSide, options.direct ?? {}, link)
+    },
+  })
+  cleanups.push(async () => {
+    await client.stop()
+    await server.stop('stopping')
+    await service.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  const lanes: ClientDataLane[] = []
+  const run = (extra: TransferRunOptions = {}): TransferRunOptions => ({
+    readyRelay: (signal) =>
+      client.readyDataRelay(host.id, { kind: 'core', service: 'file-transfer' }, signal),
+    onLane: (lane) => lanes.push(lane),
+    interfaces,
+    timing,
+    ...extra,
+  })
+  return {
+    remote,
+    local,
+    inbox,
+    host,
+    asked,
+    link,
+    network,
+    lanes,
+    run,
+    client,
+    router,
+    open: client.openDataStream.bind(client),
+    /** What the host takes the device behind its next requests for. */
+    actAs: (id: string) => (device = id),
+    /** Every data connection there is ends, as when the network under them goes. */
+    cut: () => client.closeDataLane(host.id),
+  }
+}
+
+/** What a 0.2.0 host makes of a request: it reads neither `resume` nor `hash-file`. */
+function asOldHost(
+  request: IncomingLaneRequest,
+  meta: Record<string, unknown>,
+): IncomingLaneRequest {
+  if (meta.op === 'hash-file') return { ...request, meta: { op: 'unknown' } }
+  const known = Object.fromEntries(Object.entries(meta).filter(([key]) => key !== 'resume'))
+  return { ...request, meta: known }
+}
+
+const parts = async (folder: string): Promise<string[]> =>
+  (await readdir(folder)).filter((name) => name.includes('.part'))
+
+describe('a transfer whose connection is lost', () => {
+  it.each([{ oldHost: false }, { oldHost: true }])(
+    'downloads the rest of the file over the next one ($oldHost)',
+    async ({ oldHost }) => {
+      const env = await setup({ direct: { bytesPerSec: 2_000 * KB }, oldHost })
+      const content = randomBytes(900 * KB)
+      await writeFile(path.join(env.remote, 'a.bin'), content)
+      const destPath = path.join(env.local, 'a.bin')
+      const download = new FileDownload(env.open, env.host.id, {
+        path: path.join(env.remote, 'a.bin'),
+        destPath,
+      })
+      let cuts = 0
+      const result = await download.run({
+        ...env.run(),
+        onProgress: ({ bytesReceived }) => {
+          if (bytesReceived < (cuts + 1) * 250 * KB || cuts === 2) return
+          cuts++
+          env.cut()
+        },
+      })
+      expect(cuts).toBe(2)
+      expect(result.sha256).toBe(sha256(content))
+      expect(await readFile(destPath)).toEqual(content)
+      expect(await parts(env.local)).toEqual([])
+      const pulls = env.asked.filter(({ op }) => op === 'pull-file')
+      expect(pulls.map(({ offset }) => Number(offset ?? 0) > 0)).toEqual([false, true, true])
+      expect(env.asked.some(({ op }) => op === 'hash-file')).toBe(true)
+    },
+  )
+
+  it('starts over when the file changed in between', async () => {
+    const env = await setup({ direct: { bytesPerSec: 2_000 * KB } })
+    const source = path.join(env.remote, 'a.log')
+    await writeFile(source, randomBytes(500 * KB))
+    const destPath = path.join(env.local, 'a.log')
+    let cut = false
+    await new FileDownload(env.open, env.host.id, { path: source, destPath }).run({
+      ...env.run({
+        onPhase: (phase) => {
+          if (phase === 'reconnecting') void appendFile(source, 'one more line')
+        },
+      }),
+      onProgress: ({ bytesReceived }) => {
+        if (cut || bytesReceived < 200 * KB) return
+        cut = true
+        env.cut()
+      },
+    })
+    expect(await readFile(destPath)).toEqual(await readFile(source))
+  })
+
+  it('keeps what arrived until a try finds the host again', async () => {
+    const env = await setup({ direct: { bytesPerSec: 2_000 * KB } })
+    const content = randomBytes(600 * KB)
+    const source = path.join(env.remote, 'a.bin')
+    await writeFile(source, content)
+    const destPath = path.join(env.local, 'a.bin')
+    const items: RemoteTransferItem[] = []
+    const jobs = new TransferJobs({
+      open: env.open,
+      readyRelay: () => Promise.reject(new Error('No relay')),
+      routeOf: (lane) => env.client.laneRoute(lane),
+      changed: (item) => {
+        items.push(item)
+        if (item.bytesDone < 200 * KB || !env.network.up || items.some(({ phase }) => phase)) return
+        env.network.up = false
+        env.cut()
+      },
+      log: () => {},
+      timing: { ...timing, giveUpMs: 300 },
+    })
+    const start = async (): Promise<RemoteTransferItem> => {
+      await jobs.start({
+        type: 'remote-host:file-transfer-start',
+        transferId: 'transfer-1',
+        hostId: env.host.id,
+        op: { kind: 'pull-file', name: 'a.bin', path: source, destPath },
+      })
+      return items.at(-1)!
+    }
+    expect(await start()).toMatchObject({ state: 'error', failure: 'connection_lost' })
+    expect(items.some(({ phase }) => phase === 'reconnecting')).toBe(true)
+    expect(await start()).toMatchObject({ state: 'error', failure: 'unreachable' })
+    expect(await parts(env.local)).toHaveLength(1)
+
+    env.network.up = true
+    expect(await start()).toMatchObject({ state: 'done', route: { connection: { address: {} } } })
+    expect(await readFile(destPath)).toEqual(content)
+    const last = env.asked.filter(({ op }) => op === 'pull-file').at(-1)
+    expect(Number(last?.offset)).toBeGreaterThan(0)
+    expect(await parts(env.local)).toEqual([])
+  })
+
+  it('uploads the rest of the file over the next one, saving it once', async () => {
+    const env = await setup({ direct: { bytesPerSec: 2_000 * KB } })
+    const content = randomBytes(900 * KB)
+    const localPath = path.join(env.local, 'b.bin')
+    await writeFile(localPath, content)
+    let cut = false
+    const resumed: number[] = []
+    let last = 0
+    const done = await new FileUpload(env.open, env.host.id, { localPath }).run({
+      ...env.run(),
+      onProgress: ({ bytesSent }) => {
+        if (bytesSent < last) resumed.push(bytesSent)
+        last = bytesSent
+        if (cut || bytesSent < 700 * KB) return
+        cut = true
+        env.cut()
+      },
+    })
+    expect(done.sha256).toBe(sha256(content))
+    expect(resumed).toHaveLength(1)
+    expect(resumed[0]).toBeGreaterThan(0)
+    expect(await readdir(env.inbox)).toEqual(['b.bin'])
+    expect(await readFile(done.savedPath)).toEqual(content)
+  })
+
+  it('uploads from the start to a host that keeps nothing, and leaves no part there', async () => {
+    const env = await setup({ direct: { bytesPerSec: 2_000 * KB }, oldHost: true })
+    const content = randomBytes(900 * KB)
+    const localPath = path.join(env.local, 'b.bin')
+    await writeFile(localPath, content)
+    let cut = false
+    const done = await new FileUpload(env.open, env.host.id, { localPath }).run({
+      ...env.run(),
+      onProgress: ({ bytesSent }) => {
+        if (cut || bytesSent < 700 * KB) return
+        cut = true
+        env.cut()
+      },
+    })
+    expect(await readFile(done.savedPath)).toEqual(content)
+    expect(new Set(env.asked.map(({ transferId }) => transferId)).size).toBe(2)
+    await vi.waitFor(async () => expect(await readdir(env.inbox)).toEqual(['b.bin']))
+  })
+
+  it('does not save a file twice when only the answer was lost', async () => {
+    const env = await setup({ loseAnswer: true })
+    const localPath = path.join(env.local, 'b.bin')
+    await writeFile(localPath, randomBytes(100 * KB))
+    const done = await new FileUpload(env.open, env.host.id, { localPath }).run(env.run())
+    expect(done.savedName).toBe('b.bin')
+    expect(env.asked).toHaveLength(2)
+    expect(await readdir(env.inbox)).toEqual(['b.bin'])
+  })
+
+  it('lets no other device go on with an upload', async () => {
+    const env = await setup()
+    const target = { kind: 'core', service: 'file-transfer' } as const
+    const content = randomBytes(100 * KB)
+    const meta = {
+      op: 'push-file',
+      transferId: 'shared-id-1',
+      filename: 'c.bin',
+      sizeBytes: content.length,
+      sha256: sha256(content),
+      resume: true,
+    }
+    const ackOf = async (): Promise<unknown> => {
+      const stream = await env.open(env.host.id, target, meta)
+      const first = new Promise<string>((resolve) =>
+        stream.onData((chunk) => resolve(Buffer.from(chunk).toString())),
+      )
+      const ack = JSON.parse(await first) as unknown
+      await stream.write(content.subarray(0, 50 * KB))
+      return ack
+    }
+    expect(await ackOf()).toEqual({ ok: true, resumeOffset: 0, resumable: true })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    env.cut()
+    expect(await ackOf()).toEqual({ ok: true, resumeOffset: 50 * KB, resumable: true })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    env.cut()
+    env.actAs('another-device')
+    expect(await ackOf()).toEqual({ ok: true, resumeOffset: 0, resumable: true })
+  })
+
+  it('keeps nothing of an upload the user cancelled, nor of one from a 0.2.0 sender', async () => {
+    const env = await setup({ direct: { bytesPerSec: 2_000 * KB } })
+    const localPath = path.join(env.local, 'b.bin')
+    await writeFile(localPath, randomBytes(900 * KB))
+    const abort = new AbortController()
+    const upload = new FileUpload(env.open, env.host.id, { localPath }).run({
+      ...env.run({ signal: abort.signal }),
+      onProgress: ({ bytesSent }) => {
+        if (bytesSent >= 700 * KB) abort.abort()
+      },
+    })
+    await expect(upload).rejects.toThrow()
+    await vi.waitFor(async () => expect(await readdir(env.inbox)).toEqual([]))
+
+    const stream = await env.open(
+      env.host.id,
+      { kind: 'core', service: 'file-transfer' },
+      { op: 'push-file', transferId: 'old-sender-1', filename: 'c.bin', sizeBytes: 100 * KB },
+    )
+    await stream.write(randomBytes(50 * KB))
+    await vi.waitFor(async () => expect(await parts(env.inbox)).toHaveLength(1))
+    env.cut()
+    await vi.waitFor(async () => expect(await readdir(env.inbox)).toEqual([]))
+  })
+})
+
+describe('the way a transfer takes', () => {
+  const slow = { bytesPerSec: 200 * KB }
+
+  it.each(['download', 'upload'] as const)(
+    'moves an unfinished %s to a relay when the direct connection is much slower',
+    async (direction) => {
+      const env = await setup({ direct: slow, relay: true })
+      const content = randomBytes(1_000 * KB)
+      const [from, to] = direction === 'download' ? [env.remote, env.local] : [env.local, env.inbox]
+      await writeFile(path.join(from, 'a.bin'), content)
+      const name = path.join(from, 'a.bin')
+      await (
+        direction === 'download'
+          ? new FileDownload(env.open, env.host.id, {
+              path: name,
+              destPath: path.join(to, 'a.bin'),
+            })
+          : new FileUpload(env.open, env.host.id, { localPath: name })
+      ).run(env.run())
+      expect(await readFile(path.join(to, 'a.bin'))).toEqual(content)
+      expect(env.lanes[0]!.routeKind).toBe('direct')
+      expect('relay' in env.lanes.at(-1)!.via).toBe(true)
+    },
+  )
+
+  it('goes back to the direct connection when a relay is no faster', async () => {
+    const env = await setup({
+      direct: { bytesPerSec: 700 * KB },
+      relay: { bytesPerSec: 200 * KB },
+    })
+    const content = randomBytes(1_000 * KB)
+    await writeFile(path.join(env.remote, 'a.bin'), content)
+    const destPath = path.join(env.local, 'a.bin')
+    await new FileDownload(env.open, env.host.id, {
+      path: path.join(env.remote, 'a.bin'),
+      destPath,
+    }).run(env.run({ timing: { ...timing, windowMs: 500 } }))
+    expect(await readFile(destPath)).toEqual(content)
+    expect(env.asked.filter(({ op }) => op === 'pull-file').map(({ via }) => via)).toEqual([
+      'direct',
+      'relay',
+      'direct',
+    ])
+  })
+
+  it('stays on the same network, however slow', async () => {
+    const env = await setup({ address: NEAR, direct: slow, relay: true })
+    await writeFile(path.join(env.remote, 'a.bin'), randomBytes(300 * KB))
+    const destPath = path.join(env.local, 'a.bin')
+    await new FileDownload(env.open, env.host.id, {
+      path: path.join(env.remote, 'a.bin'),
+      destPath,
+    }).run(env.run())
+    expect(env.asked.every(({ via }) => via === 'direct')).toBe(true)
+  })
+
+  it('takes a relay after the direct connection failed', async () => {
+    const env = await setup({ direct: { bytesPerSec: 2_000 * KB }, relay: true })
+    const content = randomBytes(600 * KB)
+    await writeFile(path.join(env.remote, 'a.bin'), content)
+    const destPath = path.join(env.local, 'a.bin')
+    let cut = false
+    await new FileDownload(env.open, env.host.id, {
+      path: path.join(env.remote, 'a.bin'),
+      destPath,
+    }).run({
+      ...env.run(),
+      onProgress: ({ bytesReceived }) => {
+        if (cut || bytesReceived < 200 * KB) return
+        cut = true
+        env.cut()
+      },
+    })
+    expect(await readFile(destPath)).toEqual(content)
+    expect(env.asked.filter(({ op }) => op === 'pull-file').map(({ via }) => via)).toEqual([
+      'direct',
+      'relay',
+    ])
+  })
+
+  it('arrives whole from far away with messages lost', async () => {
+    const env = await setup({ direct: { delayMs: 60, loss: 0.05, resendMs: 120 } })
+    const content = randomBytes(800 * KB)
+    await writeFile(path.join(env.remote, 'a.bin'), content)
+    const destPath = path.join(env.local, 'a.bin')
+    await new FileDownload(env.open, env.host.id, {
+      path: path.join(env.remote, 'a.bin'),
+      destPath,
+    }).run(env.run())
+    expect(await readFile(destPath)).toEqual(content)
+  })
+})
+
+describe('a connection that says nothing for a while', () => {
+  const keepalive = { quietMs: 100, answerMs: 100 }
+
+  it('is waited for longer while it carries only file transfers', async () => {
+    const env = await setup({ direct: { bytesPerSec: 2_000 * KB }, keepalive })
+    const content = randomBytes(400 * KB)
+    await writeFile(path.join(env.remote, 'a.bin'), content)
+    const destPath = path.join(env.local, 'a.bin')
+    let stalled = false
+    await new FileDownload(env.open, env.host.id, {
+      path: path.join(env.remote, 'a.bin'),
+      destPath,
+    }).run({
+      ...env.run(),
+      onProgress: ({ bytesReceived }) => {
+        if (stalled || bytesReceived < 200 * KB) return
+        stalled = true
+        env.link.stall()
+        setTimeout(() => env.link.recover(), 800)
+      },
+    })
+    expect(await readFile(destPath)).toEqual(content)
+    expect(env.asked).toHaveLength(1)
+  })
+
+  it('is given up as soon as ever when it carries anything else', async () => {
+    const env = await setup({ keepalive })
+    env.router.registerCore('forward', (request) => void request.accept())
+    await env.open(env.host.id, { kind: 'core', service: 'forward' })
+    const lane = env.client.dataLane(env.host.id)!
+    env.link.stall()
+    await vi.waitFor(() => expect(lane.closed).toBe(true), { timeout: 800 })
+  })
+})
+
+describe('onSameNetwork', () => {
+  it('tells this network from a VPN and the internet', () => {
+    const nets = {
+      ...interfaces(),
+      utun4: [
+        {
+          address: '10.8.0.2',
+          netmask: '255.255.255.0',
+          cidr: '10.8.0.2/24',
+          family: 'IPv4',
+          mac: '',
+          internal: false,
+        } satisfies NetworkInterfaceInfo,
+      ],
+    }
+    expect(onSameNetwork(NEAR, nets)).toBe(true)
+    expect(onSameNetwork('studio.local', nets)).toBe(true)
+    expect(onSameNetwork('192.168.2.20', nets)).toBe(false)
+    expect(onSameNetwork('100.101.102.103', nets)).toBe(false)
+    expect(onSameNetwork('10.8.0.1', nets)).toBe(false)
+    expect(onSameNetwork(FAR, nets)).toBe(false)
+  })
+})
+
+it('names why a transfer cannot go on', async () => {
+  const env = await setup()
+  const missing = new FileDownload(env.open, env.host.id, {
+    path: path.join(env.remote, 'none'),
+    destPath: path.join(env.local, 'none'),
+  }).run(env.run())
+  await expect(missing).rejects.toMatchObject({ code: 'not_found' })
+  env.network.up = false
+  env.cut()
+  const away = new FileUpload(env.open, env.host.id, { localPath: import.meta.filename })
+  await expect(away.run(env.run())).rejects.toBeInstanceOf(TransferFailure)
+})
