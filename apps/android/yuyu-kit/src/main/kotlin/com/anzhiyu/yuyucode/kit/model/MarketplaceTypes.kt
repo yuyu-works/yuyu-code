@@ -1419,7 +1419,13 @@ data class MineListing(
     val locales: MarketLocales? = null,
     @Serializable(with = FlexibleRuntimeTierSerializer::class)
     val runtimeTier: String? = null,
+    /** 名称、简介和介绍已过审，只能随新版本一起改。 */
+    val textLocked: Boolean? = null,
 ) {
+    /** 去掉锁定条目不接受的文字改动。 */
+    fun allowed(change: ListingChange): ListingChange =
+        if (textLocked == true) ListingChange(visibility = change.visibility) else change
+
     @Serializable
     data class Installs(
         val total: Int = 0,

@@ -68504,6 +68504,16 @@
         }
       }
     },
+    "The name, line and about are reviewed, so they can’t be edited here. Change your files and publish them with “New version…”. The new text replaces this once approved.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名字、一句话描述和介绍都要审核，不能直接改。先改文件，再点「新版本…」发布，审核通过后一起换上。"
+          }
+        }
+      }
+    },
     "The next message reads about %@ tokens again at full price.": {
       "localizations": {
         "zh-Hans": {
