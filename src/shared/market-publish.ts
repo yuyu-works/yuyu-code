@@ -39,13 +39,13 @@ export const MARKET_WAIT_MS = 10 * 60_000
 /** A publisher's handle, and a listing's slug, which has the same shape. */
 export const HANDLE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 
-/** A publisher name of digits alone reads as a phone or account number. */
-const ALL_DIGITS = /^[0-9]+$/
+/** Digits and hyphens alone read as a phone or account number; the service refuses them too. */
+const NUMBER_LIKE = /^[0-9-]+$/
 
 /** Why `handle` cannot be a publisher name, as the key of the message that says so. */
 export function publisherNameProblem(handle: string): 'handleInvalid' | 'handleDigits' | null {
   if (!HANDLE.test(handle)) return 'handleInvalid'
-  return ALL_DIGITS.test(handle) ? 'handleDigits' : null
+  return NUMBER_LIKE.test(handle) ? 'handleDigits' : null
 }
 /** A listing's opaque id, 10 base32 characters as a share's. */
 export const LISTING_ID = /^[a-z2-7]{10}$/

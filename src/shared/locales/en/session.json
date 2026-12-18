@@ -2667,7 +2667,7 @@
     "publisherName": "Publisher name",
     "publisherHint": "Your first publish: this name is public and goes on everything you publish, so don't use a phone or QQ number. Change it later in Published.",
     "handleInvalid": "A publisher name is 1 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit.",
-    "handleDigits": "A publisher name can't be digits only.",
+    "handleDigits": "A publisher name can't be only digits and hyphens.",
     "handlePublic": "This name is public. Don't use a phone or QQ number.",
     "publish": "Publish",
     "publishVersion": "Publish {{version}}",
