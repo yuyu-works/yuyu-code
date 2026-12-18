@@ -280,6 +280,25 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
       expect(last.library.get('old')?.endpoints).toEqual(relay)
     })
 
+    it('stays off a host the user removed when a rename comes from the cloud', async () => {
+      const dir = await makeTempDir()
+      const bundled = loadBundledProviderManifest()
+      const endpoints = { ...official, anthropic: 'https://other.deepseek.example' }
+      const manifest = {
+        ...bundled,
+        presets: bundled.presets.map((p) => (p.id === 'deepseek' ? { ...p, endpoints } : p)),
+      }
+      const { library } = await open(dir, manifest)
+      const { id } = await library.create({ name: 'DeepSeek', presetId: 'deepseek', endpoints })
+      const kept = { chat: official.chat }
+      await library.update(id, { endpoints: kept })
+      await library.syncUpsertStructure({ ...item(id, kept), name: 'Renamed' })
+
+      const next = await open(dir, manifest)
+      expect(next.library.get(id)?.name).toBe('Renamed')
+      expect(next.library.get(id)?.endpoints).toEqual(kept)
+    })
+
     it("does not go to the vendor's balance address", async () => {
       const { library, asked } = await open(await makeTempDir())
       const apiKey = 'sk-relay-key-1234'
