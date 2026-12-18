@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.coroutineContext
@@ -375,8 +376,10 @@ class RemoteChannel private constructor(
     private val _hostState = MutableStateFlow(initialHost)
     private val _reachState = MutableStateFlow<HostReach?>(null)
     private val _welcomeState = MutableStateFlow<Welcome?>(null)
+    // Keeps every message until it is read, as on iOS: the channel starts before its model listens,
+    // and a change to Online that nobody hears does not come again.
+    private val _messages = Channel<ChannelMessage>(Channel.UNLIMITED)
     // 桌面端 outbox 允许最多 1024 条排队 + 256 条在途回放；扩大缓冲避免突发流式补丁或重连回放时静默丢弃列表/状态消息
-    private val _messages = MutableSharedFlow<ChannelMessage>(replay = 0, extraBufferCapacity = 4096)
     private val _events = MutableSharedFlow<HostEvent>(replay = 0, extraBufferCapacity = 4096)
 
     /** 实时连接状态流（五种状态：Online / Connecting / Reconnecting / Failed / Offline）。 */
@@ -395,9 +398,8 @@ class RemoteChannel private constructor(
     val welcomeState: StateFlow<Welcome?>
         get() = _welcomeState.asStateFlow()
 
-    /** 完整通道消息流（状态、事件、特性、设备名、终端权限、重同步等）。 */
-    val messages: Flow<ChannelMessage>
-        get() = _messages.asSharedFlow()
+    /** All the channel says (states, events, features, terminals and more), from its first message. For one reader. */
+    val messages: Flow<ChannelMessage> = _messages.consumeAsFlow()
 
     override val events: Flow<HostEvent>
         get() = _events.asSharedFlow()
@@ -4966,7 +4968,7 @@ class RemoteChannel private constructor(
     }
 
     private fun emitMessage(message: ChannelMessage) {
-        _messages.tryEmit(message)
+        _messages.trySend(message)
     }
 
     companion object {

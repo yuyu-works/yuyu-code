@@ -5,6 +5,7 @@ import androidx.compose.runtime.Stable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -1297,10 +1298,15 @@ class HostModel(
     }
 
     private fun observeRemote(ch: RemoteChannel) {
-        // 先对齐订阅前的当前连接态（例如刚配对完接管的已在线通道，其首个 State(Online) 已在订阅前发出）
-        val initialState = ch.connectionState.value
-        applyConnectionState(initialState, shouldRefreshIfOnline = initialState is ConnectionState.Online)
-
+        // 统一消费非合流的 ChannelMessage 流（1:1 对齐 iOS HostModel.handle）：
+        // 避免 StateFlow 合流吞掉静默断线未恢复重连时的 Reconnecting -> Online 过渡导致永远不刷新
+        // The stream also has what came before, such as the Online of a computer just paired. What is
+        // there is handled right here, so the model never shows a computer behind its connection.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            ch.messages.collect { msg ->
+                handleChannelMessage(msg)
+            }
+        }
         scope.launch {
             ch.hostState.collect { h ->
                 val main = currentRelayMain()
@@ -1355,13 +1361,6 @@ class HostModel(
                     daemonBackfillAttempts = 0
                     maybeBackfillDaemonAccount()
                 }
-            }
-        }
-        // 统一消费非合流的 ChannelMessage 流（1:1 对齐 iOS HostModel.handle）：
-        // 避免 StateFlow 合流吞掉静默断线未恢复重连时的 Reconnecting -> Online 过渡导致永远不刷新
-        scope.launch {
-            ch.messages.collect { msg ->
-                handleChannelMessage(msg)
             }
         }
     }
