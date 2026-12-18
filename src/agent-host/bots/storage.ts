@@ -2217,8 +2217,12 @@ export class BotStorage {
     return { absolutePath: targetReal, isDirectory: info.isDirectory() }
   }
 
+  /** The Bots whose folder is there while its bot.json cannot be read. */
+  unreadableBotIds: string[] = []
+
   /** Loads all persisted Bots and their ROLE.md files from disk. */
   async loadAllBots(): Promise<StoredBot[]> {
+    this.unreadableBotIds = []
     let entries: string[]
     try {
       entries = await readdir(this.botsRoot)
@@ -2231,12 +2235,13 @@ export class BotStorage {
       if (!BOT_ID_RE.test(entry)) continue
       const dir = path.join(this.botsRoot, entry)
       const jsonText = await readText(path.join(dir, 'bot.json'))
-      if (!jsonText) continue
+      if (jsonText === null) continue
       try {
         const raw: unknown = JSON.parse(jsonText)
         const parsed = parseBotJson(raw)
         if (!parsed) {
           this.log('warn', `Skipping malformed bot config in ${entry}`)
+          this.unreadableBotIds.push(entry)
           continue
         }
         const roleSnapshot = await this.readRole(entry)
@@ -2253,6 +2258,7 @@ export class BotStorage {
         })
       } catch (error) {
         this.log('warn', `Could not read bot ${entry}: ${(error as Error).message}`)
+        this.unreadableBotIds.push(entry)
       }
     }
     return result.sort((a, b) => a.bot.createdAt - b.bot.createdAt)

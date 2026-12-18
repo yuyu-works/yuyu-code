@@ -133,6 +133,7 @@ function manager(
     attachments?: SessionManagerDeps['attachments']
     threads?: Partial<ThreadStore>
     usage?: SessionManagerDeps['usage']
+    providerModels?: SessionManagerDeps['providerModels']
     settings?: Record<string, unknown>
     options?: AgentOptionsStore
     prepared?: PreparedRecords
@@ -262,6 +263,7 @@ function manager(
       ? { onProjectConfigConsentsChanged: extra.onProjectConfigConsentsChanged }
       : {}),
     ...(extra.usage ? { usage: extra.usage } : {}),
+    ...(extra.providerModels ? { providerModels: extra.providerModels } : {}),
     ...(extra.applyTurnUndo ? { applyTurnUndo: extra.applyTurnUndo } : {}),
     ...(extra.now ? { now: extra.now } : {}),
   } satisfies ConstructorParameters<typeof SessionManager>[0]
@@ -8019,6 +8021,110 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
 })
 
 describe('SessionManager.usages', () => {
+  it("bills a turn at the provider model's own price over the agent's reported cost", async () => {
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        {
+          id: 's-priced',
+          agentId: 'claude-code',
+          acpSessionId: 'acp-priced',
+          projectPath: '/repo',
+          title: 'Priced',
+          createdAt: 1,
+          updatedAt: 2,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          provider: { providerId: 'p1', model: 'glm-5' },
+        },
+      ],
+    })
+    await store.flush()
+
+    let sink: { apply: (out: unknown) => void } | null = null
+    const reportCost = (amount: number) =>
+      sink?.apply({
+        effects: [],
+        patches: [
+          {
+            op: 'session.update',
+            changes: {
+              usage: { used: 1, size: 2, cost: { amount, currency: 'USD' }, tokens: null },
+            },
+          },
+        ],
+      })
+    const connection = {
+      newSession: async () => ({ sessionId: 'acp-priced', config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      prompt: async () => {
+        reportCost(9)
+        const tokens = {
+          total: 3_000_000,
+          input: 1_000_000,
+          output: 1_000_000,
+          thought: null,
+          cacheRead: 1_000_000,
+          cacheWrite: null,
+        }
+        return { stopReason: 'end_turn', tokens, models: [{ model: 'glm-5', tokens }] }
+      },
+      cancel: async () => {},
+      register: (_id: string, target: { apply: (out: unknown) => void }) => {
+        sink = target
+      },
+      unregister: () => {},
+      isClosed: false,
+    }
+    const runtime = {
+      agentId: 'claude-code' as const,
+      init: { capabilities: { resumeSession: true } },
+      connection,
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Claude Code',
+          signedIn: () => {},
+          authRequired: () => {},
+          status: () => ({
+            capabilities: { prompt: { image: false, audio: false, embeddedContext: false } },
+            account: { kind: 'account' },
+            limits: [],
+          }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+        },
+        providerModels: () => [
+          { id: 'glm-5', price: { currency: 'CNY', input: 2, output: 8 } } as never,
+        ],
+      },
+    )
+    await sessions.load()
+
+    for (const text of ['one', 'two']) {
+      await sessions.prompt('s-priced', [{ type: 'text', text }])
+      await vi.waitFor(() => expect(sessions.summary('s-priced').status).toBe('ready'))
+    }
+    reportCost(20)
+
+    const opened = await sessions.open('s-priced')
+    const turn = opened.entries.findLast((entry) => entry.kind === 'turn_end')
+    expect(turn?.kind === 'turn_end' && turn.usage).toMatchObject({
+      costUsd: null,
+      otherCosts: [{ currency: 'CNY', amount: 12 }],
+      subscription: false,
+    })
+    const cost = { amount: 24, currency: 'CNY', source: 'estimated', custom: true }
+    expect(opened.session.usage?.cost).toEqual(cost)
+    expect((await sessions.usages(['s-priced']))[0]?.usage?.cost).toEqual(cost)
+  })
+
   it('returns live and stored usages in batch while omitting unknown sessions', async () => {
     const storedUsage = {
       used: 9_000,

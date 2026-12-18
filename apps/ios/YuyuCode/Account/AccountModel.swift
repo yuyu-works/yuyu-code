@@ -43,9 +43,13 @@ final class AccountModel {
     entitledRelayGroups.contains(.official)
   }
 
-  /// The account's page on the website, where the profile, sign-in methods, devices, subscription
-  /// and deleting the account are managed.
+  /// The account's page on the website, where the profile, sign-in methods, devices and
+  /// subscription are managed.
   var manageURL: URL { core.page("/account/") }
+  /// The section of the website that deletes the account.
+  var deletionURL: URL { core.deletionPage }
+  /// The website's page on sharing a relay node.
+  var sponsorURL: URL { core.page("/sponsor/") }
   /// The website's list of the account's signed-in devices, where one can be signed out to make
   /// room after a sign-in stopped at the plan's device limit.
   var devicesURL: URL { core.page("/account/devices/") }
@@ -86,6 +90,15 @@ final class AccountModel {
       Task { await regions.setPreference(choice) }
     }
   }
+  nonisolated static let officialNodesOnlyKey = "officialNodesOnly"
+  /// Whether relay nodes other people share are left out, kept on this device.
+  var officialNodesOnly = UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey) {
+    didSet {
+      UserDefaults.standard.set(officialNodesOnly, forKey: Self.officialNodesOnlyKey)
+      let only = officialNodesOnly
+      Task { await regions.setOfficialOnly(only) }
+    }
+  }
   /// The relay regions: the signed list, this device's round trips, the relay token and the
   /// day's report.
   let regions: RelayRegionService
@@ -99,21 +112,27 @@ final class AccountModel {
   @ObservationIgnored private var signing: Task<AccountStatus, Never>?
   @ObservationIgnored private var watching: Task<Void, Never>?
 
-  init(services: CloudServices = .current) {
+  /// - Parameter sample: the example's account: signed out, and it reads, keeps and sends nothing.
+  init(services: CloudServices = .current, sample: Bool = false) {
     self.services = services
     let core = YuyuAccount(
-      service: AccountService(base: services.account), client: Self.client, language: { Self.language })
+      service: AccountService(base: services.account, fetch: sample ? SampleAccount.fetch : nil),
+      store: sample ? SampleAccount.store() : AccountStore(), client: Self.client, language: { Self.language })
     self.core = core
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
     status = core.launchStatus
     signedInId = SignedInAccountId(core.launchStatus.account?.profile.id)
     let initialPreference = RelayPreference(
       rawValue: UserDefaults.standard.string(forKey: AccountModel.preferredRelayKey))
-    let regions = RelayRegionService(
-      main: services.relay, keys: services.regionKeys,
-      file: (AppGroup.container ?? URL.applicationSupportDirectory).appending(path: "relay-regions.json"),
-      accessToken: { await core.accessToken(refused: $0) }, exchange: { try await core.relayToken() },
-      preference: initialPreference)
+    let regions =
+      sample
+      ? SampleAccount.regions(main: services.relay)
+      : RelayRegionService(
+        main: services.relay, keys: services.regionKeys,
+        file: (AppGroup.container ?? URL.applicationSupportDirectory).appending(path: "relay-regions.json"),
+        accessToken: { await core.accessToken(refused: $0) }, exchange: { try await core.relayToken() },
+        preference: initialPreference,
+        officialOnly: UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey))
     self.regions = regions
     regionStatus = RelayRegionStatus(regions)
     relayAccess = RemoteChannel.RelayAccess(

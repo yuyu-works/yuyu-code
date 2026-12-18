@@ -8,6 +8,7 @@ import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { isAgentId } from '@shared/agents'
 import type { BotSessionRef } from '@shared/bots'
 import type { HostSyncRoutineItem } from '@shared/config-sync-bridge'
+import { keepOwnAgent } from '@shared/left-out-values'
 import { markdownFirstLine } from '@shared/markdown-line'
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -352,6 +353,7 @@ export class RoutinesManager {
   /** 导出当前全部定时任务的原始副本，供配置 E2EE 云同步按白名单脱敏。 */
   async listRawForSync(): Promise<Routine[]> {
     if (!this.loaded) await this.load()
+    if (this.problem?.reason === 'newer') throw new Error('routines.json is from a newer version')
     return [...this.routines.values()]
       .sort((a, b) => a.createdAt - b.createdAt)
       .map((routine) => structuredClone(routine))
@@ -414,7 +416,7 @@ export class RoutinesManager {
         ...existing,
         name: routineName(item.name ?? '', item.prompt),
         prompt: item.prompt,
-        agentId: item.agentId,
+        agentId: keepOwnAgent(item.agentId, existing.agentId),
         // 本机已绑定项目时保持原路径，仅在未绑定且找到同名项目时自动补全
         projectPath: existing.projectPath ?? matchedProjectPath,
         options: cleanOptions,
@@ -441,6 +443,8 @@ export class RoutinesManager {
       this.routines.set(item.id, next)
       if (triggerChanged) this.bumpScheduleGeneration(item.id)
       this.save()
+      // Sync counts the routine as here from now on, so a crash must not lose it.
+      await this.deps.file.flush()
       if (next.keptRunSessions < existing.keptRunSessions && this.deps.threads) {
         await this.trim(next)
       }
@@ -474,6 +478,7 @@ export class RoutinesManager {
     }
     this.routines.set(created.id, created)
     this.save()
+    await this.deps.file.flush()
     const view = await this.viewOf(created)
     this.lastViews.set(created.id, JSON.stringify(view))
     this.deps.events.changed(view)

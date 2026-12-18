@@ -66,7 +66,10 @@ final class ArtifactsModel {
   }
 
   /// Who can open an artifact's published page; nil while it isn't published.
-  func access(_ hostId: String, _ id: String) -> ShareAccess? { sharing[hostId]?.page(id)?.access }
+  func access(_ hostId: String, _ id: String) -> ShareAccess? { sharing[hostId]?.page(id)?.openTo }
+
+  /// Whether the service took an artifact's published page down.
+  func takenDown(_ hostId: String, _ id: String) -> Bool { sharing[hostId]?.page(id)?.takenDown ?? false }
 
   /// Whether each host publishes artifacts, asked once per connection: the desktop app does, the
   /// daemon does not.
@@ -162,7 +165,7 @@ nonisolated struct ArtifactListCopy: Codable {
   }
 
   func save(hostId: String) {
-    guard let data = try? JSONEncoder().encode(self) else { return }
+    guard !Sample.contains(hostId), let data = try? JSONEncoder().encode(self) else { return }
     try? data.write(to: Self.file(hostId), options: .atomic)
   }
 

@@ -207,6 +207,9 @@ public actor YuyuAccount {
   /// A page of the website in the app's language, as `/account/` or `/account/devices/`.
   public nonisolated func page(_ path: String) -> URL { service.page(path, language: language()) }
 
+  /// The section of the website that deletes the account, in the app's language.
+  public nonisolated var deletionPage: URL { service.deletionPage(language: language()) }
+
   /// Signs in through the website, opened with `web`, and returns how it ended. Cancelling the
   /// task, or the user closing the page, leaves the app signed out without a failure.
   public func signIn(with web: WebSignIn) async -> AccountStatus {

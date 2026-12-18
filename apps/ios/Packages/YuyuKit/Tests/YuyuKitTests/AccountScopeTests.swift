@@ -505,4 +505,10 @@ private final class Answering: HostChannel {
     let note = YuyuBrand.deletionNote(accountExport: accountExport)
     #expect(note.key.contains("export your data") == accountExport)
   }
+
+  @Test(arguments: [("zh-CN", ""), ("en", "/en")]) func deletionOpensItsOwnSection(language: String, prefix: String) {
+    let page = AccountService().deletionPage(language: language)
+    #expect(page.absoluteString == "https://code.anzhiyu.com\(prefix)/account/profile/#delete")
+    #expect(page.fragment() == "delete")
+  }
 }

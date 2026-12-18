@@ -7,6 +7,8 @@ import {
   CONFIG_SYNC_OPTIONAL_KEYS,
   type ConfigSyncDomainKey,
   OFFICIAL_SYNC_BACKEND_ID,
+  isSyncConfirmKind,
+  type SyncConfirmKind,
 } from '@shared/config-sync'
 import type { LogLevel } from '@shared/log/process-log'
 import {
@@ -128,6 +130,8 @@ export type Command =
   | { kind: 'sync-restore'; recoveryCode: string }
   | { kind: 'sync-handoff'; targetHostId: string | null }
   | { kind: 'sync-now'; acceptReset: boolean }
+  /** Without a kind, whatever sync waits for now. */
+  | { kind: 'sync-confirm'; confirm: SyncConfirmKind | null }
   | { kind: 'sync-set-enabled'; enabled: boolean }
   | { kind: 'sync-set-domain'; domain: ConfigSyncDomainKey; enabled: boolean }
   | { kind: 'sync-set-backend'; backendId: string }
@@ -212,6 +216,9 @@ Commands:
   sync restore <code>          Restore an existing E2EE master key from a recovery code
   sync handoff [<host-id>]     Pull the E2EE master key from an online paired computer
   sync now [--accept-reset]    Run a bidirectional E2EE sync immediately (or accept a remote vault reset)
+  sync confirm [account|generation]
+                               Merge this computer's content into the signed-in account, or fill a
+                               vault that was reset
   sync on|off                  Enable or pause E2EE cloud sync
   sync domain <name> on|off    Enable or disable a specific sync domain
   sync backend <id>            Switch sync backend (kettu-cloud, own-relay, or plugin id)
@@ -440,7 +447,7 @@ export function parseCommand(argv: readonly string[]): Command {
   ) {
     return {
       kind: 'usage',
-      message: `${quote(yesOption.raw)} is only for kettu pair, kettu direct port, kettu restart and kettu update${CLOUD_SYNC ? ' or kettu sync reset' : ''}`,
+      message: `${quote(yesOption.raw)} is only for kettu pair, kettu direct port, kettu restart${CLOUD_SYNC ? ', kettu update and kettu sync reset' : ' and kettu update'}`,
     }
   }
   if (force && command.kind !== 'restart' && command.kind !== 'update') {
@@ -948,6 +955,14 @@ function parseSync(rest: string[], yes: boolean): Command {
     return arg1 !== undefined
       ? { kind: 'usage', message: `Unexpected argument ${quote(arg1)}` }
       : { kind: 'sync-now', acceptReset: false }
+  }
+  if (action === 'confirm') {
+    if (arg1 !== undefined && !isSyncConfirmKind(arg1)) {
+      return { kind: 'usage', message: 'Name account or generation' }
+    }
+    return arg2 !== undefined
+      ? { kind: 'usage', message: `Unexpected argument ${quote(arg2)}` }
+      : { kind: 'sync-confirm', confirm: arg1 ?? null }
   }
   if (action === 'on' || action === 'off') {
     return arg1 !== undefined

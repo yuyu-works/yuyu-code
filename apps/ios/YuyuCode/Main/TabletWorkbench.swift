@@ -24,7 +24,11 @@ final class TabletWorkbenchState {
     }
   }
 
+  /// What the example does in place of opening a panel, none of which it has.
+  @ObservationIgnored var turnDown: (() -> Void)?
+
   func open(_ panel: WorkbenchPanel? = nil) {
+    if panel != nil, let turnDown { return turnDown() }
     withAnimation(.snappy(duration: 0.24)) {
       selectedPanel = panel
       isOpen = true

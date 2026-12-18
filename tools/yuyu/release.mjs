@@ -3,11 +3,12 @@
 // update key, from a finished run of the release workflow, in a checkout of the commit it built:
 //
 //   CSC_NAME=<the identity's SHA-1> APPLE_KEYCHAIN_PROFILE=<notarytool profile> \
-//     node tools/yuyu/release.mjs <run id> <new folder> --key <release-current.pem> --notes <file>
+//     node tools/yuyu/release.mjs <run id> <new folder> --key <release-current.pem> --notes <file> \
+//       [--node-key <node-install.pem>]
 //
-// It takes only what GitHub says a successful run of release.yml on main built from this commit,
-// signs and notarizes the Mac's programs, joins the update files and signs them, and leaves in the
-// folder:
+// The node key is needed once services/relay/install-node.sh has its public half. It takes only
+// what GitHub says a successful run of release.yml on main built from this commit, signs and notarizes the
+// Mac's programs, joins the update files and signs them, and leaves in the folder:
 //
 //   release/  every file of the release, as tools/yuyu/release-files.mjs lists them
 //   site/     the same files where the download service serves them
@@ -46,6 +47,7 @@ import {
 } from '../workflow/build-native-plugins-manifest.mjs'
 import { AD_HOC_IDENTITY, MAC_SIGNING_IDENTITY } from '../workflow/sign-native-plugin-mac.mjs'
 import { kettuKeysIn } from './kettu-keys.mjs'
+import { INSTALL_NODE, scriptKey, signSums } from './node-key.mjs'
 import {
   buildDifferences,
   checkCredentials,
@@ -612,11 +614,12 @@ async function checkRelease(/** @type {string} */ folder, /** @type {string} */ 
 
 /**
  * Lays the files out as the download service serves them: the release under download/v<version>/,
- * the relay where its install script looks, and the browser extension where the site links it.
+ * the relay where its install scripts look, and the browser extension where the site links it.
  * @param {string} folder
  * @param {string} version
+ * @param {string} [nodePem] the key install-node.sh checks SHA256SUMS with
  */
-async function layOutSite(folder, version) {
+async function layOutSite(folder, version, nodePem) {
   const versions = versionsOf(version, ROOT)
   const site = path.join(folder, 'site')
   await rm(site, { recursive: true, force: true })
@@ -632,6 +635,12 @@ async function layOutSite(folder, version) {
   await put(release, [...releaseFiles(versions), SUMS], `download/v${version}`)
   await put(release, [...relayNames(version), SUMS], `relay/download/v${version}`)
   await put(release, [SUMS], 'relay/latest/download')
+  if (nodePem) {
+    const signature = signSums(await readFile(path.join(release, SUMS)), nodePem)
+    for (const to of [`relay/download/v${version}`, 'relay/latest/download']) {
+      await writeFile(path.join(site, to, `${SUMS}.sig`), signature)
+    }
+  }
   const extension = path.join(folder, 'build', artifactName('extension'))
   await put(
     extension,
@@ -740,11 +749,16 @@ async function claimFolder(folder, source) {
 
 /**
  * Everything up to the draft Release.
- * @param {{ run: string, folder: string, pem: string, notes: string, identity: Identity }} request
+ * @param {{ run: string, folder: string, pem: string, notes: string, identity: Identity, nodePem?: string }} request
  * @param {Outside} outside
  */
-export async function makeRelease({ run: id, folder, pem, notes, identity }, outside) {
+export async function makeRelease({ run: id, folder, pem, notes, identity, nodePem }, outside) {
   // What would fail at the end fails here, before anything is downloaded or signed.
+  if (nodePem) {
+    signSums(Buffer.from('rehearsal'), nodePem)
+  } else if (scriptKey(await readFile(INSTALL_NODE, 'utf8'))) {
+    throw new Error('services/relay/install-node.sh checks a signature: give its key, --node-key')
+  }
   const publicKey = checkKeys(pem, await readJson(KEYS))
   if (!notes.trim()) throw new Error('the release needs its notes')
   if (await git('status', '--porcelain', '--untracked-files=no')) {
@@ -782,7 +796,7 @@ export async function makeRelease({ run: id, folder, pem, notes, identity }, out
     throw new Error(`the notes changed since ${done} was signed: delete that folder to redo it`)
   }
   const files = await checkRelease(folder, source.version)
-  const site = await layOutSite(folder, source.version)
+  const site = await layOutSite(folder, source.version, nodePem)
   await draftRelease(source, files, notes, outside)
   console.log(`\n${await readFile(path.join(done, SUMS), 'utf8')}`)
   console.log(`${files.length} files in ${done}, the same in the draft Release v${source.version}.`)
@@ -863,14 +877,14 @@ function outsideWorld() {
 }
 
 const USAGE = `usage: CSC_NAME=<SHA-1> APPLE_KEYCHAIN_PROFILE=<profile> node tools/yuyu/release.mjs \\
-         <run id> <new folder> --key <release-current.pem> --notes <file>
+         <run id> <new folder> --key <release-current.pem> --notes <file> [--node-key <pem>]
    or: node tools/yuyu/release.mjs publish <folder>
    or: node tools/yuyu/release-rehearsal.mjs   (no keys, no network)`
 
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { key: { type: 'string' }, notes: { type: 'string' } },
+    options: { key: { type: 'string' }, notes: { type: 'string' }, 'node-key': { type: 'string' } },
   })
   const [first, second, ...rest] = positionals
   if (!first || !second || rest.length > 0) throw new Error(USAGE)
@@ -887,10 +901,12 @@ async function main() {
   const identity = await identityFor(qualifier)
   const pem = await readFile(path.resolve(values.key), 'utf8')
   const notes = await readFile(path.resolve(values.notes), 'utf8')
+  const nodeKey = values['node-key']
+  const nodePem = nodeKey ? await readFile(path.resolve(nodeKey), 'utf8') : undefined
   // A profile that does not sign in would otherwise show only once the first app is signed.
   const profile = `${process.env.APPLE_KEYCHAIN_PROFILE}`
   await run('xcrun', ['notarytool', 'history', '--keychain-profile', profile])
-  await makeRelease({ run: first, folder, pem, notes, identity }, outsideWorld())
+  await makeRelease({ run: first, folder, pem, notes, identity, nodePem }, outsideWorld())
 }
 
 // Before Node.js 22.18 and 24.2, the entry point is identified by its real path.

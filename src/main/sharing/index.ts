@@ -43,7 +43,7 @@ import { isInside } from '../artifacts/protocol'
 import { createLogger } from '../log'
 import { planAuto, type AutoStep } from './auto'
 import { accountSubdomain, Cloudflare, findAccounts, type Fetch } from './cloudflare'
-import { YuyuShare, type YuyuAccess as PageAccess } from './yuyu'
+import { YuyuShare, type YuyuAccess as PageAccess, type YuyuPages } from './yuyu'
 import { pageHeaders, withMeta } from './page'
 import { SharingError, type PageFile, type SharingProvider } from './provider'
 import {
@@ -144,6 +144,14 @@ const AUTO_SETTLE_MS = 1_000
 const AUTO_LIMITED_RETRY_MS = 5 * 60_000
 const AUTO_OFFLINE_RETRY_MS = 60_000
 
+/** What refuses every page of the account, so automatic publishing stops rather than goes on. */
+const STOPS_AUTO: ReadonlySet<SharingFailure> = new Set([
+  'signed_out',
+  'other_account',
+  'sharing_suspended',
+  'sharing_disabled',
+])
+
 /** An artifact version left out of automatic publishing, until it changes or there is room. */
 interface Skipped {
   version: number
@@ -169,6 +177,10 @@ export class Sharing {
   private kettuSeen: string | null = null
   /** Kettu pages, by ref, that take no access code for now after too many wrong ones. */
   private readonly locked = new Set<string>()
+  /** Kettu pages, by ref, that the service took down. */
+  private readonly takenDown = new Set<string>()
+  /** Whether the service takes pages from the Kettu account signed in; null until it said. */
+  private offered: boolean | null = null
   private autoTimer: NodeJS.Timeout | null = null
   private autoDue = 0
   private autoRunning = false
@@ -231,6 +243,7 @@ export class Sharing {
       kettu: {
         account: kettu ? { email: kettu.email } : null,
         storage: storage ? { used: storage.used, limit: storage.limit } : null,
+        offered: kettu ? this.offered : null,
       },
       cloudflare: cloudflare
         ? {
@@ -257,6 +270,7 @@ export class Sharing {
             access: page.access,
             code: page.code,
             codeLocked: page.target === 'kettu' && this.locked.has(page.ref),
+            takenDown: page.target === 'kettu' && this.takenDown.has(page.ref),
           }
         }),
     }
@@ -271,6 +285,7 @@ export class Sharing {
     if (id === this.kettuSeen) return
     this.kettuSeen = id
     this.storage = null
+    this.offered = null
     this.skipped.clear()
     this.autoHeld = false
     if (CLOUD_SHARING) this.followAccount(id)
@@ -493,6 +508,7 @@ export class Sharing {
     if (!isArtifactId(rawId)) return null
     const page = this.store.page(rawId)
     if (!page || page.target !== 'kettu' || !this.isPageVisible(page)) return null
+    if (this.offered === false) return null
     try {
       const counts = await this.atYuyu(page.accountId, (share) => share.visitors([page.ref]))
       this.visitorsFailed = null
@@ -680,11 +696,17 @@ export class Sharing {
     return entry !== undefined && entry.version >= step.version
   }
 
+  /** Whether the artifact's page was taken down, which no new version brings back. */
+  private isTakenDown(id: string): boolean {
+    const page = this.store.page(id)
+    return page?.target === 'kettu' && this.takenDown.has(page.ref)
+  }
+
   /** One look at the artifacts: publishes the new ones and brings every page on Kettu up to date. */
   private async autoRound(): Promise<void> {
     const auto = this.autoState()
     const owner = this.deps.kettu.account()
-    if (!auto.enabled || !owner) return
+    if (!auto.enabled || !owner || this.offered === false) return
     const artifacts = await this.deps.host.artifacts()
     if (!artifacts) return
     const plan = planAuto({
@@ -694,7 +716,7 @@ export class Sharing {
       accountId: owner.id,
       now: this.now(),
     })
-    const steps = plan.steps.filter((step) => !this.isSkipped(step))
+    const steps = plan.steps.filter((step) => !this.isSkipped(step) && !this.isTakenDown(step.id))
     const held = steps.length > 0 && !auto.confirmed
     const before = this.autoStatusKey()
     this.autoHeld = held
@@ -715,9 +737,7 @@ export class Sharing {
         if (again !== null) {
           retry = retry === null ? again : Math.min(retry, again)
         }
-        if (again !== null || result.failed === 'signed_out' || result.failed === 'other_account') {
-          break
-        }
+        if (again !== null || STOPS_AUTO.has(result.failed)) break
       }
     }
     if (this.autoStatusKey() !== before) this.deps.changed?.(this.status())
@@ -738,7 +758,7 @@ export class Sharing {
   private autoFailed(step: AutoStep, failure: SharingFailure): number | null {
     if (failure === 'rate_limited') return AUTO_LIMITED_RETRY_MS
     if (failure === 'network' || failure === 'unavailable') return AUTO_OFFLINE_RETRY_MS
-    if (failure === 'signed_out' || failure === 'other_account') return null
+    if (STOPS_AUTO.has(failure)) return null
     const reason: AutoBlock | null =
       failure === 'storage_full' || failure === 'page_too_large' ? failure : null
     this.skipped.set(step.id, { version: step.version, reason })
@@ -760,20 +780,23 @@ export class Sharing {
       // Unpublished while the change was on its way: the entry stays gone.
       const current = this.store.page(page.id)
       if (current) this.store.put({ ...current, access: given.access, code: given.code })
-      this.takeLocked(page.ref, given)
+      this.takeState(page.ref, given)
       return this.report()
     } catch (error) {
       return this.failure(error)
     }
   }
 
-  /** Whether the page's lock changed. */
-  private takeLocked(ref: string, given: PageAccess): boolean {
-    const locked = given.access === 'code' && given.codeLocked
-    if (locked === this.locked.has(ref)) return false
-    if (locked) this.locked.add(ref)
-    else this.locked.delete(ref)
-    return true
+  /** Whether the page's lock, or whether it was taken down, changed. */
+  private takeState(ref: string, given: PageAccess): boolean {
+    const mark = (refs: Set<string>, on: boolean): boolean => {
+      if (on === refs.has(ref)) return false
+      if (on) refs.add(ref)
+      else refs.delete(ref)
+      return true
+    }
+    const lock = mark(this.locked, given.access === 'code' && given.codeLocked)
+    return mark(this.takenDown, given.takenDown) || lock
   }
 
   private async deploy(page: PublishedPage, version: number): Promise<SharingResult> {
@@ -871,8 +894,20 @@ export class Sharing {
     const owner = this.owner('kettu')
     if (!owner) return false
     const started = this.now()
-    const listed = await this.deps.kettu.withToken((token) => this.yuyuShare(token).list())
+    let listed: YuyuPages
+    try {
+      listed = await this.deps.kettu.withToken((token) => this.yuyuShare(token).list())
+    } catch (error) {
+      // Closed, or a service from before sharing, whose list is not there at all.
+      const closed =
+        error instanceof SharingError &&
+        (error.failure === 'sharing_disabled' || error.failure === 'not_found')
+      if (!closed) throw error
+      return this.owner('kettu')?.id === owner.id && this.takeOffered(false)
+    }
     if (this.owner('kettu')?.id !== owner.id) return false
+    const opened = this.takeOffered(true)
+    if (opened) this.scheduleAuto()
     const before = this.storage
     this.storage = { accountId: owner.id, used: listed.used, limit: listed.limit }
     // More room than before lets what was refused for lack of it try again.
@@ -883,7 +918,10 @@ export class Sharing {
       this.scheduleAuto()
     }
     let changed =
-      before?.accountId !== owner.id || before.used !== listed.used || before.limit !== listed.limit
+      opened ||
+      before?.accountId !== owner.id ||
+      before.used !== listed.used ||
+      before.limit !== listed.limit
     const listedPages = new Map(listed.pages.map((page) => [page.id, page]))
     const mine = this.store
       .published()
@@ -901,9 +939,20 @@ export class Sharing {
         this.store.put({ ...page, url: entry.url, access: entry.access, code: entry.code })
         changed = true
       }
-      if (this.takeLocked(page.ref, entry)) changed = true
+      if (this.takeState(page.ref, entry)) changed = true
     }
     return changed
+  }
+
+  /** Keeps whether the service takes the account's pages; whether that changed. */
+  private takeOffered(offered: boolean): boolean {
+    if (this.offered === offered) return false
+    this.offered = offered
+    if (!offered) {
+      this.storage = null
+      this.autoHeld = false
+    }
+    return true
   }
 
   /** The account a target publishes with now, or null when it has none. */
@@ -1097,6 +1146,11 @@ export class Sharing {
 
   private failure(error: unknown): Failed {
     if (error instanceof SharingError) {
+      if (error.failure === 'sharing_disabled' && this.takeOffered(false)) {
+        this.deps.changed?.(this.status())
+      }
+      // The list says which pages are down, for the views to show it.
+      if (error.failure === 'taken_down') void this.refresh()
       return failed(error.failure, error.detail ?? error.message)
     }
     if (error instanceof NotSignedIn) return failed('signed_out', error.message)

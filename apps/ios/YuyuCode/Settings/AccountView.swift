@@ -43,6 +43,7 @@ struct AccountView: View {
               }
               .formRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
             }
+            PlanDetailRows(plan: plan)
           } header: {
             Text(LocalizedStringResource("Subscription plan", defaultValue: "Plan"))
             Spacer(minLength: 8)
@@ -75,7 +76,7 @@ struct AccountView: View {
         }
         .disabled(switching)
 
-        Link(destination: app.account.manageURL) {
+        Link(destination: app.account.deletionURL) {
           LabeledContent {
             Image(icon: .external).font(Typography.icon(15)).foregroundStyle(Palette.faint)
           } label: {

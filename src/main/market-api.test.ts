@@ -261,6 +261,23 @@ describe('MarketApi listings', () => {
   })
 })
 
+describe('MarketApi reviewed text', () => {
+  it('reads whether the text is locked, and shows the service’s reason for a refused change', async () => {
+    const free = fake(() => json(200, { listing: LISTING }))
+    expect(await api(free.fetch).withdraw(LISTING.id, '1.0.0')).not.toHaveProperty('textLocked')
+    const locked = fake(() => json(200, { listing: { ...LISTING, textLocked: true } }))
+    expect(await api(locked.fetch).withdraw(LISTING.id, '1.0.0')).toMatchObject({
+      textLocked: true,
+    })
+    const refused = fake(() =>
+      json(409, { error: 'text_locked', message: 'Publish a new version with the new text.' }),
+    )
+    await expect(api(refused.fetch).update(LISTING.id, { name: 'Other' })).rejects.toMatchObject({
+      failure: { code: 'text_locked', message: 'Publish a new version with the new text.' },
+    })
+  })
+})
+
 describe('MarketApi versions', () => {
   it('reads held and refused versions, and treats a state it does not know as not live', async () => {
     const versions = [

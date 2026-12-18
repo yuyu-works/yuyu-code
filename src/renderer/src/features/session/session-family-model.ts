@@ -12,6 +12,7 @@ import {
   isUsageExemptWorkflowContainer,
   mergeMemberUsageSource,
   rollupSessionCosts,
+  sessionCostAmounts,
   type CurrencyAmount,
   type MemberUsageState,
   type SessionCostRollup,
@@ -300,7 +301,9 @@ export function formatMemberCost(
   cost: SessionUsageCost,
   formatMoney: (amount: number, currency: string) => string,
 ): string {
-  const formatted = formatMoney(cost.amount, cost.currency)
+  const formatted = sessionCostAmounts(cost)
+    .map((item) => formatMoney(item.amount, item.currency))
+    .join(' + ')
   return cost.source === 'estimated' ? `\u2248 ${formatted}` : formatted
 }
 

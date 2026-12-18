@@ -80,6 +80,7 @@ import {
   serviceCommand,
   ServiceError,
   serviceFile,
+  serviceLogHint,
   uninstallService,
   type ServiceDeps,
 } from './service'
@@ -1135,6 +1136,7 @@ async function run(
     case 'sync-restore':
     case 'sync-handoff':
     case 'sync-now':
+    case 'sync-confirm':
     case 'sync-set-enabled':
     case 'sync-set-domain':
     case 'sync-set-backend':
@@ -1193,7 +1195,7 @@ async function run(
           ? status
           : null
       }, START_WAIT_MS)
-      const logs = installed.log ?? 'journalctl --user -u kettu'
+      const logs = serviceLogHint(installed.log)
       if (!started) {
         const current = await statusOf(socket)
         if (current && !current.stopping) {
@@ -1450,6 +1452,7 @@ async function configSyncCli(
         | 'sync-restore'
         | 'sync-handoff'
         | 'sync-now'
+        | 'sync-confirm'
         | 'sync-set-enabled'
         | 'sync-set-domain'
         | 'sync-set-backend'
@@ -1505,6 +1508,23 @@ async function configSyncCli(
         )
         out(syncStatusReport(state))
         return state.status === 'error' || state.status === 'generation_mismatch' ? 1 : 0
+      }
+      case 'sync-confirm': {
+        const waiting = (await callControl(socket, 'sync.status', undefined)).status
+        const kind =
+          command.confirm ??
+          (waiting === 'account_confirm'
+            ? 'account'
+            : waiting === 'generation_mismatch'
+              ? 'generation'
+              : null)
+        if (kind === null) {
+          out('Cloud sync is not waiting for a confirmation.\n')
+          return 0
+        }
+        const state = await callControl(socket, 'sync.confirm', { kind }, 60_000)
+        out(syncStatusReport(state))
+        return state.status === 'error' ? 1 : 0
       }
       case 'sync-set-enabled': {
         const state = await callControl(

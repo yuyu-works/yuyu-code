@@ -291,6 +291,7 @@ class RelayRegionService(
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val zone: ZoneId = ZoneId.systemDefault(),
     initialPreference: RelayPreference = RelayPreference.Automatic,
+    initialOfficialOnly: Boolean = false,
     private val proRelay: Boolean = YuyuBrand.PRO_RELAY,
 ) {
     /** 服务调度与过期时间参数配置（毫秒）。 */
@@ -417,6 +418,9 @@ class RelayRegionService(
         var serial: Int = -1,
         var forwarded: List<SignedRegionList> = emptyList(),
         var stats: RelayStats = RelayStats(),
+        /** The sponsors' list and the newest serial seen of one, apart from the official list's. */
+        var sponsors: SignedRegionList? = null,
+        var sponsorSerial: Int = -1,
     )
 
     private data class TimedSample(val rtt: Int?, val atMs: Long)
@@ -433,6 +437,11 @@ class RelayRegionService(
 
     private var saved: Saved = Saved()
     private var list: RegionList? = null
+    // The nodes other people share, null before a list of them verified.
+    private var sponsorList: RegionList? = null
+    @Volatile
+    private var officialOnly: Boolean = initialOfficialOnly
+    private var nodeTokensAskedAtMs: Long? = null
     private var features: Set<String>? = null
     private var featuresAtMs: Long? = null
     private var relay: RelayToken? = null
@@ -446,6 +455,9 @@ class RelayRegionService(
     private val ownTimes = HashMap<String, TimedSample>()
     private val measuringOwn = HashSet<String>()
     private val hosts = HashMap<String, List<HostLegRegion>>()
+    // Each host's sponsor nodes with its leg, by the host's id.
+    private val sponsorHosts = HashMap<String, List<HostLegRegion>>()
+    private val sponsorOrigins = ConcurrentHashMap.newKeySet<String>()
     private val hostOwnState = HashMap<String, HostOwnLiveState>()
     private val drainedUntilMs = HashMap<String, Long>()
     // Per-origin recent connection failure timestamps retained up to 15 minutes.
@@ -531,6 +543,16 @@ class RelayRegionService(
                 }
                 verifiedForwardedLists.sortByDescending { it.serial }
 
+                val verifiedSponsors = kept.sponsors?.takeIf { YuyuBrand.SPONSOR_NODES }
+                    ?.let { RelayRegions.verify(it, main, keys, sponsors = true) }
+                    ?.takeIf { it.serial >= kept.sponsorSerial }
+                if (verifiedSponsors != null) {
+                    sponsorList = verifiedSponsors
+                    for (r in verifiedSponsors.regions) rememberKnownRegionLocked(r, verifiedSponsors.serial)
+                } else {
+                    saved.sponsors = null
+                }
+
                 if (dirty) {
                     saveLocked()
                 }
@@ -580,6 +602,74 @@ class RelayRegionService(
             }
         }
         if (changed) emitChanged()
+    }
+
+    /** Whether only the project's own nodes may be used; sponsor nodes in use are left at once. */
+    suspend fun setOfficialOnly(next: Boolean) {
+        val sponsors = mutex.withLock {
+            if (officialOnly == next) return
+            officialOnly = next
+            usableSponsorsLocked()
+        }
+        emitChanged()
+        if (sponsors.isNotEmpty()) scope.launch { measure(sponsors) }
+    }
+
+    private val sponsorsOn: Boolean
+        get() = YuyuBrand.SPONSOR_NODES && !officialOnly
+
+    private fun usableSponsorsLocked(): List<ListedRegion> =
+        if (sponsorsOn) sponsorList?.regions.orEmpty().filter { it.state == ListedRegion.State.ACTIVE } else emptyList()
+
+    /** Whether [origin] is a sponsor node this device may not use now. */
+    fun isBarred(origin: String): Boolean = !sponsorsOn && (Relay.origin(origin) ?: origin) in sponsorOrigins
+
+    /** The regions a host is signed in to, with its sponsor nodes while those are used. */
+    private fun legsLocked(hostId: String): List<HostLegRegion>? {
+        val regions = hosts[hostId] ?: return null
+        return if (sponsorsOn) regions + sponsorHosts[hostId].orEmpty() else regions
+    }
+
+    /**
+     * [endpoints] with what each gets: the main relay the caller's token, a listed node the one made
+     * for it alone. A node without one is left out, and new tokens are asked for. While the main
+     * relay takes no relay tokens, there are none for nodes either, and the caller's token is never
+     * a sponsor node's to see.
+     */
+    suspend fun authorized(endpoints: List<RelayEndpoint>): List<RelayEndpoint> {
+        var missing = false
+        val usable = mutex.withLock {
+            val normalizedMain = Relay.origin(main) ?: main
+            val held = relay?.takeIf { hasRelayTokenLocked() }
+            val legacy = held == null && features?.let { Relay.RELAY_TOKENS_FEATURE !in it } == true
+            val now = nowMs()
+            endpoints.mapNotNull { endpoint ->
+                if (!endpoint.sendsToken || normalizedOrigin(endpoint.origin) == normalizedMain) return@mapNotNull endpoint
+                if (isBarred(endpoint.origin)) return@mapNotNull null
+                if (legacy) return@mapNotNull endpoint.takeIf { normalizedOrigin(it.origin) !in sponsorOrigins }
+                val region = verifiedRegionLocked(endpoint.origin)
+                val own = region?.let { held?.nodeTokens?.get(it.id) }
+                if (own == null || own.expiresAtMs <= now) {
+                    missing = held != null
+                    return@mapNotNull null
+                }
+                endpoint.copy(token = own.token, isSponsor = region.isSponsor)
+            }
+        }
+        if (missing) askNodeTokens()
+        return usable
+    }
+
+    /** Asks for new tokens because a node had none or did not take it, once a minute at most. */
+    private suspend fun askNodeTokens() {
+        val due = mutex.withLock {
+            val now = nowMs()
+            val asked = nodeTokensAskedAtMs
+            if (asked != null && now - asked < NODE_TOKENS_GAP_MS) return@withLock false
+            nodeTokensAskedAtMs = now
+            true
+        }
+        if (due) scope.launch { renewRelayToken(force = true) }
     }
 
     /** Returns the current user relay preference. */
@@ -828,6 +918,7 @@ class RelayRegionService(
     /** Clears cached regional and own-relay state for a removed or no-longer-visible host. */
     suspend fun removeHost(hostId: String) {
         val changed = mutex.withLock {
+            sponsorHosts.remove(hostId)
             val removedRegions = hosts.remove(hostId) != null
             val removedOwn = hostOwnState.remove(hostId)
             hostOwnSnapshot.remove(hostId)
@@ -860,7 +951,7 @@ class RelayRegionService(
             val seen = HashSet<String>()
             for (origin in normalized) {
                 val region = knownByOrigin[origin]?.second ?: list?.regionByOrigin(origin)
-                if (region != null && region.state == ListedRegion.State.ACTIVE && seen.add(region.origin)) {
+                if (region != null && !region.isSponsor && region.state == ListedRegion.State.ACTIVE && seen.add(region.origin)) {
                     val prevRtt = existing.firstOrNull { it.region.origin == region.origin }?.hostRtt
                     merged.add(HostLegRegion(region = region, hostRtt = prevRtt))
                 }
@@ -932,7 +1023,7 @@ class RelayRegionService(
                 features?.contains(Relay.REGIONS_FEATURE) ?: (list != null)
             }
             if (shouldReadList) readList()
-            val refreshedRegions = mutex.withLock { list?.regions ?: officialList }
+            val refreshedRegions = mutex.withLock { (list?.regions ?: officialList) + usableSponsorsLocked() }
             measure(refreshedRegions, all = true)
         }
         if (ownList.isNotEmpty()) {
@@ -1117,6 +1208,36 @@ class RelayRegionService(
         }
     }
 
+    /** Processes a host's `relay.sponsors`, as [hostRegions] does its `relay.regions`. */
+    suspend fun hostSponsors(hostId: String, messageJson: JsonElement) {
+        if (!YuyuBrand.SPONSOR_NODES || !mutex.withLock { active }) return
+        val message = RelayRegionsMessage.fromJson(messageJson, type = "relay.sponsors") ?: return
+        val verified = RelayRegions.verify(message.list, main, keys, sponsors = true)
+        var newer = false
+        val (toMeasure, changed) = mutex.withLock {
+            val forwarded = verified?.takeIf { it.serial >= saved.sponsorSerial }
+            if (forwarded != null) {
+                saved.sponsorSerial = forwarded.serial
+                for (r in forwarded.regions) rememberKnownRegionLocked(r, forwarded.serial)
+                newer = forwarded.serial > (sponsorList?.serial ?: -1)
+                if (newer) saved.etag = null
+                saveLocked()
+            }
+            val lists = listOfNotNull(forwarded, sponsorList)
+            val resolved = message.regions.mapNotNull { entry ->
+                lists.firstNotNullOfOrNull { it.regionById(entry.id) }
+                    ?.takeIf { it.state == ListedRegion.State.ACTIVE }
+                    ?.let { HostLegRegion(region = it, hostRtt = entry.rtt) }
+            }
+            if (resolved.isEmpty() && forwarded == null) return
+            val before = sponsorHosts.put(hostId, resolved)
+            (if (sponsorsOn) resolved.map { it.region } else emptyList()) to (before != resolved)
+        }
+        if (newer) failed()
+        if (changed) emitChanged()
+        if (toMeasure.isNotEmpty()) measure(toMeasure)
+    }
+
     /**
      * Returns the host's regions ordered best-first: healthy (non-draining & non-cooling-down) first,
      * cooling-down next, draining last, sorted by composite stability score within each tier;
@@ -1124,7 +1245,7 @@ class RelayRegionService(
      */
     suspend fun ranked(hostId: String): List<ListedRegion>? = mutex.withLock {
         if (!hasRelayTokenLocked()) return@withLock null
-        val hostList = hosts[hostId] ?: return@withLock null
+        val hostList = legsLocked(hostId) ?: return@withLock null
         val now = nowMs()
         val ordered = RelayRegions.rank(
             regions = withLatestPenaltyLocked(hostList),
@@ -1270,7 +1391,7 @@ class RelayRegionService(
                     )
                 }
             }
-            result
+            authorized(result)
         } else {
             emptyList()
         }
@@ -1398,7 +1519,7 @@ class RelayRegionService(
             RelayEndpoint(origin = own.url, pin = own.pin, sendsToken = false)
         }
         val combined = ArrayList<RelayEndpoint>(cloudCandidates.size + ownCandidates.size)
-        combined.addAll(cloudCandidates)
+        combined.addAll(authorized(cloudCandidates))
         for (ownEp in ownCandidates) {
             if (combined.none { it.origin == ownEp.origin }) combined.add(ownEp)
         }
@@ -1445,11 +1566,13 @@ class RelayRegionService(
                 full = if (device != null && pushed != null) device + pushed else null
             } else {
                 device = times[ep.origin]?.rtt
-                val hostLeg = hosts[hostId]?.firstOrNull { it.region.origin == ep.origin }?.hostRtt
+                val hostLeg = legsLocked(hostId)?.firstOrNull { it.region.origin == ep.origin }?.hostRtt
                 full = if (device != null && hostLeg != null) device + hostLeg else null
             }
-            val fullScore = full?.let { PathTimes.effectiveRtt(it.toDouble()) + penalty + failPenalty }
-            val deviceScore = device?.let { PathTimes.effectiveRtt(it.toDouble()) + penalty + failPenalty }
+            val sponsor = ep.sendsToken && verifiedRegionLocked(ep.origin)?.isSponsor == true
+            val handicap = if (sponsor) RelayRegions.SPONSOR_HANDICAP_MS else 0
+            val fullScore = full?.let { PathTimes.effectiveRtt((it + handicap).toDouble()) + penalty + failPenalty }
+            val deviceScore = device?.let { PathTimes.effectiveRtt((it + handicap).toDouble()) + penalty + failPenalty }
             return Triple(fullScore, deviceScore, penalty + failPenalty)
         }
 
@@ -1710,6 +1833,24 @@ class RelayRegionService(
         return if (selected.isEmpty()) null else RelayRegions.preferMessage(selected, signed)
     }
 
+    /** What this device tells a host that reads it, `relay.prefer-sponsor`: its fastest sponsor nodes. */
+    suspend fun preferSponsorMessage(): JsonObject? = mutex.withLock {
+        val currentList = sponsorList
+        val signed = saved.sponsors
+        if (!hasRelayTokenLocked() || !sponsorsOn || currentList == null || signed == null) return@withLock null
+        val now = nowMs()
+        var selected = RelayRegions.fastest(
+            list = currentList,
+            deviceRtt = { times[it.origin]?.rtt },
+            isCoolingDown = { isRepeatedFailureCoolingDownLocked(it.origin, now) },
+        )
+        val chosen = (preference as? RelayPreference.Official)?.let { currentList.regionById(it.id) }
+        if (chosen?.state == ListedRegion.State.ACTIVE) {
+            selected = (listOf(chosen.id) + selected.filter { it != chosen.id }).take(RelayRegions.PREFERRED)
+        }
+        if (selected.isEmpty()) null else RelayRegions.preferMessage(selected, signed, sponsors = true)
+    }
+
     /** Records an official relay dial outcome (including bare-IP pinned regions) into daily stats, cooldowns, and stale-list refresh. */
     suspend fun dialed(origin: String, attempt: RelayAttempt, official: Boolean? = null) {
         val normalized = Relay.origin(origin) ?: origin
@@ -1719,6 +1860,13 @@ class RelayRegionService(
         if (!isOfficial) return
         when (attempt) {
             RelayAttempt.ANSWERED -> return
+            RelayAttempt.REFUSED_NODE_TOKEN -> {
+                mutex.withLock {
+                    val id = verifiedRegionLocked(normalized)?.id
+                    relay = relay?.let { held -> if (id == null) held else held.copy(nodeTokens = held.nodeTokens - id) }
+                }
+                askNodeTokens()
+            }
             RelayAttempt.JOINED -> countStat(normalized) { stats, id, now -> stats.connected(id, ok = true, atMs = now, zone = zone) }
             RelayAttempt.UNREACHABLE -> {
                 countStat(normalized) { stats, id, now -> stats.connected(id, ok = false, atMs = now, zone = zone) }
@@ -1776,7 +1924,7 @@ class RelayRegionService(
             }
         }
         Snapshot(
-            regions = activeRegions,
+            regions = activeRegions + usableSponsorsLocked(),
             roundTrips = rtts,
             ownRoundTrips = ownRtts,
             names = namesMap,
@@ -1816,7 +1964,7 @@ class RelayRegionService(
         if (shouldReadList) {
             readList()
         }
-        val ownRegions = mutex.withLock { list?.regions ?: emptyList() }
+        val ownRegions = mutex.withLock { list?.regions.orEmpty() + usableSponsorsLocked() }
         measure(ownRegions)
         if (reporting) {
             report()
@@ -1836,10 +1984,10 @@ class RelayRegionService(
         return renewRelayToken()?.token
     }
 
-    private suspend fun renewRelayToken(): RelayToken? = exchangeMutex.withLock {
+    private suspend fun renewRelayToken(force: Boolean = false): RelayToken? = exchangeMutex.withLock {
         val (eligible, cached, gen) = mutex.withLock {
             val current = relay
-            val valid = if (current != null && (current.expiresAtMs - nowMs()) > timing.renewMs) current else null
+            val valid = if (!force && current != null && (current.expiresAtMs - nowMs()) > timing.renewMs) current else null
             Triple(active, valid, activeGeneration)
         }
         if (!eligible) return@withLock null
@@ -1857,6 +2005,7 @@ class RelayRegionService(
                 return@withLock null to false
             }
             val had = relay != null
+            val hadNodes = relay?.nodeTokens?.keys
             if (fresh != null) {
                 relay = fresh
                 if (fresh.token !in recentRelayTokens) {
@@ -1869,7 +2018,7 @@ class RelayRegionService(
                     relay = null
                 }
             }
-            relay to (had != (relay != null))
+            relay to (had != (relay != null) || hadNodes != relay?.nodeTokens?.keys)
         }
         if (changed) emitChanged()
         result
@@ -1924,9 +2073,12 @@ class RelayRegionService(
         mainHeaders["Accept"] = "application/json"
         val mirrors: List<ListedRegion> = mutex.withLock {
             val etag = saved.etag
-            if (etag != null && list != null) {
+            // Without a sponsors' list yet, the answer is read whole.
+            if (etag != null && list != null && (sponsorList != null || !YuyuBrand.SPONSOR_NODES)) {
                 mainHeaders["If-None-Match"] = etag
             }
+            // The main relay alone hears who asks, to order the list for the account's plan.
+            relay?.takeIf { hasRelayTokenLocked() }?.let { mainHeaders["Authorization"] = "Bearer ${it.token}" }
             regionMirrorsLocked()
         }
         try {
@@ -1979,6 +2131,8 @@ class RelayRegionService(
         } catch (_: Throwable) {
             return false
         }
+        // Taken first and apart, so that neither list costs the other when it is bad.
+        val sponsorsGood = takeSponsors((json as? JsonObject)?.get("sponsors"))
         val signed = SignedRegionList.fromJson(json) ?: return false
         val verified = RelayRegions.verify(signed, main, keys) ?: return false
 
@@ -1988,7 +2142,7 @@ class RelayRegionService(
             val same = saved.signed == signed
             list = verified
             saved.signed = signed
-            saved.etag = if (saveEtag) {
+            saved.etag = if (saveEtag && sponsorsGood) {
                 resp.headers.entries.firstOrNull { it.key.equals("ETag", ignoreCase = true) }?.value
             } else {
                 null
@@ -2009,6 +2163,28 @@ class RelayRegionService(
         return true
     }
 
+    /** Takes the sponsors' list of an answer when it verifies; false when there was one and it is bad. */
+    private suspend fun takeSponsors(json: JsonElement?): Boolean {
+        if (!YuyuBrand.SPONSOR_NODES || json == null) return true
+        val signed = SignedRegionList.fromJson(json) ?: return false
+        val verified = RelayRegions.verify(signed, main, keys, sponsors = true) ?: return false
+        val changed = mutex.withLock {
+            if (verified.serial < saved.sponsorSerial) return false
+            val same = sponsorList != null && saved.sponsors == signed
+            saved.sponsorSerial = verified.serial
+            saved.sponsors = signed
+            sponsorList = verified
+            for (r in verified.regions) rememberKnownRegionLocked(r, verified.serial)
+            saveLocked()
+            !same
+        }
+        if (changed) {
+            emitChanged()
+            scope.launch { measure(mutex.withLock { usableSponsorsLocked() }, all = true) }
+        }
+        return true
+    }
+
     private fun regionMirrorsLocked(): List<ListedRegion> {
         val normalizedMain = RelayRegions.normalizeOrigin(main) ?: main
         val candidates = ArrayList<ListedRegion>()
@@ -2022,6 +2198,7 @@ class RelayRegionService(
         }
         for ((_, entry) in knownByOrigin) {
             val r = entry.second
+            if (r.isSponsor) continue
             val norm = RelayRegions.normalizeOrigin(r.origin) ?: r.origin
             if (r.state == ListedRegion.State.ACTIVE && norm != normalizedMain && seen.add(norm)) {
                 candidates.add(r)
@@ -2125,9 +2302,15 @@ class RelayRegionService(
     private fun rememberKnownRegionLocked(region: ListedRegion, serial: Int): Boolean {
         val normalized = Relay.origin(region.origin) ?: region.origin
         val existing = knownByOrigin[normalized]
-        if (existing != null && serial < existing.first) {
-            return false
+        // The two lists count their serials apart, and an official region is no sponsor's.
+        if (existing != null) {
+            if (existing.second.isSponsor == region.isSponsor) {
+                if (serial < existing.first) return false
+            } else if (region.isSponsor) {
+                return false
+            }
         }
+        if (region.isSponsor) sponsorOrigins.add(normalized) else sponsorOrigins.remove(normalized)
         knownOfficialOrigins.add(normalized)
         val effectiveGroup = region.effectiveGroup
         if (effectiveGroup != null) {
@@ -2376,6 +2559,7 @@ class RelayRegionService(
         const val PAIRING_FASTEST_REGIONS: Int = 3
         private const val MAX_FORWARDED_LISTS: Int = 8
         private const val INFO_TIMEOUT_MS: Long = 5_000L
+        private const val NODE_TOKENS_GAP_MS: Long = 60_000L
         private val strictJson = Json { ignoreUnknownKeys = true; isLenient = false }
 
         @Volatile

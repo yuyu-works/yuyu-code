@@ -175,7 +175,7 @@ function discardResponse(response: UpdaterResponse, log: Logger): void {
   safeDestroy(response, log)
 }
 
-class CorruptDesktopPartError extends Error {
+export class CorruptDesktopPartError extends Error {
   constructor(
     message: string,
     readonly code?: string,

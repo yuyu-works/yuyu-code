@@ -116,10 +116,12 @@ vi.mock('./auto-updater', () => ({
 
 vi.mock('./update-provider', () => ({
   sourcesProvider: () => class {},
+  logUpdaterError: vi.fn(),
 }))
 
 vi.mock('./update-http', () => ({
   guardUpdaterHttpExecutor: vi.fn(),
+  CorruptDesktopPartError: class CorruptDesktopPartError extends Error {},
 }))
 
 vi.mock('./events', () => ({
@@ -141,7 +143,8 @@ vi.stubEnv('APPIMAGE', '/tmp/Kettu.AppImage')
 const { HostAdmin } = await import('./host-admin')
 const { QuitFlow } = await import('./quit')
 const { nextState } = await import('./update-state')
-const { Updater } = await import('./updater')
+const { Updater, downloadFailureMessage } = await import('./updater')
+const { CorruptDesktopPartError } = await import('./update-http')
 const { queryUtilityHostBusy } = await import('./utility-host-core')
 
 const DEVICE_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
@@ -2399,5 +2402,13 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     } finally {
       Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
     }
+  })
+})
+
+describe('downloadFailureMessage', () => {
+  it('hides the raw text of a package that failed its check, and keeps other messages', () => {
+    const raw = 'sha512 checksum mismatch, expected a, got b'
+    expect(downloadFailureMessage(new CorruptDesktopPartError(raw))).not.toContain('checksum')
+    expect(downloadFailureMessage(new Error('HTTP 502'))).toBe('HTTP 502')
   })
 })

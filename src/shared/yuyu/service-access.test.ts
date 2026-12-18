@@ -1,9 +1,12 @@
 import { expect, it, vi } from 'vitest'
 import { presentRows, showSyncSettings } from '../settings-catalog'
 
-const flags = vi.hoisted(() => ({ paid: false, points: false, sync: false }))
+const flags = vi.hoisted(() => ({ paid: false, points: false, sharing: false, sync: false }))
 vi.mock(import('./features'), async (original) => ({
   ...(await original()),
+  get CLOUD_SHARING() {
+    return flags.sharing
+  },
   get CLOUD_SYNC() {
     return flags.sync
   },

@@ -81,22 +81,28 @@ export const YUYU_STRINGS: Strings = {
     host: {
       'plugins.kettuVersion':
         'it needs Kettu {{range}}, and this app is built on Kettu {{version}}.',
-      ...(!CLOUD_SYNC && {
-        'marketPublish.failure.storage_full': 'There is not enough space for this private listing.',
-      }),
+      'marketPublish.failure.storage_full':
+        'Your Marketplace storage is full. Every listing counts, so delete one you no longer need.',
     },
     main: {
-      ...(!CLOUD_SYNC && {
-        'market.failure.storageFull': 'There is not enough space for this listing.',
-        'market.failure.storageFullUsed':
-          'There is not enough space for this listing ({{used}} of {{limit}} used).',
-      }),
+      'market.failure.storageFull': 'There is not enough space for this listing.',
+      'market.failure.storageFullUsed':
+        'There is not enough space for this listing ({{used}} of {{limit}} used).',
     },
     marketplace: {
       'redesign.smartAdd.devHint': 'Reload it from Installed after each change',
+      'published.dialogs.details.hint.private':
+        'Only available on computers signed in to your account.',
+      'published.dialogs.details.hint.privateToPublic':
+        'Public listings are reviewed first, and appear once approved.',
+      'published.me.storage': 'Marketplace storage: {{used}} / {{limit}}',
+      'published.me.storageTitle': 'Space the files of everything you published take up',
+      'published.review.heldFindingsTitle': 'The review of {{version}} will look at these:',
+      'published.review.privateFindingsNote':
+        'Live for your own computers. If you make it public, the review will look at these:',
+      'redesign.publish.themeCheck.channelDirect':
+        'Style only, reviewed like any other listing before it appears',
       ...(!CLOUD_SYNC && {
-        'published.dialogs.details.hint.private':
-          'Only available on computers signed in to your account.',
         'builtin.marketTools.marketplace_delete':
           'Permanently deletes one of your private listings.',
         'redesign.signedOut.card2Body':
@@ -107,7 +113,19 @@ export const YUYU_STRINGS: Strings = {
       'redesign.you.anyoneWithLink': 'Only you and people who already installed it',
     },
     artifacts: CLOUD_SHARING
-      ? {}
+      ? {
+          'share.failures.storage_full':
+            'Your cloud storage is full. Shared pages and cloud sync use the same space. Unpublish pages or delete synced content you no longer need, then try again.',
+          'share.failures.taken_down':
+            'This page was taken down for breaking the rules, so it can no longer be changed. If this is a mistake, write to yu@anzhiyu.com.',
+          'share.selfHosted.published':
+            'Yuyu Code cloud is off on this computer. Turn it on in Settings › General to change or unpublish this page.',
+          'history.publishedHere': 'Published: the page shows this version',
+          'viewer.previewOnly.published':
+            'This view shows its preview. The published page opens in a new tab.',
+          'viewer.previewOnly.unpublished':
+            'This view shows its preview. Publish the artifact to open its page in a new tab.',
+        }
       : {
           'share.unpublished': 'Publish a public link with your Cloudflare account.',
           'history.publishedHere': 'Published on Cloudflare',
@@ -134,22 +152,26 @@ export const YUYU_STRINGS: Strings = {
         'memory.providers.syncBoundaryShort': 'Managed by {{provider}}.',
         'roles.custom.description': 'Stored locally as Markdown files in marketplace/roles/*.md.',
       }),
-      ...(CLOUD_SHARING &&
-        !HOSTED_WEB_APP && {
-          'general.cloud.note':
-            'A free Yuyu Code account includes the relay, iPhone notifications, page sharing and problem reports.',
-          'general.cloud.keywords':
-            'cloud sign in relay notifications sharing publish reports local self-hosted offline',
-        }),
+      ...(CLOUD_SHARING && {
+        'general.cloud.offSharing':
+          'New artifacts stop publishing to Yuyu Code. Pages you already published stay online. Turn the cloud back on to unpublish them.',
+        'sharing.published.cloudOff':
+          'Yuyu Code cloud is off on this computer. Turn it on to change or unpublish this page.',
+        'sharing.auto.blockedFull_one':
+          '{{count}} artifact was not published: your cloud storage, which cloud sync uses too, is full.',
+        'sharing.auto.blockedFull_other':
+          '{{count}} artifacts were not published: your cloud storage, which cloud sync uses too, is full.',
+      }),
+      // No word of page sharing here: the service may take no pages.
+      'general.cloud.note':
+        'A free Yuyu Code account lets you use the relay, receive iPhone notifications and send problem reports.',
+      'general.cloud.keywords':
+        'cloud sign in relay notifications reports local self-hosted offline',
+      'account.note':
+        'Sign in to use the relay and send problem reports. Sessions, agents and local network access work without an account.',
+      'account.storage.description': 'Cloud storage used by this account.',
+      'account.storage.keywords': 'cloud storage quota',
       ...(!CLOUD_SHARING && {
-        'general.cloud.note':
-          'A free Yuyu Code account lets you use the relay, receive iPhone notifications and send problem reports.',
-        'general.cloud.keywords':
-          'cloud sign in relay notifications reports local self-hosted offline',
-        'account.note':
-          'Sign in to use the relay and send problem reports. Sessions, agents and local network access work without an account.',
-        'account.storage.description': 'Cloud storage used by this account.',
-        'account.storage.keywords': 'cloud storage quota',
         'pages.sharing': 'Publish artifacts using your Cloudflare account.',
       }),
       ...(!BETA_VERIFICATION && {
@@ -174,6 +196,20 @@ export const YUYU_STRINGS: Strings = {
           'sync.free.signedOutDesc':
             'Free accounts include end-to-end encrypted sync (1 GB). In local mode, use a self-hosted relay or storage plugin.',
         }),
+      // Keys and tokens do not sync until the user turns that on.
+      'sync.onboarding.description':
+        'Keep your settings, themes, skills, memories, MCP servers, workflows, slash commands, agent roles and plugin list in step on all your computers. Keys and tokens are left out unless you turn them on.',
+      'sync.onboarding.syncedItem3':
+        'API keys, SSH private keys and MCP tokens: off by default, turn them on under Synced domains',
+      'sync.core.secrets.name': 'Keys and tokens',
+      'sync.core.secrets.description':
+        'Off by default. Once on, your API keys, SSH private keys, MCP tokens and other credentials are encrypted on this computer and then uploaded, and your other computers receive them.',
+      'sync.core.mcp.description':
+        'Names, URLs, arguments and tool filters. Keys and OAuth tokens sync only with Keys and tokens on.',
+      'sync.optional.modelProviders.description':
+        'Syncs API addresses, custom model lists and prices. API keys sync only with Keys and tokens on.',
+      'sync.optional.sshBookmarks.description':
+        'Syncs aliases, addresses, ports and host fingerprints. SSH private keys and passphrases sync only with Keys and tokens on.',
       // The main relay belongs to the upstream "community" tier. "official" is the Pro tier.
       'hosts.via.officialRelay': 'Official relay',
       'hosts.page.channelOfficialPro': 'Dedicated relay',
@@ -187,7 +223,13 @@ export const YUYU_STRINGS: Strings = {
       'hosts.via.communityRelay': 'Official relay',
       'hosts.via.communityAt': 'Official relay · {{region}}',
       'hosts.via.communityShort': 'Official relay · {{region}}',
-      'hosts.relayNodes.communityGroupLabel': 'Official relay',
+      'hosts.relayNodes.communityGroupLabel': 'Relay nodes',
+      'hosts.relayNodes.modalTitle': 'Relay nodes',
+      'hosts.relayNodes.modalDescription':
+        "Which node to reach other computers through. Self-hosted relays are not here, and no node's domain or IP is shown.",
+      'hosts.relayNodes.auto.description': 'Picks the fastest node, official ones first when close',
+      'hosts.relayNodes.auto.descriptionBoth':
+        'Picks the fastest node, official ones first when close',
       'hosts.page.channelCommunity': 'Official relay',
       'hosts.page.rdPath.directOnlySkipCommunity':
         'Direct / P2P only. The free official relay does not carry video.',
@@ -244,20 +286,23 @@ export const YUYU_STRINGS: Strings = {
         },
     host: {
       'plugins.kettuVersion': '它需要 Kettu {{range}}，这个应用基于 Kettu {{version}}。',
-      ...(!CLOUD_SYNC && {
-        'marketPublish.failure.storage_full': '空间不足，无法发布这个私有条目。',
-      }),
+      'marketPublish.failure.storage_full':
+        '你的市场空间满了。发布的每一项都算在里面，可以删掉不再需要的。',
     },
     main: {
-      ...(!CLOUD_SYNC && {
-        'market.failure.storageFull': '空间不足，无法发布这个条目。',
-        'market.failure.storageFullUsed':
-          '空间不足，无法发布这个条目（已用 {{used}}，上限 {{limit}}）。',
-      }),
+      'market.failure.storageFull': '空间不足，无法发布这个条目。',
+      'market.failure.storageFullUsed':
+        '空间不足，无法发布这个条目（已用 {{used}}，上限 {{limit}}）。',
     },
     marketplace: {
+      'published.dialogs.details.hint.private': '仅登录你账号的电脑可用。',
+      'published.dialogs.details.hint.privateToPublic': '转为公开后先审核，通过才会上架。',
+      'published.me.storage': '市场空间：{{used}} / {{limit}}',
+      'published.me.storageTitle': '你发布的所有条目的文件一共占用的空间',
+      'published.review.heldFindingsTitle': '审核 {{version}} 时会看这几处：',
+      'published.review.privateFindingsNote': '你自己已经可以用。转为公开后，审核会看这几处：',
+      'redesign.publish.themeCheck.channelDirect': '只有样式，和其他条目一样审核通过后上架',
       ...(!CLOUD_SYNC && {
-        'published.dialogs.details.hint.private': '仅登录你账号的电脑可用。',
         'builtin.marketTools.marketplace_delete': '永久删除你的一项私有作品。',
         'redesign.signedOut.card2Body': '私有作品仅你自己可见，登录账号后即可在其他电脑上使用。',
       }),
@@ -281,7 +326,18 @@ export const YUYU_STRINGS: Strings = {
         '当前自建中继未开启 Webhook 能力。请更新 yuyu-relay 并使用 HTTPS 域名模式（或设置 KETTU_RELAY_WEBHOOKS=on）。',
     },
     artifacts: CLOUD_SHARING
-      ? {}
+      ? {
+          'share.failures.storage_full':
+            '云端空间满了。分享的页面和云同步共用这份空间。取消发布不用的页面，或删掉不用的同步内容，再试一次。',
+          'share.failures.taken_down':
+            '这个页面因违反规则被下架，不能再修改。如有疑问，请写信到 yu@anzhiyu.com 申诉。',
+          'share.selfHosted.published':
+            '这台电脑关闭了鱼鱼 Code 云服务。在“设置 › 通用”里打开后，才能修改或取消发布这个页面。',
+          'history.publishedHere': '已发布：页面显示这一版',
+          'viewer.previewOnly.published': '这里显示预览图。已发布的页面在新标签页中打开。',
+          'viewer.previewOnly.unpublished':
+            '这里显示预览图。发布这个产物后，可在新标签页中打开它的页面。',
+        }
       : {
           'share.unpublished': '用自己的 Cloudflare 账号发布公开链接。',
           'history.publishedHere': '此版本已发布到 Cloudflare',
@@ -306,20 +362,20 @@ export const YUYU_STRINGS: Strings = {
         'memory.providers.syncBoundaryShort': '由 {{provider}} 托管。',
         'roles.custom.description': '以 Markdown 文件保存在本机 marketplace/roles/*.md 中。',
       }),
-      ...(CLOUD_SHARING &&
-        !HOSTED_WEB_APP && {
-          'general.cloud.note':
-            '免费登录鱼鱼 Code 后，可使用中继、接收 iPhone 通知、分享页面和提交问题报告。',
-          'general.cloud.keywords':
-            '云服务 账号 登录 中继 推送 通知 分享 发布 问题报告 本地 自建 离线',
-        }),
+      ...(CLOUD_SHARING && {
+        'general.cloud.offSharing':
+          '新的产物不再发布到鱼鱼 Code，已经发布的页面留在线上。重新打开云服务后才能取消发布。',
+        'sharing.published.cloudOff':
+          '这台电脑关闭了鱼鱼 Code 云服务。打开后才能修改或取消发布这个页面。',
+        'sharing.auto.blockedFull_other':
+          '有 {{count}} 个产物没有发布：云端空间满了，分享的页面和云同步共用这份空间。',
+      }),
+      'general.cloud.note': '免费登录鱼鱼 Code 后，即可使用中继、接收 iPhone 通知和提交问题报告。',
+      'general.cloud.keywords': '云服务 账号 登录 中继 推送 通知 问题报告 本地 自建 离线',
+      'account.note': '登录后可使用中继和提交问题报告。会话、智能体和局域网访问无需登录。',
+      'account.storage.description': '此账号已使用的云存储空间。',
+      'account.storage.keywords': '云存储 空间 容量',
       ...(!CLOUD_SHARING && {
-        'general.cloud.note':
-          '免费登录鱼鱼 Code 后，即可使用中继、接收 iPhone 通知和提交问题报告。',
-        'general.cloud.keywords': '云服务 账号 登录 中继 推送 通知 问题报告 本地 自建 离线',
-        'account.note': '登录后可使用中继和提交问题报告。会话、智能体和局域网访问无需登录。',
-        'account.storage.description': '此账号已使用的云存储空间。',
-        'account.storage.keywords': '云存储 空间 容量',
         'pages.sharing': '用自己的 Cloudflare 账号发布产物。',
       }),
       ...(!BETA_VERIFICATION && {
@@ -335,6 +391,19 @@ export const YUYU_STRINGS: Strings = {
         'account.plan.keywords': '档位 套餐 免费 上限',
       }),
       'hosts.via.officialRelay': '官方中继',
+      'sync.onboarding.description':
+        '设置、主题、Skill、记忆、MCP 服务器、Workflow、斜杠命令、角色和插件清单，在你的每台电脑上保持一致。密钥和令牌默认不同步，需要时自己打开。',
+      'sync.onboarding.syncedItem3':
+        'API Key、SSH 私钥、MCP 令牌：默认不同步，可在「同步内容」里打开',
+      'sync.core.secrets.name': '密钥和令牌',
+      'sync.core.secrets.description':
+        '默认关闭。打开后，API Key、SSH 私钥、MCP 令牌等会先在这台电脑上加密，再上传到云端，你的其他电脑也会收到。',
+      'sync.core.mcp.description':
+        '名称、URL、命令参数与工具过滤。密钥和 OAuth 令牌要打开「密钥和令牌」才会同步。',
+      'sync.optional.modelProviders.description':
+        '同步 API 地址、自定义模型清单与价格。API Key 要打开「密钥和令牌」才会同步。',
+      'sync.optional.sshBookmarks.description':
+        '同步别名、地址、端口与主机指纹。SSH 私钥与口令要打开「密钥和令牌」才会同步。',
       'hosts.page.channelOfficialPro': '专属中继',
       'hosts.relayNodes.keywords':
         '中继 节点 区域 延迟 测速 自动 官方 路由 relay node region latency official',
@@ -355,7 +424,12 @@ export const YUYU_STRINGS: Strings = {
       'hosts.via.communityRelay': '官方中继',
       'hosts.via.communityAt': '官方中继 · {{region}}',
       'hosts.via.communityShort': '官方中继 · {{region}}',
-      'hosts.relayNodes.communityGroupLabel': '官方中继节点',
+      'hosts.relayNodes.communityGroupLabel': '中继节点',
+      'hosts.relayNodes.modalTitle': '中继节点',
+      'hosts.relayNodes.modalDescription':
+        '连接其他电脑时走哪个节点。自建中继不在这里，也不会显示节点的域名或 IP。',
+      'hosts.relayNodes.auto.description': '按实测延迟选最快的节点，差不多快时优先官方',
+      'hosts.relayNodes.auto.descriptionBoth': '按实测延迟选最快的节点，差不多快时优先官方',
       'hosts.page.channelCommunity': '官方中继',
       'hosts.page.rdPath.directOnlySkipCommunity': '仅直连 / P2P（免费官方中继不传输视频）。',
       'hosts.page.rdPath.withFallbackSkipCommunity':

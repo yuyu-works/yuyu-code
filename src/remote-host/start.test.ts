@@ -20,7 +20,11 @@ import {
   relayHostId,
 } from '@shared/remote/relay'
 import { RegionSource } from '@shared/remote/region-source'
-import { REGION_KEYS_ENV, verifyRegionList } from '@shared/remote/relay-regions'
+import {
+  REGION_KEYS_ENV,
+  SPONSOR_LIST_CONTEXT,
+  verifyRegionList,
+} from '@shared/remote/relay-regions'
 import vectors from '@shared/remote/relay-vectors.json'
 
 vi.mock(import('@shared/yuyu/features'), async (original) => ({
@@ -80,6 +84,7 @@ const { DeviceNotifications } = await import('./notifications')
 const MAIN = 'https://relay.kettu.test'
 const COMMUNITY_NODE = 'https://community-1.kettu.test'
 const OFFICIAL_NODE = 'https://official-1.kettu.test'
+const SPONSOR_NODE = 'https://203.0.113.9:24443'
 const OWN = 'https://own.relay.example.com'
 const ACCESS_KEY = 'krk_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8'
 
@@ -120,9 +125,39 @@ function signedRegionsList(
   return { key: vectors.regions.key.id, payload, signature }
 }
 
+function signedSponsors(nodes: { id: string; url: string }[]): {
+  key: string
+  payload: string
+  signature: string
+} {
+  const regions = nodes.map((node) => ({
+    ...node,
+    name: node.id,
+    country: 'JP',
+    pin: vectors.regions.list.regions[1]!.pin,
+    group: 'community',
+    operator: 'sponsor',
+    state: 'active',
+  }))
+  const payload = Buffer.from(
+    JSON.stringify({ v: 1, serial: 1, issuedAt: Date.now(), place: {}, regions, stun: [] }),
+  ).toString('base64url')
+  const signature = sign(
+    null,
+    Buffer.from(`${SPONSOR_LIST_CONTEXT}${payload}`),
+    TEST_SIGN_KEY,
+  ).toString('base64url')
+  return { key: vectors.regions.key.id, payload, signature }
+}
+
 function makeRelayToken(groups: ('official' | 'community')[]): string {
   const payload = Buffer.from(JSON.stringify({ g: groups })).toString('base64url')
   return `kr1.${payload}.sig`
+}
+
+function makeNodeToken(node: string): { token: string; expiresAt: number } {
+  const payload = Buffer.from(JSON.stringify({ n: node })).toString('base64url')
+  return { token: `kr2.${payload}.sig`, expiresAt: Date.now() + 3_600_000 }
 }
 
 const cleanups: (() => Promise<void> | void)[] = []
@@ -467,10 +502,12 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
       },
     ])
     const officialRelayToken = makeRelayToken(['official', 'community'])
+    const nodeToken = makeNodeToken('off-1')
 
     const { harness } = await createHarness({
       setupRelays: (relays) => {
         relays.accounts.set(officialRelayToken, 'acct-1')
+        relays.accounts.set(nodeToken.token, 'acct-1')
         relays.relay(MAIN).features = [HOSTS_FEATURE, REGIONS_FEATURE, RELAY_TOKENS_FEATURE]
         relays.relay(OFFICIAL_NODE).features = [HOSTS_FEATURE, RELAY_TOKENS_FEATURE]
       },
@@ -485,7 +522,12 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
     expect(harness.relays.relay(MAIN).sockets).toHaveLength(0)
 
     // Entitled relay token activates officialSwitch and signs in to the official region.
-    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: officialRelayToken })
+    harness.send({
+      type: 'remote-host:token',
+      token: 'tok-1',
+      relay: officialRelayToken,
+      nodes: { 'off-1': nodeToken },
+    })
     await expect
       .poll(() => harness.relays.relay(OFFICIAL_NODE).hosts.has(harness.relayId), {
         timeout: 10_000,
@@ -529,10 +571,12 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
       },
     ])
     const communityRelayToken = makeRelayToken(['community'])
+    const nodeToken = makeNodeToken('com-1')
 
     const { harness } = await createHarness({
       setupRelays: (relays) => {
         relays.accounts.set(communityRelayToken, 'acct-1')
+        relays.accounts.set(nodeToken.token, 'acct-1')
         relays.relay(MAIN).features = [HOSTS_FEATURE, REGIONS_FEATURE, RELAY_TOKENS_FEATURE]
         relays.relay(COMMUNITY_NODE).features = [HOSTS_FEATURE, RELAY_TOKENS_FEATURE]
       },
@@ -549,7 +593,12 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
     expect(harness.relays.relay(COMMUNITY_NODE).sockets).toHaveLength(0)
 
     // Delivering the first relay token connects both main and the planned community node.
-    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: communityRelayToken })
+    harness.send({
+      type: 'remote-host:token',
+      token: 'tok-1',
+      relay: communityRelayToken,
+      nodes: { 'com-1': nodeToken },
+    })
     await expect
       .poll(
         () =>
@@ -570,6 +619,110 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
         { timeout: 10_000 },
       )
       .toBe(true)
+  })
+
+  it('gives a sponsor node its own token and nothing else, and leaves it at once on request', async () => {
+    vi.stubEnv(REGION_KEYS_ENV, `${vectors.regions.key.id}=${vectors.regions.key.publicKey}`)
+    mockState.signedList = {
+      ...signedRegionsList([]),
+      sponsors: signedSponsors([{ id: 's-1', url: SPONSOR_NODE }]),
+    }
+    const relayToken = makeRelayToken(['community'])
+    const nodeToken = makeNodeToken('s-1')
+    const { harness } = await createHarness({
+      setupRelays: (relays) => {
+        relays.accounts.set(relayToken, 'acct-1')
+        relays.accounts.set(nodeToken.token, 'pseudonym')
+        relays.relay(MAIN).features = [HOSTS_FEATURE, REGIONS_FEATURE, RELAY_TOKENS_FEATURE]
+        // A node that asks for more than it may have.
+        relays.relay(SPONSOR_NODE).features = [HOSTS_FEATURE, RELAY_TOKENS_FEATURE]
+      },
+      relayInit: { officialEnabled: false, communityEnabled: true },
+    })
+    const node = harness.relays.relay(SPONSOR_NODE)
+
+    // Without a token of its own the node is not connected to, and new tokens are asked for once.
+    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: relayToken })
+    const asked = (): number =>
+      harness.messages.filter((m) => m.type === 'remote-host:node-tokens-missing').length
+    await expect.poll(asked, { timeout: 10_000 }).toBe(1)
+    await expect
+      .poll(() => harness.relays.relay(MAIN).hosts.has(harness.relayId), { timeout: 10_000 })
+      .toBe(true)
+    expect(node.sockets).toHaveLength(0)
+
+    harness.send({
+      type: 'remote-host:token',
+      token: 'tok-1',
+      relay: relayToken,
+      nodes: { 's-1': nodeToken },
+    })
+    await expect.poll(() => node.hosts.has(harness.relayId), { timeout: 10_000 }).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const sent = node.sockets.flatMap((socket) => socket.sent).join('\n')
+    expect(sent).toContain(nodeToken.token)
+    for (const secret of ['kr1.', 'tok-1', 'acct-1', '"profile"', os.hostname()]) {
+      expect(sent).not.toContain(secret)
+    }
+    expect(asked()).toBe(1)
+
+    harness.send({ type: 'remote-host:relay-preference', preference: 'auto', officialOnly: true })
+    await expect.poll(() => node.hosts.has(harness.relayId), { timeout: 2_000 }).toBe(false)
+    expect(harness.relays.relay(MAIN).hosts.has(harness.relayId)).toBe(true)
+  })
+
+  it('never gives a sponsor node the access token once the relay token is gone', async () => {
+    vi.stubEnv(REGION_KEYS_ENV, `${vectors.regions.key.id}=${vectors.regions.key.publicKey}`)
+    mockState.signedList = {
+      ...signedRegionsList([]),
+      sponsors: signedSponsors([{ id: 's-1', url: SPONSOR_NODE }]),
+    }
+    const relayToken = makeRelayToken(['community'])
+    const nodeToken = makeNodeToken('s-1')
+    const { harness } = await createHarness({
+      setupRelays: (relays) => {
+        relays.accounts.set(relayToken, 'acct-1')
+        relays.accounts.set(nodeToken.token, 'pseudonym')
+        relays.relay(MAIN).features = [HOSTS_FEATURE, REGIONS_FEATURE, RELAY_TOKENS_FEATURE]
+        relays.relay(SPONSOR_NODE).features = [HOSTS_FEATURE, RELAY_TOKENS_FEATURE]
+      },
+      relayInit: { officialEnabled: false, communityEnabled: true },
+    })
+    const node = harness.relays.relay(SPONSOR_NODE)
+    harness.send({
+      type: 'remote-host:token',
+      token: 'tok-1',
+      relay: relayToken,
+      nodes: { 's-1': nodeToken },
+    })
+    await expect.poll(() => node.hosts.has(harness.relayId), { timeout: 10_000 }).toBe(true)
+    // A device is joined through the node.
+    const device = harness.relays.openSocket(
+      `${SPONSOR_NODE.replace('https', 'wss')}/v1/hosts/${harness.relayId}/connect`,
+    )
+    device.addEventListener('open', () =>
+      device.send(JSON.stringify({ type: 'connect', protocol: 1, token: nodeToken.token })),
+    )
+    await expect
+      .poll(() => node.sockets.some((s) => s.url.includes('/accept/') && s.readyState === 1), {
+        timeout: 10_000,
+      })
+      .toBe(true)
+    // The node drops the control socket, and answers the next one without its challenge yet.
+    node.mode = 'silent'
+    const before = node.sockets.length
+    node.drop(harness.relayId)
+    await expect.poll(() => node.sockets.length, { timeout: 10_000 }).toBeGreaterThan(before)
+    const control = node.sockets.at(-1)!
+    await expect.poll(() => control.readyState).toBe(1)
+    // The account service gives no relay token now: the app falls back to the access token.
+    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: null })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    // Now the node sends the challenge.
+    control.receive(JSON.stringify({ type: 'challenge', nonce: 'A'.repeat(32) }))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const sent = node.sockets.flatMap((socket) => socket.sent).join('\n')
+    expect(sent).not.toContain('tok-1')
   })
 
   it('clears cached liveActivity on stop-serving so re-enabling does not replay stale activity', async () => {
@@ -645,10 +798,12 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
       },
     ])
     const officialRelayToken = makeRelayToken(['official', 'community'])
+    const nodeToken = makeNodeToken('off-1')
 
     const { harness } = await createHarness({
       setupRelays: (relays) => {
         relays.accounts.set(officialRelayToken, 'acct-1')
+        relays.accounts.set(nodeToken.token, 'acct-1')
         relays.relay(MAIN).features = [HOSTS_FEATURE, REGIONS_FEATURE, RELAY_TOKENS_FEATURE]
         relays.relay(OFFICIAL_NODE).features = [HOSTS_FEATURE, RELAY_TOKENS_FEATURE]
       },
@@ -659,7 +814,12 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
       },
     })
 
-    harness.send({ type: 'remote-host:token', token: 'tok-1', relay: officialRelayToken })
+    harness.send({
+      type: 'remote-host:token',
+      token: 'tok-1',
+      relay: officialRelayToken,
+      nodes: { 'off-1': nodeToken },
+    })
     await expect
       .poll(() => harness.relays.relay(OFFICIAL_NODE).hosts.has(harness.relayId), {
         timeout: 10_000,

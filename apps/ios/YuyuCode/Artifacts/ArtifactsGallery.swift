@@ -321,14 +321,17 @@
           let slugs = ["art_report": "k7m2p9xq4t", "art_palette": "p3v8d2kq6m", "art_release": "r5t1w9zc4h"]
           let slug = slugs[item.id] ?? "s2n6j8bx3f"
           return [
-            "id": .string(item.id), "url": .string("https://\(slug).kettu.page/"), "version": .int(item.version),
+            "id": .string(item.id), "url": .string("https://\(slug).pages.example/"), "version": .int(item.version),
             "publishedAt": .double(now - (item.ago + 2) * 60_000), "target": "kettu", "otherAccount": false,
             "accountEmail": "you@example.com", "access": .string(share.access.rawValue),
             "code": share.code.map(JSONValue.string) ?? .null, "codeLocked": false,
+            "takenDown": .bool(item.id == "art_palette"),
           ]
         }
         return [
-          "kettu": ["account": ["email": "you@example.com"], "storage": ["used": 1.2e9, "limit": 20e9]],
+          "kettu": [
+            "account": ["email": "you@example.com"], "storage": ["used": 1.2e9, "limit": 20e9], "offered": true,
+          ],
           "cloudflare": nil, "published": .array(published), "auto": ["enabled": true, "blocked": []],
         ]
       }

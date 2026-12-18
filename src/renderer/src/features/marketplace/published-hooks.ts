@@ -168,7 +168,11 @@ export function listingMenu(
   return [
     {
       label: t('published.menu.editDetails'),
-      description: t('published.menu.editDetailsLine'),
+      description: t(
+        listing.textLocked
+          ? 'published.dialogs.details.visibleTo'
+          : 'published.menu.editDetailsLine',
+      ),
       icon: PencilEdit02Icon,
       onSelect: () => open({ kind: 'details', listing }),
     },

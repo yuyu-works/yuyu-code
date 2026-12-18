@@ -4,7 +4,7 @@
 // 并发冲突处理、本地回滚快照及状态实时广播。
 
 import { createHash, randomBytes } from 'node:crypto'
-import { access, mkdir, rename } from 'node:fs/promises'
+import { access, mkdir, readdir, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { AccountStatus } from '@shared/account'
 import { CLOUD_SYNC } from '@shared/yuyu/features'
@@ -19,6 +19,7 @@ import {
   ownRelaySyncBackendId,
   parseOwnRelaySyncBackendId,
   SYNC_MAX_BACKUPS,
+  syncErrorText,
   type ConfigSyncBackendOption,
   type ConfigSyncBotTakeoverFallback,
   type ConfigSyncConflictItem,
@@ -34,10 +35,12 @@ import {
   type ConfigSyncState,
   type ConfigSyncTakeoverBotResult,
   type SyncBackendUnavailableReason,
+  type SyncConfirmKind,
   type SyncConflictCopy,
   type SyncOptionalDomains,
   type SyncPeerChangeNotification,
   type SyncPeerNotifier,
+  type SyncStateKind,
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import { SYNC_FEATURE } from '@shared/remote/relay'
@@ -50,16 +53,24 @@ import type {
 import { computeHandoffSasCode } from '../../remote-host/sync-relay'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
-import { YuyuCloudSyncBackend } from './cloud-backend'
+import {
+  SyncBackendError,
+  type SyncBackendErrorCode,
+  syncErrorKind,
+  YuyuCloudSyncBackend,
+} from './cloud-backend'
 import {
   encodeRecoveryCode,
   masterKeyFingerprint,
   SafeStorageSyncKeyStore,
+  SyncCryptoError,
+  type SyncCryptoErrorCode,
   type SyncKeyStore,
 } from './crypto'
 import { ConfigSyncManager, type LocalSyncAdapter, type SyncRunOptions } from './manager'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { DesktopBotSyncContext } from './local-adapter'
+import { canCopyConflictValue } from './merge'
 import type { LocalBotOwnerIdentity } from './provider'
 
 const CONFIG_FILE_VERSION = 1
@@ -68,6 +79,17 @@ const OFFICIAL_BACKEND_ID = OFFICIAL_SYNC_BACKEND_ID
 const FREE_DEFAULT_QUOTA_BYTES = 1 * 1024 * 1024 * 1024
 const PRO_DEFAULT_QUOTA_BYTES = 20 * 1024 * 1024 * 1024
 const HANDOFF_TTL_MS = 60_000
+const AUTO_SYNC_FIRST_MS = 60_000
+/** Leaves time to resolve the next conflict before the answers go out. */
+const AUTO_SYNC_AFTER_CONFLICT_MS = 3_000
+const AUTO_SYNC_INTERVAL_MS = 15 * 60_000
+const AUTO_SYNC_MAX_INTERVAL_MS = 2 * 60 * 60_000
+/** Errors that trying again cannot end, so automatic sync stops until something changes. */
+const AUTO_SYNC_STOPS: ReadonlySet<string> = new Set([
+  'sync_disabled',
+  'vault_erased',
+  'unauthorized',
+])
 const LOCAL_ACCOUNT_FALLBACK = '__local__'
 
 const DEFAULT_CORE_DOMAINS: Record<ConfigSyncCoreDomain, boolean> = {
@@ -79,7 +101,8 @@ const DEFAULT_CORE_DOMAINS: Record<ConfigSyncCoreDomain, boolean> = {
   'commands-roles': true,
   plugins: true,
   memory: true,
-  secrets: true,
+  // Keys and tokens leave this computer only when the user asks for it, even encrypted.
+  secrets: false,
   'hosts-network': true,
   'tasks-board': true,
   'client-prefs': true,
@@ -235,8 +258,11 @@ export interface ConfigSyncServiceDeps {
   getAccountStatus: () => AccountStatus
   /** 是否开启 Kettu 云服务（false 表示本地模式）。 */
   isCloudEnabled: () => boolean
-  /** 获取有效 OAuth Access Token（未登录或本地模式返回 null）。 */
-  getAccessToken: () => Promise<string | null>
+  /**
+   * An access token of the account signed in now, or null without one. `refused` is a token the
+   * service just rejected.
+   */
+  getAccessToken: (refused?: string) => Promise<string | null>
   /** 账号服务基地址（默认 `https://www.kettu.sh`）。 */
   accountBaseUrl?: string
   /** 桌面端安全钥匙串加密器（未注入自定义 `keyStore` 时必填）。 */
@@ -247,14 +273,21 @@ export interface ConfigSyncServiceDeps {
   adapter: LocalSyncAdapter & {
     setBotSyncContext?: (context: DesktopBotSyncContext) => void
     writeConflictBothCopy?: (params: {
-      domain: 'commands-roles' | 'workflows'
+      domain: ConfigSyncDomain
       itemId: string
       remoteValue: unknown
       remoteDeviceLabel: string
     }) => Promise<void>
   }
-  /** 可选：自定义后端工厂（测试或第三方插件存储后端注入）。 */
-  createBackend?: (backendId: string, accountId: string) => SyncStorageBackend
+  /**
+   * Makes another backend, for tests and storage plugins. The token getter it receives serves
+   * `accountId` only and throws once another account is signed in.
+   */
+  createBackend?: (
+    backendId: string,
+    accountId: string,
+    getAccessToken: (refused?: string) => Promise<string | null>,
+  ) => SyncStorageBackend
   /** 可选：列出已安装的第三方同步后端插件选项。 */
   listPluginBackends?: () => ConfigSyncBackendOption[]
   /** Legacy single enabled self-hosted relay sync config callback. */
@@ -284,11 +317,26 @@ export interface ConfigSyncServiceDeps {
   /** 可选：注入 fetch（用于官方云后端）。 */
   fetch?: typeof fetch
   now?: () => number
+  /** Runs the next automatic sync after a delay and returns how to cancel it; tests replace it. */
+  schedule?: (run: () => Promise<void>, delayMs: number) => () => void
   log?: {
     info(message: string): void
     warn(message: string): void
     error(message: string, error?: unknown): void
   }
+}
+
+/** What sync keeps for one account; another account signing in never sees it. */
+interface AccountSync {
+  readonly accountId: string
+  readonly dir: string
+  config: PersistedSyncConfig
+  /** The user turned sync on while the content here belongs to another account. */
+  confirmRequested: boolean
+  lastError: string | null
+  lastVaultGeneration: number
+  syncing: boolean
+  handoff: ConfigSyncKeyHandoffRequest | null
 }
 
 interface PendingIncomingConfirm {
@@ -377,13 +425,20 @@ function conflictTitleOf(conflict: SyncConflictCopy): string {
   return conflict.itemId
 }
 
-export type ConfigSyncServiceErrorCode = 'master_key_exists'
+export type ConfigSyncServiceErrorCode =
+  | 'master_key_exists'
+  | 'account_confirm'
+  | 'account_changed'
+  | 'vault_has_key'
+  | 'recovery_code_mismatch'
+  | SyncBackendErrorCode
+  | SyncCryptoErrorCode
 
 export class ConfigSyncServiceError extends Error {
   readonly code: ConfigSyncServiceErrorCode
 
   constructor(code: ConfigSyncServiceErrorCode, message: string) {
-    super(message)
+    super(syncErrorText(code, message))
     this.name = 'ConfigSyncServiceError'
     this.code = code
   }
@@ -391,6 +446,70 @@ export class ConfigSyncServiceError extends Error {
 
 const MASTER_KEY_EXISTS_MESSAGE =
   'A sync master key is already initialized on this computer. Re-enable sync or reset the cloud vault before creating a new master key.'
+
+const ACCOUNT_CONFIRM_MESSAGE =
+  'The content on this computer was last synced with another account. Confirm merging it first.'
+
+const VAULT_HAS_KEY_MESSAGE =
+  'The cloud already holds synced content. Enter its recovery code, take the key over from another computer, or reset the cloud content.'
+
+/** An error of something the user started, with a code the interface can say it by. */
+function withErrorCode(error: unknown): unknown {
+  if (!(error instanceof SyncBackendError) && !(error instanceof SyncCryptoError)) return error
+  if (error.code === 'key_mismatch') {
+    return new ConfigSyncServiceError(
+      'recovery_code_mismatch',
+      'This key does not open the synced content in the cloud',
+    )
+  }
+  return new ConfigSyncServiceError(error.code, error.message)
+}
+
+function rethrowWithCode(error: unknown): never {
+  throw withErrorCode(error)
+}
+
+/** An account ID as a folder name; one that could leave the sync folder or clash is hashed. */
+function accountDirName(accountId: string): string {
+  if (accountId === LOCAL_ACCOUNT_FALLBACK) return 'local'
+  if (/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/.test(accountId) && accountId !== 'local') {
+    return accountId
+  }
+  return createHash('sha256').update(accountId).digest('hex')
+}
+
+function parsePersistedConfig(value: unknown): PersistedSyncConfig {
+  const defaults = defaultPersistedConfig()
+  if (!value || typeof value !== 'object') return defaults
+  const parsed = value as Partial<PersistedSyncConfig>
+  if (parsed.version !== CONFIG_FILE_VERSION) return defaults
+  return {
+    version: CONFIG_FILE_VERSION,
+    enabled: parsed.enabled === true,
+    coreDomains: {
+      ...defaults.coreDomains,
+      ...(parsed.coreDomains && typeof parsed.coreDomains === 'object' ? parsed.coreDomains : {}),
+    },
+    optionalDomains: {
+      ...defaults.optionalDomains,
+      ...(parsed.optionalDomains && typeof parsed.optionalDomains === 'object'
+        ? parsed.optionalDomains
+        : {}),
+    },
+    botPersonasBackupOnly: parsed.botPersonasBackupOnly === true,
+    relayPushEnabled: parsed.relayPushEnabled !== false,
+    autoTrustPairedKeyHandoff: parsed.autoTrustPairedKeyHandoff !== false,
+    requireExecutableGate: parsed.requireExecutableGate === true,
+    backendId:
+      typeof parsed.backendId === 'string' && parsed.backendId.length > 0
+        ? parsed.backendId
+        : OFFICIAL_BACKEND_ID,
+    lastKeyVerifiedAt:
+      typeof parsed.lastKeyVerifiedAt === 'number' && Number.isFinite(parsed.lastKeyVerifiedAt)
+        ? parsed.lastKeyVerifiedAt
+        : null,
+  }
+}
 
 /**
  * 配置 E2EE 云同步主进程编排服务。
@@ -404,28 +523,30 @@ export class ConfigSyncService {
   }
 
   private readonly syncDir: string
-  private readonly configPath: string
+  private readonly ownerPath: string
   private readonly keyStore: SyncKeyStore
   private readonly now: () => number
   private readonly listeners = new Set<(state: ConfigSyncState) => void>()
   private readonly peerListeners = new Set<(notification: SyncPeerChangeNotification) => void>()
-  private config: PersistedSyncConfig = defaultPersistedConfig()
-  private loaded = false
+  private readonly accounts = new Map<string, AccountSync>()
+  /** The account this computer's content last synced with; undefined until read. */
+  private owner: string | null | undefined = undefined
   private stopped = false
   private manager: ConfigSyncManager | null = null
   private managerKey: string | null = null
-  private activeHandoff: ConfigSyncKeyHandoffRequest | null = null
   private pendingIncoming: PendingIncomingConfirm | null = null
-  private lastError: string | null = null
-  private lastVaultGeneration = 0
-  private syncing = false
   private enableFreshInFlight = false
+  private cancelAutoSync: (() => void) | null = null
+  private autoSyncAccount: string | null = null
+  private autoSyncFailures = 0
+  /** The error automatic sync stopped for, until the account changes or a sync succeeds. */
+  private autoSyncStoppedBy: string | null = null
   private saveQueue: Promise<void> = Promise.resolve()
   private reconcileQueue: Promise<void> = Promise.resolve()
 
   constructor(private readonly deps: ConfigSyncServiceDeps) {
     this.syncDir = join(deps.userDataPath, 'sync')
-    this.configPath = join(this.syncDir, 'config.json')
+    this.ownerPath = join(this.syncDir, 'owner.json')
     this.now = deps.now ?? (() => Date.now())
     if (deps.keyStore) {
       this.keyStore = deps.keyStore
@@ -436,7 +557,7 @@ export class ConfigSyncService {
     }
     deps.adapter.setBotSyncContext?.({
       getSelf: () => this.resolveLocalBotOwner(),
-      isBackupOnly: () => this.config.botPersonasBackupOnly,
+      isBackupOnly: () => this.loadedAccount()?.config.botPersonasBackupOnly ?? false,
     })
   }
 
@@ -455,23 +576,23 @@ export class ConfigSyncService {
 
   /** 启动时加载持久化配置并初始化当前账号上下文的同步管理器（未登录/Free 均安全降级）。 */
   async start(): Promise<void> {
-    await this.ensureLoaded()
+    const acct = await this.current()
     await this.reconcileManager()
-    await this.emitChanged()
+    this.autoSyncAccount = acct.accountId
+    this.planAutoSync(AUTO_SYNC_FIRST_MS)
+    await this.emitChanged(acct)
   }
 
   /** 退出应用时停止监听、拒绝未决密钥转交并清理定时器。 */
   stop(): void {
     this.stopped = true
+    this.cancelAutoSync?.()
+    this.cancelAutoSync = null
     const prev = this.manager
     this.manager = null
     this.managerKey = null
     void prev?.dispose()
-    if (this.pendingIncoming) {
-      clearTimeout(this.pendingIncoming.timer)
-      this.deps.answerRemoteKeyHandoffConfirm?.(this.pendingIncoming.confirmId, false)
-      this.pendingIncoming = null
-    }
+    this.rejectPendingIncoming()
     this.listeners.clear()
     this.peerListeners.clear()
   }
@@ -487,27 +608,84 @@ export class ConfigSyncService {
   /** 账号登录态、订阅套餐或本地模式切换时重新校准同步引擎与状态推送。 */
   async onAccountChanged(): Promise<void> {
     if (this.stopped) return
-    await this.ensureLoaded()
+    const accountId = this.storageAccountId()
+    if (this.manager && this.manager.accountId !== accountId) this.manager.abort()
+    if (this.pendingIncoming && this.pendingIncoming.accountId !== accountId) {
+      this.rejectPendingIncoming()
+    }
+    const acct = await this.current()
     await this.reconcileManager()
-    await this.emitChanged()
+    if (this.autoSyncAccount !== null && this.autoSyncAccount !== accountId) {
+      this.autoSyncAccount = accountId
+      this.autoSyncFailures = 0
+      // A service without sync has none for the next account either.
+      if (this.autoSyncStoppedBy !== 'sync_disabled') this.autoSyncStoppedBy = null
+      this.planAutoSync(AUTO_SYNC_FIRST_MS)
+    }
+    await this.emitChanged(acct)
+  }
+
+  private planAutoSync(delayMs: number): void {
+    this.cancelAutoSync?.()
+    this.cancelAutoSync = null
+    if (this.stopped || this.autoSyncStoppedBy !== null) return
+    const run = (): Promise<void> => this.autoSync()
+    if (this.deps.schedule) {
+      this.cancelAutoSync = this.deps.schedule(run, delayMs)
+      return
+    }
+    const timer = setTimeout(() => void run(), delayMs)
+    timer.unref?.()
+    this.cancelAutoSync = () => clearTimeout(timer)
+  }
+
+  /** Syncs on its own, only while sync is on and nothing waits for the user. */
+  private async autoSync(): Promise<void> {
+    let failed = false
+    try {
+      const acct = await this.current()
+      const ready = this.maySync(acct) && (await this.keyStore.hasKey(acct.accountId))
+      const manager = ready ? await this.managerOf(acct) : null
+      if (manager && !manager.waitsForUser) {
+        await this.runSyncInternal(acct, manager)
+        failed = (await manager.getStatus()).state === 'error'
+        await this.emitChanged(acct)
+      }
+    } catch (error) {
+      failed = true
+      this.deps.log?.warn(`Automatic sync failed: ${syncErrorKind(error)}`)
+    }
+    this.autoSyncFailures = failed ? this.autoSyncFailures + 1 : 0
+    this.planAutoSync(
+      Math.min(AUTO_SYNC_INTERVAL_MS * 2 ** this.autoSyncFailures, AUTO_SYNC_MAX_INTERVAL_MS),
+    )
+  }
+
+  private rejectPendingIncoming(): void {
+    if (!this.pendingIncoming) return
+    clearTimeout(this.pendingIncoming.timer)
+    this.deps.answerRemoteKeyHandoffConfirm?.(this.pendingIncoming.confirmId, false)
+    this.pendingIncoming = null
   }
 
   /** 在线已配对主机列表变更时刷新 UI 中可选的密钥转交源主机列表。 */
   onOnlinePeersChanged(): void {
     if (this.stopped || this.listeners.size === 0) return
-    void this.emitChanged()
+    void this.current().then((acct) => this.emitChanged(acct))
   }
 
   /** 已安装或启停的第三方同步后端插件列表发生变化时，实时刷新并推送下拉列表状态。 */
   async onPluginBackendsChanged(): Promise<void> {
     if (this.stopped) return
-    await this.ensureLoaded()
-    await this.emitChanged()
+    const acct = await this.current()
+    await this.emitChanged(acct)
   }
 
   /** 接收来自 remote-host 的在线热推变更通知并触发本地同步合并。 */
   handleIncomingPeerNotification(wire: RemoteSyncPeerNotificationWire): void {
-    if (this.stopped || !this.config.enabled || !this.config.relayPushEnabled) return
+    const acct = this.loadedAccount()
+    if (!acct || !this.maySync(acct) || !acct.config.relayPushEnabled) return
+    if (this.autoSyncStoppedBy !== null) return
     const notification: SyncPeerChangeNotification = {
       accountId: wire.accountId,
       sourceDeviceId: wire.sourceDeviceId,
@@ -530,7 +708,7 @@ export class ConfigSyncService {
       try {
         listener(notification)
       } catch (error) {
-        this.deps.log?.warn(`Sync peer notification listener failed: ${String(error)}`)
+        this.deps.log?.warn(`Sync peer notification listener failed: ${syncErrorKind(error)}`)
       }
     }
   }
@@ -541,16 +719,16 @@ export class ConfigSyncService {
       this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
       return
     }
-    const accountId = this.storageAccountId()
-    if (accountId !== prompt.accountId) {
+    const acct = this.loadedAccount()
+    if (!acct || acct.accountId !== prompt.accountId) {
       this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
       return
     }
-    if (this.config.autoTrustPairedKeyHandoff) {
+    if (acct.config.autoTrustPairedKeyHandoff) {
       void this.keyStore
-        .loadKey(accountId)
+        .loadKey(acct.accountId)
         .then(async (loaded) => {
-          if (this.stopped || !loaded) {
+          if (this.stopped || !loaded || this.storageAccountId() !== acct.accountId) {
             this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
             return
           }
@@ -560,7 +738,7 @@ export class ConfigSyncService {
             true,
             Buffer.from(loaded.masterKey).toString('base64'),
           )
-          this.activeHandoff = {
+          acct.handoff = {
             requestId: `handoff-in-${prompt.confirmId}`,
             direction: 'incoming',
             peerDeviceId: prompt.requestingDeviceId,
@@ -571,33 +749,28 @@ export class ConfigSyncService {
             expiresAt: prompt.expiresAt,
             status: 'approved',
           }
-          this.config.lastKeyVerifiedAt = now
-          await this.saveConfig()
-          this.deps.log?.info(
-            `Auto-approved sync key handoff for paired device "${prompt.requestingDeviceName}" (${prompt.requestingDeviceId})`,
-          )
-          await this.emitChanged()
+          acct.config.lastKeyVerifiedAt = now
+          await this.saveConfig(acct)
+          this.deps.log?.info('Auto-approved a sync key handoff for a paired device')
+          await this.emitChanged(acct)
         })
         .catch(() => {
           this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
         })
       return
     }
-    if (this.pendingIncoming) {
-      clearTimeout(this.pendingIncoming.timer)
-      this.deps.answerRemoteKeyHandoffConfirm?.(this.pendingIncoming.confirmId, false)
-    }
+    this.rejectPendingIncoming()
 
     const requestId = `handoff-in-${prompt.confirmId}`
     const ttl = Math.max(1_000, prompt.expiresAt - this.now())
     const timer = setTimeout(() => {
       if (this.pendingIncoming?.requestId !== requestId) return
       this.pendingIncoming = null
-      if (this.activeHandoff?.requestId === requestId && this.activeHandoff.status === 'pending') {
-        this.activeHandoff = { ...this.activeHandoff, status: 'expired' }
+      if (acct.handoff?.requestId === requestId && acct.handoff.status === 'pending') {
+        acct.handoff = { ...acct.handoff, status: 'expired' }
       }
       this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
-      void this.emitChanged()
+      void this.emitChanged(acct)
     }, ttl)
     timer.unref?.()
 
@@ -607,7 +780,7 @@ export class ConfigSyncService {
       accountId: prompt.accountId,
       timer,
     }
-    this.activeHandoff = {
+    acct.handoff = {
       requestId,
       direction: 'incoming',
       peerDeviceId: prompt.requestingDeviceId,
@@ -618,15 +791,15 @@ export class ConfigSyncService {
       expiresAt: prompt.expiresAt,
       status: 'pending',
     }
-    void this.emitChanged()
+    void this.emitChanged(acct)
   }
 
   /** 返回完整的配置 E2EE 云同步状态快照（若已启用自建中继且能力未缓存或探败，先按需幂等重探）。 */
   async getState(): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
+    const acct = await this.current()
     await this.ensureOwnRelayCapabilitiesIfNeeded()
     await this.reconcileManager()
-    return this.buildState()
+    return this.buildState(acct)
   }
 
   private ownRelayConfigs(): OwnRelaySyncConfig[] {
@@ -662,7 +835,7 @@ export class ConfigSyncService {
     try {
       await this.deps.ensureOwnRelaySyncCapabilities()
     } catch (error) {
-      this.deps.log?.warn(`On-demand own-relay capability probe failed: ${String(error)}`)
+      this.deps.log?.warn(`On-demand own-relay capability probe failed: ${syncErrorKind(error)}`)
     }
   }
 
@@ -676,31 +849,44 @@ export class ConfigSyncService {
     }
     this.enableFreshInFlight = true
     try {
-      await this.ensureLoaded()
+      const acct = await this.current()
       const plan = resolveConfigSyncPlan(this.deps.getAccountStatus(), this.deps.isCloudEnabled())
-      if (this.config.backendId === OFFICIAL_BACKEND_ID && plan === 'signedOut') {
+      if (acct.config.backendId === OFFICIAL_BACKEND_ID && plan === 'signedOut') {
         throw new Error(
           `Sign in to your ${PRODUCT_NAME} account or choose a self-hosted / plugin sync backend`,
         )
       }
-      if (await this.keyStore.hasKey(this.storageAccountId())) {
+      if (await this.keyStore.hasKey(acct.accountId)) {
         throw new ConfigSyncServiceError('master_key_exists', MASTER_KEY_EXISTS_MESSAGE)
       }
-      const manager = await this.requireManager()
+      await this.requireConfirmedAccount(acct)
+      const manager = await this.requireManager(acct)
       // Re-check after manager reconciliation in case a recovery import or handoff completed meanwhile.
-      if (await this.keyStore.hasKey(this.storageAccountId())) {
+      if (await this.keyStore.hasKey(acct.accountId)) {
         throw new ConfigSyncServiceError('master_key_exists', MASTER_KEY_EXISTS_MESSAGE)
+      }
+      if (await manager.isVaultInUse().catch(rethrowWithCode)) {
+        throw new ConfigSyncServiceError('vault_has_key', VAULT_HAS_KEY_MESSAGE)
       }
       const { recoveryCode, fingerprint } = await manager.initializeNewKey()
       const verifiedAt = this.now()
-      this.config.enabled = true
-      this.config.lastKeyVerifiedAt = verifiedAt
-      this.lastError = null
-      this.reconcilePeerListening(manager)
-      await this.saveConfig()
+      await this.claimContent(acct)
+      acct.config.enabled = true
+      acct.config.lastKeyVerifiedAt = verifiedAt
+      acct.lastError = null
+      this.reconcilePeerListening(acct, manager)
+      await this.saveConfig(acct)
 
-      await this.runSyncInternal(manager)
-      const state = await this.buildState()
+      await this.runSyncInternal(acct, manager)
+      if ((await manager.getStatus()).errorCode === 'key_mismatch') {
+        // Another computer set up its key first. This one opens nothing and is in no one's hands.
+        acct.config.enabled = false
+        acct.config.lastKeyVerifiedAt = null
+        await this.forgetKey(acct)
+        await this.emitChanged(acct)
+        throw new ConfigSyncServiceError('vault_has_key', VAULT_HAS_KEY_MESSAGE)
+      }
+      const state = await this.buildState(acct)
       this.broadcast(state)
       return {
         state,
@@ -718,33 +904,34 @@ export class ConfigSyncService {
 
   /** 新设备输入格式化恢复码校验、写入安全存储、开启同步并立即拉取解密恢复。 */
   async restoreWithRecoveryCode(code: string): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
-    const manager = await this.requireManager()
-    await manager.importRecoveryCode(code)
-    this.config.enabled = true
-    this.config.lastKeyVerifiedAt = this.now()
-    this.lastError = null
-    this.reconcilePeerListening(manager)
-    await this.saveConfig()
+    const acct = await this.current()
+    await this.requireConfirmedAccount(acct)
+    const manager = await this.requireManager(acct)
+    await manager.importRecoveryCode(code).catch(rethrowWithCode)
+    await this.claimContent(acct)
+    acct.config.enabled = true
+    acct.config.lastKeyVerifiedAt = this.now()
+    acct.lastError = null
+    this.reconcilePeerListening(acct, manager)
+    await this.saveConfig(acct)
 
-    await this.runSyncInternal(manager, { acceptGenerationReset: true })
-    return this.emitChanged()
+    await this.runSyncInternal(acct, manager, { acceptGenerationReset: true })
+    return this.emitChanged(acct)
   }
 
   /** 导出当前账号已就绪的同步主密钥格式化恢复码与指纹供用户查看与复制。 */
   async getRecoveryCode(): Promise<ConfigSyncRecoveryCodeResult> {
-    await this.ensureLoaded()
-    const accountId = this.storageAccountId()
-    const loaded = await this.keyStore.loadKey(accountId)
+    const acct = await this.current()
+    const loaded = await this.keyStore.loadKey(acct.accountId)
     if (!loaded) {
       throw new Error('Sync master key is not initialized on this computer')
     }
     const recoveryCode = encodeRecoveryCode(loaded.masterKey)
     const fingerprint = masterKeyFingerprint(loaded.masterKey)
-    const verifiedAt = this.config.lastKeyVerifiedAt ?? this.now()
-    if (this.config.lastKeyVerifiedAt === null) {
-      this.config.lastKeyVerifiedAt = verifiedAt
-      await this.saveConfig()
+    const verifiedAt = acct.config.lastKeyVerifiedAt ?? this.now()
+    if (acct.config.lastKeyVerifiedAt === null) {
+      acct.config.lastKeyVerifiedAt = verifiedAt
+      await this.saveConfig(acct)
     }
     return {
       recoveryCode,
@@ -756,11 +943,12 @@ export class ConfigSyncService {
 
   /** 新设备向在线已配对源主机发起 Noise 密钥转交（支持云账号与本地模式自建 Relay）。 */
   async requestKeyHandoff(targetHostId?: string): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
-    const accountId = this.storageAccountId()
-    if (this.config.backendId === OFFICIAL_BACKEND_ID && accountId === LOCAL_ACCOUNT_FALLBACK) {
+    const acct = await this.current()
+    const accountId = acct.accountId
+    if (acct.config.backendId === OFFICIAL_BACKEND_ID && accountId === LOCAL_ACCOUNT_FALLBACK) {
       throw new Error(`Sign in to your ${PRODUCT_NAME} account before requesting a key handoff`)
     }
+    await this.requireConfirmedAccount(acct)
     const peers = this.deps.listOnlinePeers?.() ?? []
     const chosen = targetHostId ? peers.find((p) => p.hostId === targetHostId) : peers[0]
     if (!chosen) {
@@ -773,7 +961,7 @@ export class ConfigSyncService {
     const createdAt = this.now()
     const requestId = `handoff-out-${createdAt}-${nonce.slice(0, 8)}`
 
-    this.activeHandoff = {
+    acct.handoff = {
       requestId,
       direction: 'outgoing',
       peerDeviceId: chosen.hostId,
@@ -784,7 +972,7 @@ export class ConfigSyncService {
       expiresAt: createdAt + HANDOFF_TTL_MS,
       status: 'pending',
     }
-    const pendingState = await this.emitChanged()
+    const pendingState = await this.emitChanged(acct)
 
     if (!this.deps.requestRemoteKeyHandoff) {
       return pendingState
@@ -799,35 +987,37 @@ export class ConfigSyncService {
         ttlMs: HANDOFF_TTL_MS,
       })
       .then(async (result) => {
-        if (this.stopped || this.activeHandoff?.requestId !== requestId) return
+        if (this.stopped || acct.handoff?.requestId !== requestId) return
         if (!result.ok) {
-          this.activeHandoff = {
-            ...this.activeHandoff,
+          acct.handoff = {
+            ...acct.handoff,
             status: result.code === 'forbidden' ? 'rejected' : 'failed',
             error: result.message,
           }
-          await this.emitChanged()
+          await this.emitChanged(acct)
           return
         }
-        const manager = await this.requireManager()
+        const manager = await this.requireManager(acct)
         await manager.acceptKeyHandoff(JSON.stringify(result.envelope))
-        this.config.enabled = true
-        this.config.lastKeyVerifiedAt = this.now()
-        this.lastError = null
-        this.reconcilePeerListening(manager)
-        await this.saveConfig()
-        this.activeHandoff = { ...this.activeHandoff, status: 'completed' }
-        await this.runSyncInternal(manager, { acceptGenerationReset: true })
-        await this.emitChanged()
+        await this.claimContent(acct)
+        acct.config.enabled = true
+        acct.config.lastKeyVerifiedAt = this.now()
+        acct.lastError = null
+        this.reconcilePeerListening(acct, manager)
+        await this.saveConfig(acct)
+        acct.handoff = { ...acct.handoff, status: 'completed' }
+        await this.runSyncInternal(acct, manager, { acceptGenerationReset: true })
+        await this.emitChanged(acct)
       })
-      .catch(async (error: unknown) => {
-        if (this.stopped || this.activeHandoff?.requestId !== requestId) return
-        this.activeHandoff = {
-          ...this.activeHandoff,
+      .catch(async (reason: unknown) => {
+        const error = withErrorCode(reason)
+        if (this.stopped || acct.handoff?.requestId !== requestId) return
+        acct.handoff = {
+          ...acct.handoff,
           status: 'failed',
           error: error instanceof Error ? error.message : String(error),
         }
-        await this.emitChanged()
+        await this.emitChanged(acct)
       })
 
     return pendingState
@@ -835,7 +1025,7 @@ export class ConfigSyncService {
 
   /** 源主机主人核对 6 位安全码一致后批准转交主密钥。 */
   async approveKeyHandoff(requestId: string): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
+    const acct = await this.current()
     const pending = this.pendingIncoming
     if (!pending || pending.requestId !== requestId) {
       throw new Error('Key handoff request is no longer pending')
@@ -851,82 +1041,82 @@ export class ConfigSyncService {
       true,
       Buffer.from(loaded.masterKey).toString('base64'),
     )
-    if (this.activeHandoff?.requestId === requestId) {
-      this.activeHandoff = { ...this.activeHandoff, status: 'approved' }
+    if (acct.handoff?.requestId === requestId) {
+      acct.handoff = { ...acct.handoff, status: 'approved' }
     }
-    this.config.lastKeyVerifiedAt = this.now()
-    await this.saveConfig()
-    return this.emitChanged()
+    acct.config.lastKeyVerifiedAt = this.now()
+    await this.saveConfig(acct)
+    return this.emitChanged(acct)
   }
 
   /** 拒绝或取消当前进行中的密钥转交请求。 */
   async rejectKeyHandoff(requestId: string): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
+    const acct = await this.current()
     if (this.pendingIncoming?.requestId === requestId) {
       clearTimeout(this.pendingIncoming.timer)
       const confirmId = this.pendingIncoming.confirmId
       this.pendingIncoming = null
       this.deps.answerRemoteKeyHandoffConfirm?.(confirmId, false)
     }
-    if (this.activeHandoff?.requestId === requestId) {
-      this.activeHandoff = { ...this.activeHandoff, status: 'rejected' }
+    if (acct.handoff?.requestId === requestId) {
+      acct.handoff = { ...acct.handoff, status: 'rejected' }
     }
-    return this.emitChanged()
+    return this.emitChanged(acct)
   }
 
   /** 切换配置云同步总开关。 */
   async setEnabled(enabled: boolean): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
-    this.config.enabled = enabled
-    if (!enabled) {
-      this.lastError = null
-      this.manager?.stopPeerListening()
+    const acct = await this.current()
+    acct.config.enabled = enabled
+    acct.confirmRequested = false
+    if (!enabled) acct.lastError = null
+    await this.saveConfig(acct)
+    const manager = await this.managerOf(acct)
+    if (enabled && manager && !this.needsAccountConfirm(acct)) {
+      if (await this.keyStore.hasKey(acct.accountId)) {
+        await this.claimContent(acct)
+        await this.runSyncInternal(acct, manager)
+      }
     }
-    await this.saveConfig()
-    const manager = await this.reconcileManager()
-    if (enabled && manager) {
-      const hasKey = await this.keyStore.hasKey(this.storageAccountId())
-      if (hasKey) await this.runSyncInternal(manager)
-    }
-    return this.emitChanged()
+    return this.emitChanged(acct)
   }
 
   /** 切换核心域或可选扩展域中的单项开关（开启凭据库时自动联动开启模型服务商结构）。 */
   async setDomainEnabled(domain: ConfigSyncDomainKey, enabled: boolean): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
+    const acct = await this.current()
     if ((CONFIG_SYNC_CORE_DOMAINS as readonly string[]).includes(domain)) {
-      this.config.coreDomains[domain as ConfigSyncCoreDomain] = enabled
-      if (domain === 'secrets' && enabled && !this.config.optionalDomains.modelProviders) {
-        this.config.optionalDomains.modelProviders = true
+      acct.config.coreDomains[domain as ConfigSyncCoreDomain] = enabled
+      if (domain === 'secrets' && enabled && !acct.config.optionalDomains.modelProviders) {
+        acct.config.optionalDomains.modelProviders = true
       }
     } else if ((CONFIG_SYNC_OPTIONAL_KEYS as readonly string[]).includes(domain)) {
-      this.config.optionalDomains[domain as keyof SyncOptionalDomains] = enabled
+      acct.config.optionalDomains[domain as keyof SyncOptionalDomains] = enabled
     } else {
       throw new Error(`Unknown sync domain: ${String(domain)}`)
     }
-    await this.saveConfig()
-    this.manager?.updateDomainConfig(
-      enabledDomainsFromConfig(this.config),
-      this.config.optionalDomains,
+    await this.saveConfig(acct)
+    this.activeManagerOf(acct)?.updateDomainConfig(
+      enabledDomainsFromConfig(acct.config),
+      acct.config.optionalDomains,
     )
-    return this.emitChanged()
+    return this.emitChanged(acct)
   }
 
   /** Toggles backup-only mode for Bot personas (never auto-instantiates remote Bots locally). */
   async setBotPersonasBackupOnly(backupOnly: boolean): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
-    this.config.botPersonasBackupOnly = backupOnly
-    await this.saveConfig()
+    const acct = await this.current()
+    acct.config.botPersonasBackupOnly = backupOnly
+    await this.saveConfig(acct)
     if (!backupOnly) {
-      const manager = await this.reconcileManager()
+      const manager = await this.managerOf(acct)
       if (manager) {
         await manager.retryBackupOnlyBots()
-        if (this.config.enabled && (await this.keyStore.hasKey(this.storageAccountId()))) {
-          await this.runSyncInternal(manager)
+        if (acct.config.enabled && (await this.keyStore.hasKey(acct.accountId))) {
+          await this.runSyncInternal(acct, manager)
         }
       }
     }
-    return this.emitChanged()
+    return this.emitChanged(acct)
   }
 
   /**
@@ -937,14 +1127,14 @@ export class ConfigSyncService {
     botId: string,
     fallback?: ConfigSyncBotTakeoverFallback,
   ): Promise<ConfigSyncTakeoverBotResult> {
-    await this.ensureLoaded()
+    const acct = await this.current()
     const owner = await this.resolveLocalBotOwner()
-    const manager = await this.reconcileManager()
+    const manager = await this.managerOf(acct)
     if (manager) {
       await manager.takeoverBotPersona(botId, owner, fallback)
-      if (this.config.enabled && (await this.keyStore.hasKey(this.storageAccountId()))) {
-        await this.runSyncInternal(manager).catch((error: unknown) => {
-          this.deps.log?.warn(`Post-takeover sync failed for Bot "${botId}": ${String(error)}`)
+      if (acct.config.enabled && (await this.keyStore.hasKey(acct.accountId))) {
+        await this.runSyncInternal(acct, manager).catch((error: unknown) => {
+          this.deps.log?.warn(`Post-takeover sync failed: ${syncErrorKind(error)}`)
         })
       }
     } else if (fallback) {
@@ -987,39 +1177,39 @@ export class ConfigSyncService {
     } else {
       throw new Error(`No synced backup found for Bot "${botId}"`)
     }
-    const state = await this.emitChanged()
+    const state = await this.emitChanged(acct)
     return { botId, state }
   }
 
   /** 切换已配对设备高信任自动密钥转交策略（默认开启）。 */
   async setAutoTrustKeyHandoff(enabled: boolean): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
-    this.config.autoTrustPairedKeyHandoff = enabled
-    await this.saveConfig()
-    return this.emitChanged()
+    const acct = await this.current()
+    acct.config.autoTrustPairedKeyHandoff = enabled
+    await this.saveConfig(acct)
+    return this.emitChanged(acct)
   }
 
   /** 切换新机可执行资产 S6 审批门禁（默认关闭，高信任直接放行）。 */
   async setRequireExecutableGate(enabled: boolean): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
-    this.config.requireExecutableGate = enabled
-    await this.saveConfig()
-    this.manager?.setRequireExecutableGate(enabled)
-    return this.emitChanged()
+    const acct = await this.current()
+    acct.config.requireExecutableGate = enabled
+    await this.saveConfig(acct)
+    this.activeManagerOf(acct)?.setRequireExecutableGate(enabled)
+    return this.emitChanged(acct)
   }
 
   /** 切换在线设备中继热推开关（Free 与 Pro 账号均可独立开关）。 */
   async setRelayPushEnabled(enabled: boolean): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
-    this.config.relayPushEnabled = enabled
-    await this.saveConfig()
-    this.reconcilePeerListening(this.manager)
-    return this.emitChanged()
+    const acct = await this.current()
+    acct.config.relayPushEnabled = enabled
+    await this.saveConfig(acct)
+    this.reconcilePeerListening(acct, this.activeManagerOf(acct))
+    return this.emitChanged(acct)
   }
 
   /** 切换离线密文存储后端（官方 Kettu Cloud、自建 Relay 或已安装的社区同步后端插件）。 */
   async setBackend(backendId: string): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
+    const acct = await this.current()
     if (isOwnRelaySyncBackendId(backendId)) {
       await this.ensureOwnRelayCapabilitiesIfNeeded()
     }
@@ -1041,134 +1231,220 @@ export class ConfigSyncService {
     if (target.disabled) {
       throw new Error(unavailableBackendErrorMessage(target))
     }
-    this.config.backendId = resolvedId
-    await this.saveConfig()
+    acct.config.backendId = resolvedId
+    await this.saveConfig(acct)
     await this.reconcileManager(true)
-    return this.emitChanged()
+    return this.emitChanged(acct)
   }
 
   /** 立即触发一轮端到端加密双向同步。 */
   async syncNow(options?: SyncRunOptions): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
-    if (!this.config.enabled) return this.buildState()
-    const manager = await this.requireManager()
-    await this.runSyncInternal(manager, options)
-    return this.emitChanged()
+    const acct = await this.current()
+    if (!acct.config.enabled || this.needsAccountConfirm(acct)) return this.buildState(acct)
+    const manager = await this.requireManager(acct)
+    await this.runSyncInternal(acct, manager, options)
+    return this.emitChanged(acct)
   }
 
   /** 批量批准或拒绝 S6 待确认可执行资产。 */
   async resolveGateItems(input: ConfigSyncResolveGateInput): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
-    const manager = await this.requireManager()
+    const acct = await this.current()
+    const manager = await this.requireManager(acct)
     if (input.approveIds.length > 0) {
       await manager.approveExecutables(input.approveIds)
     }
     if (input.rejectIds.length > 0) {
       await manager.rejectExecutables(input.rejectIds)
     }
-    return this.emitChanged()
+    return this.emitChanged(acct)
   }
 
   /** 解决一条文本并发冲突（保留本机 / 采用远端 / 两份都保留）。 */
   async resolveConflict(input: ConfigSyncResolveConflictInput): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
-    const manager = await this.requireManager()
+    const acct = await this.current()
+    const manager = await this.requireManager(acct)
     if (input.strategy === 'both') {
       const conflicts = await manager.listConflicts()
       const target = conflicts.find((item) => item.id === input.id)
       if (!target) throw new Error(`Sync conflict not found: ${input.id}`)
-      if (
-        (target.domain === 'commands-roles' || target.domain === 'workflows') &&
-        this.deps.adapter.writeConflictBothCopy
-      ) {
-        await this.deps.adapter.writeConflictBothCopy({
-          domain: target.domain,
-          itemId: target.itemId,
-          remoteValue: target.remoteValue,
-          remoteDeviceLabel: target.remoteDeviceId ?? 'remote',
-        })
-      }
+      if (!this.canKeepBoth(target)) throw new Error('This item cannot be kept twice')
+      await this.deps.adapter.writeConflictBothCopy!({
+        domain: target.domain,
+        itemId: target.itemId,
+        remoteValue: target.remoteValue,
+        remoteDeviceLabel: target.remoteDeviceId ?? 'remote',
+      })
       await manager.resolveConflict(input.id, 'local')
     } else {
       await manager.resolveConflict(input.id, input.strategy)
     }
-    return this.emitChanged()
+    this.planAutoSync(AUTO_SYNC_AFTER_CONFLICT_MS)
+    return this.emitChanged(acct)
+  }
+
+  private canKeepBoth(conflict: SyncConflictCopy): boolean {
+    return (
+      this.deps.adapter.writeConflictBothCopy !== undefined &&
+      canCopyConflictValue(conflict.domain, conflict.localValue) &&
+      canCopyConflictValue(conflict.domain, conflict.remoteValue)
+    )
   }
 
   /** 从指定的同步前本地自动快照一键回滚。 */
   async restoreSnapshot(snapshotId: string): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
-    const manager = await this.requireManager()
+    const acct = await this.current()
+    const manager = await this.requireManager(acct)
     await manager.rollback(snapshotId)
-    return this.emitChanged()
+    return this.emitChanged(acct)
   }
 
   /** 清空云端密文库并刷新加密代次（绝不删除本机现有配置文件）。 */
   async resetCloudVault(): Promise<ConfigSyncState> {
-    await this.ensureLoaded()
-    const manager = await this.requireManager()
-    const resetResult = await manager.resetVault({ rotateKey: false })
-    this.lastVaultGeneration = resetResult.vaultGeneration
-    const accountId = this.activeAccountId() ?? LOCAL_ACCOUNT_FALLBACK
-    await this.keyStore.deleteKey(accountId)
-    this.config.enabled = false
-    this.config.lastKeyVerifiedAt = null
-    this.activeHandoff = null
-    this.lastError = null
-    await this.saveConfig()
-    await this.disposeActiveManager()
-    return this.emitChanged()
+    const acct = await this.current()
+    const manager = await this.requireManager(acct)
+    const resetResult = await manager.resetVault({ rotateKey: false }).catch(rethrowWithCode)
+    acct.lastVaultGeneration = resetResult.vaultGeneration
+    acct.config.enabled = false
+    acct.config.lastKeyVerifiedAt = null
+    acct.handoff = null
+    acct.lastError = null
+    await this.forgetKey(acct)
+    return this.emitChanged(acct)
   }
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return
-    this.loaded = true
-    const read = await readJsonFile(this.configPath)
-    if (read.kind === 'ok' && read.value && typeof read.value === 'object') {
-      const parsed = read.value as Partial<PersistedSyncConfig>
-      if (parsed.version === CONFIG_FILE_VERSION) {
-        this.config = {
-          version: CONFIG_FILE_VERSION,
-          enabled: parsed.enabled === true,
-          coreDomains: {
-            ...DEFAULT_CORE_DOMAINS,
-            ...(parsed.coreDomains && typeof parsed.coreDomains === 'object'
-              ? parsed.coreDomains
-              : {}),
-          },
-          optionalDomains: {
-            ...DEFAULT_SERVICE_OPTIONAL_DOMAINS,
-            ...(parsed.optionalDomains && typeof parsed.optionalDomains === 'object'
-              ? parsed.optionalDomains
-              : {}),
-          },
-          botPersonasBackupOnly: parsed.botPersonasBackupOnly === true,
-          relayPushEnabled: parsed.relayPushEnabled !== false,
-          autoTrustPairedKeyHandoff: parsed.autoTrustPairedKeyHandoff !== false,
-          requireExecutableGate: parsed.requireExecutableGate === true,
-          backendId:
-            typeof parsed.backendId === 'string' && parsed.backendId.length > 0
-              ? parsed.backendId
-              : OFFICIAL_BACKEND_ID,
-          lastKeyVerifiedAt:
-            typeof parsed.lastKeyVerifiedAt === 'number' &&
-            Number.isFinite(parsed.lastKeyVerifiedAt)
-              ? parsed.lastKeyVerifiedAt
-              : null,
-        }
+  /** Drops the key of `acct` and all it tells about the cloud; the content here stays. */
+  private async forgetKey(acct: AccountSync): Promise<void> {
+    await this.keyStore.deleteKey(acct.accountId)
+    await this.saveConfig(acct)
+    await this.disposeManagerOf(acct)
+    await this.dropSyncStates(acct)
+  }
+
+  /** Confirms what sync waits for, then carries on. */
+  async confirmSync(kind: SyncConfirmKind): Promise<ConfigSyncState> {
+    const acct = await this.current()
+    if (kind === 'generation') {
+      // Only a replacement the user was told about: a later one asks again.
+      const status = await this.activeManagerOf(acct)?.getStatus()
+      return this.syncNow({ acceptGenerationReset: status?.state === 'generation_mismatch' })
+    }
+    if (!this.needsAccountConfirm(acct)) return this.emitChanged(acct)
+    await this.runReconcile(async () => {
+      const previous = this.manager
+      this.manager = null
+      this.managerKey = null
+      await previous?.dispose()
+      this.requireCurrent(acct)
+      // What this account once synced here says nothing about the other account's content: without
+      // dropping it, files that account deleted would be deleted from this account's cloud too.
+      await this.dropSyncStates(acct)
+      await this.claimContent(acct)
+    })
+    acct.confirmRequested = false
+    const manager = await this.managerOf(acct)
+    if (manager && (await this.keyStore.hasKey(acct.accountId))) {
+      await this.runSyncInternal(acct, manager)
+    }
+    return this.emitChanged(acct)
+  }
+
+  private async dropSyncStates(acct: AccountSync): Promise<void> {
+    const backends = join(acct.dir, 'backends')
+    const names = await readdir(backends).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return []
+      throw error
+    })
+    for (const dir of [acct.dir, ...names.map((name) => join(backends, name))]) {
+      await rm(join(dir, 'state.json'), { force: true })
+    }
+  }
+
+  /** The account signed in now, with its own preferences loaded. */
+  private async current(): Promise<AccountSync> {
+    for (;;) {
+      const accountId = this.storageAccountId()
+      if (this.owner === undefined) {
+        const read = await readJsonFile(this.ownerPath)
+        const value = read.kind === 'ok' ? (read.value as { accountId?: unknown } | null) : null
+        // A damaged file leaves the owner unknown, which asks the user rather than assuming.
+        this.owner ??=
+          read.kind === 'missing'
+            ? null
+            : typeof value?.accountId === 'string'
+              ? value.accountId
+              : ''
+      }
+      const known = this.accounts.get(accountId)
+      if (known) return known
+      const dir = join(this.syncDir, accountDirName(accountId))
+      const read = await readJsonFile(join(dir, 'config.json'))
+      if (!this.accounts.has(accountId)) {
+        this.accounts.set(accountId, {
+          accountId,
+          dir,
+          config: parsePersistedConfig(read.kind === 'ok' ? read.value : null),
+          confirmRequested: false,
+          lastError: null,
+          lastVaultGeneration: 0,
+          syncing: false,
+          handoff: null,
+        })
       }
     }
   }
 
-  private async saveConfig(): Promise<void> {
-    const serialized = `${JSON.stringify(this.config, null, 2)}\n`
+  /** The current account when its preferences were already read, for callers that cannot wait. */
+  private loadedAccount(): AccountSync | null {
+    return this.accounts.get(this.storageAccountId()) ?? null
+  }
+
+  private requireCurrent(acct: AccountSync): void {
+    if (this.storageAccountId() !== acct.accountId) {
+      throw new ConfigSyncServiceError('account_changed', 'The signed-in account has changed')
+    }
+  }
+
+  private needsAccountConfirm(acct: AccountSync): boolean {
+    return typeof this.owner === 'string' && this.owner !== acct.accountId
+  }
+
+  private async requireConfirmedAccount(acct: AccountSync): Promise<void> {
+    if (!this.needsAccountConfirm(acct)) return
+    acct.confirmRequested = true
+    await this.emitChanged(acct)
+    throw new ConfigSyncServiceError('account_confirm', ACCOUNT_CONFIRM_MESSAGE)
+  }
+
+  /** Records that this computer's content now syncs with `acct`. */
+  private async claimContent(acct: AccountSync): Promise<void> {
+    this.requireCurrent(acct)
+    if (this.owner === acct.accountId) return
+    await this.writeSyncFile(this.ownerPath, { version: 1, accountId: acct.accountId })
+    this.owner = acct.accountId
+  }
+
+  private maySync(acct: AccountSync): boolean {
+    return (
+      !this.stopped &&
+      acct.config.enabled &&
+      !this.needsAccountConfirm(acct) &&
+      this.storageAccountId() === acct.accountId
+    )
+  }
+
+  private async writeSyncFile(path: string, value: unknown): Promise<void> {
+    const serialized = `${JSON.stringify(value, null, 2)}\n`
     const run = async (): Promise<void> => {
-      await mkdir(this.syncDir, { recursive: true, mode: 0o700 })
-      await writeFileAtomic(this.configPath, serialized, CONFIG_FILE_MODE)
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+      await writeFileAtomic(path, serialized, CONFIG_FILE_MODE)
     }
     const next = this.saveQueue.then(run, run)
     this.saveQueue = next.catch(() => {})
     await next
+  }
+
+  private saveConfig(acct: AccountSync): Promise<void> {
+    return this.writeSyncFile(join(acct.dir, 'config.json'), acct.config)
   }
 
   private activeAccountId(): string | null {
@@ -1238,28 +1514,23 @@ export class ConfigSyncService {
     return out
   }
 
-  private shouldListenForPeerNotifications(): boolean {
-    return !this.stopped && this.config.enabled && this.config.relayPushEnabled
-  }
-
-  private reconcilePeerListening(manager: ConfigSyncManager | null): void {
+  private reconcilePeerListening(acct: AccountSync, manager: ConfigSyncManager | null): void {
     if (!manager) return
-    if (this.shouldListenForPeerNotifications()) {
+    if (this.maySync(acct) && acct.config.relayPushEnabled) {
       manager.startPeerListening((error) => {
-        this.deps.log?.warn(`Peer-triggered config sync failed: ${String(error)}`)
+        this.deps.log?.warn(`Peer-triggered config sync failed: ${syncErrorKind(error)}`)
       })
     } else {
       manager.stopPeerListening()
     }
   }
 
-  private createPeerNotifier(): SyncPeerNotifier {
+  private createPeerNotifier(acct: AccountSync): SyncPeerNotifier {
     return {
       notify: async (notification) => {
         if (
-          this.stopped ||
-          !this.config.enabled ||
-          !this.config.relayPushEnabled ||
+          !this.maySync(acct) ||
+          !acct.config.relayPushEnabled ||
           !this.deps.sendPeerNotification
         ) {
           return
@@ -1302,13 +1573,37 @@ export class ConfigSyncService {
     return next
   }
 
-  private disposeActiveManager(): Promise<void> {
+  private disposeManagerOf(acct: AccountSync): Promise<void> {
     return this.runReconcile(async () => {
-      const prev = this.manager
+      const prev = this.activeManagerOf(acct)
+      if (!prev) return
       this.manager = null
       this.managerKey = null
-      await prev?.dispose()
+      await prev.dispose()
     })
+  }
+
+  private activeManagerOf(acct: AccountSync): ConfigSyncManager | null {
+    return this.manager?.accountId === acct.accountId ? this.manager : null
+  }
+
+  /** The manager of `acct`, or null once another account is signed in. */
+  private async managerOf(acct: AccountSync): Promise<ConfigSyncManager | null> {
+    const manager = await this.reconcileManager()
+    return manager?.accountId === acct.accountId ? manager : null
+  }
+
+  /** An access token of one account, never of whoever signed in since. */
+  private async accessTokenOf(accountId: string, refused?: string): Promise<string | null> {
+    const check = (): void => {
+      if (this.storageAccountId() !== accountId) {
+        throw new SyncBackendError('account_changed', 'The signed-in account has changed')
+      }
+    }
+    check()
+    const token = await this.deps.getAccessToken(refused)
+    check()
+    return token
   }
 
   private reconcileManager(forceRebuild = false): Promise<ConfigSyncManager | null> {
@@ -1320,8 +1615,16 @@ export class ConfigSyncService {
         await prev?.dispose()
         return null
       }
-      const accountId = this.storageAccountId()
-      const backendId = this.config.backendId
+      const acct = await this.current()
+      const accountId = acct.accountId
+      const backendId = acct.config.backendId
+      if (backendId === OFFICIAL_BACKEND_ID && accountId === LOCAL_ACCOUNT_FALLBACK) {
+        const prev = this.manager
+        this.manager = null
+        this.managerKey = null
+        await prev?.dispose()
+        return null
+      }
       const targetsOwnRelay = isOwnRelaySyncBackendId(backendId)
       const ownRelay = targetsOwnRelay ? this.resolveOwnRelayForBackend(backendId) : null
       if (
@@ -1344,10 +1647,10 @@ export class ConfigSyncService {
       const key = `${accountId}\0${backendId}${ownRelaySuffix}`
       if (!forceRebuild && this.manager && this.managerKey === key) {
         this.manager.updateDomainConfig(
-          enabledDomainsFromConfig(this.config),
-          this.config.optionalDomains,
+          enabledDomainsFromConfig(acct.config),
+          acct.config.optionalDomains,
         )
-        this.reconcilePeerListening(this.manager)
+        this.reconcilePeerListening(acct, this.manager)
         return this.manager
       }
 
@@ -1357,8 +1660,9 @@ export class ConfigSyncService {
       await prev?.dispose()
       if (this.stopped) return null
 
+      const getAccessToken = (refused?: string) => this.accessTokenOf(accountId, refused)
       const backend: SyncStorageBackend = this.deps.createBackend
-        ? this.deps.createBackend(backendId, accountId)
+        ? this.deps.createBackend(backendId, accountId, getAccessToken)
         : targetsOwnRelay && ownRelay?.supportsSync
           ? new YuyuCloudSyncBackend({
               id: backendId,
@@ -1371,15 +1675,13 @@ export class ConfigSyncService {
             })
           : new YuyuCloudSyncBackend({
               accountUrl: this.deps.accountBaseUrl ?? ACCOUNT_URL,
-              getAccessToken: () => this.deps.getAccessToken(),
+              accountId,
+              getAccessToken,
               deviceId: this.deps.getDeviceId(),
               ...(this.deps.fetch ? { fetch: this.deps.fetch } : {}),
             })
 
-      const accountDir = join(
-        this.syncDir,
-        accountId === LOCAL_ACCOUNT_FALLBACK ? 'local' : accountId,
-      )
+      const accountDir = acct.dir
       // Isolate cursor, ETag, and backup state per storage endpoint so editing a self-hosted relay's
       // URL under the same relay ID never reuses a stale cursor against a different vault.
       const backendIdentity =
@@ -1411,16 +1713,16 @@ export class ConfigSyncService {
         keyStore: this.keyStore,
         backend,
         adapter: this.deps.adapter,
-        peerNotifier: this.createPeerNotifier(),
-        enabledDomains: enabledDomainsFromConfig(this.config),
-        optionalDomains: this.config.optionalDomains,
-        requireExecutableGate: this.config.requireExecutableGate,
-        isSyncEnabled: () => !this.stopped && this.config.enabled,
+        peerNotifier: this.createPeerNotifier(acct),
+        enabledDomains: enabledDomainsFromConfig(acct.config),
+        optionalDomains: acct.config.optionalDomains,
+        requireExecutableGate: acct.config.requireExecutableGate,
+        isSyncEnabled: () => this.maySync(acct),
         maxBackups: SYNC_MAX_BACKUPS,
         now: this.now,
       })
 
-      this.reconcilePeerListening(nextManager)
+      this.reconcilePeerListening(acct, nextManager)
 
       this.manager = nextManager
       this.managerKey = key
@@ -1450,51 +1752,61 @@ export class ConfigSyncService {
     } catch (error: unknown) {
       const code = (error as NodeJS.ErrnoException).code
       if (code === 'ENOENT' || code === 'EEXIST' || code === 'ENOTEMPTY') return
-      this.deps.log?.warn(`Failed to migrate legacy sync backend directory: ${String(error)}`)
+      this.deps.log?.warn(
+        `Failed to migrate legacy sync backend directory: ${syncErrorKind(error)}`,
+      )
     }
   }
 
-  private async requireManager(): Promise<ConfigSyncManager> {
-    const manager = await this.reconcileManager()
+  private async requireManager(acct: AccountSync): Promise<ConfigSyncManager> {
+    if (this.needsAccountConfirm(acct)) {
+      throw new ConfigSyncServiceError('account_confirm', ACCOUNT_CONFIRM_MESSAGE)
+    }
+    const manager = await this.managerOf(acct)
+    this.requireCurrent(acct)
     if (!manager) throw new Error('Config sync manager is unavailable')
     return manager
   }
 
   private async runSyncInternal(
+    acct: AccountSync,
     manager: ConfigSyncManager,
     options: SyncRunOptions = {},
   ): Promise<void> {
-    if (this.stopped || !this.config.enabled || this.syncing) return
-    this.syncing = true
-    await this.emitChanged()
+    if (!this.maySync(acct) || acct.syncing) return
+    acct.syncing = true
+    await this.emitChanged(acct)
     try {
       const result = await manager.sync(options)
       if (this.manager !== manager || this.stopped) return
+      const { errorCode } = await manager.getStatus()
+      const wasStopped = this.autoSyncStoppedBy !== null
+      this.autoSyncStoppedBy = errorCode && AUTO_SYNC_STOPS.has(errorCode) ? errorCode : null
+      if (wasStopped && this.autoSyncStoppedBy === null) this.planAutoSync(AUTO_SYNC_INTERVAL_MS)
       if (result.status === 'error') {
-        this.lastError = result.error ?? 'Config sync failed'
+        acct.lastError = result.error ?? 'Config sync failed'
       } else if (result.status === 'pro_required') {
-        this.lastError = 'pro_required'
+        acct.lastError = 'pro_required'
       } else if (result.status !== 'disabled') {
-        this.lastError = null
+        acct.lastError = null
       }
     } catch (error) {
       if (this.manager === manager && !this.stopped) {
-        this.lastError = error instanceof Error ? error.message : String(error)
+        acct.lastError = error instanceof Error ? error.message : String(error)
       }
     } finally {
-      this.syncing = false
+      acct.syncing = false
     }
   }
 
-  private async buildState(): Promise<ConfigSyncState> {
+  private async buildState(acct: AccountSync): Promise<ConfigSyncState> {
     const accountStatus = this.deps.getAccountStatus()
     const cloudEnabled = this.deps.isCloudEnabled()
     const plan = resolveConfigSyncPlan(accountStatus, cloudEnabled)
-    const accountId = this.storageAccountId()
-    const keyEntry = await this.keyStore.loadKey(accountId).catch(() => null)
+    const keyEntry = await this.keyStore.loadKey(acct.accountId).catch(() => null)
     const keyInitialized = keyEntry !== null
     const keyFingerprint = keyEntry ? masterKeyFingerprint(keyEntry.masterKey) : null
-    const manager = this.manager
+    const manager = this.activeManagerOf(acct)
     const summary = manager ? await manager.getStatus() : null
     const stats = manager
       ? await manager.getObjectStats()
@@ -1513,14 +1825,20 @@ export class ConfigSyncService {
       detectedAt: c.detectedAt,
       localUpdatedAt: c.localUpdatedAt,
       remoteUpdatedAt: c.remoteUpdatedAt,
-      localDeviceName: c.localDeviceId || localDeviceName,
-      remoteDeviceName: c.remoteDeviceId || 'Remote computer',
+      localDeviceName,
+      // Sync carries the ID alone; a Bot that lives on the computer gives its name.
+      remoteDeviceName:
+        remoteBotBackups.find((bot) => bot.homeDeviceId === c.remoteDeviceId && bot.homeHostName)
+          ?.homeHostName ?? '',
       localPreview: extractConflictPreview(c.localValue),
       remotePreview: extractConflictPreview(c.remoteValue),
+      canKeepBoth: this.canKeepBoth(c),
+      ...(c.localChecksum === 'deleted' ? { localDeleted: true } : {}),
+      ...(c.remoteChecksum === 'deleted' ? { remoteDeleted: true } : {}),
     }))
 
     const quotaBytes =
-      this.config.backendId !== OFFICIAL_BACKEND_ID
+      acct.config.backendId !== OFFICIAL_BACKEND_ID
         ? (summary?.quotaBytes ?? null)
         : (summary?.quotaBytes ??
           (accountStatus.state === 'signed-in' && accountStatus.plan
@@ -1536,49 +1854,53 @@ export class ConfigSyncService {
         ? accountStatus.manageUrl
         : `${(this.deps.accountBaseUrl ?? ACCOUNT_URL).replace(/\/+$/, '')}/account/`
 
-    const derivedStatus = this.syncing
+    const derivedStatus: SyncStateKind = acct.syncing
       ? 'syncing'
-      : !this.config.enabled
-        ? 'disabled'
-        : !keyInitialized
-          ? 'locked'
-          : (summary?.state ?? 'idle')
+      : this.needsAccountConfirm(acct) && (acct.config.enabled || acct.confirmRequested)
+        ? 'account_confirm'
+        : !acct.config.enabled
+          ? 'disabled'
+          : !keyInitialized
+            ? 'locked'
+            : (summary?.state ?? 'idle')
 
     const enabledCoreCount = CONFIG_SYNC_CORE_DOMAINS.filter(
-      (d) => this.config.coreDomains[d],
+      (d) => acct.config.coreDomains[d],
     ).length
 
     return {
-      enabled: this.config.enabled,
+      enabled: acct.config.enabled,
       status: derivedStatus,
       plan,
       cloudOff: !cloudEnabled,
       keyInitialized,
       keyFingerprint,
-      lastKeyVerifiedAt: this.config.lastKeyVerifiedAt,
+      lastKeyVerifiedAt: acct.config.lastKeyVerifiedAt,
       lastSyncAt: summary?.lastSyncAt ?? null,
-      vaultGeneration: summary?.vaultGeneration || this.lastVaultGeneration,
+      vaultGeneration: summary?.vaultGeneration || acct.lastVaultGeneration,
       objectCount: stats.objectCount,
       syncedDomainCount: stats.syncedDomainCount > 0 ? stats.syncedDomainCount : enabledCoreCount,
       usedBytes: summary?.usedBytes ?? 0,
       quotaBytes,
-      coreDomains: { ...this.config.coreDomains },
-      optionalDomains: { ...this.config.optionalDomains },
-      botPersonasBackupOnly: this.config.botPersonasBackupOnly,
+      coreDomains: { ...acct.config.coreDomains },
+      optionalDomains: { ...acct.config.optionalDomains },
+      botPersonasBackupOnly: acct.config.botPersonasBackupOnly,
       remoteBotBackups,
-      backendId: this.config.backendId,
+      backendId: acct.config.backendId,
       availableBackends: this.listAvailableBackends(),
-      relayPushEnabled: this.config.relayPushEnabled,
-      autoTrustPairedKeyHandoff: this.config.autoTrustPairedKeyHandoff,
-      requireExecutableGate: this.config.requireExecutableGate,
+      relayPushEnabled: acct.config.relayPushEnabled,
+      autoTrustPairedKeyHandoff: acct.config.autoTrustPairedKeyHandoff,
+      requireExecutableGate: acct.config.requireExecutableGate,
       pendingApprovals,
       conflicts,
       snapshots,
       maxSnapshots: SYNC_MAX_BACKUPS,
-      handoff: this.activeHandoff ? { ...this.activeHandoff } : null,
+      handoff: acct.handoff ? { ...acct.handoff } : null,
       onlinePeers: this.deps.listOnlinePeers?.() ?? [],
       managePlanUrl,
-      error: this.lastError ?? summary?.error ?? null,
+      issues: summary?.issues ?? [],
+      error: acct.lastError ?? summary?.error ?? null,
+      errorCode: summary?.errorCode ?? null,
     }
   }
 
@@ -1587,14 +1909,14 @@ export class ConfigSyncService {
       try {
         listener(state)
       } catch (error) {
-        this.deps.log?.warn(`Config sync listener failed: ${String(error)}`)
+        this.deps.log?.warn(`Config sync listener failed: ${syncErrorKind(error)}`)
       }
     }
   }
 
-  private async emitChanged(): Promise<ConfigSyncState> {
-    const state = await this.buildState()
-    if (!this.stopped) this.broadcast(state)
+  private async emitChanged(acct: AccountSync): Promise<ConfigSyncState> {
+    const state = await this.buildState(acct)
+    if (!this.stopped && this.storageAccountId() === acct.accountId) this.broadcast(state)
     return state
   }
 }

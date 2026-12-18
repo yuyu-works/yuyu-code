@@ -3,6 +3,9 @@ import SwiftUI
 
 @main
 struct YuyuCodeApp: App {
+  /// First of all, before anything reads a setting: the example's are undone when the app was ended
+  /// while it showed.
+  private let settings: Void = SampleDefaults().restore()
   @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
   @State private var app = AppModel()
   @State private var themeStore = ThemeStore.shared
@@ -144,9 +147,13 @@ struct RootView: View {
 
   var body: some View {
     Group {
-      switch app.phase {
-      case .welcome: WelcomeView()
-      case .main: MainView()
+      if let sample = app.sample {
+        SampleStage(sample: sample)
+      } else {
+        switch app.phase {
+        case .welcome: WelcomeView()
+        case .main: MainView()
+        }
       }
     }
     // Over the pages, under their sheets, alerts and the lock's own window.
@@ -178,6 +185,10 @@ struct RootView: View {
     }
     .localNetworkNote(isPresented: Binding(get: { app.needsLocalNetworkNote }, set: { _ in })) {
       app.continueAfterLocalNetworkNote()
+    }
+    .onChange(of: app.openedPairing?.id) { _, opened in
+      // A Shortcut asked to pair: the welcome page opens it.
+      if opened != nil && app.sample != nil { app.exitSample() }
     }
     .linkConfirmation()
   }

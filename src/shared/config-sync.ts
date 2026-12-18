@@ -41,6 +41,10 @@ export const SYNC_TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000
 
 /** 应用远端变更前默认保留的本地增量回滚快照上限。 */
 export const SYNC_MAX_BACKUPS = 10
+/** How long a snapshot taken before a deletion stays beyond those. */
+export const SYNC_DELETION_BACKUP_TTL_MS = 30 * 24 * 60 * 60 * 1000
+/** The most snapshots kept, those of deletions among them. */
+export const SYNC_MAX_ALL_BACKUPS = 60
 
 /** 校验给定值是否为受支持的配置同步域。 */
 export function isConfigSyncDomain(value: unknown): value is ConfigSyncDomain {
@@ -285,6 +289,8 @@ export interface SyncBackupSnapshot {
   optionalDomains?: SyncOptionalDomains
   itemCount: number
   sizeBytes: number
+  /** Whether what followed deleted something here, which keeps the snapshot longer. */
+  hasDeletions?: boolean
 }
 
 /** 可选同步扩展域的显式开关（模型服务商结构默认关闭）。 */
@@ -305,7 +311,51 @@ export const DEFAULT_SYNC_OPTIONAL_DOMAINS: Readonly<SyncOptionalDomains> = {
 
 /** 同步引擎的整体运行态。 */
 export type SyncStateKind =
-  'disabled' | 'locked' | 'idle' | 'syncing' | 'pro_required' | 'generation_mismatch' | 'error'
+  | 'disabled'
+  /** The content on this computer was last synced with another account; waits for the user. */
+  | 'account_confirm'
+  | 'locked'
+  | 'idle'
+  | 'syncing'
+  | 'pro_required'
+  | 'generation_mismatch'
+  | 'error'
+
+/** Why one item is not synced while everything else is. */
+export type SyncIssueReason =
+  | 'too_large'
+  | 'read_failed'
+  | 'invalid'
+  | 'quota'
+  | 'item_limit'
+  | 'store_full'
+  | 'undecryptable'
+  | 'blob_missing'
+
+/** One item that did not sync, without affecting the others. */
+export interface SyncIssue {
+  domain: ConfigSyncDomain
+  itemId: string
+  title: string
+  reason: SyncIssueReason
+}
+
+/** What the user confirms through `confirmSync`. */
+export type SyncConfirmKind = 'account' | 'generation'
+
+export function isSyncConfirmKind(value: unknown): value is SyncConfirmKind {
+  return value === 'account' || value === 'generation'
+}
+
+/** An error message that keeps its code where only text gets through: IPC, hosts and the CLI. */
+export function syncErrorText(code: string, message: string): string {
+  return `${message} [${code}]`
+}
+
+/** The code `syncErrorText` put into a message, or null. */
+export function syncErrorCodeOf(message: string): string | null {
+  return /\[([a-z_]+)\]$/.exec(message.trim())?.[1] ?? null
+}
 
 /** 暴露给主进程与客户端的同步状态总览。 */
 export interface SyncStatusSummary {
@@ -322,7 +372,11 @@ export interface SyncStatusSummary {
   backupCount: number
   enabledDomains: ConfigSyncDomain[]
   optionalDomains: SyncOptionalDomains
+  /** Items the last round could not sync while everything else went through. */
+  issues: SyncIssue[]
   error: string | null
+  /** The backend's error code behind `error`, when it gave one. */
+  errorCode: string | null
 }
 
 /** 远端密文库的状态响应。 */
@@ -334,6 +388,11 @@ export interface SyncRemoteStatus {
   usedBytes: number
   quotaBytes: number | null
   itemCount?: number
+  /**
+   * ID of the key the vault is encrypted with: null for an empty vault, undefined when the
+   * backend does not track it (self-hosted relays and plugins).
+   */
+  keyId?: string | null
 }
 
 /** 远端密文库列表接口返回的条目摘要。 */
@@ -387,6 +446,8 @@ export type SyncPutResult =
   | { ok: false; reason: 'vault_generation_mismatch'; serverGeneration: number }
   | { ok: false; reason: 'pro_required' }
   | { ok: false; reason: 'quota_exceeded'; usedBytes?: number; quotaBytes?: number | null }
+  | { ok: false; reason: 'key_mismatch'; serverKeyId: string | null }
+  | { ok: false; reason: 'item_too_large' | 'item_limit' | 'store_full' | 'invalid_request' }
 
 /** 远端条件删除结果。 */
 export type SyncDeleteResult =
@@ -400,7 +461,8 @@ export type SyncDeleteResult =
   | { ok: false; reason: 'etag_mismatch'; currentEtag?: string | null }
   | { ok: false; reason: 'vault_generation_mismatch'; serverGeneration: number }
   | { ok: false; reason: 'pro_required' }
-  | { ok: false; reason: 'not_found' }
+  | { ok: false; reason: 'key_mismatch'; serverKeyId: string | null }
+  | { ok: false; reason: 'not_found' | 'invalid_request' }
 
 /**
  * 可插拔密文对象存储后端契约：官方云后端与第三方（Git / WebDAV / S3 等）插件共用同一套驱动接口。
@@ -412,6 +474,7 @@ export interface SyncStorageBackend {
     vaultGeneration: number
     nextCursor: number
     items: SyncRemoteItemMeta[]
+    keyId?: string | null
   }>
   get(domain: ConfigSyncDomain, itemId: string): Promise<SyncRemoteGetResult>
   put(params: {
@@ -423,14 +486,22 @@ export interface SyncStorageBackend {
     ifMatch?: string
     ifNoneMatch?: '*'
     deviceId?: string
+    keyId?: string
   }): Promise<SyncPutResult>
   delete(params: {
     domain: ConfigSyncDomain
     itemId: string
     vaultGeneration: number
     ifMatch?: string
+    keyId?: string
   }): Promise<SyncDeleteResult>
-  reset(): Promise<{ vaultGeneration: number; usedBytes: number }>
+  /** Empties the vault; `vaultGeneration` is the generation the caller means to empty. */
+  reset(params?: { vaultGeneration: number }): Promise<{
+    vaultGeneration: number
+    usedBytes: number
+  }>
+  /** Cancels requests in flight and refuses later ones. */
+  abort?(): void
 }
 
 /** 在线已配对设备间经加密通道广播的单条变更摘要（可选内联端到端密文）。 */
@@ -571,6 +642,11 @@ export interface ConfigSyncConflictItem {
   remoteDeviceName: string
   localPreview: string
   remotePreview: string
+  /** Whether both versions can stay, the other one under a new name. Hosts before it leave it out. */
+  canKeepBoth?: boolean
+  /** Whether a side is a deletion, whose preview is empty. Hosts before it leave them out. */
+  localDeleted?: boolean
+  remoteDeleted?: boolean
 }
 
 /** 导出给用户备份的同步恢复码结果。 */
@@ -677,7 +753,11 @@ export interface ConfigSyncState {
   handoff: ConfigSyncKeyHandoffRequest | null
   onlinePeers: ConfigSyncOnlinePeer[]
   managePlanUrl: string
+  /** What did not sync while everything else did; hosts before this field leave it out. */
+  issues?: SyncIssue[]
   error: string | null
+  /** The kind of `error`, such as `sync_disabled`, for a text in the user's language. */
+  errorCode?: string | null
 }
 
 /** 渲染层 `window.kettu.configSync` 统一接口契约。 */
@@ -701,6 +781,8 @@ export interface ConfigSyncApi {
   setRequireExecutableGate(enabled: boolean): Promise<ConfigSyncState>
   setBackend(backendId: string): Promise<ConfigSyncState>
   syncNow(): Promise<ConfigSyncState>
+  /** Answers what sync waits for: merging into this account, or filling a replaced vault. */
+  confirmSync(kind: SyncConfirmKind): Promise<ConfigSyncState>
   resolveGateItems(input: ConfigSyncResolveGateInput): Promise<ConfigSyncState>
   resolveConflict(input: ConfigSyncResolveConflictInput): Promise<ConfigSyncState>
   restoreSnapshot(snapshotId: string): Promise<ConfigSyncState>

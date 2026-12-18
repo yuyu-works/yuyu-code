@@ -1790,6 +1790,7 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       })
 
       // 4. tasks-board（cnProjectA 含 pinnedAt）+ 5. client-prefs（由 settings 自动派生）
+      await devA.service.setDomainEnabled('secrets', true)
       const { state: stateA, recovery } = await devA.service.enableFresh()
       expect(stateA.error).toBeNull()
       expect(stateA.status).toBe('idle')
@@ -1811,6 +1812,7 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       }
 
       // B 机冷启动恢复：零报错，且 ownRelay 通过 useOwnRelay 落盘并保持 ownRelayEnabled === false
+      await devB.service.setDomainEnabled('secrets', true)
       const stateB = await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
       expect(stateB.error).toBeNull()
       expect(stateB.status).toBe('idle')
@@ -2806,16 +2808,23 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
           syncDeleteTemplate: async () => false,
         },
         providers: {
-          list: () => [],
+          listForSync: async () => [],
           syncUpsertStructure: async () => ({ status: 'updated' }),
           syncRemoveStructure: async () => false,
         },
         listProjects: () => projects,
         listProjectGroups: () => [{ id: 'g-tools', name: 'Tools', order: 0 }],
         memory: {
-          list: async (scope) => {
+          listForSync: async (scope) => {
             const key = scope.layer === 'project' ? scope.project : scope.layer
-            return [...(memories.get(key) ?? new Map()).values()]
+            const bucket = memories.get(key)
+            return {
+              entries: bucket
+                ? [...bucket.values()].map((entry) => ({ ...entry, createdAt: entry.updatedAt }))
+                : [],
+              unreadable: [],
+              folder: bucket ? key : null,
+            }
           },
           syncUpsert: async (scope, entry) => {
             const key = scope.layer === 'project' ? scope.project : scope.layer
@@ -3273,6 +3282,7 @@ describe('Single-host cross-device Bot sync (#6194)', () => {
         configFile: '/Users/alice/.ssh/config',
       })
 
+      await devA.service.setDomainEnabled('secrets', true)
       const { recovery } = await devA.service.enableFresh()
 
       // Non-portable local paths and credentials must never be exported to the vault.
@@ -3293,6 +3303,7 @@ describe('Single-host cross-device Bot sync (#6194)', () => {
       expect(vaultDump).not.toContain(localKeyPath)
 
       // Device B restores and receives both managed credentials, secrets, and server bindings.
+      await devB.service.setDomainEnabled('secrets', true)
       await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
 
       const snapB = devB.sshVault.snapshot()
@@ -3640,6 +3651,133 @@ describe('Single-host cross-device Bot sync (#6194)', () => {
       await devB.service.syncNow()
       await devA.service.syncNow()
       expect(await getBotOrNull(devA.bots, botA.id)).toBeNull()
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+  it('preserves peer builtin memories when a device switches a memory layer or defaultBackend to an external plugin', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages = makeStandardPackages()
+    const externalBackendId = 'plugin:p1234567890ab:mem0' as const
+
+    const devA = await createDesktopDevice({
+      deviceId: 'mem-ext-dev-a',
+      deviceName: 'Mac A',
+      hostId: 'host-mem-ext-a',
+      vault,
+      marketPackages: packages,
+      enableNewDomains: true,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'mem-ext-dev-b',
+      deviceName: 'Mac B',
+      hostId: 'host-mem-ext-b',
+      vault,
+      marketPackages: packages,
+      enableNewDomains: true,
+    })
+
+    try {
+      const projA = path.join(devA.userDataPath, 'workspace', 'shared-app')
+      const projB = path.join(devB.userDataPath, 'workspace', 'shared-app')
+      await mkdir(projA, { recursive: true })
+      await mkdir(projB, { recursive: true })
+      devA.projects.push({ path: projA, name: 'Shared App', missing: false, lastOpenedAt: 1 })
+      devB.projects.push({ path: projB, name: 'Shared App', missing: false, lastOpenedAt: 1 })
+
+      await devA.service.setDomainEnabled('botPersonas', true)
+      await devB.service.setDomainEnabled('botPersonas', true)
+      // Device B does not sync settings so it stays on builtin memory backends when Device A switches.
+      await devB.service.setDomainEnabled('settings', false)
+
+      const bot = await devA.bots.create({
+        name: 'Memory Bot',
+        handle: 'memory-bot',
+        agentId: 'claude-code',
+        roleMarkdown: '# Memory bot',
+        syncMode: 'replica',
+      })
+
+      const savedGlobal = await devA.memory!.save(
+        { layer: 'global' },
+        null,
+        { title: 'Global Pref', description: 'g', body: 'Keep global builtin memory' },
+        { agentId: null, sessionId: null },
+      )
+      const savedProject = await devA.memory!.save(
+        { layer: 'project', project: projA },
+        null,
+        { title: 'Project Fact', description: 'p', body: 'Keep project builtin memory' },
+        { agentId: null, sessionId: null },
+      )
+      await devA.memory!.save(
+        { layer: 'bot', botId: bot.id },
+        null,
+        { title: 'Bot Fact', description: 'b', body: 'Keep bot builtin memory' },
+        { agentId: null, sessionId: null },
+      )
+
+      const { recovery } = await devA.service.enableFresh()
+      await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+
+      expect(await devB.memory!.list({ layer: 'global' })).toHaveLength(1)
+      expect(await devB.memory!.list({ layer: 'project', project: projB })).toHaveLength(1)
+      expect(await devB.memory!.list({ layer: 'bot', botId: bot.id })).toHaveLength(1)
+
+      // 1. Device A routes only the global layer to an external plugin and syncs.
+      await devA.memory!.syncApplyProviders({
+        defaultBackend: 'builtin',
+        layerOverrides: { global: externalBackendId },
+      })
+      await devA.service.syncNow()
+
+      const globalWireKey = `memory\0${encodeSyncItemId(`global:${savedGlobal.entry.id}`)}`
+      expect(vault.store.get(globalWireKey)?.deleted).toBe(false)
+
+      await devB.service.syncNow()
+      expect(await devB.memory!.list({ layer: 'global' })).toHaveLength(1)
+      expect(await devB.memory!.list({ layer: 'project', project: projB })).toHaveLength(1)
+      expect(await devB.memory!.list({ layer: 'bot', botId: bot.id })).toHaveLength(1)
+
+      // 2. Builtin layers (project) still propagate real deletions while global is external.
+      await devA.memory!.remove({ layer: 'project', project: projA }, savedProject.entry.id, {
+        agentId: null,
+        sessionId: null,
+      })
+      await devA.service.syncNow()
+      await devB.service.syncNow()
+      expect(await devB.memory!.list({ layer: 'project', project: projB })).toHaveLength(0)
+      expect(await devB.memory!.list({ layer: 'global' })).toHaveLength(1)
+      expect(await devB.memory!.list({ layer: 'bot', botId: bot.id })).toHaveLength(1)
+
+      // 3. Device A routes defaultBackend externally (all layers external); bot and global stay intact on Device B.
+      await devA.memory!.syncApplyProviders({ defaultBackend: externalBackendId })
+      await devA.service.syncNow()
+      await devB.service.syncNow()
+      expect(await devB.memory!.list({ layer: 'global' })).toHaveLength(1)
+      expect(await devB.memory!.list({ layer: 'bot', botId: bot.id })).toHaveLength(1)
+
+      // 4. Device B edits the global memory while Device A is external; once Device A switches back to
+      //    builtin and syncs, Device A catches up cleanly without losing Device B's update.
+      await devB.memory!.save(
+        { layer: 'global' },
+        savedGlobal.entry.id,
+        {
+          title: 'Global Pref',
+          description: 'g2',
+          body: 'Updated on Device B while A was external',
+        },
+        { agentId: null, sessionId: null },
+      )
+      await devB.service.syncNow()
+      await devA.service.syncNow()
+
+      await devA.memory!.syncApplyProviders({ defaultBackend: 'builtin' })
+      await devA.service.syncNow()
+      const syncedGlobalOnA = await devA.memory!.list({ layer: 'global' })
+      expect(syncedGlobalOnA).toHaveLength(1)
+      expect(syncedGlobalOnA[0]?.body).toBe('Updated on Device B while A was external')
     } finally {
       await devA.dispose()
       await devB.dispose()

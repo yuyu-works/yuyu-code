@@ -103,5 +103,117 @@
     "window": {
       "compareKey": "手机或另一台电脑上会显示同一串指纹，可以对一下。"
     }
+  },
+  "sync": {
+    "waiting": {
+      "account": {
+        "title": "这台电脑上的内容之前和另一个账号同步过",
+        "body": "要合并到现在这个账号吗？",
+        "confirm": "合并",
+        "decline": "先不开"
+      },
+      "generation": {
+        "title": "云端的同步内容被重置过",
+        "body": "本机内容都在，确认后会用它重新同步。",
+        "confirm": "继续同步",
+        "decline": "先不同步"
+      },
+      "key": {
+        "title": "云端内容的恢复码换过了",
+        "body": "输入新的恢复码，或从另一台在线的电脑转交密钥，就能接着同步。",
+        "restore": "输入恢复码",
+        "handoff": "从在线电脑转交"
+      },
+      "headline": "等你处理后再同步"
+    },
+    "accountDialog": {
+      "title": "合并到现在这个账号？",
+      "body": "这台电脑上的内容之前和另一个账号同步过。要合并到现在这个账号吗？"
+    },
+    "issues": {
+      "title_one": "{{count}} 项没有同步",
+      "title_other": "{{count}} 项没有同步",
+      "body": "其余内容照常同步。",
+      "open": "查看",
+      "dialogTitle": "没有同步的内容",
+      "dialogBody": "这些内容还在这台电脑上或云端，处理好以后会自动同步。",
+      "close": "关闭",
+      "line": "{{domain}} {{title}}",
+      "reasons": {
+        "too_large": "加密后超过 2 MiB",
+        "too_large_command": "超过 128 KB",
+        "too_large_workflow": "超过 256 KB",
+        "too_large_skill": "单个文件超过 128 KB，或合计超过 512 KB",
+        "read_failed": "读不了这个文件，请检查它的权限",
+        "folder_failed": "文件夹读不了，请检查它的权限",
+        "invalid": "内容不符合同步的要求",
+        "quota": "云端空间满了，先不上传",
+        "item_limit": "云端的条目数到上限了",
+        "store_full": "云端暂时存不下，稍后会再试",
+        "undecryptable": "云端这一份解不开，在任意一台电脑上改一下就会重新上传",
+        "blob_missing": "云端这一份丢了，有这项内容的电脑同步一次就会补上"
+      }
+    },
+    "domains": {
+      "settings": "设置",
+      "themes": "主题",
+      "skills": "Skill",
+      "mcp": "MCP 服务器",
+      "workflows": "Workflow",
+      "commands-roles": "命令",
+      "plugins": "插件",
+      "memory": "记忆",
+      "secrets": "密钥",
+      "hosts-network": "主机和中继",
+      "tasks-board": "项目",
+      "client-prefs": "客户端偏好",
+      "optional": "扩展内容",
+      "role": "角色"
+    },
+    "quotaFull": "云端空间满了，同步可用 {{size}}。账号的空间由云同步和分享的页面共用。新内容先不上传，删掉一些同步内容、重置，或取消发布页面后会继续。",
+    "errors": {
+      "sync_disabled": "云同步暂未开放",
+      "vault_erased": "这个账号的云端内容已经删除，重新登录后可以再开启",
+      "unauthorized": "登录过期了，重新登录账号后会继续",
+      "network": "连不上云端，稍后会自动再试",
+      "unavailable": "云端正忙，稍后会自动再试",
+      "unknown": "这次没有同步完，稍后会自动再试",
+      "recovery_code_mismatch": "这个恢复码打不开云端的内容。请用最近一次开启时生成的恢复码。",
+      "invalid_recovery_code": "恢复码的格式不对，请检查有没有漏抄。",
+      "invalid_checksum": "恢复码有抄错的地方，请核对一遍。",
+      "account_changed": "账号已经换了，请再试一次。",
+      "vault_generation_mismatch": "云端的同步内容刚被重置过，请再试一次。"
+    },
+    "vaultHasKey": "云端已经有同步内容，不用再生成新的恢复码。输入原来的恢复码，或从另一台电脑转交密钥；两样都没有，可以重置云端内容。",
+    "reset": "重置云端内容"
+  },
+  "nodes": {
+    "official": "官方",
+    "sponsor": "赞助",
+    "route": "赞助节点",
+    "via": "赞助节点 · {{region}}",
+    "officialOnly": {
+      "name": "只用官方节点",
+      "description": "默认关闭，会自动选最快的节点，包括赞助节点。不管走哪种，会话内容都是端到端加密的。",
+      "keywords": "中继 节点 官方 赞助 只用 排除 relay node official sponsor"
+    },
+    "plan": {
+      "node": "来自赞助节点",
+      "manual": "由维护者开通",
+      "until": "有效期至 {{date}}",
+      "link": "赞助节点"
+    }
+  },
+  "sharing": {
+    "takenDown": "已下架",
+    "takenDownBody": "这个页面因违反规则被下架，任何人都打不开。如有疑问，请写信到 {{email}} 申诉。取消发布会删掉页面，申诉有结果前先别取消。",
+    "closed": "页面分享暂未开放，这个页面现在打不开，也不能修改。",
+    "cloudflareLead": "用自己的 Cloudflare 账号发布公开链接。",
+    "cloudflarePages": "用自己的 Cloudflare 账号发布产物。",
+    "public": {
+      "title": "让任何拿到链接的人都能打开？",
+      "body": "拿到链接的人不用登录，也不用访问码，就能打开这个页面。之后可以随时改回来。",
+      "agree": "设为公开"
+    }
   }
 }

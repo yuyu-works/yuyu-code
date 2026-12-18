@@ -9,6 +9,7 @@ import {
   parseRelayInfo,
   relayInfoPath,
   relayTokenGroups,
+  type NodeTokens,
   type RelayGroup,
 } from '@shared/remote/relay'
 
@@ -28,6 +29,8 @@ export interface Expiring {
   expiresAt: number
   /** Optional cloud relay groups carried alongside a relay-only token response. */
   relayGroups?: RelayGroup[]
+  /** What each listed relay node gets instead, carried alongside a relay token. */
+  nodeTokens?: NodeTokens
 }
 
 export interface RelayTokenOptions {
@@ -46,7 +49,7 @@ export interface RelayTokenOptions {
   /** Whether anything uses the relay now: remote access, or a host reached through it. */
   needed(): boolean
   /** The tokens to hand on: both null once signed out; `relay` null where the relays take none. */
-  send(token: string | null, relay: string | null): void
+  send(token: string | null, relay: string | null, nodes?: NodeTokens): void
   now?: () => number
 }
 
@@ -190,12 +193,26 @@ export class RelayToken {
     void this.read(refused)
   }
 
+  /**
+   * A listed node has no token here, or did not take it: reads new ones, with the same wait
+   * between two as after a refusal. The relay token in use stays good until they come.
+   */
+  nodeTokensMissing(): void {
+    if (this.stopped || this.reading || !this.relay) return
+    if (!this.options.signedIn() || !this.options.needed()) return
+    const now = this.now()
+    const elapsed = now - this.lastUnauthorizedAt
+    if (elapsed >= 0 && elapsed < UNAUTHORIZED_COOLDOWN_MS) return
+    this.lastUnauthorizedAt = now
+    void this.read(undefined, true)
+  }
+
   stop(): void {
     this.stopped = true
     this.clear()
   }
 
-  private read(refused?: string): Promise<void> {
+  private read(refused?: string, renew = false): Promise<void> {
     this.clear()
     if (refused !== undefined) this.lastUnauthorizedAt = this.now()
     const refusedAccess =
@@ -211,6 +228,7 @@ export class RelayToken {
       if (access && this.options.exchange) {
         const checkNow = this.now()
         const existingFresh =
+          !renew &&
           this.relay !== null &&
           this.relay.token !== refused &&
           this.relay.expiresAt - checkNow > RELAY_TOKEN_RENEW_MS
@@ -247,14 +265,14 @@ export class RelayToken {
         relay = this.relay
       }
       this.relay = relay
-      this.send(access.token, relay?.token ?? null)
-      const renew = Math.min(
+      this.send(access.token, relay?.token ?? null, relay?.nodeTokens)
+      const wait = Math.min(
         access.expiresAt - now,
         relay ? relay.expiresAt - RELAY_TOKEN_RENEW_MS - now : Infinity,
       )
       const retryWait =
         failed && relay ? Math.min(RETRY_MS, Math.max(1, relay.expiresAt - now)) : RETRY_MS
-      this.schedule(failed ? retryWait : Math.max(MIN_WAIT_MS, renew))
+      this.schedule(failed ? retryWait : Math.max(MIN_WAIT_MS, wait))
       const pending = this.pendingRefused
       this.pendingRefused = null
       if (pending !== null && pending === this.sentCredential?.token) {
@@ -264,14 +282,14 @@ export class RelayToken {
     return this.reading
   }
 
-  private send(token: string | null, relay: string | null): void {
+  private send(token: string | null, relay: string | null, nodes?: NodeTokens): void {
     this.sentCredential =
       token === null
         ? null
         : relay !== null
           ? { token: relay, kind: 'relay' }
           : { token, kind: 'access' }
-    this.options.send(token, relay)
+    this.options.send(token, relay, nodes)
   }
 
   private schedule(ms: number, refused?: string): void {

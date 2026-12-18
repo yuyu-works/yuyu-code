@@ -454,7 +454,7 @@ class OfficialBareIpRelayFixTest {
                 keys = testKeys,
                 file = regionsFile,
                 accessToken = { "oauth" },
-                exchangeRelayToken = { RelayToken("relay_tok", now + 3_600_000L) },
+                exchangeRelayToken = { RelayToken("relay_tok", now + 3_600_000L, nodeTokens = testNodeTokens) },
                 fetcher = AccountHttpFetcher { req ->
                     when {
                         req.url.endsWith(Relay.INFO_PATH) ->
@@ -550,7 +550,7 @@ class OfficialBareIpRelayFixTest {
                 keys = testKeys,
                 file = regionsFile,
                 accessToken = { "oauth" },
-                exchangeRelayToken = { RelayToken("relay_tok_2", now + 3_600_000L) },
+                exchangeRelayToken = { RelayToken("relay_tok_2", now + 3_600_000L, nodeTokens = testNodeTokens) },
                 fetcher = AccountHttpFetcher { req ->
                     if (req.url.endsWith(Relay.REGIONS_PATH)) {
                         restartHeaders.add(req.headers)
@@ -612,7 +612,7 @@ class OfficialBareIpRelayFixTest {
                 keys = testKeys,
                 file = regionsFile,
                 accessToken = { "oauth" },
-                exchangeRelayToken = { RelayToken("relay_tok", now + 3_600_000L) },
+                exchangeRelayToken = { RelayToken("relay_tok", now + 3_600_000L, nodeTokens = testNodeTokens) },
                 fetcher = AccountHttpFetcher { req ->
                     when {
                         req.url.endsWith(Relay.INFO_PATH) ->
@@ -728,7 +728,7 @@ class OfficialBareIpRelayFixTest {
                     keys = testKeys,
                     file = regionsFile,
                     accessToken = { "oauth" },
-                    exchangeRelayToken = { RelayToken("relay_tok", System.currentTimeMillis() + 3_600_000L) },
+                    exchangeRelayToken = { RelayToken("relay_tok", System.currentTimeMillis() + 3_600_000L, nodeTokens = testNodeTokens) },
                     fetcher = AccountHttpFetcher { req ->
                         when {
                             req.url.endsWith(Relay.INFO_PATH) ->
@@ -925,7 +925,7 @@ class OfficialBareIpRelayFixTest {
                 main = main,
                 keys = testKeys,
                 accessToken = { "oauth" },
-                exchangeRelayToken = { RelayToken("relay_tok", System.currentTimeMillis() + 3_600_000L) },
+                exchangeRelayToken = { RelayToken("relay_tok", System.currentTimeMillis() + 3_600_000L, nodeTokens = testNodeTokens) },
                 fetcher = AccountHttpFetcher { req ->
                     when {
                         req.url.endsWith(Relay.INFO_PATH) ->

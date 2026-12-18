@@ -2,7 +2,7 @@
 // host-detail route classification, Remote Desktop data-path summaries, and cloud relay tiers.
 // Imports nothing of React, DOM, or i18n so desktop, web, and unit tests share one source of truth.
 
-import { PRO_RELAY } from '@shared/yuyu/features'
+import { PRO_RELAY, SPONSOR_NODES } from '@shared/yuyu/features'
 import type { OwnRelayConfig } from '../settings'
 import { normalizeRelayOrder } from '../settings'
 import type { PairedDevice } from './device'
@@ -27,6 +27,16 @@ export function hasRelayRegionChoice(
   return PRO_RELAY
     ? nodes.length > 0
     : nodes.filter((node) => regionGroupOf(node) !== 'official').length > 1
+}
+
+/** Whether the nodes people share show at all: some are listed, or the switch leaves them out. */
+export function showSponsorNodes(
+  nodes: readonly Pick<ClientRelayOfficialNode, 'operator'>[] | undefined,
+  officialOnly: boolean,
+): boolean {
+  return (
+    SPONSOR_NODES && (officialOnly || nodes?.some((node) => node.operator === 'sponsor') === true)
+  )
 }
 
 export function showRelayRegions(report: RelayReport | undefined): boolean {

@@ -412,6 +412,7 @@ func (s *bridgeServer) handleStreamResponse(
 	var frameData [][]byte
 	var currentEvent string
 	seenDone := false
+	seenFinish := false
 	wroteAny := false
 
 	emitChunk := func(chunk []byte) bool {
@@ -493,6 +494,7 @@ func (s *bridgeServer) handleStreamResponse(
 			failStream("upstream", extractUpstreamErrorMessage(http.StatusBadGateway, payload))
 			return true
 		}
+		seenFinish = seenFinish || isStreamFinishJSON(sdkTo, payload)
 
 		chunks := translator.TranslateStreamByFormatName(
 			ctx, sdkTo, sdkFrom, model, origReq, translatedReq, framed(payload), &param,
@@ -551,8 +553,13 @@ func (s *bridgeServer) handleStreamResponse(
 	}
 
 	// Gemini streams never send [DONE], and some OpenAI-compatible ones close after finish_reason
-	// without it; the translators finish their events on it.
+	// without it; the translators finish their events on it. They do so for a reply cut off halfway
+	// too, so a stream that never said it finished ends with an error instead.
 	if !seenDone && (sdkTo == translator.FormatOpenAI || sdkTo == translator.FormatGemini) && ctx.Err() == nil {
+		if !seenFinish {
+			failStream("stream", "Upstream closed the stream before the reply finished")
+			return
+		}
 		chunks := translator.TranslateStreamByFormatName(
 			ctx, sdkTo, sdkFrom, model, origReq, translatedReq, framed([]byte("[DONE]")), &param,
 		)
@@ -852,6 +859,57 @@ func isStreamErrorJSON(payload []byte) bool {
 		return true
 	}
 	return len(envelope.Error) > 0 && string(envelope.Error) != "null"
+}
+
+// isStreamFinishJSON reports whether a Chat Completions or Gemini stream chunk says why the reply
+// ended. Gemini ends a blocked prompt with promptFeedback alone, without a candidate.
+func isStreamFinishJSON(format translator.Format, payload []byte) bool {
+	if format == translator.FormatOpenAI {
+		var chunk struct {
+			Choices []struct {
+				FinishReason string `json:"finish_reason"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(payload, &chunk); err != nil {
+			return false
+		}
+		for _, choice := range chunk.Choices {
+			if choice.FinishReason != "" {
+				return true
+			}
+		}
+		return false
+	}
+	if format != translator.FormatGemini {
+		return false
+	}
+	type geminiChunk struct {
+		Candidates []struct {
+			FinishReason string `json:"finishReason"`
+		} `json:"candidates"`
+		PromptFeedback struct {
+			BlockReason string `json:"blockReason"`
+		} `json:"promptFeedback"`
+	}
+	// Vertex-style gateways wrap the chunk in a "response" object.
+	var chunk struct {
+		geminiChunk
+		Response geminiChunk `json:"response"`
+	}
+	if err := json.Unmarshal(payload, &chunk); err != nil {
+		return false
+	}
+	for _, c := range []geminiChunk{chunk.geminiChunk, chunk.Response} {
+		if c.PromptFeedback.BlockReason != "" {
+			return true
+		}
+		for _, candidate := range c.Candidates {
+			if candidate.FinishReason != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func extractUpstreamErrorMessage(status int, body []byte) string {

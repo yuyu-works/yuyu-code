@@ -3,6 +3,9 @@
 # version of the app it is released with:
 #
 #   tools/yuyu/package-relay.sh <version> <new folder>
+#
+# The folder gets no SHA256SUMS here: release.mjs makes it, and signs it for install-node.sh. To
+# release the relay alone, make it there and sign it with node-key.mjs, as README.md says.
 set -eu
 version=$1
 mkdir "$2"
@@ -25,7 +28,7 @@ for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 wi
 		(cd "$work" && zip -qr "$out/$name.zip" "$name")
 	else
 		mkdir "$work/$name/deploy"
-		cp deploy/yuyu-relay.service "$work/$name/deploy/"
+		cp deploy/yuyu-relay.service deploy/yuyu-node.service "$work/$name/deploy/"
 		# macOS tar would add AppleDouble files for extended attributes.
 		COPYFILE_DISABLE=1 tar -C "$work" -czf "$out/$name.tar.gz" "$name"
 	fi

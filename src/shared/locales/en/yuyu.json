@@ -103,5 +103,117 @@
     "window": {
       "compareKey": "Your phone or other computer shows the same fingerprint, so you can compare them."
     }
+  },
+  "sync": {
+    "waiting": {
+      "account": {
+        "title": "The content on this computer was synced with another account",
+        "body": "Merge it into the current account?",
+        "confirm": "Merge",
+        "decline": "Not now"
+      },
+      "generation": {
+        "title": "The synced content in the cloud was reset",
+        "body": "Everything on this computer is still here and will sync again once you confirm.",
+        "confirm": "Keep syncing",
+        "decline": "Not now"
+      },
+      "key": {
+        "title": "The cloud content has a new recovery code",
+        "body": "Enter the new code, or take the key over from another computer that is online, to go on syncing.",
+        "restore": "Enter recovery code",
+        "handoff": "Take over from a computer"
+      },
+      "headline": "Waiting for you"
+    },
+    "accountDialog": {
+      "title": "Merge into the current account?",
+      "body": "The content on this computer was synced with another account. Merge it into the current account?"
+    },
+    "issues": {
+      "title_one": "{{count}} item did not sync",
+      "title_other": "{{count}} items did not sync",
+      "body": "Everything else keeps syncing.",
+      "open": "View",
+      "dialogTitle": "Items that did not sync",
+      "dialogBody": "They are still on this computer or in the cloud, and sync by themselves once this is sorted out.",
+      "close": "Close",
+      "line": "{{domain}} {{title}}",
+      "reasons": {
+        "too_large": "over 2 MiB once encrypted",
+        "too_large_command": "over 128 KB",
+        "too_large_workflow": "over 256 KB",
+        "too_large_skill": "a file over 128 KB, or over 512 KB in total",
+        "read_failed": "this file cannot be read; check its permissions",
+        "folder_failed": "the folder cannot be read; check its permissions",
+        "invalid": "its content cannot be synced",
+        "quota": "not uploaded, because the cloud storage is full",
+        "item_limit": "the cloud holds as many items as it can",
+        "store_full": "the cloud cannot take it right now; it will be tried again",
+        "undecryptable": "the copy in the cloud cannot be opened; edit it on any computer to upload it again",
+        "blob_missing": "the copy in the cloud is lost; a computer that has it adds it back on its next sync"
+      }
+    },
+    "domains": {
+      "settings": "Settings",
+      "themes": "Theme",
+      "skills": "Skill",
+      "mcp": "MCP server",
+      "workflows": "Workflow",
+      "commands-roles": "Command",
+      "plugins": "Plugin",
+      "memory": "Memory",
+      "secrets": "Key",
+      "hosts-network": "Hosts and relays",
+      "tasks-board": "Project",
+      "client-prefs": "Client preferences",
+      "optional": "Extra content",
+      "role": "Role"
+    },
+    "quotaFull": "Cloud storage is full: {{size}} is available to sync. On an account, shared pages use the same space. New content waits until you delete some synced content, reset it, or unpublish pages.",
+    "errors": {
+      "sync_disabled": "Cloud sync is not available yet",
+      "vault_erased": "This account's cloud content was deleted; sign in again to turn sync on",
+      "unauthorized": "Your sign-in has expired; sync goes on once you sign in again",
+      "network": "The cloud cannot be reached; it will be tried again",
+      "unavailable": "The cloud is busy; it will be tried again",
+      "unknown": "This sync did not finish; it will be tried again",
+      "recovery_code_mismatch": "This recovery code does not open the content in the cloud. Use the one made when sync was last set up.",
+      "invalid_recovery_code": "This is not a complete recovery code. Check for missing parts.",
+      "invalid_checksum": "The recovery code has a typo. Check it again.",
+      "account_changed": "The account has changed. Try again.",
+      "vault_generation_mismatch": "The cloud content was just reset. Try again."
+    },
+    "vaultHasKey": "The cloud already holds synced content, so no new recovery code is needed. Enter the existing one, or take the key over from another computer; with neither, reset the cloud content.",
+    "reset": "Reset cloud content"
+  },
+  "nodes": {
+    "official": "Official",
+    "sponsor": "Sponsored",
+    "route": "Sponsored node",
+    "via": "Sponsored node · {{region}}",
+    "officialOnly": {
+      "name": "Official nodes only",
+      "description": "Off by default: the fastest node is used, including ones sponsors run. Session content is end-to-end encrypted either way.",
+      "keywords": "relay node official sponsor sponsored only exclude"
+    },
+    "plan": {
+      "node": "For sharing a node",
+      "manual": "Granted by the maintainers",
+      "until": "Until {{date}}",
+      "link": "Share a node"
+    }
+  },
+  "sharing": {
+    "takenDown": "Taken down",
+    "takenDownBody": "This page was taken down for breaking the rules, so nobody can open it. If this is a mistake, write to {{email}} before you unpublish it, which deletes the page.",
+    "closed": "Page sharing is closed for now, so this page cannot be opened or changed.",
+    "cloudflareLead": "Publish a public link with your Cloudflare account.",
+    "cloudflarePages": "Publish artifacts using your Cloudflare account.",
+    "public": {
+      "title": "Let anyone with the link open this page?",
+      "body": "Anyone who gets the link can open it, with no sign-in or access code. You can change this later.",
+      "agree": "Make public"
+    }
   }
 }

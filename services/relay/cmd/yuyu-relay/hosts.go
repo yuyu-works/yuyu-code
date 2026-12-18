@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
@@ -68,6 +69,7 @@ type relayRuntime struct {
 	tokens   *tokencheck.Verifier
 	webhooks *webhooks.Gateway
 	sync     *syncstore.Store
+	vault    *syncstore.Vault
 	limiter  *minuteLimiter
 	handler  http.Handler
 }
@@ -101,6 +103,10 @@ type webhookAuthAdapter struct {
 
 func (a webhookAuthAdapter) Authenticate(ctx context.Context, credential string) (webhooks.Identity, error) {
 	if a.tokens != nil {
+		if strings.HasPrefix(credential, tokencheck.RelayTokenPrefix) {
+			// Hosts register webhooks with their account token; a relay token only joins sockets.
+			return webhooks.Identity{}, webhooks.ErrUnauthorized
+		}
 		g, err := a.tokens.Verify(ctx, credential)
 		if err != nil {
 			return webhooks.Identity{}, err
@@ -211,6 +217,9 @@ func newRelayRuntime(
 			if cfg.Sync && cfg.DataDir != "" {
 				features = append(features, relay.FeatureSync)
 			}
+			if cfg.Regions {
+				features = append(features, relay.FeatureRegions)
+			}
 			if servingWeb() {
 				features = append(features, relay.FeatureWeb)
 			}
@@ -265,6 +274,14 @@ func newRelayRuntime(
 			return nil, stErr
 		}
 		rt.sync = st
+	}
+
+	if cfg.SyncSocket != "" {
+		vault, vaultErr := newVault(cfg)
+		if vaultErr != nil {
+			return nil, vaultErr
+		}
+		rt.vault = vault
 	}
 
 	var pages http.Handler

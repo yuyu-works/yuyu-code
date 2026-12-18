@@ -9,6 +9,7 @@ import {
   runTool,
   SERVICE_STOP_TIMEOUT_MS,
   serviceFile,
+  serviceLogHint,
   ServiceError,
   SYSTEMD_STOP_TIMEOUT_S,
   SYSTEMD_UNIT,
@@ -621,5 +622,16 @@ describeUnix('runTool', () => {
     expect(result.timedOut).toBeUndefined()
     expect(result.signal).toBeUndefined()
     expect(result.stderr).toContain('ENOENT')
+  })
+})
+
+describe('serviceLogHint', () => {
+  it('names the installed systemd unit, not a hard-coded one', () => {
+    expect(serviceLogHint(null)).toBe(`journalctl --user -u ${SYSTEMD_UNIT}`)
+    expect(serviceLogHint(undefined)).toContain('yuyu-code.service')
+  })
+
+  it('prefers the log file when the service has one', () => {
+    expect(serviceLogHint('/tmp/daemon.log')).toBe('/tmp/daemon.log')
   })
 })

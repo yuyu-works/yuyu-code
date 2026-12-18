@@ -1,6 +1,6 @@
 {
   "name": "@yuyu/browser-extension",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.21.0",
@@ -10,6 +10,7 @@
     "build": "node scripts/build.mjs",
     "build:dev": "node scripts/build.mjs --dev",
     "build:release": "node scripts/build.mjs --release",
+    "release:manifest": "node scripts/latest-manifest.mjs",
     "build:store": "node scripts/build.mjs --store",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
