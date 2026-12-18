@@ -1155,6 +1155,59 @@
   text-underline-offset: 2px;
   cursor: default;
 }
+/* Costs in two currencies beside each other, as high as the value and lines of the other cards */
+.k-u-pair {
+  /* A character takes up to 0.7em: long amounts shrink until both fit */
+  --fit: calc((100cqi - var(--pair-gap)) / var(--chars) / 0.7);
+  --pair-gap: calc(26px * var(--spacing-scale));
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, max-content));
+  justify-content: start;
+  column-gap: var(--pair-gap);
+  margin-top: 4px;
+}
+.k-u-pair > button {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: var(--radius-xs);
+  text-align: left;
+}
+.k-u-pair strong {
+  overflow: hidden;
+  font-size: max(13px, min(var(--fit), calc(26px * var(--type-scale-display))));
+  line-height: 32px;
+  text-overflow: ellipsis;
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  color: var(--strong);
+}
+.k-u-pair[data-long] {
+  --pair-gap: calc(18px * var(--spacing-scale));
+}
+.k-u-pair[data-long] strong {
+  font-size: max(13px, min(var(--fit), calc(20px * var(--type-scale-display))));
+}
+.k-u-pair > button > span {
+  margin-top: 2px;
+  font-size: var(--text-small);
+  line-height: 17px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.k-u-pair > button > span b {
+  font-weight: var(--weight-medium);
+  color: var(--text);
+}
+.k-u-pair + .k-u-fig__line {
+  margin-top: 0;
+}
+.k-u-pair + .k-u-fig__line .k-num {
+  font-weight: var(--weight-medium);
+  color: var(--text);
+}
 .k-u-minibars {
   display: block;
   width: 96px;
@@ -1949,6 +2002,9 @@ button.k-u-legend__item:hover {
   }
 }
 @container k-usage (max-width: 600px) {
+  .k-u-fig[data-wide] {
+    grid-column: 1 / -1;
+  }
   .k-u-plans[data-cols] {
     --cols: 1;
   }
@@ -1958,6 +2014,41 @@ button.k-u-legend__item:hover {
   }
   .k-u-act__stats > div {
     flex-basis: 40%;
+  }
+}
+/* Phones: no room for the small bars beside a figure, nor for wide gaps between a year's days */
+@container k-usage (max-width: 480px) {
+  .k-u-fig__mid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .k-u-fig__mid > .k-u-minibars {
+    display: none;
+  }
+  .k-u-fig__mid > .k-u-mix {
+    width: 100%;
+    margin-bottom: 4px;
+  }
+  .k-u-fig__line {
+    white-space: normal;
+    text-wrap: pretty;
+  }
+  .k-u-fig__line b {
+    white-space: nowrap;
+  }
+  .k-u-heat__months {
+    font-size: calc(10px * var(--type-scale-caption));
+  }
+  :is(.k-u-act__grid, .k-u-heat__months) {
+    column-gap: 1px;
+  }
+  :is(.k-u-act__grid, .k-u-heat__days) {
+    row-gap: 1px;
+  }
+  .k-u-act__grid i {
+    border-radius: 1px;
+  }
+  .k-u-note > span:not(.k-u-note__end) {
+    max-width: calc(100% - 19px);
   }
 }
 @media (prefers-reduced-motion: reduce) {

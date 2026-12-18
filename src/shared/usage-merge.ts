@@ -1,29 +1,6 @@
 // Usage read from several hosts with the same days and clock, added up as one host's.
 
-import type { TokenParts, UsageSummary } from '@shared/usage'
-
-const COUNTS = [
-  'requests',
-  'turns',
-  'unpricedTokens',
-  'cacheSaved',
-  'input',
-  'output',
-  'reasoning',
-  'cacheRead',
-  'cacheWrite',
-] as const
-
-/** Dollars of two sums; null only while neither had a priced model. */
-export function addCost(a: number | null, b: number | null): number | null {
-  return a === null ? b : b === null ? a : a + b
-}
-
-function addParts(a: TokenParts, b: TokenParts): TokenParts {
-  const sum = { cost: addCost(a.cost, b.cost) } as TokenParts
-  for (const key of COUNTS) sum[key] = a[key] + b[key]
-  return sum
-}
+import { addTokenParts, type TokenParts, type UsageSummary } from './usage'
 
 function mergeRows<T extends TokenParts>(lists: readonly T[][], key: (row: T) => string): T[] {
   const rows = new Map<string, T>()
@@ -31,7 +8,13 @@ function mergeRows<T extends TokenParts>(lists: readonly T[][], key: (row: T) =>
     for (const row of list) {
       const id = key(row)
       const was = rows.get(id)
-      rows.set(id, was ? { ...was, ...addParts(was, row) } : row)
+      if (!was) {
+        rows.set(id, row)
+        continue
+      }
+      const sum = { ...was }
+      addTokenParts(sum, row)
+      rows.set(id, sum)
     }
   }
   return [...rows.values()]
