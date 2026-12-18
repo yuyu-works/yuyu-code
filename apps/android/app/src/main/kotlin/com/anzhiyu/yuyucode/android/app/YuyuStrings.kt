@@ -10741,6 +10741,7 @@ object YuyuStrings {
         m["That's the Kettu relay. Choose Kettu relay instead."] = "这是鱼鱼 Code 中继，请选鱼鱼 Code 中继那一项。"
         m["That's the Kettu relay. Enable Official Relay or Community Pool instead."] = "这是鱼鱼 Code 的中继地址，请直接启用官方中继。"
         m["That's the Kettu relay. Sign in to use official Kettu relay discovery instead."] = "这是官方中继。请登录账号以使用官方中继发现。"
+        m["The name, line and about are reviewed, so they can’t be edited here. Change your files and publish them with “New version…”. The new text replaces this once approved."] = "名字、一句话描述和介绍都要审核，不能直接改。先改文件，再点「新版本…」发布，审核通过后一起换上。"
         m["The “%@” workflow from the Marketplace (@%@)"] = "市场里的「%1\$@」工作流（@%2\$@）"
         m["The “%@” workflow from the Marketplace (@%@), added when it starts"] = "市场里的「%1\$@」工作流（@%2\$@），开始时先添加"
         m["The %@ check failed"] = "%@ 检查失败了"

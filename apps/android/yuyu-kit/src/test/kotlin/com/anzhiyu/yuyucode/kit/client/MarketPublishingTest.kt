@@ -12,6 +12,10 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.model.CommunityListing
+import com.anzhiyu.yuyucode.kit.model.ListingChange
+import com.anzhiyu.yuyucode.kit.model.ListingVisibility
+import com.anzhiyu.yuyucode.kit.model.MineListing
+import com.anzhiyu.yuyucode.kit.model.ModelJson
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MarketPublishingTest {
@@ -97,5 +101,19 @@ class MarketPublishingTest {
         assertEquals(plan.ask!!.version, result.held)
         val preview = client.communityListing(result.listing.id) as CommunityListing.Listed
         assertEquals(result.listing.slug, preview.listing.slug)
+    }
+
+    @Test
+    fun `a listing with reviewed text only sends who can see it`() {
+        fun listing(extra: String) = ModelJson.decodeFromString<MineListing>(
+            """{"id":"1","handle":"demo","slug":"notes","name":"Notes","kind":"skill"$extra}""",
+        )
+        val change = ListingChange("New", "Line", "About", ListingVisibility.UNLISTED)
+        assertEquals(
+            ListingChange(visibility = ListingVisibility.UNLISTED),
+            listing(""","textLocked":true""").allowed(change),
+        )
+        assertEquals(change, listing(""","textLocked":false""").allowed(change))
+        assertEquals(change, listing("").allowed(change))
     }
 }
