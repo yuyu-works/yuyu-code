@@ -24,17 +24,19 @@ enum OnboardingInk {
   static let warn = Color(light: 0xA95A0A, dark: 0xF4B262)
 }
 
-/// The stage of a step. Its picture is drawn on a board 402 pt wide and `design` tall, the stage's
-/// height on a 6.3-inch iPhone, and scaled to the stage it gets.
+/// The stage of a step, in the card above its words. Its picture is drawn on a board 402 pt wide
+/// and `design` tall and scaled to the card, its foot on the card's foot. `headroom` is the empty
+/// band at the top of the board, which the card may cut off.
 struct OnboardingStage<Picture: View>: View {
   let design: CGFloat
+  var headroom: CGFloat = 0
   /// The near hill, which a picture standing in the snow leaves out.
   var nearHill = true
   @ViewBuilder var picture: Picture
 
   var body: some View {
     GeometryReader { proxy in
-      let scale = min(1.2, proxy.size.height / design, proxy.size.width / 402)
+      let scale = min(1.2, proxy.size.height / (design - headroom), proxy.size.width / 402)
       ZStack(alignment: .top) {
         LinearGradient(
           stops: [
@@ -46,8 +48,8 @@ struct OnboardingStage<Picture: View>: View {
         OnboardingHills(near: nearHill)
         picture
           .frame(width: 402, height: design, alignment: .top)
-          .scaleEffect(scale, anchor: .top)
-          .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
+          .scaleEffect(scale, anchor: .bottom)
+          .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
         if !nearHill {
           LinearGradient(
             colors: [OnboardingInk.page.opacity(0), OnboardingInk.page], startPoint: .top, endPoint: .bottom
@@ -60,6 +62,34 @@ struct OnboardingStage<Picture: View>: View {
     }
     .accessibilityHidden(true)
   }
+}
+
+/// The sky and snow behind a step, fading into the page.
+struct OnboardingSky: View {
+  var body: some View {
+    ZStack {
+      LinearGradient(
+        stops: [
+          .init(color: OnboardingInk.sky, location: 0),
+          .init(color: OnboardingInk.sky.mix(with: OnboardingInk.page, by: 0.45), location: 0.6),
+          .init(color: OnboardingInk.page, location: 1),
+        ], startPoint: .top, endPoint: .bottom)
+      OnboardingSnow()
+        .opacity(0.7)
+        .mask(LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom))
+    }
+    .accessibilityHidden(true)
+  }
+}
+
+/// A step's picture, which the welcome page hands to the step to show above its words.
+struct OnboardingPictureSlot {
+  var height: CGFloat
+  var picture: () -> AnyView
+}
+
+extension EnvironmentValues {
+  @Entry var onboardingPicture: OnboardingPictureSlot?
 }
 
 /// The hills at the stage's foot: two far ones tinted with the sky and the near one in the page's
@@ -314,54 +344,55 @@ struct ChoosePicture: View {
   }
 }
 
-/// The sign-in page.
+/// The sign-in page: its title, the email field and Continue, and the other ways under a hairline.
 struct SignInPicture: View {
   var body: some View {
-    OnboardingPaper(url: YuyuBrand.sitePage("/signin/app/"), width: 214) {
+    OnboardingPaper(url: YuyuBrand.host, width: 232) {
       VStack(spacing: 0) {
         Image(.onboardingSiteFox).resizable().frame(width: 30, height: 30)
-        OnboardingBar(width: 104, height: 9, strong: true).padding(.top, 10)
-        OnboardingBar(width: 78).padding(.top, 7)
+        Text("Sign in").font(.system(size: 16, weight: .semibold)).foregroundStyle(Palette.ink).padding(.top, 8)
         RoundedRectangle(cornerRadius: 8, style: .continuous)
           .strokeBorder(OnboardingInk.bar, lineWidth: 1)
-          .frame(width: 166, height: 26)
-          .overlay(alignment: .leading) { OnboardingBar(width: 54, height: 5).padding(.leading, 10) }
-          .padding(.top, 16)
+          .frame(width: 184, height: 30)
+          .overlay(alignment: .leading) {
+            Text("Email").font(.system(size: 11.5)).foregroundStyle(Palette.ink3).padding(.leading, 10)
+          }
+          .padding(.top, 12)
         RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.ink)
-          .frame(width: 166, height: 26)
-          .overlay { Capsule().fill(Palette.onFill.opacity(0.7)).frame(width: 62, height: 5) }
+          .frame(width: 184, height: 30)
+          .overlay { Text("Continue").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.onFill) }
           .padding(.top, 7)
         HStack(spacing: 8) {
           Rectangle().fill(OnboardingInk.bar).frame(height: 1)
           Circle().fill(OnboardingInk.bar).frame(width: 4, height: 4)
           Rectangle().fill(OnboardingInk.bar).frame(height: 1)
         }
-        .frame(width: 166)
-        .padding(.top, 12)
-        HStack(spacing: 12) {
+        .frame(width: 184)
+        .padding(.top, 13)
+        HStack(spacing: 14) {
           circle {
             VectorShape(path: githubMark, viewBox: CGRect(x: 0, y: 0, width: 16, height: 16)).fill(Palette.ink)
-              .frame(width: 14, height: 14)
+              .frame(width: 15, height: 15)
           }
           circle {
-            Text(verbatim: "G").font(.system(size: 14, weight: .bold, design: .rounded)).foregroundStyle(
+            Text(verbatim: "G").font(.system(size: 15, weight: .bold, design: .rounded)).foregroundStyle(
               Color(hex: 0x4285F4))
           }
-          circle { DownloadPicture.logo("macOS", size: 15).foregroundStyle(Palette.ink) }
+          circle { DownloadPicture.logo("macOS", size: 16).foregroundStyle(Palette.ink) }
         }
-        .padding(.top, 12)
+        .padding(.top, 13)
       }
       .padding(.top, 16)
-      .padding(.bottom, 22)
+      .padding(.bottom, 20)
     }
-    .scaleEffect(1.14, anchor: .bottom)
-    .rotationEffect(.degrees(-4))
-    .padding(.bottom, 34)
+    .dynamicTypeSize(.large)
+    .rotationEffect(.degrees(-3))
+    .padding(.top, 12)
   }
 
   private func circle(@ViewBuilder _ icon: () -> some View) -> some View {
     icon()
-      .frame(width: 32, height: 32)
+      .frame(width: 34, height: 34)
       .background(OnboardingInk.paper, in: Circle())
       .overlay(Circle().strokeBorder(OnboardingInk.bar, lineWidth: 1))
   }
@@ -386,7 +417,7 @@ struct DevicesPicture: View {
       .padding(16)
     }
     .rotationEffect(.degrees(3))
-    .padding(.bottom, 34)
+    .padding(.top, 14)
   }
 
   private func row(_ icon: ImageResource, out: Bool) -> some View {
@@ -489,7 +520,7 @@ struct DownloadPicture: View {
       .padding(.bottom, 24)
     }
     .rotationEffect(.degrees(-3))
-    .padding(.bottom, 30)
+    .padding(.top, 14)
   }
 
   private func system(_ name: String) -> some View {
@@ -638,7 +669,7 @@ struct AddDevicePicture: View {
       .padding(.bottom, 18)
     }
     .rotationEffect(.degrees(-3))
-    .padding(.bottom, 34)
+    .padding(.top, 14)
   }
 }
 
