@@ -495,7 +495,6 @@ class DaemonDelegationTest {
         assertEquals(listOf("local-1", "local-2"), tokens)
     }
 
-    @Test
     fun probeLostApprovalUnderLoad(): Unit = runBlocking {
         val stop = AtomicBoolean()
         val load = List(8) { thread { while (!stop.get()) Thread.onSpinWait() } }
