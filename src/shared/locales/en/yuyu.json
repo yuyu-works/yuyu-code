@@ -170,6 +170,7 @@
       "optional": "Extra content",
       "role": "Role"
     },
+    "conflictBadge": "{{domain}} conflict",
     "quotaFull": "Cloud storage is full: {{size}} is available to sync. On an account, shared pages use the same space. New content waits until you delete some synced content, reset it, or unpublish pages.",
     "errors": {
       "sync_disabled": "Cloud sync is not available yet",

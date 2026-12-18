@@ -2259,6 +2259,7 @@ object YuyuStrings {
         m["A plugin marketplace…"] = "插件市场…"
         m["A problem keeps it from starting tasks"] = "有一个问题让它不能开始需求"
         m["A proxy"] = "一个代理"
+        m["A publisher name can't be only digits and hyphens."] = "发布者名不能只有数字和连字符。"
         m["A publisher name is 1 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit."] = "发布者名是 1 到 32 个小写字母、数字和连字符，开头和结尾是字母或数字。"
         m["A question is waiting for your choice"] = "有一个问题等待你选择"
         m["A quote is left open."] = "有一个引号没有闭合。"
