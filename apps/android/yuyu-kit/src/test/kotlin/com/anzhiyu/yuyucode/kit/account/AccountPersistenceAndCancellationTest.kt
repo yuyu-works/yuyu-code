@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.kit.account
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -9,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -312,6 +314,59 @@ class AccountPersistenceAndCancellationTest {
     @Test
     fun `an account read before signing out is not kept after it`() = runBlocking {
         assertNull(keptAfter { it.signOut() })
+    }
+
+    /** The refresh tokens the service has revoked a while after the page that signed out went away. */
+    private suspend fun revokedAfterLeaving(whileRevoking: Boolean): List<String> = coroutineScope {
+        val asked = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        val revoked = CopyOnWriteArrayList<String>()
+        val service = AccountService(
+            baseUrl = "https://account.test",
+            fetcher = AccountHttpFetcher { req ->
+                assertTrue(req.url.endsWith("/api/oauth/revoke"))
+                asked.complete(Unit)
+                answer.await()
+                revoked.add(req.body!!.decodeToString().substringAfter("token=").substringBefore('&'))
+                AccountHttpResponse(statusCode = 200, body = ByteArray(0))
+            },
+        )
+        val leaving = CompletableDeferred<Job>()
+        val secrets = MemorySecretStore()
+        val removed = object : SecretStore by secrets {
+            override fun delete(account: String) {
+                secrets.delete(account)
+                if (!whileRevoking) runBlocking { leaving.await().cancel() }
+            }
+        }
+        val store = seedAccountStore(removed, refreshToken = "rt_1")
+        val account = YuyuAccount(
+            service = service,
+            store = store,
+            client = AccountClientInfo(name = "Pixel", os = "Android 16", arch = "arm64", version = "0.0.6"),
+        )
+        val page = launch(Dispatchers.Default) { account.signOut() }
+        leaving.complete(page)
+        if (whileRevoking) {
+            withTimeout(5_000) { asked.await() }
+            page.cancel()
+        }
+        withTimeout(5_000) { page.join() }
+        answer.complete(Unit)
+        assertEquals(AccountStatus.PlainSignedOut, account.status.value)
+        assertNull(store.read())
+        withTimeoutOrNull(5_000) { while (revoked.isEmpty()) delay(10) }
+        revoked
+    }
+
+    @Test
+    fun `leaving the page while signing out still revokes the token`() = runBlocking {
+        assertEquals(listOf("rt_1"), revokedAfterLeaving(whileRevoking = true))
+    }
+
+    @Test
+    fun `leaving the page before the service is asked still revokes the token`() = runBlocking {
+        assertEquals(listOf("rt_1"), revokedAfterLeaving(whileRevoking = false))
     }
 
     @Test
