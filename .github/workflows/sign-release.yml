@@ -1,8 +1,8 @@
 name: Sign release
 
 # Signs, notarizes and drafts what a finished run of the Release workflow built. Nothing is
-# published. The keys are secrets of the release environment, which only main may use and a
-# maintainer approves: once for Apple's and Android's, and once more for the update and node keys.
+# published. The keys are environment secrets that only main may use: Apple's and Android's in the
+# release environment, and the update and node keys in update-keys, which a maintainer approves.
 #
 # Each job has only the secrets it uses. npm packages and what was built run only in jobs without
 # the update and node keys, whose job runs this repository's own code on Node.js alone, after it has
@@ -101,9 +101,8 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # The two jobs below wait for the same approval, so they need the same jobs.
   sign-android:
-    name: 签名：安卓（第 1 次批准）
+    name: 签名：安卓
     needs: [source, build-android]
     runs-on: ubuntu-24.04
     environment: release
@@ -143,7 +142,7 @@ jobs:
           if-no-files-found: error
 
   sign-apple:
-    name: 签名：苹果（第 1 次批准）
+    name: 签名：苹果
     needs: [source, build-android]
     runs-on: macos-latest
     environment: release
@@ -265,10 +264,10 @@ jobs:
   # Installs nothing and runs nothing that was built: only tools/yuyu/release-sign.mjs, on the
   # runner's own Node.js.
   sign-keys:
-    name: 签名：更新和节点私钥（第 2 次批准）
+    name: 签名：更新和节点私钥（要批准）
     needs: [source, sign-android, check]
     runs-on: ubuntu-24.04
-    environment: release
+    environment: update-keys
     timeout-minutes: 45
     permissions:
       actions: read
