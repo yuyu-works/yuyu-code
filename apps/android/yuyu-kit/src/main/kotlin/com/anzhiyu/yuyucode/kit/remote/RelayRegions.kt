@@ -123,6 +123,8 @@ data class RelayEndpoint(
     val token: String? = null,
     /** A node someone shares, which starts a little after the others of its tier. */
     val isSponsor: Boolean = false,
+    /** The relay picked by hand: unless it is cooling down, it is tried before the rest of its tier. */
+    val isPicked: Boolean = false,
     val penaltyMs: Int = 0,
     /** Optional 0-based priority tier index assigned under priority routing mode. */
     val tier: Int? = null,
