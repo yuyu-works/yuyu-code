@@ -1353,6 +1353,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       },
       cloudflareToken: {
         read: async () => {
+          await sharingStore.flush()
           const stored = sharingStore.account()
           if (!stored) return null
           if (!stored.plainText) {

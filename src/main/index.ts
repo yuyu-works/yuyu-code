@@ -2552,6 +2552,7 @@ async function start(): Promise<void> {
         write: async (token) => {
           if (!sharingRef) throw new Error('Sharing service is not ready')
           await sharingRef.applySyncedCloudflareToken(token)
+          await sharingRef.flush()
         },
       },
       hostAliases: {
