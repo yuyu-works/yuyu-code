@@ -122,7 +122,12 @@ it('fills context lengths and effort levels from the catalog the relay serves Co
     contextWindow: 272_000,
     reasoningLevels: ['low', 'high'],
   })
-  expect(byId.get('deepseek-v4.1-flash')?.contextWindow).toBe(1_000_000)
+  // No listing says that DeepSeek's models think, which effort levels and sent back thinking need.
+  expect(byId.get('deepseek-v4.1-flash')).toMatchObject({
+    contextWindow: 1_000_000,
+    reasoning: true,
+  })
+  expect(byId.get('glm-5')?.reasoning).toBeUndefined()
   // 272,000 is Codex's own guess for a model it does not know, so it is not taken for a fact.
   expect(byId.get('glm-5')?.contextWindow).toBe(200_000)
   expect(byId.get('claude-opus-4-5')?.contextWindow).toBe(200_000)

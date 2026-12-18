@@ -71,3 +71,11 @@ export function knownContextWindow(modelId: string): number | null {
   const released = id.replace(/-(?:\d{8}|\d{4})$/, '').replace(/-preview$/, '')
   return CONTEXT_BY_ID.get(id) ?? CONTEXT_BY_ID.get(released) ?? null
 }
+
+/**
+ * Whether the model is one of DeepSeek's that thinks unless told not to, whoever serves it: from V4
+ * on, every one does.
+ */
+export function isDeepSeekThinkingModel(modelId: string): boolean {
+  return /^deepseek-(?:flash|v[4-9])/.test(bareId(modelId))
+}
