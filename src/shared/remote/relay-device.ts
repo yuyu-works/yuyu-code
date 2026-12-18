@@ -55,6 +55,8 @@ export interface RelayEndpoint {
   node?: boolean
   /** A node someone shares, which starts a little after the others of its tier. */
   sponsor?: boolean
+  /** The relay picked by hand: unless it is cooling down, it is tried before the rest of its tier. */
+  picked?: boolean
   /** True when this endpoint is currently cooling down after recent failures. */
   coolingDown?: boolean
 }
@@ -204,9 +206,9 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
       const healthyByTier = new Map<number, RelayEndpoint[]>()
       const coolingByTier = new Map<number, RelayEndpoint[]>()
       relays.forEach((endpoint, index) => {
-        const tierKey = endpoint.tier ?? index
         const cooling =
           endpoint.coolingDown === true || options.isCoolingDown?.(endpoint.url) === true
+        const tierKey = (endpoint.tier ?? index) - (endpoint.picked && !cooling ? 0.5 : 0)
         const bucket = cooling ? coolingByTier : healthyByTier
         const list = bucket.get(tierKey)
         if (list) list.push(endpoint)
