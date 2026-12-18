@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -202,6 +202,59 @@ describe('adding the agents the first start found', () => {
     expect(next.agents['claude-code']).toEqual({ enabled: true })
     expect(next.agents.codex).toEqual({ enabled: false })
     await store.flush()
+  })
+})
+
+describe('synced settings nobody chose', () => {
+  const KEY = 'appearance.projectSort'
+  const stored = async () =>
+    JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')) as typeof DEFAULT_SETTINGS
+
+  /** The file of a version from before `KEY`. */
+  const saveOlder = async () => {
+    const appearance: Partial<typeof DEFAULT_SETTINGS.appearance> = {
+      ...DEFAULT_SETTINGS.appearance,
+    }
+    delete appearance.projectSort
+    await save({ ...DEFAULT_SETTINGS, appearance })
+  }
+
+  it('leaves one a newer version added out of the file until it is chosen', async () => {
+    await saveOlder()
+    const store = await SettingsStore.load(dir)
+    expect(store.get().appearance.projectSort).toBe('manual')
+    expect(store.unsetKeys()).toEqual([KEY])
+    store.update({ appearance: { alwaysOnTop: true } })
+    await store.flush()
+    expect((await stored()).appearance).toEqual({
+      ...DEFAULT_SETTINGS.appearance,
+      projectSort: undefined,
+      alwaysOnTop: true,
+    })
+
+    const again = await SettingsStore.load(dir)
+    expect(again.get().appearance.projectSort).toBe('manual')
+    expect(again.unsetKeys()).toEqual([KEY])
+    again.update({ appearance: { projectSort: 'manual' } })
+    await again.flush()
+    expect((await stored()).appearance.projectSort).toBe('manual')
+    expect((await SettingsStore.load(dir)).unsetKeys()).toEqual([])
+  })
+
+  it('keeps counting it as unset when a change is refused', async () => {
+    await saveOlder()
+    const store = await SettingsStore.load(dir)
+    expect(() => store.update({ appearance: { projectSort: 'size' } })).toThrow()
+    expect(store.unsetKeys()).toEqual([KEY])
+  })
+
+  it('writes a new file whole', async () => {
+    const store = await SettingsStore.load(dir)
+    expect(store.unsetKeys()).toContain(KEY)
+    store.update({ appearance: { alwaysOnTop: true } })
+    await store.flush()
+    expect((await stored()).appearance.projectSort).toBe('manual')
+    expect((await SettingsStore.load(dir)).unsetKeys()).toEqual([])
   })
 })
 

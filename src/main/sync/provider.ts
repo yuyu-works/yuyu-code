@@ -704,6 +704,8 @@ export interface LocalHostsNetworkInput {
 /** 本机待同步的原始输入集合（允许混入非白名单字段，提供器负责全部剥离）。 */
 export interface LocalSyncInput {
   settings?: Partial<SettingsFile> | Record<string, unknown>
+  /** The keys of `settings` whose value is a default that was never chosen or synced here. */
+  unsetSettings?: readonly string[]
   themes?: LocalThemeInput[]
   /** Per-theme user tweaks (including built-in `kettu`) synced under the `themes` domain. */
   themeTweaks?: LocalThemeTweakInput[]
