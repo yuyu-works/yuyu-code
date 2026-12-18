@@ -64,6 +64,7 @@ import type { PluginSyncBackendCall } from '@shared/plugin-sync'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
+  PluginCallError,
   type AgentToPluginHost,
   type PluginDeadline,
 } from '@shared/plugin-host'
@@ -1220,7 +1221,10 @@ export class AgentHost {
           try {
             return this.projects.match(path).path
           } catch {
-            throw new Error(`${path.slice(0, 200)} is not a project of the user's`)
+            throw new PluginCallError(
+              'not_found',
+              `${path.slice(0, 200)} is not a project of the user's`,
+            )
           }
         },
         start: (pluginId, params) => this.sessions.startFromPlugin(pluginId, params),
@@ -1280,6 +1284,10 @@ export class AgentHost {
         cachedLimits: (agentId) => this.agents.cachedUsageLimits(agentId),
       },
       projects: this.pluginProjectAdds,
+      info: {
+        appVersion: () => this.options.appVersion,
+        api: (pluginId) => this.plugins.scriptApi(pluginId),
+      },
     }),
     onStatus: (statuses, dropped = []) => {
       const active = new Set<string>()
@@ -2421,7 +2429,8 @@ export class AgentHost {
       userDataPath: options.userDataPath,
       file: kettuPluginsFile(options.userDataPath, log),
       log,
-      appVersion: KETTU_VERSION, // yuyu: plugins name Kettu's versions
+      // yuyu: plugins name Kettu's versions, and may name ours beside them
+      appVersion: { kettu: KETTU_VERSION, app: options.appVersion },
       platform,
       settings: async () => {
         const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
@@ -7479,7 +7488,7 @@ export class AgentHost {
   /** A secret a plugin's script reads; null while it is not set. */
   private pluginSecret(pluginId: string, key: string): string | null {
     if (!this.plugins.declaresSecret(pluginId, key)) {
-      throw new Error(t('plugins.noSecret', { key: key.slice(0, 100) }))
+      throw new PluginCallError('invalid_params', t('plugins.noSecret', { key: key.slice(0, 100) }))
     }
     return this.pluginSecrets[pluginId]?.[key] ?? null
   }

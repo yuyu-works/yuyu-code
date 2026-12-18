@@ -4,6 +4,7 @@
 
 import { randomBytes } from 'node:crypto'
 import type { Locale } from '@shared/locale'
+import { PluginCallError } from '@shared/plugin-host'
 import { PLUGIN_API_VERSIONS } from '@shared/plugins'
 import {
   cryptoHmacSha256,
@@ -28,9 +29,9 @@ import { remoteCalls, type PluginRemoteDeps } from './remote-api'
 import { sessionCalls, type PluginSessionsDeps } from './sessions-api'
 import { usageCalls, type PluginUsageDeps } from './usage-api'
 import { wsCalls, type PluginWebSockets } from './ws'
+import { yuyuCalls, type PluginInfoDeps } from './yuyu-api'
 
-/** The events delivered to the plugins that are loaded, each as its call's value changes. */
-export const PLUGIN_EVENTS = ['app.locale', 'app.colorMode', 'settings.changed'] as const
+export { PLUGIN_EVENTS } from './yuyu-api'
 
 export type ColorMode = 'light' | 'dark'
 
@@ -44,7 +45,10 @@ function randomHex([length]: unknown[]): string {
     (length as number) < 1 ||
     (length as number) > RANDOM_BYTES_MAX
   ) {
-    throw new Error(`The length must be a whole number of 1 to ${RANDOM_BYTES_MAX}`)
+    throw new PluginCallError(
+      'invalid_params',
+      `The length must be a whole number of 1 to ${RANDOM_BYTES_MAX}`,
+    )
   }
   return randomBytes(length as number).toString('hex')
 }
@@ -90,11 +94,13 @@ export interface PluginApiDeps {
   usage?: PluginUsageDeps
   /** User-confirmed local folder project registration (`projects.add`). */
   projects?: PluginProjectsDeps
+  /** What `yuyu.api.info` tells of the app and of the plugin that asks. */
+  info?: PluginInfoDeps
 }
 
 export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, PluginApiCall>> {
   const unavailable = (name: string) => () => {
-    throw new Error(`${name} is unavailable in this host`)
+    throw new PluginCallError('unavailable', `${name} is unavailable in this host`)
   }
   const botCalls: Record<string, PluginApiCall> = {
     'bots.list': {
@@ -138,7 +144,7 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
         'network.ws.send': { permission: 'network', run: unavailable('network.ws.send') },
         'network.ws.close': { permission: 'network', run: unavailable('network.ws.close') },
       }
-  return Object.freeze({
+  const calls: Record<string, PluginApiCall> = {
     'api.version': { permission: null, run: () => PLUGIN_API_VERSIONS.at(-1) },
     'app.locale': { permission: null, run: () => deps.locale() },
     'app.colorMode': { permission: null, run: () => deps.colorMode() },
@@ -167,5 +173,6 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     ...remoteCalls(deps.remote, deps.files),
     ...usageCalls(deps.usage),
     ...projectCalls(deps.projects),
-  })
+  }
+  return Object.freeze({ ...calls, ...yuyuCalls(Object.keys(calls), deps.info) })
 }

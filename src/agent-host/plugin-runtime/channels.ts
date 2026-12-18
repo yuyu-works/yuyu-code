@@ -16,6 +16,8 @@ import {
   type PluginNoticeKind,
   type PluginRelayDecision,
 } from '@shared/plugin-channels'
+import { PluginCallError } from '@shared/plugin-host'
+import { hasPermission } from '@shared/plugins'
 import type { ChannelRoute } from '../plugins/service'
 import type { PluginApiCall } from './call'
 import type { RequestFacts } from './hooks'
@@ -83,8 +85,8 @@ export class PluginChannels {
         : null
     for (const route of this.deps.routes()) {
       if (!route.kinds.includes(kind)) continue
-      const relays = asked !== null && route.permissions.includes(ANSWER)
-      const words = route.permissions.includes(CONTENT) || tellsNothingOfConversation(message)
+      const relays = asked !== null && hasPermission(route.permissions, ANSWER)
+      const words = hasPermission(route.permissions, CONTENT) || tellsNothingOfConversation(message)
       const notice: PluginChannelNotice = {
         channel: route.channel,
         kind,
@@ -124,7 +126,8 @@ export class PluginChannels {
       .routes()
       .some((route) => route.pluginId === pluginId && route.kinds.includes('permission'))
     if (!told || !sent) {
-      throw new Error(
+      throw new PluginCallError(
+        'not_found',
         'This plugin was not told of that request. It can answer only a request that a notice ' +
           'of a channel the user sends permission requests to told it of.',
       )
@@ -159,24 +162,30 @@ export function relayCall(channels: Pick<PluginChannels, 'answer'>): PluginApiCa
     run: ({ pluginId }, [input]) => {
       const o = input ?? {}
       if (typeof o !== 'object' || Array.isArray(o))
-        throw new Error('The options must be an object')
+        throw new PluginCallError('invalid_params', 'The options must be an object')
       for (const key of Object.keys(o)) {
         if (!['request', 'decision', 'from'].includes(key)) {
-          throw new Error(`The options have no ${key.slice(0, 100)}`)
+          throw new PluginCallError('invalid_params', `The options have no ${key.slice(0, 100)}`)
         }
       }
       const { request, decision, from } = o as Record<string, unknown>
       if (typeof request !== 'string' || request === '' || request.length > 200) {
-        throw new Error('request must be the id a notice gave, as text')
+        throw new PluginCallError('invalid_params', 'request must be the id a notice gave, as text')
       }
       if (!(PLUGIN_RELAY_DECISIONS as readonly unknown[]).includes(decision)) {
-        throw new Error('decision must be allow_once or deny; an answer is never relayed as always')
+        throw new PluginCallError(
+          'invalid_params',
+          'decision must be allow_once or deny; an answer is never relayed as always',
+        )
       }
       if (
         from !== undefined &&
         (typeof from !== 'string' || from.trim() === '' || from.length > PLUGIN_CHANNEL_LIMITS.from)
       ) {
-        throw new Error(`from must be text of 1 to ${PLUGIN_CHANNEL_LIMITS.from} characters`)
+        throw new PluginCallError(
+          'invalid_params',
+          `from must be text of 1 to ${PLUGIN_CHANNEL_LIMITS.from} characters`,
+        )
       }
       channels.answer(
         pluginId,
