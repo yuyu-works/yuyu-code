@@ -66,6 +66,7 @@ import {
   useMcpInsight,
   useMcpState,
   useMcpToolChanges,
+  useUnsetInput,
 } from './hooks'
 import { VerifiedBadge } from './market-card'
 import { McpSignIn } from './mcp-library'
@@ -195,13 +196,18 @@ export function McpInstalledPage({
   const signInExpired = connection?.state === 'needs-reconnect'
   const hasError = server.on && check?.state === 'error'
   const lacksKey = server.on && lacksSpecKey(server)
+  const unsetHere = useUnsetInput(server)
+  const unset = server.on && !lacksKey ? unsetHere : null
   const changeCount = changes
     ? changes.added.length + changes.changed.length + changes.removed.length
     : 0
 
   const statePill: { label: string; tone?: 'ok' | 'warn' | 'bad' | 'info' } = (() => {
     if (!server.on) return { label: t('marketplace:installed.off') }
-    if (lacksKey) return { label: t('marketplace:redesign.installed.keyMissing'), tone: 'warn' }
+    if (lacksKey || unset === 'key') {
+      return { label: t('marketplace:redesign.installed.keyMissing'), tone: 'warn' }
+    }
+    if (unset) return { label: t('marketplace:redesign.installed.needsSetup'), tone: 'warn' }
     if (hasError) return { label: t('marketplace:redesign.installed.connError'), tone: 'bad' }
     if (needsSignIn) {
       return {
@@ -475,6 +481,8 @@ export function McpInstalledPage({
             </span>
             {lacksKey ? (
               <span>{t('marketplace:redesign.installed.keyMissingNote')}</span>
+            ) : unset ? (
+              <span>{t('marketplace:redesign.installed.inputMissingNote')}</span>
             ) : (
               lastUsedText && <span>{lastUsedText}</span>
             )}

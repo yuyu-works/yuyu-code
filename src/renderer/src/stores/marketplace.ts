@@ -556,6 +556,7 @@ export function createMarketplaceStore(
       const keys = await storeKeys(patch)
       // A read under way would bring back what was there before this change.
       keysRead++
+      auxInFlight.delete('keys')
       auxReadAt.keys = Date.now()
       set({ keys, keysError: null })
     },
