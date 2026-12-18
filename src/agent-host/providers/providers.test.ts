@@ -335,6 +335,125 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     })
   })
 
+  describe('the route of a synced provider', () => {
+    const bundled = loadBundledProviderManifest()
+    const routes = bundled.presets.find((p) => p.id === 'yuyu')!.routes!
+    const [first, second] = [routes[0]!, routes[1]!]
+    const relay = { chat: 'https://relay.example/v1' }
+
+    async function open(userDataPath: string, bundledManifest = bundled) {
+      const library = new ProviderLibrary({
+        userDataPath,
+        bundledManifest,
+        saveSecretKey: async () => {},
+        fetch: async () => new Response('{}', { status: 404 }),
+      })
+      await library.load()
+      return library
+    }
+
+    /** What another computer gets of a provider: its addresses, but not its route. */
+    function sent(library: ProviderLibrary, id: string): HostSyncModelProviderItem {
+      const provider = library.get(id)!
+      return {
+        kind: 'model_provider',
+        id,
+        name: provider.name,
+        icon: provider.icon,
+        providerKind: provider.kind,
+        presetId: provider.presetId,
+        followPresetUpdates: provider.followPresetUpdates,
+        endpoints: provider.endpoints,
+        authKind: provider.authKind,
+        headers: provider.headers,
+        currency: provider.currency,
+        budget: provider.budget,
+        models: [...provider.models],
+        needsCredentials: true,
+      }
+    }
+
+    it('stays with the one picked on another computer', async () => {
+      const [dirA, dirB] = [await makeTempDir(), await makeTempDir()]
+      let a = await open(dirA)
+      let b = await open(dirB)
+      const { id } = await a.create({
+        name: 'Yuyu',
+        presetId: 'yuyu',
+        routeId: first.id,
+        endpoints: first.endpoints,
+      })
+      await b.syncUpsertStructure(sent(a, id))
+      b = await open(dirB)
+      expect(b.get(id)?.routeId).toBe(first.id)
+
+      await a.update(id, { routeId: second.id, endpoints: second.endpoints })
+      await b.syncUpsertStructure(sent(a, id))
+      b = await open(dirB)
+      await a.syncUpsertStructure(sent(b, id))
+      a = await open(dirA)
+      for (const library of [a, b]) {
+        expect(library.get(id)?.endpoints).toEqual(second.endpoints)
+        expect(library.get(id)?.routeId).toBe(second.id)
+      }
+    })
+
+    it("is none for a user's own relay and for a preset without routes", async () => {
+      const dir = await makeTempDir()
+      const library = await open(dir)
+      const yuyu = await library.create({
+        name: 'Yuyu',
+        presetId: 'yuyu',
+        routeId: second.id,
+        endpoints: second.endpoints,
+      })
+      await library.syncUpsertStructure({ ...sent(library, yuyu.id), endpoints: relay })
+      const { anthropic, chat } = bundled.presets.find((p) => p.id === 'deepseek')!.endpoints
+      const plain = await library.create({ name: 'Plain', presetId: 'deepseek', endpoints: relay })
+      await library.syncUpsertStructure({
+        ...sent(library, plain.id),
+        endpoints: { anthropic, chat },
+      })
+
+      for (const opened of [library, await open(dir)]) {
+        expect(opened.get(yuyu.id)?.endpoints).toEqual(relay)
+        expect(opened.get(yuyu.id)?.routeId).toBeUndefined()
+        expect(opened.get(plain.id)?.endpoints).toMatchObject({ anthropic, chat })
+        expect(opened.get(plain.id)?.routeId).toBeUndefined()
+      }
+    })
+
+    it('does not change while the addresses stay the same', async () => {
+      const anthropic = 'https://api.deepseek.com'
+      const at = (path: string) => ({ anthropic, chat: `${anthropic}${path}/v1` })
+      const presetRoutes = ['', '/b'].map((path, index) => ({
+        id: `route-${index}`,
+        name: `Route ${index}`,
+        endpoints: at(path),
+      }))
+      const manifest = {
+        ...bundled,
+        presets: bundled.presets.map((p) =>
+          p.id === 'deepseek' ? { ...p, endpoints: at(''), routes: presetRoutes } : p,
+        ),
+      }
+      const dir = await makeTempDir()
+      const library = await open(dir, manifest)
+      // The host alone would name the first route.
+      const { id } = await library.create({
+        name: 'DeepSeek',
+        presetId: 'deepseek',
+        routeId: 'route-1',
+        endpoints: { anthropic },
+      })
+      await library.syncUpsertStructure({ ...sent(library, id), name: 'Renamed' })
+      for (const opened of [library, await open(dir, manifest)]) {
+        expect(opened.get(id)?.name).toBe('Renamed')
+        expect(opened.get(id)?.routeId).toBe('route-1')
+      }
+    })
+  })
+
   it('never writes secrets to providers.json or returns them in client payloads or errors', async () => {
     const dir = await makeTempDir()
     const secret = 'sk-live-very-secret-provider-key-7f3a'
