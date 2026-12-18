@@ -2327,8 +2327,9 @@ export function exportPortableWorkspace(
   // 13. client-prefs 域（跨端轻量 UI 偏好，供 Web/移动端单对象快速解密读取）
   const clientPrefs: Record<string, PortableClientPrefsItem> = {}
   const clientPrefFields: Record<string, unknown> = {}
+  const unset = new Set(input.unsetSettings)
   for (const key of CLIENT_PREFS_KEYS) {
-    if (Object.hasOwn(settings, key)) {
+    if (Object.hasOwn(settings, key) && !unset.has(key)) {
       clientPrefFields[key] = settings[key]
     }
   }

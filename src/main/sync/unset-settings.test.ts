@@ -30,6 +30,7 @@ function before(adapter: DesktopLocalSyncAdapter): LocalSyncAdapter {
     readLocalInput: async () => {
       const input = structuredClone(await adapter.readLocalInput())
       delete (input.settings as { appearance: Record<string, unknown> }).appearance.projectSort
+      delete input.unsetSettings
       return input
     },
     applyRemoteChanges: ({ settings, ...batch }) => {
@@ -159,17 +160,96 @@ describe('a preference added by an update', () => {
   })
 })
 
-it('takes every value from the cloud after the settings file is gone', async () => {
-  const { gateway, a, syncA, b } = await olderPeer()
-  await sync(b, gateway, 'dev-b').sync()
-  await b.settings.flush()
-  await rm(settingsFile(b))
-  const fresh = await restarted(b)
-  expect(fresh.settings.get().appearance.alwaysOnTop).toBe(false)
-  await sync(fresh, gateway, 'dev-b').sync()
-  await syncA.sync()
-  for (const of of [a, fresh]) {
-    expect(sortOf(of)).toBe('activity')
-    expect(of.settings.get().appearance.alwaysOnTop).toBe(true)
-  }
+describe('a default nobody chose', () => {
+  it('does not reach the cloud before the choice of a computer that syncs later', async () => {
+    const gateway = new FakeSyncGateway()
+    const [oldA, oldB] = [await device(), await device()]
+    const older = (of: TestDevice, id: string) =>
+      sync({ ...of, adapter: before(of.adapter) as DesktopLocalSyncAdapter }, gateway, id)
+    await older(oldA, 'dev-a').initializeNewKey()
+    await oldB.keys.saveKey('acc', (await oldA.keys.loadKey('acc'))!.masterKey)
+    await older(oldA, 'dev-a').sync()
+    await older(oldB, 'dev-b').sync()
+
+    const a = await updated(oldA)
+    const syncA = sync(a, gateway, 'dev-a')
+    await syncA.sync()
+    const b = await updated(oldB)
+    setSort(b, 'activity')
+    expect((await sync(b, gateway, 'dev-b').sync()).status).toBe('ok')
+    await syncA.sync()
+    expect([sortOf(a), sortOf(b)]).toEqual(['activity', 'activity'])
+  })
+
+  it('gives way in every domain to a choice made before the first sync', async () => {
+    const gateway = new FakeSyncGateway()
+    const [a, b] = [await device(), await device()]
+    a.settings.update({ general: { sendKey: 'mod-enter' } })
+    b.settings.update({ appearance: { theme: 'dark' } })
+    const syncA = sync(a, gateway, 'dev-a')
+    await syncA.initializeNewKey()
+    await b.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+    await syncA.sync()
+    const result = await sync(b, gateway, 'dev-b').sync()
+    expect([result.status, result.conflicts]).toEqual(['ok', []])
+    await syncA.sync()
+    for (const { settings } of [a, b]) {
+      expect(settings.get().appearance.theme).toBe('dark')
+      expect(settings.get().general.sendKey).toBe('mod-enter')
+    }
+  })
+
+  it('leaves nothing to upload, however often it syncs', async () => {
+    const gateway = new FakeSyncGateway()
+    const syncA = sync(await device(), gateway, 'dev-a')
+    await syncA.initializeNewKey()
+    for (let round = 0; round < 3; round++) {
+      expect(await syncA.sync()).toMatchObject({ status: 'ok', pushed: 0 })
+    }
+    expect(gateway.writes('acc', 'settings')).toEqual([])
+  })
+
+  it('is missing from the cloud without harm to an older version', async () => {
+    const gateway = new FakeSyncGateway()
+    const [a, b] = [await device(), await device()]
+    a.settings.update({ appearance: { alwaysOnTop: true } })
+    b.settings.update({ appearance: { theme: 'dark' } })
+    const syncA = sync(a, gateway, 'dev-a')
+    await syncA.initializeNewKey()
+    await b.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+    await syncA.sync()
+    const syncB = sync(
+      { ...b, adapter: before(b.adapter) as DesktopLocalSyncAdapter },
+      gateway,
+      'dev-b',
+    )
+    const chosen = { theme: 'dark', alwaysOnTop: true }
+    expect(await syncB.sync()).toMatchObject({ status: 'ok', deleted: 0, conflicts: [] })
+    expect(b.settings.get().appearance).toMatchObject(chosen)
+    await syncA.sync()
+    expect(a.settings.get().appearance).toMatchObject(chosen)
+    await syncB.sync()
+    expect([(await syncA.sync()).pushed, (await syncB.sync()).pushed]).toEqual([0, 0])
+  })
+})
+
+describe('after the settings file is gone', () => {
+  it.each([false, true])('takes every value from the cloud, also restarted: %s', async (again) => {
+    const { gateway, a, syncA, b } = await olderPeer()
+    await sync(b, gateway, 'dev-b').sync()
+    await b.settings.flush()
+    await rm(settingsFile(b))
+    let fresh = await restarted(b)
+    expect(fresh.settings.get().appearance.alwaysOnTop).toBe(false)
+    if (again) {
+      fresh.settings.update({ privacy: { hideAccount: false }, remote: { name: 'Desk' } })
+      fresh = await restarted(fresh)
+    }
+    await sync(fresh, gateway, 'dev-b').sync()
+    await syncA.sync()
+    for (const of of [a, fresh]) {
+      expect(sortOf(of)).toBe('activity')
+      expect(of.settings.get().appearance.alwaysOnTop).toBe(true)
+    }
+  })
 })

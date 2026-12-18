@@ -248,13 +248,16 @@ describe('synced settings nobody chose', () => {
     expect(store.unsetKeys()).toEqual([KEY])
   })
 
-  it('writes a new file whole', async () => {
+  it('leaves them out of a new file too', async () => {
     const store = await SettingsStore.load(dir)
     expect(store.unsetKeys()).toContain(KEY)
     store.update({ appearance: { alwaysOnTop: true } })
     await store.flush()
-    expect((await stored()).appearance.projectSort).toBe('manual')
-    expect((await SettingsStore.load(dir)).unsetKeys()).toEqual([])
+    expect((await stored()).appearance).not.toHaveProperty('projectSort')
+    const again = await SettingsStore.load(dir)
+    expect(again.get()).toEqual(store.get())
+    expect(again.unsetKeys()).toEqual(store.unsetKeys())
+    expect(again.unsetKeys()).not.toContain('appearance.alwaysOnTop')
   })
 })
 
