@@ -28,6 +28,7 @@ const BRAND_FILES = [
   'src/renderer/src/assets/yuyu-icon-origami-rose.svg',
   'src/renderer/src/assets/yuyu-mark.svg',
   // Partner model provider marks keep their vendor colors.
+  'src/renderer/src/assets/providers/hrouter.svg',
   'src/renderer/src/assets/providers/infistar.svg',
   'src/renderer/src/assets/providers/yuyu.svg',
   // Custom file-type icons keep their language brand colors (loaded via <img> URLs).
