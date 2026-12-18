@@ -163,6 +163,8 @@ export interface ProviderStatus {
   errorKind?: ProviderErrorKind | null
   httpStatus?: number | null
   protocols?: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>>
+  /** Whether the address also serves Codex its own model catalog, as Sub2API relays do. */
+  codexCatalog?: boolean
 }
 
 export interface ProviderBudget {
@@ -354,6 +356,8 @@ export interface ProviderTestResult {
   balance?: ProviderBalance | null
   /** Populated when automatic balance probing detects a supported gateway reader (e.g. `sub2api`, `new-api`). */
   detectedBalanceSpec?: ProviderBalanceSpec | null
+  /** Whether it serves Codex its own model catalog, as the last listing found. */
+  codexCatalog?: boolean
 }
 
 export interface ProviderSyncModelsResult {
