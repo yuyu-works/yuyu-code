@@ -34058,6 +34058,8 @@ export class SessionManager {
           tokens,
           models,
           model: usageModel,
+          priceOf: this.modelPriceOf(live),
+          startedAt: turn.startedAt,
         }),
       )
     }
@@ -36773,6 +36775,7 @@ export class SessionManager {
         tokens,
         models,
         model,
+        priceOf: this.modelPriceOf(live),
       }),
     )
   }
@@ -37944,6 +37947,10 @@ export class SessionManager {
         tokens: result.tokens,
         models,
         model,
+        // Another agent or a model picked for the question can run on another provider.
+        ...(entry.agentId === live.record.agentId && !entry.model
+          ? { priceOf: this.modelPriceOf(live) }
+          : {}),
       }),
     )
   }

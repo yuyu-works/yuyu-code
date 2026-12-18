@@ -20,6 +20,7 @@ import type { FindAnswer, SearchAnswer } from '../search/reads'
 import type { Snippet, SnippetPick } from '../search/index'
 import type { LogFn } from '../storage'
 import type {
+  BilledTurns,
   ImageMode,
   PageWindowOptions,
   PositionedEntry,
@@ -690,6 +691,11 @@ export class ThreadStore {
       { op: 'usages', sessionIds: unique },
       writes.size > 0 ? writes : undefined,
     )
+  }
+
+  /** A page of the turns billed at a provider's own price, across every stored thread. */
+  billedTurns(after: string | null): Promise<BilledTurns> {
+    return this.readAll({ op: 'billedTurns', after })
   }
 
   /** What the stored thread made; null when there is none. */

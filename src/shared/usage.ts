@@ -29,6 +29,20 @@ export interface UsageFigures {
   cacheSaved: number
 }
 
+/** The currency of `UsageFigures.cost`, and of whatever names no other. */
+export const DOLLARS = 'USD'
+
+/** The part of a sum billed in one currency, whose amounts are in that currency. */
+export interface CurrencyParts extends UsageFigures {
+  /** ISO 4217 code, as the provider's price names it. */
+  currency: string
+  input: number
+  output: number
+  reasoning: number
+  cacheRead: number
+  cacheWrite: number
+}
+
 /** Token counts; `reasoning` is 0 for agents whose output already includes it. */
 export interface TokenParts extends UsageFigures {
   input: number
@@ -36,6 +50,12 @@ export interface TokenParts extends UsageFigures {
   reasoning: number
   cacheRead: number
   cacheWrite: number
+  /**
+   * The sum split by the currency it was billed in, dollars included; absent while all of it is
+   * in dollars. The dollar figures beside it take what was billed in another currency at its list
+   * price, or as unpriced, as clients that read only those always have.
+   */
+  currencies?: CurrencyParts[]
 }
 
 export interface DayUsage extends TokenParts {
@@ -99,6 +119,8 @@ export interface UsageSummary {
 export interface UsageTotal extends UsageFigures {
   total: number
   byAgent: Partial<Record<AgentId, number>>
+  /** As in `TokenParts`. */
+  currencies?: CurrencyParts[]
 }
 
 export interface ScanProgress {
@@ -136,7 +158,75 @@ export interface UsageStatus {
   unavailable: boolean
 }
 
+export const NO_USAGE: Readonly<Omit<TokenParts, 'currencies'>> = {
+  requests: 0,
+  turns: 0,
+  cost: null,
+  unpricedTokens: 0,
+  cacheSaved: 0,
+  input: 0,
+  output: 0,
+  reasoning: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+}
+
 /** A row's total, counting reasoning only where it is reported apart from output. */
-export function partsTotal(parts: TokenParts): number {
+export function partsTotal(parts: Omit<TokenParts, 'currencies'>): number {
   return parts.input + parts.output + parts.reasoning + parts.cacheRead + parts.cacheWrite
 }
+
+/** Two costs in one currency; null only while neither had a priced model. */
+export function addCost(a: number | null, b: number | null): number | null {
+  return a === null ? b : b === null ? a : a + b
+}
+
+const COUNTS = [
+  'requests',
+  'turns',
+  'unpricedTokens',
+  'cacheSaved',
+  'input',
+  'output',
+  'reasoning',
+  'cacheRead',
+  'cacheWrite',
+] as const
+
+type Amounts = Omit<TokenParts, 'currencies'>
+
+function addAmounts(sum: Amounts, add: Amounts): void {
+  for (const key of COUNTS) sum[key] += add[key]
+  sum.cost = addCost(sum.cost, add.cost)
+}
+
+/** A sum by the currencies it was billed in; one that names none is all in dollars. */
+export function currencyParts(parts: TokenParts): readonly CurrencyParts[] {
+  if (parts.currencies) return parts.currencies
+  const dollars = { currency: DOLLARS, cost: parts.cost } as CurrencyParts
+  for (const key of COUNTS) dollars[key] = parts[key]
+  return [dollars]
+}
+
+/** One part per currency; amounts in different currencies never add up. */
+export function sumCurrencyParts(parts: readonly CurrencyParts[]): CurrencyParts[] {
+  const sums = new Map<string, CurrencyParts>()
+  for (const part of parts) {
+    const sum = sums.get(part.currency)
+    if (sum) addAmounts(sum, part)
+    else sums.set(part.currency, { ...part })
+  }
+  return [...sums.values()]
+}
+
+/** Adds `add` to `sum`, dollars to dollars and each other currency to its own. */
+export function addTokenParts(sum: TokenParts, add: TokenParts): void {
+  if (sum.currencies || add.currencies) {
+    sum.currencies = sumCurrencyParts(
+      [sum, add].flatMap((parts) => (isEmpty(parts) ? [] : currencyParts(parts))),
+    )
+  }
+  addAmounts(sum, add)
+}
+
+const isEmpty = (parts: TokenParts): boolean => parts.requests === 0 && partsTotal(parts) === 0
