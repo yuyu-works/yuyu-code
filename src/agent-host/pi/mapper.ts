@@ -783,13 +783,16 @@ export class SessionMapper {
         this.compactionEnd(ctx, out, event)
         break
       case 'auto_retry_start': {
-        addEntry(ctx, out, {
-          kind: 'notice',
-          id: ctx.nextId(),
-          severity: 'warning',
-          title: t('dsh.notice.retry', { retry: event.attempt, max: event.maxAttempts }),
-          ...(event.errorMessage ? { description: event.errorMessage } : {}),
-        })
+        // yuyu: over a model provider the turn's status counts the tries and gives the reason.
+        if (!ctx.thread.session.provider) {
+          addEntry(ctx, out, {
+            kind: 'notice',
+            id: ctx.nextId(),
+            severity: 'warning',
+            title: t('dsh.notice.retry', { retry: event.attempt, max: event.maxAttempts }),
+            ...(event.errorMessage ? { description: event.errorMessage } : {}),
+          })
+        }
         const cleaned = event.errorMessage ? sanitizeModelRetryError(event.errorMessage) : ''
         out.effects.push({
           kind: 'modelRetry',
