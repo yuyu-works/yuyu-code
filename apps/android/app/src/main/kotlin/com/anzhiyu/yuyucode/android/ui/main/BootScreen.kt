@@ -4,11 +4,7 @@ import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -44,7 +40,6 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -62,7 +57,6 @@ import com.anzhiyu.yuyucode.android.app.AppPhase
 import com.anzhiyu.yuyucode.android.app.AppSection
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
-import com.anzhiyu.yuyucode.android.ui.common.isSystemAnimationEnabled
 import com.anzhiyu.yuyucode.kit.yuyu.BootGate
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import kotlinx.coroutines.delay
@@ -92,9 +86,9 @@ private const val POLL_MS = 50L
 private const val FADE_MS = 200
 
 /**
- * The app's first screen after the system's splash screen: the same icon at the same place, its glow
- * breathing, and the real step below it once the wait passes 400 ms. It gives way as soon as Home
- * with lists, Welcome, the lock or another page can draw, and after three seconds at most.
+ * The app's first screen after the system's splash screen: the same icon at the same place, and the
+ * real step below it once the wait passes 400 ms. It gives way as soon as Home with lists, Welcome,
+ * the lock or another page can draw, and after three seconds at most.
  * [pageOpen] reads whether a page is open over the tabs, at once rather than a frame later.
  */
 @Composable
@@ -158,13 +152,10 @@ private fun Modifier.swallowTouches(): Modifier = pointerInput(Unit) {
 // splash screen is drawn in, so the two meet without a flash.
 private val BAR_START = Color(0xFF5CB3FF)
 private val BAR_END = Color(0xFF007AFF)
-private val EASE_IN_OUT = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
 private val BAR_EASING = CubicBezierEasing(0.22f, 0.7f, 0.2f, 1f)
 
 @Composable
 internal fun BootFace(step: BootGate.Step, detail: Boolean, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val moves = remember(context) { isSystemAnimationEnabled(context) }
     val line = bootLine(step)
     val detailAlpha = animateFloatAsState(if (detail) 1f else 0f, tween(160), label = "boot detail")
     val bar = animateFloatAsState(step.progress, tween(700, easing = BAR_EASING), label = "boot bar")
@@ -179,7 +170,6 @@ internal fun BootFace(step: BootGate.Step, detail: Boolean, modifier: Modifier =
                 liveRegion = LiveRegionMode.Polite
             },
     ) {
-        BootGlow(colorResource(R.color.yuyu_boot_glow), moves)
         // The splash screen's own image, so the icon is the same to the pixel.
         Image(painterResource(R.drawable.boot_icon), contentDescription = null, Modifier.requiredSize(288.dp))
         // The design's column: 56 to the art's edge, 34 to the bar, 14 to the line.
@@ -207,38 +197,6 @@ internal fun BootFace(step: BootGate.Step, detail: Boolean, modifier: Modifier =
                 .graphicsLayer { alpha = detailAlpha.value },
         )
     }
-}
-
-/** The design's glow: 132 dp, breathing from 0.96 and 75% to 1.06 and full over 2.8 s. */
-@Composable
-private fun BootGlow(color: Color, moves: Boolean) {
-    // The splash screen has no glow: it comes up instead of appearing at once.
-    val lit = remember { Animatable(if (moves) 0f else 1f) }
-    LaunchedEffect(Unit) { lit.animateTo(1f, tween(400)) }
-    val breath = if (moves) {
-        rememberInfiniteTransition(label = "boot glow").animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(1400, easing = EASE_IN_OUT), RepeatMode.Reverse),
-            label = "boot breath",
-        )
-    } else {
-        null
-    }
-    Spacer(
-        Modifier
-            .size(132.dp)
-            .graphicsLayer {
-                val at = breath?.value
-                val scale = if (at == null) 1f else 0.96f + 0.1f * at
-                scaleX = scale
-                scaleY = scale
-                alpha = lit.value * (if (at == null) 1f else 0.75f + 0.25f * at)
-            }
-            .drawBehind {
-                drawCircle(Brush.radialGradient(listOf(color, color.copy(alpha = 0f))))
-            },
-    )
 }
 
 @Composable
