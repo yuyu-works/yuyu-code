@@ -225,7 +225,7 @@
       "invalid_checksum": "The recovery code has a typo. Check it again.",
       "account_changed": "The account has changed. Try again.",
       "vault_generation_mismatch": "The cloud content was just reset. Try again.",
-      "write_failed": "This computer cannot save its settings; free some disk space or check the data folder's permissions. It will be tried again"
+      "write_failed": "This computer cannot save what it syncs; free some disk space or check the data folder's permissions. It will be tried again"
     },
     "vaultHasKey": "The cloud already holds synced content, so no new recovery code is needed. Enter the existing one, or take the key over from another computer; with neither, reset the cloud content.",
     "reset": "Reset cloud content"

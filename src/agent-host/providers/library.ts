@@ -428,6 +428,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   private fileProblem: 'unreadable' | 'newer' | null = null
   private readonly listeners = new Set<() => void>()
   private writeQueue: Promise<void> = Promise.resolve()
+  private landed = true
 
   private getConfigGeneration(providerId: string): number {
     return this.configGeneration.get(providerId) ?? 0
@@ -1916,12 +1917,23 @@ export class ProviderLibrary implements ProviderLibraryService {
       version: STORE_VERSION,
       providers: [...this.entries.values()].map(cloneProvider),
     }
-    const next = this.writeQueue.then(() => writeAtomicJson(this.providersFile, snapshot))
+    const next = this.writeQueue.then(async () => {
+      this.landed = false
+      await writeAtomicJson(this.providersFile, snapshot)
+      this.landed = true
+    })
     this.writeQueue = next.catch(() => {})
     await next
   }
 
   async flush(): Promise<void> {
     await this.writeQueue
+  }
+
+  /** Resolves to whether the file holds all that memory does, after another try if it did not. */
+  async flushWritten(): Promise<boolean> {
+    await this.writeQueue
+    if (!this.landed) await this.persist().catch(() => {})
+    return this.landed
   }
 }
