@@ -1294,11 +1294,15 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const now = this.now()
     const preset = presetId ? this.findPreset(presetId) : null
-    // yuyu: the cloud does not say whose addresses these are, so they are compared each time.
-    const origin = {
-      endpointsModified: false,
-      presetEndpoints: preset !== null && presetListsEndpoints(preset, endpoints),
-    }
+    // yuyu: the cloud does not say whose addresses these are, so new ones are compared. The same
+    // ones keep what is known here, such as that the user removed one of the preset's.
+    const origin =
+      current && current.presetId === presetId && sameEndpoints(current.endpoints, endpoints)
+        ? {}
+        : {
+            endpointsModified: false,
+            presetEndpoints: preset !== null && presetListsEndpoints(preset, endpoints),
+          }
     if (current) {
       const nextKind: ProviderKind =
         isLocal && item.providerKind !== 'plugin'
