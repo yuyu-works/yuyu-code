@@ -61,7 +61,7 @@ class HostModelConnectionTest {
         val host = model()
         computer.answering.complete(Unit)
         awaitWelcome(1)
-        main.catchUp()
+        main.catchUp { computer.listsRead.get() >= 1 }
 
         assertConnected(host, refreshes = 1)
     }
@@ -72,7 +72,7 @@ class HostModelConnectionTest {
         computer.answering.complete(Unit)
         awaitWelcome(1)
         val host = model()
-        main.catchUp()
+        main.catchUp { computer.listsRead.get() >= 1 }
 
         assertConnected(host, refreshes = 1)
     }
@@ -84,12 +84,12 @@ class HostModelConnectionTest {
         main.catchUp()
         computer.answering.complete(Unit)
         awaitWelcome(1)
-        main.catchUp()
+        main.catchUp { computer.listsRead.get() >= 1 }
         assertConnected(host, refreshes = 1)
 
         computer.drop()
         awaitWelcome(2)
-        main.catchUp()
+        main.catchUp { computer.listsRead.get() >= 2 }
 
         assertConnected(host, refreshes = 2)
     }
@@ -121,9 +121,13 @@ class HostModelConnectionTest {
             waiting.add(block)
         }
 
-        /** Runs all that waits, and what follows from it, until nothing comes for a while. */
-        fun catchUp() {
-            while (true) (waiting.poll(500L, TimeUnit.MILLISECONDS) ?: return).run()
+        /** Runs what waits and what follows from it, until it is [done] and nothing comes for a while. */
+        fun catchUp(done: () -> Boolean = { true }) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (System.nanoTime() < deadline) {
+                val next = waiting.poll(500L, TimeUnit.MILLISECONDS)
+                if (next != null) next.run() else if (done()) return
+            }
         }
     }
 
