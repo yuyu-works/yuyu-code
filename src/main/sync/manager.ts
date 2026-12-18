@@ -163,8 +163,8 @@ export interface LocalSyncAdapter {
   readLocalInput(): Promise<LocalSyncInput>
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
   applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
-  /** When content this adapter reads was last lost or moved aside, in Unix milliseconds. */
-  quarantinedAt?(): Promise<number | null>
+  /** Every time a file this adapter reads was lost or moved aside, in Unix milliseconds. */
+  lossTimes?(): Promise<number[]>
   /** 回滚时将快照中的完整导出状态写回本机。 */
   restoreBackupState(snapshotState: ExportedSyncItems, context?: SyncRestoreContext): Promise<void>
 }
@@ -248,6 +248,8 @@ interface PersistedSyncState {
   cursor: number
   lamport: number
   lastSyncAt: number | null
+  /** The `lossTimes` already dealt with, told apart by value since the clock may be wrong. */
+  knownLosses?: number[]
   usedBytes: number | null
   quotaBytes: number | null
   settingsGroups: Record<string, PersistedSettingsGroupState>
@@ -1676,7 +1678,7 @@ export class ConfigSyncManager {
       // cloud's side is known, so defaults and same-named files cannot overwrite it.
       let first = await this.readLocal(round.state)
       // Asked after reading, which may be what finds a file damaged and moves it aside.
-      if (await this.forgetQuarantinedContent(round.state)) {
+      if (await this.forgetLostContent(round.state)) {
         first = await this.readLocal(round.state)
       }
       const relearn = this.coverNewDomains(round.state)
@@ -1821,10 +1823,16 @@ export class ConfigSyncManager {
    * metadata is dropped, so this computer joins as a new one and takes that content back from the
    * cloud.
    */
-  private async forgetQuarantinedContent(state: PersistedSyncState): Promise<boolean> {
-    if (state.lastSyncAt === null || !this.options.adapter.quarantinedAt) return false
-    const at = await this.options.adapter.quarantinedAt()
-    if (at === null || at <= state.lastSyncAt) return false
+  private async forgetLostContent(state: PersistedSyncState): Promise<boolean> {
+    const losses = await this.options.adapter.lossTimes?.()
+    if (!losses) return false
+    const { knownLosses: known, lastSyncAt } = state
+    state.knownLosses = losses
+    // A state from before they were kept has only the time of its last sync to go by.
+    const isNew = known
+      ? losses.some((at) => !known.includes(at))
+      : lastSyncAt !== null && losses.some((at) => at > lastSyncAt)
+    if (!isNew) return false
     state.cursor = 0
     state.lastSyncAt = null
     state.settingsGroups = {}
