@@ -1,0 +1,87 @@
+name: Update rollout
+
+# Signs the list that says which version the desktop app updates to, with the change named here. It
+# puts the list nowhere: tools/yuyu/README.md says how it gets to the download service.
+#
+# The sources key is a secret of the update-rollout environment, which only main may use and nobody
+# has to approve, so that an update can be stopped at any hour. It cannot give anyone an update that
+# the release key has not signed. The job installs no package.
+#
+#   gh workflow run update-rollout.yml --ref main -f change=stable -f value=0.3.0 -f percent=20
+on:
+  workflow_dispatch:
+    inputs:
+      change:
+        description: What to change
+        type: choice
+        required: true
+        options: [stable, percent, beta, pause, resume, block, unblock, 'off']
+      value:
+        description: The version, the percentage, or the channel to pause or resume
+        type: string
+      percent:
+        description: For stable, the share of people to offer it to, when not all
+        type: string
+      first:
+        description: No list is live yet
+        type: boolean
+
+run-name: Update rollout ${{ inputs.change }} ${{ inputs.value }}
+
+permissions: {}
+
+concurrency:
+  group: update-rollout
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    name: Sign the list
+    runs-on: ubuntu-24.04
+    environment: update-rollout
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Sign
+        shell: bash
+        env:
+          CHANGE: ${{ inputs.change }}
+          VALUE: ${{ inputs.value }}
+          PERCENT: ${{ inputs.percent }}
+          FIRST: ${{ inputs.first }}
+          SOURCES_KEY: ${{ secrets.SOURCES_KEY_PEM }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo '::error::Start this on main'
+            exit 1
+          fi
+          options=()
+          if [ -n "$PERCENT" ]; then options+=("--percent=$PERCENT"); fi
+          if [ "$FIRST" = true ]; then options+=(--from=none); fi
+          change=("$CHANGE")
+          if [ -n "$VALUE" ]; then change+=("$VALUE"); fi
+          status=0
+          node tools/yuyu/update-rollout.mjs "${options[@]}" -- "${change[@]}" \
+            > sources.json 2> said.txt || status=$?
+          cat said.txt
+          { echo '```'; cat said.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" != 0 ]; then exit "$status"; fi
+          # Without the key it only says what would change.
+          if [ ! -s sources.json ]; then
+            echo '::error::Nothing was signed'
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sources
+          path: sources.json
+          retention-days: 14
+          if-no-files-found: error

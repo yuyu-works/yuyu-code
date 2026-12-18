@@ -77,6 +77,18 @@ jobs:
           jq -e '.inputs.notes | test("\\S")' "$GITHUB_EVENT_PATH" > /dev/null
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # The notes are signed into the update files, so a mistake in them cannot be put right later.
+      - name: Check the notes
+        run: |
+          jq -j .inputs.notes "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/notes.md"
+          node tools/yuyu/release-notes.mjs "$RUNNER_TEMP/notes.md"
 
   # Builds with Gradle and its plugins away from the keys.
   build-android:
