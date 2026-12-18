@@ -28,6 +28,7 @@ void i18n.init(
 )
 
 export const t = i18n.getFixedT(null, 'host')
+export const tYuyu = i18n.getFixedT(null, 'yuyu') // yuyu: our own words
 
 /** Text for agents, which reads the same whatever the user's language. */
 export const tEnglish = i18n.getFixedT('en', 'host')
