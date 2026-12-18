@@ -69,7 +69,7 @@ export interface FolderChoice {
 /** Picks a folder of the page's host for the folder dialog; null when the user picked none. */
 export function usePickFolder(): () => Promise<string | null> {
   const scope = useHostScope()
-  return () => scope.api.dialogs.openProject()
+  return () => scope.api.dialogs.chooseFolder()
 }
 
 /**

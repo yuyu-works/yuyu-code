@@ -50,6 +50,7 @@
   },
   "dialogs": {
     "openProject": "Open Project",
+    "chooseFolder": "Choose Folder",
     "chooseRepository": "Choose Repository Folder",
     "chooseAgentProgram": "Choose Agent Program",
     "chooseShell": "Choose Shell",

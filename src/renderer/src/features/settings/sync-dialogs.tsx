@@ -50,6 +50,7 @@ import {
   type KeyDialogMode,
 } from '@renderer/stores/config-sync'
 import { formatStorageBytes } from '@renderer/stores/remote-data-services'
+import { openSettings } from '@renderer/stores/view'
 import { CONFIRM, ControlError, Pill, SetButton } from './controls'
 import {
   SettingsDialogBody,
@@ -268,10 +269,12 @@ function SyncGateDialog({ open, onClose }: { open: boolean; onClose: () => void 
 function SyncKeyDialogBody({
   initialMode,
   vaultHasKey,
+  receiving,
   onClose,
 }: {
   initialMode: KeyDialogMode
   vaultHasKey: boolean
+  receiving: boolean
   onClose: () => void
 }) {
   const { t } = useTranslation('settings')
@@ -313,6 +316,8 @@ function SyncKeyDialogBody({
     latestRecovery?.fingerprint ?? state?.keyFingerprint ?? null,
   )
   const handoff = state?.handoff ?? null
+  // Only the receiver reads the code out; the sender answers the incoming card above.
+  const outgoing = receiving && handoff?.direction === 'outgoing' ? handoff : null
   const onlinePeers = state?.onlinePeers ?? []
 
   const copyRecovery = async () => {
@@ -453,39 +458,56 @@ function SyncKeyDialogBody({
             <div className="ks-handoff-top">
               <div>
                 <div className="ks-handoff-title">
-                  {keyInitialized
-                    ? t('sync.dialogs.key.handoffToNewTitle')
-                    : t('sync.dialogs.key.handoffFromPeerTitle')}
+                  {receiving
+                    ? t('sync.dialogs.key.handoffFromPeerTitle')
+                    : t('sync.dialogs.key.handoffToNewTitle')}
                 </div>
-                <div className="ks-handoff-sub">
-                  {keyInitialized
-                    ? t('sync.dialogs.key.handoffToNewDesc')
-                    : t('sync.dialogs.key.handoffFromPeerDesc')}
-                </div>
+                {!(receiving && keyInitialized) && (
+                  <div className="ks-handoff-sub">
+                    {receiving
+                      ? t('sync.dialogs.key.handoffFromPeerDesc')
+                      : t('sync.dialogs.key.handoffToNewDesc')}
+                  </div>
+                )}
               </div>
-              {handoff?.direction === 'outgoing' && handoff.status === 'pending' && (
+              {outgoing?.status === 'pending' && (
                 <Pill className="ks-badge-warn">{t('sync.dialogs.key.waitingConfirm')}</Pill>
               )}
             </div>
 
-            {handoff && handoff.direction === 'outgoing' && (
+            {outgoing && (
               <div className="ks-handoff-sas-row">
                 <span className="ks-handoff-sas-hint">
-                  {handoff.status === 'pending'
-                    ? t('sync.dialogs.key.sasHintOutgoing', { device: handoff.peerDeviceName })
-                    : handoff.status === 'completed'
+                  {outgoing.status === 'pending'
+                    ? t('sync.dialogs.key.sasHintOutgoing', { device: outgoing.peerDeviceName })
+                    : outgoing.status === 'completed'
                       ? t('sync.dialogs.key.handoffDone')
-                      : (handoff.error ?? t('sync.dialogs.key.handoffFailed'))}
+                      : (outgoing.error ?? t('sync.dialogs.key.handoffFailed'))}
                 </span>
-                <span className="ks-sas-code" data-selectable="">
-                  {handoff.sasCode}
-                </span>
+                {outgoing.status === 'pending' && (
+                  <span className="ks-sas-code" data-selectable="">
+                    {outgoing.sasCode}
+                  </span>
+                )}
               </div>
             )}
 
             {!keyInitialized &&
               (onlinePeers.length === 0 ? (
-                <div className="ks-empty-note">{t('sync.dialogs.key.noOnlinePeers')}</div>
+                <div className="ks-empty-note flex flex-col items-start gap-2">
+                  <p>{t('sync.dialogs.key.noOnlinePeers')}</p>
+                  <p>{t('sync.dialogs.key.pairHint')}</p>
+                  <SetButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      onClose()
+                      openSettings('hosts')
+                    }}
+                  >
+                    {t('sync.dialogs.key.goPair')}
+                  </SetButton>
+                </div>
               ) : (
                 <div className="ks-peer-list">
                   {onlinePeers.map((peer) => (
@@ -512,7 +534,7 @@ function SyncKeyDialogBody({
                 </div>
               ))}
 
-            {keyInitialized && !handoff && (
+            {!receiving && handoff?.direction !== 'incoming' && (
               <div className="ks-empty-note">{t('sync.dialogs.key.waitingNewDeviceHint')}</div>
             )}
           </div>
@@ -557,11 +579,13 @@ function SyncKeyDialog({
   open,
   initialMode,
   vaultHasKey,
+  receiving,
   onClose,
 }: {
   open: boolean
   initialMode: KeyDialogMode
   vaultHasKey: boolean
+  receiving: boolean
   onClose: () => void
 }) {
   return (
@@ -572,7 +596,12 @@ function SyncKeyDialog({
       onOpenChange={(next) => !next && onClose()}
     >
       {open && (
-        <SyncKeyDialogBody initialMode={initialMode} vaultHasKey={vaultHasKey} onClose={onClose} />
+        <SyncKeyDialogBody
+          initialMode={initialMode}
+          vaultHasKey={vaultHasKey}
+          receiving={receiving}
+          onClose={onClose}
+        />
       )}
     </Dialog>
   )
@@ -829,6 +858,7 @@ export function SyncDialogsHost() {
         open={dialog?.kind === 'key'}
         initialMode={dialog?.kind === 'key' ? dialog.mode : 'recovery'}
         vaultHasKey={dialog?.kind === 'key' && dialog.vaultHasKey === true}
+        receiving={dialog?.kind === 'key' && dialog.receiving}
         onClose={close}
       />
       <SyncConflictSnapshotDialog open={dialog?.kind === 'conflict'} onClose={close} />

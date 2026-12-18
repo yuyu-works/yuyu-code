@@ -268,7 +268,7 @@ function BundleForm({
         const choose =
           input.type === 'directory' && hostId === null
             ? async (put: (folder: string) => void) => {
-                const folder = await api.dialogs.openProject()
+                const folder = await api.dialogs.chooseFolder()
                 if (folder) put(folder)
               }
             : null

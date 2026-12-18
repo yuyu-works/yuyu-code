@@ -148,7 +148,7 @@
     "deleted": "已删除",
     "erased": "已永久删除",
     "access": {
-      "code": "已发布，凭访问码打开",
+      "code": "已发布，凭访问密码打开",
       "public": "已发布，有链接的人都能打开"
     },
     "pages_other": "{{count}} 页",
@@ -530,12 +530,12 @@
     "who": "谁能打开",
     "access": {
       "private": "私有",
-      "code": "访问码",
+      "code": "访问密码",
       "public": "公开"
     },
     "accessHint": {
       "private": "只有你登录自己的 Kettu 账号后能打开。",
-      "code": "拿到链接和访问码的人能打开。",
+      "code": "拿到链接和访问密码的人能打开。",
       "public": "任何拿到链接的人都能打开。"
     },
     "cloudflarePublic": "发布到 Cloudflare 的页面都是公开的，任何拿到链接的人都能打开。",
@@ -560,13 +560,13 @@
     "copy": "复制链接",
     "copyButton": "复制",
     "copied": "已复制",
-    "copyBoth": "复制链接和访问码",
-    "copyWithCode": "{{url}}\n访问码：{{code}}",
-    "codeLabel": "访问码",
-    "copyCode": "复制访问码",
+    "copyBoth": "复制链接和访问密码",
+    "copyWithCode": "{{url}}\n访问密码：{{code}}",
+    "codeLabel": "访问密码",
+    "copyCode": "复制访问密码",
     "newCode": "换一个",
-    "newCodeHint": "换一个新的访问码，旧的随即失效，输过旧码的人也要重新输入。",
-    "codeLocked": "访问码被输错太多次，暂时不能输入。换一个访问码就能恢复。",
+    "newCodeHint": "换一个新的访问密码，旧的随即失效，输过旧密码的人也要重新输入。",
+    "codeLocked": "访问密码被输错太多次，暂时不能输入。换一个访问密码就能恢复。",
     "published": "版本 {{version}}，发布于{{ago}}",
     "update": "更新到版本 {{version}}",
     "openLink": "打开",
@@ -606,7 +606,7 @@
     "autoSkipped": "没有自动发布。",
     "autoNotice": {
       "title": "把新建的产物发布到你的 Kettu 账号？",
-      "body": "Kettu 会把每个新建的产物以私有方式发布到你的 Kettu 账号，只有你登录后能打开，并占用云端存储。发布到 Kettu 的页面会跟着产物的最新版本更新，包括你改成访问码或公开的页面。你可以随时在设置 › 产物里改。",
+      "body": "Kettu 会把每个新建的产物以私有方式发布到你的 Kettu 账号，只有你登录后能打开，并占用云端存储。发布到 Kettu 的页面会跟着产物的最新版本更新，包括你改成访问密码或公开的页面。你可以随时在设置 › 产物里改。",
       "continue": "继续",
       "turnOff": "关闭"
     },

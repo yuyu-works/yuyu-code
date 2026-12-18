@@ -20,7 +20,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
-  HANDLE,
+  publisherNameProblem,
   LISTING_NOTES_CHARS,
   type ListingVisibility,
   type PublishVisibility,
@@ -495,6 +495,7 @@ export function PublishForm({
   handleInvalid: boolean
 }) {
   const { t } = useTranslation('session')
+  const digits = publisherNameProblem(handle.trim()) === 'handleDigits'
   const unlist = ask.action === 'unlist'
   const remove = ask.action === 'delete'
   const managing = unlist || remove
@@ -562,12 +563,17 @@ export function PublishForm({
               spellCheck={false}
               maxLength={32}
               value={handle}
-              aria-invalid={handleInvalid}
+              aria-invalid={handleInvalid || digits}
               onChange={(event) => onHandle(event.target.value.toLowerCase())}
               onKeyDown={stayInField}
             />
           </span>
           <small className="ks-pub-hint">{t('marketPublish.publisherHint')}</small>
+          {digits && (
+            <small role="alert" className="ks-card-error">
+              {t('marketPublish.handleDigits')}
+            </small>
+          )}
         </div>
       )}
       {!managing && (
@@ -604,7 +610,8 @@ function PublishCard({
     entry.visibility === 'private' ? 'private' : 'public',
   )
   const [notes, setNotes] = useState(entry.notes ?? '')
-  const [handle, setHandle] = useState(entry.publisher?.suggested ?? '')
+  // Never prefilled: an older host's suggestion may come from the email address.
+  const [handle, setHandle] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const unlist = entry.action === 'unlist'
@@ -631,8 +638,9 @@ function PublishCard({
   }
 
   const publish = async () => {
-    if (entry.publisher && !HANDLE.test(handle.trim())) {
-      setProblem(t('marketPublish.handleInvalid'))
+    const nameProblem = entry.publisher ? publisherNameProblem(handle.trim()) : null
+    if (nameProblem) {
+      setProblem(t(`marketPublish.${nameProblem}`))
       throw new Error('invalid handle')
     }
     setProblem(null)
