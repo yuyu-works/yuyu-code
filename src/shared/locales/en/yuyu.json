@@ -285,19 +285,19 @@
   },
   "shortage": {
     "title": {
-      "memory": "Memory is running low",
+      "memory": "Memory is low",
       "disk": "The disk is almost full",
-      "both": "Memory and disk space are running low"
+      "both": "Memory and disk are low"
     },
     "titleOn": {
-      "memory": "Memory is running low on “{{host}}”",
+      "memory": "Memory is low on “{{host}}”",
       "disk": "The disk of “{{host}}” is almost full",
-      "both": "Memory and disk space are running low on “{{host}}”"
+      "both": "Memory and disk are low on “{{host}}”"
     },
     "left": "{{left}} of {{total}} left",
-    "leftBoth": "{{memory}} of memory and {{disk}} of disk space left",
+    "leftBoth": "{{memory}} of memory, {{disk}} of disk left",
     "largest": "{{name}} uses {{size}}",
-    "show": "See what uses it",
+    "show": "What uses it",
     "hide": "Collapse",
     "clean": "Free up space",
     "dismiss": "Dismiss for now",

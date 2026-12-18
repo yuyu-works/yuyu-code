@@ -314,7 +314,7 @@
     "command": "停掉后这条命令就结束",
     "commandElsewhere": "不是鱼鱼 Code 启动的",
     "processes_other": "{{count}} 个进程",
-    "writing": "每秒写 {{rate}}",
+    "writing": "写入 {{rate}}",
     "kept": {
       "self": "正在用，不能停",
       "system": "系统进程，不能停",

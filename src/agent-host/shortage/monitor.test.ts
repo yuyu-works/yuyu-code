@@ -110,6 +110,20 @@ describe('the shortage monitor', () => {
     monitor.stop()
   })
 
+  it('drops the list made for the disk once memory runs short too', async () => {
+    const { state, list, monitor } = setup(figures(4))
+    await monitor.watch('a', true)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(monitor.state().shortage?.processes).toEqual([ROW])
+    list.mockReturnValue(new Promise(() => {}))
+    state.figures = figures(4, 2)
+    await vi.advanceTimersByTimeAsync(20_000)
+    const { shortage } = monitor.state()
+    expect(shortage).toMatchObject({ memory: { total: 16 * GB }, processes: null })
+    expect(list).toHaveBeenLastCalledWith({ memory: true, disk: true })
+    monitor.stop()
+  })
+
   it('lists nothing for clients that sent the notice away', async () => {
     const { list, sent, monitor } = setup(figures(100, 2))
     await monitor.watch('a', false)
