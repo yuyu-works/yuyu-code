@@ -221,6 +221,13 @@ export const PORTABLE_SETTINGS_KEYS = [
   'memory.providers',
 ] as const
 
+/** The settings above that are a whole section. Each of its fields is chosen on its own. */
+export const PORTABLE_SETTINGS_SECTIONS: ReadonlySet<string> = new Set([
+  'idleSessions',
+  'startedSessions',
+  'bots',
+])
+
 export type PortableSettingKey = (typeof PORTABLE_SETTINGS_KEYS)[number]
 const PORTABLE_SETTINGS_SET = new Set<string>(PORTABLE_SETTINGS_KEYS)
 
@@ -746,6 +753,8 @@ export interface LocalSyncInput {
   tasksBoard?: HostSyncProjectMetaItem[]
   /** 当前轮次未能从 agent-host 或本地密钥库成功读取的子域列表（用于阻止误删云端对象）。 */
   unavailableScopes?: readonly SyncUnavailableScope[]
+  /** The unavailable parts that are because this computer cannot write their files. */
+  unwrittenScopes?: readonly SyncUnavailableScope[]
   /** Parts whose folder is gone: unavailable when something in them synced before. */
   missingScopes?: readonly SyncUnavailableScope[]
   /** Items that exist on this computer but could not be read. */

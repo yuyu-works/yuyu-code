@@ -137,7 +137,9 @@ use: Apple's and Android's in `release`, and the update and node keys in `update
 maintainer approves. One Mac keeps them too and can do the same by hand, as step 2 says.
 `package.json` stays at 0.0.0: the version is written in as the builds are made.
 
-1. Run the Release workflow on `main`, and note the run's id and commit once it has passed:
+1. Set the Android app's version in `apps/android/app/build.gradle.kts`, which the workflow checks
+   first. Then run the Release workflow on `main`, and note the run's id and commit once it has
+   passed:
 
    ```bash
    gh workflow run release.yml -f version=0.1.0
@@ -539,8 +541,9 @@ Syncing with Kettu); `--check` exits 1 while one still says Kettu. Around it:
   upstream's said Kettu, and a name on its own uses `YuyuBrand.shownName(...)`. The tool doesn't
   see such text, so read what a sync brings in. The copyright line, `© 2026 Kettu`, stays, as on
   iOS, and so do the demo workspace's made-up projects.
-- Our own text stays out of the table, such as About's line on what we changed since when
-  (`YuyuBasedOn.kt`).
+- Our own text stays out of the table.
+- About doesn't say what the app is based on. The notice of what we modified and since when is in
+  `LICENSE-EXCEPTION`, which the desktop packages ship and the phones' Acknowledgements link to.
 
 ## Icons and pictures
 

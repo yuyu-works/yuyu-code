@@ -8,6 +8,7 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 
 import { randomBytes } from 'node:crypto'
 import { dirname, join } from 'node:path'
+import { stamped } from '@shared/file-stamp'
 import { BOT_CHANNEL_CONNECTION_ID } from '@shared/plugin-bot-channels'
 import { PLUGIN_ID } from '@shared/plugins'
 import { PROVIDER_ID_RE, PROVIDER_MAX_COUNT } from '@shared/providers'
@@ -20,7 +21,7 @@ import {
 import { t, tEnglish } from './i18n'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
-import { removeEmptiedFile } from './sync/synced-files'
+import { isAwaited, removeEmptiedFile } from './sync/synced-files'
 import type { IdentityCipher } from './remote-identity'
 import { MAX_MARKET_SERVERS } from './settings-schema'
 
@@ -439,6 +440,8 @@ export class MarketKeys {
     /** Why the file is not written this run, as when this system cannot decrypt it now. */
     private readonly readOnly: ReadOnly | null,
     private storedPlainText: boolean,
+    /** The settings that had the servers were lost, so a key without its server is kept. */
+    private awaitsServers: boolean,
   ) {}
 
   static async load(options: MarketKeysOptions): Promise<MarketKeys> {
@@ -517,7 +520,13 @@ export class MarketKeys {
         }
       }
     }
-    const store = new MarketKeys(options, contents, readOnly, storedPlainText)
+    const store = new MarketKeys(
+      options,
+      contents,
+      readOnly,
+      storedPlainText,
+      await isAwaited(dirname(file), 'settings.json'),
+    )
     if (resave && !readOnly) {
       void store
         .run(() => store.save(store.contents))
@@ -742,7 +751,7 @@ export class MarketKeys {
       if (inputs.size > 0) keys.set(server.id, inputs)
       else keys.delete(server.id)
       const next = { ...this.contents, keys }
-      await this.commit(pruned(next, this.options.servers()), true)
+      await this.commit(this.awaitsServers ? next : pruned(next, this.options.servers()), true)
       return this.state()
     })
   }
@@ -1017,12 +1026,20 @@ export class MarketKeys {
 
   /** Drops the keys of servers and inputs the settings no longer have, as after an uninstall. */
   prune(): void {
+    if (this.awaitsServers) return
     void this.run(async () => {
       const next = pruned(this.contents, this.options.servers())
       if (!sameContents(next, this.contents)) await this.commit(next, false)
     }).catch((error: unknown) => {
       this.options.log.error(`Could not write ${this.options.file}`, error)
     })
+  }
+
+  /** The servers that a lost settings file held are back, as far as sync has them. */
+  serversReturned(): void {
+    if (!this.awaitsServers) return
+    this.awaitsServers = false
+    this.prune()
   }
 
   /** Resolves once every change asked for so far is written. */
@@ -1069,7 +1086,7 @@ export class MarketKeys {
         ? (await cipher.encrypt(JSON.stringify(plain))).toString('base64')
         : plain,
     }
-    await writeFileAtomic(file, `${JSON.stringify(stored, null, 2)}\n`, FILE_MODE)
+    await writeFileAtomic(file, `${JSON.stringify(stamped(file, stored), null, 2)}\n`, FILE_MODE)
   }
 
   private run<T>(task: () => Promise<T>): Promise<T> {

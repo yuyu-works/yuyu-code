@@ -34,18 +34,6 @@ struct AboutView: View {
         .padding(.bottom, 14)
         .formBareRow()
         .accessibilityElement(children: .combine)
-        // A modified version says so and since when (AGPL section 5); its links stay apart from the
-        // combined element above so VoiceOver can open them.
-        Text(
-          "Modified from [Kettu](https://github.com/KettuAI/Kettu) since December 15, 2026 · [AGPL-3.0](https://github.com/yuyu-works/yuyu-code/blob/main/LICENSE)",
-          tableName: "Yuyu"
-        )
-        .font(Typography.scaled(13, relativeTo: .footnote))
-        .foregroundStyle(Palette.ink3)
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        .padding(.bottom, 10)
-        .formBareRow()
       }
 
       Section {
@@ -145,6 +133,8 @@ struct AcknowledgementsView: View {
   var body: some View {
     Form {
       Section {
+        // Our license, with the notice of what we modified and since when (AGPL section 5).
+        license(YuyuBrand.shownName, "AGPL-3.0", "\(YuyuBrand.repositoryURL)/blob/main/LICENSE-EXCEPTION")
         license("SwiftTerm", "MIT", "https://github.com/migueldeicaza/SwiftTerm")
         license("SwiftTreeSitter", "BSD-3-Clause", "https://github.com/ChimeHQ/SwiftTreeSitter")
         license("tree-sitter grammars", "MIT", "https://github.com/tree-sitter")

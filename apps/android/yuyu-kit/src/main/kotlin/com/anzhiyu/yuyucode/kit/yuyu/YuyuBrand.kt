@@ -54,9 +54,8 @@ object YuyuBrand {
     const val REPOSITORY: String = "yuyu-works/yuyu-code"
     const val REPOSITORY_URL: String = "https://github.com/$REPOSITORY"
 
-    /** The license, and Kettu's repository: Yuyu Code is a modified version of it, as About says. */
-    const val LICENSE_URL: String = "$REPOSITORY_URL/blob/main/LICENSE"
-    const val UPSTREAM_URL: String = "https://github.com/KettuAI/Kettu"
+    /** The license notice, which also says what we modified and since when. */
+    const val LICENSE_NOTICE_URL: String = "$REPOSITORY_URL/blob/main/LICENSE-EXCEPTION"
 
     /** The daemon's command, as in `yuyu pair`, which installs beside Kettu's `kettu`. */
     const val CLI: String = "yuyu"

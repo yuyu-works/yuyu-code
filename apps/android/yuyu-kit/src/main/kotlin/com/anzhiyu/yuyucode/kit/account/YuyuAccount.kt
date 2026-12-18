@@ -882,18 +882,19 @@ class YuyuAccount(
                                 access = CachedAccess(tokens.accessToken, tokens.accessExpiresAtMs)
                                 val written = writeStoredWithRetry(updated)
                                 dirtyStored = !written
+                                // Over before the token is out: whoever is refused it needs a new refresh, not this one.
+                                refreshing = null
                                 tokens.accessToken
                             }
                         }
                         created.complete(newAccess)
                     } catch (e: Throwable) {
-                        created.completeExceptionally(e)
-                    } finally {
                         withContext(NonCancellable) {
                             mutex.withLock {
                                 if (refreshing === created) refreshing = null
                             }
                         }
+                        created.completeExceptionally(e)
                     }
                 }
                 created

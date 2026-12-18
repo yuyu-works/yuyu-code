@@ -61,6 +61,7 @@ import {
   parseSshPublicKeyFilter,
   type SshSecretsStore,
 } from './ssh-secrets'
+import { stamped } from '@shared/file-stamp'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 const VERSION = 1
@@ -1304,7 +1305,7 @@ export class SshVault {
         credentials: this.credentials,
       }
       this.landed = false
-      await writeFileAtomic(this.file, `${JSON.stringify(fileData, null, 2)}\n`)
+      await writeFileAtomic(this.file, `${JSON.stringify(stamped(this.file, fileData), null, 2)}\n`)
       this.landed = true
     })
     // A failed write must not stop the next one, which holds its change too.
