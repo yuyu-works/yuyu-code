@@ -5,7 +5,7 @@
 // tools/yuyu/sync-upstream.mjs writes both constants when it merges a release.
 
 /** The release's version, without the `v` of its tag. */
-export const KETTU_VERSION = '0.1.82'
+export const KETTU_VERSION = '0.1.83'
 
 /** The commit that release was built from: `main` in tools/yuyu/upstream-bases.json. */
-export const KETTU_COMMIT = '6145161fef2f2e1743d9f47250be18cc72e7c6c8'
+export const KETTU_COMMIT = '40236dba982692d2725691ef540dab1ac6767b38'

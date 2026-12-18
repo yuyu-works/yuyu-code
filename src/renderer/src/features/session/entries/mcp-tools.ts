@@ -177,6 +177,7 @@ const TARGETS = {
   handoff_to_bot: ['bot', 'title'],
   open_bot_chat: ['title', 'bot'],
   register_project: [{ path: 'path' }],
+  unregister_project: [{ path: 'path' }, { list: 'paths', separator: ', ' }],
 } satisfies Record<YuyuTool, readonly Target[]>
 
 const known = (tool: string): tool is YuyuTool => Object.hasOwn(TARGETS, tool)
