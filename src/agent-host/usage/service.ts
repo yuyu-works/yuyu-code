@@ -270,6 +270,16 @@ export function startUsageService(
       case 'stats':
         answer(() => store.stats())
         return
+      case 'awaitsTurnCosts':
+        answer(() => store.awaitsTurnCosts())
+        return
+      case 'restoreTurnCosts':
+        answer(() => {
+          const count = store.restoreTurnCosts(request.costs, request.last)
+          if (count > 0) changed.call()
+          return count
+        })
+        return
       case 'clearRecord':
         answer(() => {
           store.clearRecord()
