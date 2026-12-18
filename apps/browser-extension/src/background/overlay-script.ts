@@ -295,8 +295,8 @@ export function buildOverlayInstallScript(): string {
           pointer-events: auto; user-select: none;
         }
         .pill[data-visible="true"] { display: inline-flex; }
-        .pill[data-nudge="true"] { animation: kettu-nudge 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97); }
-        @keyframes kettu-nudge {
+        .pill[data-nudge="true"] { animation: yuyu-nudge 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97); }
+        @keyframes yuyu-nudge {
           0%, 100% { transform: translateX(-50%) translateY(0); }
           25% { transform: translateX(calc(-50% - 5px)) translateY(-2px); }
           50% { transform: translateX(calc(-50% + 5px)) translateY(-2px); }

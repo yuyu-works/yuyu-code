@@ -59,7 +59,7 @@ const overlayStates = new Map<number, OverlayState>()
 /** 防止同一标签页并发重装隔离世界覆盖层导致状态乱序。 */
 const overlayInstallLocks = new Map<number, Promise<void>>()
 let overlayHeartbeatTimer: ReturnType<typeof setInterval> | null = null
-const kettuGroupByWindow = new Map<number, number>()
+const yuyuGroupByWindow = new Map<number, number>()
 
 const OVERLAY_HEARTBEAT_INTERVAL_MS = 2_000
 
@@ -104,7 +104,7 @@ function notifyPopups(): void {
   void chrome.runtime.sendMessage(push).catch(() => {})
 }
 
-async function isTabInKettuGroup(tab: chrome.tabs.Tab): Promise<boolean> {
+async function isTabInYuyuGroup(tab: chrome.tabs.Tab): Promise<boolean> {
   if (tab.groupId === undefined || tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE) {
     return false
   }
@@ -112,7 +112,7 @@ async function isTabInKettuGroup(tab: chrome.tabs.Tab): Promise<boolean> {
     const group = await chrome.tabGroups.get(tab.groupId)
     const match = group.title === KETTU_GROUP_TITLE
     if (match && tab.windowId !== undefined) {
-      kettuGroupByWindow.set(tab.windowId, group.id)
+      yuyuGroupByWindow.set(tab.windowId, group.id)
     }
     return match
   } catch {
@@ -122,7 +122,7 @@ async function isTabInKettuGroup(tab: chrome.tabs.Tab): Promise<boolean> {
 
 async function toExtTabInfo(tab: chrome.tabs.Tab): Promise<ExtTabInfo | null> {
   if (tab.id === undefined || tab.windowId === undefined) return null
-  const inKettuGroup = await isTabInKettuGroup(tab)
+  const inKettuGroup = await isTabInYuyuGroup(tab)
   return {
     tabId: tab.id,
     windowId: tab.windowId,
@@ -135,9 +135,9 @@ async function toExtTabInfo(tab: chrome.tabs.Tab): Promise<ExtTabInfo | null> {
   }
 }
 
-async function ensureKettuTabGroup(windowId: number, tabId: number): Promise<number> {
+async function ensureYuyuTabGroup(windowId: number, tabId: number): Promise<number> {
   // Reuse an existing orange "Kettu" tab group in this window when still alive.
-  const cached = kettuGroupByWindow.get(windowId)
+  const cached = yuyuGroupByWindow.get(windowId)
   if (cached !== undefined) {
     try {
       const existing = await chrome.tabGroups.get(cached)
@@ -146,7 +146,7 @@ async function ensureKettuTabGroup(windowId: number, tabId: number): Promise<num
         return groupedId
       }
     } catch {
-      kettuGroupByWindow.delete(windowId)
+      yuyuGroupByWindow.delete(windowId)
     }
   }
 
@@ -154,7 +154,7 @@ async function ensureKettuTabGroup(windowId: number, tabId: number): Promise<num
     const groups = await chrome.tabGroups.query({ windowId, title: KETTU_GROUP_TITLE })
     if (groups.length > 0) {
       const groupedId = await chrome.tabs.group({ groupId: groups[0].id, tabIds: [tabId] })
-      kettuGroupByWindow.set(windowId, groupedId)
+      yuyuGroupByWindow.set(windowId, groupedId)
       return groupedId
     }
   } catch {
@@ -167,7 +167,7 @@ async function ensureKettuTabGroup(windowId: number, tabId: number): Promise<num
     color: KETTU_GROUP_COLOR,
     collapsed: false,
   })
-  kettuGroupByWindow.set(windowId, groupId)
+  yuyuGroupByWindow.set(windowId, groupId)
   return groupId
 }
 
@@ -372,7 +372,7 @@ async function handleRequest(
         const active = params.active !== false
         const created = await chrome.tabs.create({ url, active })
         if (created.id !== undefined && created.windowId !== undefined) {
-          await ensureKettuTabGroup(created.windowId, created.id).catch(() => {})
+          await ensureYuyuTabGroup(created.windowId, created.id).catch(() => {})
         }
         const refreshed = created.id !== undefined ? await chrome.tabs.get(created.id) : created
         result = { tab: await toExtTabInfo(refreshed) }
@@ -398,7 +398,7 @@ async function handleRequest(
         const tabId = Number(params.tabId)
         const tab = await chrome.tabs.get(tabId)
         if (tab.windowId !== undefined) {
-          await ensureKettuTabGroup(tab.windowId, tabId)
+          await ensureYuyuTabGroup(tab.windowId, tabId)
         }
         result = { ok: true }
         break
@@ -677,7 +677,7 @@ async function buildPopupSnapshot(): Promise<PopupSnapshot> {
   const allTabs = await chrome.tabs.query({})
   let kettuGroupTabCount = 0
   for (const t of allTabs) {
-    if (await isTabInKettuGroup(t)) kettuGroupTabCount++
+    if (await isTabInYuyuGroup(t)) kettuGroupTabCount++
   }
   return {
     connected,

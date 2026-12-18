@@ -1,4 +1,4 @@
-/* 1:1 Kettu Chrome/Edge Extension Popup (344px, Light & Dark theme-aware). */
+/* 1:1 Yuyu Code Chrome/Edge Extension Popup (344px, Light & Dark theme-aware). */
 
 :root {
   color-scheme: light dark;
@@ -429,7 +429,7 @@ body {
   padding: 0 6px;
 }
 
-/* Native Kettu 3x3 TurnDots matrix (no circular spinner). */
+/* Native Yuyu Code 3x3 TurnDots matrix (no circular spinner). */
 .turn-dots {
   display: inline-grid;
   grid-template-columns: repeat(3, 3.5px);
@@ -443,7 +443,7 @@ body {
   border-radius: 50%;
   background: currentColor;
   opacity: 0.25;
-  animation: kettu-dot 1.2s ease-in-out infinite;
+  animation: yuyu-dot 1.2s ease-in-out infinite;
 }
 
 .turn-dots i:nth-child(1) { animation-delay: 0ms; }
@@ -456,7 +456,7 @@ body {
 .turn-dots i:nth-child(4) { animation-delay: 630ms; }
 .turn-dots i:nth-child(5) { animation-delay: 720ms; }
 
-@keyframes kettu-dot {
+@keyframes yuyu-dot {
   0%, 100% { opacity: 0.24; transform: scale(0.88); }
   45% { opacity: 1; transform: scale(1.06); }
 }

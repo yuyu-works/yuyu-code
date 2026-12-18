@@ -29,7 +29,7 @@ const copy = isZh
       errProtectedPage: '浏览器内部页面无法共享。',
       errTabGone: '该标签页已关闭，无法共享。',
       errShareFailed: '共享失败，请确认 Kettu 桌面端已更新并重试。',
-      kettuGroupLabel: 'Kettu 橙色标签组',
+      yuyuGroupLabel: 'Kettu 橙色标签组',
       activeTabs: (n: number) => `${n} 个标签活跃`,
       agentOperating: (agent: string) => `${agent} 正在操作此标签`,
       lockedHint: '操作期间页面输入已锁定，点击「接管控制」可暂停智能体并接手',
@@ -44,7 +44,7 @@ const copy = isZh
       offlineTitle: '未检测到运行中的 Kettu 桌面端',
       offlineSub: '启动 Kettu 后扩展会通过本机 Native Messaging 自动重连，不会上传任何浏览数据。',
       openDesktop: '打开 Kettu 桌面应用',
-      openKettu: '打开 Kettu',
+      openYuyu: '打开 Kettu',
       viewSession: '查看对话',
       retry: '重试连接',
       renameTitle: '重命名 Profile',
@@ -68,7 +68,7 @@ const copy = isZh
       errProtectedPage: 'Browser internal pages cannot be shared.',
       errTabGone: 'That tab is no longer open.',
       errShareFailed: 'Could not share this tab. Please make sure Kettu desktop is up to date.',
-      kettuGroupLabel: 'Kettu orange tab group',
+      yuyuGroupLabel: 'Kettu orange tab group',
       activeTabs: (n: number) => `${n} active ${n === 1 ? 'tab' : 'tabs'}`,
       agentOperating: (agent: string) => `${agent} is using this tab`,
       lockedHint: 'Page input is locked while active. Click Take over to pause and take control.',
@@ -83,7 +83,7 @@ const copy = isZh
       offlineTitle: 'Kettu desktop is not running',
       offlineSub: 'Start Kettu desktop and this extension reconnects automatically over local Native Messaging.',
       openDesktop: 'Open Kettu Desktop',
-      openKettu: 'Open Kettu',
+      openYuyu: 'Open Kettu',
       viewSession: 'View chat',
       retry: 'Retry',
       renameTitle: 'Rename profile',
@@ -295,7 +295,7 @@ function render(snap: PopupSnapshot): void {
       snap.desktop.ownedTabIds.includes(tabId) ||
       snap.desktop.sharedTabIds.includes(tabId))
 
-  // State 4: Disconnected / Kettu desktop not running.
+  // State 4: Disconnected / Yuyu Code desktop not running.
   if (!snap.connected) {
     root.append(
       renderHead(
@@ -430,7 +430,7 @@ function render(snap: PopupSnapshot): void {
       body,
       renderFoot(
         snap,
-        copy.openKettu,
+        copy.openYuyu,
         () => void send({ type: 'popup:focusKettu' }),
         snap.desktop.sessionTitle ? `${snap.profileName} · ${snap.desktop.sessionTitle}` : undefined,
       ),
@@ -534,7 +534,7 @@ function render(snap: PopupSnapshot): void {
     'span',
     { className: 'row-flex' },
     el('span', { className: 'k-dot k-dot--fox' }),
-    el('span', { text: copy.kettuGroupLabel }),
+    el('span', { text: copy.yuyuGroupLabel }),
   )
   groupLeft.style.gap = '6px'
   groupLeft.style.color = 'var(--muted)'
@@ -543,7 +543,7 @@ function render(snap: PopupSnapshot): void {
   groupRow.append(groupLeft, groupRight)
 
   body.append(groupRow)
-  root.append(body, renderFoot(snap, copy.openKettu, () => void send({ type: 'popup:focusKettu' })))
+  root.append(body, renderFoot(snap, copy.openYuyu, () => void send({ type: 'popup:focusKettu' })))
 }
 
 function applySnapshot(snap: PopupSnapshot): void {
