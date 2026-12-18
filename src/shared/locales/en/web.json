@@ -121,6 +121,10 @@
       "title": "Open project",
       "description": "Type the path of a folder on {{host}}."
     },
+    "folder": {
+      "title": "Choose folder",
+      "description": "Type the path of a folder on {{host}}."
+    },
     "agentFolder": {
       "title": "Choose agent folder",
       "description": "Type the path of the agent's configuration folder on {{host}}."

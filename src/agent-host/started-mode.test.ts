@@ -7,6 +7,7 @@ import {
   inheritedMode,
   isSafeUnrankedMode,
   isUnrankedFullAccessMode,
+  localizeModeChoices,
   modeLabel,
   modeRank,
   normalizeModeAlias,
@@ -22,6 +23,8 @@ import {
   type RankedHarness,
   type StartedScope,
 } from './started-mode'
+import type { ConfigOption } from '@shared/thread'
+import { setLocale } from './i18n'
 
 // The mode a started session gets when the starter asks for none:
 // - In cross-scope (the default), its agent's start mode or own value, held to the ceiling.
@@ -444,5 +447,30 @@ describe('the mode of a started session', () => {
     expect(safeUnrankedModeFrom(['act', 'plan'])).toBe('plan')
     expect(safeUnrankedModeFrom(['build', 'plan'])).toBe('plan')
     expect(safeUnrankedModeFrom(['yolo', 'act'])).toBeNull()
+  })
+})
+
+describe('localizeModeChoices', () => {
+  it('words cached mode names in the language the user reads now', () => {
+    const cached: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Ask before edits' },
+        { value: 'someNewMode', name: 'Some new mode' },
+      ],
+    }
+
+    setLocale('zh-CN')
+    try {
+      const [mode] = localizeModeChoices('claude-code', [cached])
+      expect(mode?.choices?.map((choice) => choice.name)).toEqual(['编辑前询问', 'Some new mode'])
+      expect(localizeModeChoices('opencode', [cached])).toEqual([cached])
+    } finally {
+      setLocale('en')
+    }
   })
 })

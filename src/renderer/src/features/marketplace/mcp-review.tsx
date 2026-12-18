@@ -50,6 +50,8 @@ export function McpFileErrors({ errors }: { errors: McpDiscovery['errors'] }) {
   ))
 }
 
+type NameProblem = 'format' | 'taken'
+
 interface ChoiceRow extends McpImportChoice {
   checked: boolean
   copy: boolean
@@ -73,6 +75,7 @@ function ReviewRow({
   addCopy,
   blockedSources,
   add,
+  nameProblem,
 }: {
   row: McpDiscoveryRow
   choice: ChoiceRow
@@ -80,6 +83,7 @@ function ReviewRow({
   addCopy?: () => void
   blockedSources: string[]
   add: boolean
+  nameProblem: NameProblem | null
 }) {
   const { t } = useTranslation('marketplace')
   const agentName = useAgentName()
@@ -153,15 +157,26 @@ function ReviewRow({
           project={chosen?.project ?? row.sources[0]?.project}
         />
       )}
-      {(add || row.nameConflict || choice.copy || (chosen && chosen.name !== row.name)) && (
+      {(add ||
+        nameProblem ||
+        row.nameConflict ||
+        choice.copy ||
+        (chosen && chosen.name !== row.name)) && (
         <TextField
           size="sm"
           label={t(add ? 'mcp.name' : 'mcp.importAs')}
           value={choice.name}
           onChange={(event) => change({ name: event.target.value })}
+          error={
+            nameProblem === 'format'
+              ? t('mcp.nameRule')
+              : nameProblem === 'taken'
+                ? t('mcp.renameConflict')
+                : undefined
+          }
         />
       )}
-      {row.nameConflict && !add && !choice.copy && (
+      {row.nameConflict && !add && !choice.copy && !nameProblem && (
         <p className="k-mcp-warning">{t('mcp.renameConflict')}</p>
       )}
       <details className="k-mcp-agent-picker">
@@ -206,13 +221,13 @@ function ReviewChoices({
   const kept = scope.useSettingsStore((s) => s.settings.marketplace.mcp)
   const names = new Set(kept.map(({ name }) => name))
   const selected = picks.filter(({ checked }) => add || checked)
-  const valid =
-    selected.length > 0 &&
-    selected.every(({ name }) => {
-      const ok = MARKET_NAME.test(name) && name !== 'kettu' && !names.has(name)
-      names.add(name)
-      return ok
-    })
+  const nameProblems = new Map<ChoiceRow, NameProblem>()
+  for (const pick of selected) {
+    if (!MARKET_NAME.test(pick.name)) nameProblems.set(pick, 'format')
+    else if (pick.name === 'kettu' || names.has(pick.name)) nameProblems.set(pick, 'taken')
+    names.add(pick.name)
+  }
+  const valid = selected.length > 0 && nameProblems.size === 0
   const change = (index: number, patch: Partial<ChoiceRow>) => {
     setPicks((current) => current.map((pick, i) => (i === index ? { ...pick, ...patch } : pick)))
   }
@@ -253,6 +268,7 @@ function ReviewChoices({
               row={row}
               choice={choice}
               add={add}
+              nameProblem={nameProblems.get(choice) ?? null}
               change={(patch) => change(i, patch)}
               blockedSources={copies
                 .filter((other) => other !== choice)

@@ -442,7 +442,7 @@ fun MarketYouScreen(
     if (showEditProfileSheet && account != null) {
         EditPublisherHandleSheet(
             host = host,
-            initialHandle = handle ?: suggestDefaultHandle(account),
+            initialHandle = handle.orEmpty(),
             email = account.email,
             onSaved = {
                 showEditProfileSheet = false

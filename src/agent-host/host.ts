@@ -192,7 +192,13 @@ import { shouldSuppressBotWorkAttention } from './attention'
 import { formatHistoryTurn } from './carried-context'
 import { SessionDispatcher } from './session-dispatcher'
 import { toolAgentStatus } from './session-tools'
-import { FULL_ACCESS_RANK, isRanked, unrankedModeAllowed, type ModeRank } from './started-mode'
+import {
+  FULL_ACCESS_RANK,
+  isRanked,
+  localizeModeChoices,
+  unrankedModeAllowed,
+  type ModeRank,
+} from './started-mode'
 import { workflowPermissionRank } from '@shared/permission-modes'
 import {
   offered,
@@ -5291,6 +5297,9 @@ export class AgentHost {
     if (setLocale(next.locale)) {
       this.broadcast({ type: 'environment.changed', info: this.env.info() })
       this.sessions.localeChanged()
+      for (const entry of this.agentOptions.list()) {
+        this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
+      }
       this.pluginEvent('app.locale', { locale: next.locale })
       this.pushPluginState()
     }
@@ -7323,10 +7332,11 @@ export class AgentHost {
     return request
   }
 
-  /** The options as New session takes them, with the start mode the settings name for the agent. */
+  /** Cached options as a window reads them: with the start mode, worded in the current language. */
   private withStartMode(options: AgentOptions): AgentOptions {
+    const config = localizeModeChoices(harnessOf(options.agentId), options.config)
     const startMode = startModeIn(this.settings, options.agentId)
-    return startMode === undefined ? options : { ...options, startMode }
+    return { ...options, config, ...(startMode === undefined ? {} : { startMode }) }
   }
 
   /**

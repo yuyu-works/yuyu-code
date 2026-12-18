@@ -589,6 +589,7 @@ const api: YuyuApi = {
   },
   dialogs: {
     openProject: () => invoke('dialog:open-project'),
+    chooseFolder: () => invoke('dialog:choose-folder'),
     chooseScratchRoot: (defaultPath = null) => invoke('dialog:choose-scratch-root', defaultPath),
     chooseRepository: (defaultPath = null) => invoke('dialog:choose-repository', defaultPath),
     chooseAgentBinary: (harnessId) => invoke('dialog:choose-agent-binary', harnessId),
