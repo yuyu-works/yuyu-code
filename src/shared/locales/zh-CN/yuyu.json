@@ -8,7 +8,48 @@
       "description": "关掉后，添加服务商时不再列出赞助的服务商；已经添加的不受影响。",
       "keywords": "赞助 赞助商 合作伙伴 推广 广告 隐藏 预设 服务商 模型 API 鱼鱼 sponsored partner",
       "linkHidden": "赞助的服务商已在「设置 › 模型 API」里关闭，打开「显示赞助的服务商」后即可添加。"
-    }
+    },
+    "readyFor": "已添加，{{agents}} 可以直接用了。"
+  },
+  "turnFailure": {
+    "balance": {
+      "title": "{{provider}} 余额不足",
+      "next": "充值后点「重试」。"
+    },
+    "quota": {
+      "title": "这个密钥的额度用完了",
+      "next": "到 {{provider}} 调高密钥额度，或在「设置 › 模型 API」里换一个密钥，再点「重试」。"
+    },
+    "key": {
+      "title": "{{provider}} 不认这个密钥",
+      "next": "密钥可能填错了，或者已停用、过期。在「设置 › 模型 API › {{provider}}」里更换后点「重试」。"
+    },
+    "denied": {
+      "title": "这个密钥不能用 {{model}}",
+      "next": "换一个型号，或到 {{provider}} 给密钥开通这个型号，再点「重试」。"
+    },
+    "missing": {
+      "title": "{{provider}} 上没有 {{model}}",
+      "next": "型号可能已下架，换一个型号再试。"
+    },
+    "noRoute": {
+      "title": "{{model}} 暂时没有可用的线路",
+      "next": "过一会儿点「重试」，或者换一个型号。"
+    },
+    "rateLimited": {
+      "title": "请求太频繁，{{provider}} 让稍等",
+      "next": "等一会儿点「重试」，或者换一个型号。"
+    },
+    "offline": {
+      "title": "连不上 {{provider}}",
+      "next": "检查网络或代理后点「重试」。",
+      "route": "也可以在「设置 › 模型 API › {{provider}}」里换一条线路。"
+    },
+    "server": {
+      "title": "{{provider}} 出错了",
+      "next": "多半是暂时的，过一会儿点「重试」，或者换一个型号。"
+    },
+    "openSettings": "服务商设置"
   },
   "pair": {
     "ask": {
