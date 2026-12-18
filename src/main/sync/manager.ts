@@ -31,6 +31,7 @@ import {
   type SyncStatusSummary,
   type SyncStorageBackend,
 } from '@shared/config-sync'
+import { isSameProviderChoice } from '@shared/yuyu/provider-choices'
 import { readJsonFile } from '../json-file'
 import {
   isUntouchedItem,
@@ -341,6 +342,8 @@ interface LocalRead {
   /** Client preferences as last synced, which stand in for those unset or held here. */
   knownPrefs: Readonly<Record<string, unknown>>
   originals: LocalOriginals
+  /** The models of each provider that the user edited here, by the provider's item. */
+  editedModels: ReadonlyMap<string, ReadonlySet<string>>
   gaps: SyncGaps
   ranges: SyncRanges
   gapScopes: SyncUnavailableScope[]
@@ -1982,6 +1985,12 @@ export class ConfigSyncManager {
       unset,
       knownPrefs,
       originals: localOriginals(raw),
+      editedModels: new Map(
+        (raw.optional?.modelProviders ?? []).map(({ id, models }) => [
+          `model-provider:${id}`,
+          new Set(models.filter(({ userModified }) => userModified).map((model) => model.id)),
+        ]),
+      ),
       gaps,
       ranges: new SyncRanges(exported.readRanges),
       gapScopes,
@@ -2356,7 +2365,10 @@ export class ConfigSyncManager {
     if (side && !existing && isUntouchedItem(domain, itemId, value)) {
       side.baseChecksum = remoteRecord.checksum
     }
-    const merged = mergeCollectionItem(side, remoteRecord, { now })
+    let merged = mergeCollectionItem(side, remoteRecord, { now })
+    if (merged.conflict && this.isFilledInOnly(local, itemId, side?.value, value)) {
+      merged = mergeCollectionItem(null, remoteRecord, { now })
+    }
     if (merged.conflict) {
       state.conflicts.push(merged.conflict)
       round.conflicts.push(merged.conflict)
@@ -2990,6 +3002,8 @@ export class ConfigSyncManager {
     const was = checksumOf(exportedItem(first.exported, domain, itemId))
     const now = checksumOf(current)
     if (now === was) return true
+    const known = exportedItem(first.exported, domain, itemId)
+    if (this.isFilledInOnly(before, itemId, current, known)) return true
 
     const remote = entry.record
     if (now === remote.checksum) {
@@ -3137,7 +3151,7 @@ export class ConfigSyncManager {
       for (const [itemId, value] of Object.entries(local.exported[domain])) {
         if (!this.isItemEnabled(domain, itemId, value) || local.gaps.has(domain, itemId)) continue
         seen.add(itemId)
-        this.reconcileItem(round, domain, itemId, value, includeUnknown)
+        this.reconcileItem(round, local, domain, itemId, value, includeUnknown)
       }
       for (const [key, entry] of Object.entries(state.items)) {
         const { itemId } = entry.record
@@ -3348,8 +3362,51 @@ export class ConfigSyncManager {
     return true
   }
 
+  /** Whether a provider here differs from `other` only in what the app filled in, not its user. */
+  private isFilledInOnly(
+    local: LocalRead,
+    itemId: string,
+    value: unknown,
+    other: unknown,
+  ): boolean {
+    return isSameProviderChoice(value, other, local.editedModels.get(itemId) ?? new Set())
+  }
+
+  /**
+   * Ends a conflict over a provider that its user never changed, as 0.2.1 kept them, with the
+   * cloud's copy. Returns whether the item is still in conflict.
+   */
+  private isStillInConflict(
+    round: SyncRound,
+    local: LocalRead,
+    domain: CollectionDomain,
+    itemId: string,
+    value: unknown,
+  ): boolean {
+    const { state } = round
+    const entry = state.items[itemKey(domain, itemId)]
+    const conflict = this.latestUnresolvedConflict(domain, itemId, state)
+    if (!conflict) return entry?.conflictHold === true
+    if (!entry || !this.isFilledInOnly(local, itemId, value, conflict.remoteValue)) return true
+    for (const open of state.conflicts) {
+      if (open.domain === domain && open.itemId === itemId) open.resolved = true
+    }
+    delete entry.conflictHold
+    entry.record = createActiveRecord({
+      domain,
+      itemId,
+      value: conflict.remoteValue,
+      lamport: entry.record.lamport,
+      updatedAt: conflict.remoteUpdatedAt,
+      deviceId: conflict.remoteDeviceId || 'remote',
+      baseChecksum: conflict.remoteChecksum,
+    })
+    return false
+  }
+
   private reconcileItem(
     round: SyncRound,
+    local: LocalRead,
     domain: CollectionDomain,
     itemId: string,
     value: unknown,
@@ -3357,9 +3414,13 @@ export class ConfigSyncManager {
   ): void {
     const { state, now } = round
     const key = itemKey(domain, itemId)
+    if (this.isStillInConflict(round, local, domain, itemId, value)) return
     const existing = state.items[key]
-    if (existing?.conflictHold || this.hasUnresolvedConflict(domain, itemId, state)) return
-    const checksum = computeSyncChecksum(value)
+    // What the app filled in is no change of its user's, so it neither uploads nor conflicts.
+    const checksum =
+      existing && this.isFilledInOnly(local, itemId, value, existing.record.value)
+        ? existing.record.checksum
+        : computeSyncChecksum(value)
     const activeRecord = (baseChecksum: string | null): CollectionItemRecord => {
       state.lamport += 1
       return createActiveRecord({
