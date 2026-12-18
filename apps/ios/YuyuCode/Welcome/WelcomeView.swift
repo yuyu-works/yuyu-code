@@ -12,7 +12,7 @@ enum OnboardingStep: String {
     case .welcome: 540
     case .choose: 250
     case .computers: 180
-    case .signIn: 450
+    case .signIn: 380
     case .deviceLimit: 300
     case .install: 290
     case .notifications: 200
@@ -28,9 +28,9 @@ enum OnboardingWay: String {
   case account, local
 }
 
-/// A first launch, as the desktop app's onboarding: the paper snow stage on top, the step under it
-/// and its buttons at the bottom. Steps change with the house blur-rise while the stage
-/// cross-fades. Leaving midway comes back to the same step.
+/// A first launch, as the desktop app's onboarding: the step's picture in a card of snow, centered
+/// with its words under the sky, and its buttons at the bottom. Steps change with the house
+/// blur-rise. Leaving midway comes back to the same step.
 struct WelcomeView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.webAuthenticationSession) private var webAuthenticationSession
@@ -54,14 +54,11 @@ struct WelcomeView: View {
       let stage = onboardingStageHeight(step.stage, in: proxy)
       ZStack(alignment: .top) {
         OnboardingInk.page
-        stageView
-          .frame(height: stage)
-          .frame(maxWidth: .infinity)
-          .clipped()
-          .id(step)
-          .transition(.opacity.animation(.easeInOut(duration: reduceMotion ? 0.25 : 0.4)))
+        OnboardingSky()
+          .frame(height: proxy.size.height * 0.62 + proxy.safeAreaInsets.top)
         content
-          .padding(.top, stage)
+          .environment(\.onboardingPicture, OnboardingPictureSlot(height: (stage * 0.66).rounded()) { stageView })
+          .padding(.top, proxy.safeAreaInsets.top + 54)
           .padding(.leading, proxy.safeAreaInsets.leading)
           .padding(.trailing, proxy.safeAreaInsets.trailing)
           .padding(.bottom, proxy.safeAreaInsets.bottom)
@@ -121,17 +118,18 @@ struct WelcomeView: View {
 
   // MARK: Steps
 
-  @ViewBuilder private var stageView: some View {
+  /// The step's picture on its patch of snow, in a card above the step's words.
+  private var stageView: AnyView {
     switch step {
-    case .welcome: OnboardingStage(design: 540) { WelcomePicture() }
-    case .choose: OnboardingStage(design: 250) { ChoosePicture() }
-    case .signIn: OnboardingStage(design: 450) { SignInPicture() }
-    case .deviceLimit: OnboardingStage(design: 300) { DevicesPicture() }
-    case .computers: OnboardingStage(design: 180) { ComputersPicture() }
-    case .install: OnboardingStage(design: 290) { DownloadPicture() }
-    case .notifications: OnboardingStage(design: 200, nearHill: false) { LockScreenPicture() }
-    case .localNetwork: OnboardingStage(design: 330) { NetworkPicture() }
-    case .scan: OnboardingStage(design: 320) { AddDevicePicture() }
+    case .welcome: AnyView(OnboardingStage(design: 540, headroom: 140) { WelcomePicture() })
+    case .choose: AnyView(OnboardingStage(design: 250, headroom: 80) { ChoosePicture() })
+    case .signIn: AnyView(OnboardingStage(design: 360) { SignInPicture() })
+    case .deviceLimit: AnyView(OnboardingStage(design: 210) { DevicesPicture() })
+    case .computers: AnyView(OnboardingStage(design: 180, headroom: 36) { ComputersPicture() })
+    case .install: AnyView(OnboardingStage(design: 260) { DownloadPicture() })
+    case .notifications: AnyView(OnboardingStage(design: 200, nearHill: false) { LockScreenPicture() })
+    case .localNetwork: AnyView(OnboardingStage(design: 330) { NetworkPicture() })
+    case .scan: AnyView(OnboardingStage(design: 210) { AddDevicePicture() })
     }
   }
 
