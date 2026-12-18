@@ -368,15 +368,15 @@ class ThreadStateTest {
             // 持续高频写入推迟静默防抖，但达到 maxWaitMillis 后立即允许落盘
             val threadFile = File(File(File(tempDir, DeviceCache.hashId("host-1")), "threads"), "${DeviceCache.hashId("s-stream")}.json")
             assertTrue(threadFile.isFile)
-            val mtimeBefore = threadFile.lastModified()
 
             clock.set(30_000L)
             cache.save(thread, hostId = "host-1", savedAtMillis = 30_000L)
             // 超过 maxWaitMillis 后再次写入，waitMs 被钳位为 0 立即写盘
             clock.set(30_500L)
             cache.save(thread, hostId = "host-1", savedAtMillis = 30_500L)
+            // The file takes its saved time only after it is in place, so any other time is not the end yet.
             val deadline = System.currentTimeMillis() + 2_000L
-            while (threadFile.lastModified() == mtimeBefore && System.currentTimeMillis() < deadline) {
+            while (threadFile.lastModified() != 30_500L && System.currentTimeMillis() < deadline) {
                 Thread.sleep(15L)
             }
             assertEquals(30_500L, threadFile.lastModified())
