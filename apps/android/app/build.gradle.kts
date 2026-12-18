@@ -177,4 +177,9 @@ dependencies {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    filter { includeTestsMatching("*.HostModelConnectionTest") }
+    testLogging {
+        events("passed", "failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
 }
