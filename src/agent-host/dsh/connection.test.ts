@@ -470,8 +470,16 @@ describe('dsh static model provider temporary --patch', () => {
     expect(yaml).not.toContain('sk-super-secret-value')
     expect(yaml).not.toContain('sk-header-secret')
     expect(yaml).not.toContain('acme')
-    expect(yaml).toContain('maxRetries: 5')
-    expect(yaml).toContain('maxDelayMs: 60000')
+    expect(yaml).toContain(
+      [
+        '        retryPolicy:',
+        '          mode: normal',
+        '          maxRetries: 5',
+        '          backoff:',
+        '            maxDelayMs: 60000',
+        '',
+      ].join('\n'),
+    )
     expect(yaml).toContain('apiKeyEnv: "KETTU_PROVIDER_SECRET_KEY"')
     expect(yaml).toContain('"Authorization": !!js process.env.KETTU_PROVIDER_SECRET_HEADER_0')
     expect(yaml).toContain('"X-Tenant": !!js process.env.KETTU_PROVIDER_SECRET_HEADER_1')
