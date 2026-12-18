@@ -279,5 +279,9 @@
       "corrupt": "收到的内容和原文件对不上。",
       "failed": "没有传完。"
     }
+  },
+  "steps": {
+    "approval": "等你授权",
+    "question": "等你回答"
   }
 }

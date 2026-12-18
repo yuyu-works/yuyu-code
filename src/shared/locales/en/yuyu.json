@@ -279,5 +279,9 @@
       "corrupt": "What arrived does not match the original file.",
       "failed": "The transfer did not finish."
     }
+  },
+  "steps": {
+    "approval": "Needs approval",
+    "question": "Needs an answer"
   }
 }
