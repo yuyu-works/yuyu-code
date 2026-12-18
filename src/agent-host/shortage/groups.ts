@@ -131,7 +131,7 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
 
   const ours = (group: ProcessGroup | null): boolean =>
     group !== null &&
-    (group.kind === 'self' ||
+    (group.key === 'self' ||
       group.agent !== undefined ||
       (group.kind === 'command' && group.stop === 'now') ||
       (group.kind === 'shell' && group.roots.some((row) => ours(place(parentOf(row))))))
@@ -148,8 +148,12 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
   const root = (row: UsageRow): ProcessGroup => {
     const bundle = platform === 'darwin' ? bundleOf(row.exe) : null
     const name = bundle !== null ? path.posix.basename(bundle, '.app') : row.label
-    // Another copy of this app may hold sessions of its own, so it is no app to quit from here.
-    if ((bundle !== null && bundle === appBundle) || name === context.appName) return selfGroup()
+    if (bundle !== null && bundle === appBundle) return selfGroup()
+    // Another copy of this app may hold sessions of its own, so it is no app to quit from here, and
+    // what it runs is not this one's to stop without asking.
+    if (name === context.appName) {
+      return start(`copy:${bundle ?? row.exe}`, () => ({ kind: 'self', name, stop: null }))
+    }
     const device = simulatorOf(row)
     if (device !== null) {
       return start(`simulator:${device}`, () => ({
@@ -239,7 +243,7 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
     if (owner) {
       const bundle = bundleOf(row.exe)
       if (row.system || (bundle !== null && bundle === owner.bundle)) return owner
-      if (bundle === null) return command(row, owner.kind === 'self')
+      if (bundle === null) return command(row, owner.key === 'self')
     }
     return root(row)
   }
