@@ -242,7 +242,7 @@ function ShortageRow({
       process.kind === 'app' ? t('shortage.quitAsk', { name }) : t('shortage.stopAsk', { name })
     const note =
       process.kind === 'app'
-        ? t('shortage.quitNote')
+        ? t(process.terminals ? 'shortage.quitTerminals' : 'shortage.quitNote')
         : process.kind === 'simulator'
           ? t('shortage.simulatorNote')
           : t('shortage.stopNote')
@@ -353,7 +353,8 @@ function nameOf({ kind, name }: ShortageProcess, t: TFunction<'yuyu'>): string {
 }
 
 /** Whose it is, and what stopping it does, or why it cannot be stopped here. */
-function detail({ kind, stop, session, count }: ShortageProcess, t: Translate): string {
+function detail(process: ShortageProcess, t: Translate): string {
+  const { kind, stop, session, count } = process
   const parts: string[] = []
   if (session) {
     const title = session.title ?? t('shortage.untitled')
@@ -366,7 +367,7 @@ function detail({ kind, stop, session, count }: ShortageProcess, t: Translate): 
   if (kind === 'self' || kind === 'system' || kind === 'shell') {
     parts.push(t(`shortage.kept.${kind}`))
   } else if (!stop) {
-    parts.push(t('shortage.kept.holds'))
+    parts.push(t(process.holdsHost ? 'shortage.kept.holds' : 'shortage.kept.elsewhere'))
   } else if (kind === 'agent') {
     parts.push(session?.busy ? t('shortage.agentBusy') : t('shortage.agentIdle'))
   } else if (kind === 'command') {

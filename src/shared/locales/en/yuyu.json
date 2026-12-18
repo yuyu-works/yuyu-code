@@ -321,13 +321,15 @@
       "self": "In use, cannot be stopped",
       "system": "Part of the system, cannot be stopped",
       "shell": "A terminal’s shell, cannot be stopped",
-      "holds": "Yuyu Code runs inside it, cannot be stopped"
+      "holds": "Yuyu Code runs inside it, cannot be stopped",
+      "elsewhere": "Not from here. Quit it where it runs"
     },
     "stop": "Stop",
     "quit": "Quit",
     "stopping": "Stopping…",
     "quitAsk": "Quit {{name}}?",
-    "quitNote": "It is not forced, and asks you first about unsaved work.",
+    "quitNote": "It quits as it would from its own menu, so it may first ask about unsaved work.",
+    "quitTerminals": "Its open terminals close with it. Make sure nothing there still runs.",
     "stopAsk": "Stop {{name}}?",
     "stopNote": "Yuyu Code did not start it. Make sure nothing else needs it.",
     "outcome": {

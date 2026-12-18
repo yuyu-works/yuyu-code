@@ -4,7 +4,13 @@
 import { harnessOf } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import type { AgentId, ConfigOption } from '@shared/thread'
-import type { AgentTransport, DriverContext, HostedDriver, ProcessDriver } from '../driver'
+import type {
+  AgentTransport,
+  DriverContext,
+  HostedDriver,
+  ProcessDriver,
+  ServedSessions,
+} from '../driver'
 import { deleteEnv, type Env } from '../find-command'
 import { FolderConnections } from '../folder-connections'
 import { DualAcpConnection } from './negotiate'
@@ -63,7 +69,13 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
     const off = context.folderConfigOff ?? {}
     const offArgs = context.folderConfigOffArgs ?? []
     const platform: Platform = context.platform ?? (process.platform as Platform)
-    const start = (env: Env, cwd?: string, signal?: AbortSignal, extraArgs?: readonly string[]) => {
+    const start = (
+      env: Env,
+      cwd?: string,
+      signal?: AbortSignal,
+      extraArgs?: readonly string[],
+      serves: ServedSessions = 'all', // yuyu: for the shortage notice
+    ) => {
       const startedAt = Date.now()
       const args = extraArgs?.length ? [...context.spec.args, ...extraArgs] : context.spec.args
       const launchEnv = context.spec.env ? mergeEnv(env, context.spec.env, platform) : env
@@ -73,7 +85,7 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
         ...(cwd ? { cwd } : {}),
         env: launchEnv,
         ...(signal ? { signal } : {}),
-        serves: cwd ? 'folder' : 'all',
+        serves,
       })
       return connect(
         { kind: 'stdio', stdin: child.stdin!, stdout: child.stdout! },
@@ -84,7 +96,7 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
         },
       )
     }
-    return new FolderConnections({
+    const folders: FolderConnections<ReturnType<typeof start>> = new FolderConnections({
       make: (held) =>
         held
           ? start(mergeEnv(context.env, off, platform), undefined, undefined, offArgs)
@@ -92,8 +104,13 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
       makeForProvider: (held, providerEnv, cwd, signal, providerArgs) => {
         const base = held ? mergeEnv(context.env, off, platform) : context.env
         const args = held ? [...offArgs, ...(providerArgs ?? [])] : providerArgs
-        return start(mergeEnv(base, providerEnv, platform), cwd, signal, args)
+        const env = mergeEnv(base, providerEnv, platform)
+        const own: ReturnType<typeof start> = start(env, cwd, signal, args, () =>
+          folders.sessionOn(own),
+        )
+        return own
       },
     })
+    return folders
   },
 }

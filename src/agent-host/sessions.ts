@@ -45359,13 +45359,7 @@ export class SessionManager {
     agentId: AgentId,
     served: Served,
   ): { id: string; title: string | null; busy: boolean }[] {
-    const { platform } = this.deps
-    const folder = served.folder === undefined ? null : pathKey(served.folder, platform)
-    const runsThere = ({ record }: Live): boolean => {
-      if (served.sessions === 'all') return true
-      if (served.sessions === 'folder') return pathKey(workDir(record), platform) === folder
-      return record.acpSessionId === served.sessions()
-    }
+    const only = served.sessions === 'all' ? null : served.sessions()
     return [...this.live.values()]
       .filter(
         (live) =>
@@ -45373,7 +45367,7 @@ export class SessionManager {
           live.saved &&
           live.record.origin !== 'subagent' &&
           (live.connectionAgentId ?? live.record.agentId) === agentId &&
-          runsThere(live),
+          (only === null || live.record.acpSessionId === only),
       )
       .map((live) => ({
         id: live.id,
