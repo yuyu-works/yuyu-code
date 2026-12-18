@@ -41,6 +41,10 @@ const MAX_HELD_UPLOADS = 64
 const MAX_STARTS_OVER = 3
 /** An archive is made as it is sent and cannot go on midway, so only a young one changes routes. */
 const ARCHIVE_MOVABLE_BYTES = 8 * 1024 * 1024
+/** How long a transfer's speed is measured before its window is judged again. */
+const WINDOW_LOOK_MS = 250
+/** What a transfer may have on its way is at most this long a stretch of it. */
+const WINDOW_MS = 500
 /** The end the host takes for the user's, after which it keeps nothing. */
 const CANCELLED: PortError = { code: 'unavailable', message: 'Cancelled by user' }
 const textEncoder = new TextEncoder()
@@ -586,6 +590,7 @@ export class HostFileTransferService {
     let aborted = false
     let cancelled = false
     let writeChain: Promise<void> = Promise.resolve()
+    const window = new WideningWindow(stream)
     resume?.stopBy(() => {
       aborted = true
       void stream.cancel({ code: 'unavailable', message: 'Goes on over another connection' })
@@ -625,6 +630,7 @@ export class HostFileTransferService {
               writeError = err instanceof Error ? err : new Error(String(err))
             } finally {
               stream.consume(chunk.byteLength)
+              window.moved(chunk.byteLength)
             }
           })
         })
@@ -796,6 +802,29 @@ export class HostFileTransferService {
   }
 }
 
+/**
+ * Widens what a transfer may have on its way while that is worth less than `WINDOW_MS` of it,
+ * since a distant route is idle between one window and the next. A slow route keeps its window, so
+ * nothing else that shares it waits behind a longer queue.
+ */
+class WideningWindow {
+  private since = performance.now()
+  private bytes = 0
+
+  constructor(private readonly stream: MuxStream) {}
+
+  /** `bytes` arrived and were consumed. */
+  moved(bytes: number): void {
+    this.bytes += bytes
+    const now = performance.now()
+    const took = now - this.since
+    if (took < WINDOW_LOOK_MS) return
+    this.stream.widenWindow?.((this.bytes * WINDOW_MS) / took)
+    this.since = now
+    this.bytes = 0
+  }
+}
+
 /** Writes all of `data` at `position`. */
 async function writeAll(handle: FileHandle, data: Uint8Array, position: number): Promise<void> {
   let written = 0
@@ -918,6 +947,7 @@ async function readFirstFrameAndRemainder<T>(
     let failed = false
     let headerBuf = new Uint8Array(0)
     let chain: Promise<void> = Promise.resolve()
+    const window = new WideningWindow(stream)
 
     const fail = (err: Error): void => {
       if (failed) return
@@ -969,6 +999,7 @@ async function readFirstFrameAndRemainder<T>(
           fail(err instanceof Error ? err : new Error(String(err)))
         } finally {
           stream.consume(chunk.byteLength)
+          window.moved(chunk.byteLength)
         }
       })
     })
