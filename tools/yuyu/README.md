@@ -144,7 +144,19 @@ maintainer approves. One Mac keeps them too and can do the same by hand, as step
    gh run list --workflow release.yml --limit 1 --json databaseId,headSha,conclusion
    ```
 
-2. Sign it, on GitHub or by hand.
+2. Sign it, on GitHub or by hand. The notes are in English, with the Chinese ones in a block of
+   their own after them. Without it the app shows English to everyone, so both ways refuse them. What
+   is signed cannot be changed later, so check them first with
+   `node tools/yuyu/release-notes.mjs notes.md`:
+
+   ```markdown
+   <details>
+   <summary>中文</summary>
+
+   - 中文说明
+
+   </details>
+   ```
 
    **On GitHub:** start the Sign release workflow on `main`, with the notes as Markdown. Apple's and
    Android's are signed right away. Approve the run once, after what they signed is checked and

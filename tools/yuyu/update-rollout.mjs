@@ -24,11 +24,10 @@
 
 import { createPrivateKey, sign } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
-import { registerHooks, stripTypeScriptTypes } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
+import { appCode } from './app-code.mjs'
 
-const ROOT = new URL('../../', import.meta.url)
 const FEEDS = ['latest-mac.yml', 'latest.yml', 'latest-linux.yml', 'latest-linux-arm64.yml']
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const MAX_BLOCKED = 32
@@ -52,31 +51,6 @@ const MAX_BLOCKED = 32
  * @typedef {{ client: Client, fetch: typeof fetch, now: () => number, key: string | undefined,
  *   say: (text: string) => void, write: (text: string) => void }} World
  */
-
-/** The app's code for this list, without a build: Node.js takes its types out. */
-async function loadClient() {
-  registerHooks({
-    resolve: (specifier, context, next) =>
-      next(
-        specifier.startsWith('@shared/')
-          ? new URL(`src/shared/${specifier.slice('@shared/'.length)}.ts`, ROOT).href
-          : specifier,
-        context,
-      ),
-    load(url, context, next) {
-      if (url.endsWith('.json'))
-        return next(url, { ...context, importAttributes: { type: 'json' } })
-      if (!url.endsWith('.ts')) return next(url, context)
-      const source = stripTypeScriptTypes(readFileSync(fileURLToPath(url), 'utf8'), {
-        mode: 'transform',
-      })
-      return { format: 'module', shortCircuit: true, source }
-    },
-  })
-  // Node.js warns that taking types out is experimental.
-  process.removeAllListeners('warning')
-  return /** @type {Client} */ (await import(new URL('src/main/update-sources.ts', ROOT).href))
-}
 
 // ---- The rollout ----
 
@@ -426,7 +400,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   const say = (/** @type {string} */ text) => process.stderr.write(`${text}\n`)
   try {
     await main(process.argv.slice(2), {
-      client: await loadClient(),
+      client: await appCode('src/main/update-sources.ts'),
       fetch,
       now: Date.now,
       key: process.env.SOURCES_KEY,
