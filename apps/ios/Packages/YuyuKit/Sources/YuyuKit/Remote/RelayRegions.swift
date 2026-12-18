@@ -133,6 +133,8 @@ public struct RelayEndpoint: Hashable, Sendable {
   public var token: String?
   /// A node someone shares, which starts a little after the others of its tier.
   public var isSponsor = false
+  /// The relay picked by hand: unless it is cooling down, it is tried before the rest of its tier.
+  public var isPicked = false
   public var penaltyMs: Int
   /// Priority tier index (`0` = highest priority) used by tiered staggered dialing.
   public var tier: Int?
