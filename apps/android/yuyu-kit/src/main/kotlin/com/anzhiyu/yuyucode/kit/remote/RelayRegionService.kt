@@ -1587,7 +1587,7 @@ class RelayRegionService(
             // Retain verified bare-IP SPKI-pinned official URLs advertised in hostRelay.urls
             // (which Relay.relays() drops because they are not trusted main-domain subdomains).
             if (hasRelayToken) {
-                for (rawUrl in hostRelay.officialUrls(main, isOfficial)) {
+                for (rawUrl in allowed(hostRelay.officialUrls(main, isOfficial))) {
                     val norm = Relay.origin(rawUrl) ?: rawUrl
                     if (norm == normalizedExcl || !cloudGroupPermitted(norm)) continue
                     if (Relay.isTrusted(norm, main)) continue
@@ -1760,7 +1760,7 @@ class RelayRegionService(
                 considerCloud(r.origin, r.pin, r.penaltyMs)
             }
             if (hasRelayToken) {
-                for (rawUrl in hostRelay.officialUrls(main, isOfficial)) {
+                for (rawUrl in allowed(hostRelay.officialUrls(main, isOfficial))) {
                     val norm = Relay.origin(rawUrl) ?: rawUrl
                     if (Relay.isTrusted(norm, main)) continue
                     val meta = regionMeta(norm)
@@ -2671,7 +2671,8 @@ class RelayRegionService(
                     val region = knownByOrigin[origin]?.second ?: list?.regionByOrigin(origin)
                     if (region != null) {
                         resolvedOrigins.add(origin)
-                        if (region.state == ListedRegion.State.ACTIVE && seen.add(region.origin)) {
+                        // As in seedHostRegions: a sponsor node comes only from the host's own list.
+                        if (!region.isSponsor && region.state == ListedRegion.State.ACTIVE && seen.add(region.origin)) {
                             val prevRtt = existing.firstOrNull { it.region.origin == region.origin }?.hostRtt
                             merged.add(HostLegRegion(region = region, hostRtt = prevRtt))
                         }
