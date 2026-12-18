@@ -5022,7 +5022,7 @@
       "testingBtn": "Testing…",
       "statusConnected": "Connected",
       "statusFailed": "Failed",
-      "summaryIdle": "Paste an API key to test automatically, or click Test",
+      "summaryIdle": "Click Test to check the connection",
       "summaryIdleLocal": "Click Test to check the local endpoint",
       "summaryTesting": "Testing {{count}} protocol endpoints…",
       "summaryAllConnected": "All {{count}} protocols connected",

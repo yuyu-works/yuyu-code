@@ -4939,7 +4939,7 @@
       "testingBtn": "测试中…",
       "statusConnected": "已连接",
       "statusFailed": "未通过",
-      "summaryIdle": "粘贴 API key 自动测试，或点「测试」",
+      "summaryIdle": "点「测试」检查连接",
       "summaryIdleLocal": "点「测试」检查本机接口",
       "summaryTesting": "正在探测 {{count}} 种接口…",
       "summaryAllConnected": "{{count}} 种接口都通",
