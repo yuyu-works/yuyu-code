@@ -46,7 +46,7 @@ const NOW = 1_800_000_000_000
 
 /** What both sources serve, by address. */
 let online: Map<string, Buffer>
-let latest: string
+let latest: Record<string, string>
 
 function publish(version: string, bases = [D, G]): void {
   for (const name of FEEDS) {
@@ -62,9 +62,9 @@ function publish(version: string, bases = [D, G]): void {
   }
 }
 
-function makeLatest(version: string): void {
-  latest = version
-  for (const base of [D, G]) {
+function makeLatest(version: string, bases = [D, G]): void {
+  for (const base of bases) {
+    latest[base] = version
     for (const name of FEEDS) {
       online.set(
         `${base}/latest/download/${name}`,
@@ -81,8 +81,10 @@ async function tool(line: string, key: string | undefined = pemOf(sourcesKey)): 
   await main(line.split(' '), {
     client,
     fetch: async (url) => {
-      if (`${url}` === `${D}/latest`) {
-        return new Response(null, { status: 302, headers: { location: `${D}/tag/v${latest}` } })
+      const base = [D, G].find((one) => `${url}` === `${one}/latest`)
+      if (base) {
+        const location = `${base}/tag/v${latest[base]}`
+        return new Response(null, { status: 302, headers: { location } })
       }
       const file = online.get(`${url}`)
       return file ? new Response(new Uint8Array(file)) : new Response(null, { status: 404 })
@@ -104,6 +106,12 @@ function signByHand(list: unknown, pair = sourcesKey): void {
     client.SOURCES_URL,
     Buffer.from(JSON.stringify({ payload: bytes.toString('base64url'), signature })),
   )
+}
+
+/** The serial the live list says it was made from, which only the service reads. */
+const madeFrom = (): unknown => {
+  const { payload } = JSON.parse(online.get(client.SOURCES_URL)!.toString()) as { payload: string }
+  return (JSON.parse(Buffer.from(payload, 'base64url').toString()) as { after: unknown }).after
 }
 
 const live = (): client.SourceList => {
@@ -175,6 +183,7 @@ const policy = (
 
 beforeEach(() => {
   online = new Map()
+  latest = {}
   for (const version of ['0.1.0', '0.2.0', '0.3.0', '0.4.0']) publish(version)
   makeLatest('0.2.0')
 })
@@ -276,8 +285,10 @@ describe('signing a list', () => {
     expect(nextSerial(NOW, NOW)).toBe(NOW + 1)
     await tool('stable 0.2.0 --from none')
     const first = live().serial
+    expect(madeFrom()).toBe(0)
     await tool('pause')
     expect(live().serial).toBe(first + 1)
+    expect(madeFrom()).toBe(first)
     await expect(tool('pause')).rejects.toThrow('changes nothing')
     await expect(tool('off --from none')).rejects.toThrow('is live')
   })
@@ -314,9 +325,51 @@ describe('what installed apps do', () => {
     expect(await install('0.1.0')()).toBe('0.3.0')
     await tool('stable 0.2.0 --from none')
     expect([await install('0.1.0')(), await install('0.2.0')(true)]).toEqual(['0.2.0', '0.2.0'])
+    // 0.3.0 is still the latest release, so ending the rollout would let it out again.
+    await expect(tool('off')).rejects.toThrow('off 0.3.0')
     makeLatest('0.4.0')
-    await tool('off')
+    await expect(tool('off 0.3.0')).rejects.toThrow('is 0.4.0, not 0.3.0')
+    expect(await tool('off 0.4.0')).toContain('everyone is offered the latest release, 0.4.0')
     expect(await install('0.2.0')()).toBe('0.4.0')
+  })
+
+  it.each([
+    ['stable 0.3.0 --percent 5', 'pause'],
+    ['stable 0.3.0 --percent 5', 'block 0.3.0'],
+    ['stable 0.3.0', 'pause'],
+    ['beta 0.3.0', 'pause beta'],
+    ['beta 0.3.0', 'block 0.3.0'],
+  ])('are not given a version that was stopped, with %s and %s, by off', async (offer, stop) => {
+    await tool('stable 0.2.0 --from none')
+    makeLatest('0.3.0')
+    await tool(offer)
+    await tool(stop)
+    const app = install('0.2.0')
+    for (const off of ['off', 'off 0.3.0']) {
+      await expect(tool(off)).rejects.toThrow('0.3.0 is stopped')
+    }
+    // Either source is enough to let it out.
+    makeLatest('0.4.0', [G])
+    await expect(tool('off 0.4.0')).rejects.toThrow('0.3.0 is stopped')
+    expect(await app()).toBe('0.2.0')
+    makeLatest('0.4.0')
+    await tool('stable 0.4.0')
+    await tool('off')
+    expect(await app()).toBe('0.4.0')
+  })
+
+  it('are all given a version by off once everyone is offered it, or when it is named', async () => {
+    await tool('stable 0.2.0 --from none')
+    makeLatest('0.3.0')
+    await tool('stable 0.3.0 --percent 20')
+    await expect(tool('off')).rejects.toThrow('not everyone was offered it yet')
+    const some = online.get(client.SOURCES_URL)!
+    await tool('off 0.3.0')
+    expect(live().channels).toBeUndefined()
+    online.set(client.SOURCES_URL, some)
+    await tool('percent 100')
+    await tool('off')
+    expect(live().channels).toBeUndefined()
   })
 })
 
@@ -386,6 +439,12 @@ describe('a list gone wrong', () => {
   it('that was forgotten at a release holds people back, which show tells', async () => {
     await tool('stable 0.2.0 --from none')
     await expect(tool('show')).resolves.toContain('0.2.0, 100%')
+    await tool('pause')
+    await expect(tool('show')).resolves.toContain('Stable is paused')
+    await tool('resume')
+    await tool('percent 20')
+    await expect(tool('show')).resolves.toContain('20% are')
+    await tool('percent 100')
     const app = install('0.1.0')
     makeLatest('0.3.0')
     expect(await app()).toBe('0.2.0')

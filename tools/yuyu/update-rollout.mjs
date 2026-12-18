@@ -13,7 +13,8 @@
 //   beta <version>                         offer it on the beta channel
 //   pause [stable|beta], resume [stable|beta]
 //   block <version>, unblock <version>
-//   off                                    end the rollout: the app takes the latest release again
+//   off [version]                          end the rollout: the app takes the latest release again,
+//                                          named where not everyone was offered it yet
 //
 // It starts from the list that is live, or from a file named with --from. `--from none` starts one
 // where none is live, or where the app would refuse the one that is.
@@ -37,7 +38,7 @@ const MAX_BLOCKED = 32
  *   paused: boolean }} Stable
  * @typedef {{ stable: Stable, beta: { version: string | null, paused: boolean },
  *   blockedVersions: string[] }} Rollout
- * @typedef {{ serial: number, sources: { id: string, url: string }[],
+ * @typedef {{ serial: number, after?: number, sources: { id: string, url: string }[],
  *   connectTimeoutSeconds: number, stallSeconds: number, channels?: Rollout }} List
  * @typedef {{ ok: true, list: List } | { ok: false, reason: string }} Parsed
  * @typedef {{
@@ -77,6 +78,44 @@ const offered = (rollout) =>
     (version) => typeof version === 'string',
   )
 
+/** The version a rollout offers everyone, null for none. @param {Rollout} rollout */
+function forEveryone({ stable, blockedVersions }) {
+  const full = !stable.paused && stable.rolloutPercent === 100
+  const good = [full ? stable.version : null, stable.fallbackVersion]
+  return good.find((version) => version && !blockedVersions.includes(version)) ?? null
+}
+
+/**
+ * The version everyone is offered once a rollout ends. Fails when that one was stopped, and when
+ * not everyone was offered it yet, unless it is named.
+ * @param {Rollout | null} rollout
+ * @param {string[]} latest The latest release of each source
+ * @param {string} [named]
+ */
+export function endRollout(rollout, latest, named) {
+  const newest = latest.toSorted(compare).at(-1) ?? ''
+  if (named !== undefined && named !== newest) {
+    throw new Error(`the latest release is ${newest}, not ${named}`)
+  }
+  if (!rollout) return newest
+  const { stable, beta, blockedVersions } = rollout
+  const paused = [stable, beta].filter((channel) => channel.paused).map(({ version }) => version)
+  for (const version of latest) {
+    if (blockedVersions.includes(version) || paused.includes(version)) {
+      throw new Error(
+        `${version} is stopped, and off would offer it to everyone, as it is the latest release: offer a newer one first`,
+      )
+    }
+  }
+  const all = forEveryone(rollout)
+  if (named === undefined && (!all || compare(newest, all) > 0)) {
+    throw new Error(
+      `off would offer ${newest} to everyone, and not everyone was offered it yet: say off ${newest} if that is meant`,
+    )
+  }
+  return newest
+}
+
 /**
  * The rollout after one change, null for none.
  * @param {Rollout | null} rollout
@@ -88,7 +127,7 @@ const offered = (rollout) =>
 export function change(rollout, action, value, percent) {
   if (percent !== undefined && action !== 'stable') throw new Error('only stable takes --percent')
   if (action === 'off') {
-    if (value !== undefined) throw new Error('off takes nothing after it')
+    if (value !== undefined) readVersion(value)
     return null
   }
   if (action === 'stable') {
@@ -110,13 +149,11 @@ export function change(rollout, action, value, percent) {
         `stable is ${old.version} already, and no app goes back: change its percentage, pause it or block it`,
       )
     }
-    // Whoever is not offered this version gets the last one that everyone was.
-    const good =
-      old.rolloutPercent === 100 && !old.paused && !blockedVersions.includes(old.version ?? '')
     return {
       stable: {
         version,
-        fallbackVersion: good ? old.version : old.fallbackVersion,
+        // Whoever is not offered this version gets the last one that everyone was.
+        fallbackVersion: rollout && forEveryone(rollout),
         rolloutPercent: share,
         paused: false,
       },
@@ -216,7 +253,10 @@ export function signList(client, list, pem, last) {
   const body = `${JSON.stringify({ payload: bytes.toString('base64url'), signature })}\n`
   const taken = client.parseSourceList(body, last)
   if (!taken.ok) throw new Error(`the app would refuse this list: ${taken.reason}`)
-  if (!isDeepStrictEqual(taken.list, list)) throw new Error('the app would read another list')
+  // The app passes over after, which is for the service.
+  if (!isDeepStrictEqual({ ...taken.list, after: list.after }, list)) {
+    throw new Error('the app would read another list')
+  }
   return body
 }
 
@@ -261,11 +301,27 @@ async function checkPublished(world, version) {
   )
 }
 
+/** The latest release of each source, which the app takes without a rollout. @param {World} world */
+async function readLatest(world) {
+  return Promise.all(
+    world.client.BUILT_IN_SOURCES.sources.map(async ({ url }) => {
+      const response = await world.fetch(`${url}/latest`, {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(30_000),
+      })
+      const version = /\/tag\/v([^/]+)$/.exec(response.headers.get('location') ?? '')?.[1]
+      if (!version) throw new Error(`${url}/latest does not lead to a version`)
+      return readVersion(version)
+    }),
+  )
+}
+
 // ---- What it says ----
 
-/** @param {Rollout | null} rollout */
-function describe(rollout) {
-  if (!rollout) return ['no rollout: everyone is offered the latest release']
+/** @param {Rollout | null} rollout @param {string} [latest] */
+function describe(rollout, latest) {
+  if (!rollout)
+    return [`no rollout: everyone is offered the latest release${latest ? `, ${latest}` : ''}`]
   const { stable, beta, blockedVersions } = rollout
   return [
     `stable   ${stable.version}, ${stable.rolloutPercent}%${stable.paused ? ', PAUSED' : ''}; otherwise ${stable.fallbackVersion ?? 'nothing'}`,
@@ -300,21 +356,21 @@ export function offers(client, rollout) {
 
 /** @param {World} world @param {List | null} before */
 async function show(world, before) {
-  const { client, say } = world
+  const { say } = world
   const rollout = before?.channels ?? null
   say(before ? `List ${before.serial} is live.` : 'No list is live.')
   for (const line of describe(rollout)) say(`  ${line}`)
   if (!rollout) return
-  const { url } = client.BUILT_IN_SOURCES.sources[0]
-  const response = await world.fetch(`${url}/latest`, {
-    redirect: 'manual',
-    signal: AbortSignal.timeout(30_000),
-  })
-  const latest = /\/tag\/v([^/]+)$/.exec(response.headers.get('location') ?? '')?.[1]
-  if (!latest) throw new Error(`${url}/latest does not lead to a version`)
-  if (rollout.stable.version && compare(rollout.stable.version, latest) < 0) {
+  const { stable, beta } = rollout
+  if (stable.paused) say(`Stable is paused: nobody is offered ${stable.version}.`)
+  else if (stable.rolloutPercent < 100) {
+    say(`Not everyone is offered ${stable.version} yet: ${stable.rolloutPercent}% are.`)
+  }
+  if (beta.paused) say(`Beta is paused: nobody is offered ${beta.version}.`)
+  const latest = (await readLatest(world)).toSorted(compare).at(-1)
+  if (latest && stable.version && compare(stable.version, latest) < 0) {
     throw new Error(
-      `the latest release is ${latest}, but the list offers ${rollout.stable.version}: people stay there until it says stable ${latest}, or off`,
+      `the latest release is ${latest}, but the list offers ${stable.version}: people stay there until it says stable ${latest}, or off ${latest}`,
     )
   }
 }
@@ -364,6 +420,7 @@ export async function main(args, world) {
   const old = before?.channels ?? null
   const rollout = change(old, action, value, values.percent)
   if (before && isDeepStrictEqual(rollout, old)) throw new Error('that changes nothing')
+  const latest = rollout ? undefined : endRollout(old, await readLatest(world), value)
   for (const version of new Set(offered(rollout))) {
     if (!offered(old).includes(version)) await checkPublished(world, version)
   }
@@ -371,6 +428,8 @@ export async function main(args, world) {
   /** @type {List} */
   const list = {
     serial: nextSerial(last, world.now()),
+    // So that the service refuses a list made from one that has been replaced since.
+    after: last,
     sources,
     connectTimeoutSeconds,
     stallSeconds,
@@ -380,7 +439,7 @@ export async function main(args, world) {
   say(before ? `Now, list ${last}:` : 'Now: no list')
   if (before) for (const line of describe(old)) say(`  ${line}`)
   say(`Then, list ${list.serial}:`)
-  for (const line of describe(rollout)) say(`  ${line}`)
+  for (const line of describe(rollout, latest)) say(`  ${line}`)
   if (rollout) {
     const { automatic, asked, beta } = offers(client, rollout)
     say('What the app will offer:')
