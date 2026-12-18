@@ -4244,7 +4244,7 @@ export class HostClient {
     last: string | null,
     ranked: readonly RankedRegion[],
     times?: PathTimes,
-  ): { entry: T; tier: number; coolingDown: boolean }[] {
+  ): { entry: T; tier: number; coolingDown: boolean; picked?: boolean }[] {
     const client = this.options.relay!
     const enrich = (entry: T, order: number) => {
       const key = pathKey({ relay: entry.url })
@@ -4299,7 +4299,7 @@ export class HostClient {
           isMain: false,
         })),
       ]
-      // Legacy global official node preference promotes that node within its cloud tier.
+      // The cloud node picked on this computer goes first within its tier.
       const preferredOfficialUrl =
         pref.kind === 'official' ? this.officialUrlForId(pref.id, ranked, client.main) : null
       all.sort((a, b) => {
@@ -4321,6 +4321,7 @@ export class HostClient {
         entry: item.entry,
         tier: item.slotTier,
         coolingDown: item.coolingDown,
+        picked: !item.entry.own && item.entry.url === preferredOfficialUrl,
       }))
     }
 
@@ -4555,10 +4556,11 @@ export class HostClient {
     return this.relayVia(
       relay.id,
       token,
-      ordered.map(({ entry, tier, coolingDown }) => ({
+      ordered.map(({ entry, tier, coolingDown, picked }) => ({
         ...entry.endpoint,
         tier,
         ...(coolingDown ? { coolingDown: true } : {}),
+        ...(picked ? { picked: true } : {}),
       })),
       drained,
       options?.onUnreachable,
@@ -6134,10 +6136,11 @@ export class HostClient {
       return this.relayVia(
         relay.id,
         token,
-        ordered.map(({ entry, tier, coolingDown }) => ({
+        ordered.map(({ entry, tier, coolingDown, picked }) => ({
           ...entry.endpoint,
           tier,
           ...(coolingDown ? { coolingDown: true } : {}),
+          ...(picked ? { picked: true } : {}),
         })),
         drained,
         undefined,
@@ -6167,6 +6170,19 @@ export class HostClient {
       endpoints = [...bulkOfficial, ...ownList, ...regularOfficial]
     } else {
       endpoints = officialList
+    }
+    // The node picked on this computer goes before the bulk ones too, while it is well.
+    const picked =
+      pref.kind === 'official' ? this.officialUrlForId(pref.id, ranked, client.main) : null
+    if (
+      picked !== null &&
+      !client.regions?.isDrained?.(picked) &&
+      !client.regions?.isCoolingDown?.(picked)
+    ) {
+      endpoints = [
+        ...endpoints.filter((entry) => entry.url === picked),
+        ...endpoints.filter((entry) => entry.url !== picked),
+      ]
     }
 
     return this.relayVia(relay.id, token, endpoints, drained)

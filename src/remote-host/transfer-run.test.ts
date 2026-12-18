@@ -11,13 +11,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import type { KeepaliveTimings } from '@shared/remote/keepalive'
 import { generateKeyPair } from '@shared/remote/noise'
-import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
+import { importRelayKey, newRelaySeed, relayHostId, type RelayPolicy } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
+import type { RankedRegion } from '@shared/remote/relay-regions'
 import type { RemoteTransferItem } from '@shared/remote/transfers'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import { DEFAULT_INBOX_MIN_FREE_BYTES } from '@shared/settings'
 import { ActivityLog } from './activity'
-import { HostClient } from './client'
+import { HostClient, type ClientRegions } from './client'
 import { DataLaneRouter, type ClientDataLane, type IncomingLaneRequest } from './data-lane'
 import { DeviceStore } from './devices'
 import { FileDownload, FileUpload, HostFileTransferService } from './file-transfer'
@@ -30,6 +31,8 @@ import { TransferJobs } from './transfer-jobs'
 import { onSameNetwork, TransferFailure, type TransferRunOptions } from './transfer-run'
 
 const RELAY = 'https://relay.example.com'
+const QUICK = 'https://quick.relay.example.com'
+const PICKED = 'https://picked.relay.example.com'
 const FAR = '203.0.113.7'
 const NEAR = '192.168.1.20'
 const KB = 1024
@@ -63,6 +66,35 @@ const interfaces = (): NodeJS.Dict<NetworkInterfaceInfo[]> => ({
 // The connections are slow on purpose, and a busy computer makes them slower.
 vi.setConfig({ testTimeout: 30_000 })
 
+/** The nodes beside the main relay, fastest first. */
+const nodes: RankedRegion[] = [
+  { id: 'quick', url: QUICK, rtt: 10, bulk: true },
+  { id: 'main', url: RELAY, rtt: 80 },
+  { id: 'picked', url: PICKED, rtt: 300 },
+]
+
+const regions = (): ClientRegions => ({
+  hostRegions: async () => {},
+  ranked: () => nodes,
+  rankedForData: () => ({ regions: nodes, fallbackRateLimited: false }),
+  officialNodes: () => nodes.map(({ id, url, rtt }) => ({ id, url, rtt })),
+  isSponsor: (url) => url === PICKED,
+  preferMessage: () => null,
+  dialed: () => {},
+  drained: () => {},
+  allowed: (urls) => urls,
+})
+
+/** Puts what a device sends to a relay `ms` on its way, so joining there takes longer. */
+function far(socket: WebSocket, ms: number): WebSocket {
+  const send = socket.send.bind(socket)
+  socket.send = (data) =>
+    void setTimeout(() => {
+      if (socket.readyState === socket.OPEN) send(data)
+    }, ms)
+  return socket
+}
+
 const cleanups: (() => Promise<void> | void)[] = []
 
 afterEach(async () => {
@@ -79,6 +111,8 @@ async function setup(
     oldHost?: boolean
     /** The connection goes just as the host says the file is saved. */
     loseAnswer?: boolean
+    /** The host is on several nodes, in this order, and `PICKED`, the slowest, is picked here. */
+    policy?: RelayPolicy
   } = {},
 ) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'yuyu-transfer-'))
@@ -180,9 +214,12 @@ async function setup(
       log,
     })
     relayHost.setToken('tok-host')
-    relayHost.setPlan([{ id: 'main', url: RELAY }])
+    const plan = options.policy ? nodes : [{ id: 'main', url: RELAY }]
+    relayHost.setPlan(plan.map(({ id, url }) => ({ id, url })))
     relayHost.start()
-    await vi.waitFor(() => expect(relays.relay(RELAY).hosts.has(relayId)).toBe(true))
+    await vi.waitFor(() => {
+      for (const { url } of plan) expect(relays.relay(url).hosts.has(relayId)).toBe(true)
+    })
     cleanups.push(() => relayHost.stop())
   }
 
@@ -192,7 +229,15 @@ async function setup(
     platform: process.platform,
     version: '1.0.0-test',
     addresses: [{ host: options.address ?? FAR, port: 47821 }],
-    ...(options.relay ? { relay: { id: relayId, urls: [RELAY] } } : {}),
+    ...(options.relay
+      ? {
+          relay: {
+            id: relayId,
+            urls: [RELAY],
+            ...(options.policy ? { policy: options.policy } : {}),
+          },
+        }
+      : {}),
     deviceName: 'Laptop',
   }))!
 
@@ -210,8 +255,19 @@ async function setup(
     keepalive: options.keepalive,
     dataLaneDirectHeadStartMs: 2_000,
     ...(options.relay
-      ? { relay: { main: RELAY, token: () => 'tok-device', openSocket: relays.openSocket } }
+      ? {
+          relay: {
+            main: RELAY,
+            token: () => 'tok-device',
+            openSocket: (url, pin) => {
+              const socket = relays.openSocket(url, pin)
+              return url.includes(new URL(PICKED).host) ? far(socket, 150) : socket
+            },
+            ...(options.policy ? { regions: regions() } : {}),
+          },
+        }
       : {}),
+    ...(options.policy ? { relayPreference: 'official:picked' } : {}),
     connect: async () => {
       if (!network.up) throw new Error('ENETUNREACH')
       const [deviceSide, hostSide] = memoryTransports()
@@ -243,6 +299,7 @@ async function setup(
     asked,
     link,
     network,
+    relays,
     lanes,
     run,
     client,
@@ -552,6 +609,38 @@ describe('the way a transfer takes', () => {
       'relay',
     ])
   })
+
+  it.each(['priority', 'auto'] as const)(
+    'is the node picked by hand, and another one once that is gone (%s)',
+    async (mode) => {
+      const env = await setup({
+        relay: { bytesPerSec: 2_000 * KB },
+        policy: { mode, order: ['community'] },
+      })
+      env.network.up = false
+      const content = randomBytes(600 * KB)
+      await writeFile(path.join(env.remote, 'a.bin'), content)
+      const destPath = path.join(env.local, 'a.bin')
+      let gone = false
+      await new FileDownload(env.open, env.host.id, {
+        path: path.join(env.remote, 'a.bin'),
+        destPath,
+      }).run({
+        ...env.run(),
+        onProgress: ({ bytesReceived }) => {
+          if (gone || bytesReceived < 200 * KB) return
+          gone = true
+          env.relays.relay(PICKED).mode = 'down'
+          env.cut()
+        },
+      })
+      expect(await readFile(destPath)).toEqual(content)
+      const lanes = [...new Set(env.lanes)]
+      expect(lanes.map(({ via }) => 'relay' in via && via.relay)).toEqual([PICKED, QUICK])
+      const pulls = env.asked.filter(({ op }) => op === 'pull-file')
+      expect(pulls.map(({ offset }) => Number(offset ?? 0) > 0)).toEqual([false, true])
+    },
+  )
 
   it('arrives whole from far away with messages lost', async () => {
     const env = await setup({ direct: { delayMs: 60, loss: 0.05, resendMs: 120 } })
