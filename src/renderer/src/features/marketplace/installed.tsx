@@ -23,7 +23,7 @@ import {
   type BatchUpdateOutcome,
   type MarketplaceUpdateKind,
 } from '@shared/marketplace-updates'
-import { lacksSpecKey } from '@shared/left-out-values'
+import { lacksSpecKey, unsetInput } from '@shared/left-out-values'
 import { displayTitle, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import { MCP_TERMINAL_APPS, terminalApp, type McpTerminalRow } from '@shared/mcp-terminal'
 import {
@@ -77,6 +77,7 @@ import {
   useKeptServers,
   useMcpState,
   useMcpToolChanges,
+  useUnsetInput,
 } from './hooks'
 import { buildAgentImportSummary, formatSourceList } from './import-model'
 import { InstalledThemesSection } from './installed-themes'
@@ -780,6 +781,8 @@ function HostInstalledView({
     t,
   ])
 
+  const marketKeys = useMarketplaceStore((s) => s.keys)
+
   // Build "Needs attention" rows matching the orange count badge.
   const attentionRows = useMemo<AttentionEntry[]>(() => {
     const rows: AttentionEntry[] = []
@@ -792,13 +795,23 @@ function HostInstalledView({
         const needsSignIn =
           check?.state === 'needs-sign-in' ||
           (Boolean(oauthFlow(server.spec)) && Boolean(conn) && conn!.state !== 'connected')
-        if (lacksSpecKey(server)) {
+        const specKey = lacksSpecKey(server)
+        const unset = unsetInput(server.spec, marketKeys?.[server.id])
+        if (specKey || unset) {
           rows.push({
             key: `mcp-key:${server.id}`,
             tile: <ItemTile subject={serverSubject({ ...listing, spec: server.spec })} />,
             title: server.title,
-            marker: t('marketplace:redesign.installed.keyMissing'),
-            note: t('marketplace:redesign.installed.keyMissingNote'),
+            marker: t(
+              specKey || unset === 'key'
+                ? 'marketplace:redesign.installed.keyMissing'
+                : 'marketplace:redesign.installed.needsSetup',
+            ),
+            note: t(
+              specKey
+                ? 'marketplace:redesign.installed.keyMissingNote'
+                : 'marketplace:redesign.installed.inputMissingNote',
+            ),
             action: null,
             onOpen: openServer,
           })
@@ -1097,6 +1110,7 @@ function HostInstalledView({
     servers,
     mcpChecks,
     connections,
+    marketKeys,
     toolChangesMap,
     installedPlugins,
     nativeInstalled,
@@ -2393,6 +2407,7 @@ function InstalledMcpRow({
   const check = useMcpState(server)
   const conn = scope.useMarketplaceStore((s) => s.connections?.[server.id])
   const changes = useMcpToolChanges(server.id)
+  const unset = useUnsetInput(server)
   const pluginOff = usePluginItemOff(server.id)
   const listingId = server.source === 'kettu' ? listingIdOf(server.id) : null
   const standing = scope.useMarketplaceStore((s) =>
@@ -2428,8 +2443,10 @@ function InstalledMcpRow({
       (Boolean(oauthFlow(server.spec)) && Boolean(conn) && conn!.state !== 'connected'))
 
   let warn: { label: string; extra?: string } | null = null
-  if (server.on && lacksSpecKey(server)) {
+  if (server.on && (lacksSpecKey(server) || unset === 'key')) {
     warn = { label: t('redesign.installed.keyMissing') }
+  } else if (server.on && unset) {
+    warn = { label: t('redesign.installed.needsSetup') }
   } else if (server.on && check?.state === 'error') {
     warn = { label: t('redesign.installed.connError') }
   } else if (needsSignIn) {
