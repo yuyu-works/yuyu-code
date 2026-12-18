@@ -30,6 +30,7 @@ import { hostOfEndpoints } from './helpers'
 import { UpdateKeyDialog } from './provider-detail-dialogs'
 import { ProviderDetailPage } from './provider-detail-page'
 import { DiscoveredStrip, EmptyProvidersCatalog, ProviderListTable } from './providers-rows'
+import { SponsoredUnderList } from './sponsored-under-list'
 import { turnOnForIdleAgents } from './turn-on-for-agents'
 import { useSponsoredProvidersRow } from './yuyu-sponsored' // yuyu: Show sponsored providers
 import './providers.css'
@@ -239,13 +240,17 @@ export function useProvidersSection(): SectionDef {
           )}
           <DiscoveredStrip entries={discovered} onImport={setImporting} />
           {state.providers.length > 0 ? (
-            <ProviderListTable
-              providers={state.providers}
-              retryingId={retryingId}
-              onOpen={(id) => openProviderSettings(id)}
-              onRetry={handleRetry}
-              onChangeKey={setKeyTarget}
-            />
+            <>
+              <ProviderListTable
+                providers={state.providers}
+                retryingId={retryingId}
+                onOpen={(id) => openProviderSettings(id)}
+                onRetry={handleRetry}
+                onChangeKey={setKeyTarget}
+              />
+              {/* yuyu: partners stay in view */}
+              <SponsoredUnderList onAdd={(preset) => openAdd({ kind: 'preset', preset })} />
+            </>
           ) : windowRevoked ? null : (
             <EmptyProvidersCatalog
               presets={presets}
