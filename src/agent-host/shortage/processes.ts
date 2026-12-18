@@ -188,10 +188,14 @@ export class ShortageProcesses {
       const left =
         group.kind === 'agent' && group.agent
           ? await this.stopAgent(group.agent)
-          : group.stop === 'now'
+          : group.stop === 'now' || group.own
             ? await this.stopTree(group, rows)
             : await this.askToQuit(group, running)
-      const outcome = !left ? 'stopped' : group.stop === 'confirm' ? 'asked' : 'failed'
+      const outcome = !left
+        ? 'stopped'
+        : group.stop === 'confirm' && !group.own
+          ? 'asked'
+          : 'failed'
       log('info', `Stopping ${group.kind} ${group.roots[0]!.pid} from the notice: ${outcome}`)
       return { outcome }
     } catch (error) {

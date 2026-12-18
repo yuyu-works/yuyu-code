@@ -202,11 +202,11 @@ export function isLinuxSystem(cgroup: string): boolean {
 const LINUX_DESKTOP =
   /^(?:systemd|dbus-.*|gnome-shell|gnome-session.*|plasmashell|kwin.*|startplasma.*|xfce4-session|cinnamon|mutter|sway|hyprland|i3|Xorg|Xwayland|pipewire.*|wireplumber|pulseaudio|dockerd|containerd.*)$/i
 
-/** What draws the desktop and opens the apps on it, also when a person restarted it by hand. */
+/** What opens the apps on a desktop, also when a person restarted it by hand. */
 export const isDesktopShell = (exe: string | null): boolean =>
-  exe !== null &&
-  (LINUX_DESKTOP.test(path.posix.basename(exe)) ||
-    path.win32.basename(exe).toLowerCase() === 'explorer.exe')
+  /(?:^|[\\/])(?:explorer\.exe|gnome-shell|plasmashell|cinnamon|xfce4-session|mutter|sway|hyprland|i3)$/i.test(
+    exe ?? '',
+  )
 
 /** Whether a Linux computer shows a desktop, whose apps may hold unsaved work. */
 export async function hasLinuxDesktop(): Promise<boolean> {
@@ -224,6 +224,8 @@ async function listLinux(): Promise<UsageRow[]> {
   const uid = process.getuid?.()
   const boot = /^btime (\d+)/m.exec(await readFile('/proc/stat', 'utf8'))
   if (!boot) throw new Error('/proc/stat has no btime')
+  // What runs in the host's own service was started by it, also where that is a service of the system.
+  const ownCgroup = await readFile('/proc/self/cgroup', 'utf8').catch(() => null)
   const bootAt = Number(boot[1]) * 1000
   const pids = (await readdir('/proc')).filter((name) => /^\d+$/.test(name))
   const rows = await mapLimit(pids, READS_AT_ONCE, async (pid): Promise<UsageRow | null> => {
@@ -255,7 +257,9 @@ async function listLinux(): Promise<UsageRow[]> {
       written: written ? Number(written[1]) : null,
       exe,
       argv: (command ?? '').split('\0').filter(Boolean),
-      system: (cgroup !== null && isLinuxSystem(cgroup)) || isDesktopShell(exe),
+      system:
+        (cgroup !== null && cgroup !== ownCgroup && isLinuxSystem(cgroup)) ||
+        LINUX_DESKTOP.test(path.posix.basename(exe ?? '')),
     }
   })
   return rows.filter((row) => row !== null)

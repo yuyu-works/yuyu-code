@@ -38,6 +38,8 @@ export interface ProcessGroup {
   holdsHost?: true
   /** A person's shells run in it, and end with it. */
   terminals?: true
+  /** The app started it, so it is ended once confirmed, not only asked. */
+  own?: true
   /** macOS: the app's bundle, which is asked to quit. */
   bundle?: string
   /** macOS: the folder of the simulated device, named by the id it is shut down by. */
@@ -85,15 +87,21 @@ export function shellUse(argv: readonly string[]): 'prompt' | 'command' | null {
     return words.some((word) => /^\/c/i.test(word)) ? 'command' : 'prompt'
   }
   if (program === 'pwsh' || program === 'powershell') {
-    if (words.some((word) => /^-noexit$/i.test(word))) return 'prompt'
-    return words.some((word) => /^-(?:c|command|e|ec|encodedcommand|f|file)$/i.test(word))
-      ? 'command'
-      : 'prompt'
+    if (words.some((word) => /^-noe/i.test(word))) return 'prompt'
+    // It takes any start of an option's name.
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i]!
+      if (/^-(?:ex.*|ep|v.*|w.*|inp.*|if|o.*|conf.*|set.*)$/i.test(word)) i++
+      else if (!word.startsWith('-') || /^-(?:c(?:om.*)?|co|e|ec|en.*|f.*)$/i.test(word)) {
+        return 'command'
+      }
+    }
+    return 'prompt'
   }
   for (let i = 0; i < words.length; i++) {
     const word = words[i]!
     if (/^--(?:rcfile|init-file|init-command)$/.test(word) || word === '-C') i++
-    else if (/^-[a-z]*c$/i.test(word)) return 'command'
+    else if (/^-(?:[a-z]*c|s)$/i.test(word)) return 'command'
     else if (!word.startsWith('-')) return 'command'
   }
   return 'prompt'
@@ -345,7 +353,8 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
         // One that runs on its own, as tmux does, may be attached to from anywhere.
         const above = holder.roots.map((from) => placed.get(parentOf(from)?.pid ?? 0))
         const alone = above.every((from) => !from || from.kind === 'system')
-        holder.stop = alone ? null : elsewhere
+        if (alone) holder.stop = null
+        else if (holder.stop === 'now') Object.assign(holder, { stop: 'confirm', own: true })
       }
     }
   }

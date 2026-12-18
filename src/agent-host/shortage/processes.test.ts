@@ -197,6 +197,21 @@ describe('stopping a row', () => {
     expect(state.rows.some(({ pid }) => pid === WORKER.pid)).toBe(false)
   })
 
+  it('ends its own command with a terminal in it, once confirmed', async () => {
+    const shell = row(160, HOST.pid, 'bash -i')
+    const editor = row(161, 160, 'nvim notes.md', { memory: 300 * MB })
+    const inside = row(162, 161, 'bash -i')
+    const { sent, processes, find } = computer([...ALL, shell, editor, inside], {
+      stubborn: [editor.pid],
+    })
+    const { id } = await find('nvim notes.md')
+    expect(await processes.stop(id, false)).toEqual({ outcome: 'refused' })
+    expect(sent).toEqual([])
+    expect(await processes.stop(id, true)).toEqual({ outcome: 'stopped' })
+    expect(sent.map(([, signal]) => signal)).toEqual(['SIGTERM', 'SIGKILL'])
+    expect(sent.some(([pid]) => Math.abs(pid) === shell.pid)).toBe(false)
+  })
+
   it('never signals the services macOS runs for a command', async () => {
     const vm = row(142, 1, '/System/VirtualMachine', { system: true, responsible: SERVER.pid })
     const server = { ...SERVER, responsible: SERVER.pid }
