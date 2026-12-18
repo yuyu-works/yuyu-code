@@ -42565,3 +42565,92 @@ describe('model wait and Antigravity stream retry visibility (#6811)', () => {
     }
   })
 })
+
+describe('retries over a model provider', () => {
+  it('ends a turn with its error where trying again cannot help, and lets five tries be', async () => {
+    let sink: { apply: (out: unknown) => void } | null = null
+    let stop: (() => void) | null = null
+    const cancel = vi.fn(async () => stop?.())
+    const connection = {
+      isClosed: false,
+      register: (_id: string, target: { apply: (out: unknown) => void }) => {
+        sink = target
+      },
+      unregister: () => {},
+      newSession: async () => ({ sessionId: 'acp-retry', config: [] }),
+      prompt: () =>
+        new Promise((resolve) => {
+          stop = () => resolve({ stopReason: 'cancelled', tokens: null, models: [] })
+        }),
+      cancel,
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      init: { capabilities: { prompt: { image: false, audio: false, embeddedContext: false } } },
+      connection,
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Codex',
+          signedIn: () => {},
+          authRequired: () => {},
+          status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+        },
+      },
+    )
+    await sessions.load()
+    const retry = (effect: object) =>
+      sink!.apply({ patches: [], effects: [{ kind: 'modelRetry', maxAttempts: 5, ...effect }] })
+    const { id } = await sessions.create({
+      agentId: 'codex',
+      projectPath: dir,
+      prompt: [{ type: 'text', text: 'go' }],
+      provider: { providerId: 'relay', model: 'deepseek-v4-pro' },
+    })
+    const notices = async () =>
+      (await sessions.open(id)).entries.flatMap((entry) =>
+        entry.kind === 'notice' && entry.severity === 'error' ? [entry.description] : [],
+      )
+    const ends = async (effect: object, error: string) => {
+      await vi.waitFor(() => expect(stop).not.toBeNull())
+      cancel.mockClear()
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        retry({ attempt, status: 503, error: 'Busy.' })
+        expect(sessions.summary(id).modelWait).toMatchObject({ attempt, maxAttempts: 5 })
+      }
+      expect(cancel).not.toHaveBeenCalled()
+      retry(effect)
+      await vi.waitFor(async () => expect((await notices()).at(-1)).toContain(error))
+      expect(cancel).toHaveBeenCalledTimes(1)
+      stop = null
+    }
+
+    await ends({ attempt: 1, status: 401, error: 'INVALID_API_KEY' }, 'INVALID_API_KEY')
+    await sessions.prompt(id, [{ type: 'text', text: 'again' }])
+    await ends({ attempt: 6, status: 500, error: 'Broken.' }, 'Broken.')
+    await sessions.prompt(id, [{ type: 'text', text: 'again' }])
+    await ends({ attempt: 1, status: 429, nextRetryAt: Date.now() + 600_000 }, '10 min')
+
+    // The user's own stop stays a stop, and only the half of a cut reply leaves.
+    await sessions.prompt(id, [{ type: 'text', text: 'again' }])
+    await vi.waitFor(() => expect(stop).not.toBeNull())
+    for (const [entryId, streaming] of [
+      ['whole', false],
+      ['half', true],
+    ]) {
+      const entry = { kind: 'agent', id: entryId, markdown: 'Hi', attachments: [], streaming }
+      sink!.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
+      retry({ attempt: 1, status: 503, error: 'Busy.' })
+    }
+    const replies = (await sessions.open(id)).entries.filter((entry) => entry.kind === 'agent')
+    expect(replies.map((entry) => entry.id)).toEqual(['whole'])
+    await sessions.cancel(id)
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    expect(await notices()).toHaveLength(3)
+    sessions.shutdown()
+  })
+})

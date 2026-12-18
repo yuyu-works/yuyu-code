@@ -61,6 +61,7 @@ import {
 } from './backup'
 import type { ProviderPresetHint } from './port'
 import { modelsEndpointUrl } from './probe'
+import { MAX_TURN_RETRIES } from './turn-retry'
 
 /** Claude Code 用于自定义模型服务商的环境变量列表。 */
 export const CLAUDE_PROVIDER_ENV_KEYS = [
@@ -561,6 +562,8 @@ export function buildSessionProviderLaunch(
         // Always set ANTHROPIC_CUSTOM_HEADERS (empty string when unused) so headers written by
         // external tools into ~/.claude/settings.json or shell env never leak into this session.
         ANTHROPIC_CUSTOM_HEADERS: encodedHeaders ?? '',
+        // yuyu: its own ten take minutes.
+        CLAUDE_CODE_MAX_RETRIES: String(MAX_TURN_RETRIES),
         ANTHROPIC_MODEL: model,
         ANTHROPIC_SMALL_FAST_MODEL: fastModel,
         ANTHROPIC_DEFAULT_HAIKU_MODEL: fastModel,
@@ -595,6 +598,10 @@ export function buildSessionProviderLaunch(
         base_url: baseUrl,
         wire_api: 'responses',
         requires_openai_auth: false,
+        // yuyu: Codex tries a request again and, when that fails, the stream it was for, which
+        // multiply. Only the second is reported, and covers every error the first does.
+        request_max_retries: 0,
+        stream_max_retries: MAX_TURN_RETRIES,
         ...(input.provider.authKind === 'bearer' && token
           ? { experimental_bearer_token: token }
           : {}),

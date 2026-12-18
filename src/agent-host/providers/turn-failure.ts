@@ -45,7 +45,11 @@ const SIGNS: readonly (readonly [ProviderFailure, RegExp])[] = [
     'offline',
     /error sending request|ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|fetch failed|network error/i,
   ],
-  ['server', /\bstatus(?: code)?:? 5\d\d\b|\bHTTP 5\d\d\b/i],
+  // Codex says this in place of a 500 and its message.
+  [
+    'server',
+    /\bstatus(?: code)?:? 5\d\d\b|\bHTTP 5\d\d\b|\bAPI Error: 5\d\d\b|experiencing high demand/i,
+  ],
 ]
 
 export function providerFailureOf(message: string): ProviderFailure | null {

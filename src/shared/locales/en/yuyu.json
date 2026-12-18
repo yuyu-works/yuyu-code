@@ -12,6 +12,13 @@
     "signInOptional": "Running on your model API. Signing in is optional",
     "readyFor": "Added. {{agents}} can use it now."
   },
+  "turnRetry": {
+    "offline": "Cannot connect",
+    "cut": "The reply was cut off",
+    "rateLimited": "Too many requests",
+    "server": "Provider error",
+    "wait": "the provider asks to wait at least {{minutes}} min"
+  },
   "turnFailure": {
     "balance": {
       "title": "{{provider}} is out of balance",

@@ -34,6 +34,7 @@ import { messageStream, RpcClosed, RpcError, RpcPeer } from '../codex/rpc'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
 import type { DshProviderLaunchPayload } from '../providers/adapters'
+import { MAX_RETRY_WAIT_MS, MAX_TURN_RETRIES } from '../providers/turn-retry'
 import {
   addTokenTotals,
   toolEntryId,
@@ -403,6 +404,11 @@ export function providerPatch(
     `        displayName: ${q(spec.displayName)}`,
     `        api: ${q(spec.api)}`,
     `        baseURL: ${q(spec.baseUrl)}`,
+    // yuyu: by default dsh fails at once when the provider asks for a wait over ten seconds.
+    '        retryPolicy:',
+    '          mode: normal',
+    `          maxRetries: ${MAX_TURN_RETRIES}`,
+    `          maxDelayMs: ${MAX_RETRY_WAIT_MS}`,
   ]
   if (spec.apiKey !== null) {
     const keyEnv = 'KETTU_PROVIDER_SECRET_KEY'

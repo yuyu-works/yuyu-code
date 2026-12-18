@@ -1761,8 +1761,8 @@
       "working": "处理中"
     },
     "modelWait": {
-      "retrying": "等待模型响应 · 第 {{attempt}} 次重试",
-      "retryingOf": "等待模型响应 · 第 {{attempt}}/{{max}} 次重试",
+      "retrying": "正在重试 · 第 {{attempt}} 次",
+      "retryingOf": "正在重试 {{attempt}}/{{max}}",
       "waitedPrefix": "已等待 ",
       "lastError": "最近错误：{{error}}"
     },
