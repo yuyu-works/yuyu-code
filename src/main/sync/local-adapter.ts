@@ -666,6 +666,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     return {
       settings: file,
+      unsetSettings: this.deps.settings.unsetKeys(),
       themes,
       ...(themeTweaks.length > 0 ? { themeTweaks } : {}),
       ...(failedThemeIds.length > 0 ? { failedThemeIds } : {}),

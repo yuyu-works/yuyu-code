@@ -293,6 +293,8 @@ interface SyncRound {
 /** One reading of this computer's content, with what could not be read. */
 interface LocalRead {
   exported: ExportedSyncItems
+  /** The settings whose value is a default that was never chosen or synced here. */
+  unset: ReadonlySet<string>
   originals: LocalOriginals
   gaps: SyncGaps
   ranges: SyncRanges
@@ -1688,6 +1690,7 @@ export class ConfigSyncManager {
 
       const incoming = await this.pullChanges(round, first, list.items)
       if (incoming.wrongKey) return { result: this.keyMismatch(round), rerun: false }
+      this.takeUnsetSettings(round.state, first, incoming.batch)
       const latest = await this.applyIncoming(round, first, incoming)
 
       // Backup and local writes succeeded: the pulled metadata and the cursor become the state.
@@ -1872,6 +1875,7 @@ export class ConfigSyncManager {
     }
     return {
       exported,
+      unset: new Set(raw.unsetSettings),
       originals: localOriginals(raw),
       gaps,
       ranges: new SyncRanges(exported.readRanges),
@@ -2576,6 +2580,24 @@ export class ConfigSyncManager {
     return after
   }
 
+  /**
+   * A version that does not know a preference yet keeps the cloud's value but cannot write it
+   * here, and the cloud does not send it again, so the version that knows it does.
+   */
+  private takeUnsetSettings(
+    state: PersistedSyncState,
+    local: LocalRead,
+    batch: SyncApplyBatch,
+  ): void {
+    if (!this.enabledDomains.has('settings')) return
+    for (const key of local.unset) {
+      const known = state.settingsGroups[settingsGroupOf(key)]?.fields[key]
+      if (!known || known.deleted || Object.hasOwn(batch.settings, key)) continue
+      if (checksumOf(known.value) === checksumOf(local.exported.settings[key])) continue
+      batch.settings[key] = structuredClone(known.value)
+    }
+  }
+
   /** A setting changed while the round ran is the newest one, so it wins and is uploaded. */
   private dropChangedSettings(
     round: SyncRound,
@@ -2818,6 +2840,8 @@ export class ConfigSyncManager {
     const { state, now } = round
     const { includeUnknown } = options
     for (const [fieldKey, value] of Object.entries(local.exported.settings)) {
+      // A default nobody chose never uploads: it would win over a choice that has yet to sync.
+      if (local.unset.has(fieldKey)) continue
       const groupId = settingsGroupOf(fieldKey)
       const existing = state.settingsGroups[groupId]?.fields[fieldKey]
       if (!existing && !includeUnknown) continue
