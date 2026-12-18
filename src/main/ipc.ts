@@ -1859,6 +1859,10 @@ export function registerIpcHandlers({
     if (typeof transferId !== 'string' || !transferId) return
     remoteHost.cancelFileTransfer(transferId)
   })
+  handle('remote:retry-transfer', 1, (_, transferId) => {
+    if (typeof transferId !== 'string' || !transferId) throw new Error('transferId is required')
+    if (!remoteHost.retryFileTransfer(transferId)) throw new Error('Remote host is not running')
+  })
   handle('remote:open-tunnel', 1, (_, raw) => {
     if (typeof raw !== 'object' || raw === null) throw new Error('Invalid tunnel params')
     const { hostId, remoteHost: targetHost, remotePort, localPort } = raw as Record<string, unknown>

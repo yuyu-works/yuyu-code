@@ -73,6 +73,7 @@ export class JsonFileWriter {
   private timer: NodeJS.Timeout | null = null
   private retryTimer: NodeJS.Timeout | null = null
   private failures = 0
+  private landed = true
   private running: Promise<void> | null = null
 
   constructor(
@@ -93,11 +94,17 @@ export class JsonFileWriter {
 
   /** Writes a pending value at once and resolves when nothing is left to write. */
   async flush(): Promise<void> {
+    await this.flushWritten()
+  }
+
+  /** `flush`, resolving to whether the last write reached the disk. */
+  async flushWritten(): Promise<boolean> {
     if (this.timer) {
       clearTimeout(this.timer)
       this.timer = null
     }
     await this.drain()
+    return this.landed
   }
 
   private async drain(): Promise<void> {
@@ -113,9 +120,11 @@ export class JsonFileWriter {
       .then(
         () => {
           this.failures = 0
+          this.landed = true
         },
         (error: unknown) => {
           this.log.error(`Could not write ${this.path}`, error)
+          this.landed = false
           // Kept for the next try, unless a later value has replaced it.
           this.pending ??= pending
           this.retryLater()

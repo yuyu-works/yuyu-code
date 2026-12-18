@@ -233,7 +233,8 @@
       "invalid_recovery_code": "This is not a complete recovery code. Check for missing parts.",
       "invalid_checksum": "The recovery code has a typo. Check it again.",
       "account_changed": "The account has changed. Try again.",
-      "vault_generation_mismatch": "The cloud content was just reset. Try again."
+      "vault_generation_mismatch": "The cloud content was just reset. Try again.",
+      "write_failed": "This computer cannot save what it syncs; free some disk space or check the data folder's permissions. It will be tried again"
     },
     "vaultHasKey": "The cloud already holds synced content, so no new recovery code is needed. Enter the existing one, or take the key over from another computer; with neither, reset the cloud content.",
     "reset": "Reset cloud content"
@@ -265,6 +266,21 @@
       "title": "Let anyone with the link open this page?",
       "body": "Anyone who gets the link can open it, with no sign-in or access code. You can change this later.",
       "agree": "Make public"
+    }
+  },
+  "transfers": {
+    "reconnecting": "Connection lost. Reconnecting…",
+    "verifying": "Checking the file…",
+    "retry": "Try again",
+    "failure": {
+      "connection_lost": "The connection was lost and did not come back.",
+      "unreachable": "This computer cannot be reached.",
+      "not_found": "The file is no longer there.",
+      "no_access": "You do not have permission for this file or folder.",
+      "disk_full": "There is not enough disk space.",
+      "changed": "The file kept changing while it was sent.",
+      "corrupt": "What arrived does not match the original file.",
+      "failed": "The transfer did not finish."
     }
   }
 }

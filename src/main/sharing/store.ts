@@ -321,6 +321,11 @@ export class SharingStore {
     return this.writer.flush()
   }
 
+  /** `flush`, resolving to whether the last write reached the disk. */
+  flushWritten(): Promise<boolean> {
+    return this.writer.flushWritten()
+  }
+
   private save(): void {
     this.writer.schedule(this.state)
   }

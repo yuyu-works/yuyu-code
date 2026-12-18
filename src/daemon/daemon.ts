@@ -1353,6 +1353,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       },
       cloudflareToken: {
         read: async () => {
+          if (!(await sharingStore.flushWritten())) {
+            throw new Error('published-artifacts.json could not be written')
+          }
           const stored = sharingStore.account()
           if (!stored) return null
           if (!stored.plainText) {

@@ -62,6 +62,19 @@ export const DEVICE_RELAY_KEEPALIVE: KeepaliveTimings = {
 
 export const HOST_KEEPALIVE: KeepaliveTimings = { quietMs: 15_000, answerMs: 5_000 }
 
+/**
+ * How much longer a connection that carries only file transfers waits for an answer. On a slow
+ * link the answer queues behind up to a window of file data, and nobody watches it as they do a
+ * session, whose own connection keeps the short wait.
+ */
+export const TRANSFER_PATIENCE_MS = 15_000
+
+/**
+ * How often a connection that carries only file transfers pings whatever it hears: the side that
+ * mostly sends hears little on a slow link, and up to 0.2.0 it gives up after a short silence.
+ */
+export const TRANSFER_BEAT_MS = 5_000
+
 /** Whether `value` is a ping or a pong, which only the connection reads. */
 export function keepaliveMessage(value: unknown): 'ping' | 'pong' | null {
   const type = (value as { type?: unknown } | null)?.type
@@ -77,6 +90,8 @@ export interface KeepaliveOptions extends KeepaliveTimings {
    * ping, allowing a non-destructive background path compare before `waitingAnswerMs` expires.
    */
   earlyCompare?(): void
+  /** How much longer than `answerMs` to wait, read each time that wait is over. */
+  patienceMs?(): number
   now?: () => number
 }
 
@@ -193,7 +208,8 @@ export class Keepalive {
         this.earlyCompared = false
       } else {
         const elapsed = now - this.pingedAt
-        if (elapsed >= this.pingAnswerMs) return this.options.silent()
+        const patienceMs = elapsed >= this.pingAnswerMs ? (this.options.patienceMs?.() ?? 0) : 0
+        if (elapsed >= this.pingAnswerMs + patienceMs) return this.options.silent()
         if (
           this.pingEarlyCompareMs !== null &&
           !this.earlyCompared &&
@@ -206,7 +222,7 @@ export class Keepalive {
         const nextDue =
           this.pingEarlyCompareMs !== null && !this.earlyCompared
             ? this.pingedAt + this.pingEarlyCompareMs
-            : this.pingedAt + this.pingAnswerMs
+            : this.pingedAt + this.pingAnswerMs + patienceMs
         return this.schedule(nextDue - now)
       }
     }
