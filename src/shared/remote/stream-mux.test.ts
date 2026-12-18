@@ -511,6 +511,39 @@ describe('StreamMux 单流信用流控与多路复用', () => {
     })
   })
 
+  it('widens a window to what is asked and no further than a peer accepts', async () => {
+    let server!: MuxStream
+    const { initiator } = createLinkedMuxes({
+      responderWindow: 4096,
+      responderOnIncoming: (req) => {
+        server = req.accept()
+      },
+    })
+    const client = await initiator.openStream({ kind: 'core', service: 'file-transfer' })
+    const received: Uint8Array[] = []
+    server.onData((chunk) => received.push(chunk))
+    const payload = fillPattern(10 * 1024, 7)
+    const written = client.write(payload)
+    await vi.waitFor(() => expect(concatBytes(received).length).toBe(4096))
+
+    // What arrived and was not consumed stays counted, so the peer gets just the difference.
+    server.widenWindow!(8192)
+    await vi.waitFor(() => expect(concatBytes(received).length).toBe(8192))
+    expect(server.receiveWindow).toBe(8192)
+    expect(client.sendCredit).toBe(0)
+
+    server.widenWindow!(1024)
+    expect(server.receiveWindow).toBe(8192)
+
+    server.widenWindow!(64 * MAX_STREAM_WINDOW_BYTES)
+    await written
+    await vi.waitFor(() => expect(concatBytes(received).length).toBe(payload.length))
+    expect(client.sendCredit).toBe(MAX_STREAM_WINDOW_BYTES - payload.length)
+    expect(server.receiveWindow).toBe(MAX_STREAM_WINDOW_BYTES)
+    expect(client.closed).toBe(false)
+    expect(concatBytes(received)).toEqual(payload)
+  })
+
   it('支持 TCP 风格双向半关闭：一端 end 后另一端仍可继续发送直至双方均 end', async () => {
     let serverStream!: MuxStream
     const { initiator, responder } = createLinkedMuxes({
