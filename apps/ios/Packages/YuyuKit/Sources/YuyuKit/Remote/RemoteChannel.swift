@@ -440,6 +440,8 @@ public actor RemoteChannel: HostChannel {
   /// 慢 ping 路径比较冷却调度器（防止抖动网络反复重握手，主动事件零等待）。
   private var compareSchedule: CompareSchedule
   private var comparing = false
+  /// Somebody picked a relay, and no comparison has looked at it yet.
+  private var asked = false
   private var compareTimer: Task<Void, Never>?
   private var compareAt: ContinuousClock.Instant?
   /// Timestamp of the latest connect or route move, for 60s anti-flap priority failback.
@@ -1005,7 +1007,8 @@ public actor RemoteChannel: HostChannel {
         if !resumed { closeAsides() }
         self.session = session
         connection += 1
-        lastMoveAt = .now
+        // A relay picked during the move need not wait for the anti-flap failback.
+        lastMoveAt = asked ? .now - timing.failbackCooldown : .now
         clearFailbackTimer()
         // The hello just went.
         sentAt = .now
@@ -1036,7 +1039,7 @@ public actor RemoteChannel: HostChannel {
         expectAnswer()
         // On the relay the other paths are tried a moment later; off it, the relay joins as standby.
         if session.reach.isRelay {
-          compareSoon(timing.compareAfter)
+          compareSoon(asked ? .zero : timing.compareAfter)
           Task { await scheduleFailbackCheck() }
         } else {
           clearFailbackTimer()
@@ -1874,6 +1877,8 @@ public actor RemoteChannel: HostChannel {
     let from = connection
     let current = session.reach
     let suspect = failing || isEarlyCompare
+    // One off a failing path takes the best there is, whatever was picked.
+    if !suspect { asked = false }
     let preferredOrigin: String? = suspect ? nil : await currentPreferredOrigin()
     let knownOfficial = await relay?.regions?.officialOrigins() ?? []
     let currentOrigin: String? = if case .relay(let origin, _, _, _) = current { origin } else { nil }
@@ -1917,6 +1922,8 @@ public actor RemoteChannel: HostChannel {
     guard !candidates.isEmpty || kept != nil, let key = try? deviceKey() else { return false }
     compareSchedule.started(at: .now)
     comparing = true
+    // A relay picked meanwhile; after a move the welcome looks at it.
+    defer { if asked, moved == nil { compareSoon(.zero) } }
     let probed = await Self.probe(candidates, hostKey: host.publicKey, key: key, limit: timing.probe)
     comparing = false
     var opened: [Opened] = []
@@ -2634,6 +2641,7 @@ public actor RemoteChannel: HostChannel {
   /// own-relay standby), avoiding unnecessary standby churn on unrelated hosts.
   private func preferenceChanged() async {
     guard !stopped, !ended else { return }
+    asked = true
     let preferred = await currentPreferredOrigin()
     let knownOfficial = await relay?.regions?.officialOrigins() ?? []
     if let standby {

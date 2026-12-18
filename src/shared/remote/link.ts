@@ -401,6 +401,8 @@ export class HostLink {
   /** Moving the session to another route, or taking it over on a connection kept aside. */
   private taking = false
   private comparing: Promise<boolean> | null = null
+  /** Somebody picked a relay here, and no comparison has looked at it yet. */
+  private asked = false
   private readonly compares = new CompareTimer(() => void this.compare())
   /** The connection a move left, until its move is welcomed or it takes the session back. */
   private aside: Aside | null = null
@@ -541,7 +543,10 @@ export class HostLink {
 
   /** Triggers an immediate route comparison (or reconnect try) after a relay preference change. */
   recheckRoutes(): void {
-    if (this.stopped || this.connecting || this.taking) return
+    if (this.stopped) return
+    this.asked = true
+    // The welcome looks at it.
+    if (this.connecting || this.taking) return
     if (this.session) {
       this.compareSoon(0)
       return
@@ -957,6 +962,7 @@ export class HostLink {
       this.send({ type: 'pace', ms: this.paceMs } satisfies Pace)
     }
     this.setState({ kind: 'connected', welcome })
+    if (this.asked) this.compareSoon(0)
     // The host read the requests up to the one it names; the rest go again, as new ones.
     const read = resumed ? welcome.resumed!.request : 0
     for (const outgoing of [...this.outgoing]) {
@@ -1015,6 +1021,8 @@ export class HostLink {
     if (this.comparing) return Promise.resolve(false)
     const comparing = this.compareNow(failing, earlySession).finally(() => {
       this.comparing = null
+      // A relay picked meanwhile; without a session the next welcome looks at it.
+      if (this.asked && this.session) this.compareSoon(0)
     })
     this.comparing = comparing
     return comparing
@@ -1032,9 +1040,11 @@ export class HostLink {
   private async compareNow(failing: boolean, earlySession?: Session): Promise<boolean> {
     const session = this.session
     if (this.stopped || this.connecting || this.taking || !session) return false
+    const suspect = failing || earlySession !== undefined
+    // One off a failing route takes the best there is, whatever was picked.
+    if (!suspect) this.asked = false
     if (!resumable(session) || this.resumeToken === null) return false
     const preferred = this.options.preferredRelay?.() ?? null
-    const suspect = failing || earlySession !== undefined
     const allOthers = this.routes().filter((route) => route.key !== session.route.key)
     const others =
       !suspect && preferred !== null

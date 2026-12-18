@@ -491,6 +491,8 @@ class RemoteChannel private constructor(
 
     private val times = PathTimes(nowMs = nowMonotonicMs)
     private var comparing: Boolean = false
+    /** Somebody picked a relay, and no comparison has looked at it yet. */
+    private var asked: Boolean = false
     private var compareTimerJob: Job? = null
     private var compareAtMs: Long? = null
     /** Monotonic timestamp of the most recent route establishment or move, for 60s anti-flap failback. */
@@ -1385,7 +1387,8 @@ class RemoteChannel private constructor(
                             emitMessage(ChannelMessage.Resumed)
                         }
                         sayReachLocked(active.reach, always = true)
-                        lastRouteTransitionMs = nowMonotonicMs()
+                        // A relay picked during the move need not wait for the anti-flap failback.
+                        lastRouteTransitionMs = nowMonotonicMs() - if (asked) timing.failbackCooldownMs else 0L
                         setStateLocked(ConnectionState.Online)
                         finishPairingLocked()
                         val again = if (resumed) resendingCallsLocked(welcome.resumed ?: 0) else emptyList()
@@ -1394,7 +1397,7 @@ class RemoteChannel private constructor(
                         for (id in waiting) sendCallLocked(id)
                         expectAnswerLocked()
                         if (active.reach.isRelay) {
-                            compareSoonLocked(timing.compareAfterMs)
+                            compareSoonLocked(if (asked) 0L else timing.compareAfterMs)
                             scheduleFailbackCheckLocked()
                         } else {
                             clearFailbackTimerLocked()
@@ -2758,6 +2761,7 @@ class RemoteChannel private constructor(
     )
 
     private suspend fun compareNow(failing: Boolean): Boolean {
+        var picked = false
         val snap = synchronized(lock) {
             val active = session
             val earlyCompare = earlyCompareConnectionId == connectionId && isPingPendingLocked()
@@ -2769,6 +2773,11 @@ class RemoteChannel private constructor(
                 return false
             }
             if (earlyCompareConnectionId == connectionId) earlyCompareConnectionId = null
+            // One off a failing path takes the best there is, whatever was picked.
+            if (!failing && !earlyCompare) {
+                picked = asked
+                asked = false
+            }
             val access = relay
             val mainOrigin = access?.main ?: Relay.MAIN
             val officialAllowed = access != null && access.allowed() && access.isSignedIn() &&
@@ -2810,6 +2819,7 @@ class RemoteChannel private constructor(
             if (stopped || ended || (!foreground && !suspect) || comparing || holdsRequestsLocked() ||
                 active == null || resumeToken == null || active.version < RESUME_VERSION
             ) {
+                if (picked) asked = true
                 return false
             }
             val fromConn = connectionId
@@ -2993,7 +3003,11 @@ class RemoteChannel private constructor(
                 }
             }
         } finally {
-            synchronized(lock) { comparing = false }
+            synchronized(lock) {
+                comparing = false
+                // A relay picked meanwhile; during a move, its end or its welcome looks at it.
+                if (asked) compareSoonLocked(0L)
+            }
             for (tr in toClose) tr.close()
         }
 
@@ -3187,6 +3201,7 @@ class RemoteChannel private constructor(
         moveGate = null
         if (movedTarget == null) {
             flushQueuedLocked()
+            if (asked) compareSoonLocked(0L)
         }
     }
 
@@ -3746,6 +3761,7 @@ class RemoteChannel private constructor(
     private suspend fun onPreferenceChanged() {
         val snap = synchronized(lock) {
             if (stopped || ended) return
+            asked = true
             val access = relay
             val mainOrigin = access?.main ?: Relay.MAIN
             val officialAllowed = access != null && access.allowed() && access.isSignedIn() &&
