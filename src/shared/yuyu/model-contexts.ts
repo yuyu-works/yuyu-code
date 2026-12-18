@@ -26,7 +26,6 @@ const CONTEXTS: readonly (readonly [tokens: number, ids: readonly string[]])[] =
   [
     1_000_000,
     [
-      'deepseek-v4-flash',
       'glm-5.2',
       'glm-5.3-flash',
       'glm-5.3-flashx',
@@ -42,6 +41,7 @@ const CONTEXTS: readonly (readonly [tokens: number, ids: readonly string[]])[] =
     1_048_576,
     [
       'deepseek-flash',
+      'deepseek-v4-flash',
       'deepseek-v4-pro',
       'deepseek-v4.1-flash',
       'gemini-2.5-flash',
@@ -53,6 +53,7 @@ const CONTEXTS: readonly (readonly [tokens: number, ids: readonly string[]])[] =
       'gemini-3.1-pro',
       'gemini-3.5-flash',
       'gemini-3.6-flash',
+      'gemini-3.8-flash',
       'gemini-4-argon',
       'gemini-4-carbon',
       'gemini-4-hydrogen',
@@ -70,6 +71,15 @@ export function knownContextWindow(modelId: string): number | null {
   const id = bareId(modelId)
   const released = id.replace(/-(?:\d{8}|\d{4})$/, '').replace(/-preview$/, '')
   return CONTEXT_BY_ID.get(id) ?? CONTEXT_BY_ID.get(released) ?? null
+}
+
+/** Whether two lengths stored for a model stand for one: 0.2.1 rounded some that are 1,048,576. */
+export function isSameContextWindow(modelId: string, a: number | null, b: number | null): boolean {
+  const exact = (tokens: number | null): number | null => {
+    const known = tokens === 1_000_000 ? knownContextWindow(modelId) : null
+    return known === 1_048_576 ? known : tokens
+  }
+  return exact(a) === exact(b)
 }
 
 /**

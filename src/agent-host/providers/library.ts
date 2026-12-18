@@ -38,6 +38,7 @@ import {
   type ProviderKind,
   type ProviderModel,
   type ProviderPreset,
+  type ProviderPresetModel,
   type ProviderPresetManifest,
   type ProviderPresetsState,
   type ProviderProtocol,
@@ -52,12 +53,14 @@ import {
   type ProviderUpdatePatch,
 } from '@shared/providers'
 import { orderProviderModels } from '@shared/yuyu/model-order'
+import { hasSameDetails } from '@shared/yuyu/provider-choices'
 import { HostError } from '../errors'
 import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import type { ProviderLibraryService } from './index'
 import { ownBalanceSpec, presetListsEndpoints } from './key-hosts'
 import {
+  detailsBesidePreset,
   PROVIDERS_MANIFEST_KEYS,
   PROVIDERS_MANIFEST_URL,
   endpointsMatchRoute,
@@ -307,8 +310,11 @@ export function mergeUpstreamModels(
     isLocalPreset?: boolean
     presetId: string | null
     complete?: boolean
+    /** What the preset gives, for a provider that follows it. */
+    presetModels?: readonly ProviderPresetModel[]
   },
 ): { changed: boolean; models: ProviderModel[] } {
+  const presetById = new Map(options.presetModels?.map((model) => [model.id, model]))
   const complete = options.complete !== false
   if (upstream.length === 0) {
     if (!complete || !options.isLocal || currentModels.length === 0) {
@@ -365,12 +371,7 @@ export function mergeUpstreamModels(
     const base: ProviderModel = { ...model }
     if (base.missingUpstream !== undefined) delete base.missingUpstream
     if (!model.userModified) {
-      if (match.name !== undefined) base.name = match.name
-      if (match.contextWindow !== null) base.contextWindow = match.contextWindow
-      if (match.maxOutputTokens !== undefined) base.maxOutputTokens = match.maxOutputTokens
-      if (match.reasoning !== undefined) base.reasoning = match.reasoning
-      if (match.reasoningLevels !== undefined) base.reasoningLevels = [...match.reasoningLevels]
-      if (match.protocols !== undefined) base.protocols = [...match.protocols]
+      Object.assign(base, detailsBesidePreset(match, presetById.get(model.id)))
     }
     nextModels.push(base)
   }
@@ -1273,6 +1274,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       typeof item.presetId === 'string' && PROVIDER_ID_RE.test(item.presetId) ? item.presetId : null
     const icon =
       typeof item.icon === 'string' && PROVIDER_ID_RE.test(item.icon) ? item.icon : 'custom'
+    const editedHere = current?.models.filter((model) => model.userModified) ?? []
     const models: ProviderModel[] = Array.isArray(item.models)
       ? item.models
           .filter((m) => m && typeof m.id === 'string' && m.id.trim().length > 0)
@@ -1287,6 +1289,10 @@ export class ProviderLibrary implements ProviderLibraryService {
             price: m.price ? structuredClone(m.price) : null,
             enabled: Boolean(m.enabled),
             ...(m.recommended !== undefined ? { recommended: Boolean(m.recommended) } : {}),
+            // yuyu: the cloud does not say what the user edited here.
+            ...(editedHere.some((own) => own.id === m.id && hasSameDetails(own, m))
+              ? { userModified: true }
+              : {}),
             source:
               m.source === 'preset' || m.source === 'synced' || m.source === 'custom'
                 ? m.source
@@ -1597,6 +1603,7 @@ export class ProviderLibrary implements ProviderLibraryService {
             isLocalPreset: preset?.category === 'local',
             presetId: current.presetId,
             complete: result.modelsComplete !== false,
+            ...(current.followPresetUpdates && preset ? { presetModels: preset.models } : {}),
           })
           if (merged.changed) {
             current.models = merged.models
@@ -1890,6 +1897,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         isLocalPreset: preset?.category === 'local',
         presetId: current.presetId,
         complete: probe.modelsComplete !== false,
+        ...(current.followPresetUpdates && preset ? { presetModels: preset.models } : {}),
       })
       const statusChanged =
         current.status.state !== 'connected' ||
