@@ -1530,8 +1530,11 @@ private final class FakeRegionRelays: Sendable {
 
     // Move to direct LAN so hk-1 becomes standby.
     directUp.withLock { $0 = true }
-    await channel.comparePaths()
-    try await recorder.until { $0.reaches.last == .direct(loopback) }
+    // The comparison the preference asked for may still run, which turns another one down.
+    try await waitFor {
+      await channel.comparePaths()
+      return recorder.reaches.last == .direct(loopback)
+    }
     try await waitFor { await channel.hasStandby }
     let socketsBefore = relays.sockets.count
 
