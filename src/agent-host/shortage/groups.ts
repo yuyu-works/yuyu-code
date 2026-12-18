@@ -290,8 +290,7 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
       !above ||
       above.kind === 'shell' ||
       (above.kind === 'system' && !row.system) ||
-      parent?.own === false ||
-      parent?.pid === 1
+      parent?.own === false
     if (!starts) {
       if (parent && above.services.has(parent.pid)) above.services.add(row.pid)
       return above
