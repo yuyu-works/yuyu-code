@@ -2005,15 +2005,11 @@ export class BotManager {
     let changed = false
     for (const request of this.requests.values()) {
       const { runId } = request.source
-      if (
-        !runId ||
-        request.dedupKey !== routineRunKey(runId) ||
-        request.archivedAt !== null ||
-        BOT_TERMINAL_STATUSES.has(request.status)
-      ) {
-        continue
-      }
+      if (!runId || request.dedupKey !== routineRunKey(runId)) continue
+      // Runs that ended before the key was dropped at their end still hold it.
       request.dedupKey = null
+      changed = true
+      if (request.archivedAt !== null || BOT_TERMINAL_STATUSES.has(request.status)) continue
       request.status = 'failed'
       request.error = 'Routine interrupted'
       request.waitingTitle = null
@@ -2024,7 +2020,6 @@ export class BotManager {
       delete request.releasedAt
       delete request.queuedSince
       delete request.queueAt
-      changed = true
     }
     if (changed) await this.persistRequests()
   }
@@ -5804,7 +5799,13 @@ export class BotManager {
         throw this.alreadyAnsweredError(existingHeld.device ?? null)
       }
       // 审批响应在槽位占满或 Bot 暂停时排队等待槽位；问答回复立即放行，由底层会话生成回答结果。
-      if ('optionId' in answer && bot && (bot.paused || !this.hasConcurrencySlot(bot))) {
+      // A routine's run never queues: its time limit runs on while the answer would wait.
+      if (
+        'optionId' in answer &&
+        bot &&
+        !tracked.snapshot.userOnly &&
+        (bot.paused || !this.hasConcurrencySlot(bot))
+      ) {
         const opt = tracked.snapshot.permission.options.find((o) => o.id === answer.optionId)
         if (!opt) {
           throw invalidParams(`${answer.optionId} is not an option of request ${requestId}`)

@@ -46,7 +46,7 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager, type BotWorkPermissionSnapshot, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
-import { BotManager, type BotSessionBridge } from './manager'
+import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
 import {
   ANSWER_WORK_REQUEST,
   BotTools,
@@ -1427,7 +1427,10 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     await rm(tmpDir, { recursive: true, force: true })
   })
 
-  function createManagerHarness(bridgeOverrides: Partial<BotSessionBridge> = {}) {
+  function createManagerHarness(
+    bridgeOverrides: Partial<BotSessionBridge> = {},
+    deps: Partial<BotManagerDeps> = {},
+  ) {
     let seq = 1
     let clock = 1_765_000_000_000
     const sent: Array<{ sessionId: string; text: string; kettu?: true }> = []
@@ -1557,6 +1560,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       now: () => ++clock,
       reportDebounceMs: 10,
       log: () => {},
+      ...deps,
     })
     managers.push(manager)
     return {
@@ -1991,6 +1995,48 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     }
     expect(h.forwardedAnswers).toEqual([])
   })
+
+  it.each(['card', 'session'])(
+    "hands a late answer on the %s to a routine's run at once, its slot gone and its Bot paused",
+    async (place) => {
+      const h = createManagerHarness({}, { approvalReleaseMs: 0 })
+      await h.manager.load()
+      const bot = await h.manager.create({
+        name: 'Dev',
+        handle: 'dev',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      })
+      const work = await h.manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Nightly triage',
+        prompt: 'Triage',
+      })
+      const workSessionId = work.sessionId!
+      const stored = async () => (await h.manager.workOf(bot.id)).find((r) => r.id === work.id)!
+      await h.manager.onWorkPermissionRequested({
+        ...makePermissionSnapshot({ workSessionId, botId: bot.id, requestId: 'req-late' }),
+        userOnly: true,
+      })
+      await vi.waitFor(async () => expect((await stored()).status).toBe('approval_timeout'))
+      await h.manager.setPaused(bot.id, true)
+
+      const answer = { optionId: 'allow-once' }
+      if (place === 'card') {
+        const chat = h.addedCards[0]!.mainSessionId
+        await h.manager.answerEscalatedWorkRequest(chat, 'req-late', answer)
+      } else {
+        await h.manager.answerWorkPermissionFromUser(workSessionId, 'req-late', answer)
+      }
+      expect(h.forwardedAnswers).toEqual([
+        { sessionId: workSessionId, requestId: 'req-late', answer },
+      ])
+      expect(h.settledCards).toMatchObject([{ requestId: 'req-late', result: answer }])
+      expect((await stored()).status).toBe('running')
+    },
+  )
 
   it('leaves no open card for a request answered while the chat opened for it', async () => {
     let added!: () => void

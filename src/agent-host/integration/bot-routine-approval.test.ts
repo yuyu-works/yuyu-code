@@ -152,26 +152,29 @@ it("asks in the Bot's chat, though nobody opened it, and runs on once allowed th
   expect(badge(host)).toMatchObject({ count: 0 })
 })
 
-it("closes the card when the run's own session is answered, and takes one answer", async () => {
-  const { window } = await start()
-  const started = await waitingRun(window)
-  const { chat, cards, closed } = await botChat(started)
-  const { requestId } = cards()[0]!.permission!
+it.each(['session', 'card'])(
+  'takes the first of two answers, given on the %s, and closes both places',
+  async (first) => {
+    const { window } = await start()
+    const started = await waitingRun(window)
+    const { chat, cards, closed } = await botChat(started)
+    const { requestId } = cards()[0]!.permission!
 
-  const answers = await Promise.allSettled([
-    window.request('permissions.respond', {
-      sessionId: started.runSession,
-      requestId,
-      optionId: 'reject-once',
-    }),
-    window.request('permissions.respond', { sessionId: chat, requestId, optionId: 'allow-once' }),
-  ])
-  expect(answers.map((answer) => answer.status)).toEqual(['fulfilled', 'rejected'])
-  expect(answers[1]).toMatchObject({ reason: { data: { reason: ALREADY_ANSWERED } } })
-  await window.until(() => started.run().status === 'succeeded')
-  await closed()
-  expect(cards()[0]).toMatchObject({ permissionResult: { optionId: 'reject-once' } })
-})
+    const places = [started.runSession, chat]
+    if (first === 'card') places.reverse()
+    const answers = await Promise.allSettled(
+      ['reject-once', 'allow-once'].map((optionId, index) =>
+        window.request('permissions.respond', { sessionId: places[index]!, requestId, optionId }),
+      ),
+    )
+    expect(answers.map((answer) => answer.status)).toEqual(['fulfilled', 'rejected'])
+    expect(answers[1]).toMatchObject({ reason: { data: { reason: ALREADY_ANSWERED } } })
+    await window.until(() => started.run().status === 'succeeded')
+    await closed()
+    expect(cards()[0]).toMatchObject({ permissionResult: { optionId: 'reject-once' } })
+    expect(window.entries(started.runSession).filter(asked)).toEqual([])
+  },
+)
 
 it("asks in the Bot's chat for a run in a project too", async () => {
   const { host, window } = await start()
