@@ -263,9 +263,7 @@ struct MarketPublishFlowSheet: View {
           itemSummarySection(ask)
           descriptionAndNotesSection(ask)
           if ask.isNewListing { visibilitySection }
-          if let suggested = ask.suggestedPublisher {
-            handleSection(suggested: suggested)
-          }
+          if ask.suggestedPublisher != nil { handleSection }
           checksSection(ask: ask, problems: plan.problems)
           if let publishError {
             Section {
@@ -379,18 +377,29 @@ struct MarketPublishFlowSheet: View {
     .buttonStyle(.plain)
   }
 
-  private func handleSection(suggested: String?) -> some View {
+  private var handleProblem: PublisherName.Problem? {
+    PublisherName.problem(handle.trimmingCharacters(in: .whitespacesAndNewlines))
+  }
+
+  private var handleSection: some View {
     Section {
       HStack(spacing: 6) {
         Text(verbatim: "@").foregroundStyle(Palette.ink3)
-        TextField(suggested ?? "publisher-name", text: $handle)
+        TextField("publisher-name", text: $handle)
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
+          .onChange(of: handle) { _, next in
+            if next.lowercased() != next { handle = next.lowercased() }
+          }
       }
     } header: {
       Text("Publisher handle")
     } footer: {
-      Text("Shown on your listings and public publisher page.")
+      if !handle.isEmpty, let handleProblem {
+        Text(verbatim: handleProblem.text).foregroundStyle(Palette.dangerStrong)
+      } else {
+        Text("Shown on your listings and public publisher page.")
+      }
     }
   }
 
@@ -460,7 +469,7 @@ struct MarketPublishFlowSheet: View {
 
   private func checkFooter(ask: MarketPublishEntry, hasProblems: Bool) -> some View {
     let needsHandle = ask.suggestedPublisher != nil
-    let handleValid = !needsHandle || !handle.trimmingCharacters(in: .whitespaces).isEmpty
+    let handleValid = !needsHandle || handleProblem == nil
     return VStack(spacing: 8) {
       Text(
         visibility == .everyone
@@ -553,9 +562,6 @@ struct MarketPublishFlowSheet: View {
       if let ask = read.ask {
         visibility = ask.visibility == .onlyMe ? .onlyMe : .everyone
         notes = ask.notes ?? ""
-        if handle.isEmpty, let suggested = ask.suggestedPublisher {
-          handle = suggested
-        }
       }
     } catch {
       checkError = error.localizedDescription

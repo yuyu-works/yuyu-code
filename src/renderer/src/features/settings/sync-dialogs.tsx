@@ -610,6 +610,7 @@ function SyncKeyDialog({
 /** 3.3 文本并发冲突对比与最近 10 份本地回滚快照弹窗。 */
 function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useTranslation('settings')
+  const { t: own } = useTranslation('yuyu')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
   const actionError = useConfigSyncStore((s) => s.actionError)
@@ -648,9 +649,11 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                           <Icon icon={File02Icon} size={14} />
                           <span>{conflict.title}</span>
                           <Pill className="ks-badge-warn">
-                            {conflict.domain === 'workflows'
-                              ? t('sync.dialogs.conflict.badgeWorkflow')
-                              : t('sync.dialogs.conflict.badgeCommand')}
+                            {own('sync.conflictBadge', {
+                              domain: own(
+                                `sync.domains.${conflict.itemId.startsWith('role:') ? 'role' : conflict.domain}`,
+                              ),
+                            })}
                           </Pill>
                         </span>
                         {ageText && (

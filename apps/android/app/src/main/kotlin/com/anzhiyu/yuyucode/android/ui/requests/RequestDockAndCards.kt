@@ -92,6 +92,7 @@ import com.anzhiyu.yuyucode.android.ui.common.isRejectRequestDecision
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.marketplace.rememberPublishingAccount
+import com.anzhiyu.yuyucode.android.ui.marketplace.PublisherHandleProblem
 import com.anzhiyu.yuyucode.android.ui.marketplace.validPublisherHandle
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.routines.RoutineChangeRequestBody
@@ -2068,7 +2069,7 @@ private fun MarketPublishRequestBody(
     val isDelete = entry.action == MarketPublishEntry.Action.DELETE
     val isManaging = isUnlist || isDelete
     val needsHandle = !isManaging && entry.suggestedPublisher != null
-    var handle by remember(request.id, canPublish) { mutableStateOf(entry.suggestedPublisher.orEmpty()) }
+    var handle by remember(request.id, canPublish) { mutableStateOf("") }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         RequestResourceRow(
@@ -2086,10 +2087,11 @@ private fun MarketPublishRequestBody(
             if (needsHandle) {
                 RequestTextInputBox(
                     value = handle,
-                    onValueChange = { handle = it },
+                    onValueChange = { handle = it.lowercase() },
                     placeholder = YuyuStrings.t("Your publisher handle"),
                     singleLine = true,
                 )
+                PublisherHandleProblem(handle)
             }
             if (entry.isNewListing) YuyuSegmentedControl(
                 options = listOf(

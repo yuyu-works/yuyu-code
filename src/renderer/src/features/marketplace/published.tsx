@@ -19,6 +19,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  isWithdrawn,
   reviewVersions,
   type MarketAccount,
   type MarketPublished,
@@ -528,6 +529,7 @@ function YouListingRow({
     if (listing.takenDown) return { label: t('published.state.takenDown'), tone: 'bad' }
     if (refused || refusedVer) return { label: t('redesign.you.changesRequested'), tone: 'warn' }
     if (heldVer) return { label: t('redesign.you.inReview') }
+    if (isWithdrawn(listing)) return { label: t('published.listing.withdrawn') }
     return { label: t('redesign.you.live'), tone: 'ok' }
   })()
 
