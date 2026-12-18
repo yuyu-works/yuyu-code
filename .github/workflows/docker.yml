@@ -2,7 +2,9 @@ name: Docker
 
 # Publishes the daemon's image to GitHub's container registry, ghcr.io/yuyu-works/yuyu-code, from the
 # daemon packages of a release once it is published, so a draft release pushes nothing. Run it by
-# hand with a version to publish the image of an earlier release again, or after a failure.
+# hand with a version to publish the image of an earlier release again, or after a failure, and
+# without `push` to only try the build. It calls Docker itself, since this repository allows no
+# third-party actions for it.
 on:
   release:
     types: [published, released]
@@ -12,6 +14,10 @@ on:
         description: Published release to build the image from, such as 0.1.7
         type: string
         required: true
+      push:
+        description: Publish the image; without it the image is only built and checked
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -51,54 +57,35 @@ jobs:
             prerelease=true
           fi
           # Prereleases only publish X.Y.Z and beta; stable releases publish X.Y.Z, X.Y, and latest when confirmed.
-          minor_enable=true
-          latest=false
+          tags="$version"
           if [ "$prerelease" = true ]; then
-            minor_enable=false
-          elif [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)" = "v$version" ]; then
-            latest=true
+            tags+=" beta"
+          else
+            tags+=" ${version%.*}"
+            if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)" = "v$version" ]; then
+              tags+=" latest"
+            fi
           fi
+          echo "Tags: $tags"
           {
             echo "version=$version"
-            echo "minor=${version%.*}"
-            echo "minor_enable=$minor_enable"
-            echo "beta=$prerelease"
-            echo "latest=$latest"
+            echo "tags=$tags"
           } >> "$GITHUB_OUTPUT"
-      - id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
-        with:
-          images: ghcr.io/yuyu-works/yuyu-code
-          flavor: latest=false
-          tags: |
-            type=raw,value=${{ steps.version.outputs.version }}
-            type=raw,value=${{ steps.version.outputs.minor }},enable=${{ steps.version.outputs.minor_enable }}
-            type=raw,value=beta,enable=${{ steps.version.outputs.beta }}
-            type=raw,value=latest,enable=${{ steps.version.outputs.latest }}
-          labels: |
-            org.opencontainers.image.title=Yuyu Code daemon
-            org.opencontainers.image.description=The Yuyu Code daemon: run your agents on this machine and reach them from Yuyu Code on any device
-            org.opencontainers.image.licenses=AGPL-3.0-only
-      # The arm64 image builds under emulation, and only its package comes from the release.
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
-        with:
-          platforms: arm64
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      # The arm64 image builds under emulation, and only its package comes from the release. Docker's
+      # default builder makes images of one architecture only.
+      - name: Set up emulation and a builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static
+          docker buildx create --name image --use --bootstrap
+          docker buildx inspect | grep -q linux/arm64
       # Nothing is pushed unless the daemon starts in the image and listens on its port.
       - name: Build the image for a check
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: tools/daemon
-          file: tools/daemon/Dockerfile
-          platforms: linux/amd64
-          build-args: VERSION=${{ steps.version.outputs.version }}
-          load: true
-          tags: yuyu-check
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker buildx build --platform linux/amd64 --build-arg VERSION="$VERSION" \
+            --load --tag yuyu-check tools/daemon
       - name: Check the daemon in the image
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -156,13 +143,35 @@ jobs:
             child.send({ type: "plugin-host:init", wasmPath: "/opt/yuyu-code/daemon/quickjs.wasm", socketPath: sock });
           '
           docker rm -f check
-      - name: Push the image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: tools/daemon
-          file: tools/daemon/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          build-args: VERSION=${{ steps.version.outputs.version }}
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+      - name: Build the image for both architectures
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAGS: ${{ steps.version.outputs.tags }}
+          PUSH: ${{ github.event_name == 'release' || inputs.push }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image=ghcr.io/yuyu-works/yuyu-code
+          repository="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          options=()
+          for tag in $TAGS; do
+            options+=(--tag "$image:$tag")
+          done
+          if [ "$PUSH" = true ]; then
+            docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+            options+=(--push)
+          else
+            echo 'Only building, nothing is published'
+            options+=(--output type=cacheonly)
+          fi
+          label=org.opencontainers.image
+          docker buildx build --platform linux/amd64,linux/arm64 --build-arg VERSION="$VERSION" \
+            --provenance "mode=max,builder-id=$repository/actions/runs/$GITHUB_RUN_ID" \
+            --label "$label.title=Yuyu Code daemon" \
+            --label "$label.description=The Yuyu Code daemon: run your agents on this machine and reach them from Yuyu Code on any device" \
+            --label "$label.licenses=AGPL-3.0-only" \
+            --label "$label.url=$repository" \
+            --label "$label.source=$repository" \
+            --label "$label.version=$VERSION" \
+            --label "$label.revision=$GITHUB_SHA" \
+            --label "$label.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            "${options[@]}" tools/daemon
