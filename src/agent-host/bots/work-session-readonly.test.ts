@@ -46,7 +46,7 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager, type BotWorkPermissionSnapshot, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
-import { BotManager, type BotSessionBridge } from './manager'
+import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
 import {
   ANSWER_WORK_REQUEST,
   BotTools,
@@ -1427,7 +1427,10 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     await rm(tmpDir, { recursive: true, force: true })
   })
 
-  function createManagerHarness(bridgeOverrides: Partial<BotSessionBridge> = {}) {
+  function createManagerHarness(
+    bridgeOverrides: Partial<BotSessionBridge> = {},
+    deps: Partial<BotManagerDeps> = {},
+  ) {
     let seq = 1
     let clock = 1_765_000_000_000
     const sent: Array<{ sessionId: string; text: string; kettu?: true }> = []
@@ -1557,6 +1560,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       now: () => ++clock,
       reportDebounceMs: 10,
       log: () => {},
+      ...deps,
     })
     managers.push(manager)
     return {
@@ -1917,6 +1921,165 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
         optionId: 'allow-once',
       }),
     ).resolves.toBeNull()
+  })
+
+  it("leaves what a routine's run asks to the user, whatever the Bot may do", async () => {
+    const h = createManagerHarness()
+    await h.manager.load()
+    const bot = await h.manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
+        { kind: 'mcp_tool', server: 'tracker', tool: 'delete_issue' },
+      ],
+    })
+    const work = await h.manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Nightly triage',
+      prompt: 'Triage',
+    })
+    const workSessionId = work.sessionId!
+    const sentBefore = h.sent.length
+    const ask = (requestId: string, changes: Partial<BotWorkPermissionSnapshot>) =>
+      h.manager.onWorkPermissionRequested({
+        ...makePermissionSnapshot({ workSessionId, botId: bot.id, requestId, requiresUser: true }),
+        userOnly: true,
+        ...changes,
+      })
+
+    await ask('req-tool', {
+      mcpTool: { server: 'tracker', tool: 'delete_issue' },
+      permission: { requestId: 'req-tool', options: ALLOW_AND_DENY },
+    })
+    await ask('req-question', {
+      reason: 'question',
+      permission: {
+        requestId: 'req-question',
+        options: ALLOW_AND_DENY,
+        questions: [
+          {
+            question: 'Close the stale ones?',
+            header: 'Stale',
+            options: [{ label: 'Yes', description: '' }],
+            multiSelect: false,
+            allowsText: false,
+            secret: false,
+          },
+        ],
+      },
+    })
+    expect(h.forwardedAnswers).toEqual([])
+    expect(h.sent).toHaveLength(sentBefore)
+    expect(h.addedCards.map(({ entry }) => entry.permission?.requestId)).toEqual([
+      'req-tool',
+      'req-question',
+    ])
+
+    for (const [requestId, answer] of [
+      ['req-tool', { optionId: 'allow-once' }],
+      ['req-tool', { optionId: 'reject-once' }],
+      ['req-question', { answers: [{ question: 0, choices: [0] }] }],
+    ] as const) {
+      await expect(
+        h.manager.answerWorkRequestFromBot({
+          botId: bot.id,
+          workSessionId,
+          requestId,
+          answer: answer as BotWorkPermissionAnswer,
+        }),
+      ).rejects.toMatchObject({ code: 'restricted' })
+    }
+    expect(h.forwardedAnswers).toEqual([])
+  })
+
+  it.each(['card', 'session'])(
+    "hands a late answer on the %s to a routine's run at once, its slot gone and its Bot paused",
+    async (place) => {
+      const h = createManagerHarness({}, { approvalReleaseMs: 0 })
+      await h.manager.load()
+      const bot = await h.manager.create({
+        name: 'Dev',
+        handle: 'dev',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      })
+      const work = await h.manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Nightly triage',
+        prompt: 'Triage',
+      })
+      const workSessionId = work.sessionId!
+      const stored = async () => (await h.manager.workOf(bot.id)).find((r) => r.id === work.id)!
+      await h.manager.onWorkPermissionRequested({
+        ...makePermissionSnapshot({ workSessionId, botId: bot.id, requestId: 'req-late' }),
+        userOnly: true,
+      })
+      await vi.waitFor(async () => expect((await stored()).status).toBe('approval_timeout'))
+      await h.manager.setPaused(bot.id, true)
+
+      const answer = { optionId: 'allow-once' }
+      if (place === 'card') {
+        const chat = h.addedCards[0]!.mainSessionId
+        await h.manager.answerEscalatedWorkRequest(chat, 'req-late', answer)
+      } else {
+        await h.manager.answerWorkPermissionFromUser(workSessionId, 'req-late', answer)
+      }
+      expect(h.forwardedAnswers).toEqual([
+        { sessionId: workSessionId, requestId: 'req-late', answer },
+      ])
+      expect(h.settledCards).toMatchObject([{ requestId: 'req-late', result: answer }])
+      expect((await stored()).status).toBe('running')
+    },
+  )
+
+  it('leaves no open card for a request answered while the chat opened for it', async () => {
+    let added!: () => void
+    const adding = new Promise<void>((resolve) => (added = resolve))
+    const h = createManagerHarness({
+      addBotWorkRequestEntry: vi.fn(async () => {
+        await adding
+        return 'late-card'
+      }),
+    })
+    await h.manager.load()
+    const bot = await h.manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const work = await h.manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Nightly triage',
+      prompt: 'Triage',
+    })
+    const asking = h.manager.onWorkPermissionRequested({
+      ...makePermissionSnapshot({
+        workSessionId: work.sessionId!,
+        botId: bot.id,
+        requestId: 'req-late',
+      }),
+      userOnly: true,
+    })
+    await vi.waitFor(() => expect(h.bridge.addBotWorkRequestEntry).toHaveBeenCalled())
+    await h.manager.answerWorkPermissionFromUser(work.sessionId!, 'req-late', {
+      optionId: 'allow-once',
+    })
+    added()
+    await asking
+
+    expect(h.settledCards).toMatchObject([{ requestId: 'req-late', result: 'withdrawn' }])
+    expect((await h.manager.workOf(bot.id)).find((r) => r.id === work.id)).toMatchObject({
+      status: 'running',
+    })
   })
 
   it('protects running work records and links deletion between Bot work records and sessions (#4936)', async () => {

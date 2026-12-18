@@ -16,7 +16,8 @@ import {
   type SyncConflictCopy,
   type SyncOptionalDomains,
 } from '@shared/config-sync'
-import { readJsonFile, writeFileAtomic } from '../json-file'
+import { readJsonFile } from '../json-file'
+import { writeForSync } from './synced-files'
 
 const BACKUP_FILE_MODE = 0o600
 const BACKUP_INDEX_VERSION = 1
@@ -431,7 +432,7 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
 
   private async writeIndex(snapshots: SyncBackupSnapshot[]): Promise<void> {
     const data: BackupIndexFile = { version: BACKUP_INDEX_VERSION, snapshots }
-    await writeFileAtomic(this.indexPath, `${JSON.stringify(data, null, 2)}\n`, BACKUP_FILE_MODE)
+    await writeForSync(this.indexPath, `${JSON.stringify(data, null, 2)}\n`, BACKUP_FILE_MODE)
   }
 
   /** Writes a snapshot and removes the oldest beyond the limit; those of deletions stay 30 days. */
@@ -464,7 +465,7 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
     const snapshot: SyncBackupSnapshot = { ...bodyWithoutSize.snapshot, sizeBytes }
     const finalPayload: StoredBackupPayload<TState> = { snapshot, state: bodyWithoutSize.state }
 
-    await writeFileAtomic(
+    await writeForSync(
       this.snapshotPath(id),
       `${JSON.stringify(finalPayload, null, 2)}\n`,
       BACKUP_FILE_MODE,
