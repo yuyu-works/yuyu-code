@@ -2,7 +2,6 @@
 // switch that leaves shared ones out, and where a Pro plan given for a shared node shows.
 
 import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
-import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AccountPlan } from '@shared/account'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -13,17 +12,8 @@ import { ControlError, LinkButton, Pill, SettingSwitch } from './controls'
 import { useApply } from './use-apply'
 import { useSponsorNodes } from './use-sponsor-nodes'
 
-export function OperatorBadge({
-  operator,
-  fallback = null,
-}: {
-  operator?: 'sponsor'
-  /** Shown while there are no shared nodes to tell apart. */
-  fallback?: ReactNode
-}) {
+export function OperatorBadge({ operator }: { operator?: 'sponsor' }) {
   const { t } = useTranslation('yuyu')
-  const sponsorNodes = useSponsorNodes()
-  if (!sponsorNodes && operator !== 'sponsor') return fallback
   return <Pill>{t(operator === 'sponsor' ? 'nodes.sponsor' : 'nodes.official')}</Pill>
 }
 

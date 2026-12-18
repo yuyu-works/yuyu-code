@@ -18,6 +18,7 @@ import {
   newRelaySeed,
   relayHostId,
   type HostRelay,
+  type RelayPolicy,
   type RelayRegion,
 } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
@@ -80,6 +81,7 @@ async function setupMultiRelay(
     hostOwnRtt?: number | null
     hostRegionRtts?: { id: string; rtt: number | null }[]
     latencyMs?: Record<string, number>
+    policy?: RelayPolicy
   } = {},
 ) {
   const relays = new FakeRelays()
@@ -105,6 +107,7 @@ async function setupMultiRelay(
     id: relayId,
     urls: [MAIN, HK],
     own: { url: OWN },
+    ...(options.policy ? { policy: options.policy } : {}),
   }
   const receivedPrefers: unknown[] = []
   const hostRegionRtts = options.hostRegionRtts ?? [
@@ -273,7 +276,7 @@ async function setupMultiRelay(
         })),
   }
 
-  const lan = { up: false }
+  const lan = { up: false, silent: false }
   const hosts = await HostStore.load(tempDir(), log)
   const host = (await hosts.add({
     publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
@@ -297,7 +300,10 @@ async function setupMultiRelay(
     },
     pairing: () => {},
     log,
-    connect: async (address) => {
+    connect: async (address, signal) => {
+      if (lan.silent) {
+        await new Promise((_, reject) => signal.addEventListener('abort', reject, { once: true }))
+      }
       if (!lan.up || address.host !== LAN.host) throw new Error('ECONNREFUSED')
       const [a, b] = memoryTransports()
       server.accept(b, 'direct')
@@ -476,9 +482,15 @@ describe('HostClient relay preference routing and credential isolation', () => {
       // LAN direct always wins over manual relay preference when available.
       t.lan.up = true
       t.client.setAddresses(t.host.id, [LAN])
-      t.client.resume()
+      // Asked again while waiting: on a busy machine the first handshake can look no faster.
       await expect
-        .poll(() => t.connection(), { timeout: 15_000 })
+        .poll(
+          () => {
+            t.client.resume()
+            return t.connection()
+          },
+          { timeout: 15_000, interval: 200 },
+        )
         .toMatchObject({ state: 'online', address: LAN })
 
       // measureRelays triggers fresh RTT probing of both official and own relays and updates snapshot.
@@ -493,6 +505,58 @@ describe('HostClient relay preference routing and credential isolation', () => {
       expect(t.changes()).toBe(beforeNodeNotify + 1)
     },
   )
+})
+
+describe('a node picked on this computer, with a host that orders its relays', () => {
+  const online = (t: Awaited<ReturnType<typeof setupMultiRelay>>, relay: string) =>
+    expect.poll(() => t.connection(), { timeout: 10_000 }).toMatchObject({ state: 'online', relay })
+
+  it('takes over the open session, also one that is comparing its paths', async () => {
+    const t = await setupMultiRelay({
+      policy: { mode: 'priority', order: ['community', `own:${OWN}`] },
+      latencyMs: { [SH]: 80 },
+    })
+    t.client.start()
+    await online(t, HK)
+    const states = new Set<string>()
+    t.client.options.changed = () => states.add(t.connection().state)
+
+    // A direct address that never answers keeps the comparison open for some seconds.
+    t.lan.silent = true
+    t.client.setAddresses(t.host.id, [LAN])
+    t.client.resume()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    t.client.setRelayPreference('official:sh-1')
+    await online(t, SH)
+    expect([...states]).toEqual(['online'])
+
+    // The faster node does not take it back.
+    t.lan.silent = false
+    t.client.resume()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(t.connection()).toMatchObject({ state: 'online', relay: SH })
+  })
+
+  it('leaves the session where it is when that node cannot be reached', async () => {
+    const t = await setupMultiRelay({ policy: { mode: 'priority', order: ['community'] } })
+    t.client.start()
+    await online(t, HK)
+    t.relays.relay(SH).hosts.clear()
+    t.client.setRelayPreference('official:sh-1')
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(t.connection()).toMatchObject({ state: 'online', relay: HK })
+  })
+
+  it('leaves a relay the host puts before it', async () => {
+    const t = await setupMultiRelay({
+      policy: { mode: 'priority', order: [`own:${OWN}`, 'community'] },
+    })
+    t.client.start()
+    await online(t, OWN)
+    t.client.setRelayPreference('official:sh-1')
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(t.connection()).toMatchObject({ state: 'online', relay: OWN })
+  })
 })
 
 describe('shared HostLink manual relay preference locking', () => {
