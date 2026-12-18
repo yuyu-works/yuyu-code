@@ -484,7 +484,7 @@ export class HostFileTransferService {
       typeof meta.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(meta.sha256)
         ? meta.sha256.toLowerCase()
         : null
-    const overwrite = meta.overwrite === 'replace' ? 'replace' : 'rename'
+    const overwrite: 'rename' | 'replace' = meta.overwrite === 'replace' ? 'replace' : 'rename'
     const ownTransferId =
       typeof meta.transferId === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(meta.transferId)
         ? meta.transferId

@@ -23,6 +23,7 @@ import {
   type ProviderProtocol,
 } from '@shared/providers'
 import { siteUrl } from '@shared/yuyu/brand'
+import { orderByPopularity, orderWithinFamily } from '@shared/yuyu/model-order'
 import { byServedCount } from '@shared/yuyu/sponsored-presets'
 import { brandKeyForModelFamily, resolveBrandKey } from '@renderer/components/providers/brand-icons'
 import { money } from '@renderer/lib/format'
@@ -603,7 +604,7 @@ export function parseModelFamilyAndVariant(
   let family: string
   let variant: string
 
-  const claudeNew = /^claude-(opus|sonnet|haiku)-(\d+)[.-](\d+)(?:-(.+))?$/i.exec(bareId)
+  const claudeNew = /^claude-([a-z]+)-(\d{1,2})(?:[.-](\d{1,2})(?!\d))?(?:-(.+))?$/i.exec(bareId)
   const claudeVerFirst = /^claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku)(?:-(.+))?$/i.exec(bareId)
   const gptMatch = /^gpt-(\d+(?:\.\d+)?[a-z]?)(?:-(.+))?$/i.exec(bareId)
   const oSeries = /^(o\d+)(?:-(.+))?$/i.exec(bareId)
@@ -616,7 +617,7 @@ export function parseModelFamilyAndVariant(
   const minimaxMatch = /^minimax-(.+)$/i.exec(bareId)
 
   if (claudeNew) {
-    family = `Claude ${claudeNew[2]}.${claudeNew[3]}`
+    family = `Claude ${claudeNew[3] ? `${claudeNew[2]}.${claudeNew[3]}` : claudeNew[2]}`
     const extra = claudeNew[4] ? ` ${claudeNew[4]}` : ''
     variant = `${titleSegment(claudeNew[1]!)}${extra}`
   } else if (claudeVerFirst) {
@@ -700,7 +701,12 @@ export function groupModelsIntoFamilies(
       })
     }
   }
-  return [...byFamily.values()]
+  for (const group of byFamily.values()) {
+    group.items = orderWithinFamily(group.items, (item) => item.model.id)
+  }
+  return orderByPopularity([...byFamily.values()], (group) =>
+    group.items.map((item) => item.model.id),
+  )
 }
 
 export function groupModelsByVendor(

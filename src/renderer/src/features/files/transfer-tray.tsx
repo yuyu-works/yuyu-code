@@ -57,7 +57,7 @@ function progressSummary(item: RemoteTransferItem, t: TFunction<['files', 'yuyu'
 /** The way the bytes go, which can be another than the host's session takes. */
 function TransferRoute({ item }: { item: RemoteTransferItem }) {
   const { t } = useTranslation('settings')
-  const host = useHostsStore((s) => s.status?.hosts.find(({ id }) => id === item.hostId))
+  const host = useHostsStore((s) => s.status?.hosts?.find(({ id }) => id === item.hostId))
   const relayNodes = useHostsStore((s) => s.status?.relayNodes)
   if (!item.route) return null
   const { connection, ssh } = item.route
