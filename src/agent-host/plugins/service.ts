@@ -14,10 +14,13 @@ import type { HostSyncInstalledPlugin, HostSyncPluginItem } from '@shared/config
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import { keepOwnAgents } from '@shared/left-out-values'
+import { PluginCallError } from '@shared/plugin-host'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import {
   checkSetting,
   effectiveSetting,
+  hasPermission,
+  PLUGIN_API_VERSIONS,
   pluginItemId,
   pluginStatusText,
   pluginText,
@@ -80,7 +83,7 @@ import {
 } from '../marketplace/tarball'
 import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
-import { packagePath, refusal } from './manifest'
+import { packagePath, refusal, type PluginAppVersion } from './manifest'
 import { serverSpec, type PortableServer } from './mcp'
 import {
   MANIFEST_FILE,
@@ -186,7 +189,7 @@ export interface PluginsDeps {
   file: Pick<JsonFile<PluginsFile>, 'load' | 'save' | 'flush'> &
     Partial<Pick<JsonFile<PluginsFile>, 'flushWritten' | 'status'>>
   log: LogFn
-  appVersion: string
+  appVersion: PluginAppVersion
   /** The lists as their owner holds them now. */
   settings(): Promise<PluginSettings>
   /** Edits the lists where their owner holds them; removes apply first. */
@@ -454,11 +457,26 @@ export function addedAccess(
 
   return {
     script: before.script === null && after.script !== null,
-    permissions: after.permissions.filter((item) => !before.permissions.includes(item)),
+    permissions: after.permissions.filter((item) => !hasPermission(before.permissions, item)),
     servers,
     native,
     ...(native && afterNativeDigest ? { nativeDigest: afterNativeDigest } : {}),
   }
+}
+
+function apiRuns(script: { api: number }): boolean {
+  return PLUGIN_API_VERSIONS.includes(script.api)
+}
+
+/**
+ * Whether the plugin's script may run: the plugin is on, and this app has the API version the script
+ * was written for. An update of the app may drop an old one, which leaves the plugin and its data.
+ */
+function runs(
+  record: PluginRecord,
+): record is PluginRecord & { contents: { script: NonNullable<PluginContents['script']> } } {
+  const { script } = record.contents
+  return record.enabled && script !== null && apiRuns(script)
 }
 
 function sourceKey(source: PluginSource, platform: Platform): string {
@@ -579,13 +597,13 @@ export class PluginsService {
   /** The views of a plugin that is on and has a script; none otherwise. */
   views(id: string): PluginViewDecl[] {
     const record = this.data?.plugins[id]
-    return record?.enabled && record.contents.script ? [...record.contents.views] : []
+    return record && runs(record) ? [...record.contents.views] : []
   }
 
   /** The Search actions of a plugin that is on and has a script; none otherwise. */
   actions(id: string): PluginActionDecl[] {
     const record = this.data?.plugins[id]
-    return record?.enabled && record.contents.script ? [...(record.contents.actions ?? [])] : []
+    return record && runs(record) ? [...(record.contents.actions ?? [])] : []
   }
 
   /**
@@ -595,14 +613,13 @@ export class PluginsService {
    */
   refSources(): PluginRefSource[] {
     const toolsOf = (record: PluginRecord): string[] =>
-      record.contents.permissions.includes('tools')
+      hasPermission(record.contents.permissions, 'tools')
         ? record.contents.tools.map((tool) => pluginToolName(record.contents.name, tool.name))
         : []
     return Object.values(this.data?.plugins ?? {})
       .filter(
         (record) =>
-          record.enabled &&
-          record.contents.script !== null &&
+          runs(record) &&
           (record.contents.mentions.length > 0 ||
             record.contents.links.length > 0 ||
             toolsOf(record).length > 0),
@@ -628,7 +645,7 @@ export class PluginsService {
    */
   scripts(): InstalledScript[] {
     return Object.values(this.data?.plugins ?? {}).flatMap((record) =>
-      record.enabled && record.contents.script
+      runs(record)
         ? [
             {
               id: record.id,
@@ -641,12 +658,12 @@ export class PluginsService {
                 ...record.contents.views.map((view) => viewTrigger(view.id)),
                 ...record.contents.mentions.map((source) => mentionTrigger(source.id)),
                 ...record.contents.links.map((link) => linkTrigger(link.id)),
-                ...(record.contents.permissions.includes('tools')
+                ...(hasPermission(record.contents.permissions, 'tools')
                   ? record.contents.tools.map((tool) => toolTrigger(tool.name))
                   : []),
                 ...(record.contents.actions ?? []).map((action) => actionTrigger(action.id)),
                 ...(record.contents.channels ?? []).map((channel) => channelTrigger(channel.id)),
-                ...(record.contents.permissions.includes('bots.bridge')
+                ...(hasPermission(record.contents.permissions, 'bots.bridge')
                   ? (record.contents.botChannels ?? []).map((channel) =>
                       botChannelTrigger(channel.id),
                     )
@@ -657,7 +674,7 @@ export class PluginsService {
                 ...(record.contents.memoryBackend
                   ? [memoryBackendTrigger(record.contents.memoryBackend.id)]
                   : []),
-                ...(record.contents.permissions.includes('remote.stream')
+                ...(hasPermission(record.contents.permissions, 'remote.stream')
                   ? [PLUGIN_REMOTE_MESSAGE_EVENT]
                   : []),
               ],
@@ -677,12 +694,7 @@ export class PluginsService {
    */
   tools(): InstalledTool[] {
     return Object.values(this.data?.plugins ?? {})
-      .filter(
-        (record) =>
-          record.enabled &&
-          record.contents.script !== null &&
-          record.contents.permissions.includes('tools'),
-      )
+      .filter((record) => runs(record) && hasPermission(record.contents.permissions, 'tools'))
       .sort((a, b) => a.installedAt - b.installedAt || a.id.localeCompare(b.id))
       .flatMap((record) =>
         record.contents.tools.map((tool) => ({
@@ -726,9 +738,8 @@ export class PluginsService {
     return Object.values(this.data?.plugins ?? {})
       .filter(
         (record) =>
-          record.enabled &&
-          record.contents.script !== null &&
-          record.contents.permissions.includes('bots.bridge') &&
+          runs(record) &&
+          hasPermission(record.contents.permissions, 'bots.bridge') &&
           (record.contents.botChannels?.length ?? 0) > 0,
       )
       .sort((a, b) => a.installedAt - b.installedAt || a.id.localeCompare(b.id))
@@ -761,8 +772,7 @@ export class PluginsService {
     return Object.values(this.data?.plugins ?? {})
       .filter(
         (record) =>
-          record.enabled &&
-          record.contents.script !== null &&
+          runs(record) &&
           record.contents.syncBackend !== null &&
           record.contents.syncBackend !== undefined,
       )
@@ -784,13 +794,14 @@ export class PluginsService {
   /** 返回指定已启用插件声明的云同步存储后端；未安装、未启用、无脚本或未声明时返回 null。 */
   syncBackendOf(id: string): PluginSyncBackendDecl | null {
     const record = this.data?.plugins[id]
-    if (!record?.enabled || !record.contents.script) return null
+    if (!record || !runs(record)) return null
     return record.contents.syncBackend ?? null
   }
 
   /** Evaluates the live readiness state of an installed memory backend plugin. */
   private memoryBackendState(record: PluginRecord): PluginMemoryBackendState {
     if (!record.enabled) return 'disabled'
+    if (!runs(record)) return 'error'
     if ((this.deps.scriptState?.(record.id) ?? 'idle') === 'disabled') return 'error'
     const secrets = new Set(this.deps.secretsSet?.(record.id) ?? [])
     const missingRequired = record.contents.settings.some((setting) => {
@@ -854,7 +865,7 @@ export class PluginsService {
     const permissions: Record<string, string[]> = {}
     const titles: Record<string, string> = {}
     for (const record of Object.values(this.data?.plugins ?? {})) {
-      if (!record.enabled || !record.contents.script) continue
+      if (!runs(record)) continue
       permissions[record.id] = [...record.contents.permissions]
       titles[record.id] = record.contents.title
     }
@@ -889,7 +900,7 @@ export class PluginsService {
    */
   channelRoutes(): ChannelRoute[] {
     return Object.values(this.data?.plugins ?? {}).flatMap((record) =>
-      record.enabled && record.contents.script
+      runs(record)
         ? (record.contents.channels ?? []).flatMap((channel) => {
             const kinds = record.channelKinds[channel.id] ?? []
             return kinds.length === 0
@@ -929,12 +940,20 @@ export class PluginsService {
     })
   }
 
+  /** The API version the script of an installed plugin was written for; null without one. */
+  scriptApi(id: string): number | null {
+    return this.data?.plugins[id]?.contents.script?.api ?? null
+  }
+
   /** What a setting of the plugin holds now, for its script; a secret is kept elsewhere. */
   settingValue(id: string, key: string): PluginSettingValue {
     const record = this.data?.plugins[id]
     const setting = record?.contents.settings.find((item) => item.key === key)
     if (!record || !setting || setting.type === 'secret') {
-      throw new Error(`The plugin declares no setting "${key.slice(0, 100)}" besides its secrets`)
+      throw new PluginCallError(
+        'invalid_params',
+        `The plugin declares no setting "${key.slice(0, 100)}" besides its secrets`,
+      )
     }
     return effectiveSetting(setting, record.values[key])!
   }
@@ -1861,11 +1880,11 @@ export class PluginsService {
       channelKinds: Object.fromEntries(
         Object.entries(record.channelKinds).map(([channel, kinds]) => [channel, [...kinds]]),
       ),
-      scriptState:
-        record.enabled && record.contents.script
-          ? (this.deps.scriptState?.(record.id) ?? 'idle')
-          : null,
-      status: record.status,
+      scriptState: runs(record) ? (this.deps.scriptState?.(record.id) ?? 'idle') : null,
+      status:
+        record.contents.script && !apiRuns(record.contents.script)
+          ? t('plugins.apiStopped', { version: record.contents.script.api })
+          : record.status,
       toolAgents: record.toolAgents === 'all' ? 'all' : [...record.toolAgents],
       secretsSet: (this.deps.secretsSet?.(record.id) ?? []).filter((key) =>
         record.contents.settings.some((item) => item.key === key && item.type === 'secret'),

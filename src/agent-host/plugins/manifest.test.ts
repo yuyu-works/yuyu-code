@@ -468,6 +468,47 @@ describe('the sh.kettu entry', () => {
     expect(() => read(kettu({ kettu: '>=9.0.0' }))).toThrowError(/>=9\.0\.0.*0\.3\.0/)
   })
 
+  it('checks a range of the app itself, which an older app passes over', () => {
+    const own = (entry: unknown) => manifest({ extensions: { 'com.anzhiyu.yuyucode': entry } })
+    const on = (app: string) => (entry: unknown) =>
+      parseManifest(own(entry), { kettu: '0.1.83', app })
+    expect(on('0.2.2')({ app: '>=0.2.2' }).warnings).toEqual([])
+    expect(on('0.3.0-beta.1')({ app: '>=0.2.2' }).warnings).toEqual([])
+    expect(() => on('0.2.1')({ app: '>=0.2.2' })).toThrowError(/>=0\.2\.2.*0\.2\.1/)
+    expect(() => on('0.2.2')({ app: 'soon' })).toThrowError(/app/)
+    expect(() => on('0.2.2')('0.2.2')).toThrowError(/com\.anzhiyu\.yuyucode/)
+    expect(on('0.2.2')({ later: 1 }).warnings[0]).toContain('later')
+    // Neither a build without a version nor a check for no app in particular can be too old.
+    expect(on('unknown')({ app: '>=0.2.2' }).warnings).toEqual([])
+    expect(read(own({ app: '>=9.0.0' })).warnings).toEqual([])
+  })
+
+  it.each([
+    ['app_too_old', kettu({ kettu: '>=9.0.0' })],
+    ['app_too_new', kettu({ kettu: '<0.2.0' })],
+    ['api_unsupported', kettu({ script: './m.js', api: 7 })],
+    ['format_unsupported', manifest({ extensions: { 'sh.kettu': { format: 2 } } })],
+    ['schema_unsupported', manifest({ $schema: 'https://example.com/2.json' })],
+    ['permission_unsupported', kettu({ permissions: ['files.read'] })],
+    ['value_unsupported', kettu({ settings: [{ key: 'a', type: 'color', title: 'A' }] })],
+    [
+      'value_unsupported',
+      kettu({ script: './m.js', api: 1, views: [{ id: 'a', kind: 'board', title: 'A' }] }),
+    ],
+    ['invalid_manifest', kettu({ settings: [{ key: 'a', title: 'A' }] })],
+    ['invalid_manifest', '{'],
+  ])('names why it refuses a package: %s', (refused, text) => {
+    let error: unknown
+    try {
+      read(text)
+    } catch (thrown) {
+      error = thrown
+    }
+    expect(error).toMatchObject({ code: 'invalid_params', data: { refused } })
+    const mayPass = !['app_too_new', 'invalid_manifest'].includes(refused)
+    expect((error as Error).message.includes('Updat')).toBe(mayPass)
+  })
+
   it.each([
     ['no format', manifest({ extensions: { 'sh.kettu': {} } })],
     ['a range that is not semver', kettu({ kettu: 'soon' })],

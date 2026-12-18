@@ -6,6 +6,7 @@ import { isArtifactTypeName } from '@shared/artifact-types'
 import { LISTING_ID, MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
+  hasPermission,
   PLUGIN_FOLDERS,
   PLUGIN_ID,
   PLUGIN_ITEM_NAME,
@@ -185,7 +186,7 @@ function refsOf(
     }
   }
   return {
-    mentions: permissions.includes('prompt.attach')
+    mentions: hasPermission(permissions, 'prompt.attach')
       ? read(() => parseMentions(value.mentions ?? undefined, 'mentions', []))
       : [],
     links: read(() => parseLinks(value.links ?? undefined, 'links', permissions, [])),
@@ -206,7 +207,7 @@ function botChannelsOf(
   value: unknown,
   permissions: readonly string[],
 ): NonNullable<PluginContents['botChannels']> {
-  if (!permissions.includes('bots.bridge')) return []
+  if (!hasPermission(permissions, 'bots.bridge')) return []
   try {
     return parseBotChannels(value ?? undefined, 'botChannels', [])
   } catch {

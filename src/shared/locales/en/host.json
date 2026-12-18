@@ -1901,6 +1901,10 @@
   },
   "plugins": {
     "invalid": "This plugin can’t be installed: {{reason}}",
+    "invalidUpdate": "This plugin can’t be installed: {{reason}} Updating the app may help.",
+    "value": "its plugin.json uses “{{value}}” for {{field}}, which this app doesn’t know.",
+    "appVersion": "it needs Yuyu Code {{range}}, and this is {{version}}.",
+    "apiStopped": "Not running: its script needs version {{version}} of the plugin API, which this app no longer has. Its author has to update it.",
     "noManifest": "it has no plugin.json at its top.",
     "notJson": "its plugin.json isn’t a JSON object Kettu can read.",
     "schema": "its plugin.json targets a version of the plugin format Kettu doesn’t read ({{schema}}).",
