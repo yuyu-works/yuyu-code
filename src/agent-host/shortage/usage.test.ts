@@ -47,7 +47,7 @@ describe('macOS', () => {
   it('finds the app of a Chrome that runs from a copy of itself', () => {
     const args = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --flag'
     const copy =
-      '/private/var/folders/x/code_sign_clone/y/Google Chrome.app.bundle/Contents/MacOS/C'
+      '/private/var/folders/0r/x/X/com.google.Chrome.code_sign_clone/code_sign_clone.gQFM4r/Google Chrome.app.bundle/Contents/MacOS/Google Chrome'
     expect(macProgram(copy, args)).toBe(args)
     expect(macProgram('/usr/local/bin/node', 'node x.js')).toBe('/usr/local/bin/node')
     expect(macProgram(null, 'node x.js')).toBeNull()

@@ -331,8 +331,12 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   display: flex;
   flex-direction: column;
   gap: calc(2px * var(--spacing-scale));
-  max-height: 220px;
+  /* Six rows and one that has just been stopped. */
+  max-height: min(264px, 45vh);
   overflow-y: auto;
+}
+.ks-shortage-list .ks-row {
+  flex-shrink: 0;
 }
 .ks-shortage-list .ks-row[data-ended] .ks-row__text {
   opacity: 0.6;

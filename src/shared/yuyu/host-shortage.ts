@@ -130,13 +130,23 @@ export function undismissed(
   dismissed: readonly ShortageResource[] = [],
 ): HostShortage | null {
   if (!shortage) return null
-  const { memory, disk, ...rest } = shortage
-  const shown: HostShortage = {
-    ...rest,
-    ...(memory && !dismissed.includes('memory') ? { memory } : {}),
-    ...(disk && !dismissed.includes('disk') ? { disk } : {}),
+  const { processes, unlisted } = shortage
+  const memory = dismissed.includes('memory') ? undefined : shortage.memory
+  const disk = dismissed.includes('disk') ? undefined : shortage.disk
+  if (!memory && !disk) return null
+  // The list names who uses either; only who uses what is left to show belongs to it.
+  const rows =
+    !memory && shortage.memory
+      ? processes?.filter(({ writing }) => writing !== undefined)
+      : !disk && shortage.disk
+        ? processes?.map((process) => ({ ...process, writing: undefined }))
+        : processes
+  return {
+    ...(memory ? { memory } : {}),
+    ...(disk ? { disk } : {}),
+    processes: rows ?? null,
+    ...(unlisted ? { unlisted } : {}),
   }
-  return shown.memory || shown.disk ? shown : null
 }
 
 /** What stays sent away: a resource with room again may show the next time it runs short. */
