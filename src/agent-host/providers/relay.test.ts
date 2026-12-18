@@ -12,6 +12,7 @@ import { readProviderBalance } from './balance'
 import { ProviderLibrary } from './library'
 import { testProviderConnection } from './probe'
 import { providerFailureNotice } from './turn-failure'
+import { isFinalRefusal } from './turn-retry'
 
 const BASE = 'https://relay.example'
 const ENDPOINTS: ProviderEndpoints = {
@@ -257,4 +258,24 @@ it('says what is wrong and what to do when a relay refuses a turn', () => {
     'offline',
   )
   expect(notice('The agent lost its place.')).toBeNull()
+})
+
+it('tells the refusals that stay from the errors that pass', () => {
+  for (const status of [400, 401, 402, 403, 404]) {
+    expect(isFinalRefusal({ message: 'No.', status })).toBe(true)
+  }
+  for (const status of [408, 429, 500, 502, 503, 504, 529]) {
+    expect(isFinalRefusal({ message: 'Busy.', status })).toBe(false)
+  }
+  // These come with a status that passes otherwise, or with none.
+  for (const message of [
+    'HTTP 503: {"code":"MARKET_ROUTE_UNAVAILABLE","message":"x"}',
+    'HTTP 503: no available channel for model deepseek-v4-pro',
+    'HTTP 429: {"error":{"code":"insufficient_quota"}}',
+    'INSUFFICIENT_BALANCE',
+  ]) {
+    expect(isFinalRefusal({ message })).toBe(true)
+  }
+  expect(isFinalRefusal({ message: 'HTTP 503: no available accounts' })).toBe(false)
+  expect(isFinalRefusal({ message: 'stream disconnected before completion' })).toBe(false)
 })

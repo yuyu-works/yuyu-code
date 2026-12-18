@@ -107,6 +107,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ANTHROPIC_API_KEY: '',
       ANTHROPIC_CUSTOM_HEADERS: 'X-Tenant: acme',
       ANTHROPIC_MODEL: 'deepseek-chat',
+      CLAUDE_CODE_MAX_RETRIES: '5',
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: '128000',
       CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
     })
@@ -205,6 +206,8 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
             base_url: 'http://127.0.0.1:8317/v1',
             wire_api: 'responses',
             requires_openai_auth: false,
+            request_max_retries: 0,
+            stream_max_retries: 5,
             experimental_bearer_token: 'cliproxy-short-token',
             http_headers: { 'X-Proxy': 'local' },
           },
