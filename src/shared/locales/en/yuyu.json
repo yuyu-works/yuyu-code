@@ -311,7 +311,7 @@
     "sessions_one": "Session “{{title}}” and {{count}} more",
     "sessions_other": "Session “{{title}}” and {{count}} more",
     "agentBusy": "Stopping interrupts its work and keeps the conversation",
-    "agentIdle": "Idle. Stopping keeps the conversation, and your next message starts it again",
+    "agentIdle": "Idle. Stopping keeps the conversation",
     "command": "Stopping ends this command",
     "commandElsewhere": "Not started by Yuyu Code",
     "processes_one": "{{count}} process",
