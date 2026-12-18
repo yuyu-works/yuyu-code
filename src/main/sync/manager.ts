@@ -2840,11 +2840,11 @@ export class ConfigSyncManager {
     const { state, now } = round
     const { includeUnknown } = options
     for (const [fieldKey, value] of Object.entries(local.exported.settings)) {
+      // A default nobody chose never uploads: it would win over a choice that has yet to sync.
+      if (local.unset.has(fieldKey)) continue
       const groupId = settingsGroupOf(fieldKey)
       const existing = state.settingsGroups[groupId]?.fields[fieldKey]
       if (!existing && !includeUnknown) continue
-      // Such as the default of a preference a newer version added, which is no change here.
-      if (existing && !existing.deleted && local.unset.has(fieldKey)) continue
       if (
         existing &&
         !existing.deleted &&
