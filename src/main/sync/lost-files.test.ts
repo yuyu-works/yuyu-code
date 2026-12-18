@@ -53,6 +53,7 @@ const SERVER: MarketServer = {
 
 interface Computer extends TestDevice {
   vault: SshVault
+  secrets: SshSecretsStore
   marketKeys: MarketKeys
 }
 
@@ -81,7 +82,7 @@ async function started(of: TestDevice): Promise<Computer> {
     sshSecrets: secrets,
     sshVault: vault,
   })
-  return { ...of, settings, adapter, vault, marketKeys }
+  return { ...of, settings, adapter, vault, secrets, marketKeys }
 }
 
 /** What is on the disk right now, started again: everything still waiting to be written is lost. */
@@ -133,6 +134,27 @@ describe('a computer killed right after a sync', () => {
   })
 })
 
+describe('an approved item', () => {
+  it('survives a kill right after the approval', async () => {
+    const { gateway, a, b, syncA } = await twoComputers()
+    const spec = { type: 'stdio' as const, command: 'notes', args: [], env: [] }
+    a.settings.update({ marketplace: { mcp: [{ ...SERVER, spec }] } })
+    await syncA.sync()
+    const syncB = manager(b, gateway, 'dev-b', {
+      enabledDomains: DOMAINS,
+      requireExecutableGate: true,
+    })
+    const { pendingApprovals } = await syncB.sync()
+    expect(servers(b)).toEqual([])
+    await syncB.approveExecutables(pendingApprovals.map((item) => item.id))
+    const after = await killed(b)
+    expect(servers(after)).toEqual(['notes'])
+    expect(await syncOf(after, gateway, 'dev-b').sync()).toMatchObject({ deleted: 0 })
+    await syncA.sync()
+    expect(servers(a)).toEqual(['notes'])
+  })
+})
+
 describe('a computer that cannot write its settings', () => {
   it('counts nothing as synced until it can', async () => {
     const { gateway, a, b, syncA } = await twoComputers()
@@ -152,6 +174,47 @@ describe('a computer that cannot write its settings', () => {
     await syncA.sync()
     expect([servers(a), servers(after)]).toEqual([['notes'], ['notes']])
     expect((await syncB.sync()).status).not.toBe('error')
+  })
+})
+
+describe('a computer that cannot write its SSH files', () => {
+  const held = (of: Computer) =>
+    of.vault
+      .snapshot()
+      .servers.map(({ alias, credentialId }) => [alias, of.secrets.get(credentialId!)?.password])
+
+  it.each(['ssh-servers.json', 'ssh-secrets.json'])('keeps all of them: %s', async (name) => {
+    const { gateway, a, b, syncA } = await twoComputers()
+    const { id } = await a.vault.upsertCredential({
+      name: 'ann',
+      authType: 'managed_password',
+      password: 'one',
+    })
+    await a.vault.upsertServer({
+      alias: 'box',
+      host: 'box.example.com',
+      username: 'ann',
+      tier: 'standard',
+      signIn: 'credential',
+      credentialId: id,
+    })
+    await syncA.sync()
+
+    const syncB = syncOf(b, gateway, 'dev-b')
+    const blocked = join(b.dir, `${name}.tmp`)
+    await mkdir(blocked)
+    for (let round = 0; round < 2; round += 1) {
+      expect((await syncB.sync()).status).toBe('error')
+      expect((await syncB.getStatus()).errorCode).toBe('write_failed')
+    }
+    await rm(blocked, { recursive: true })
+    expect((await syncB.sync()).status).toBe('ok')
+
+    const after = await started(b)
+    expect(held(after)).toEqual([['box', 'one']])
+    expect(await syncOf(after, gateway, 'dev-b').sync()).toMatchObject({ deleted: 0 })
+    await syncA.sync()
+    expect([held(a), held(after)]).toEqual([[['box', 'one']], [['box', 'one']]])
   })
 })
 

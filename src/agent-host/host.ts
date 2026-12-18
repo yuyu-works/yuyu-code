@@ -4673,7 +4673,7 @@ export class AgentHost {
       },
       onPluginsChanged: () => this.pluginScripts.whenReady(),
       flush: async () => {
-        const stores = [this.plugins, this.projects, this.routines]
+        const stores = [this.plugins, this.projects, this.routines, this.providerLibrary]
         return (await Promise.all(stores.map((store) => store.flushWritten()))).every(Boolean)
       },
       log,

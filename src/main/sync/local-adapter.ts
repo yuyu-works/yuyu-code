@@ -122,7 +122,7 @@ export interface DesktopLocalSyncAdapterDeps {
   /** 可选：本机市场/模型服务商/MCP/Bot/插件凭据存储（用于 `secrets` E2EE 凭据库域）。 */
   marketKeys?: Pick<MarketKeys, 'contentsForHost' | 'isReadOnly' | 'applySyncSecrets'>
   /** 可选：本机 SSH 凭据密钥库（用于 `secrets` E2EE 凭据库域）。 */
-  sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete'>
+  sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete' | 'flushWritten'>
   /** Legacy single self-hosted relay access key reader/writer (kept for older callers). */
   ownRelayKey?: {
     read(): Promise<string | null>
@@ -714,8 +714,15 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
   /** What sync read or wrote counts as here from now on, so a crash must not lose it. */
   private async settle(): Promise<void> {
-    if (!(await this.deps.settings.flushWritten())) {
-      throw new SyncBackendError('write_failed', 'settings.json could not be written')
+    const { settings, sshVault, sshSecrets } = this.deps
+    for (const [name, store] of [
+      ['settings.json', settings],
+      ['ssh-servers.json', sshVault],
+      ['ssh-secrets.json', sshSecrets],
+    ] as const) {
+      if (store && !(await store.flushWritten())) {
+        throw new SyncBackendError('write_failed', `${name} could not be written`)
+      }
     }
   }
 
