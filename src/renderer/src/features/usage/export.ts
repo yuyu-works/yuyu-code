@@ -1,8 +1,18 @@
 // Usage export: builds complete, un-folded CSV and JSON reports for the active range and filters,
-// then saves them through the desktop save dialog or a browser download.
+// then saves them through the desktop save dialog or a browser download. What was billed in several
+// currencies is a CSV row per currency, so each row holds one amount and the tokens still add up.
 
 import type { AgentId } from '@shared/thread'
-import { partsTotal, type TokenParts } from '@shared/usage'
+import {
+  addTokenParts,
+  currencyParts,
+  DOLLARS,
+  NO_USAGE,
+  partsTotal,
+  type CurrencyParts,
+  type TokenParts,
+} from '@shared/usage'
+import { costsOf, currenciesOf, partsIn, unpricedTokensOf } from '@shared/usage-currency'
 import { exportWith } from '@renderer/features/artifacts/menu-entries'
 import { basename } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
@@ -14,6 +24,7 @@ import {
   detailedModelRows,
   detailedProjectRows,
   figures,
+  metricKind,
   metricValue,
   oneDay,
   tokenParts,
@@ -55,6 +66,9 @@ const CSV_HEADERS = [
   'cache_saved_usd',
   'unpriced_tokens',
   'share_percent',
+  'currency',
+  'estimated_cost',
+  'cache_saved',
 ] as const
 
 const FORMULA_PREFIX = /^[=+\-@\t\r]/
@@ -108,18 +122,55 @@ function rowShare(
   return totalTokens > 0 ? partsTotal(parts) / totalTokens : null
 }
 
+/** A part of a row billed in one currency, and its share of the range in the metric. */
+type ExportLine = CurrencyParts & { share: number | null }
+
 function buildRows(input: UsageExportInput) {
   const { page, filters, labels } = input
-  const { summary, range } = page
-  const { agent, metric, scope } = filters
+  const { range } = page
+  const { agent, scope } = filters
+  const billed = figures(dayTotals(page.summary, page.starts, agent), range).parts
+  const currencies = currenciesOf([billed])
+  const several = currencies.length > 1
+  const only = currencies[0] ?? DOLLARS
+  const read = <T extends TokenParts>(rows: readonly T[]): T[] =>
+    rows.map((row) => (several ? row : partsIn(row, only, true)))
+  const summary = {
+    ...page.summary,
+    days: read(page.summary.days),
+    models: read(page.summary.models),
+    projects: read(page.summary.projects),
+  }
+  // Amounts in several currencies rank nothing, so the rows go by their tokens then.
+  const byCost = metricKind(filters.metric, scope) === 'cost'
+  const metric = several && byCost ? 'tokens' : filters.metric
   const days = dayTotals(summary, page.starts, agent)
   const facts = figures(days, range, metric, scope)
   const models = detailedModelRows(summary, agent, metric, scope)
   const projects = detailedProjectRows(summary, agent, basename, metric, scope)
   const agents = detailedAgentRows(summary, agent, metric, scope)
   const hourly =
-    oneDay(range) && page.hours ? dayTotals(page.hours.summary, page.hours.starts, agent) : null
+    oneDay(range) && page.hours
+      ? dayTotals({ days: read(page.hours.summary.days) }, page.hours.starts, agent)
+      : null
   const inRangeDays = days.filter((day) => day.day >= range.from && day.day < range.to)
+
+  const spent = new Map(
+    costsOf([facts.parts], currencies).map(({ currency, amount }) => [currency, amount]),
+  )
+  /** A row's parts by currency, in the order the page shows them, the whole row with one. */
+  const linesOf = (parts: TokenParts, share: number | null): ExportLine[] => {
+    if (!several) return [{ ...parts, currency: only, share }]
+    const split = currencyParts(parts)
+    const order = [...new Set([...currencies, ...split.map((part) => part.currency)])]
+    return order.flatMap((currency) => {
+      const part = split.find((item) => item.currency === currency)
+      if (!part) return []
+      const own = byCost ? part.cost : metricValue(part, metric, scope)
+      const all = byCost ? (spent.get(currency) ?? 0) : facts.total
+      return [{ ...part, share: own === null || all <= 0 ? null : own / all }]
+    })
+  }
 
   const breakdownTotal = (rows: readonly DetailedBreakdownRow[]): number =>
     rows.reduce((sum, row) => sum + (row.value ?? 0), 0)
@@ -143,12 +194,16 @@ function buildRows(input: UsageExportInput) {
       agentNames: row.agents.map((id) => labels.agentName(id)),
       tokens: row.tokens,
       parts: row.parts,
-      share,
+      share: several && byCost ? null : share,
+      lines: linesOf(row.parts, share),
     }
   }
 
   return {
     facts,
+    lines: linesOf(facts.parts, facts.tokens > 0 ? 1 : 0),
+    linesOf,
+    clock: read(page.summary.clock ?? []),
     models: models.map((row) => toEntry(row, row.name ?? labels.unknownModel, row.key, modelTotal)),
     projects: projects.map((row) =>
       toEntry(row, row.name ?? labels.noProject, row.path ?? '', projectTotal),
@@ -164,6 +219,7 @@ function buildRows(input: UsageExportInput) {
         .filter(([, count]) => count > 0)
         .sort((a, b) => b[1] - a[1])
         .map(([id]) => id)
+      const share = rowShare(value, facts.total, point.parts, facts.tokens)
       return {
         at: label,
         timestamp: point.day,
@@ -171,7 +227,8 @@ function buildRows(input: UsageExportInput) {
         agentNames: pointAgents.map((id) => labels.agentName(id)),
         tokens: point.total,
         parts: point.parts,
-        share: rowShare(value, facts.total, point.parts, facts.tokens),
+        share: several && byCost ? null : share,
+        lines: linesOf(point.parts, share),
       }
     }),
   }
@@ -182,70 +239,64 @@ export function formatUsageCsv(input: UsageExportInput): string {
   const data = buildRows(input)
   const lines: string[] = [CSV_HEADERS.join(',')]
 
-  const pushLine = (
+  const pushLines = (
     section: string,
     name: string,
     key: string,
     agentNames: readonly string[],
-    tokens: number,
-    parts: TokenParts,
-    share: number | null,
+    rows: readonly ExportLine[],
   ) => {
-    lines.push(
-      [
-        csvTextCell(section),
-        csvTextCell(name),
-        csvTextCell(key),
-        csvTextCell(agentNames.join('; ')),
-        csvNumberCell(tokens),
-        csvNumberCell(parts.input),
-        csvNumberCell(parts.output),
-        csvNumberCell(parts.reasoning),
-        csvNumberCell(parts.cacheRead),
-        csvNumberCell(parts.cacheWrite),
-        csvNumberCell(parts.requests),
-        csvNumberCell(parts.turns),
-        csvNumberCell(parts.cost, 6),
-        csvNumberCell(parts.cacheSaved, 6),
-        csvNumberCell(parts.unpricedTokens),
-        csvNumberCell(share === null ? null : share * 100, 2),
-      ].join(','),
-    )
+    for (const row of rows) {
+      const dollars = row.currency === DOLLARS
+      lines.push(
+        [
+          csvTextCell(section),
+          csvTextCell(name),
+          csvTextCell(key),
+          csvTextCell(agentNames.join('; ')),
+          csvNumberCell(partsTotal(row)),
+          csvNumberCell(row.input),
+          csvNumberCell(row.output),
+          csvNumberCell(row.reasoning),
+          csvNumberCell(row.cacheRead),
+          csvNumberCell(row.cacheWrite),
+          csvNumberCell(row.requests),
+          csvNumberCell(row.turns),
+          csvNumberCell(dollars ? row.cost : null, 6),
+          csvNumberCell(dollars ? row.cacheSaved : 0, 6),
+          csvNumberCell(row.unpricedTokens),
+          csvNumberCell(row.share === null ? null : row.share * 100, 2),
+          csvTextCell(row.cost === null ? '' : row.currency),
+          csvNumberCell(row.cost, 6),
+          csvNumberCell(row.cacheSaved, 6),
+        ].join(','),
+      )
+    }
   }
 
   const rangeStart = isoLocalDay(input.page.range.from)
   const rangeEnd = isoLocalDay(addDays(input.page.range.to, -1))
   const rangeKey = rangeStart === rangeEnd ? rangeStart : `${rangeStart}..${rangeEnd}`
-  pushLine(
+  pushLines(
     'summary',
     input.hostLabel,
     rangeKey,
     data.agents.map((a) => a.name),
-    data.facts.tokens,
-    data.facts.parts,
-    data.facts.tokens > 0 ? 1 : 0,
+    data.lines,
   )
 
   for (const row of data.models) {
-    pushLine('model', row.name, row.key, row.agentNames, row.tokens, row.parts, row.share)
+    pushLines('model', row.name, row.key, row.agentNames, row.lines)
   }
   for (const row of data.projects) {
-    pushLine('project', row.name, row.key, row.agentNames, row.tokens, row.parts, row.share)
+    pushLines('project', row.name, row.key, row.agentNames, row.lines)
   }
   for (const row of data.agents) {
-    pushLine('agent', row.name, row.key, row.agentNames, row.tokens, row.parts, row.share)
+    pushLines('agent', row.name, row.key, row.agentNames, row.lines)
   }
   const seriesSection = data.seriesUnit === 'hour' ? 'hourly' : 'daily'
   for (const point of data.series) {
-    pushLine(
-      seriesSection,
-      point.at,
-      point.at,
-      point.agentNames,
-      point.tokens,
-      point.parts,
-      point.share,
-    )
+    pushLines(seriesSection, point.at, point.at, point.agentNames, point.lines)
   }
 
   return `\uFEFF${lines.join('\r\n')}\r\n`
@@ -258,31 +309,41 @@ export function formatUsageJson(input: UsageExportInput): string {
   const exportedAt = new Date(input.exportedAt ?? Date.now()).toISOString()
   const timezone = input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
 
-  const clockBuckets = Array.from({ length: 24 }, (_, hour) => ({
-    hour,
-    tokens: 0,
-    requests: 0,
-    turns: 0,
-    estimatedCostUsd: null as number | null,
-  }))
-  for (const row of page.summary.clock) {
-    if (filters.agent !== 'all' && row.agentId !== filters.agent) continue
-    const bucket = clockBuckets[row.hour]
-    if (!bucket) continue
-    bucket.tokens += partsTotal(row)
-    bucket.requests += row.requests
-    bucket.turns += row.turns
-    if (row.cost !== null) {
-      bucket.estimatedCostUsd = (bucket.estimatedCostUsd ?? 0) + row.cost
-    }
-  }
-  for (const bucket of clockBuckets) {
-    if (bucket.estimatedCostUsd !== null) {
-      bucket.estimatedCostUsd = roundNumber(bucket.estimatedCostUsd, 6)
+  /** The dollars on their own, as before there were other currencies, then each currency. */
+  const formatCosts = (lines: readonly CurrencyParts[]) => {
+    const dollars = lines.find((line) => line.currency === DOLLARS)
+    return {
+      estimatedCostUsd: dollars?.cost == null ? null : roundNumber(dollars.cost, 6),
+      cacheSavedUsd: roundNumber(dollars?.cacheSaved ?? 0, 6),
+      costs: lines
+        .filter((line) => line.cost !== null)
+        .map((line) => ({
+          currency: line.currency,
+          tokens: partsTotal(line),
+          estimatedCost: roundNumber(line.cost!, 6),
+          cacheSaved: roundNumber(line.cacheSaved, 6),
+        })),
     }
   }
 
-  const formatParts = (parts: TokenParts) => ({
+  const clockBuckets = Array.from({ length: 24 }, (_, hour) => {
+    const sum: TokenParts = { ...NO_USAGE }
+    for (const row of data.clock) {
+      if (row.hour !== hour) continue
+      if (filters.agent === 'all' || row.agentId === filters.agent) addTokenParts(sum, row)
+    }
+    const { estimatedCostUsd, costs } = formatCosts(data.linesOf(sum, null))
+    return {
+      hour,
+      tokens: partsTotal(sum),
+      requests: sum.requests,
+      turns: sum.turns,
+      estimatedCostUsd,
+      costs,
+    }
+  })
+
+  const formatParts = (parts: TokenParts, lines: readonly CurrencyParts[]) => ({
     input: parts.input,
     output: parts.output,
     reasoning: parts.reasoning,
@@ -290,9 +351,8 @@ export function formatUsageJson(input: UsageExportInput): string {
     cacheWrite: parts.cacheWrite,
     requests: parts.requests,
     turns: parts.turns,
-    estimatedCostUsd: parts.cost === null ? null : roundNumber(parts.cost, 6),
-    cacheSavedUsd: roundNumber(parts.cacheSaved, 6),
-    unpricedTokens: parts.unpricedTokens,
+    ...formatCosts(lines),
+    unpricedTokens: unpricedTokensOf(parts),
   })
 
   const payload = {
@@ -315,7 +375,7 @@ export function formatUsageJson(input: UsageExportInput): string {
     },
     totals: {
       tokens: data.facts.tokens,
-      ...formatParts(data.facts.parts),
+      ...formatParts(data.facts.parts, data.lines),
       cacheShare: data.facts.cacheShare === null ? null : roundNumber(data.facts.cacheShare, 4),
       activeDays: data.facts.activeDays,
       days: data.facts.days,
@@ -326,7 +386,7 @@ export function formatUsageJson(input: UsageExportInput): string {
         name: row.name,
         agents: row.agents,
         tokens: row.tokens,
-        ...formatParts(row.parts),
+        ...formatParts(row.parts, row.lines),
         share: row.share === null ? null : roundNumber(row.share, 4),
       })),
       projects: data.projects.map((row) => ({
@@ -335,14 +395,14 @@ export function formatUsageJson(input: UsageExportInput): string {
         path: row.path,
         agents: row.agents,
         tokens: row.tokens,
-        ...formatParts(row.parts),
+        ...formatParts(row.parts, row.lines),
         share: row.share === null ? null : roundNumber(row.share, 4),
       })),
       agents: data.agents.map((row) => ({
         key: row.key,
         name: row.name,
         tokens: row.tokens,
-        ...formatParts(row.parts),
+        ...formatParts(row.parts, row.lines),
         share: row.share === null ? null : roundNumber(row.share, 4),
       })),
       tokenTypes: tokenParts(data.facts.parts, data.facts.tokens).map((item) => ({
@@ -357,7 +417,7 @@ export function formatUsageJson(input: UsageExportInput): string {
         at: point.at,
         agents: point.agents,
         tokens: point.tokens,
-        ...formatParts(point.parts),
+        ...formatParts(point.parts, point.lines),
         share: point.share === null ? null : roundNumber(point.share, 4),
       })),
     },

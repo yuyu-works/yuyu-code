@@ -14,11 +14,13 @@ import type {
 import {
   decodeProviderModelChoice,
   resolveProviderRoute,
+  routedModel,
   supportsModelProviders,
 } from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
-import type { AgentId, HarnessId } from '@shared/thread'
+import type { AgentId, HarnessId, SessionProviderView } from '@shared/thread'
+import { defaultProviderModel } from '@shared/yuyu/model-order'
 import { ProtocolConversionError, type ProtocolBridgeSupervisor } from '../bridge'
 import type { SealedConfigBackups, SealedConfigBackupSummary } from '../config-backup'
 import { AgentRequestError } from '../connection'
@@ -45,6 +47,7 @@ import {
 import { managedProviderKey } from './backup'
 import { geminiProviderHome } from './gemini-home'
 import type { ProviderLibraryPort } from './port'
+import { providerFailureNotice } from './turn-failure'
 
 export interface AgentContextResolver {
   harnessOf(agentId: AgentId): HarnessId | null
@@ -220,7 +223,7 @@ export class AgentProviderManager {
     for (const binding of config.bindings) {
       const provider = getSync(binding.providerId)
       if (!provider) continue
-      const model = this.resolveBindingDefaultModel(provider, binding)
+      const model = this.resolveBindingDefaultModel(harnessId, provider, binding)
       const modelMeta = model ? (provider.models.find((m) => m.id === model) ?? null) : null
       if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
         continue
@@ -230,17 +233,88 @@ export class AgentProviderManager {
     return null
   }
 
+  /**
+   * Synchronously resolves a bound provider for an explicit bare `modelId`, preferring
+   * `preferredProviderId` before scanning other usable bindings. Returns `null` when synchronous
+   * lookup is unavailable or no bound provider lists `modelId` with a usable route.
+   */
+  resolveBoundProviderForModelSync(
+    agentId: AgentId,
+    modelId: string,
+    preferredProviderId?: string | null,
+  ): { providerId: string; model: string } | null {
+    const trimmed = modelId.trim()
+    if (!trimmed) return null
+    const harnessId = this.deps.agents.harnessOf(agentId)
+    if (!harnessId || !supportsModelProviders(harnessId)) return null
+    const config = this.getConfig(agentId)
+    if (config.bindings.length === 0) return null
+    const getSync = this.port.getProviderSync
+    if (!getSync) return null
+
+    const matchBinding = (
+      binding: AgentProviderBinding,
+      requireEnabled: boolean,
+    ): { providerId: string; model: string } | null => {
+      const provider = getSync(binding.providerId)
+      if (!provider) return null
+      const prefix = `${managedProviderKey(binding.providerId)}/`
+      const candidateId = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length).trim() : trimmed
+      if (!candidateId) return null
+      const modelMeta = provider.models.find(
+        (m) => m.id === candidateId && (!requireEnabled || (m.enabled && !m.missingUpstream)),
+      )
+      if (!modelMeta) return null
+      if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
+        return null
+      }
+      return { providerId: binding.providerId, model: candidateId }
+    }
+
+    const preferred = preferredProviderId
+      ? config.bindings.find((b) => b.providerId === preferredProviderId)
+      : undefined
+    const others = preferred
+      ? config.bindings.filter((b) => b.providerId !== preferred.providerId)
+      : config.bindings
+
+    for (const requireEnabled of [true, false]) {
+      if (preferred) {
+        const hit = matchBinding(preferred, requireEnabled)
+        if (hit) return hit
+      }
+      for (const binding of others) {
+        const hit = matchBinding(binding, requireEnabled)
+        if (hit) return hit
+      }
+    }
+    return null
+  }
+
+  /**
+   * Whether a bound provider accepts an unlisted bare model ID directly (when it defines no model
+   * catalog yet with a usable route, or when synchronous provider lookup is unavailable).
+   */
+  canPassThroughBareModelSync(agentId: AgentId, providerId: string): boolean {
+    const harnessId = this.deps.agents.harnessOf(agentId)
+    if (!harnessId || !supportsModelProviders(harnessId)) return false
+    const config = this.getConfig(agentId)
+    const binding = config.bindings.find((b) => b.providerId === providerId)
+    if (!binding) return false
+    const getSync = this.port.getProviderSync
+    if (!getSync) return true
+    const provider = getSync(providerId)
+    if (!provider) return false
+    if (provider.models.length > 0) return false
+    return resolveProviderRoute(harnessId, provider, binding, null).kind !== 'unavailable'
+  }
+
   private resolveBindingDefaultModel(
+    harnessId: HarnessId,
     provider: ModelProvider,
     binding: Pick<AgentProviderBinding, 'mainModel'>,
   ): string {
-    return (
-      binding.mainModel?.trim() ||
-      provider.models.find((m) => m.enabled && !m.missingUpstream)?.id ||
-      provider.models.find((m) => !m.missingUpstream)?.id ||
-      provider.models[0]?.id ||
-      ''
-    )
+    return binding.mainModel?.trim() || defaultProviderModel(harnessId, provider.models)
   }
 
   private async pickFirstUsableDefault(
@@ -250,7 +324,7 @@ export class AgentProviderManager {
     for (const binding of bindings) {
       const provider = await this.port.getProvider(binding.providerId).catch(() => null)
       if (!provider) continue
-      const model = this.resolveBindingDefaultModel(provider, binding)
+      const model = this.resolveBindingDefaultModel(harnessId, provider, binding)
       const modelMeta = model ? (provider.models.find((m) => m.id === model) ?? null) : null
       if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
         continue
@@ -418,9 +492,7 @@ export class AgentProviderManager {
         const resolvedModel =
           defaultModel ||
           candidate.mainModel?.trim() ||
-          provider.models.find((m) => m.enabled)?.id ||
-          provider.models[0]?.id ||
-          ''
+          defaultProviderModel('codex', provider.models)
         if (!resolvedModel) continue
         const modelMeta = provider.models.find((m) => m.id === resolvedModel) ?? null
         const route = resolveProviderRoute('codex', provider, candidate, modelMeta)
@@ -661,8 +733,7 @@ export class AgentProviderManager {
       if (routeWithConvert.kind !== 'direct' && prev?.terminal?.enabled) {
         await this.disableTerminalForBinding(ctx, prev)
       }
-      const fallbackModel =
-        provider.models.find((m) => m.enabled)?.id ?? provider.models[0]?.id ?? ''
+      const fallbackModel = defaultProviderModel(ctx.harnessId, provider.models)
       const mainModel = sel.mainModel?.trim() || prev?.mainModel || fallbackModel
       const nextConvert = sel.convert !== undefined ? sel.convert : prev?.convert
       nextBindings.push({
@@ -724,6 +795,23 @@ export class AgentProviderManager {
     return next
   }
 
+  /** The notice for a turn that failed over a provider, or null when its words say nothing known. */
+  turnFailureNotice(
+    session: Pick<SessionProviderView, 'providerId' | 'model'>,
+    message: string,
+  ): ReturnType<typeof providerFailureNotice> {
+    const provider = this.port.getProviderSync?.(session.providerId)
+    if (!provider) return null
+    const preset = this.port.presetOf?.(provider) ?? null
+    return providerFailureNotice(message, {
+      name: provider.name,
+      model: session.model,
+      keyUrl: preset?.keyUrl,
+      topUpUrl: preset?.dashboardUrl ?? preset?.keyUrl,
+      hasRoutes: (preset?.routes?.length ?? 0) > 1,
+    })
+  }
+
   /** Updates a single provider binding's model roles, context window, terminal write, and conversion toggle. */
   async updateBinding(
     agentId: AgentId,
@@ -739,7 +827,7 @@ export class AgentProviderManager {
     let nextTerminal = existing?.terminal
     const nextConvert = input.convert !== undefined ? input.convert : existing?.convert
 
-    const fallbackModel = provider.models.find((m) => m.enabled)?.id ?? provider.models[0]?.id ?? ''
+    const fallbackModel = defaultProviderModel(ctx.harnessId, provider.models)
     const resolvedMainModel =
       input.mainModel !== undefined ? input.mainModel.trim() : existing?.mainModel || fallbackModel
 
@@ -1068,7 +1156,7 @@ export class AgentProviderManager {
     if (!harnessId || !supportsModelProviders(harnessId)) {
       throw new Error(`Model providers are not supported for ${params.agentId}`)
     }
-    const provider = await this.port.getProvider(params.providerId)
+    let provider = await this.port.getProvider(params.providerId)
     if (!provider) throw new Error(`Provider ${params.providerId} not found`)
 
     const config = this.getConfig(params.agentId)
@@ -1079,13 +1167,19 @@ export class AgentProviderManager {
       mainModel: params.model,
     }
     const resolvedModel =
-      params.model ||
-      binding.mainModel ||
-      provider.models.find((m) => m.enabled)?.id ||
-      provider.models[0]?.id ||
-      ''
-    const modelMeta = provider.models.find((m) => m.id === resolvedModel) ?? null
-    const route = resolveRequiredProviderRoute(harnessId, provider, binding, modelMeta)
+      params.model || binding.mainModel || defaultProviderModel(harnessId, provider.models)
+    const routeNow = (current: ModelProvider) =>
+      resolveRequiredProviderRoute(harnessId, current, binding, routedModel(current, resolvedModel))
+    let route = routeNow(provider)
+    if (
+      route.kind === 'convert' &&
+      provider.status.protocols?.[route.agentProtocol]?.errorKind === 'timeout'
+    ) {
+      // Converting only because the agent's own protocol was too slow to answer once: ask again.
+      await this.port.retestTimedOut?.(provider.id)
+      provider = (await this.port.getProvider(provider.id)) ?? provider
+      route = routeNow(provider)
+    }
 
     if (route.kind === 'direct') {
       const protocol = route.protocol

@@ -284,10 +284,7 @@ export function ClientRelayNodesCard({
             {tierGroup === 'official' ? (
               <Pill className="ks-badge-pro">{t('remote.relay.combo.officialShort')}</Pill>
             ) : (
-              <OperatorBadge
-                operator={node.operator}
-                fallback={<Pill>{t('remote.relay.combo.communityBadge')}</Pill>}
-              />
+              <OperatorBadge operator={node.operator} />
             )}
           </span>
           <ClientNodePill inUse={node.inUse} rtt={node.rtt} />

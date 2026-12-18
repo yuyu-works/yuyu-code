@@ -19,6 +19,16 @@ _同一个会话，在每块屏幕上都能接着处理。iPhone 和 iPad 版还
 
 _画面使用模拟项目和会话数据。_
 
+## 安装
+
+Mac 上装了 [Homebrew](https://brew.sh/zh-cn/) 的话，运行这条命令就能安装，以后应用会自己更新。
+
+```sh
+brew install --cask yuyu-works/tap/yuyu-code
+```
+
+macOS、Windows、Linux 和 Android 的安装包都在[下载页](https://code.anzhiyu.com/download/)。
+
 ## 工作台里能做什么
 
 ### 在一个窗口里并排运行多个 Agent

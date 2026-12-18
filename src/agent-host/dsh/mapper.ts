@@ -23,6 +23,7 @@ import {
   findActiveToolEntryId,
   findToolEntryId,
   messageEntryId,
+  sanitizeModelRetryError,
   toLf,
   toolEffects,
   toolEntryId,
@@ -393,15 +394,28 @@ export class SessionMapper {
       }
       case 'llm/retry': {
         const data = event.data as EventData['llm/retry']
-        addEntry(ctx, out, {
-          kind: 'notice',
-          id: ctx.nextId(),
-          severity: 'warning',
-          title: t('dsh.notice.retry', {
-            retry: data.retry,
-            max: data.maxRetries ?? '?',
-          }),
-          description: data.failure.message,
+        // yuyu: over a model provider the turn's status counts the tries and gives the reason.
+        if (!ctx.thread.session.provider) {
+          addEntry(ctx, out, {
+            kind: 'notice',
+            id: ctx.nextId(),
+            severity: 'warning',
+            title: t('dsh.notice.retry', {
+              retry: data.retry,
+              max: data.maxRetries ?? '?',
+            }),
+            description: data.failure.message,
+          })
+        }
+        const cleaned = data.failure.message ? sanitizeModelRetryError(data.failure.message) : ''
+        out.effects.push({
+          kind: 'modelRetry',
+          attempt: data.retry,
+          ...(typeof data.maxRetries === 'number' && data.maxRetries > 0
+            ? { maxAttempts: data.maxRetries }
+            : {}),
+          ...(cleaned ? { error: cleaned } : {}),
+          observedAt: ctx.now,
         })
         break
       }

@@ -43,7 +43,7 @@ asarUnpack:
   - node_modules/agent-device/**
   # The remote host's WebRTC loads its prebuilt addon from the real file system.
   - node_modules/@node-datachannel/**
-  - out/main/chunks/router-*.js
+  - out/main/chunks/router-*.cjs
 # The postinstall step (tools/install/app-deps.mjs) already readied node-pty for Electron: its
 # prebuilt binaries on Windows, a build from source on macOS and Linux.
 npmRebuild: false
@@ -74,6 +74,11 @@ mac:
     NSNetworkVolumesUsageDescription: A command that an agent or the terminal runs wants to access files on a network volume.
     # Persists the selected custom Dock icon after Kettu quits without modifying the signed bundle.
     NSDockTilePlugIn: YuyuDockTile.docktileplugin
+    # yuyu: macOS shows the name in build/InfoPlist.zh.strings on a Chinese system, and Spotlight
+    # finds the app by it. The alternate name lets Spotlight find it in every other language too.
+    LSHasLocalizedDisplayName: true
+    CFBundleAlternateNames:
+      - 鱼鱼 Code
   # Without a Developer ID the update links to the release, so the dmg is all a release needs.
   # electron-builder.mac-signed.yml adds the zip that Squirrel.Mac installs from.
   target:
@@ -101,6 +106,11 @@ mac:
   extraResources:
     - from: node_modules/electron/dist/LICENSES.chromium.html
       to: LICENSES.chromium.html
+    # yuyu: the Chinese name, in the folders Electron has for each language.
+    - from: build/InfoPlist.zh.strings
+      to: zh_CN.lproj/InfoPlist.strings
+    - from: build/InfoPlist.zh.strings
+      to: zh_TW.lproj/InfoPlist.strings
   # Each platform's files holds the whole list, with none at the top level: electron-builder walks
   # a platform's files as a set of its own and gives a set without an inclusion **/*, so an
   # exclusion there copied the whole project folder into app.asar.

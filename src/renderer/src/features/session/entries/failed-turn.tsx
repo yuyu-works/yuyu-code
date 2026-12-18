@@ -24,6 +24,7 @@ import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { dismissTurnFailedNotice, useThreadsStore } from '@renderer/stores/threads'
 import { BotWorkRetryActions } from '../bot-work-retry-actions'
 import { ConfirmedLink } from '../link-confirm'
+import { ProviderSettingsButton } from '../provider-settings-button'
 import { FailedActions } from '../session-states'
 import { splitLinks } from './text-links'
 
@@ -77,6 +78,7 @@ export function FailedTurnActions({
         error={error}
       >
         <BotWorkRetryActions sessionId={sessionId} retrying={retrying} onChoose={retry} />
+        <ProviderSettingsButton sessionId={sessionId} />
       </FailedActions>
       {failed && (
         <p className="col-start-2 mt-1 min-w-0 text-small wrap-anywhere text-danger">{failed}</p>
@@ -132,6 +134,7 @@ export function ProtocolConversionFailedActions({
           {t('common:actions.retry')}
         </Button>
         <BotWorkRetryActions sessionId={sessionId} retrying={retrying} onChoose={retry} />
+        <ProviderSettingsButton sessionId={sessionId} />
       </div>
       {failed && (
         <p className="col-start-2 mt-1 min-w-0 text-small wrap-anywhere text-danger">{failed}</p>

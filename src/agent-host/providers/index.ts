@@ -5,6 +5,7 @@ import type {
   ModelProvider,
   ProviderBalance,
   ProviderCreateInput,
+  ProviderPreset,
   ProviderPresetsState,
   ProviderRefreshModelsInput,
   ProviderRefreshModelsResult,
@@ -49,6 +50,9 @@ export interface ProviderLibraryService {
   syncModels(providerId: string): Promise<ProviderSyncModelsResult>
   applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider>
   refreshModels(input?: ProviderRefreshModelsInput): Promise<ProviderRefreshModelsResult>
+  /** Tests a provider again when its last test ran out of time on a protocol, once a run. */
+  retestTimedOut(providerId: string): Promise<void>
+  findPreset(presetId: string): ProviderPreset | null
   /** Internal host-only secret lookup; never exposed over RPC. */
   getSecretKey(providerId: string): string | null
   /** Internal price lookup for usage cost calculation. */

@@ -40,6 +40,7 @@ import {
   findMessageEntryId,
   messageEntryId,
   titleWithoutAhead,
+  sanitizeModelRetryError,
   toLf,
   toolEffects,
   toolEntryId,
@@ -781,15 +782,28 @@ export class SessionMapper {
       case 'compaction_end':
         this.compactionEnd(ctx, out, event)
         break
-      case 'auto_retry_start':
-        addEntry(ctx, out, {
-          kind: 'notice',
-          id: ctx.nextId(),
-          severity: 'warning',
-          title: t('dsh.notice.retry', { retry: event.attempt, max: event.maxAttempts }),
-          ...(event.errorMessage ? { description: event.errorMessage } : {}),
+      case 'auto_retry_start': {
+        // yuyu: over a model provider the turn's status counts the tries and gives the reason.
+        if (!ctx.thread.session.provider) {
+          addEntry(ctx, out, {
+            kind: 'notice',
+            id: ctx.nextId(),
+            severity: 'warning',
+            title: t('dsh.notice.retry', { retry: event.attempt, max: event.maxAttempts }),
+            ...(event.errorMessage ? { description: event.errorMessage } : {}),
+          })
+        }
+        const cleaned = event.errorMessage ? sanitizeModelRetryError(event.errorMessage) : ''
+        out.effects.push({
+          kind: 'modelRetry',
+          attempt: event.attempt,
+          ...(event.maxAttempts > 0 ? { maxAttempts: event.maxAttempts } : {}),
+          ...(cleaned ? { error: cleaned } : {}),
+          ...(event.delayMs > 0 ? { nextRetryAt: ctx.now + Math.round(event.delayMs) } : {}),
+          observedAt: ctx.now,
         })
         break
+      }
       case 'session_info_changed': {
         if (this.options?.ignoreSessionInfo || ctx.thread.session.origin === 'subagent') {
           return null

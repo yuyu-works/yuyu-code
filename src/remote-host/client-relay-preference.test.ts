@@ -18,6 +18,7 @@ import {
   newRelaySeed,
   relayHostId,
   type HostRelay,
+  type RelayPolicy,
   type RelayRegion,
 } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
@@ -80,6 +81,7 @@ async function setupMultiRelay(
     hostOwnRtt?: number | null
     hostRegionRtts?: { id: string; rtt: number | null }[]
     latencyMs?: Record<string, number>
+    policy?: RelayPolicy
   } = {},
 ) {
   const relays = new FakeRelays()
@@ -105,6 +107,7 @@ async function setupMultiRelay(
     id: relayId,
     urls: [MAIN, HK],
     own: { url: OWN },
+    ...(options.policy ? { policy: options.policy } : {}),
   }
   const receivedPrefers: unknown[] = []
   const hostRegionRtts = options.hostRegionRtts ?? [
@@ -273,7 +276,7 @@ async function setupMultiRelay(
         })),
   }
 
-  const lan = { up: false }
+  const lan = { up: false, silent: false }
   const hosts = await HostStore.load(tempDir(), log)
   const host = (await hosts.add({
     publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
@@ -297,7 +300,10 @@ async function setupMultiRelay(
     },
     pairing: () => {},
     log,
-    connect: async (address) => {
+    connect: async (address, signal) => {
+      if (lan.silent) {
+        await new Promise((_, reject) => signal.addEventListener('abort', reject, { once: true }))
+      }
       if (!lan.up || address.host !== LAN.host) throw new Error('ECONNREFUSED')
       const [a, b] = memoryTransports()
       server.accept(b, 'direct')
@@ -311,7 +317,7 @@ async function setupMultiRelay(
       regions: clientRegions,
     },
     relayPreference: options.initialPreference,
-    timeoutMs: 5_000,
+    timeoutMs: 15_000,
     networkCheckMs: null,
   })
   cleanups.push(() => client.stop())
@@ -433,8 +439,9 @@ describe('HostClient relay preference routing and credential isolation', () => {
     async () => {
       const t = await setupMultiRelay({
         initialPreference: 'official:main',
-        // Make MAIN slow (90 ms) and HK fast (0 ms) so automatic comparison would eagerly switch away.
-        latencyMs: { [MAIN]: 90, [HK]: 0, [SH]: 80, [OWN]: 0 },
+        // Make MAIN (260 ms) and SH (250 ms) decisively slower than HK/OWN/LAN (0 ms) so their
+        // composite scores clear MIN_MOVE_GAIN (25) with wide headroom under CI load.
+        latencyMs: { [MAIN]: 260, [HK]: 0, [SH]: 250, [OWN]: 0 },
       })
 
       t.client.start()
@@ -476,9 +483,15 @@ describe('HostClient relay preference routing and credential isolation', () => {
       // LAN direct always wins over manual relay preference when available.
       t.lan.up = true
       t.client.setAddresses(t.host.id, [LAN])
-      t.client.resume()
+      // Asked again while waiting: on a busy machine the first handshake can look no faster.
       await expect
-        .poll(() => t.connection(), { timeout: 15_000 })
+        .poll(
+          () => {
+            t.client.resume()
+            return t.connection()
+          },
+          { timeout: 15_000, interval: 200 },
+        )
         .toMatchObject({ state: 'online', address: LAN })
 
       // measureRelays triggers fresh RTT probing of both official and own relays and updates snapshot.
@@ -495,91 +508,192 @@ describe('HostClient relay preference routing and credential isolation', () => {
   )
 })
 
+describe('a node picked on this computer, with a host that orders its relays', () => {
+  const online = (t: Awaited<ReturnType<typeof setupMultiRelay>>, relay: string) =>
+    expect.poll(() => t.connection(), { timeout: 10_000 }).toMatchObject({ state: 'online', relay })
+
+  it('takes over the open session, also one that is comparing its paths', async () => {
+    const t = await setupMultiRelay({
+      policy: { mode: 'priority', order: ['community', `own:${OWN}`] },
+      latencyMs: { [SH]: 80 },
+    })
+    t.client.start()
+    await online(t, HK)
+    const states = new Set<string>()
+    t.client.options.changed = () => states.add(t.connection().state)
+
+    // A direct address that never answers keeps the comparison open for some seconds.
+    t.lan.silent = true
+    t.client.setAddresses(t.host.id, [LAN])
+    t.client.resume()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    t.client.setRelayPreference('official:sh-1')
+    await online(t, SH)
+    expect([...states]).toEqual(['online'])
+
+    // The faster node does not take it back.
+    t.lan.silent = false
+    t.client.resume()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(t.connection()).toMatchObject({ state: 'online', relay: SH })
+  })
+
+  it('leaves the session where it is when that node cannot be reached', async () => {
+    const t = await setupMultiRelay({ policy: { mode: 'priority', order: ['community'] } })
+    t.client.start()
+    await online(t, HK)
+    t.relays.relay(SH).hosts.clear()
+    t.client.setRelayPreference('official:sh-1')
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(t.connection()).toMatchObject({ state: 'online', relay: HK })
+  })
+
+  it('leaves a relay the host puts before it', async () => {
+    const t = await setupMultiRelay({
+      policy: { mode: 'priority', order: [`own:${OWN}`, 'community'] },
+    })
+    t.client.start()
+    await online(t, OWN)
+    t.client.setRelayPreference('official:sh-1')
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(t.connection()).toMatchObject({ state: 'online', relay: OWN })
+  })
+})
+
 describe('shared HostLink manual relay preference locking', () => {
+  /** A link to a host with a relay route for each of `keys`, which `dialed` opens. */
+  async function sharedLink(
+    keys: string[],
+    preferred: string | null,
+    dialed: (key: string, open: (delayMs?: number) => Transport) => Transport | Promise<Transport>,
+  ) {
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const hostDir = tempDir()
+    const devices = await DeviceStore.load(hostDir, log)
+    await devices.add({
+      publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
+      name: 'Browser',
+      kind: 'web',
+      platform: 'macos',
+      model: 'Chrome',
+    })
+    const server = new RemoteServer({
+      staticKey: hostKey,
+      devices,
+      activity: await ActivityLog.load(hostDir, log),
+      pairing: new PairingCodes({
+        hostKey: hostKey.publicKey,
+        addresses: () => [],
+        send: () => {},
+      }),
+      discovery: new DiscoveryRequests({ send: () => {} }),
+      host: { name: 'Studio', platform: 'darwin', version: '0.0.0-test' },
+      uploads: path.join(hostDir, 'uploads'),
+      openAgentPort: async () => memoryPorts()[0],
+      changed: () => {},
+      log,
+    })
+    cleanups.push(() => server.stop('stopping'))
+
+    const open = (delayMs = 0): Transport => {
+      const [clientSide, serverSide] = memoryTransports()
+      server.accept(delayed(serverSide, delayMs), 'official-relay')
+      return clientSide
+    }
+    const routes: LinkRoute[] = keys.map((key) => ({
+      key,
+      relay: true,
+      dial: async () => dialed(key, open),
+    }))
+    const observedRoutes: (string | null)[] = []
+    const link = new HostLink({
+      dial: routes[0]!.dial,
+      routes: () => routes,
+      preferredRelay: () => preferred,
+      onRoute: (route) => observedRoutes.push(route?.key ?? null),
+      hostKey: hostKey.publicKey,
+      key: deviceKey,
+      hello: {
+        ...hello({ kind: 'web', version: '1.0.0', platform: 'macos' }),
+        features: [REGIONS_CHANNEL_FEATURE],
+      },
+      retryDelay: () => 50,
+    })
+    cleanups.push(() => link.stop())
+    return {
+      link,
+      observedRoutes,
+      pick: (key: string | null) => {
+        preferred = key
+        link.recheckRoutes()
+      },
+      onRoute: (key: string) =>
+        expect.poll(() => link.currentRoute?.key, { timeout: 10_000 }).toBe(key),
+    }
+  }
+
   it(
     'stays locked on the preferred relay during background comparison and switches immediately on recheckRoutes',
     { timeout: 20_000 },
     async () => {
-      const hostKey = await generateKeyPair()
-      const deviceKey = await generateKeyPair()
-      const hostDir = tempDir()
-      const devices = await DeviceStore.load(hostDir, log)
-      await devices.add({
-        publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
-        name: 'Browser',
-        kind: 'web',
-        platform: 'macos',
-        model: 'Chrome',
-      })
-      const server = new RemoteServer({
-        staticKey: hostKey,
-        devices,
-        activity: await ActivityLog.load(hostDir, log),
-        pairing: new PairingCodes({
-          hostKey: hostKey.publicKey,
-          addresses: () => [],
-          send: () => {},
-        }),
-        discovery: new DiscoveryRequests({ send: () => {} }),
-        host: { name: 'Studio', platform: 'darwin', version: '0.0.0-test' },
-        uploads: path.join(hostDir, 'uploads'),
-        openAgentPort: async () => memoryPorts()[0],
-        changed: () => {},
-        log,
-      })
-      cleanups.push(() => server.stop('stopping'))
-
-      const dialRoute = (ms: number) => async (): Promise<Transport> => {
-        const [clientSide, serverSide] = memoryTransports()
-        server.accept(delayed(serverSide, ms), 'official-relay')
-        return clientSide
-      }
-
-      const routes: LinkRoute[] = [
-        { key: `relay ${MAIN}`, relay: true, dial: dialRoute(90) },
-        { key: `relay ${HK}`, relay: true, dial: dialRoute(0) },
-      ]
-      let preferred: string | null = `relay ${MAIN}`
-      const observedRoutes: (string | null)[] = []
-
-      const link = new HostLink({
-        dial: routes[0]!.dial,
-        routes: () => routes,
-        preferredRelay: () => preferred,
-        onRoute: (route) => observedRoutes.push(route?.key ?? null),
-        hostKey: hostKey.publicKey,
-        key: deviceKey,
-        hello: {
-          ...hello({ kind: 'web', version: '1.0.0', platform: 'macos' }),
-          features: [REGIONS_CHANNEL_FEATURE],
-        },
-        retryDelay: () => 50,
-      })
-      cleanups.push(() => link.stop())
-
-      link.start()
-      await expect.poll(() => link.state.kind, { timeout: 10_000 }).toBe('connected')
+      const t = await sharedLink([`relay ${MAIN}`, `relay ${HK}`], `relay ${MAIN}`, (key, open) =>
+        open(key === `relay ${MAIN}` ? 260 : 0),
+      )
+      t.link.start()
       // Must connect to preferred slow MAIN rather than racing faster HK.
-      expect(link.currentRoute?.key).toBe(`relay ${MAIN}`)
+      await t.onRoute(`relay ${MAIN}`)
 
       // Background wake comparison must NOT move off locked MAIN onto faster HK.
-      link.wake()
+      t.link.wake()
       await new Promise((resolve) => setTimeout(resolve, 250))
-      expect(link.currentRoute?.key).toBe(`relay ${MAIN}`)
+      expect(t.link.currentRoute?.key).toBe(`relay ${MAIN}`)
 
       // Changing preference to HK and rechecking switches immediately.
-      preferred = `relay ${HK}`
-      link.recheckRoutes()
-      await expect.poll(() => link.currentRoute?.key, { timeout: 10_000 }).toBe(`relay ${HK}`)
-      expect(observedRoutes).toContain(`relay ${MAIN}`)
-      expect(observedRoutes).toContain(`relay ${HK}`)
+      t.pick(`relay ${HK}`)
+      await t.onRoute(`relay ${HK}`)
+      expect(t.observedRoutes).toContain(`relay ${MAIN}`)
+      expect(t.observedRoutes).toContain(`relay ${HK}`)
 
       // Switching back to slower MAIN also moves immediately (bypassing MOVE_RATIO).
-      preferred = `relay ${MAIN}`
-      link.recheckRoutes()
-      await expect.poll(() => link.currentRoute?.key, { timeout: 10_000 }).toBe(`relay ${MAIN}`)
+      t.pick(`relay ${MAIN}`)
+      await t.onRoute(`relay ${MAIN}`)
     },
   )
+
+  it('moves to a relay picked while it compares its routes', { timeout: 20_000 }, async () => {
+    const t = await sharedLink(
+      [`relay ${HK}`, `relay ${SH}`, `relay ${MAIN}`],
+      null,
+      (key, open) => {
+        if (key === `relay ${SH}`) return open(80)
+        // Nobody answers on it, which keeps the comparison open for some seconds.
+        if (key === `relay ${MAIN}`) return memoryTransports()[0]
+        return open()
+      },
+    )
+    t.link.start()
+    await t.onRoute(`relay ${HK}`)
+    t.link.wake()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    t.pick(`relay ${SH}`)
+    await t.onRoute(`relay ${SH}`)
+  })
+
+  it('moves to a relay picked while it connects or moves', { timeout: 20_000 }, async () => {
+    const keys = [`relay ${HK}`, `relay ${SH}`, `relay ${MAIN}`]
+    const t = await sharedLink(keys, `relay ${HK}`, (_, open) => open(100))
+    t.link.start()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    t.pick(`relay ${SH}`)
+    await t.onRoute(`relay ${SH}`)
+
+    t.pick(`relay ${MAIN}`)
+    // The session is off its route from the move's hello until its welcome.
+    await expect.poll(() => t.link.currentRoute, { interval: 5 }).toBeNull()
+    t.pick(`relay ${HK}`)
+    await t.onRoute(`relay ${HK}`)
+  })
 })
 
 describe('RemoteRegions own-relay RTT probing isolation', () => {
@@ -778,7 +892,7 @@ describe('RemoteRegions own-relay RTT probing isolation', () => {
             server.accept(
               socket.url.startsWith(GZ.replace('https', 'wss'))
                 ? transport
-                : delayTransport(transport, 100),
+                : delayTransport(transport, 260),
               'official-relay',
             ),
           ),
@@ -895,7 +1009,7 @@ describe('RemoteRegions own-relay RTT probing isolation', () => {
           regions: clientRegions,
         },
         compareAfterMs: 50,
-        timeoutMs: 5_000,
+        timeoutMs: 15_000,
         networkCheckMs: null,
       })
       cleanups.push(() => client.stop())

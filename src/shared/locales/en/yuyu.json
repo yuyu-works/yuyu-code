@@ -5,10 +5,60 @@
   "providers": {
     "sponsored": {
       "name": "Show sponsored providers",
-      "description": "When off, sponsored providers aren’t listed when you add a provider. Ones you’ve added stay.",
+      "description": "When off, sponsored providers aren’t shown here or when you add a provider. Ones you’ve added stay.",
       "keywords": "sponsored sponsor partner partners promoted ad ads hide preset catalog yuyu",
       "linkHidden": "Sponsored providers are turned off in Settings › Model providers. Turn on “Show sponsored providers” to add this one."
-    }
+    },
+    "signInOptional": "Running on your model API. Signing in is optional",
+    "readyFor": "Added. {{agents}} can use it now."
+  },
+  "turnRetry": {
+    "offline": "Cannot connect",
+    "cut": "The reply was cut off",
+    "rateLimited": "Too many requests",
+    "server": "Provider error",
+    "silent": "nothing came back after {{minutes}} min",
+    "wait": "the provider asks to wait at least {{minutes}} min"
+  },
+  "turnFailure": {
+    "balance": {
+      "title": "{{provider}} is out of balance",
+      "next": "Top up, then choose Retry."
+    },
+    "quota": {
+      "title": "This key has used up its quota",
+      "next": "Raise the key's quota at {{provider}}, or change the key in Settings › Model providers, then choose Retry."
+    },
+    "key": {
+      "title": "{{provider}} did not accept the key",
+      "next": "The key may be mistyped, turned off or expired. Change it in Settings › Model providers › {{provider}}, then choose Retry."
+    },
+    "denied": {
+      "title": "This key cannot use {{model}}",
+      "next": "Choose another model, or allow this one for the key at {{provider}}, then choose Retry."
+    },
+    "missing": {
+      "title": "{{provider}} does not have {{model}}",
+      "next": "The model may have been retired. Choose another one."
+    },
+    "noRoute": {
+      "title": "{{model}} has no route right now",
+      "next": "Choose Retry in a while, or use another model."
+    },
+    "rateLimited": {
+      "title": "Too many requests for {{provider}}",
+      "next": "Wait a moment and choose Retry, or use another model."
+    },
+    "offline": {
+      "title": "Could not reach {{provider}}",
+      "next": "Check the network or proxy, then choose Retry.",
+      "route": " You can also pick another route in Settings › Model providers › {{provider}}."
+    },
+    "server": {
+      "title": "{{provider}} ran into an error",
+      "next": "It is likely to pass. Choose Retry in a while, or use another model."
+    },
+    "openSettings": "Provider settings"
   },
   "pair": {
     "ask": {
@@ -183,7 +233,8 @@
       "invalid_recovery_code": "This is not a complete recovery code. Check for missing parts.",
       "invalid_checksum": "The recovery code has a typo. Check it again.",
       "account_changed": "The account has changed. Try again.",
-      "vault_generation_mismatch": "The cloud content was just reset. Try again."
+      "vault_generation_mismatch": "The cloud content was just reset. Try again.",
+      "write_failed": "This computer cannot save what it syncs; free some disk space or check the data folder's permissions. It will be tried again"
     },
     "vaultHasKey": "The cloud already holds synced content, so no new recovery code is needed. Enter the existing one, or take the key over from another computer; with neither, reset the cloud content.",
     "reset": "Reset cloud content"
@@ -215,6 +266,21 @@
       "title": "Let anyone with the link open this page?",
       "body": "Anyone who gets the link can open it, with no sign-in or access code. You can change this later.",
       "agree": "Make public"
+    }
+  },
+  "transfers": {
+    "reconnecting": "Connection lost. Reconnecting…",
+    "verifying": "Checking the file…",
+    "retry": "Try again",
+    "failure": {
+      "connection_lost": "The connection was lost and did not come back.",
+      "unreachable": "This computer cannot be reached.",
+      "not_found": "The file is no longer there.",
+      "no_access": "You do not have permission for this file or folder.",
+      "disk_full": "There is not enough disk space.",
+      "changed": "The file kept changing while it was sent.",
+      "corrupt": "What arrived does not match the original file.",
+      "failed": "The transfer did not finish."
     }
   }
 }

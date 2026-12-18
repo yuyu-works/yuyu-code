@@ -20,7 +20,9 @@ import type { FindAnswer, SearchAnswer } from '../search/reads'
 import type { Snippet, SnippetPick } from '../search/index'
 import type { LogFn } from '../storage'
 import type {
+  BilledTurns,
   ImageMode,
+  PageWindowOptions,
   PositionedEntry,
   StoredBlob,
   StoredEntry,
@@ -32,6 +34,7 @@ import type {
   StoredWindow,
   ThreadHead,
   ThreadPage,
+  ThreadPageWindow,
   ThreadWrite,
 } from './model'
 import type { StoredOrigin } from './origins'
@@ -180,6 +183,7 @@ const RUNTIME_READ_OPS: ReadonlySet<RuntimeCallName> = new Set([
   'consents',
 ])
 const ROUTINE_READ_OPS: ReadonlySet<RoutineCallName> = new Set(['page', 'stats', 'active'])
+// `ids` is for the writer, which alone knows whether the database was damaged and started empty.
 const TASK_READ_OPS: ReadonlySet<TaskCallName> = new Set(['all'])
 const AUTOFIX_READ_OPS: ReadonlySet<AutoFixCallName> = new Set(['get', 'all', 'active'])
 const SEARCH_READ_OPS: ReadonlySet<Request['op']> = new Set(['search', 'find', 'snippets'])
@@ -414,7 +418,9 @@ export class ThreadStore {
       return this.send<T>(reader, request)
     }
     const queue =
-      request.op === 'page' || request.op === 'tail' ? this.readerHighQueue : this.readerNormalQueue
+      request.op === 'page' || request.op === 'pageWindow' || request.op === 'tail'
+        ? this.readerHighQueue
+        : this.readerNormalQueue
     return new Promise<T>((resolve, reject) => {
       queue.push({ request, resolve: resolve as (value: unknown) => void, reject })
       this.drainReaderQueue()
@@ -549,6 +555,23 @@ export class ThreadStore {
     )
   }
 
+  /**
+   * A bounded window of entries starting at or around `options.from` / `options.entryId` and
+   * strictly below `before`. Null when the session has no thread.
+   */
+  pageWindow(
+    sessionId: string,
+    before: number,
+    options: PageWindowOptions,
+    images: ImageMode = 'refs',
+    digest = false,
+  ): Promise<ThreadPageWindow | null> {
+    return this.read(
+      { op: 'pageWindow', sessionId, before, options, images, ...(digest ? { digest: true } : {}) },
+      sessionId,
+    )
+  }
+
   /** Everything from `from` on; null when the session has no thread. */
   tail(
     sessionId: string,
@@ -669,6 +692,11 @@ export class ThreadStore {
       { op: 'usages', sessionIds: unique },
       writes.size > 0 ? writes : undefined,
     )
+  }
+
+  /** A page of the turns billed at a provider's own price, across every stored thread. */
+  billedTurns(after: string | null): Promise<BilledTurns> {
+    return this.readAll({ op: 'billedTurns', after })
   }
 
   /** What the stored thread made; null when there is none. */

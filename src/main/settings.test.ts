@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -202,6 +202,62 @@ describe('adding the agents the first start found', () => {
     expect(next.agents['claude-code']).toEqual({ enabled: true })
     expect(next.agents.codex).toEqual({ enabled: false })
     await store.flush()
+  })
+})
+
+describe('synced settings nobody chose', () => {
+  const KEY = 'appearance.projectSort'
+  const stored = async () =>
+    JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')) as typeof DEFAULT_SETTINGS
+
+  /** The file of a version from before `KEY`. */
+  const saveOlder = async () => {
+    const appearance: Partial<typeof DEFAULT_SETTINGS.appearance> = {
+      ...DEFAULT_SETTINGS.appearance,
+    }
+    delete appearance.projectSort
+    await save({ ...DEFAULT_SETTINGS, appearance })
+  }
+
+  it('leaves one a newer version added out of the file until it is chosen', async () => {
+    await saveOlder()
+    const store = await SettingsStore.load(dir)
+    expect(store.get().appearance.projectSort).toBe('manual')
+    expect(store.unsetKeys()).toEqual([KEY])
+    store.update({ appearance: { alwaysOnTop: true } })
+    await store.flush()
+    expect((await stored()).appearance).toEqual({
+      ...DEFAULT_SETTINGS.appearance,
+      projectSort: undefined,
+      alwaysOnTop: true,
+    })
+
+    const again = await SettingsStore.load(dir)
+    expect(again.get().appearance.projectSort).toBe('manual')
+    expect(again.unsetKeys()).toEqual([KEY])
+    again.update({ appearance: { projectSort: 'manual' } })
+    await again.flush()
+    expect((await stored()).appearance.projectSort).toBe('manual')
+    expect((await SettingsStore.load(dir)).unsetKeys()).toEqual([])
+  })
+
+  it('keeps counting it as unset when a change is refused', async () => {
+    await saveOlder()
+    const store = await SettingsStore.load(dir)
+    expect(() => store.update({ appearance: { projectSort: 'size' } })).toThrow()
+    expect(store.unsetKeys()).toEqual([KEY])
+  })
+
+  it('leaves them out of a new file too', async () => {
+    const store = await SettingsStore.load(dir)
+    expect(store.unsetKeys()).toContain(KEY)
+    store.update({ appearance: { alwaysOnTop: true } })
+    await store.flush()
+    expect((await stored()).appearance).not.toHaveProperty('projectSort')
+    const again = await SettingsStore.load(dir)
+    expect(again.get()).toEqual(store.get())
+    expect(again.unsetKeys()).toEqual(store.unsetKeys())
+    expect(again.unsetKeys()).not.toContain('appearance.alwaysOnTop')
   })
 })
 
@@ -2306,6 +2362,44 @@ describe('multi-computer sidebar pin placement', () => {
 
     for (const bad of ['top', 1, null, []]) {
       expect(() => validateSettingsPatch({ appearance: { sidebarPins: bad } })).toThrow()
+    }
+  })
+})
+
+describe('sidebar project sort preference', () => {
+  it('defaults to manual and keeps a stored choice on load', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.projectSort).toBe('manual')
+    await save({ version: 1, appearance: { projectSort: 'activity' } })
+    expect((await SettingsStore.load(dir)).get().appearance.projectSort).toBe('activity')
+    await save({ version: 1, appearance: { projectSort: 'manual' } })
+    expect((await SettingsStore.load(dir)).get().appearance.projectSort).toBe('manual')
+    for (const bad of ['recent', true, null, {}]) {
+      await save({ version: 1, appearance: { projectSort: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.projectSort).toBe('manual')
+    }
+  })
+
+  it('validates, merges, persists and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ appearance: { projectSort: 'activity' } })
+    expect(patch).toEqual({ appearance: { projectSort: 'activity' } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.appearance.projectSort).toBe('activity')
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.projectSort).toBe(
+      'activity',
+    )
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.projectSort).toBe('activity')
+
+    store.update(validateSettingsPatch({ appearance: { projectSort: 'manual' } }))
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.projectSort).toBe('manual')
+
+    for (const bad of ['recent', 1, null, []]) {
+      expect(() => validateSettingsPatch({ appearance: { projectSort: bad } })).toThrow()
     }
   })
 })

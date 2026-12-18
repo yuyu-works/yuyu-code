@@ -199,6 +199,14 @@ function runPlain(
         request.images,
         request.digest,
       )
+    case 'pageWindow':
+      return db.pageWindow(
+        request.sessionId,
+        request.before,
+        request.options,
+        request.images,
+        request.digest,
+      )
     case 'tail':
       return db.tail(request.sessionId, request.from, request.images, request.digest)
     case 'entry':
@@ -229,6 +237,8 @@ function runPlain(
       return db.outline(request.sessionId)
     case 'usages':
       return db.usages(request.sessionIds)
+    case 'billedTurns':
+      return db.billedTurns(request.after)
     case 'search':
       if (!reads)
         throw new ThreadDbError('The search index is not open', 'unavailable', undefined, {

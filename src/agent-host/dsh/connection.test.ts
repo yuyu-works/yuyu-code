@@ -470,6 +470,16 @@ describe('dsh static model provider temporary --patch', () => {
     expect(yaml).not.toContain('sk-super-secret-value')
     expect(yaml).not.toContain('sk-header-secret')
     expect(yaml).not.toContain('acme')
+    expect(yaml).toContain(
+      [
+        '        retryPolicy:',
+        '          mode: normal',
+        '          maxRetries: 5',
+        '          backoff:',
+        '            maxDelayMs: 60000',
+        '',
+      ].join('\n'),
+    )
     expect(yaml).toContain('apiKeyEnv: "KETTU_PROVIDER_SECRET_KEY"')
     expect(yaml).toContain('"Authorization": !!js process.env.KETTU_PROVIDER_SECRET_HEADER_0')
     expect(yaml).toContain('"X-Tenant": !!js process.env.KETTU_PROVIDER_SECRET_HEADER_1')
@@ -761,6 +771,30 @@ describe('dsh static model provider temporary --patch', () => {
       'max',
     )
     expect(unsupported.yaml).not.toContain('reasoningEffort:')
+  })
+
+  it('has dsh send empty thinking for a DeepSeek reply without it, on the chat protocol alone', () => {
+    const compats = (api: 'openai-completions' | 'anthropic-messages') => {
+      const { yaml } = providerPatch({
+        providerKey: 'kettu_relay',
+        displayName: 'Relay',
+        api,
+        baseUrl: 'https://relay.example/v1',
+        model: 'deepseek-v4-pro',
+        authKind: 'bearer',
+        apiKey: 'sk-secret',
+        models: ['deepseek-v4-pro', 'vendor/deepseek-flash', 'deepseek-r1', 'gpt-6.2-sol'].map(
+          (id) => ({ id, name: id, input: ['text'], reasoningEfforts: ['low', 'high'] }),
+        ),
+      })
+      const [row] = parseDocument(yaml).toJS() as [
+        { config: { providers: Record<string, { models: { compat?: unknown }[] }> } },
+      ]
+      return row.config.providers.kettu_relay!.models.map((model) => model.compat)
+    }
+    const filled = { requiresReasoningContentOnAssistantMessages: true }
+    expect(compats('openai-completions')).toEqual([filled, filled, undefined, undefined])
+    expect(compats('anthropic-messages')).toEqual([undefined, undefined, undefined, undefined])
   })
 
   it('exposes, passes, and switches reasoningEffort across turns for custom provider sessions', async () => {

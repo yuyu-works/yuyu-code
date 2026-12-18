@@ -17,6 +17,7 @@
     "syncFailed": "Could not sync",
     "agents": "Agents",
     "metric": "Metric",
+    "currency": "Currency",
     "range": "Time range",
     "ranges": {
       "1": "Today",
@@ -81,6 +82,14 @@
     "vsBefore_one": "<b>{{change}}</b> vs the day before",
     "vsBefore_other": "<b>{{change}}</b> vs previous {{count}} days",
     "yesterdayUntil": "Yesterday until {{time}}",
+    "changesYesterday": "Changes are vs yesterday",
+    "changesBefore_one": "Changes are vs the day before",
+    "changesBefore_other": "Changes are vs previous {{count}} days",
+    "newCost": "New",
+    "moreCosts": "Also <n>{{costs}}</n>",
+    "showCurrency": "Show {{currency}} in the charts below",
+    "savedMore_one": "{{cost}} and {{count}} more",
+    "savedMore_other": "{{cost}} and {{count}} more",
     "tokensPer": {
       "hour_one": "<b>{{value}}</b> an hour in {{active}} of {{count}} hour",
       "hour_other": "<b>{{value}}</b> an hour in {{active}} of {{count}} hours",
@@ -302,6 +311,8 @@
     "fromCache": "<b>{{share}}</b> from the cache",
     "tokens": "<b>{{tokens}}</b> tokens",
     "atPrices": "<b>{{cost}}</b> at API prices",
+    "costsMore_one": "{{cost}} and {{more}} more",
+    "costsMore_other": "{{cost}} and {{more}} more",
     "andMore_one": "and {{count}} more",
     "andMore_other": "and {{count}} more",
     "expandAll": "Show all {{count}}",
@@ -479,7 +490,7 @@
     }
   },
   "foot": {
-    "prices": "Costs are estimates at API prices as of {{date}}",
+    "prices": "Costs are estimates at API prices as of {{date}}, or at your provider’s own price where it has one",
     "unpriced": "{{tokens}} tokens without a price aren’t counted",
     "logs": "{{agents}} from their own logs",
     "kettu": "{{agents}} from Kettu’s record",

@@ -12,6 +12,7 @@ import path from 'node:path'
 import { carriedEffort } from '@shared/effort'
 import type { ConfigOption, QuestionAnswer, StopReason, TokenTotals } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import { isDeepSeekThinkingModel } from '@shared/yuyu/model-contexts'
 import {
   AgentRequestError,
   optionAnswer,
@@ -33,6 +34,7 @@ import { messageStream, RpcClosed, RpcError, RpcPeer } from '../codex/rpc'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
 import type { DshProviderLaunchPayload } from '../providers/adapters'
+import { MAX_RETRY_WAIT_MS, MAX_TURN_RETRIES } from '../providers/turn-retry'
 import {
   addTokenTotals,
   toolEntryId,
@@ -402,6 +404,13 @@ export function providerPatch(
     `        displayName: ${q(spec.displayName)}`,
     `        api: ${q(spec.api)}`,
     `        baseURL: ${q(spec.baseUrl)}`,
+    // yuyu: by default dsh fails at once when the provider asks for a wait over ten seconds. A key
+    // it does not know here has it leave the whole provider out.
+    '        retryPolicy:',
+    '          mode: normal',
+    `          maxRetries: ${MAX_TURN_RETRIES}`,
+    '          backoff:',
+    `            maxDelayMs: ${MAX_RETRY_WAIT_MS}`,
   ]
   if (spec.apiKey !== null) {
     const keyEnv = 'KETTU_PROVIDER_SECRET_KEY'
@@ -450,6 +459,12 @@ export function providerPatch(
           lines.push(`              ${level}: ${q(level)}`)
         }
       }
+    }
+    // yuyu: DeepSeek refuses a history with a reply that lacks its thinking, as one that was stopped
+    // or came from another model does. dsh sends an empty one in its place only to deepseek.com.
+    if (spec.api === 'openai-completions' && isDeepSeekThinkingModel(model.id)) {
+      lines.push('            compat:')
+      lines.push('              requiresReasoningContentOnAssistantMessages: true')
     }
   }
   const normalizedEffort =

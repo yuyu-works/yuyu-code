@@ -48,6 +48,7 @@ import {
   MOVE_RATIO,
   PathTimes,
   PROBE_TIMEOUT_MS,
+  RECENT_DROP_COOLDOWN_MS,
   effectiveRtt,
   failurePenalty,
   rankPaths,
@@ -157,6 +158,7 @@ import {
 } from '@shared/remote/protocol'
 import { AsideConnection } from '@shared/remote/standby'
 import { BYTES_FEATURE } from '@shared/remote/streams'
+import type { RemoteTransferRoute } from '@shared/remote/transfers'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { LogFn } from '../agent-host/storage'
 import { compareVersions } from '../agent-host/versions'
@@ -842,6 +844,9 @@ class HostLink {
   /** The last patch pace (ms) sent to the host on the current resumable session. */
   private sentPaceMs = 0
   private comparing: Promise<boolean> | null = null
+  /** Somebody picked a relay here, and no comparison has looked at it yet. */
+  private asked = false
+  private pickTimer: ReturnType<typeof setTimeout> | null = null
   private joining = false
   private readonly compares = new CompareTimer(() => void this.compare())
   private joinTimer: ReturnType<typeof setTimeout> | null = null
@@ -1099,6 +1104,8 @@ class HostLink {
     this.compares.stop()
     if (this.joinTimer) clearTimeout(this.joinTimer)
     this.joinTimer = null
+    if (this.pickTimer) clearTimeout(this.pickTimer)
+    this.pickTimer = null
     this.clearFailbackTimer()
     this.drop()
     this.lose()
@@ -1218,6 +1225,8 @@ class HostLink {
     if (this.comparing) return Promise.resolve(false)
     const comparing = this.compareNow(failing, earlySession).finally(() => {
       this.comparing = null
+      // A relay picked meanwhile; one picked during a move waits for its welcome.
+      if (this.asked && !this.taking) this.compareSoon(0)
     })
     this.comparing = comparing
     return comparing
@@ -1236,11 +1245,14 @@ class HostLink {
   private async compareNow(failing: boolean, earlySession?: HostSession): Promise<boolean> {
     const session = this.session
     const host = this.host
-    if (this.closed || this.taking || !session?.open || !host || host.ssh) return false
+    if (this.taking) return false
+    const { asked } = this
+    this.asked = false
+    if (this.closed || !session?.open || !host || host.ssh) return false
     if (!this.resumable || this.resumeToken === null) return false
     const preferred = this.preferredRelayUrl(host)
     const suspect = failing || earlySession !== undefined
-    const candidates = this.candidates(host, session.via, suspect)
+    const candidates = this.candidates(host, session.via, suspect, asked)
     const standby = this.standby?.standby ? this.standby : null
     if (candidates.length === 0 && !standby) return false
     const { options } = this.client
@@ -1302,6 +1314,13 @@ class HostLink {
           target = directOpened.find((path) => path === bestDirect) ?? null
         }
       }
+      if (!target && 'relay' in session.via) {
+        const picked = this.pickedRelay(host, session.via.relay)
+        if (picked !== null) {
+          target = opened.find((path) => 'relay' in path.via && path.via.relay === picked) ?? null
+          move = target
+        }
+      }
       // Anti-flap auto-failback: when on a lower-priority relay tier and >= 60s have elapsed
       // since the last move, seamlessly promote back to the highest-priority reachable tier.
       if (!target && currentTier > 0 && now - this.lastMoveAt >= failbackCooldown) {
@@ -1360,7 +1379,14 @@ class HostLink {
    * The paths to try beside `current`: the other direct addresses, the relay without a standby,
    * and from the relay the regions that may be clearly faster.
    */
-  private candidates(host: KnownHost, current: Via, failing = false): Candidate[] {
+  private candidates(host: KnownHost, current: Via, failing = false, asked = false): Candidate[] {
+    // What was just picked is tried alone: an address that never answers would hold it up.
+    if (asked && !failing && 'relay' in current) {
+      const picked = this.preferredRelayUrl(host) ?? this.pickedRelay(host, current.relay)
+      if (picked !== null && picked !== current.relay) {
+        return this.regionCandidates(host, current.relay, false, true)
+      }
+    }
     const list: Candidate[] = []
     for (const address of host.addresses) {
       if ('address' in current && addressKey(address) === addressKey(current.address)) continue
@@ -1395,7 +1421,12 @@ class HostLink {
    * current relay has recent failures, load penalty, jitter, or is suspect/failing, allows healthy
    * cross-region/overseas candidates to be probed regardless of raw RTT.
    */
-  private regionCandidates(host: KnownHost, current: string, failing = false): Candidate[] {
+  private regionCandidates(
+    host: KnownHost,
+    current: string,
+    failing = false,
+    asked = false,
+  ): Candidate[] {
     const preferred = this.preferredRelayUrl(host)
     const routes = this.client.regionRoutes(
       host.relay,
@@ -1425,12 +1456,20 @@ class HostLink {
         const failbackCooldown = this.client.options.failbackCooldownMs ?? FAILBACK_COOLDOWN_MS
         const regions = this.client.options.relay?.regions
         const candidates: typeof routes = []
+        const picked = this.pickedRelay(host, current)
+        if (picked !== null && picked !== current) {
+          const chosen = routes.find((entry) => entry.url === picked)
+          if (chosen && (asked || !this.times.isCoolingDown(pathKey({ relay: picked })))) {
+            candidates.push(chosen)
+          }
+          this.checkPickLater()
+        }
         if (currentTier > 0) {
           if (now - this.lastMoveAt >= failbackCooldown) {
             for (const entry of routes) {
               if (entry.url === current) continue
               const tier = this.client.relayTierFor(host.relay, this.id, entry.url)
-              if (tier === null || tier >= currentTier) continue
+              if (tier === null || tier >= currentTier || entry.url === picked) continue
               const key = pathKey({ relay: entry.url })
               if (this.times.isCoolingDown(key)) continue
               if (
@@ -1457,6 +1496,7 @@ class HostLink {
             },
           }))
         }
+        if (picked === current) return []
         // Only probe same-tier relays for RTT optimization while healthy; never downgrade tiers.
         const sameTierRoutes = routes.filter(
           (entry) =>
@@ -1536,12 +1576,30 @@ class HostLink {
     return this.client.preferredRelayUrl(host.relay, this.id)
   }
 
+  /** The relay picked on this computer, for a session on `current` of a host that orders its own. */
+  private pickedRelay(host: KnownHost, current: string): string | null {
+    const picked = this.client.pickedRelayUrl(host.relay, this.id, current)
+    if (picked === null || this.client.options.relay?.regions?.isDrained?.(picked)) return null
+    return picked
+  }
+
+  /** Goes back to the picked relay once it may answer again: nothing else compares by itself. */
+  private checkPickLater(): void {
+    if (this.closed || this.pickTimer) return
+    this.pickTimer = setTimeout(() => {
+      this.pickTimer = null
+      if (this.session?.open && 'relay' in this.session.via) this.compareSoon(0)
+    }, RECENT_DROP_COOLDOWN_MS + PROBE_TIMEOUT_MS)
+    this.pickTimer.unref?.()
+  }
+
   /** The client's manual relay preference changed: switch paths right away when applicable. */
   preferenceChanged(): void {
     if (this.closed) return
     const session = this.session
     if (session?.open) {
       if ('relay' in session.via) {
+        this.asked = true
         this.compareSoon(0)
         return
       }
@@ -1899,10 +1957,14 @@ class HostLink {
     // A session on a path without a relay keeps one on standby; one on the relay tries the rest.
     if (!('relay' in session.via)) void this.joinStandby(session)
     else {
-      if (this.host?.addresses.length) {
+      if (this.asked) this.compareSoon(0)
+      else if (this.host?.addresses.length) {
         this.compareSoon(this.client.options.compareAfterMs ?? COMPARE_AFTER_MS)
       }
       this.scheduleFailbackCheck()
+      const { relay } = session.via
+      const picked = this.host && this.pickedRelay(this.host, relay)
+      if (picked && picked !== relay) this.checkPickLater()
     }
     // 对存量未登录且非纯自建中继的 daemon 执行后台静默补登，不阻塞也不踢掉既有连接。
     if (this.client.needsDaemonAttach(welcome)) {
@@ -2445,19 +2507,7 @@ class HostLink {
     }
     if ('peer' in via) return { state: 'online', peer: true, ...allowed }
     if (!('relay' in via)) return { state: 'online', address: via.address, ...allowed }
-    const own = via.own !== undefined ? via.own : this.client.ownRelayUrl(via.relay)
-    if (own) {
-      return { state: 'online', relay: via.relay, own: true, ...allowed }
-    }
-    const region = this.client.options.relay?.regions?.regionName?.(via.relay) ?? null
-    const regionNames = this.client.options.relay?.regions?.regionNames?.(via.relay) ?? null
-    return {
-      state: 'online',
-      relay: via.relay,
-      ...(region ? { region } : {}),
-      ...(regionNames ? { regionNames } : {}),
-      ...allowed,
-    }
+    return { ...this.client.relayedConnection(via), ...allowed }
   }
 }
 
@@ -4013,6 +4063,8 @@ export class HostClient {
     const next = route === 'follow' ? undefined : route
     if (next === host.relayRoute) return true
     if (!this.options.hosts.update(id, { relayRoute: next })) return false
+    // Config sync counts this and the display name as here at once, so a crash must not lose them.
+    void this.options.hosts.flush()
     this.links.get(id)?.preferenceChanged()
     this.options.changed()
     return true
@@ -4085,7 +4137,6 @@ export class HostClient {
     const client = this.options.relay
     if (!relay || !client) return null
     const hostRoute = this.hostRelayRoutePreference(hostId)
-    const pref = this.relayPreference
     const owns = this.ownRelaysFor(relay, hostId, client.main)
     if (hostRoute === 'own') {
       return owns[0]?.url ?? null
@@ -4100,6 +4151,28 @@ export class HostClient {
     if (hostRoute === 'follow' && effective.hasHostPolicy && effective.mode === 'priority') {
       return null
     }
+    return this.chosenRelayUrl(relay, hostId)
+  }
+
+  /**
+   * The cloud relay picked on this computer, for a session on `current` of a host whose order of
+   * relays is followed: null where the host puts `current` before it.
+   */
+  pickedRelayUrl(relay: HostRelay | undefined, hostId: string, current: string): string | null {
+    if (!relay || this.relayPreference.kind !== 'official') return null
+    if (this.hostRelayRoutePreference(hostId) !== 'follow') return null
+    const tier = this.relayTierFor(relay, hostId, current)
+    const picked = tier === null ? null : this.chosenRelayUrl(relay, hostId)
+    if (tier === null || picked === null) return null
+    return this.relayTierFor(relay, hostId, picked)! <= tier ? picked : null
+  }
+
+  private chosenRelayUrl(relay: HostRelay, hostId: string): string | null {
+    const client = this.options.relay
+    if (!client) return null
+    const hostRoute = this.hostRelayRoutePreference(hostId)
+    const pref = this.relayPreference
+    const owns = this.ownRelaysFor(relay, hostId, client.main)
     const useGlobalPref = hostRoute === 'follow' || hostRoute === 'auto'
     if (useGlobalPref && pref.kind === 'automatic') return null
     if (useGlobalPref && pref.kind === 'own') {
@@ -4171,7 +4244,7 @@ export class HostClient {
     last: string | null,
     ranked: readonly RankedRegion[],
     times?: PathTimes,
-  ): { entry: T; tier: number; coolingDown: boolean }[] {
+  ): { entry: T; tier: number; coolingDown: boolean; picked?: boolean }[] {
     const client = this.options.relay!
     const enrich = (entry: T, order: number) => {
       const key = pathKey({ relay: entry.url })
@@ -4226,7 +4299,7 @@ export class HostClient {
           isMain: false,
         })),
       ]
-      // Legacy global official node preference promotes that node within its cloud tier.
+      // The cloud node picked on this computer goes first within its tier.
       const preferredOfficialUrl =
         pref.kind === 'official' ? this.officialUrlForId(pref.id, ranked, client.main) : null
       all.sort((a, b) => {
@@ -4248,6 +4321,7 @@ export class HostClient {
         entry: item.entry,
         tier: item.slotTier,
         coolingDown: item.coolingDown,
+        picked: !item.entry.own && item.entry.url === preferredOfficialUrl,
       }))
     }
 
@@ -4482,10 +4556,11 @@ export class HostClient {
     return this.relayVia(
       relay.id,
       token,
-      ordered.map(({ entry, tier, coolingDown }) => ({
+      ordered.map(({ entry, tier, coolingDown, picked }) => ({
         ...entry.endpoint,
         tier,
         ...(coolingDown ? { coolingDown: true } : {}),
+        ...(picked ? { picked: true } : {}),
       })),
       drained,
       options?.onUnreachable,
@@ -5694,6 +5769,7 @@ export class HostClient {
     const next = normalized && normalized !== host.name ? normalized : undefined
     if (next === host.displayName) return true
     if (!this.options.hosts.update(id, { displayName: next })) return false
+    void this.options.hosts.flush()
     this.options.changed()
     return true
   }
@@ -5765,6 +5841,17 @@ export class HostClient {
     })
   }
 
+  /**
+   * Has a connection through a relay ready for streams to `target` that ask for `relayOnly`, while
+   * the streams already open go on as they are. Fails when no relay reaches the host.
+   */
+  readyDataRelay(hostId: string, target: LaneTarget, signal?: AbortSignal): Promise<void> {
+    return this.dataLanes.readyRelay(hostId, {
+      relayPolicy: dataLaneRelayPolicy(target),
+      ...(signal ? { signal } : {}),
+    })
+  }
+
   /** Returns live Control Lane route & feature metadata for a known host. */
   hostRouteInfo(hostId: string): {
     online: boolean
@@ -5800,6 +5887,36 @@ export class HostClient {
     this.dataLanes.closeHost(hostId)
   }
 
+  /** How `via` reads as a host's connection through a relay. */
+  relayedConnection(
+    via: Extract<Via, { relay: string }>,
+  ): Extract<HostConnection, { state: 'online'; relay: string }> {
+    const own = via.own !== undefined ? via.own : this.ownRelayUrl(via.relay)
+    if (own) return { state: 'online', relay: via.relay, own: true }
+    const region = this.options.relay?.regions?.regionName?.(via.relay) ?? null
+    const regionNames = this.options.relay?.regions?.regionNames?.(via.relay) ?? null
+    return {
+      state: 'online',
+      relay: via.relay,
+      ...(region ? { region } : {}),
+      ...(regionNames ? { regionNames } : {}),
+    }
+  }
+
+  /** The way a data lane runs, as a host's connection reads. */
+  laneRoute(lane: Pick<ClientDataLane, 'via' | 'routeKind'>): RemoteTransferRoute {
+    const { via } = lane
+    return {
+      ...(lane.routeKind === 'ssh' ? { ssh: true as const } : {}),
+      connection:
+        'peer' in via
+          ? { state: 'online', peer: true }
+          : 'relay' in via
+            ? this.relayedConnection(via)
+            : { state: 'online', address: via.address },
+    }
+  }
+
   /** Forgets a host here: its connection ends, and the host is told nothing. */
   async remove(id: string): Promise<boolean> {
     this.dataLanes.closeHost(id)
@@ -5814,8 +5931,8 @@ export class HostClient {
   /** The relay's token is gone: no host stays reached through the relay. */
   leaveRelay(): void {
     for (const host of this.options.hosts.list()) {
-      const lane = this.dataLanes.getActiveLane(host.id)
-      if (lane && 'relay' in lane.via && !lane.via.own) {
+      const lanes = [this.dataLanes.getActiveLane(host.id), this.dataLanes.getRelayedLane(host.id)]
+      if (lanes.some((lane) => lane && 'relay' in lane.via && !lane.via.own)) {
         this.dataLanes.closeHost(host.id)
       }
     }
@@ -5826,8 +5943,8 @@ export class HostClient {
   leaveRelays(match: (region: { url: string }) => boolean): void {
     const through = (via: Via): boolean => 'relay' in via && match({ url: via.relay })
     for (const host of this.options.hosts.list()) {
-      const lane = this.dataLanes.getActiveLane(host.id)
-      if (lane && through(lane.via)) this.dataLanes.closeHost(host.id)
+      const lanes = [this.dataLanes.getActiveLane(host.id), this.dataLanes.getRelayedLane(host.id)]
+      if (lanes.some((lane) => lane && through(lane.via))) this.dataLanes.closeHost(host.id)
     }
     for (const link of this.links.values()) link.leaveVia(through)
     // Also what is joined but still in its handshake, and lanes that only end their last streams.
@@ -6019,10 +6136,11 @@ export class HostClient {
       return this.relayVia(
         relay.id,
         token,
-        ordered.map(({ entry, tier, coolingDown }) => ({
+        ordered.map(({ entry, tier, coolingDown, picked }) => ({
           ...entry.endpoint,
           tier,
           ...(coolingDown ? { coolingDown: true } : {}),
+          ...(picked ? { picked: true } : {}),
         })),
         drained,
         undefined,
@@ -6052,6 +6170,19 @@ export class HostClient {
       endpoints = [...bulkOfficial, ...ownList, ...regularOfficial]
     } else {
       endpoints = officialList
+    }
+    // The node picked on this computer goes before the bulk ones too, while it is well.
+    const picked =
+      pref.kind === 'official' ? this.officialUrlForId(pref.id, ranked, client.main) : null
+    if (
+      picked !== null &&
+      !client.regions?.isDrained?.(picked) &&
+      !client.regions?.isCoolingDown?.(picked)
+    ) {
+      endpoints = [
+        ...endpoints.filter((entry) => entry.url === picked),
+        ...endpoints.filter((entry) => entry.url !== picked),
+      ]
     }
 
     return this.relayVia(relay.id, token, endpoints, drained)
@@ -6120,7 +6251,11 @@ export class HostClient {
     const rawRelay = route
       ? null
       : this.dataRelayRoute(host.relay, hostId, onRelayDrained, { relayPolicy })
-    const addresses = route ? [{ host: SSH_LOOPBACK, port: route.port }] : host.addresses
+    const addresses = route
+      ? [{ host: SSH_LOOPBACK, port: route.port }]
+      : dialOptions?.relayOnly
+        ? []
+        : host.addresses
     const link = this.links.get(hostId) ?? null
     const linkInfo = link?.routeInfo() ?? null
     const isRemoteDesktopOrdered = relayPolicy === 'no-community' || relayPolicy === 'no-official'

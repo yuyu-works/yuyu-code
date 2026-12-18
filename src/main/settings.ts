@@ -1,12 +1,14 @@
 import { randomInt } from 'node:crypto'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { FIGMA_LOCAL_MCP_URL, FIGMA_MCP_ID, FIGMA_REMOTE_MCP_URL } from '@shared/marketplace'
-import type {
-  AddedAgent,
-  OwnRelayConfig,
-  OwnRelaySettings,
-  RelayRoutingMode,
-  SettingsFile,
+import {
+  DEFAULT_SETTINGS,
+  type AddedAgent,
+  type OwnRelayConfig,
+  type OwnRelaySettings,
+  type RelayRoutingMode,
+  type SettingsFile,
 } from '@shared/settings'
 import { LEGACY_DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/thread'
@@ -40,6 +42,8 @@ import {
   withRelayOrder,
   withRelayMode,
 } from './settings-schema'
+import { PORTABLE_SETTINGS_KEYS } from './sync/provider'
+import { noteLostFiles } from './sync/synced-files'
 
 const log = createLogger('settings')
 
@@ -122,20 +126,67 @@ async function migrateAgentRegistration(
   settings.agentRegistrationVersion = 1
 }
 
+/** The value at `key`, which is a section or `section.field`. */
+function valueAt(settings: object, key: string): unknown {
+  const [section = '', field] = key.split('.')
+  const value = (settings as Record<string, unknown>)[section]
+  if (field === undefined) return value
+  return isRecord(value) ? value[field] : undefined
+}
+
+/**
+ * The synced settings `raw` has no value for, such as those a newer version added. A value read
+ * from an older place of the file is not the default and so counts as one.
+ */
+function unsetIn(raw: object, settings: SettingsFile): Set<string> {
+  const isDefault = (key: string): boolean =>
+    isDeepStrictEqual(valueAt(settings, key), valueAt(DEFAULT_SETTINGS, key))
+  return new Set(
+    PORTABLE_SETTINGS_KEYS.filter(
+      (key) =>
+        valueAt(raw, key) === undefined && valueAt(settings, key) !== undefined && isDefault(key),
+    ),
+  )
+}
+
+/** `settings` without the values at `keys`. */
+function without(settings: SettingsFile, keys: ReadonlySet<string>): Record<string, unknown> {
+  const rest: Record<string, unknown> = { ...settings }
+  for (const key of keys) {
+    const [section = '', field] = key.split('.')
+    if (field === undefined) {
+      delete rest[section]
+      continue
+    }
+    const fields = { ...(rest[section] as Record<string, unknown>) }
+    delete fields[field]
+    rest[section] = fields
+  }
+  return rest
+}
+
 /** Owns settings.json: read once at startup, validated on every change, written atomically. */
 export class SettingsStore {
   private readonly listeners = new Set<SettingsListener>()
 
+  /**
+   * `unset` has the synced settings whose value here is a default nobody chose. The file leaves
+   * them out, so that this outlives a restart.
+   */
   private constructor(
     private current: SettingsFile,
     private readonly writer: JsonFileWriter | null,
+    private readonly unset: Set<string>,
   ) {}
 
   static async load(userDataPath: string): Promise<SettingsStore> {
+    // Every process that writes synced files loads the settings first.
+    await noteLostFiles(userDataPath)
     const path = join(userDataPath, 'settings.json')
     const read = await readJsonFile(path)
     if (read.kind === 'missing') {
-      return new SettingsStore(parseSettingsFile({ version: SETTINGS_VERSION }).settings, writer())
+      const { settings } = parseSettingsFile({ version: SETTINGS_VERSION })
+      return new SettingsStore(settings, writer(), unsetIn({}, settings))
     }
     const loaded =
       read.kind === 'ok'
@@ -169,7 +220,7 @@ export class SettingsStore {
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
       log.warn('settings.json comes from a newer version; changes this run are not saved')
-      return new SettingsStore(settings, null)
+      return new SettingsStore(settings, null, new Set())
     }
     const savedMarker =
       read.kind === 'ok' && isRecord(read.value) ? read.value.agentRegistrationVersion : undefined
@@ -234,14 +285,16 @@ export class SettingsStore {
     const clearedRetiredDefault =
       settings.general.defaultAgent !== null && isRetiredHarness(settings.general.defaultAgent)
     if (clearedRetiredDefault) settings.general.defaultAgent = null
-    const store = new SettingsStore(settings, writer())
+    const raw = read.kind === 'ok' && isRecord(read.value) ? read.value : {}
+    const unset = unsetIn(raw, settings)
+    const store = new SettingsStore(settings, writer(), unset)
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
       try {
         log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
       } catch (error) {
         log.error('Could not move the invalid settings.json aside', error)
-        return new SettingsStore(settings, null)
+        return new SettingsStore(settings, null, unset)
       }
       store.save()
     } else if (
@@ -273,13 +326,25 @@ export class SettingsStore {
     return this.writer === null
   }
 
+  /** The synced settings whose value is a default that was never chosen or synced here. */
+  unsetKeys(): string[] {
+    return [...this.unset]
+  }
+
   /**
    * Applies a patch from the renderer; throws a `SettingsError` and changes nothing if invalid.
    * Only the plugin service's own patch (`plugins`) may remove an item a plugin brought.
    */
   update(patch: unknown, options: { plugins?: boolean } = {}): SettingsFile {
-    const merged = mergeSettings(this.current, validateSettingsPatch(patch), options)
-    return this.replace(withDirectPort(merged, randomDirectPort))
+    const checked = validateSettingsPatch(patch)
+    const merged = mergeSettings(this.current, checked, options)
+    const before = this.current
+    // Choosing the default is a choice too, though nothing changes by it.
+    const chosen = [...this.unset].filter((key) => valueAt(checked, key) !== undefined)
+    for (const key of chosen) this.unset.delete(key)
+    const next = this.replace(withDirectPort(merged, randomDirectPort))
+    if (next === before && chosen.length > 0) this.save()
+    return next
   }
 
   setAgentBinary(harnessId: HarnessId, binaryPath: string): SettingsFile {
@@ -385,9 +450,17 @@ export class SettingsStore {
     return this.writer?.flush() ?? Promise.resolve()
   }
 
+  /** `flush`, resolving to whether the last write reached the disk. */
+  flushWritten(): Promise<boolean> {
+    return this.writer?.flushWritten() ?? Promise.resolve(true)
+  }
+
   private replace(next: SettingsFile): SettingsFile {
     const changed = changedSections(this.current, next)
     if (changed.size === 0) return this.current
+    for (const key of this.unset) {
+      if (!isDeepStrictEqual(valueAt(this.current, key), valueAt(next, key))) this.unset.delete(key)
+    }
     this.current = next
     this.save()
     for (const listener of this.listeners) {
@@ -401,6 +474,6 @@ export class SettingsStore {
   }
 
   private save(): void {
-    this.writer?.schedule(this.current)
+    this.writer?.schedule(without(this.current, this.unset))
   }
 }

@@ -21,13 +21,25 @@ import {
   type ProviderTestResult,
 } from '@shared/providers'
 import { createRedactor } from '@shared/log/redact'
+import { isDeepSeekThinkingModel, knownContextWindow } from '@shared/yuyu/model-contexts'
+import { isChatModelId, orderByPopularity } from '@shared/yuyu/model-order'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 
 const PROBE_TIMEOUT_MS = 15_000
+/** A request without its content is refused at once; a remote route that has not by then is stuck. */
+const REMOTE_INFERENCE_PROBE_TIMEOUT_MS = 8_000
+/** Model details are extra: the listing does not wait longer for them. */
+const CODEX_CATALOG_TIMEOUT_MS = 6_000
+/** Codex names its version where it asks for a catalog; a relay tells the request by that. */
+const CODEX_CATALOG_VERSION = '0.179.0'
+/** The length Codex gives a model it does not know, which relays fill in for other vendors' too. */
+const CODEX_FALLBACK_CONTEXT = 272_000
 const LOCAL_MODELS_REFRESH_TIMEOUT_MS = 5_000
 const REMOTE_MODELS_REFRESH_TIMEOUT_MS = 10_000
 const MAX_MODELS_RESPONSE_BYTES = 2 * 1024 * 1024
+/** Each model in a Codex catalog carries its full instructions, some 20 to 90 KB. */
+const MAX_CODEX_CATALOG_BYTES = 16 * 1024 * 1024
 const MAX_ERROR_BODY_BYTES = 4 * 1024
 const ANTHROPIC_VERSION = '2023-06-01'
 /** The protocols a single address is probed for. */
@@ -255,7 +267,11 @@ function classifyHttpError(
     }
     return { outcome: 'auth_error', errorKind: 'auth_forbidden' }
   }
-  if (status === 429) return { outcome: 'error', errorKind: 'rate_limited' }
+  if (status === 429) {
+    // OpenAI's words for an account or key with nothing left to spend, which waiting does not fix.
+    const spent = /insufficient_quota|key_quota_exhausted/i.test(bodyText)
+    return { outcome: 'error', errorKind: spent ? 'insufficient_balance' : 'rate_limited' }
+  }
   if (status === 404) return { outcome: 'no_models_endpoint', errorKind: 'invalid_address' }
   if (status === 400 || status === 422) {
     if (
@@ -293,8 +309,9 @@ function pickProbeModelForProtocol(
   if (models.length === 0) return undefined
   const explicit = models.find((m) => m.protocols?.includes(protocol))
   if (explicit) return explicit.id
-  const generative = models.filter((m) => !NON_CHAT_MODEL_RE.test(m.id))
-  const pool = generative.length > 0 ? generative : models
+  const generative = models.filter((m) => !NON_CHAT_MODEL_RE.test(m.id) && isChatModelId(m.id))
+  // Newest first: a relay lists by name, where retired models and a harness's own come first.
+  const pool = orderByPopularity(generative.length > 0 ? generative : models, (m) => [m.id])
   if (protocol === 'anthropic') {
     return pool.find((m) => /claude/i.test(m.id))?.id ?? pool[0]!.id
   }
@@ -374,12 +391,15 @@ function mergeDiscoveredModels(
   incoming: readonly ProviderDiscoveredModel[],
 ): ProviderDiscoveredModel[] {
   if (incoming.length === 0) return base
-  const seen = new Set(base.map((m) => m.id))
+  const at = new Map(base.map((m, index) => [m.id, index]))
   const out = [...base]
   for (const model of incoming) {
-    if (!seen.has(model.id)) {
-      seen.add(model.id)
+    const index = at.get(model.id)
+    if (index === undefined) {
+      at.set(model.id, out.length)
       out.push(model)
+    } else {
+      out[index] = fillDiscoveredModel(out[index]!, model)
     }
   }
   return out
@@ -406,6 +426,18 @@ export interface ProbeProviderOptions {
   probeMode?: ProviderProbeMode
   timeoutMs?: number
   fetch?: Fetch
+  /** Probes on their way by what they ask, so those sent together are still read one by one. */
+  started?: Map<string, Promise<SingleProbeOutcome>>
+}
+
+function probeOnce(
+  options: ProbeProviderOptions,
+  key: string,
+  probe: () => Promise<SingleProbeOutcome>,
+): Promise<SingleProbeOutcome> {
+  const running = options.started?.get(key) ?? probe()
+  options.started?.set(key, running)
+  return running
 }
 
 async function runMinimalProbe(
@@ -477,6 +509,7 @@ async function runMinimalProbe(
         isLocal,
         latencyMs,
         models: [],
+        modelsComplete: false,
         httpStatus: response.status,
         message: null,
         protocols: {
@@ -521,11 +554,51 @@ interface SingleProbeOutcome {
   noModelsEndpoint?: boolean
 }
 
+type ModelsUrlProbeState = 'ok' | 'no_models_endpoint' | 'failed' | 'skipped'
+
+function recordModelsUrlState(
+  states: Map<string, ModelsUrlProbeState>,
+  url: string,
+  next: ModelsUrlProbeState,
+): void {
+  const prev = states.get(url)
+  if (prev === 'ok') return
+  if (next === 'ok' || next === 'failed') {
+    states.set(url, next)
+    return
+  }
+  if (!prev) states.set(url, next)
+}
+
+function isModelsCatalogComplete(states: ReadonlyMap<string, ModelsUrlProbeState>): boolean {
+  let anyOk = false
+  for (const state of states.values()) {
+    if (state === 'ok') {
+      anyOk = true
+    } else if (state !== 'no_models_endpoint') {
+      return false
+    }
+  }
+  return anyOk
+}
+
 /**
  * Probes an inference endpoint with a zero-token payload (`{}` or `{ model }` without messages/input)
  * to detect whether the protocol route exists and accepts credentials without generating tokens.
  */
-async function probeInferenceRoute(
+function probeInferenceRoute(
+  protocol: ProviderProtocol,
+  baseUrl: string,
+  options: ProbeProviderOptions,
+  isLocal: boolean,
+  probeModelId?: string,
+): Promise<SingleProbeOutcome> {
+  return probeOnce(options, `run ${protocol} ${baseUrl} ${probeModelId ?? ''}`, () =>
+    requestInferenceRoute(protocol, baseUrl, options, isLocal, probeModelId),
+  )
+}
+
+async function requestInferenceRoute(
   protocol: ProviderProtocol,
   baseUrl: string,
   options: ProbeProviderOptions,
@@ -546,7 +619,9 @@ async function probeInferenceRoute(
       method: 'POST',
       headers,
       body,
-      signal: AbortSignal.timeout(options.timeoutMs ?? PROBE_TIMEOUT_MS),
+      signal: AbortSignal.timeout(
+        options.timeoutMs ?? (isLocal ? PROBE_TIMEOUT_MS : REMOTE_INFERENCE_PROBE_TIMEOUT_MS),
+      ),
     })
     const latencyMs = Date.now() - started
     const bodyText = (await readLimited(response, MAX_ERROR_BODY_BYTES)) ?? ''
@@ -669,7 +744,18 @@ async function probeInferenceRoute(
   }
 }
 
-async function probeModelsRoute(
+function probeModelsRoute(
+  protocol: ProviderProtocol,
+  baseUrl: string,
+  options: ProbeProviderOptions,
+  isLocal: boolean,
+): Promise<SingleProbeOutcome> {
+  return probeOnce(options, `list ${protocol} ${baseUrl}`, () =>
+    requestModelsRoute(protocol, baseUrl, options, isLocal),
+  )
+}
+
+async function requestModelsRoute(
   protocol: ProviderProtocol,
   baseUrl: string,
   options: ProbeProviderOptions,
@@ -806,10 +892,144 @@ async function probeModelsRoute(
 }
 
 /**
+ * Sends the probes the loop in `testProviderConnection` will read, together. `/responses` waits
+ * for the listing it shares with chat, which names the model to ask for.
+ */
+function startConfiguredProbes(
+  endpoints: ProviderEndpoints,
+  options: ProbeProviderOptions,
+  isLocal: boolean,
+  models: readonly ProviderDiscoveredModel[],
+  listed: ReadonlyMap<string, SingleProbeOutcome>,
+): void {
+  const listings = new Map<string, Promise<SingleProbeOutcome>>()
+  for (const [url, outcome] of listed) listings.set(url, Promise.resolve(outcome))
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const rawUrl = endpoints[proto]?.trim()
+    if (!rawUrl) continue
+    const modelsUrl = modelsEndpointUrl(rawUrl, proto)
+    const listing = listings.get(modelsUrl)
+    if (!listing) {
+      listings.set(modelsUrl, probeModelsRoute(proto, rawUrl, options, isLocal))
+    } else if (proto === 'responses') {
+      void listing.then((outcome) =>
+        probeInferenceRoute(
+          proto,
+          rawUrl,
+          options,
+          isLocal,
+          pickProbeModelForProtocol(proto, mergeDiscoveredModels([...models], outcome.models)),
+        ),
+      )
+    }
+  }
+}
+
+/** Sends one listing request to each address a provider lists models at, together. */
+function startConfiguredListings(
+  endpoints: ProviderEndpoints,
+  options: ProbeProviderOptions,
+  isLocal: boolean,
+): void {
+  const urls = new Set<string>()
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const rawUrl = endpoints[proto]?.trim()
+    if (!rawUrl || urls.has(modelsEndpointUrl(rawUrl, proto))) continue
+    urls.add(modelsEndpointUrl(rawUrl, proto))
+    void probeModelsRoute(proto, rawUrl, options, isLocal)
+  }
+}
+
+/**
+ * Reads the model catalog a relay serves Codex at the address it lists models (Sub2API does),
+ * which says what the listing leaves out: context lengths, effort levels and names. Null when the
+ * address answers with anything else.
+ */
+async function readCodexCatalog(
+  responsesUrl: string | undefined,
+  options: ProbeProviderOptions,
+  isLocal: boolean,
+): Promise<ReadonlyMap<string, ProviderDiscoveredModel> | null> {
+  const baseUrl = responsesUrl?.trim()
+  if (!baseUrl) return null
+  const url = `${modelsEndpointUrl(baseUrl, 'responses')}?client_version=${CODEX_CATALOG_VERSION}`
+  const authKind = isLocal && !options.apiKey ? 'none' : options.authKind
+  try {
+    const response = await (options.fetch ?? fetch)(url, {
+      method: 'GET',
+      headers: buildProviderAuthHeaders('responses', authKind, options.apiKey, options.headers),
+      signal: AbortSignal.timeout(
+        Math.min(options.timeoutMs ?? CODEX_CATALOG_TIMEOUT_MS, CODEX_CATALOG_TIMEOUT_MS),
+      ),
+    })
+    if (!response.ok) {
+      void response.body?.cancel()
+      return null
+    }
+    const text = await readLimited(response, MAX_CODEX_CATALOG_BYTES)
+    return text === null ? null : parseCodexCatalog(JSON.parse(text))
+  } catch {
+    return null
+  }
+}
+
+function parseCodexCatalog(body: unknown): ReadonlyMap<string, ProviderDiscoveredModel> | null {
+  if (!isRecord(body) || !Array.isArray(body.models)) return null
+  const out = new Map<string, ProviderDiscoveredModel>()
+  for (const item of body.models) {
+    if (!isRecord(item) || typeof item.slug !== 'string' || !item.slug.trim()) continue
+    const id = item.slug.trim()
+    const name = typeof item.display_name === 'string' ? item.display_name.trim() : ''
+    const levels = Array.isArray(item.supported_reasoning_levels)
+      ? item.supported_reasoning_levels
+          .map((level) => (isRecord(level) ? level.effort : level))
+          .filter(isModelReasoningLevel)
+      : []
+    const tokens = parsePositiveInt(item.context_window)
+    const contextWindow =
+      tokens === CODEX_FALLBACK_CONTEXT && !/gpt|codex/i.test(id) ? null : tokens
+    out.set(id, {
+      id,
+      ...(name && name !== id ? { name } : {}),
+      contextWindow,
+      ...(levels.some((level) => level !== 'none') ? { reasoningLevels: levels } : {}),
+    })
+  }
+  return out.size > 0 ? out : null
+}
+
+/** Fills what the listing left out: from the catalog, then what is known of a hosted model. */
+function withCatalogDetails(
+  models: readonly ProviderDiscoveredModel[],
+  catalog: ReadonlyMap<string, ProviderDiscoveredModel> | null,
+  isLocal: boolean,
+): ProviderDiscoveredModel[] {
+  return models.map((model) => {
+    const filled = fillDiscoveredModel(model, catalog?.get(model.id))
+    return {
+      ...filled,
+      contextWindow: filled.contextWindow ?? (isLocal ? null : knownContextWindow(model.id)),
+      ...(filled.reasoning === undefined && isDeepSeekThinkingModel(model.id)
+        ? { reasoning: true }
+        : {}),
+    }
+  })
+}
+
+function fillDiscoveredModel(
+  model: ProviderDiscoveredModel,
+  more: ProviderDiscoveredModel | undefined,
+): ProviderDiscoveredModel {
+  if (!more) return model
+  return { ...more, ...model, contextWindow: model.contextWindow ?? more.contextWindow }
+}
+
+/**
  * Probes one base address to auto-detect which of the 3 protocols (Anthropic Messages,
  * OpenAI Chat Completions, OpenAI Responses) it serves, plus its `/v1/models` list.
  */
-async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<ProviderTestResult> {
+async function probeSingleBaseUrl(requested: ProbeProviderOptions): Promise<ProviderTestResult> {
+  const options: ProbeProviderOptions = { ...requested, started: new Map() }
   const rawBaseUrl = options.baseUrl!.trim()
   const isLocal = isLoopbackUrl(rawBaseUrl)
   const derived = deriveProtocolEndpointsFromBaseUrl(rawBaseUrl)
@@ -877,6 +1097,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
     models = modelsProbe.models
     modelsLatency = modelsProbe.result.latencyMs
   }
+  const catalogRead = modelsOk ? readCodexCatalog(derived.responses, options, isLocal) : null
 
   // Step 2: Probe each of the 3 inference routes with a zero-token POST to detect support.
   let abortive: ProviderProtocolTestResult | null = null
@@ -921,6 +1142,12 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
     } else if (probe.result.status === 'error' && !firstError) {
       firstError = probe.result
     }
+    if (!abortive) {
+      for (const next of DETECTED_PROTOCOLS) {
+        const nextModelId = pickProbeModelForProtocol(next, models)
+        void probeInferenceRoute(next, derived[next], options, isLocal, nextModelId)
+      }
+    }
   }
 
   const okProtocols = DETECTED_PROTOCOLS.map((p) => protocols[p]).filter(
@@ -932,12 +1159,15 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
       if (r.latencyMs === null) return acc
       return acc === null ? r.latencyMs : Math.min(acc, r.latencyMs)
     }, null)
+    const catalog = protocols.responses?.status === 'ok' ? await catalogRead : null
     return {
       outcome: 'ok',
       errorKind: null,
       isLocal,
       latencyMs: inferenceLatency ?? modelsLatency,
-      models,
+      models: withCatalogDetails(models, catalog, isLocal),
+      codexCatalog: catalog !== null,
+      modelsComplete: modelsOk,
       httpStatus: 200,
       message: null,
       protocols,
@@ -1003,8 +1233,9 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
 }
 
 export async function testProviderConnection(
-  options: ProbeProviderOptions,
+  requested: ProbeProviderOptions,
 ): Promise<ProviderTestResult> {
+  const options: ProbeProviderOptions = { ...requested, started: new Map() }
   if (options.baseUrl && options.baseUrl.trim()) {
     return probeSingleBaseUrl(options)
   }
@@ -1036,6 +1267,8 @@ export async function testProviderConnection(
   let anyNoModelsOnly = false
   let anyOk = false
   const probedModelsUrls = new Map<string, SingleProbeOutcome>()
+  const modelsUrlStates = new Map<string, ModelsUrlProbeState>()
+  let catalogRead: ReturnType<typeof readCodexCatalog> | null = null
 
   for (const proto of PROVIDER_PROTOCOLS) {
     const rawUrl = endpoints[proto]?.trim()
@@ -1048,6 +1281,7 @@ export async function testProviderConnection(
       }
       continue
     }
+    const modelsUrl = modelsEndpointUrl(rawUrl, proto)
     if (abortive) {
       protocols[proto] = {
         protocol: proto,
@@ -1055,10 +1289,10 @@ export async function testProviderConnection(
         url: rawUrl,
         latencyMs: null,
       }
+      recordModelsUrlState(modelsUrlStates, modelsUrl, 'skipped')
       continue
     }
 
-    const modelsUrl = modelsEndpointUrl(rawUrl, proto)
     let probe: SingleProbeOutcome
     if (proto === 'responses' && probedModelsUrls.has(modelsUrl)) {
       // When `responses` shares the exact same base URL as `chat` (e.g. OpenAI `/v1`),
@@ -1073,6 +1307,15 @@ export async function testProviderConnection(
     } else {
       probe = await probeModelsRoute(proto, rawUrl, options, isLocal)
       probedModelsUrls.set(modelsUrl, probe)
+      recordModelsUrlState(
+        modelsUrlStates,
+        modelsUrl,
+        probe.result.status === 'ok'
+          ? 'ok'
+          : probe.noModelsEndpoint
+            ? 'no_models_endpoint'
+            : 'failed',
+      )
       if (probe.noModelsEndpoint || probe.result.errorKind === 'auth_forbidden') {
         // Endpoints may omit `/v1/models` (returning 404/405/501/HTML or 403) while inference works,
         // or omit both `/v1/models` and the inference route (`unsupported`).
@@ -1118,6 +1361,10 @@ export async function testProviderConnection(
       }
       if (!firstError) firstError = probe.result
     }
+    if (!abortive) {
+      startConfiguredProbes(endpoints, options, isLocal, models, probedModelsUrls)
+      catalogRead ??= readCodexCatalog(endpoints.responses, options, isLocal)
+    }
   }
 
   const okResults = PROVIDER_PROTOCOLS.map((p) => protocols[p]).filter(
@@ -1128,12 +1375,15 @@ export async function testProviderConnection(
       if (r.latencyMs === null) return acc
       return acc === null ? r.latencyMs : Math.min(acc, r.latencyMs)
     }, null)
+    const catalog = protocols.responses?.status === 'ok' ? await catalogRead : null
     return {
       outcome: 'ok',
       errorKind: null,
       isLocal,
       latencyMs: bestLatency,
-      models,
+      models: withCatalogDetails(models, catalog, isLocal),
+      codexCatalog: catalog !== null,
+      modelsComplete: isModelsCatalogComplete(modelsUrlStates),
       httpStatus: okResults[0]!.httpStatus ?? 200,
       message: null,
       protocols,
@@ -1219,7 +1469,13 @@ export async function fetchProviderModels(
     timeoutMs:
       options.timeoutMs ??
       (isLocal ? LOCAL_MODELS_REFRESH_TIMEOUT_MS : REMOTE_MODELS_REFRESH_TIMEOUT_MS),
+    started: new Map(),
   }
+  startConfiguredListings(endpoints, effectiveOptions, isLocal)
+  // A local gateway is listed every few seconds; testing it reads its catalog.
+  const catalogRead = isLocal
+    ? null
+    : readCodexCatalog(endpoints.responses, effectiveOptions, isLocal)
 
   const protocols: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>> = {}
   let models: ProviderDiscoveredModel[] = []
@@ -1231,6 +1487,7 @@ export async function fetchProviderModels(
   let okHttpStatus: number | null = null
   const succeededUrls = new Set<string>()
   const unreachableUrls = new Set<string>()
+  const modelsUrlStates = new Map<string, ModelsUrlProbeState>()
 
   for (const proto of PROVIDER_PROTOCOLS) {
     const rawUrl = endpoints[proto]?.trim()
@@ -1242,6 +1499,7 @@ export async function fetchProviderModels(
     protocols[proto] = probe.result
     if (probe.result.status === 'ok') {
       succeededUrls.add(modelsUrl)
+      recordModelsUrlState(modelsUrlStates, modelsUrl, 'ok')
       models = mergeDiscoveredModels(models, probe.models)
       if (probe.result.latencyMs !== null) {
         bestLatency =
@@ -1252,27 +1510,37 @@ export async function fetchProviderModels(
       if (okHttpStatus === null) okHttpStatus = probe.result.httpStatus ?? 200
     } else if (probe.networkFailed) {
       unreachableUrls.add(modelsUrl)
+      recordModelsUrlState(modelsUrlStates, modelsUrl, 'failed')
       anyNetworkFailed = true
       if (!firstError) firstError = probe.result
     } else if (
       probe.result.errorKind === 'auth_invalid' ||
       probe.result.errorKind === 'auth_forbidden'
     ) {
+      recordModelsUrlState(modelsUrlStates, modelsUrl, 'failed')
       if (!firstAuthError) firstAuthError = probe.result
       if (!firstError) firstError = probe.result
     } else {
-      if (probe.noModelsEndpoint) anyNoModelsOnly = true
+      if (probe.noModelsEndpoint) {
+        recordModelsUrlState(modelsUrlStates, modelsUrl, 'no_models_endpoint')
+        anyNoModelsOnly = true
+      } else {
+        recordModelsUrlState(modelsUrlStates, modelsUrl, 'failed')
+      }
       if (!firstError) firstError = probe.result
     }
   }
 
   if (succeededUrls.size > 0) {
+    const catalog = await catalogRead
     return {
       outcome: 'ok',
       errorKind: null,
       isLocal,
       latencyMs: bestLatency,
-      models,
+      models: withCatalogDetails(models, catalog, isLocal),
+      ...(catalogRead ? { codexCatalog: catalog !== null } : {}),
+      modelsComplete: isModelsCatalogComplete(modelsUrlStates),
       httpStatus: okHttpStatus ?? 200,
       message: null,
       protocols,

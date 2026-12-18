@@ -350,6 +350,11 @@ export class RoutinesManager {
     return { routines: views, problem: this.problem, timeZone: this.timeZone() }
   }
 
+  /** Writes what is pending, resolving to whether the last write reached the disk. */
+  flushWritten(): Promise<boolean> {
+    return this.deps.file.flushWritten()
+  }
+
   /** 导出当前全部定时任务的原始副本，供配置 E2EE 云同步按白名单脱敏。 */
   async listRawForSync(): Promise<Routine[]> {
     if (!this.loaded) await this.load()

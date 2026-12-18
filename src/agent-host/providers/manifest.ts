@@ -621,8 +621,19 @@ export function mergePresetIntoProvider(
     (provider.isLocal || options?.endpointsModified === true) &&
     !hasLegacyYuyuEndpoints(provider.endpoints)
 
+  // yuyu: an address the preset gained is taken only on a host the user already sends the key to.
+  const ownHosts = new Set(
+    PROVIDER_PROTOCOLS.map((protocol) => endpointHostOf(provider.endpoints[protocol])),
+  )
+  const added = PROVIDER_PROTOCOLS.filter(
+    (protocol) =>
+      targetBaseEndpoints[protocol] && ownHosts.has(endpointHostOf(targetBaseEndpoints[protocol])),
+  )
   const endpoints: ProviderEndpoints = preserveExistingEndpoints
-    ? { ...targetBaseEndpoints, ...provider.endpoints }
+    ? {
+        ...Object.fromEntries(added.map((protocol) => [protocol, targetBaseEndpoints[protocol]])),
+        ...provider.endpoints,
+      }
     : { ...targetBaseEndpoints }
 
   const existingById = new Map(provider.models.map((model) => [model.id, model]))
@@ -643,6 +654,11 @@ export function mergePresetIntoProvider(
     } else {
       merged.push({
         ...presetModel,
+        // What the provider's own listing told and the preset leaves open.
+        ...(current.reasoningLevels && !presetModel.reasoningLevels
+          ? { reasoningLevels: current.reasoningLevels }
+          : {}),
+        contextWindow: presetModel.contextWindow ?? current.contextWindow,
         enabled: current.enabled,
         source: current.source,
         ...(current.missingUpstream !== undefined
@@ -652,7 +668,8 @@ export function mergePresetIntoProvider(
     }
   }
   for (const model of provider.models) {
-    if (!handled.has(model.id)) merged.push(model)
+    if (handled.has(model.id)) continue
+    merged.push(model.recommended && !model.userModified ? { ...model, recommended: false } : model)
   }
 
   const prevRouteId = provider.routeId ?? null

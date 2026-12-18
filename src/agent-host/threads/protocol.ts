@@ -9,7 +9,14 @@ import type { RoutineCall } from '../routines/calls'
 import type { TaskCall } from '../workflow/model'
 import type { AutoFixCall } from '../autofix/calls'
 import type { ThreadEntry } from '@shared/thread'
-import type { ImageMode, PositionedEntry, StoredSession, ThreadHead, ThreadWrite } from './model'
+import type {
+  ImageMode,
+  PageWindowOptions,
+  PositionedEntry,
+  StoredSession,
+  ThreadHead,
+  ThreadWrite,
+} from './model'
 import type { StoredOrigin } from './origins'
 
 /**
@@ -60,6 +67,15 @@ export type ThreadRequest =
     }
   | {
       id: number
+      op: 'pageWindow'
+      sessionId: string
+      before: number
+      options: PageWindowOptions
+      images?: ImageMode
+      digest?: boolean
+    }
+  | {
+      id: number
       op: 'tail'
       sessionId: string
       from: number
@@ -87,6 +103,7 @@ export type ThreadRequest =
   | { id: number; op: 'mentions'; sessionId: string; text: string }
   | { id: number; op: 'outline'; sessionId: string }
   | { id: number; op: 'usages'; sessionIds: string[] }
+  | { id: number; op: 'billedTurns'; after: string | null }
   | { id: number; op: 'search'; words: string[] }
   | { id: number; op: 'find'; sessionId: string; words: string[]; limit: number }
   | { id: number; op: 'snippets'; words: string[]; picks: { sessionId: string; pos: number }[] }

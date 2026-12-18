@@ -20,6 +20,7 @@ import {
   Cancel01Icon,
   ChartLineData01Icon,
   CodeIcon,
+  Coins01Icon,
   ComputerIcon,
   CpuIcon,
   DatabaseIcon,
@@ -33,7 +34,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
-import type { UsageScope, UsageSource } from '@shared/usage'
+import {
+  DOLLARS,
+  type HourUsage,
+  type TokenParts,
+  type UsageScope,
+  type UsageSource,
+} from '@shared/usage'
+import { currenciesOf, partsIn, unpricedTokensOf } from '@shared/usage-currency'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -50,7 +58,7 @@ import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
-import { basename, bytes, longAgo, tokens } from '@renderer/lib/format'
+import { basename, bytes, currencyName, longAgo, tokens } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -76,6 +84,7 @@ import {
   type UsagePage as PageData,
   type UsageTrendLegendState,
 } from '@renderer/stores/usage'
+import { chooseUsageCurrency, useUsageCurrency } from '@renderer/stores/usage-currency'
 import { returnedTo, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { Activity } from './activity'
@@ -86,6 +95,7 @@ import {
   addDays,
   clocksChange,
   dayOf,
+  daysIn,
   dayTotals,
   figures,
   firstDayOfWeek,
@@ -101,6 +111,7 @@ import {
   type DayTotal,
   type Metric,
   type RangeKind,
+  type ShownCurrency,
   type TrendBar,
   type TrendUnit,
 } from './model'
@@ -348,6 +359,9 @@ function Page() {
 const NO_DAYS: ReadonlySet<number> = new Set()
 const NO_USED: Readonly<Record<string, readonly AgentId[]>> = {}
 const NO_TOTALS: DayTotal[] = []
+const NO_HOURS: HourUsage[] = []
+/** Up to this many currencies are a segmented control, more a menu. */
+const CURRENCY_SEGMENTS = 4
 /** A quicker read shows no loading, so a range switch does not flash. */
 const LOADING_AFTER_MS = 200
 
@@ -425,7 +439,10 @@ function Head({
       {!bare && (
         <>
           <div className="k-u__toolbar" inert={away || undefined} data-away={away || undefined}>
-            <MetricSwitch />
+            <span className="k-u__group">
+              <MetricSwitch />
+              <CurrencySwitch page={page} />
+            </span>
             <span className="k-u__group k-u__range">
               <span className="k-u__group">
                 <RangeChoice page={page} used={used} />
@@ -616,6 +633,53 @@ function MetricSwitch() {
         { value: 'requests', label: t(`metrics.${metricKind('requests', scope)}`) },
         { value: 'cost', label: t('metrics.cost') },
       ]}
+    />
+  )
+}
+
+/**
+ * The page's currencies for the agent shown, in the order they are shown, and the one its charts
+ * are in: the last chosen, or the first while these figures have none of it.
+ */
+function useCurrencies(page: PageData | null): { currencies: string[]; currency: string } {
+  const agent = useUsageStore((s) => s.filters.agent)
+  const chosen = useUsageCurrency((s) => s.chosen)
+  const currencies = useMemo(
+    () =>
+      currenciesOf(
+        (page?.summary.days ?? []).filter((row) => agent === 'all' || row.agentId === agent),
+      ),
+    [page, agent],
+  )
+  return {
+    currencies,
+    currency: chosen !== null && currencies.includes(chosen) ? chosen : (currencies[0] ?? DOLLARS),
+  }
+}
+
+/** The one currency the charts show costs in; only where the page has costs in several. */
+function CurrencySwitch({ page }: { page: PageData | null }) {
+  const { t } = useTranslation('usage')
+  const metric = useUsageStore((s) => s.filters.metric)
+  const { currencies, currency } = useCurrencies(page)
+  if (metric !== 'cost' || currencies.length < 2) return null
+  const choices = currencies.map((code) => ({ value: code, label: currencyName(code) }))
+  return choices.length > CURRENCY_SEGMENTS ? (
+    <Picker
+      icon={Coins01Icon}
+      label={t('page.currency')}
+      value={currency}
+      choices={choices}
+      onChange={chooseUsageCurrency}
+    />
+  ) : (
+    <SegmentedControl
+      aria-label={t('page.currency')}
+      variant="tray"
+      size="md"
+      value={currency}
+      onChange={chooseUsageCurrency}
+      options={choices}
     />
   )
 }
@@ -1192,6 +1256,10 @@ const handleBreakdownExpandedChange = (breakdownExpanded: boolean) =>
 const handleDrillModel = (model: string | null) => setUsageFilters({ model })
 const handleDrillProject = (project: string | null) => setUsageFilters({ project })
 const handleDrillAgent = (agent: AgentFilter) => setUsageFilters({ agent })
+const handleCurrency = (currency: string) => {
+  chooseUsageCurrency(currency)
+  setUsageFilters({ metric: 'cost' })
+}
 
 /** The figures and charts on the grid, dimmed while those of a newly chosen range are read. */
 function Body({
@@ -1211,14 +1279,36 @@ function Body({
   const trendLegend = useUsageStore((s) => s.ui.trendLegend)
   const breakdownGrouping = useUsageStore((s) => s.ui.breakdownGrouping)
   const breakdownExpanded = useUsageStore((s) => s.ui.breakdownExpanded)
-  const { summary, starts, range } = page
+  const { starts, range } = page
   const kind = metricKind(metric, scope)
+  const { currencies, currency } = useCurrencies(page)
+  const several = currencies.length > 1
+  const name = several ? currencyName(currency) : null
+  const shown = useMemo<ShownCurrency>(() => ({ code: currency, name }), [currency, name])
 
-  const days = useMemo(
-    () => (agent === 'all' ? allDays : dayTotals(summary, starts, agent)),
-    [agent, allDays, summary, starts],
+  const everyDay = useMemo(
+    () => (agent === 'all' ? allDays : dayTotals(page.summary, starts, agent)),
+    [agent, allDays, page.summary, starts],
   )
-  const hours = useMemo<HourTotals | null>(
+  // The charts count every currency, but for the cost, which they show in one.
+  const inOne = metric === 'cost' || !several
+  const days = useMemo(
+    () => (inOne ? daysIn(everyDay, currency, !several) : everyDay),
+    [inOne, everyDay, currency, several],
+  )
+  const summary = useMemo(() => {
+    const rows = <T extends TokenParts>(of: T[]) =>
+      inOne ? of.map((row) => partsIn(row, currency, !several)) : of
+    const { models, projects, clock } = page.summary
+    // A host from before the hours of the day answers without them.
+    return {
+      ...page.summary,
+      models: rows(models),
+      projects: rows(projects),
+      clock: rows(clock ?? NO_HOURS),
+    }
+  }, [inOne, page.summary, currency, several])
+  const everyHour = useMemo<HourTotals | null>(
     () =>
       page.hours && {
         totals: dayTotals(page.hours.summary, page.hours.starts, agent),
@@ -1227,12 +1317,20 @@ function Body({
       },
     [page.hours, agent],
   )
+  const hours = useMemo(
+    () =>
+      everyHour && inOne
+        ? { ...everyHour, totals: daysIn(everyHour.totals, currency, !several) }
+        : everyHour,
+    [everyHour, inOne, currency, several],
+  )
   // The heatmap always ends today, so a new day reads the figures again, whether or not usage
   // arrives.
   const day = useClock(dayOf)
   useEffect(() => usageDayTurned(day), [day])
   // In tokens whatever the metric: the kinds of token and the cost.
   const facts = useMemo(() => figures(days, range), [days, range])
+  const everyFact = useMemo(() => figures(everyDay, range), [everyDay, range])
   // Re-renders as an hour begins; a range of days never does.
   const begun = useClock((now) => (hours ? hoursSoFar(hours.starts, now).to : 0))
   const main = useMemo(
@@ -1251,11 +1349,13 @@ function Body({
     <div className="k-u__body" aria-busy={waiting || undefined} data-busy={waiting || undefined}>
       <MemoFigureCards
         page={page}
-        days={days}
-        hours={hours}
+        days={everyDay}
+        hours={everyHour}
         begun={begun}
         agent={agent}
         scope={scope}
+        currencies={currencies}
+        onCurrency={handleCurrency}
       />
       <MemoTrendCard
         className="k-u-span-8"
@@ -1264,6 +1364,7 @@ function Body({
         begun={hours ? begun : null}
         zoned={hours?.zoned ?? false}
         kind={kind}
+        currency={shown}
         hourAverage={hourAverage}
         tokensUsed={facts.tokens > 0}
         today={page.today}
@@ -1279,6 +1380,8 @@ function Body({
         metric={metric}
         scope={scope}
         kind={kind}
+        currency={shown}
+        currencies={currencies}
         grouping={breakdownGrouping}
         onGroupingChange={handleBreakdownGroupingChange}
         expanded={breakdownExpanded}
@@ -1289,16 +1392,25 @@ function Body({
         onDrillProject={handleDrillProject}
         onDrillAgent={handleDrillAgent}
       />
-      <MemoActivity className="k-u-span-8" days={days} page={page} metric={metric} scope={scope} />
+      <MemoActivity
+        className="k-u-span-8"
+        days={days}
+        page={page}
+        metric={metric}
+        scope={scope}
+        currency={shown}
+      />
       <MemoTimeOfDay
         className="k-u-span-4"
         page={page}
+        clock={summary.clock}
         agent={agent}
         metric={metric}
         scope={scope}
+        currency={shown}
         rangeLabel={rangeText(range.from, range.to)}
       />
-      <Footnote page={page} agent={agent} unpriced={facts.parts.unpricedTokens} />
+      <Footnote page={page} agent={agent} unpriced={unpricedTokensOf(everyFact.parts)} />
     </div>
   )
 }

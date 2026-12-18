@@ -184,7 +184,7 @@ export interface PluginWorkflowOrigin {
 export interface PluginsDeps {
   userDataPath: string
   file: Pick<JsonFile<PluginsFile>, 'load' | 'save' | 'flush'> &
-    Partial<Pick<JsonFile<PluginsFile>, 'status'>>
+    Partial<Pick<JsonFile<PluginsFile>, 'flushWritten' | 'status'>>
   log: LogFn
   appVersion: string
   /** The lists as their owner holds them now. */
@@ -538,6 +538,11 @@ export class PluginsService {
     return this.deps.file.flush()
   }
 
+  /** `flush`, resolving to whether the last write reached the disk. */
+  async flushWritten(): Promise<boolean> {
+    return (await this.deps.file.flushWritten?.()) ?? true
+  }
+
   async list(): Promise<InstalledYuyuPlugin[]> {
     const file = await this.load()
     return Object.values(file.plugins)
@@ -553,6 +558,17 @@ export class PluginsService {
   /** A plugin's title for the thread's lines; null when it is not installed. */
   titleOf(id: string): string | null {
     return this.data?.plugins[id]?.contents.title ?? null
+  }
+
+  /** Display metadata for an installed, enabled plugin; null when missing or disabled. */
+  infoOf(id: string, locale = 'en'): { name: string; title: string; icon: string | null } | null {
+    const record = this.data?.plugins[id]
+    if (!record || !record.enabled) return null
+    return {
+      name: record.contents.name,
+      title: pluginText(record.contents.titles, record.contents.title, locale),
+      icon: record.contents.icon,
+    }
   }
 
   /** Whether a plugin is installed and on; its workflows cannot start a task while it is off. */

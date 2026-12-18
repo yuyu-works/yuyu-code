@@ -215,10 +215,14 @@ class YuyuNodesTest {
         val sponsor = service.snapshot().regions.first { it.isSponsor }.origin
         val endpoints = listOf(RelayEndpoint(origin = main), RelayEndpoint(origin = sponsor))
         assertEquals(listOf(main, sponsor), service.authorized(endpoints).map { it.origin })
-        // The main relay takes access tokens alone from now on.
+        // The main relay takes access tokens alone from now on. It is asked beside the exchange, so
+        // a call may still get a relay token before its answer is in.
         cloud.features = "\"regions\""
         cloud.clock.addAndGet(86_400_000L)
-        assertEquals("access", service.token())
+        while (service.token() != "access") {
+            cloud.clock.addAndGet(3_600_000L)
+            delay(10)
+        }
         assertEquals(listOf(main), service.authorized(endpoints).map { it.origin })
     }
 
@@ -253,6 +257,45 @@ class YuyuNodesTest {
     }
 
     @Test
+    fun `a picked node carries sessions and files though it joins last, and hands over when it refuses`() = withCloud { cloud ->
+        val service = cloud.service
+        service.hostRegions(HOST, message("relay.regions", response, listOf("main", "gz-1", "jp-1")))
+        service.hostSponsors(HOST, sponsorsMessage)
+        val picked = service.snapshot().regions.first { it.isSponsor }
+        service.setPreference(RelayPreference.Official(picked.id))
+        val host = HostRelay(
+            id = "a".repeat(26),
+            urls = listOf(main),
+            policy = RelayPolicy(mode = RelayRoutingMode.PRIORITY, order = listOf("community")),
+        )
+        val session = service.rankedEndpoints(HOST, host, includeOfficial = true)
+        val files = service.rankedDataLaneEndpoints(HOST, host, includeOfficial = true, policy = DataLaneRelayPolicy.ANY)
+        assertEquals(RelayRoutingMode.PRIORITY, files.mode)
+        for (relays in listOf(session, files.endpoints)) {
+            assertTrue(relays.size > 2)
+            suspend fun joined(refuses: Boolean): String {
+                val result = RelayDial.dial(
+                    relays = relays,
+                    id = host.id,
+                    token = "kr1.account",
+                    timeoutMs = 5_000,
+                    tierStaggerMs = 4_000,
+                    mode = RelayRoutingMode.PRIORITY,
+                    open = { url, _ ->
+                        val slow = url.startsWith("wss" + picked.origin.removePrefix("https"))
+                        if (slow && refuses) RefusingSocket(4404, CopyOnWriteArrayList()) else JoiningSocket(if (slow) 300 else 0)
+                    },
+                )
+                return (result as RelayDialResult.Joined).relay
+            }
+            assertEquals(picked.origin, joined(refuses = false))
+            val started = System.nanoTime()
+            assertTrue(joined(refuses = true) != picked.origin)
+            assertTrue(System.nanoTime() - started < 2_000_000_000L)
+        }
+    }
+
+    @Test
     fun `a node refusing its token says nothing of the account`() = runBlocking {
         for (code in listOf(4401, 4403)) {
             val seen = CopyOnWriteArrayList<RelayAttempt>()
@@ -269,6 +312,17 @@ class YuyuNodesTest {
             assertEquals(listOf(RelayAttempt.REFUSED_NODE_TOKEN), seen.toList())
             assertTrue(sent.single().contains("kr2.") && !sent.single().contains("kr1."))
         }
+    }
+
+    private class JoiningSocket(private val afterMs: Long) : RelaySocket {
+        override suspend fun open() = Unit
+        override fun send(message: RelaySocketMessage) = Unit
+        override suspend fun receive(): RelaySocketMessage {
+            delay(afterMs)
+            return RelaySocketMessage.Text("""{"type":"joined"}""")
+        }
+        override suspend fun drained(below: Int) = Unit
+        override fun close() = Unit
     }
 
     private class RefusingSocket(private val code: Int, private val sent: MutableList<String>) : RelaySocket {

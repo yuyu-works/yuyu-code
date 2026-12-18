@@ -1,6 +1,6 @@
 {
-  "sequence": 8,
-  "updatedAt": "2026-12-14T00:00:00Z",
+  "sequence": 10,
+  "updatedAt": "2026-12-18T00:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -63,38 +63,95 @@
         "minimax"
       ],
       "servedModelCounts": {
-        "claude": 12,
-        "gpt": 16,
-        "gemini": 8,
-        "deepseek": 6,
-        "qwen": 8
+        "claude": 17,
+        "gpt": 27,
+        "gemini": 20,
+        "deepseek": 8,
+        "qwen": 7
       },
       "models": [
         {
-          "id": "claude-sonnet-4-5",
-          "contextWindow": 200000,
+          "id": "gpt-6.2-sol",
+          "contextWindow": 500000,
           "reasoning": true,
           "recommended": true,
-          "price": { "currency": "USD", "input": 3, "output": 15, "cacheRead": 0.3 }
+          "price": {
+            "currency": "USD",
+            "input": 2,
+            "output": 10,
+            "cacheRead": 0.1
+          }
         },
         {
-          "id": "gpt-5.2",
-          "contextWindow": 400000,
+          "id": "gpt-6.3-astra",
+          "contextWindow": 272000,
           "reasoning": true,
           "recommended": true,
-          "price": { "currency": "USD", "input": 1.75, "output": 14, "cacheRead": 0.175 }
+          "price": {
+            "currency": "USD",
+            "input": 8,
+            "output": 40,
+            "cacheRead": 0.4
+          }
         },
         {
-          "id": "gemini-2.5-pro",
+          "id": "deepseek-v4.1-flash",
           "contextWindow": 1000000,
           "reasoning": true,
-          "price": { "currency": "USD", "input": 1.25, "output": 10 }
+          "recommended": true,
+          "price": {
+            "currency": "USD",
+            "input": 0.3,
+            "output": 1.2,
+            "cacheRead": 0.006
+          }
         },
         {
-          "id": "deepseek-reasoner",
-          "contextWindow": 131072,
+          "id": "deepseek-v4-pro",
+          "contextWindow": 1000000,
           "reasoning": true,
-          "price": { "currency": "USD", "input": 0.55, "output": 2.19 }
+          "recommended": true,
+          "price": {
+            "currency": "USD",
+            "input": 1.32,
+            "output": 3.96,
+            "cacheRead": 0.044
+          }
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "contextWindow": 1000000,
+          "reasoning": true,
+          "recommended": true,
+          "price": {
+            "currency": "USD",
+            "input": 2,
+            "output": 10,
+            "cacheRead": 0.1
+          }
+        },
+        {
+          "id": "claude-opus-5-5",
+          "contextWindow": 1000000,
+          "reasoning": true,
+          "recommended": true,
+          "price": {
+            "currency": "USD",
+            "input": 4,
+            "output": 20,
+            "cacheRead": 0.2
+          }
+        },
+        {
+          "id": "gemini-3.8-flash",
+          "contextWindow": 1048576,
+          "reasoning": true,
+          "price": {
+            "currency": "USD",
+            "input": 0.75,
+            "output": 3.75,
+            "cacheRead": 0.075
+          }
         }
       ]
     },
@@ -111,27 +168,33 @@
       "dashboardUrl": "https://platform.deepseek.com/usage",
       "endpoints": {
         "anthropic": "https://api.deepseek.com/anthropic",
-        "chat": "https://api.deepseek.com/v1"
+        "chat": "https://api.deepseek.com/v1",
+        "responses": "https://api.deepseek.com"
       },
       "authKind": "bearer",
       "balance": {
         "reader": "deepseek",
         "url": "https://api.deepseek.com/user/balance"
       },
-      "modelKeywords": ["deepseek", "r1", "v3", "reasoner"],
+      "modelKeywords": ["deepseek", "v4"],
       "models": [
         {
-          "id": "deepseek-reasoner",
-          "contextWindow": 131072,
+          "id": "deepseek-flash",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 393216,
           "reasoning": true,
+          "reasoningLevels": ["low", "medium", "high", "max"],
           "recommended": true,
-          "price": { "currency": "CNY", "input": 4, "output": 16, "cacheRead": 1 }
+          "price": { "currency": "CNY", "input": 2, "output": 8, "cacheRead": 0.04 }
         },
         {
-          "id": "deepseek-chat",
-          "contextWindow": 131072,
+          "id": "deepseek-v4-pro",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 393216,
+          "reasoning": true,
+          "reasoningLevels": ["low", "medium", "high", "max"],
           "recommended": true,
-          "price": { "currency": "CNY", "input": 2, "output": 8, "cacheRead": 0.5 }
+          "price": { "currency": "CNY", "input": 9, "output": 27, "cacheRead": 0.3 }
         }
       ]
     },
@@ -378,10 +441,10 @@
           "reasoningLevels": ["low", "medium", "high", "max"],
           "price": {
             "currency": "USD",
-            "input": 15,
-            "output": 75,
-            "cacheRead": 1.5,
-            "cacheWrite": 18.75
+            "input": 5,
+            "output": 25,
+            "cacheRead": 0.5,
+            "cacheWrite": 6.25
           }
         },
         {
@@ -492,7 +555,13 @@
           "contextWindow": 200000,
           "reasoning": true,
           "recommended": true,
-          "price": { "currency": "USD", "input": 3, "output": 15, "cacheRead": 0.3 }
+          "price": {
+            "currency": "USD",
+            "input": 3,
+            "output": 15,
+            "cacheRead": 0.3,
+            "cacheWrite": 3.75
+          }
         },
         {
           "id": "openai/gpt-5.2",
@@ -826,7 +895,7 @@
         {
           "id": "mistral-large-latest",
           "contextWindow": 131072,
-          "price": { "currency": "USD", "input": 2, "output": 6 }
+          "price": { "currency": "USD", "input": 0.7, "output": 2.1, "cacheRead": 0.07 }
         }
       ]
     },

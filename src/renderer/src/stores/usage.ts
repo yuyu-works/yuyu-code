@@ -25,7 +25,8 @@ import {
   type Metric,
   type RangeChoice,
 } from '@renderer/features/usage/model'
-import { addCost, mergeSummaries } from '@renderer/features/usage/merge'
+import { costsOf, type Amount } from '@shared/usage-currency'
+import { mergeSummaries } from '@shared/usage-merge'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { limitWays, type HostAgentList, type LimitWay } from '@renderer/lib/plan-readings'
@@ -37,6 +38,7 @@ import {
   type UsagePageFreshnessInput,
 } from '@renderer/lib/usage-freshness'
 import { agentsOn, listedAgents, useAgentsStore } from './agents'
+import { useAgentProvidersStore, withOfficialDisabledAgents } from './agent-providers'
 
 export {
   isUsagePageFresh,
@@ -121,8 +123,8 @@ interface UsageStore {
   status: UsageStatus | null
   /** Today's tokens on the window's hosts, for the sidebar; null until read. */
   today: number | null
-  /** Today's estimated cost in dollars; null until read, or while no model had a price. */
-  todayCost: number | null
+  /** Today's estimated cost, an amount per currency; none until read, or without a price. */
+  todayCosts: readonly Amount[]
   filters: UsageFilters
   /** 用量页独立的本地设备筛选状态（null 表示全部电脑，THIS_COMPUTER 表示本机，或远程主机 ID）。 */
   hostFilter: string | null
@@ -148,7 +150,7 @@ export const useUsageStore = create<UsageStore>()(() => ({
   context: {},
   status: null,
   today: null,
-  todayCost: null,
+  todayCosts: [],
   filters: DEFAULT_FILTERS,
   hostFilter: null,
   ui: DEFAULT_USAGE_UI,
@@ -271,9 +273,17 @@ export function planLimitWays(
   isReachable: (hostId: string | null) => boolean = reachable,
 ): Map<string, LimitWay[]> {
   const state = useAgentsStore.getState()
+  const providersByHost = useAgentProvidersStore.getState().byHost
   const hosts = [null, ...otherHosts(useHostsStore.getState()).map((h) => h.id)]
   return limitWays(
-    hosts.map((hostId) => ({ hostId, agents: listedAgents(agentsOn(state, hostId)) })),
+    hosts.map((hostId) => ({
+      hostId,
+      agents: withOfficialDisabledAgents(
+        listedAgents(agentsOn(state, hostId)),
+        providersByHost,
+        hostId,
+      ),
+    })),
     isReachable,
   )
 }
@@ -346,9 +356,14 @@ export function useUsageHostAgents(): HostAgentList[] {
   const others = useHostsStore(useShallow((s) => otherHosts(s).map((h) => h.id)))
   const ids = useMemo(() => (key === ALL_SCOPE_KEY ? [null, ...others] : [key]), [key, others])
   const lists = useAgentsStore(useShallow((s) => ids.map((id) => agentsOn(s, id))))
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
   return useMemo(
-    () => ids.map((hostId, index) => ({ hostId, agents: listedAgents(lists[index]!) })),
-    [ids, lists],
+    () =>
+      ids.map((hostId, index) => ({
+        hostId,
+        agents: withOfficialDisabledAgents(listedAgents(lists[index]!), providersByHost, hostId),
+      })),
+    [ids, lists, providersByHost],
   )
 }
 
@@ -788,7 +803,7 @@ function showToday(
   })
   useUsageStore.setState({
     today: read.length > 0 ? read.reduce((sum, total) => sum + total.total, 0) : null,
-    todayCost: read.length > 0 ? read.map((total) => total.cost).reduce(addCost) : null,
+    todayCosts: costsOf(read),
   })
 }
 
@@ -842,7 +857,7 @@ let stopFollowing: (() => void) | null = null
 
 /**
  * 分别追踪侧边栏全局主机范围与用量页独立设备筛选：
- * - 全局主机或其可达性变化时，仅刷新侧边栏今日用量（today / todayCost）；
+ * - 全局主机或其可达性变化时，仅刷新侧边栏今日用量（today / todayCosts）；
  * - 用量页本地设备筛选或主机列表/可达性变化时，仅刷新用量页数据（主机被移除时安全回退到全部电脑）。
  */
 export function followUsageHosts(): () => void {

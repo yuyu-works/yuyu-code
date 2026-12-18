@@ -56,6 +56,7 @@ import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.system.ApkInstaller
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
@@ -385,6 +386,7 @@ fun BotSpaceView(
 
     previewEntry?.let { entry ->
         BotSpaceFilePreviewSheet(
+            app = app,
             host = host,
             botId = bot.id,
             entry = entry,
@@ -457,6 +459,7 @@ private fun BotSpacePartitionCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BotSpaceFilePreviewSheet(
+    app: AppModel,
     host: HostModel,
     botId: String,
     entry: BotWorkspaceEntry,
@@ -549,7 +552,7 @@ private fun BotSpaceFilePreviewSheet(
         loading = false
     }
 
-    fun downloadAndOpenBinary(preferOpen: Boolean) {
+    fun downloadAndOpenBinary(preferOpen: Boolean, installApk: Boolean = false) {
         if (downloading) return
         val wsRoot = workspaceRoot
         if (wsRoot == null) {
@@ -570,9 +573,14 @@ private fun BotSpaceFilePreviewSheet(
                         projectPath = wsRoot,
                         hostId = host.id,
                     )
+                    localMediaFile = downloaded
                     downloaded to (serverMime.ifBlank { resolvedMime })
                 }
-                shareOrOpenExportedFile(context, file, mime, preferOpen = preferOpen)
+                if (installApk) {
+                    app.apkInstaller.requestInstall(file = file, displayName = entry.name, mimeType = mime)
+                } else {
+                    shareOrOpenExportedFile(context, file, mime, preferOpen = preferOpen)
+                }
             }.onFailure { err ->
                 actionError = err.message ?: YuyuStrings.t("Download failed")
             }
@@ -732,6 +740,7 @@ private fun BotSpaceFilePreviewSheet(
                         else -> {
                             val isPdf = entry.name.endsWith(".pdf", ignoreCase = true) ||
                                 resolvedMime.equals("application/pdf", ignoreCase = true)
+                            val isApk = ApkInstaller.isApkFile(entry.name, resolvedMime)
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -742,9 +751,13 @@ private fun BotSpaceFilePreviewSheet(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 YuyuIconView(
-                                    icon = if (isPdf) YuyuIcon.Pdf else YuyuIcon.File,
+                                    icon = when {
+                                        isApk -> YuyuIcon.Package
+                                        isPdf -> YuyuIcon.Pdf
+                                        else -> YuyuIcon.File
+                                    },
                                     size = 30.dp,
-                                    tint = colors.ink2,
+                                    tint = if (isApk) colors.primaryInk else colors.ink2,
                                 )
                                 Text(
                                     text = entry.name,
@@ -766,12 +779,16 @@ private fun BotSpaceFilePreviewSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     YuyuButton(
-                                        text = if (downloading) YuyuStrings.t("Downloading…") else YuyuStrings.t("Open"),
-                                        icon = YuyuIcon.External,
+                                        text = when {
+                                            downloading -> YuyuStrings.t("Downloading…")
+                                            isApk -> YuyuStrings.t("Install app")
+                                            else -> YuyuStrings.t("Open")
+                                        },
+                                        icon = if (isApk) YuyuIcon.Package else YuyuIcon.External,
                                         style = YuyuButtonStyle.Primary,
                                         compact = true,
                                         enabled = !downloading && workspaceRoot != null,
-                                        onClick = { downloadAndOpenBinary(preferOpen = true) },
+                                        onClick = { downloadAndOpenBinary(preferOpen = true, installApk = isApk) },
                                         modifier = Modifier.weight(1f),
                                     )
                                     YuyuButton(
@@ -854,6 +871,7 @@ private fun inferBotWorkspaceMime(path: String): String = when (path.substringAf
     "m4a", "aac" -> "audio/mp4"
     "ogg" -> "audio/ogg"
     "zip" -> "application/zip"
+    "apk" -> ApkInstaller.APK_MIME_TYPE
     "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"

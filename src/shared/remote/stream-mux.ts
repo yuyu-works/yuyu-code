@@ -16,6 +16,7 @@ import {
   isValidLaneWindow,
   parseDataLaneMessage,
   parseLaneTarget,
+  type CoreLaneService,
   type DataLaneControlMessage,
   type InvalidDataLaneMessageInfo,
   type LaneAck,
@@ -181,6 +182,8 @@ export interface MuxStream {
   consume(bytes: number): void
   /** 接收端显式立即授予 `bytes` 字节信用（可用于小消息及时刷新或动态扩窗）。 */
   grantCredit(bytes: number): void
+  /** Lets the peer have up to `bytes` on their way at once; a window never narrows. */
+  widenWindow?(bytes: number): void
 }
 
 /** 远端请求在本连接上打开新逻辑流时交给处理器的请求上下文。 */
@@ -297,6 +300,7 @@ class MuxStreamImpl implements MuxStream {
   private _sendCredit: number
   private _receiveWindow: number
   private _localEnded = false
+  private localEndSent = false
   private _remoteEnded = false
   private _closed = false
   private closeError: PortError | undefined
@@ -443,8 +447,23 @@ class MuxStreamImpl implements MuxStream {
     const task = async (): Promise<void> => {
       if (this._closed || this._localEnded) return
       this._localEnded = true
-      await this.mux.transport.sendJson({ type: 'stream.end', stream: this.id } satisfies StreamEnd)
-      if (this._remoteEnded) this.finalize(undefined)
+      try {
+        await this.mux.transport.sendJson({
+          type: 'stream.end',
+          stream: this.id,
+        } satisfies StreamEnd)
+      } catch (error) {
+        this.finalize({
+          code: 'unavailable',
+          message:
+            error instanceof Error && error.message
+              ? error.message
+              : `Failed to send stream.end for stream ${this.id}`,
+        })
+        throw error
+      }
+      this.localEndSent = true
+      if (!this._closed && this._remoteEnded) this.finalize(undefined, true)
     }
     const next = this.writeQueue.then(task, task)
     this.writeQueue = next.catch(() => {})
@@ -452,7 +471,11 @@ class MuxStreamImpl implements MuxStream {
   }
 
   async cancel(error?: PortError): Promise<void> {
-    if (this._closed) return
+    if (this._closed) {
+      this.pendingIncoming.length = 0
+      this.dataListeners.clear()
+      return
+    }
     this.finalize(error)
     const msg: StreamCancel = {
       type: 'stream.cancel',
@@ -463,6 +486,20 @@ class MuxStreamImpl implements MuxStream {
   }
 
   onData(listener: (chunk: Uint8Array) => void): () => void {
+    if (this._closed) {
+      if (this.pendingIncoming.length === 0) return () => {}
+      const queued = this.pendingIncoming.splice(0)
+      this.dataListeners.add(listener)
+      try {
+        for (const chunk of queued) {
+          if (!this.dataListeners.has(listener)) break
+          listener(chunk)
+        }
+      } finally {
+        this.dataListeners.delete(listener)
+      }
+      return () => {}
+    }
     this.dataListeners.add(listener)
     if (this.pendingIncoming.length > 0) {
       const queued = this.pendingIncoming.splice(0)
@@ -528,6 +565,14 @@ class MuxStreamImpl implements MuxStream {
     this.sendCreditUpdate(grant)
   }
 
+  widenWindow(bytes: number): void {
+    if (this._closed || this._remoteEnded) return
+    const more = Math.min(Math.floor(bytes), MAX_STREAM_WINDOW_BYTES) - this._receiveWindow
+    if (!(more > 0)) return
+    this._receiveWindow += more
+    this.sendCreditUpdate(more)
+  }
+
   /** 内部方法：处理远端发来的 `lane.credit` 信用补充。 */
   applyRemoteCredit(addBytes: number): void {
     if (this._closed) return
@@ -576,7 +621,7 @@ class MuxStreamImpl implements MuxStream {
     this._remoteEnded = true
     for (const listener of [...this.endListeners]) listener()
     this.endListeners.clear()
-    if (this._localEnded) this.finalize(undefined)
+    if (this.localEndSent) this.finalize(undefined, true)
   }
 
   /** 内部方法：因远端 `stream.cancel` 或底层通道关闭而彻底终结该流。 */
@@ -616,11 +661,13 @@ class MuxStreamImpl implements MuxStream {
     })
   }
 
-  private finalize(error: PortError | undefined): void {
+  private finalize(error: PortError | undefined, preservePending = false): void {
     if (this._closed) return
     this._closed = true
     this.closeError = error
-    this.pendingIncoming.length = 0
+    if (!preservePending || error !== undefined) {
+      this.pendingIncoming.length = 0
+    }
     const rejectError = new PortRequestError(
       error ?? { code: 'unavailable', message: `Stream ${this.id} closed` },
     )
@@ -682,6 +729,15 @@ export class StreamMux {
   /** 当前活跃逻辑流数量（含已打开及正在等待 `lane.ack` / 入站审批的流）。 */
   get activeCount(): number {
     return this.streams.size + this.pendingOpens.size + this.incomingPending.size
+  }
+
+  /** Whether every stream open or opening here belongs to `service`, and there is one. */
+  carriesOnly(service: CoreLaneService): boolean {
+    const open = [...this.streams.values(), ...this.pendingOpens.values()]
+    return (
+      open.length > 0 &&
+      open.every(({ target }) => target.kind === 'core' && target.service === service)
+    )
   }
 
   /** 是否已关闭。 */
@@ -747,6 +803,7 @@ export class StreamMux {
         this.notifyActiveCount()
       }
       const onAbort = (): void => {
+        if (!this.pendingOpens.has(streamId)) return
         cleanup()
         void this.transport
           .sendJson({ type: 'stream.cancel', stream: streamId } satisfies StreamCancel)
@@ -754,6 +811,7 @@ export class StreamMux {
         reject(abortError(options.signal?.reason))
       }
       const timer = setTimeout(() => {
+        if (!this.pendingOpens.has(streamId)) return
         cleanup()
         void this.transport
           .sendJson({
@@ -779,10 +837,14 @@ export class StreamMux {
       })
       this.notifyActiveCount()
     })
+    // Prevent unhandled rejections if opened rejects before sendJson settles or throws.
+    opened.catch(() => {})
 
     try {
       await this.transport.sendJson(openMsg)
     } catch (error) {
+      const sendError =
+        error instanceof Error ? error : new Error('Failed to send lane.open message')
       const pending = this.pendingOpens.get(streamId)
       if (pending) {
         clearTimeout(pending.timer)
@@ -790,7 +852,16 @@ export class StreamMux {
         this.pendingOpens.delete(streamId)
         this.notifyActiveCount()
       }
-      throw error instanceof Error ? error : new Error('Failed to send lane.open message')
+      const orphan = this.streams.get(streamId)
+      if (orphan) {
+        void orphan
+          .cancel({
+            code: 'unavailable',
+            message: sendError.message || 'Failed to send lane.open message',
+          })
+          .catch(() => {})
+      }
+      throw sendError
     }
 
     return opened

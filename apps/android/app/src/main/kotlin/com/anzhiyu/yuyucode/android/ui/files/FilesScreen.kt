@@ -41,6 +41,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -83,6 +84,9 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.system.ApkInstallFailureReason
+import com.anzhiyu.yuyucode.android.system.ApkInstaller
+import com.anzhiyu.yuyucode.android.system.ApkValidationResult
 import com.anzhiyu.yuyucode.android.theme.YuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -104,6 +108,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.createRemoteMediaViewerImage
+import com.anzhiyu.yuyucode.android.ui.common.formatApkSize
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.routeLinkTap
 import com.anzhiyu.yuyucode.android.ui.common.shareImage
@@ -348,6 +353,25 @@ fun FilesPanelScreen(
                     )
                     shareOrOpenExportedFile(context, file, mime, preferOpen = false)
                 }
+            }.onFailure { err ->
+                app.showToast(err.message ?: YuyuStrings.t("Download failed"))
+            }
+            archivingZip = false
+        }
+    }
+
+    fun installApkItem(target: PendingFileTarget) {
+        if (target.isFolder || archivingZip) return
+        scope.launch {
+            archivingZip = true
+            runCatching {
+                val (file, name, mime) = host.client.downloadFileToDir(
+                    cacheRoot = context.cacheDir,
+                    path = target.path,
+                    projectPath = projectPath,
+                    hostId = host.id,
+                )
+                app.apkInstaller.requestInstall(file = file, displayName = name, mimeType = mime)
             }.onFailure { err ->
                 app.showToast(err.message ?: YuyuStrings.t("Download failed"))
             }
@@ -775,6 +799,11 @@ fun FilesPanelScreen(
                                     app.showToast(YuyuStrings.t("Path copied"))
                                 },
                                 onMention = { mentionInConversation(relPath) },
+                                onInstallApk = if (ApkInstaller.isApkFile(target.path)) {
+                                    { installApkItem(target) }
+                                } else {
+                                    null
+                                },
                                 onShare = { shareItem(target) },
                                 onRename = {
                                     renameTarget = target
@@ -847,6 +876,11 @@ fun FilesPanelScreen(
                                     app.showToast(YuyuStrings.t("Path copied"))
                                 },
                                 onMention = { mentionInConversation(row.path) },
+                                onInstallApk = if (!row.isFolder && ApkInstaller.isApkFile(target.path)) {
+                                    { installApkItem(target) }
+                                } else {
+                                    null
+                                },
                                 onShare = { shareItem(target) },
                                 onRename = {
                                     renameTarget = target
@@ -1159,6 +1193,7 @@ private fun FileContextDropdown(
     onCopyPath: () -> Unit,
     onCopyRelative: () -> Unit,
     onMention: () -> Unit,
+    onInstallApk: (() -> Unit)? = null,
     onShare: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
@@ -1199,6 +1234,13 @@ private fun FileContextDropdown(
             leadingIcon = { YuyuIconView(icon = YuyuIcon.Link, size = 16.dp, tint = colors.iconInk) },
             onClick = { onDismiss(); onCopyRelative() },
         )
+        if (!target.isFolder && onInstallApk != null) {
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("Install app"), style = YuyuType.body, color = colors.ink) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Package, size = 16.dp, tint = colors.control) },
+                onClick = { onDismiss(); onInstallApk() },
+            )
+        }
         DropdownMenuItem(
             text = {
                 Text(
@@ -1379,11 +1421,23 @@ fun FileViewerScreen(
     var hasGitDiff by remember(host.id, projectPath, filePath) { mutableStateOf(false) }
     var loading by remember(host.id, projectPath, filePath) { mutableStateOf(true) }
     var downloadingFile by remember(host.id, projectPath, filePath) { mutableStateOf(false) }
+    var downloadedApk by remember(host.id, projectPath, filePath) { mutableStateOf<DownloadedApkRecord?>(null) }
+    var apkDownloadProgress by remember(host.id, projectPath, filePath) { mutableStateOf<Pair<Long, Long>?>(null) }
+    var apkError by remember(host.id, projectPath, filePath) { mutableStateOf<String?>(null) }
     var errorText by remember(host.id, projectPath, filePath) { mutableStateOf<String?>(null) }
     var editing by remember(host.id, projectPath, filePath) { mutableStateOf(startInEditMode) }
 
-    fun downloadAndShareFile(preferOpen: Boolean) {
+    fun shareExistingOrDownloadFile(preferOpen: Boolean) {
         if (downloadingFile) return
+        val existingApk = downloadedApk
+        if (!preferOpen && existingApk != null && existingApk.file.isFile) {
+            runCatching {
+                shareOrOpenExportedFile(context, existingApk.file, existingApk.mimeType, preferOpen = false)
+            }.onFailure { err ->
+                app.showToast(err.message ?: YuyuStrings.t("Unable to share file"))
+            }
+            return
+        }
         scope.launch {
             downloadingFile = true
             runCatching {
@@ -1399,6 +1453,75 @@ fun FileViewerScreen(
             }
             downloadingFile = false
         }
+    }
+
+    fun downloadAndShareFile(preferOpen: Boolean) = shareExistingOrDownloadFile(preferOpen)
+
+    fun downloadApkForInstallOrShare() {
+        if (downloadingFile) return
+        scope.launch {
+            downloadingFile = true
+            apkError = null
+            apkDownloadProgress = null
+            runCatching {
+                val (file, name, mime) = host.client.downloadFileToDir(
+                    cacheRoot = context.cacheDir,
+                    path = filePath,
+                    projectPath = projectPath,
+                    hostId = host.id,
+                    onProgress = { received, total ->
+                        scope.launch { apkDownloadProgress = received to total }
+                    },
+                )
+                val resolvedMime = mime.takeIf { ApkInstaller.isApkMimeType(it) } ?: ApkInstaller.APK_MIME_TYPE
+                val validation = withContext(Dispatchers.IO) {
+                    ApkInstaller.validateApkFile(
+                        file = file,
+                        allowedRoots = listOf(context.cacheDir),
+                        mimeType = resolvedMime,
+                        requireApkArchive = true,
+                    )
+                }
+                when (validation) {
+                    is ApkValidationResult.Valid -> {
+                        downloadedApk = DownloadedApkRecord(
+                            file = validation.canonicalFile,
+                            displayName = name,
+                            mimeType = resolvedMime,
+                            sizeBytes = validation.sizeBytes,
+                        )
+                    }
+                    is ApkValidationResult.Invalid -> {
+                        downloadedApk = null
+                        apkError = validation.message
+                        app.showToast(validation.message)
+                    }
+                }
+            }.onFailure { err ->
+                val message = err.message ?: YuyuStrings.t("Download failed")
+                apkError = message
+                app.showToast(message)
+            }
+            apkDownloadProgress = null
+            downloadingFile = false
+        }
+    }
+
+    fun installDownloadedApk() {
+        val apk = downloadedApk
+        if (apk == null || !apk.file.isFile) {
+            downloadedApk = null
+            val message = ApkInstaller.failureMessage(ApkInstallFailureReason.FILE_MISSING)
+            apkError = message
+            app.showToast(message)
+            return
+        }
+        apkError = null
+        app.apkInstaller.requestInstall(
+            file = apk.file,
+            displayName = apk.displayName,
+            mimeType = apk.mimeType,
+        )
     }
 
     val previewKind = remember(filePath) { filePreviewKind(filePath) }
@@ -1456,9 +1579,16 @@ fun FileViewerScreen(
             previewFailureReason = null
             svgMediaText = null
             localMediaFile = null
+            downloadedApk = null
+            apkDownloadProgress = null
+            apkError = null
         }
         runCatching {
             val loaded = host.client.readFile(projectPath, filePath)
+            if (silent && loaded != content) {
+                downloadedApk = null
+                apkError = null
+            }
             content = loaded
             if (loaded is FileContent.Media) {
                 when (loaded.media.kind) {
@@ -1555,6 +1685,9 @@ fun FileViewerScreen(
     val fileName = remember(filePath) { FilePath.name(filePath) }
     val folderSubtitle = remember(filePath) { FilePath.folder(filePath).ifEmpty { projectPath.substringAfterLast('/') } }
     val mediaContent = content as? FileContent.Media
+    val isApkFile = remember(filePath, mediaContent) {
+        ApkInstaller.isApkFile(filePath, mediaContent?.media?.mimeType)
+    }
     val effectiveSourceText = textContent?.text ?: svgMediaText
     val effectiveSizeBytes = textContent?.size ?: mediaContent?.media?.size
     val maxPreviewBytes = previewKind?.let(FilePreviewLimits::maxBytesFor)
@@ -1817,21 +1950,35 @@ fun FileViewerScreen(
                                 )
                             }
                             else -> {
-                                YuyuCard(modifier = Modifier.fillMaxWidth()) {
-                                    Text(text = media.name, style = YuyuType.rowTitle, color = colors.ink)
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = "${media.mimeType} · ${formatByteSize(media.size)}",
-                                        style = YuyuType.facts,
-                                        color = colors.ink3,
+                                if (isApkFile) {
+                                    ApkFileActionPane(
+                                        fileName = media.name,
+                                        remoteSizeBytes = media.size.toLong(),
+                                        downloading = downloadingFile,
+                                        downloadProgress = apkDownloadProgress,
+                                        downloadedApk = downloadedApk,
+                                        errorMessage = apkError,
+                                        onDownload = { downloadApkForInstallOrShare() },
+                                        onInstall = { installDownloadedApk() },
+                                        onShare = { shareExistingOrDownloadFile(preferOpen = false) },
                                     )
-                                    Spacer(Modifier.height(10.dp))
-                                    YuyuButton(
-                                        text = if (downloadingFile) YuyuStrings.t("Downloading…") else YuyuStrings.t("Download / Open"),
-                                        compact = true,
-                                        enabled = !downloadingFile,
-                                        onClick = { downloadAndShareFile(preferOpen = true) },
-                                    )
+                                } else {
+                                    YuyuCard(modifier = Modifier.fillMaxWidth()) {
+                                        Text(text = media.name, style = YuyuType.rowTitle, color = colors.ink)
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = "${media.mimeType} · ${formatByteSize(media.size)}",
+                                            style = YuyuType.facts,
+                                            color = colors.ink3,
+                                        )
+                                        Spacer(Modifier.height(10.dp))
+                                        YuyuButton(
+                                            text = if (downloadingFile) YuyuStrings.t("Downloading…") else YuyuStrings.t("Download / Open"),
+                                            compact = true,
+                                            enabled = !downloadingFile,
+                                            onClick = { downloadAndShareFile(preferOpen = true) },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1840,43 +1987,71 @@ fun FileViewerScreen(
                 content is FileContent.Binary -> {
                     val bin = content as FileContent.Binary
                     Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            YuyuIconView(icon = YuyuIcon.File, size = 32.dp, tint = colors.faint)
-                            Text(text = YuyuStrings.t("Binary file"), style = YuyuType.navTitle, color = colors.ink)
-                            Text(text = formatByteSize(bin.size), style = YuyuType.facts, color = colors.ink3)
-                            YuyuButton(
-                                text = if (downloadingFile) YuyuStrings.t("Downloading…") else YuyuStrings.t("Download / Open"),
-                                compact = true,
-                                enabled = !downloadingFile,
-                                onClick = { downloadAndShareFile(preferOpen = true) },
+                        if (isApkFile) {
+                            ApkFileActionPane(
+                                fileName = fileName,
+                                remoteSizeBytes = bin.size.toLong(),
+                                downloading = downloadingFile,
+                                downloadProgress = apkDownloadProgress,
+                                downloadedApk = downloadedApk,
+                                errorMessage = apkError,
+                                onDownload = { downloadApkForInstallOrShare() },
+                                onInstall = { installDownloadedApk() },
+                                onShare = { shareExistingOrDownloadFile(preferOpen = false) },
                             )
+                        } else {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                YuyuIconView(icon = YuyuIcon.File, size = 32.dp, tint = colors.faint)
+                                Text(text = YuyuStrings.t("Binary file"), style = YuyuType.navTitle, color = colors.ink)
+                                Text(text = formatByteSize(bin.size), style = YuyuType.facts, color = colors.ink3)
+                                YuyuButton(
+                                    text = if (downloadingFile) YuyuStrings.t("Downloading…") else YuyuStrings.t("Download / Open"),
+                                    compact = true,
+                                    enabled = !downloadingFile,
+                                    onClick = { downloadAndShareFile(preferOpen = true) },
+                                )
+                            }
                         }
                     }
                 }
                 content is FileContent.TooLarge -> {
                     val large = content as FileContent.TooLarge
                     Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            YuyuIconView(icon = YuyuIcon.AlertCircle, size = 32.dp, tint = colors.warning)
-                            SelectionContainer {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(text = YuyuStrings.t("File is too large to preview"), style = YuyuType.navTitle, color = colors.ink)
-                                    Text(
-                                        text = YuyuStrings.tf("%@ (limit %@)", formatByteSize(large.size), formatByteSize(large.limit)),
-                                        style = YuyuType.facts,
-                                        color = colors.ink3,
-                                    )
-                                }
-                            }
-                            YuyuButton(
-                                text = if (downloadingFile) YuyuStrings.t("Downloading…") else YuyuStrings.t("Download file"),
-                                compact = true,
-                                enabled = !downloadingFile,
-                                onClick = { downloadAndShareFile(preferOpen = false) },
+                        if (isApkFile) {
+                            ApkFileActionPane(
+                                fileName = fileName,
+                                remoteSizeBytes = large.size.toLong(),
+                                downloading = downloadingFile,
+                                downloadProgress = apkDownloadProgress,
+                                downloadedApk = downloadedApk,
+                                errorMessage = apkError,
+                                onDownload = { downloadApkForInstallOrShare() },
+                                onInstall = { installDownloadedApk() },
+                                onShare = { shareExistingOrDownloadFile(preferOpen = false) },
                             )
+                        } else {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                YuyuIconView(icon = YuyuIcon.AlertCircle, size = 32.dp, tint = colors.warning)
+                                SelectionContainer {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(text = YuyuStrings.t("File is too large to preview"), style = YuyuType.navTitle, color = colors.ink)
+                                        Text(
+                                            text = YuyuStrings.tf("%@ (limit %@)", formatByteSize(large.size), formatByteSize(large.limit)),
+                                            style = YuyuType.facts,
+                                            color = colors.ink3,
+                                        )
+                                    }
+                                }
+                                YuyuButton(
+                                    text = if (downloadingFile) YuyuStrings.t("Downloading…") else YuyuStrings.t("Download file"),
+                                    compact = true,
+                                    enabled = !downloadingFile,
+                                    onClick = { downloadAndShareFile(preferOpen = false) },
+                                )
+                            }
                         }
                     }
                 }
@@ -2340,11 +2515,177 @@ internal fun gitStatusColor(status: ChangeStatus, colors: YuyuColors): Color = w
     ChangeStatus.OTHER -> colors.ink3
 }
 
+private data class DownloadedApkRecord(
+    val file: File,
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+)
+
+@Composable
+private fun ApkFileActionPane(
+    fileName: String,
+    remoteSizeBytes: Long,
+    downloading: Boolean,
+    downloadProgress: Pair<Long, Long>?,
+    downloadedApk: DownloadedApkRecord?,
+    errorMessage: String?,
+    onDownload: () -> Unit,
+    onInstall: () -> Unit,
+    onShare: () -> Unit,
+) {
+    val colors = Palette.colors
+    val readyApk = downloadedApk?.takeIf { it.file.isFile }
+    val sizeLabel = formatApkSize(readyApk?.sizeBytes ?: remoteSizeBytes)
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.primaryBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            YuyuIconView(icon = YuyuIcon.Package, size = 28.dp, tint = colors.primaryInk)
+        }
+
+        SelectionContainer {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = fileName,
+                    style = YuyuType.navTitle,
+                    color = colors.ink,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = when {
+                        readyApk != null && sizeLabel.isNotBlank() ->
+                            YuyuStrings.tf("Downloaded · %@", sizeLabel)
+                        readyApk != null ->
+                            YuyuStrings.t("Downloaded")
+                        sizeLabel.isNotBlank() ->
+                            "${YuyuStrings.t("Android package (APK)")} · $sizeLabel"
+                        else ->
+                            YuyuStrings.t("Android package (APK)")
+                    },
+                    style = YuyuType.facts,
+                    color = colors.ink3,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+
+        if (downloading && downloadProgress != null) {
+            val (received, total) = downloadProgress
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+            ) {
+                if (total > 0L) {
+                    val fraction = (received.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        color = colors.control,
+                        trackColor = colors.subtle,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                    )
+                    Text(
+                        text = "${formatApkSize(received)} / ${formatApkSize(total)}",
+                        style = YuyuType.tag,
+                        color = colors.ink3,
+                    )
+                } else if (received > 0L) {
+                    Text(
+                        text = formatApkSize(received),
+                        style = YuyuType.tag,
+                        color = colors.ink3,
+                    )
+                }
+            }
+        }
+
+        if (!errorMessage.isNullOrBlank()) {
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.dangerTint)
+                    .border(0.5.dp, colors.dangerBorder, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+            ) {
+                YuyuIconView(icon = YuyuIcon.AlertCircle, size = 16.dp, tint = colors.dangerStrong)
+                SelectionContainer(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = errorMessage,
+                        style = YuyuType.facts,
+                        color = colors.dangerStrong,
+                    )
+                }
+            }
+        }
+
+        if (readyApk != null) {
+            Text(
+                text = YuyuStrings.t("Ready to install or share"),
+                style = YuyuType.tag,
+                color = colors.ink3,
+                textAlign = TextAlign.Center,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                YuyuButton(
+                    text = YuyuStrings.t("Install app"),
+                    icon = YuyuIcon.Package,
+                    compact = true,
+                    enabled = !downloading,
+                    onClick = onInstall,
+                )
+                YuyuButton(
+                    text = YuyuStrings.t("Share"),
+                    icon = YuyuIcon.Share,
+                    style = YuyuButtonStyle.Subtle,
+                    compact = true,
+                    enabled = !downloading,
+                    onClick = onShare,
+                )
+            }
+        } else {
+            YuyuButton(
+                text = if (downloading) YuyuStrings.t("Downloading…") else YuyuStrings.t("Download file"),
+                icon = YuyuIcon.Download,
+                compact = true,
+                enabled = !downloading,
+                onClick = onDownload,
+            )
+        }
+    }
+}
+
 private fun fileIconForPath(path: String): YuyuIcon {
     val lower = path.lowercase(Locale.ROOT)
     return when {
         FilePath.isImage(path) -> YuyuIcon.Image
         FilePath.isPlayable(path) -> YuyuIcon.Video
+        lower.endsWith(".apk") -> YuyuIcon.Package
         lower.endsWith(".md") || lower.endsWith(".txt") -> YuyuIcon.Doc
         lower.endsWith(".pdf") -> YuyuIcon.Pdf
         lower.endsWith(".ts") || lower.endsWith(".tsx") -> YuyuIcon.Typescript

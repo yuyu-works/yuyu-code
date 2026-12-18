@@ -163,8 +163,8 @@ export interface LocalSyncAdapter {
   readLocalInput(): Promise<LocalSyncInput>
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
   applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
-  /** When content this adapter reads was last moved aside as corrupt, in Unix milliseconds. */
-  quarantinedAt?(): Promise<number | null>
+  /** Every time a file this adapter reads was lost or moved aside, in Unix milliseconds. */
+  lossTimes?(): Promise<number[]>
   /** 回滚时将快照中的完整导出状态写回本机。 */
   restoreBackupState(snapshotState: ExportedSyncItems, context?: SyncRestoreContext): Promise<void>
 }
@@ -248,6 +248,8 @@ interface PersistedSyncState {
   cursor: number
   lamport: number
   lastSyncAt: number | null
+  /** The `lossTimes` already dealt with, told apart by value since the clock may be wrong. */
+  knownLosses?: number[]
   usedBytes: number | null
   quotaBytes: number | null
   settingsGroups: Record<string, PersistedSettingsGroupState>
@@ -293,6 +295,8 @@ interface SyncRound {
 /** One reading of this computer's content, with what could not be read. */
 interface LocalRead {
   exported: ExportedSyncItems
+  /** The settings whose value is a default that was never chosen or synced here. */
+  unset: ReadonlySet<string>
   originals: LocalOriginals
   gaps: SyncGaps
   ranges: SyncRanges
@@ -1674,7 +1678,7 @@ export class ConfigSyncManager {
       // cloud's side is known, so defaults and same-named files cannot overwrite it.
       let first = await this.readLocal(round.state)
       // Asked after reading, which may be what finds a file damaged and moves it aside.
-      if (await this.forgetQuarantinedContent(round.state)) {
+      if (await this.forgetLostContent(round.state)) {
         first = await this.readLocal(round.state)
       }
       const relearn = this.coverNewDomains(round.state)
@@ -1688,6 +1692,7 @@ export class ConfigSyncManager {
 
       const incoming = await this.pullChanges(round, first, list.items)
       if (incoming.wrongKey) return { result: this.keyMismatch(round), rerun: false }
+      this.takeUnsetSettings(round.state, first, incoming.batch)
       const latest = await this.applyIncoming(round, first, incoming)
 
       // Backup and local writes succeeded: the pulled metadata and the cursor become the state.
@@ -1814,13 +1819,20 @@ export class ConfigSyncManager {
   }
 
   /**
-   * A file moved aside as corrupt leaves its content looking deleted. The metadata is dropped, so
-   * this computer joins as a new one and takes that content back from the cloud.
+   * A file that is gone or was moved aside as corrupt leaves its content looking deleted. The
+   * metadata is dropped, so this computer joins as a new one and takes that content back from the
+   * cloud.
    */
-  private async forgetQuarantinedContent(state: PersistedSyncState): Promise<boolean> {
-    if (state.lastSyncAt === null || !this.options.adapter.quarantinedAt) return false
-    const at = await this.options.adapter.quarantinedAt()
-    if (at === null || at <= state.lastSyncAt) return false
+  private async forgetLostContent(state: PersistedSyncState): Promise<boolean> {
+    const losses = await this.options.adapter.lossTimes?.()
+    if (!losses) return false
+    const { knownLosses: known, lastSyncAt } = state
+    state.knownLosses = losses
+    // A state from before they were kept has only the time of its last sync to go by.
+    const isNew = known
+      ? losses.some((at) => !known.includes(at))
+      : lastSyncAt !== null && losses.some((at) => at > lastSyncAt)
+    if (!isNew) return false
     state.cursor = 0
     state.lastSyncAt = null
     state.settingsGroups = {}
@@ -1872,6 +1884,7 @@ export class ConfigSyncManager {
     }
     return {
       exported,
+      unset: new Set(raw.unsetSettings),
       originals: localOriginals(raw),
       gaps,
       ranges: new SyncRanges(exported.readRanges),
@@ -2576,6 +2589,24 @@ export class ConfigSyncManager {
     return after
   }
 
+  /**
+   * A version that does not know a preference yet keeps the cloud's value but cannot write it
+   * here, and the cloud does not send it again, so the version that knows it does.
+   */
+  private takeUnsetSettings(
+    state: PersistedSyncState,
+    local: LocalRead,
+    batch: SyncApplyBatch,
+  ): void {
+    if (!this.enabledDomains.has('settings')) return
+    for (const key of local.unset) {
+      const known = state.settingsGroups[settingsGroupOf(key)]?.fields[key]
+      if (!known || known.deleted || Object.hasOwn(batch.settings, key)) continue
+      if (checksumOf(known.value) === checksumOf(local.exported.settings[key])) continue
+      batch.settings[key] = structuredClone(known.value)
+    }
+  }
+
   /** A setting changed while the round ran is the newest one, so it wins and is uploaded. */
   private dropChangedSettings(
     round: SyncRound,
@@ -2818,6 +2849,8 @@ export class ConfigSyncManager {
     const { state, now } = round
     const { includeUnknown } = options
     for (const [fieldKey, value] of Object.entries(local.exported.settings)) {
+      // A default nobody chose never uploads: it would win over a choice that has yet to sync.
+      if (local.unset.has(fieldKey)) continue
       const groupId = settingsGroupOf(fieldKey)
       const existing = state.settingsGroups[groupId]?.fields[fieldKey]
       if (!existing && !includeUnknown) continue

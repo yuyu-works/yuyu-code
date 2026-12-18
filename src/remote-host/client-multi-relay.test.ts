@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { REMOTE_DESKTOP_VIDEO_CHANNEL } from '@shared/remote-desktop'
-import { FakeRelays } from '@shared/remote/fake-relay'
+import { FakeRelays, FakeSocket } from '@shared/remote/fake-relay'
 import { generateKeyPair } from '@shared/remote/noise'
 import {
   DRAIN_FEATURE,
@@ -181,6 +181,54 @@ describe('dialRelay priority tiered failover and zero token leakage (#5930)', ()
     expect(staggerOrder[1]!.at - staggerOrder[0]!.at).toBeGreaterThanOrEqual(65)
     expect(PRIORITY_TIER_STAGGER_MS).toBeGreaterThanOrEqual(1_500)
     expect(PRIORITY_TIER_STAGGER_MS).toBeLessThanOrEqual(2_000)
+  })
+
+  it('dials the picked relay alone, after the tiers before its own and not while it cools down', () => {
+    vi.useFakeTimers()
+    /** Which relays are dialed together, when none of them answers. */
+    const groups = (picked: object, refuses?: string): string[][] => {
+      const dialed: { name: string; at: number }[] = []
+      const abort = new AbortController()
+      const start = Date.now()
+      void dialRelay({
+        id: 'a'.repeat(26),
+        token: 'token',
+        timeoutMs: 60_000,
+        mode: 'priority',
+        signal: abort.signal,
+        relays: [
+          { url: 'https://first.example', tier: 0 },
+          { url: 'https://picked.example', tier: 1, sponsor: true, ...picked },
+          { url: 'https://near.example', tier: 1 },
+          { url: 'https://far.example', tier: 1 },
+          { url: 'https://last.example', tier: 2 },
+        ],
+        openSocket: (url) => {
+          const name = new URL(url).hostname.split('.')[0]!
+          dialed.push({ name, at: Date.now() - start })
+          if (name === refuses) throw new Error('refused')
+          return new FakeSocket(url) as unknown as WebSocket
+        },
+      })
+      vi.advanceTimersByTime(10_000)
+      abort.abort()
+      return [...new Set(dialed.map(({ at }) => at))].map((at) =>
+        dialed.filter((entry) => entry.at === at).map(({ name }) => name),
+      )
+    }
+    expect(groups({ picked: true })).toEqual([['first'], ['picked'], ['near', 'far'], ['last']])
+    expect(groups({ picked: true }, 'picked')).toEqual([
+      ['first'],
+      ['picked', 'near', 'far'],
+      ['last'],
+    ])
+    expect(groups({ picked: true, coolingDown: true })).toEqual([
+      ['first'],
+      ['near', 'far'],
+      ['last'],
+      ['picked'],
+    ])
+    expect(groups({})).toEqual([['first'], ['near', 'far'], ['picked'], ['last']])
   })
 })
 

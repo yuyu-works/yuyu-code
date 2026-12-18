@@ -67,19 +67,26 @@ const choice = (label: string, description = '') => ({ label, description })
 function hooks() {
   const accounts: AgentAccount[] = []
   const balances: ProviderBalance[][] = []
+  const codexCredits: Array<'available' | 'unavailable'> = []
   const ignored: string[] = []
   const logs: string[] = []
   const value: ConnectionHooks = {
     traffic: () => {},
     account: (account) => accounts.push(account),
     balances: (next) => balances.push(next),
+    codexCredits: (state) => codexCredits.push(state),
     ignored: (_id, what) => ignored.push(what),
     log: (_level, message) => logs.push(message),
   }
-  return { value, accounts, balances, ignored, logs }
+  return { value, accounts, balances, codexCredits, ignored, logs }
 }
 
-async function connect(options: { run?: (o: ProgramOptions) => Promise<ProgramRun> } = {}) {
+async function connect(
+  options: {
+    run?: (o: ProgramOptions) => Promise<ProgramRun>
+    retryDelay?: (attempt: number) => number
+  } = {},
+) {
   const server = new FakeAppServer()
   const h = hooks()
   const connection = new CodexConnection(server.transport, h.value, {
@@ -87,6 +94,7 @@ async function connect(options: { run?: (o: ProgramOptions) => Promise<ProgramRu
     env: { HOME: '/home' },
     platform: 'darwin',
     ...(options.run ? { run: options.run } : {}),
+    ...(options.retryDelay ? { retryDelay: options.retryDelay } : {}),
   })
   const init = await connection.initialize('1.2.3')
   return { server, connection, init, ...h }
@@ -1346,6 +1354,7 @@ describe('sessions', () => {
   it('unsubscribes on close and deletes for good on delete', async () => {
     const { server, connection, init } = await connect()
     expect(init.capabilities.archiveSession).toBe(true)
+    expect(init.capabilities.renameSession).toBe(true)
     await connection.closeSession('thread-3')
     await connection.deleteSession('thread-3')
     expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: 'thread-3' }])
@@ -1453,6 +1462,92 @@ describe('sessions', () => {
     await expect(connection.unarchiveSession('thread-old-1')).resolves.toBeUndefined()
     await expect(connection.unarchiveSession('thread-old-2')).resolves.toBeUndefined()
     expect(unarchiveUnsupportedCalls).toBe(1)
+  })
+
+  it('syncs thread/name/set with whitespace normalization, closing retry, idempotency, unsupported latch, and self-echo suppression (#6246)', async () => {
+    const { server, connection } = await connect()
+    const target = threadTarget()
+    connection.register('thread-1', target.target)
+    await connection.newSession('/project')
+
+    // 1. Sends trimmed/collapsed name, suppresses own echo, and skips empty/blank titles.
+    server.on('thread/name/set', (params) => {
+      const threadId = params.threadId as string
+      const name = params.name as string
+      setTimeout(() => server.notify('thread/name/updated', { threadId, threadName: name }), 0)
+      return {}
+    })
+    await connection.renameSession('thread-1', '  Fix   token\nrefresh  ')
+    await connection.renameSession('thread-1', '   ')
+    await connection.renameSession('', 'Ignored')
+    expect(server.sent('thread/name/set')).toEqual([
+      { threadId: 'thread-1', name: 'Fix token refresh' },
+    ])
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(target.effects.filter((effect) => effect.kind === 'title')).toEqual([])
+
+    // 2. External thread/name/updated and explicit /rename still deliver title updates.
+    server.notify('thread/name/updated', {
+      threadId: 'thread-1',
+      threadName: 'External Codex Title',
+    })
+    await until(() =>
+      target.effects.some(
+        (effect) => effect.kind === 'title' && effect.title === 'External Codex Title',
+      ),
+    )
+    expect(target.effects.filter((effect) => effect.kind === 'title')).toEqual([
+      { kind: 'title', title: 'External Codex Title' },
+    ])
+
+    await connection.prompt('thread-1', [{ type: 'text', text: '/rename Slash Renamed' }])
+    await until(() =>
+      target.effects.some((effect) => effect.kind === 'title' && effect.title === 'Slash Renamed'),
+    )
+
+    // 3. Closing threads wait for thread/closed and retry.
+    let closingRefused = false
+    server.on('thread/name/set', (params) => {
+      const threadId = params.threadId as string
+      if (closingRefused) return {}
+      closingRefused = true
+      setTimeout(() => server.notify('thread/closed', { threadId }), 0)
+      throw new FakeRpcError(-32600, `thread ${threadId} is closing; retry thread/name/set`)
+    })
+    await expect(
+      connection.renameSession('thread-closing', 'Retried Title'),
+    ).resolves.toBeUndefined()
+    expect(
+      server
+        .sent('thread/name/set')
+        .filter((params) => (params as { threadId: string }).threadId === 'thread-closing'),
+    ).toEqual([
+      { threadId: 'thread-closing', name: 'Retried Title' },
+      { threadId: 'thread-closing', name: 'Retried Title' },
+    ])
+
+    // 4. Missing rollout resolves cleanly; active writer errors propagate.
+    server.on('thread/name/set', () => {
+      throw new FakeRpcError(-32600, 'no rollout found for thread id thread-missing')
+    })
+    await expect(connection.renameSession('thread-missing', 'No Rollout')).resolves.toBeUndefined()
+
+    server.on('thread/name/set', () => {
+      throw new FakeRpcError(-32600, 'thread thread-locked already has an active writer')
+    })
+    await expect(connection.renameSession('thread-locked', 'Locked')).rejects.toBeInstanceOf(
+      AgentRequestError,
+    )
+
+    // 5. Unsupported RPC latches and skips further calls on older Codex builds.
+    let unsupportedCalls = 0
+    server.on('thread/name/set', () => {
+      unsupportedCalls++
+      throw new FakeRpcError(-32601, 'Method not found')
+    })
+    await expect(connection.renameSession('thread-old-1', 'Old One')).resolves.toBeUndefined()
+    await expect(connection.renameSession('thread-old-2', 'Old Two')).resolves.toBeUndefined()
+    expect(unsupportedCalls).toBe(1)
   })
 
   it('auto-unarchives and retries thread/resume once when Codex reports an archived session (#6369)', async () => {
@@ -1692,6 +1787,122 @@ describe('a turn', () => {
     expect(
       t.effects.filter((e) => e.kind === 'tool').map((e) => e.kind === 'tool' && e.phase),
     ).toEqual(['started', 'ended', 'started', 'ended'])
+  })
+
+  describe('over a model provider', () => {
+    const providerLaunch = {
+      env: {},
+      codexThreadConfig: {
+        modelProvider: 'kettu_relay',
+        model: 'deepseek-v4-pro',
+        config: { model_provider: 'kettu_relay', model: 'deepseek-v4-pro' },
+      },
+    }
+    const limited = {
+      message: 'exceeded retry limit, last status: 429 Too Many Requests',
+      codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+      additionalDetails: null,
+    }
+    const retries = (effects: MapperEffect[]) =>
+      effects.flatMap((e) =>
+        e.kind === 'modelRetry' ? [[e.attempt, e.maxAttempts, e.status]] : [],
+      )
+
+    async function prompted(retryDelay: (attempt: number) => number) {
+      const { server, connection } = await connect({ retryDelay })
+      await connection.newSession('/project', { providerLaunch })
+      const t = threadTarget()
+      connection.register('thread-1', t.target)
+      const answer = connection.prompt('thread-1', [{ type: 'text', text: 'go' }])
+      await until(() => server.sent('turn/start').length === 1)
+      const start = (id: string) =>
+        server.notify('turn/started', { threadId: 'thread-1', turn: turn(id) })
+      const end = (
+        id: string,
+        status: 'completed' | 'failed',
+        error: typeof limited | null = null,
+      ) => server.notify('turn/completed', { threadId: 'thread-1', turn: turn(id, status, error) })
+      return { server, connection, t, answer, start, end }
+    }
+
+    it('goes on after a rate limit from the history, and adds up what the parts used', async () => {
+      const { server, t, answer, start, end } = await prompted(() => 0)
+      const used = (turnId: string, times: number) =>
+        server.notify('thread/tokenUsage/updated', {
+          threadId: 'thread-1',
+          turnId,
+          tokenUsage: {
+            total: usage(130 * times, 100 * times, 20 * times, 30 * times),
+            last: usage(130, 100, 20, 30),
+          },
+        })
+      start('turn-1')
+      used('turn-1', 1)
+      used('turn-1', 1) // Codex says it again when the next reply is cut.
+      server.notify('error', {
+        threadId: 'thread-1',
+        turnId: 'turn-1',
+        willRetry: true,
+        error: {
+          message: 'Reconnecting... 1/5',
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } },
+          additionalDetails: 'unexpected status 503 Service Unavailable: Busy',
+        },
+      })
+      end('turn-1', 'failed', limited)
+      await until(() => server.sent('turn/start').length === 2)
+      expect(server.sent('turn/start')[1]).toMatchObject({ threadId: 'thread-1', input: [] })
+      start('turn-2')
+      server.notify('item/started', {
+        threadId: 'thread-1',
+        turnId: 'turn-2',
+        item: { type: 'agentMessage', id: 'msg-1', text: '' },
+      })
+      used('turn-2', 2)
+      end('turn-2', 'completed')
+      await expect(answer).resolves.toMatchObject({
+        stopReason: 'end_turn',
+        turnId: 'turn-2',
+        tokens: { total: 260 },
+      })
+      expect(retries(t.effects)).toEqual([
+        [1, 5, 503],
+        [2, 5, 429],
+      ])
+    })
+
+    it('fails after five more tries', async () => {
+      const { server, answer, start, end } = await prompted(() => 0)
+      const failed = expect(answer).rejects.toMatchObject({ message: limited.message })
+      for (let n = 1; n <= 6; n++) {
+        await until(() => server.sent('turn/start').length === n)
+        start(`turn-${n}`)
+        end(`turn-${n}`, 'failed', limited)
+      }
+      await failed
+      expect(server.sent('turn/start')).toHaveLength(6)
+    })
+
+    it('stops while it waits to go on', async () => {
+      const { server, connection, t, answer, start, end } = await prompted(() => 60_000)
+      start('turn-1')
+      end('turn-1', 'failed', limited)
+      await until(() => retries(t.effects).length === 1)
+      await connection.cancel('thread-1')
+      await expect(answer).resolves.toMatchObject({ stopReason: 'cancelled' })
+      expect(server.sent('turn/start')).toHaveLength(1)
+    })
+
+    it('fails with the rate limit on a Codex that does not go on without input', async () => {
+      const { server, answer, start, end } = await prompted(() => 0)
+      const failed = expect(answer).rejects.toMatchObject({ message: limited.message })
+      start('turn-1')
+      end('turn-1', 'failed', limited)
+      await until(() => server.sent('turn/start').length === 2)
+      start('turn-2')
+      end('turn-2', 'completed')
+      await failed
+    })
   })
 
   it('fails a turn Codex failed, with what it said, and asks for a sign-in on an expired one', async () => {
@@ -5306,7 +5517,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     expect(logs.some((line) => line.includes(omitted))).toBe(true)
   })
 
-  it('suppresses missing model metadata warnings on custom provider sessions while preserving them on official sessions (#5308)', async () => {
+  it('suppresses missing model metadata and switched model warnings on custom provider sessions while preserving them on official sessions (#5308)', async () => {
     const { server, connection, logs } = await connect()
     const metadataWarning =
       'Model metadata for `deepseek-chat` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.'
@@ -5329,6 +5540,11 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     connection.register(providerSession.sessionId, providerTarget.target)
 
     server.notify('warning', { threadId: providerSession.sessionId, message: metadataWarning })
+    server.notify('warning', {
+      threadId: providerSession.sessionId,
+      message:
+        'This session was recorded with model `gpt-6.2-sol` but is resuming with `deepseek-chat`. Consider switching back to `gpt-6.2-sol` as it may affect Codex performance.',
+    })
     server.notify('warning', {
       threadId: providerSession.sessionId,
       message: 'Keep provider warning.',
@@ -5772,6 +5988,44 @@ describe('speed tiers (Fast and Ultrafast)', () => {
       limit: expect.objectContaining({ window: 'usage', usedPercent: 22 }),
     })
     expect(balances).toHaveLength(1)
+  })
+
+  it('reports codexCredits state on rateLimits reads and updates and marks extraUsage when ordinaryUsageAllowed is true (#6812)', async () => {
+    const { server, connection, codexCredits } = await connect()
+    server.on('account/rateLimits/read', () => ({
+      ordinaryUsageAllowed: true,
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'pro',
+        primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1_798_761_600 },
+        secondary: { usedPercent: 100, windowDurationMins: 10_080, resetsAt: 1_799_366_400 },
+        credits: { hasCredits: true, unlimited: false, balance: '64.50' },
+      },
+      rateLimitsByLimitId: null,
+    }))
+    const limits = await connection.readLimits()
+    expect(codexCredits).toEqual(['available'])
+    expect(limits).toEqual([
+      expect.objectContaining({ window: 'five_hour', state: 'ok' }),
+      expect.objectContaining({ window: 'seven_day', state: 'reached', extraUsage: true }),
+    ])
+
+    const { sessionId } = await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register(sessionId, t.target)
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'pro',
+        primary: null,
+        secondary: { usedPercent: 100, windowDurationMins: 10_080, resetsAt: 1_799_366_400 },
+        credits: { hasCredits: false, unlimited: false, balance: '0' },
+      },
+    })
+    await until(() => codexCredits.length === 2)
+    expect(codexCredits).toEqual(['available', 'unavailable'])
   })
 })
 

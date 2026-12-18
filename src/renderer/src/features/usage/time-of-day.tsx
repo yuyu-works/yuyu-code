@@ -12,6 +12,7 @@ import {
   quietestHour,
   type AgentFilter,
   type Metric,
+  type ShownCurrency,
 } from './model'
 import { useMetricText, useRangeText, wholePercent } from './text'
 
@@ -22,7 +23,6 @@ const LABELED = [0, 6, 12, 18]
 /** Jan 1, 2026, whose hours stand for every day's. */
 const A_DAY = new Date(2026, 0, 1).getTime()
 const atHour = (hour: number) => A_DAY + hour * 3_600_000
-const NO_HOURS: HourUsage[] = []
 const LAST_DAYS: readonly string[] = ['7', '30', '90']
 
 /**
@@ -32,27 +32,30 @@ const LAST_DAYS: readonly string[] = ['7', '30', '90']
  */
 export function TimeOfDay({
   page,
+  clock,
   agent,
   metric,
   scope,
+  currency,
   rangeLabel,
   className,
 }: {
   page: PageData
+  /** The page's hours of the day, in the currency. */
+  clock: readonly HourUsage[]
   agent: AgentFilter
   metric: Metric
   scope: UsageScope
+  currency: ShownCurrency
   /** The chosen range, as the page names it. */
   rangeLabel: string
   className?: string
 }) {
   const { t, i18n } = useTranslation('usage')
   const kind = metricKind(metric, scope)
-  const text = useMetricText(kind)
+  const text = useMetricText(kind, currency.code)
   const rangeText = useRangeText()
   const [tip, setTip] = useState<{ hour: number; at: DOMRect } | null>(null)
-  // A host from before the hours of the day answers without them.
-  const clock = page.summary.clock ?? NO_HOURS
   const values = useMemo(
     () => hourValues(clock, agent, metric, scope),
     [clock, agent, metric, scope],
@@ -95,6 +98,7 @@ export function TimeOfDay({
       <header className="k-u-card__head">
         <h3 id="time-of-day-title">{t('timeOfDay.title')}</h3>
         <span className="k-u-meta" title={rangeText(page.clock.from, page.clock.to)}>
+          {kind === 'cost' && currency.name && `${currency.name} · `}
           {lastDays
             ? t('timeOfDay.lastDays', {
                 count: Math.round((page.clock.to - page.clock.from) / 86_400_000),

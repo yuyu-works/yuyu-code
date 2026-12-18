@@ -594,6 +594,7 @@ export interface IpcInvokeContract {
   'update:beta-status': { args: [revalidate?: boolean]; result: BetaVerificationSnapshot }
   'update:beta-vote': { args: [input: BetaVoteRequest]; result: BetaVerificationSnapshot }
   'update:dismiss-beta-prompt': { args: []; result: BetaVerificationSnapshot }
+  'update:snooze-beta-prompt': { args: []; result: BetaVerificationSnapshot }
   'agent-host:restart': { args: []; result: void }
   'terminal-host:restart': { args: []; result: void }
   'terminal-host:running': { args: []; result: boolean }
@@ -788,6 +789,7 @@ export interface IpcInvokeContract {
   }
   /** 取消正在进行的内置文件/目录传输。 */
   'remote:cancel-transfer': { args: [transferId: string]; result: void }
+  'remote:retry-transfer': { args: [transferId: string]; result: void }
   /** 打开一条本机回环端口 -> 远端主机端口的内置转发隧道。 */
   'remote:open-tunnel': { args: [input: OpenClientTunnelInput]; result: ClientForwardTunnel }
   /** 关闭一条内置客户端转发隧道。 */
@@ -1561,6 +1563,8 @@ export interface YuyuApi {
     uploadFile(input: UploadRemoteFileInput): Promise<{ transferIds: string[] } | null>
     /** 取消正在进行的文件/目录传输。 */
     cancelTransfer(transferId: string): Promise<void>
+    /** Tries a failed transfer again, from where it stopped when it can. */
+    retryTransfer(transferId: string): Promise<void>
     /** 打开本机回环端口 -> 远端主机端口的内置转发隧道（仅桌面端）。 */
     openTunnel(input: OpenClientTunnelInput): Promise<ClientForwardTunnel>
     /** 关闭一条内置转发隧道。 */
@@ -1886,6 +1890,7 @@ export interface YuyuApi {
     betaStatus(revalidate?: boolean): Promise<BetaVerificationSnapshot>
     betaVote(input: BetaVoteRequest): Promise<BetaVerificationSnapshot>
     dismissBetaPrompt(): Promise<BetaVerificationSnapshot>
+    snoozeBetaPrompt(): Promise<BetaVerificationSnapshot>
     onChanged(listener: (status: UpdateStatus) => void): () => void
     onBetaChanged(listener: (snapshot: BetaVerificationSnapshot) => void): () => void
   }

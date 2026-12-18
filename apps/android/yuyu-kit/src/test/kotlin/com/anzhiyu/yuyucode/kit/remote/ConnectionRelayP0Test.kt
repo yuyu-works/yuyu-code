@@ -32,6 +32,7 @@ import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.str
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.time.Instant
 import java.time.ZoneOffset
@@ -39,6 +40,7 @@ import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class ConnectionRelayP0Test {
 
@@ -142,6 +144,7 @@ class ConnectionRelayP0Test {
         resumeToken: String = "resume_tok_p0",
         handshakeDelayMs: Long = 0L,
         onStandbyJoined: (() -> Unit)? = null,
+        beforeWelcome: suspend () -> Unit = {},
     ): suspend () -> Unit = {
         try {
             val hs = NoiseHandshake(
@@ -168,6 +171,7 @@ class ConnectionRelayP0Test {
                 sendJson(jsonObj("type" to "standby"))
                 onStandbyJoined?.invoke()
             } else {
+                beforeWelcome()
                 val map = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
                 map["type"] = JsonPrimitive("welcome")
                 map["protocol"] = JsonPrimitive(4)
@@ -950,13 +954,22 @@ class ConnectionRelayP0Test {
                         allowed = { true },
                         staggerMs = 20L,
                         open = { url, _ ->
-                            if (url.contains("hk-1") && !allowHk.get()) {
-                                throw RuntimeException("hk-1 temporarily unavailable")
+                            if ((url.contains("hk-1") || url.contains("203.0.113.80")) && !allowHk.get()) {
+                                // Host B is initially only reachable on main before regional relays come up.
+                                object : RelaySocket {
+                                    override suspend fun open() = Unit
+                                    override fun send(message: RelaySocketMessage) = Unit
+                                    override suspend fun receive(): RelaySocketMessage =
+                                        throw RelaySocketClosedException(RelayRefusal.OFFLINE.closeCode)
+                                    override suspend fun drained(below: Int) = Unit
+                                    override fun close() = Unit
+                                }
+                            } else {
+                                val (devEnd, hostEnd) = makePair()
+                                val hsDelay = if (url.contains("hk-1")) 0L else 500L
+                                hostScope.launch { serveHost(hostKey, hostEnd, relay = hostRelay, handshakeDelayMs = hsDelay)() }
+                                BridgedRelaySocket(onConnectText = {}, mem = devEnd)
                             }
-                            val (devEnd, hostEnd) = makePair()
-                            val hsDelay = if (url.contains("hk-1")) 0L else 500L
-                            hostScope.launch { serveHost(hostKey, hostEnd, relay = hostRelay, handshakeDelayMs = hsDelay)() }
-                            BridgedRelaySocket(onConnectText = {}, mem = devEnd)
                         },
                     ),
                     timing = RemoteChannel.Timing(
@@ -1084,6 +1097,104 @@ class ConnectionRelayP0Test {
         } finally {
             dir.deleteRecursively()
         }
+        }
+    }
+
+    private enum class OwnRelayMode { DOWN, SILENT, UP }
+
+    private val pickedOwn = "https://own.example.com:7443"
+
+    /** A host on the Kettu relay and on one its owner runs, connected through the first; [test] gets the channel. */
+    private suspend fun onTwoRelays(
+        beforeWelcome: suspend () -> Unit = {},
+        test: suspend (
+            channel: RemoteChannel,
+            mode: AtomicReference<OwnRelayMode>,
+            ownOpened: AtomicInteger,
+            reaches: suspend (String) -> Unit,
+        ) -> Unit,
+    ) = withHostScope { hostScope, makePair ->
+        val hostKey = NoiseKeyPair.generate()
+        val deviceKey = NoiseKeyPair.generate()
+        val both = HostRelay(
+            id = Relay.hostId(ByteArray(32) { 0x55 }),
+            urls = listOf(Relay.MAIN),
+            own = OwnRelayEndpoint(url = pickedOwn, pin = Base64Url.encode(ByteArray(32) { 0x42 })),
+        )
+        val mode = AtomicReference(OwnRelayMode.DOWN)
+        val ownOpened = AtomicInteger(0)
+        val channel = RemoteChannel(
+            host = KnownHost(name = "TwoRelays", publicKey = hostKey.publicKey, relay = both),
+            client = ClientInfo(version = "0.2.0", platform = "android"),
+            deviceKey = { deviceKey },
+            relay = RemoteChannel.RelayAccess(
+                token = { "token" },
+                staggerMs = 20L,
+                open = { url, _ ->
+                    val at = if (url.contains("own.example.com")) mode.get() else OwnRelayMode.UP
+                    val (devEnd, hostEnd) = makePair()
+                    val socket = BridgedRelaySocket(onConnectText = {}, mem = devEnd)
+                    if (url.contains("own.example.com")) ownOpened.incrementAndGet()
+                    when (at) {
+                        OwnRelayMode.DOWN -> object : RelaySocket by socket {
+                            override suspend fun open() = throw IOException("down")
+                        }
+                        // Nobody answers the handshake.
+                        OwnRelayMode.SILENT -> socket
+                        OwnRelayMode.UP -> {
+                            hostScope.launch {
+                                serveHost(hostKey, hostEnd, relay = both, beforeWelcome = beforeWelcome)()
+                            }
+                            socket
+                        }
+                    }
+                },
+            ),
+            timing = RemoteChannel.Timing(
+                attemptMs = 5_000L,
+                backoffMs = 50L,
+                compareAfterMs = 60_000L,
+                probeMs = 500L,
+            ),
+        )
+        suspend fun reaches(origin: String) = withTimeout(10_000L) {
+            channel.reachState.first { (it as? HostReach.Relay)?.origin == origin }
+            Unit
+        }
+        try {
+            channel.start()
+            reaches(Relay.MAIN)
+            test(channel, mode, ownOpened) { reaches(it) }
+        } finally {
+            channel.stop()
+        }
+    }
+
+    @Test
+    fun `a relay picked while the paths are compared is moved to`(): Unit = runBlocking {
+        onTwoRelays { channel, mode, ownOpened, reaches ->
+            mode.set(OwnRelayMode.SILENT)
+            val opened = ownOpened.get()
+            val comparing = launch { channel.comparePaths() }
+            withTimeout(10_000L) { while (ownOpened.get() == opened) delay(5L) }
+            mode.set(OwnRelayMode.UP)
+            channel.setRelayRoutePreference(HostRelayPreference.OWN)
+            reaches(pickedOwn)
+            comparing.join()
+        }
+    }
+
+    @Test
+    fun `a relay picked while the session moves is moved to`(): Unit = runBlocking {
+        val hellos = AtomicInteger(0)
+        onTwoRelays(beforeWelcome = { if (hellos.incrementAndGet() > 1) delay(150L) }) { channel, mode, _, reaches ->
+            mode.set(OwnRelayMode.UP)
+            channel.setRelayRoutePreference(HostRelayPreference.OWN)
+            // The host read the move's hello, and its welcome is on the way.
+            withTimeout(10_000L) { while (hellos.get() < 2) delay(5L) }
+            channel.setRelayRoutePreference(HostRelayPreference.OFFICIAL)
+            reaches(pickedOwn)
+            reaches(Relay.MAIN)
         }
     }
 

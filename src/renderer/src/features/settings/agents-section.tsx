@@ -272,12 +272,17 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
   const ready = readiness(status)
   const officialDisabled =
     supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
-  const usableProviders = officialDisabled
-    ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
-    : []
+  // yuyu: an agent nobody signed in to runs on its model APIs all the same.
+  const signedOut = ready.kind === 'sign-in'
+  const usableProviders =
+    officialDisabled || signedOut
+      ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
+      : []
+  const onlyApi = officialDisabled || (signedOut && usableProviders.length > 0)
   const reading = useAgentReads(status, { skipAccount: officialDisabled })
   const account = status.account?.kind === 'none' ? null : status.account
-  const limits = currentLimits(newestLimits(usePlanReadings(), status), now)
+  const planReadings = usePlanReadings()
+  const limits = officialDisabled ? [] : currentLimits(newestLimits(planReadings, status), now)
   const limitSummary = summarizeAgentPlanLimits(limits, {
     harnessId: status.harnessId,
     now,
@@ -290,7 +295,7 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
   // The plan follows the email; without one, the plan or sign-in method is the account itself.
   const plan = !blocked && email && label ? joinPlanTier(label, account?.tier) : ''
   const line =
-    officialDisabled && !blocked
+    onlyApi && !blocked
       ? usableProviders.length > 0
         ? t('agents.modelProviders.onlyApiLine', {
             names: formatNameList(usableProviders.map((u) => u.provider.name)),
@@ -301,7 +306,7 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
     !off && !officialDisabled && ready.kind !== 'sign-in' && !limitSummary.primaryReached
       ? exhaustedSecondaryText(limitSummary.exhaustedSecondary)
       : null
-  const end: ReactNode = officialDisabled ? (
+  const end: ReactNode = onlyApi ? (
     usableProviders.length === 0 && !blocked ? (
       <Pill tone="attention">{t('agents.modelProviders.noSourcesPill')}</Pill>
     ) : null
@@ -1437,9 +1442,13 @@ function AgentPageLine({ status }: { status: AgentStatus }) {
   const ready = r.kind === 'ready'
   const officialDisabled =
     supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
-  const usableProviders = officialDisabled
-    ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
-    : []
+  // yuyu: an agent nobody signed in to runs on its model APIs all the same.
+  const signedOut = r.kind === 'sign-in'
+  const usableProviders =
+    officialDisabled || signedOut
+      ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
+      : []
+  const onlyApi = officialDisabled || (signedOut && usableProviders.length > 0)
   const version = harnessVersion(status)
   const copy = programCopy(status)
   const harness = [
@@ -1460,7 +1469,7 @@ function AgentPageLine({ status }: { status: AgentStatus }) {
       </>
     )
   }
-  if (officialDisabled && r.kind !== 'missing' && r.kind !== 'failed') {
+  if (onlyApi && r.kind !== 'missing' && r.kind !== 'failed') {
     if (usableProviders.length > 0) {
       return (
         <>
@@ -1567,7 +1576,10 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const { hostId, request } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
   const [act, busy, error] = useAction()
-  const { config: providerConfig } = useAgentProviderConfig(hostId, status.id)
+  const { providers: hostProviders, config: providerConfig } = useAgentProviderConfig(
+    hostId,
+    status.id,
+  )
   const officialDisabled =
     supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
   const [expandedAccountFor, setExpandedAccountFor] = useState<AgentId | null>(null)
@@ -1665,6 +1677,10 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
                 page={signInPage}
                 remote={isWeb || hostId !== null}
                 credentialsCleared={credentialsClearedFor === status.id}
+                optional={
+                  usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders).length >
+                  0
+                }
                 {...(hostId === null && {
                   onTerminal: (command: string) => signInTerminal(status, command),
                 })}

@@ -60,6 +60,8 @@ import {
   validateSecretToken,
 } from './backup'
 import type { ProviderPresetHint } from './port'
+import { modelsEndpointUrl } from './probe'
+import { MAX_TURN_RETRIES } from './turn-retry'
 
 /** Claude Code 用于自定义模型服务商的环境变量列表。 */
 export const CLAUDE_PROVIDER_ENV_KEYS = [
@@ -365,14 +367,40 @@ function buildPiThinkingLevelMap(levels: readonly string[]): PiThinkingLevelMap 
   return Object.keys(map).length > 0 ? map : undefined
 }
 
+const PI_DEFAULT_CONTEXT_WINDOW = 128_000
+const PI_MAX_TOKENS_CAP = 32_000
+const PI_FALLBACK_MIN_MAX_TOKENS = 4_096
+
+function positiveSafeInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+}
+
+function resolvePiMaxTokens(
+  contextWindow: number,
+  maxOutputTokens: number | null | undefined,
+): number {
+  const declared = positiveSafeInt(maxOutputTokens)
+  if (declared !== null) {
+    return Math.min(PI_MAX_TOKENS_CAP, contextWindow, declared)
+  }
+  return Math.min(
+    PI_MAX_TOKENS_CAP,
+    contextWindow,
+    Math.max(PI_FALLBACK_MIN_MAX_TOKENS, Math.floor(contextWindow / 4)),
+  )
+}
+
 function buildPiModelEntry(
-  m: Pick<ProviderModel, 'id' | 'name' | 'reasoning' | 'reasoningLevels'> & {
+  m: Pick<ProviderModel, 'id' | 'name' | 'maxOutputTokens' | 'reasoning' | 'reasoningLevels'> & {
     contextWindow?: number | null
   },
   selectedModel: string,
   contextWindow: number | null,
 ): PiRegisteredProviderPayload['models'][number] {
-  const ctx = (m.id === selectedModel ? contextWindow : null) ?? m.contextWindow ?? 128_000
+  const ctx =
+    (m.id === selectedModel ? positiveSafeInt(contextWindow) : null) ??
+    positiveSafeInt(m.contextWindow) ??
+    PI_DEFAULT_CONTEXT_WINDOW
   const hasExplicitLevels = Boolean(m.reasoningLevels && m.reasoningLevels.length > 0)
   const piLevels =
     m.reasoning !== false && hasExplicitLevels ? providerModelEffortLevels('pi', m) : []
@@ -385,7 +413,7 @@ function buildPiModelEntry(
     input: ['text', 'image'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: ctx,
-    maxTokens: Math.min(32_000, Math.max(4_096, Math.floor(ctx / 4))),
+    maxTokens: resolvePiMaxTokens(ctx, m.maxOutputTokens),
   }
 }
 
@@ -534,6 +562,8 @@ export function buildSessionProviderLaunch(
         // Always set ANTHROPIC_CUSTOM_HEADERS (empty string when unused) so headers written by
         // external tools into ~/.claude/settings.json or shell env never leak into this session.
         ANTHROPIC_CUSTOM_HEADERS: encodedHeaders ?? '',
+        // yuyu: its own ten take minutes.
+        CLAUDE_CODE_MAX_RETRIES: String(MAX_TURN_RETRIES),
         ANTHROPIC_MODEL: model,
         ANTHROPIC_SMALL_FAST_MODEL: fastModel,
         ANTHROPIC_DEFAULT_HAIKU_MODEL: fastModel,
@@ -568,10 +598,22 @@ export function buildSessionProviderLaunch(
         base_url: baseUrl,
         wire_api: 'responses',
         requires_openai_auth: false,
+        // yuyu: Codex tries a request again and, when that fails, the stream it was for, which
+        // multiply. Only the second is reported, and covers every error the first does.
+        request_max_retries: 0,
+        stream_max_retries: MAX_TURN_RETRIES,
         ...(input.provider.authKind === 'bearer' && token
           ? { experimental_bearer_token: token }
           : {}),
         ...(Object.keys(httpHeaders).length > 0 ? { http_headers: httpHeaders } : {}),
+        // yuyu: Codex holds a model it does not know to 272,000 tokens whatever the config says, so
+        // it reads those from the relay. It knows GPT models better than a relay does: one that
+        // leaves tool search out of its entries sends every tool with every request.
+        ...(input.provider.status.codexCatalog &&
+        baseUrl === input.provider.endpoints.responses &&
+        !/gpt|codex/i.test(model)
+          ? { model_catalog_url: modelsEndpointUrl(baseUrl, 'responses') }
+          : {}),
       }
       const config: Record<string, unknown> = {
         model_provider: providerKey,
