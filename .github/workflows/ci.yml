@@ -61,6 +61,8 @@ jobs:
           package-manager-cache: false
       - name: Check client branding
         run: node tools/yuyu/check-leaks.mjs
+      - name: Check the protocol bridge's version
+        run: node tools/yuyu/check-bridge-version.mjs
       - if: steps.changes.outputs.lint == 'true'
         run: pnpm install --frozen-lockfile --ignore-scripts
       - if: steps.changes.outputs.lint == 'true'

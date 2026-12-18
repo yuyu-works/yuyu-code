@@ -339,6 +339,10 @@ checks. `<v>` is the app's version, which the daemon and the relay share. "Updat
 | `yuyu-web-relay.tar.gz`, `yuyu-web-sha256sums.txt`                                                       | a self-hosted relay, for its web client                                  | `web` job, `release.mjs`          | nobody                                     |
 | `yuyu-code-browser-connector-<extension>-{chrome,edge}.zip`                                              | people, from the site                                                    | `extension` job                   | nobody                                     |
 
+The app and the daemon keep a bridge they have until `native/bridge/version.json` names another
+version. So the first change to the bridge after a release raises that version, which
+[`check-bridge-version.mjs`](./check-bridge-version.mjs) checks in CI.
+
 Two addresses of `D` lie outside the release's folder, and `site/` has them too: the relay's script
 reads `D/relay/latest/download/SHA256SUMS` and `D/relay/download/v<v>/`, and the extension's
 packages are in `D/extension/<extension>/`, with a `SHA256SUMS` of their own, and not on GitHub.
