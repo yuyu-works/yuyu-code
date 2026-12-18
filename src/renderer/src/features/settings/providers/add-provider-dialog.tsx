@@ -24,7 +24,6 @@ import {
   isYuyuDeepLink,
   parseProviderImportLink,
   resolveProviderImportTarget,
-  summarizeImportTargetHosts,
   type ProviderImportLink,
   type ProviderImportLinkErrorReason,
 } from '@shared/provider-links'
@@ -46,6 +45,7 @@ import {
   type ProviderTestResult,
 } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
+import { keyTargetHosts } from '@shared/yuyu/key-target-hosts'
 import { isChatModelId, orderProviderModels } from '@shared/yuyu/model-order'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -273,6 +273,7 @@ export function AddProviderDialog({
   ) => Promise<ModelProvider>
 }) {
   const { t } = useTranslation(['settings', 'common'])
+  const { t: own } = useTranslation('yuyu')
   const { hostId } = useHostScope()
   const unknownPresetText = useUnknownPresetText() // yuyu: says when sponsored ones are off
 
@@ -552,20 +553,21 @@ export function AddProviderDialog({
       : (customAddress.trim() !== '' && isLoopbackUrl(customAddress.trim())) ||
         isLocalEndpoints(overrideEndpoints)
 
-  const runTest = async (overrideKey?: string, endpointsOverride?: ProviderEndpoints) => {
+  // yuyu: sends the key, so only a click on Test may call it: a key is often pasted before the
+  // address of the relay it is for.
+  const runTest = async () => {
     if (screen.kind === 'pick') return
-    const keyVal = (overrideKey ?? apiKey).trim()
+    const keyVal = apiKey.trim()
     const customHdrs = headersToRecord(headers)
-    const targetEndpoints = endpointsOverride ?? effectiveEndpoints
 
     if (screen.kind === 'preset') {
-      if (providerProtocols({ endpoints: targetEndpoints }).length === 0) return
+      if (providerProtocols({ endpoints: effectiveEndpoints }).length === 0) return
       if (!isLocalTarget && !keyVal) return
     }
     if (
       screen.kind === 'custom' &&
       !customAddress.trim() &&
-      providerProtocols({ endpoints: targetEndpoints }).length === 0
+      providerProtocols({ endpoints: effectiveEndpoints }).length === 0
     ) {
       return
     }
@@ -582,7 +584,7 @@ export function AddProviderDialog({
         const hasManualOverrides = providerProtocols({ endpoints: overrideEndpoints }).length > 0
         input = {
           ...(hasManualOverrides
-            ? { endpoints: targetEndpoints }
+            ? { endpoints: effectiveEndpoints }
             : { baseUrl: customAddress.trim() }),
           authKind: keyVal
             ? authKind === 'none'
@@ -598,7 +600,7 @@ export function AddProviderDialog({
       } else {
         input = {
           presetId: screen.preset.id,
-          endpoints: targetEndpoints,
+          endpoints: effectiveEndpoints,
           authKind: keyVal
             ? authKind === 'none'
               ? 'bearer'
@@ -646,7 +648,6 @@ export function AddProviderDialog({
       const text = (await navigator.clipboard.readText()).trim()
       if (!text) return
       setApiKey(text)
-      void runTest(text)
     } catch {
       keyInputRef.current?.focus()
     }
@@ -683,17 +684,23 @@ export function AddProviderDialog({
         (customAddress.trim() ? hostOfEndpoints({ chat: customAddress.trim() }) : '') ||
         t('providers.catalog.customAddress')
 
-  const importTargetHosts = useMemo(
-    () =>
-      importNotice
-        ? summarizeImportTargetHosts(
-            effectiveEndpoints,
-            screen.kind === 'custom' ? customAddress.trim() || undefined : undefined,
-            screen.kind === 'custom' ? balanceDraft.url.trim() || undefined : undefined,
-          )
-        : [],
-    [importNotice, effectiveEndpoints, screen.kind, customAddress, balanceDraft.url],
-  )
+  const targetHosts = useMemo(() => {
+    if (screen.kind === 'pick') return []
+    const typedEach = providerProtocols({ endpoints: overrideEndpoints }).length > 0
+    return keyTargetHosts({
+      endpoints: effectiveEndpoints,
+      ...(screen.kind === 'custom' && !typedEach ? { baseUrl: customAddress.trim() } : {}),
+      ...(isLocalTarget ? {} : { balanceUrl: balanceDraft.url.trim() }),
+      ...(screen.kind === 'preset' ? { presetBalanceUrl: screen.preset.balance?.url } : {}),
+    })
+  }, [
+    screen,
+    overrideEndpoints,
+    effectiveEndpoints,
+    customAddress,
+    isLocalTarget,
+    balanceDraft.url,
+  ])
 
   const canSaveAfterTest = testPassed || errorKind === 'insufficient_balance'
   const balanceValid = isLocalTarget || isBalanceSpecDraftValid(balanceDraft)
@@ -1186,14 +1193,14 @@ export function AddProviderDialog({
                       )}
                     </div>
                     <p>
-                      {importTargetHosts.length > 0
+                      {targetHosts.length > 0
                         ? t('providers.add.importLink.bannerDesc')
                         : t('providers.add.importLink.bannerDescNoHost')}
                     </p>
-                    {importTargetHosts.length > 0 && (
+                    {targetHosts.length > 0 && (
                       <div className="kmp-m5-import__hosts">
                         <span>{t('providers.add.importLink.bannerTargetHost')}</span>
-                        <code className="k-mono">{importTargetHosts.join(', ')}</code>
+                        <code className="k-mono">{targetHosts.join(', ')}</code>
                       </div>
                     )}
                     {importNotice.unknownPresetFallback && (
@@ -1303,13 +1310,8 @@ export function AddProviderDialog({
                             disabled={testing || saving}
                             onClick={() => {
                               setSelectedRouteId(route.id)
-                              const nextEndpoints = { ...route.endpoints }
-                              setOverrideEndpoints(nextEndpoints)
-                              if (testResult && apiKey.trim()) {
-                                void runTest(undefined, nextEndpoints)
-                              } else if (testResult) {
-                                setTestResult(null)
-                              }
+                              setOverrideEndpoints({ ...route.endpoints })
+                              if (testResult) setTestResult(null)
                             }}
                           >
                             <span>{presetRouteDisplayName(route)}</span>
@@ -1364,12 +1366,6 @@ export function AddProviderDialog({
                         setApiKey(e.target.value)
                         if (testResult) setTestResult(null)
                       }}
-                      onPaste={(e) => {
-                        const pasted = e.clipboardData.getData('text').trim()
-                        if (pasted && (screen.kind === 'preset' || customAddress.trim())) {
-                          window.setTimeout(() => void runTest(pasted), 40)
-                        }
-                      }}
                     />
                     {keyState === 'empty' && !apiKey && (
                       <button
@@ -1411,7 +1407,7 @@ export function AddProviderDialog({
                   </SetButton>
                 </div>
 
-                {errorKind ? (
+                {errorKind && (
                   <ProviderErrorAlert
                     errorKind={errorKind}
                     httpStatus={testResult?.httpStatus}
@@ -1431,12 +1427,15 @@ export function AddProviderDialog({
                         : () => setAdvOpen(true)
                     }
                   />
-                ) : (
-                  <p className="kmp-m5-note">
-                    <Icon icon={SquareLock02Icon} size={12} />
-                    {t('providers.add.keychainNote')}
-                  </p>
                 )}
+                <p className="kmp-m5-note">
+                  <Icon icon={SquareLock02Icon} size={12} />
+                  <span>
+                    {t('providers.add.keychainNote')}
+                    {targetHosts.length > 0 &&
+                      ` · ${own('providers.keyGoesTo', { hosts: targetHosts.join(', ') })}`}
+                  </span>
+                </p>
               </div>
 
               {/* Per-protocol connection test table */}
