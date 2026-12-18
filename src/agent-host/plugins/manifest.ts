@@ -17,6 +17,7 @@ import {
   PLUGIN_TOOL_LIMITS,
   PLUGIN_TOOL_NAME,
   isPluginHookEvent,
+  appRelease,
   hasPermission,
   isPluginPermission,
   YUYU_PLUGIN_NAMESPACE,
@@ -231,6 +232,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+// The names of permissions, which a later app may have more of. A bad domain is only a mistake.
+const PERMISSION_SHAPE = /^(?!network:)[a-z][\w.:*-]{0,199}$/i
+
 // The reason for a format this app does not read says to update by itself.
 const UPDATE_MAY_HELP: ReadonlySet<PluginRefusalCode> = new Set([
   'app_too_old',
@@ -241,8 +245,12 @@ const UPDATE_MAY_HELP: ReadonlySet<PluginRefusalCode> = new Set([
 ])
 
 /** Why a package is not installed, as the request's error. */
-export function refusal(reason: string, code: PluginRefusalCode = 'invalid_manifest'): HostError {
-  const text = UPDATE_MAY_HELP.has(code) ? 'plugins.invalidUpdate' : 'plugins.invalid'
+export function refusal(
+  reason: string,
+  code: PluginRefusalCode = 'invalid_manifest',
+  updateMayHelp = UPDATE_MAY_HELP.has(code),
+): HostError {
+  const text = updateMayHelp ? 'plugins.invalidUpdate' : 'plugins.invalid'
   return new HostError('invalid_params', t(text, { reason }), { refused: code })
 }
 
@@ -1097,7 +1105,11 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   if (script !== null) {
     if (api === null) throw badField(`${where}.api`)
     if (!PLUGIN_API_VERSIONS.includes(api))
-      throw refusal(t('plugins.api', { version: api }), 'api_unsupported')
+      throw refusal(
+        t('plugins.api', { version: api }),
+        'api_unsupported',
+        api > Math.max(...PLUGIN_API_VERSIONS),
+      )
   }
   const permissions: string[] = []
   if (raw.permissions !== undefined) {
@@ -1107,6 +1119,7 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
     for (const permission of raw.permissions as unknown[]) {
       if (typeof permission !== 'string') throw badField(`${where}.permissions`)
       if (!isPluginPermission(permission)) {
+        if (!PERMISSION_SHAPE.test(permission)) throw badField(`${where}.permissions`)
         throw refusal(
           t('plugins.permission', { permission: permission.slice(0, 200) }),
           'permission_unsupported',
@@ -1209,14 +1222,16 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
 function yuyuEntry(raw: Record<string, unknown>, version: string | null, warnings: string[]) {
   const where = `extensions["${YUYU_PLUGIN_NAMESPACE}"]`
   for (const key of Object.keys(raw)) {
-    if (!YUYU_FIELDS.has(key)) warnings.push(t('plugins.warn.kettuField', { field: key }))
+    if (!YUYU_FIELDS.has(key))
+      warnings.push(t('plugins.warn.yuyuField', { field: key.slice(0, 100) }))
   }
   const range = optionalText(raw, 'app', `${where}.app`)
   if (range === null) return
   if (validRange(range) === null) throw badField(`${where}.app`)
   // A build may have no version to compare; that says nothing of what the plugin needs.
-  if (version !== null && validVersion(version) !== null) {
-    checkRange(range, version, t('plugins.appVersion', { range, version }))
+  const release = appRelease(version ?? '')
+  if (release !== null && validVersion(release) !== null) {
+    checkRange(range, release, t('plugins.appVersion', { range, version: release }))
   }
 }
 

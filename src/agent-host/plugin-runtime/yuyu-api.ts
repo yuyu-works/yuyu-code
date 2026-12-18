@@ -8,7 +8,7 @@ import { PLUGIN_REF_EVENTS } from '@shared/plugin-refs'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
 import { PLUGIN_SYNC_EVENTS } from '@shared/plugin-sync'
 import { PLUGIN_VIEW_EVENTS } from '@shared/plugin-views'
-import { PLUGIN_API_VERSIONS, PLUGIN_HOOK_EVENTS } from '@shared/plugins'
+import { appRelease, PLUGIN_API_VERSIONS, PLUGIN_HOOK_EVENTS } from '@shared/plugins'
 import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
 import type { PluginApiCall } from './call'
 
@@ -46,7 +46,7 @@ export function yuyuCalls(
       permission: null,
       run: ({ pluginId, permissions }) => ({
         app: 'yuyu-code',
-        appVersion: deps?.appVersion() ?? null,
+        appVersion: appRelease(deps?.appVersion() ?? ''),
         kettuVersion: KETTU_VERSION,
         api: deps?.api(pluginId) ?? PLUGIN_API_VERSIONS.at(-1),
         apiVersions: [...PLUGIN_API_VERSIONS],

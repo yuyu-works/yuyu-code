@@ -143,7 +143,7 @@ export class PluginHooks {
       this.enqueue(id, event, {
         ...info,
         ...payload,
-        ...(permissions.includes(CONTENT) ? content : {}),
+        ...(hasPermission(permissions, CONTENT) ? content : {}),
       })
     }
   }
@@ -158,7 +158,7 @@ export class PluginHooks {
     const asked = await this.ask('session.beforeSend', (permissions) => ({
       sessionId: session.id,
       ...(hasPermission(permissions, 'sessions.summary') ? { session: sessionInfo(session) } : {}),
-      ...(permissions.includes(CONTENT) ? { text: text.slice(0, HOOK_TEXT_CHARS) } : {}),
+      ...(hasPermission(permissions, CONTENT) ? { text: text.slice(0, HOOK_TEXT_CHARS) } : {}),
     }))
     const out: PluginAttachment[] = []
     for (const { id, answers } of asked) {

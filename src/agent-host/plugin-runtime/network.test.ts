@@ -1172,6 +1172,18 @@ describe('network.fetch through a proxy', () => {
     expect(refusingMessage).not.toContain('topsecret')
     expect(refusingMessage).not.toContain('alice')
 
+    // A private address is refused for good; a firewall that blocks the connect may be opened.
+    const direct = { url: null, source: 'direct' } as const
+    const refusedAs = (error: Error) =>
+      formatPluginNetworkError(error, new URL('https://api.example.com/'), direct)
+    const eacces = { code: 'EACCES' }
+    expect(refusedAs(Object.assign(new Error('private'), eacces))).toMatchObject({
+      code: 'restricted',
+    })
+    expect(
+      refusedAs(Object.assign(new Error('connect EACCES'), eacces, { syscall: 'connect' })),
+    ).toMatchObject({ code: 'network_error' })
+
     // Direct timeout surfaces an actionable system/custom proxy hint in both en and zh-CN.
     const directTimeout = formatPluginNetworkError(
       new DOMException('The operation was aborted due to timeout', 'TimeoutError'),

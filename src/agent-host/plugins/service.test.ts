@@ -1053,8 +1053,14 @@ describe('a plugin whose API version the app no longer has', () => {
     expect(later.plugins.tools()).toEqual([])
     const [shown] = await later.plugins.list()
     expect(shown).toMatchObject({ id: plugin.id, enabled: true, scriptState: null })
-    expect(shown!.status).toContain('version 0 of the plugin API')
+    expect(shown!.status).toMatch(/version 0 of the plugin API.*author/)
+    expect(pluginState(shown!)).toBe('error')
     expect(later.saved().plugins[plugin.id]).toMatchObject({ enabled: true, status: null })
+
+    // An app that is older than the one the plugin was installed in.
+    file.plugins[plugin.id]!.contents.script!.api = 99
+    const [older] = await (await host(file)).plugins.list()
+    expect(older!.status).toMatch(/version 99 of the plugin API.*Update the app/)
   })
 })
 

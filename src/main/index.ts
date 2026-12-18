@@ -293,6 +293,7 @@ import { attachWindowsSessionEndListeners, WindowsSessionEndWatcher } from './wi
 import { addLogSecret, flushLogSync, redactLogText } from '@shared/log/process-log'
 import { writeReport } from '@shared/log/report-bundle'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
+import { hasPermission } from '@shared/plugins'
 import {
   applyAlwaysOnTop,
   applyTheme,
@@ -1523,7 +1524,7 @@ async function start(): Promise<void> {
             ? 'remote.forward'
             : 'remote.stream'
       const granted = agentHost.pluginPermissionSnapshot().permissions[pluginId]
-      if (!granted || !granted.includes(requiredPermission)) {
+      if (!granted || !hasPermission(granted, requiredPermission)) {
         return {
           ok: false,
           code: 'forbidden',

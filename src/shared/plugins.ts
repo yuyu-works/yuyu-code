@@ -175,6 +175,11 @@ export function hasPermission(
   )
 }
 
+/** The app's own version; null for a build without one, which `package.json` gives as 0.0.0. */
+export function appRelease(version: string): string | null {
+  return version === '' || version === '0.0.0' || version.startsWith('0.0.0-') ? null : version
+}
+
 /** The domain a `network:<domain>` permission names, `*.` included; null for any other. */
 export function networkDomain(permission: string): string | null {
   if (!permission.startsWith(NETWORK_PREFIX)) return null
@@ -698,8 +703,8 @@ export interface InstalledYuyuPlugin {
   channelKinds?: Record<string, PluginNoticeKind[]>
   /**
    * What its script is doing: `active` while loaded, `idle` until something wakes it, `disabled`
-   * after crashing too often; null without a script or while the plugin is off. Absent from older
-   * hosts.
+   * after crashing too often; null without a script, while the plugin is off, and when the host does
+   * not have the API version the script needs. Absent from older hosts.
    */
   scriptState?: 'idle' | 'active' | 'disabled' | null
   /** The line of plain text its script last set about itself; absent from older hosts. */
@@ -712,8 +717,8 @@ export interface InstalledYuyuPlugin {
 
 /**
  * How an installed plugin stands, as Kettu judges it: `needsSetup` while a required setting is
- * empty, `error` once its script was stopped for crashing too often. A script's own status line
- * never changes it.
+ * empty, `error` once its script was stopped for crashing too often or cannot run on this version of
+ * the app. A script's own status line never changes it.
  */
 export type PluginState = 'ready' | 'needsSetup' | 'off' | 'error'
 
@@ -730,9 +735,16 @@ export function missingSettings(
   })
 }
 
+/** Whether the plugin is on and its script cannot run on the host; its `status` says why. */
+export function pluginScriptUnsupported(
+  plugin: Pick<InstalledYuyuPlugin, 'enabled' | 'contents' | 'scriptState'>,
+): boolean {
+  return plugin.enabled && plugin.contents.script !== null && plugin.scriptState === null
+}
+
 export function pluginState(plugin: InstalledYuyuPlugin): PluginState {
   if (!plugin.enabled) return 'off'
-  if (plugin.scriptState === 'disabled') return 'error'
+  if (plugin.scriptState === 'disabled' || pluginScriptUnsupported(plugin)) return 'error'
   return missingSettings(plugin).length > 0 ? 'needsSetup' : 'ready'
 }
 

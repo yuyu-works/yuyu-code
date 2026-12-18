@@ -25,6 +25,7 @@ import {
   type PluginScript,
   type PluginStatus,
 } from '@shared/plugin-host'
+import { hasPermission } from '@shared/plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { isHostError } from '../errors'
 import { missingPermission, type PluginApiCall } from './call'
@@ -322,7 +323,7 @@ export class PluginHostClient {
     const out: { id: string; permissions: readonly string[] }[] = []
     for (const [id, plugin] of this.plugins) {
       const permissions = this.grants.get(id) ?? []
-      if (!plugin.activation.includes(event) || !permissions.includes(permission)) continue
+      if (!plugin.activation.includes(event) || !hasPermission(permissions, permission)) continue
       if (this.statuses.get(id)?.state === 'disabled') continue
       out.push({ id, permissions })
     }

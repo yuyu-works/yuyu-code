@@ -217,7 +217,7 @@ function compactErrorDetail(error: unknown): string {
 
 /**
  * Turns low-level timeout and proxy/connection failures into concise, actionable, credential-free
- * errors while preserving security rejections and explicit non-timeout aborts verbatim.
+ * errors. Refusals and explicit non-timeout aborts keep their own message.
  */
 export function formatPluginNetworkError(
   error: unknown,
@@ -252,9 +252,10 @@ export function formatPluginNetworkError(
     return new PluginCallError('network_error', message, { cause: error })
   }
 
-  // `EACCES` is what `publicLookup` refuses an address with.
+  // `publicLookup` refuses an address with `EACCES`; so does a firewall, as the error of a connect.
+  const refused = code === 'EACCES' && (error as NodeJS.ErrnoException).syscall === undefined
   return new PluginCallError(
-    code === 'EACCES' ? 'restricted' : 'network_error',
+    refused ? 'restricted' : 'network_error',
     error instanceof Error ? error.message : String(error),
     { cause: error },
   )

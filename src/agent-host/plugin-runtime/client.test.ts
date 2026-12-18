@@ -242,6 +242,13 @@ describe('the plugin host over its port', () => {
          loop.loop = loop
          return kettu.call('a.gone', loop).catch((error) => [error.name, error.code])
        }
+       exports.list = () => {
+         const { stringify } = JSON
+         JSON.stringify = () => '5'
+         const call = exports.call('a.gone')
+         JSON.stringify = stringify
+         return call
+       }
        exports.huge = () => exports.call('a.gone', 'x'.repeat(${PLUGIN_MESSAGE_LIMIT_CHARS}))
        exports.flood = () => {
          for (let i = 0; i < ${PLUGIN_PENDING_LIMIT}; i++) kettu.call('a.never').catch(() => {})
@@ -253,7 +260,7 @@ describe('the plugin host over its port', () => {
     const code = async (name: string) => (await failed(name))[1]
     expect(await failed('a.gone')).toEqual([true, 'not_found', 'It is gone'])
     expect(await failed('a.host')).toEqual([true, 'host_offline', 'It is not connected'])
-    expect(await failed('a.alias')).toEqual([true, 'restricted', 'Only a window may'])
+    expect(await failed('a.alias')).toEqual([true, 'unavailable', 'Only a window may'])
     expect(await failed('a.other')).toEqual([true, 'failed', 'git says no'])
     expect(await failed('a.plain')).toEqual([true, 'failed', 'Something broke'])
     expect(await failed('a.foreign')).toEqual([true, 'failed', 'No such file'])
@@ -262,6 +269,7 @@ describe('the plugin host over its port', () => {
     expect(await code('a.large')).toBe('too_large')
     expect(await code('crypto.sha256')).toBe('invalid_params')
     expect(await client.call('codes', 'cycle', [])).toEqual(['TypeError', 'invalid_params'])
+    expect(await client.call('codes', 'list', [])).toContain('invalid_params')
     expect(await client.call('codes', 'huge', [])).toContain('too_large')
     expect(await client.call('codes', 'flood', [])).toContain('busy')
   })

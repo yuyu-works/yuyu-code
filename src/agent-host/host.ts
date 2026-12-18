@@ -68,7 +68,7 @@ import {
   type AgentToPluginHost,
   type PluginDeadline,
 } from '@shared/plugin-host'
-import { pluginText, type InstalledYuyuPlugin } from '@shared/plugins'
+import { hasPermission, pluginText, type InstalledYuyuPlugin } from '@shared/plugins'
 import { createRedactor, type Redactor } from '@shared/log/redact'
 import { toolId, type CatalogPlugin } from '@shared/settings-catalog'
 import { writeReport } from '@shared/log/report-bundle'
@@ -9176,7 +9176,7 @@ export class AgentHost {
     payload: unknown,
   ): void {
     if (!this.plugins.on(pluginId)) return
-    if (!this.plugins.permissionsOf(pluginId).includes('remote.stream')) return
+    if (!hasPermission(this.plugins.permissionsOf(pluginId), 'remote.stream')) return
     this.pluginHooks.tell(pluginId, PLUGIN_REMOTE_MESSAGE_EVENT, PLUGIN_REMOTE_MESSAGE_EVENT, {
       fromHostId,
       channel,

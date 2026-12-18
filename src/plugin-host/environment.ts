@@ -535,7 +535,10 @@ export class PluginEnvironment {
     if (json.length > this.limits.messageChars) {
       return refusal(new PluginCallError('too_large', 'The arguments are too large'))
     }
-    const args = JSON.parse(json) as unknown[]
+    const args: unknown = JSON.parse(json)
+    if (!Array.isArray(args)) {
+      return refusal(new PluginCallError('invalid_params', 'The arguments must be a list'))
+    }
     this.hostCalls++
     const answer = (ok: boolean, text: string): void => {
       this.hostCalls--

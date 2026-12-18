@@ -37,6 +37,7 @@ import {
   PLUGIN_STREAM_BUS_PROTOCOL_VERSION,
   PLUGIN_STREAM_TOKEN_BYTES,
 } from '@shared/plugin-stream-bus'
+import { hasPermission } from '@shared/plugins'
 import { REMOTE_DESKTOP_IPC_PROTOCOL_VERSION } from '@shared/remote-desktop'
 import { MARKETPLACE_PUBLISHER } from '@shared/yuyu/brand'
 import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
@@ -1327,7 +1328,7 @@ export class ClientNativePluginHost {
   hasPermission(id: NativePluginId, permission: string): boolean {
     if (!this.isEnabled(id)) return false
     const entry = this.catalog.get(id)
-    return Boolean(entry?.permissions?.includes(permission))
+    return hasPermission(entry?.permissions ?? [], permission)
   }
 
   /**

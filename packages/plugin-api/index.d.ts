@@ -939,6 +939,7 @@ export interface KettuCalls {
   /**
    * What this app is and has. An app before 0.2.2, and upstream Kettu, has no such call:
    *
+   *     // null: not told, so use only what 0.2.1 has
    *     const info = await kettu.call('yuyu.api.info').catch(() => null)
    *     if (info?.calls.includes('some.newCall')) ...
    */
@@ -982,7 +983,7 @@ export interface YuyuApiInfo {
  * - `network_error`: the address could not be reached.
  * - `restricted`: no plugin may do this, such as reach an address in a private network.
  * - `host_offline`: the other computer is not connected.
- * - `unavailable`: this computer does not have it, or not now.
+ * - `unavailable`: this or the other computer does not have it or allow it, or not now.
  * - `failed`: anything else.
  */
 export type KettuErrorCode =

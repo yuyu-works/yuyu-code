@@ -468,6 +468,18 @@ function apiRuns(script: { api: number }): boolean {
   return PLUGIN_API_VERSIONS.includes(script.api)
 }
 
+/** The plugin's status line: why its script cannot run here, or else what the script last set. */
+function statusOf(record: PluginRecord): string | null {
+  const { script } = record.contents
+  if (!script || apiRuns(script)) return record.status
+  return t(
+    script.api > Math.max(...PLUGIN_API_VERSIONS) ? 'plugins.apiTooNew' : 'plugins.apiStopped',
+    {
+      version: script.api,
+    },
+  )
+}
+
 /**
  * Whether the plugin's script may run: the plugin is on, and this app has the API version the script
  * was written for. An update of the app may drop an old one, which leaves the plugin and its data.
@@ -837,7 +849,7 @@ export class PluginsService {
           layers: [...decl.layers],
           capabilities: { ...decl.capabilities },
           state: this.memoryBackendState(record),
-          statusText: record.status,
+          statusText: statusOf(record),
         }
       })
   }
@@ -850,7 +862,7 @@ export class PluginsService {
       pluginId: record.id,
       decl: record.contents.memoryBackend,
       state: this.memoryBackendState(record),
-      statusText: record.status,
+      statusText: statusOf(record),
     }
   }
 
@@ -1881,10 +1893,7 @@ export class PluginsService {
         Object.entries(record.channelKinds).map(([channel, kinds]) => [channel, [...kinds]]),
       ),
       scriptState: runs(record) ? (this.deps.scriptState?.(record.id) ?? 'idle') : null,
-      status:
-        record.contents.script && !apiRuns(record.contents.script)
-          ? t('plugins.apiStopped', { version: record.contents.script.api })
-          : record.status,
+      status: statusOf(record),
       toolAgents: record.toolAgents === 'all' ? 'all' : [...record.toolAgents],
       secretsSet: (this.deps.secretsSet?.(record.id) ?? []).filter((key) =>
         record.contents.settings.some((item) => item.key === key && item.type === 'secret'),
