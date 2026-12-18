@@ -5636,6 +5636,8 @@
         "handoffDone": "Master key transfer completed and saved to your OS keychain.",
         "handoffFailed": "Key transfer did not complete. Retry or use your recovery code instead.",
         "noOnlinePeers": "No paired computers are online right now. Bring an existing computer online or switch to entering your recovery code.",
+        "pairHint": "Not paired yet? In Settings › Remote access, connect it under “Other computers on your account”, or choose “Add computer…”.",
+        "goPair": "Pair a computer",
         "requestFromPeer": "Request transfer",
         "waitingNewDeviceHint": "No pending key transfer requests. Keep this computer online and initiate transfer from the new device.",
         "switchToHandoff": "Use online computer transfer",

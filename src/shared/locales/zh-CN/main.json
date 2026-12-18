@@ -50,6 +50,7 @@
   },
   "dialogs": {
     "openProject": "打开项目",
+    "chooseFolder": "选择文件夹",
     "chooseRepository": "选择仓库目录",
     "chooseAgentProgram": "选择智能体程序",
     "chooseShell": "选择 Shell",

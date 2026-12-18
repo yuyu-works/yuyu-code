@@ -8,7 +8,6 @@ import com.anzhiyu.yuyucode.kit.model.MineListing
 import com.anzhiyu.yuyucode.kit.model.MineVersion
 import com.anzhiyu.yuyucode.kit.model.PublishDraft
 import com.anzhiyu.yuyucode.kit.model.VersionStatus
-import java.util.Locale
 
 // ============================================================================
 // Pure domain model & helpers for Your page, Listing page, and Publish wizard
@@ -38,18 +37,6 @@ internal sealed interface YouNeedsItem {
     ) : YouNeedsItem {
         override val key: String = "draft:${draft.id}"
     }
-}
-
-/** Suggests a valid default publisher handle from the user's Kettu account. */
-internal fun suggestDefaultHandle(account: MarketAccount?): String {
-    val raw = account?.name?.takeIf { it.isNotBlank() }
-        ?: account?.email?.substringBefore('@')
-        ?: return ""
-    return raw.lowercase(Locale.ROOT)
-        .replace(Regex("""[^a-z0-9-]+"""), "-")
-        .replace(Regex("""-{2,}"""), "-")
-        .trim('-')
-        .take(30)
 }
 
 /** Computes aggregate totals across all listings owned by the signed-in account. */

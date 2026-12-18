@@ -39,7 +39,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@\n访问码：%2$@"
+            "value": "%1$@\n访问密码：%2$@"
           }
         }
       }
@@ -10453,7 +10453,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "访问码"
+            "value": "访问密码"
           }
         }
       }
@@ -10463,7 +10463,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "访问码 %@"
+            "value": "访问密码 %@"
           }
         }
       }
@@ -13841,7 +13841,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "拿到链接和访问码的人都能打开。"
+            "value": "拿到链接和访问密码的人都能打开。"
           }
         }
       }
@@ -21781,7 +21781,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "复制访问码"
+            "value": "复制访问密码"
           }
         }
       }
@@ -72525,7 +72525,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "输错访问码的次数太多，页面暂时不再接受访问码。换一个访问码就能让大家重新进入。"
+            "value": "输错访问密码的次数太多，页面暂时不再接受访问密码。换一个访问密码就能让大家重新进入。"
           }
         }
       }
@@ -83832,7 +83832,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "需访问码"
+            "value": "需访问密码"
           }
         }
       }

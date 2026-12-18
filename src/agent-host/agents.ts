@@ -246,7 +246,7 @@ import {
   writeClaudeSetting,
   type ListedModel,
 } from './claude/user-settings'
-import { defaultMode as harnessDefaultMode, isRanked } from './started-mode'
+import { defaultMode as harnessDefaultMode, isRanked, localizeModeChoices } from './started-mode'
 import { clearCodebuddyLocalCredentials } from './codebuddy/credentials'
 import {
   parseCodebuddyUserInfo,
@@ -2628,7 +2628,10 @@ export class AgentManager {
     // stored threads remain readable without throwing Unknown agent.
     const slot = this.slots.get(agentId) ?? this.slots.get(harnessOf(agentId))
     if (!slot) return [...config]
-    const restored = this.driver(slot).restoreConfig?.(config, legacy, agentId) ?? [...config]
+    const restored = localizeModeChoices(
+      harnessOf(agentId),
+      this.driver(slot).restoreConfig?.(config, legacy, agentId) ?? config,
+    )
     if (slot.def.id === 'pi' && !piPermissionModesEnabled(this.deps.settings())) {
       const origin =
         typeof legacy === 'object' && legacy !== null && 'origin' in legacy

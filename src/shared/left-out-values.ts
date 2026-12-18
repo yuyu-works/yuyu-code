@@ -3,7 +3,7 @@
 
 import { harnessOf, isDefaultAgent, isHarnessId, type AgentId } from './agents'
 import type { BotAvatar } from './bots'
-import type { MarketServer, McpSpec, McpValue } from './marketplace'
+import { specInputs, type MarketServer, type McpSpec, type McpValue } from './marketplace'
 
 /** Stands for a key left out of a command's arguments; never written into a configuration. */
 export const LEFT_OUT = '<REDACTED>'
@@ -221,6 +221,20 @@ export function lacksSpecKey(server: Pick<MarketServer, 'spec' | 'keyLeftOut'>):
   return server.spec.type === 'http'
     ? !sanitizeUrlSecrets(server.spec.url).stripped
     : splitArgs(server.spec.args, true).some(({ value }) => value === '')
+}
+
+/**
+ * What a required input with no value on this computer asks for: such a server goes to no agent.
+ * `filled` names the inputs that have a value, undefined before they are read.
+ */
+export function unsetInput(
+  spec: McpSpec,
+  filled: readonly string[] | undefined,
+): 'key' | 'value' | null {
+  if (!filled) return null
+  const unset = specInputs(spec).filter((input) => input.required && !filled.includes(input.name))
+  if (unset.length === 0) return null
+  return unset.some((input) => input.secret) ? 'key' : 'value'
 }
 
 /** Uploaded in place of an image, which stays on the computer that has it. */

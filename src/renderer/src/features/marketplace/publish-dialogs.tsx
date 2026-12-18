@@ -25,7 +25,7 @@ import { useTranslation } from 'react-i18next'
 import type { LocalThemePublishCandidate, PublishPlan } from '@shared/agent-host'
 import type { PublishThemeCheckSummary } from '@shared/market-inspect'
 import {
-  HANDLE,
+  publisherNameProblem,
   LISTING_ABOUT_CHARS,
   LISTING_DESCRIPTION_CHARS,
   LISTING_NAME_CHARS,
@@ -62,7 +62,6 @@ import { bytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
-import { useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { publishedStore } from '@renderer/stores/market-published'
 import { openMarketplace } from '@renderer/stores/view'
@@ -716,25 +715,8 @@ function PublishFolderForm({
   const { t } = useTranslation(['marketplace', 'session', 'common'])
   const scope = useHostScope()
   const store = useStore()
-  const account = useAccountStore((s) => s.status)
-  const publishedAccount = store((s) => s.account)
   const agentName = useAgentName()
   const fieldId = useId()
-  // 当服务端未提供 suggested handle 时，自动从当前登录账号生成合规默认发布者标识。
-  const derivedHandle = (() => {
-    const raw =
-      publishedAccount?.name?.trim() ||
-      (account?.state === 'signed-in' ? account.account.name?.trim() : '') ||
-      publishedAccount?.email?.split('@')[0] ||
-      (account?.state === 'signed-in' ? account.account.email?.split('@')[0] : '') ||
-      ''
-    const clean = raw
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 32)
-    return HANDLE.test(clean) ? clean : ''
-  })()
   const [plan, setPlan] = useState<PublishPlan | null>(null)
   const [checkError, setCheckError] = useState<string | null>(null)
   const [checking, setChecking] = useState(true)
@@ -827,7 +809,6 @@ function PublishFolderForm({
           if (next.ask) {
             setVisibility(next.ask.visibility === 'private' ? 'private' : 'public')
             setNotes(next.ask.notes ?? '')
-            setHandle((h) => h || next.ask?.publisher?.suggested || derivedHandle)
           }
         },
         (error: unknown) => live && setCheckError(errorMessage(error)),
@@ -836,7 +817,7 @@ function PublishFolderForm({
     return () => {
       live = false
     }
-  }, [scope, source, localTarget, draftId, attempt, derivedHandle])
+  }, [scope, source, localTarget, draftId, attempt])
 
   const checkAgain = () => {
     setChecking(true)
@@ -885,9 +866,10 @@ function PublishFolderForm({
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (!ready || busy || !publishTargetPath) return
-    if (ask.publisher && !HANDLE.test(handle.trim())) {
+    const nameProblem = ask.publisher ? publisherNameProblem(handle.trim()) : null
+    if (nameProblem) {
       setHandleInvalid(true)
-      setFailure({ message: t('session:marketPublish.handleInvalid'), problems: [] })
+      setFailure({ message: t(`session:marketPublish.${nameProblem}`), problems: [] })
       return
     }
     setBusy(true)
@@ -1275,10 +1257,12 @@ function ProfileForm({ handle: was, onDone }: { handle: string; onDone: () => vo
   const [handle, setHandle] = useState(was)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const valid = HANDLE.test(handle.trim())
+  // A name already in use is kept as it is, whatever its shape.
+  const nameProblem = handle.trim() === was ? null : publisherNameProblem(handle.trim())
+  const valid = nameProblem === null
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!valid) return setError(t('session:marketPublish.handleInvalid'))
+    if (nameProblem) return setError(t(`session:marketPublish.${nameProblem}`))
     if (handle.trim() === was) return onDone()
     setBusy(true)
     setError(null)
@@ -1304,7 +1288,18 @@ function ProfileForm({ handle: was, onDone }: { handle: string; onDone: () => vo
         <SettingsField
           label={t('published.dialogs.profile.name')}
           htmlFor={`${id}-handle`}
-          hint={error ?? t('session:marketPublish.handleInvalid')}
+          hint={
+            error ??
+            (nameProblem === 'handleDigits' ? (
+              t('session:marketPublish.handleDigits')
+            ) : (
+              <>
+                {t('session:marketPublish.handlePublic')}
+                <br />
+                {t('session:marketPublish.handleInvalid')}
+              </>
+            ))
+          }
         >
           <span className="k-pub-handle-field">
             <span aria-hidden>@</span>

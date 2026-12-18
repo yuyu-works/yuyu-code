@@ -82,6 +82,17 @@ function responseProtocolVersion(result: unknown): number | null {
 }
 
 /**
+ * Whether an answer that claims version 2 is a v1 one: some v1 agents (such as Autohand's adapter)
+ * echo the requested version, yet describe themselves in `agentCapabilities` and speak only v1.
+ * Keep in step with `tools/harness-checks/acp.mjs`.
+ */
+function isEchoedV1(result: unknown): boolean {
+  if (typeof result !== 'object' || result === null) return false
+  const { agentCapabilities, capabilities } = result as Record<string, unknown>
+  return agentCapabilities != null && capabilities == null
+}
+
+/**
  * Wraps a live stream so the delegated SDK client can run its own standard `initialize` handshake
  * locally against the already-negotiated response without sending a second `initialize` over the
  * wire, then forwards buffered and live traffic transparently.
@@ -541,6 +552,10 @@ export class DualAcpConnection implements AgentConnection {
       result: unknown,
     ): { version: 1 | 2; result: unknown; buffered: AnyMessage[] } => {
       const version = responseProtocolVersion(result)
+      if (version === 2 && isEchoedV1(result)) {
+        // The v1 connection takes only a version 1 answer.
+        return { version: 1, result: { ...(result as object), protocolVersion: 1 }, buffered }
+      }
       if (version === 2) return { version: 2, result, buffered }
       if (version === 1) return { version: 1, result, buffered }
       throw new Error(

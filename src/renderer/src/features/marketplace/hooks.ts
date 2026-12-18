@@ -20,6 +20,7 @@ import {
   type MarketplaceUpdateSummary,
 } from '@shared/marketplace-updates'
 import { listingIdOf } from '@shared/market-community'
+import { unsetInput } from '@shared/left-out-values'
 import { isWeb } from '@renderer/lib/platform'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useNativePlugins } from './native-plugin-hooks'
@@ -363,6 +364,17 @@ export function useKeptServers(query: string): { server: MarketServer; listing: 
 function listingOf(scope: HostScope, server: MarketServer): Listing {
   const entry = server.source === 'registry' ? catalogEntry(scope, server.id) : null
   return entry ? { ...fromCatalog(entry), title: server.title } : fromKept(server)
+}
+
+/** `unsetInput` for a kept server, reading the keys again for one that arrived after them. */
+export function useUnsetInput(server: MarketServer): ReturnType<typeof unsetInput> {
+  const { useMarketplaceStore } = useHostScope()
+  const filled = useMarketplaceStore((s) => s.keys?.[server.id])
+  const unread = useMarketplaceStore((s) => s.keys !== null && !(server.id in s.keys))
+  useEffect(() => {
+    if (unread) void useMarketplaceStore.getState().loadKeys()
+  }, [unread, useMarketplaceStore])
+  return unsetInput(server.spec, filled)
 }
 
 export function useMcpState(server: MarketServer) {
