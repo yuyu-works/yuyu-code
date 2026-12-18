@@ -1302,6 +1302,8 @@ export class ProviderLibrary implements ProviderLibraryService {
         : {
             endpointsModified: false,
             presetEndpoints: preset !== null && presetListsEndpoints(preset, endpoints),
+            // The route picked before would bring its addresses back at the next start.
+            routeId: preset ? (inferPresetRoute(preset, endpoints)?.id ?? null) : null,
           }
     if (current) {
       const nextKind: ProviderKind =
