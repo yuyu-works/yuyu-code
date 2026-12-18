@@ -1,7 +1,7 @@
 // Unit tests for Bot work hold release, cut-off resume recovery, deferred undelivered worktree
 // cleanup, superseded request cleanup, and startup/on-view reconciliation (#5864).
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1001,4 +1001,106 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
     )!
     expect(cancelledReq.status).toBe('cancelled')
   })
+
+  it.each(['this version', 'an earlier version'])(
+    "carries on what the Bot asked of a routine's session after its run ended in %s",
+    async (version) => {
+      let manager = makeManager()
+      await manager.load()
+      const bot = await manager.create({
+        name: 'Ops Bot',
+        handle: 'ops',
+        agentId: 'claude-code',
+        grants: [],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+      })
+      const routine: Routine = {
+        id: 'r-000000000138',
+        name: 'Triage',
+        prompt: 'Look at the new issues',
+        agentId: 'claude-code',
+        projectPath: null,
+        botId: bot.id,
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'cron', expression: '35 9 * * *' } },
+        scope: { level: 'read', web: false },
+        timeLimitMinutes: 30,
+        keptRunSessions: 10,
+        enabled: true,
+        createdAt: clock,
+        updatedAt: clock,
+        checkedThrough: clock,
+      }
+      const run: RoutineRun = {
+        id: 'run-138',
+        routineId: routine.id,
+        trigger: 'schedule',
+        scheduledFor: clock,
+        count: 1,
+        status: 'running',
+        reason: null,
+        sessionId: 'routine-session-138',
+        startedAt: clock,
+        endedAt: null,
+        workingMs: 0,
+        stopReason: null,
+        error: null,
+        output: null,
+        usage: null,
+        changedFiles: [],
+        seen: false,
+      }
+      const sessionId = run.sessionId!
+      const stored = async () =>
+        (await manager.workOf(bot.id)).find((r) => r.sessionId === sessionId)!
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine,
+        run,
+        sessionId,
+        projectPath: '/Users/dev/bot-space',
+        scope: routine.scope,
+        agentId: routine.agentId,
+        workspace: true,
+      })
+      await manager.notifyRoutineRunEnded(bot.id, routine, {
+        ...run,
+        status: 'succeeded',
+        endedAt: ++clock,
+      })
+      expect((await stored()).status).toBe('delivered')
+
+      if (version === 'an earlier version') {
+        await manager.dispose()
+        const file = path.join(tmpDir, 'state', 'bots-requests.json')
+        const saved = await readFile(file, 'utf8')
+        expect(saved).toContain('"dedupKey":null')
+        await writeFile(file, saved.replace('"dedupKey":null', `"dedupKey":"routine:${run.id}"`))
+        manager = makeManager()
+        await manager.load()
+      }
+      await manager.rearmForRework(null, sessionId)
+      expect((await stored()).status).toBe('running')
+      await manager.dispose()
+
+      clock += 5_000
+      fake.workStates.set(sessionId, {
+        status: 'closed',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: null,
+        workPending: false,
+        interrupted: { at: clock - 1_000, reason: 'crash' },
+      })
+      manager = makeManager()
+      await manager.load()
+      const { id } = await stored()
+      await vi.waitFor(() =>
+        expect(logs.map((l) => l.message).join()).toContain(
+          `Bot work ${id} was cut off and resumed`,
+        ),
+      )
+      expect(await stored()).toMatchObject({ status: 'running', error: null })
+    },
+  )
 })
