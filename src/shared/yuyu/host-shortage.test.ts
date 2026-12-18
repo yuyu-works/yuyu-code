@@ -41,7 +41,7 @@ describe('when memory is short', () => {
 
   it('follows the pressure macOS reports, whatever seems available', () => {
     const figures = { available: 6 * GIB, total }
-    expect(memoryRoom({ state: 'fine', pressure: 1, ...figures })).toBe('room')
+    expect(memoryRoom({ state: 'plenty', pressure: 1, ...figures })).toBe('room')
     expect(memoryRoom({ state: 'tight', pressure: 1, ...figures })).toBe('room')
     expect(memoryRoom({ state: 'tight', pressure: 2, ...figures })).toBe('short')
     expect(memoryRoom({ state: 'critical', pressure: 4, ...figures })).toBe('short')

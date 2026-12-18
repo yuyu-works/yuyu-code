@@ -63,10 +63,10 @@ export function diskRoom(disk: DiskFigures | null): Room {
 }
 
 /**
- * What a row stands for: an agent, a command or server, another app, this app itself, a part of
- * the system, or a shell.
+ * What a row stands for: an agent, a command or server, another app, a simulated iPhone or other
+ * device, this app itself, a part of the system, or a shell.
  */
-export type ShortageKind = 'agent' | 'command' | 'app' | 'self' | 'system' | 'shell'
+export type ShortageKind = 'agent' | 'command' | 'app' | 'simulator' | 'self' | 'system' | 'shell'
 
 /**
  * How a row stops: at once with everything it started, only after the user confirms and then by
@@ -78,7 +78,7 @@ export interface ShortageProcess {
   /** Names the row in `host.shortage.stop`; only the host knows which processes it holds. */
   id: string
   kind: ShortageKind
-  /** An app's name, an agent's, or the command as a person would have typed it. */
+  /** An app's name, an agent's, a device's, or the command as a person would have typed it. */
   name: string
   /** Bytes, of all its processes. */
   memory: number

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Platform } from '@shared/platform'
 import type { ServingProcess } from '../agents'
-import type { ProcessControl } from '../process-tree'
+import type { ProcessControl, runTool } from '../process-tree'
 import { ShortageProcesses } from './processes'
 import type { UsageRow } from './usage'
 
@@ -40,7 +40,11 @@ const TAB = row(131, 130, '/usr/lib/firefox/firefox -contentproc', { pgid: 130 }
 /** A computer whose processes end when they are told to, unless they are stubborn. */
 function computer(
   rows: UsageRow[],
-  { platform = 'linux' as Platform, stubborn = [] as number[], run = vi.fn(async () => '') } = {},
+  {
+    platform = 'linux' as Platform,
+    stubborn = [] as number[],
+    run = vi.fn<typeof runTool>(async () => ''),
+  } = {},
 ) {
   const state = { rows, now: 0 }
   const sent: [number, NodeJS.Signals][] = []
@@ -107,6 +111,16 @@ describe('listing what uses the most', () => {
     expect(list[1]?.session?.title).toBe('Fix the build')
   })
 
+  it('keeps a row for what can be stopped at once, when other apps fill the list', async () => {
+    const apps = Array.from({ length: 8 }, (_, at) =>
+      row(200 + at, 1, `/usr/lib/app${at}/app${at}`, { memory: (4000 + at) * MB }),
+    )
+    const { processes } = computer([...ALL, ...apps])
+    const list = await processes.list({ memory: true, disk: false })
+    const names = ['app7', 'app6', 'app5', 'app4', 'app3', 'rustc main.rs']
+    expect(list.map(({ name }) => name)).toEqual(names)
+  })
+
   it('names a row the same in the next list, though its start reads a second off', async () => {
     const { state, find } = computer(ALL)
     const first = await find('firefox')
@@ -169,7 +183,7 @@ describe('stopping a row', () => {
   })
 
   it('asks a Windows app to close without force', async () => {
-    const run = vi.fn(async () => '')
+    const run = vi.fn<typeof runTool>(async () => '')
     const { processes, find, control } = computer(ALL, { platform: 'win32', run })
     const { id } = await find('firefox')
     expect(await processes.stop(id, true)).toEqual({ outcome: 'asked' })
@@ -179,6 +193,26 @@ describe('stopping a row', () => {
       expect.any(Number),
     )
     expect(control.taskkill).not.toHaveBeenCalled()
+  })
+
+  it('shuts a simulated device down by its id, under its own name', async () => {
+    const udid = 'B6F416E2-78D4-4A8F-A4E5-28BF30AC8335'
+    const folder = `/Users/me/Library/Developer/CoreSimulator/Devices/${udid}`
+    const sim = row(140, 1, `launchd_sim ${folder}/data/launchd_bootstrap.plist`)
+    const run = vi.fn<typeof runTool>(async (file) =>
+      file.endsWith('plutil') ? 'iPhone 17 Pro\n' : '',
+    )
+    const machine = computer([...ALL, sim], { platform: 'darwin', run })
+    const { id, kind } = await machine.find('iPhone 17 Pro')
+    expect(kind).toBe('simulator')
+    expect(await machine.processes.stop(id, false)).toEqual({ outcome: 'refused' })
+    await machine.processes.stop(id, true)
+    expect(run).toHaveBeenLastCalledWith(
+      '/usr/bin/xcrun',
+      ['simctl', 'shutdown', udid],
+      expect.any(Number),
+    )
+    expect(machine.sent).toEqual([])
   })
 
   it('leaves alone a process that took over the pid since', async () => {

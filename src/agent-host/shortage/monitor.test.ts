@@ -6,7 +6,7 @@ import { CALM_READ_MS, Gauge, RELIEF_MS, ShortageMonitor, type ShortageFigures }
 const GB = 1e9
 
 const figures = (free: number, pressure = 1): ShortageFigures => ({
-  memory: { state: 'fine', pressure, available: 2 * GB, total: 16 * GB },
+  memory: { state: 'plenty', pressure, available: 2 * GB, total: 16 * GB },
   disk: { name: 'Data', free: free * GB, total: 500 * GB },
 })
 

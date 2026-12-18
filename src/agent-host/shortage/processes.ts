@@ -31,6 +31,8 @@ const TERM_MS = 3_000
 const QUIT_MS = 5_000
 const POLL_MS = 200
 const QUIT_TOOL_MS = 10_000
+/** A simulated device ends its apps before it shuts down. */
+const SHUTDOWN_MS = 30_000
 
 /** The session an agent's process runs for, as a row names it. */
 export type RowSession = NonNullable<ShortageProcess['session']>
@@ -75,6 +77,8 @@ export class ShortageProcesses {
   private offered = new Map<string, ProcessId[]>()
   /** Start times as first read: `ps` gives whole seconds, which shift from one listing to the next. */
   private started = new Map<number, number>()
+  /** The simulated devices' names, by folder. */
+  private devices = new Map<string, string>()
   private writes: { at: number; byPid: Map<number, Writes> } | null = null
 
   constructor(private readonly deps: ShortageProcessesDeps) {}
@@ -126,11 +130,16 @@ export class ShortageProcesses {
         .forEach((item) => shown.add(item))
     }
     if (short.memory) {
-      for (const item of [...measured].sort((a, b) => b.memory - a.memory)) {
-        if (shown.size >= ROWS || item.memory < LEAST_MEMORY) break
-        shown.add(item)
-      }
+      const large = measured
+        .filter(({ memory }) => memory >= LEAST_MEMORY)
+        .sort((a, b) => b.memory - a.memory)
+      // What the app started stops with one click, so the largest of it has a row in any case.
+      const stopsNow = ({ group }: (typeof measured)[number]): boolean => group.stop === 'now'
+      const ours = [...shown].some(stopsNow) ? undefined : large.find(stopsNow)
+      if (ours) shown.add(ours)
+      for (const item of large) if (shown.size < ROWS) shown.add(item)
     }
+    await Promise.all([...shown].map(({ group }) => this.nameDevice(group)))
     this.forgetEnded(rows)
     this.offered = new Map()
     return [...shown]
@@ -211,12 +220,31 @@ export class ShortageProcesses {
     return !(await this.ended(survivors, TERM_MS))
   }
 
+  /** A simulated device's own name, such as "iPhone 17 Pro". */
+  private async nameDevice(group: ProcessGroup): Promise<void> {
+    const { device } = group
+    if (!device) return
+    let name = this.devices.get(device)
+    if (name === undefined) {
+      const file = path.posix.join(device, 'device.plist')
+      const args = ['-extract', 'name', 'raw', '-o', '-', file]
+      const read = (this.deps.run ?? runTool)('/usr/bin/plutil', args, QUIT_TOOL_MS)
+      name = (await read.catch(() => '')).trim()
+      if (name) this.devices.set(device, name)
+    }
+    if (name) group.name = name
+  }
+
   /** Asks another app or command to end, and never forces it; true when it still runs. */
   private async askToQuit(group: ProcessGroup, rows: readonly UsageRow[]): Promise<boolean> {
     const { platform } = this.deps
     const run = this.deps.run ?? runTool
     const roots = group.roots
-    if (group.bundle) {
+    if (group.device) {
+      // Shuts it down as its own menu does, with what is installed on it kept.
+      const udid = path.posix.basename(group.device)
+      await run('/usr/bin/xcrun', ['simctl', 'shutdown', udid], SHUTDOWN_MS)
+    } else if (group.bundle) {
       const asked = await run(
         '/usr/bin/osascript',
         [
