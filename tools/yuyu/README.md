@@ -144,28 +144,27 @@ hand, as step 2 says. `package.json` stays at 0.0.0: the version is written in a
 
 2. Sign it, on GitHub or by hand.
 
-   **On GitHub:** make a draft Release tagged `v<version>` whose text is the release notes, start the
-   Sign release workflow on `main` and approve it. It signs, notarizes and fills the draft.
+   **On GitHub:** start the Sign release workflow on `main`, with the notes as Markdown. Approve it
+   twice: first for Apple's and Android's keys, then, once what they signed is checked, for the
+   update and node keys. It fills the draft Release.
 
    ```bash
-   gh workflow run sign-release.yml --ref main -f run=<run id>
+   gh workflow run sign-release.yml --ref main -f run=<run id> -F notes=@notes.md
    ```
 
    Then put the release's folder together, in a checkout of the commit the Release run built. The
-   `signed-extras` artifact has `release.json`, the signed Android app, and the parts of `site/` that
-   are not in the draft:
+   `signed-extras` artifact has `release.json` and the parts of `site/` that are not in the draft:
 
    ```bash
    git fetch origin && git switch --detach <commit>
    pnpm install --frozen-lockfile --ignore-scripts
    out=~/yuyu-code-releases/0.1.0
    gh run download <sign run id> -n signed-extras -D "$out"
-   gh release download v0.1.0 -D "$out/release/release"
-   mkdir -p "$out/release/site/download/v0.1.0"
-   cp "$out"/release/release/* "$out/release/site/download/v0.1.0/"
+   gh run download <sign run id> -n signed-android -D "$out-android"
+   gh release download v0.1.0 -D "$out/release"
+   mkdir -p "$out/site/download/v0.1.0"
+   cp "$out"/release/* "$out/site/download/v0.1.0/"
    ```
-
-   The folder for the steps below is then `$out/release`, and the Android app is in `$out/android`.
 
    **By hand:** on that Mac, in a desktop session, check out the commit the run built, then sign
    and draft. The notes are Markdown, for the Release and for the app's update window:
@@ -197,7 +196,14 @@ hand, as step 2 says. `package.json` stays at 0.0.0: the version is written in a
    GitHub and so need it public. The commands for this and step 4 are not in this repository.
 
 `node tools/yuyu/release-rehearsal.mjs` goes through steps 2 and 5 on any Mac, with builds that do
-nothing, throwaway keys and stand-ins for GitHub and Apple.
+nothing, throwaway keys and stand-ins for GitHub and Apple. It goes through the Sign release
+workflow's jobs too, and compares what both made.
+
+In the workflow, npm packages and what was built run only where the update and node keys are not.
+`release-sign.mjs`, which has them, uses Node.js alone and signs nothing unless every file has the
+SHA-256 that the Release run or Apple's job recorded. `release-draft.mjs` writes the draft, in the
+only job that may write to GitHub, which has no keys. This keeps the keys from a package that was
+tampered with. It does not show that what such a package built is sound.
 
 ### What release.mjs checks
 

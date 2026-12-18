@@ -29,6 +29,7 @@ import {
   takeBuild,
   takeRun,
 } from '../../../tools/yuyu/release.mjs'
+import { plainFeed } from '../../../tools/yuyu/release-sign.mjs'
 import {
   makeBuild,
   makeStandIns,
@@ -190,6 +191,72 @@ describe('the update key', () => {
     expect(refuse(pem)).toContain('not the one the app has built in')
     expect(refuse(pem)).not.toContain(pem.split('\n')[1])
     expect(refuse('no key')).toBe('the update key is not a PEM private key')
+  })
+})
+
+describe('what holds the update key', () => {
+  it('loads nothing but Node.js and files of this repository', () => {
+    const seen = new Set<string>()
+    const visit = (file: string): void => {
+      if (seen.has(file)) return
+      seen.add(file)
+      const text = readFileSync(file, 'utf8')
+      expect(text, file).not.toMatch(/\bimport\((?!')|\brequire\(|createRequire/)
+      for (const [, name] of text.matchAll(/(?:^|\n)(?:import|export|\}) [^'\n]*from '([^']+)'/g)) {
+        if (name!.startsWith('.')) visit(path.resolve(path.dirname(file), name!))
+        else expect(name, file).toMatch(/^node:/)
+      }
+    }
+    for (const name of ['yuyu/release-sign', 'yuyu/release-draft', 'workflow/sign-update-files'])
+      visit(path.join(ROOT, `tools/${name}.mjs`))
+    expect([...seen].map((file) => path.basename(file))).toContain('node-key.mjs')
+  })
+
+  it('writes an update file that reads back, and refuses fields it does not know', () => {
+    const file = { url: 'a.exe', sha512: 'aGFzaA==', size: 1, blockMapSize: 2 }
+    const feed = {
+      version: VERSION,
+      files: [file],
+      path: 'a.exe',
+      sha512: file.sha512,
+      releaseDate: '2026-12-17T00:00:00.000Z',
+      releaseNotes: '# Notes: "new"\n\n- \u9c7c\u9c7c \\ #1\n',
+    }
+    expect(parse(plainFeed(feed))).toEqual(feed)
+    expect(() => plainFeed({ ...feed, script: 'x' } as typeof feed)).toThrow('also has script')
+    const odd = { ...file, size: '1\nversion: 9.9.9' as unknown as number }
+    expect(() => plainFeed({ ...feed, files: [odd] })).toThrow('not a number')
+  })
+
+  it('is given to one job of the workflow, which has no other secret and may not write', () => {
+    const text = readFileSync(path.join(ROOT, '.github/workflows/sign-release.yml'), 'utf8')
+    const { jobs, permissions } = parse(text) as {
+      permissions: object
+      jobs: Record<string, { permissions: Record<string, string>; environment?: string }>
+    }
+    expect(permissions).toEqual({})
+    const secrets = (value: unknown) =>
+      [
+        ...new Set([...JSON.stringify(value).matchAll(/secrets\.(\w+)/g)].map((one) => one[1]!)),
+      ].sort()
+    const held = Object.entries(jobs).map(([name, job]) => [name, secrets(job)] as const)
+    expect(Object.fromEntries(held.filter(([, names]) => names.length > 0))).toEqual({
+      'sign-android': ['ANDROID_KEYSTORE_P12', 'ANDROID_KEYSTORE_PASSWORD'],
+      'sign-apple': [
+        'MAC_CERTIFICATE_P12',
+        'MAC_CERTIFICATE_PASSWORD',
+        'NOTARY_APPLE_ID',
+        'NOTARY_PASSWORD',
+        'NOTARY_TEAM_ID',
+      ],
+      'sign-keys': ['NODE_KEY_PEM', 'UPDATE_KEY_PEM'],
+    })
+    for (const [name, job] of Object.entries(jobs)) {
+      expect(job.environment, name).toBe(secrets(job).length > 0 ? 'release' : undefined)
+      const writes = Object.values(job.permissions).includes('write')
+      expect(writes, name).toBe(name === 'draft')
+    }
+    expect(JSON.stringify(jobs['sign-keys'])).not.toMatch(/pnpm|npm |npx|setup-node/)
   })
 })
 
