@@ -7,6 +7,7 @@ import { deriveFleetViewModel } from '@renderer/features/updates/fleet-view-mode
 import { useUpdates } from '@renderer/features/updates/use-updates'
 import { i18n } from '@renderer/lib/i18n'
 import { useClock } from '@renderer/lib/use-now'
+import { hasUsableBoundProvider, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { useFleetSidebarSummary, type FleetSidebarState } from '@renderer/stores/fleet-updates'
 import { clearSignInDismissed, useSignInNotice } from '@renderer/stores/sign-in-notice'
@@ -90,7 +91,13 @@ export function useNotices(): Notices & { summary: NoticeSummary | null } {
   useEffect(() => {
     if (signedInAgain.length > 0) clearSignInDismissed(signedInAgain)
   }, [signedInAgain])
-  const signIn = requiredSignIn.filter((status) => !dismissedSignIn.includes(status.id))
+  const { configs, providers } = useHostModelProviders(null)
+  const signIn = requiredSignIn.filter(
+    (status) =>
+      !dismissedSignIn.includes(status.id) &&
+      // One that runs over a model provider has no use for an account of its own.
+      !hasUsableBoundProvider(status.id, configs[status.id], providers),
+  )
   const now = useClock((at) => Math.floor(at / MINUTE)) * MINUTE
   const fleet = useFleetSidebarSummary()
   const notices: Notices = {
