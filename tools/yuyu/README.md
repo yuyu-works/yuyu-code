@@ -137,7 +137,9 @@ use: Apple's and Android's in `release`, and the update and node keys in `update
 maintainer approves. One Mac keeps them too and can do the same by hand, as step 2 says.
 `package.json` stays at 0.0.0: the version is written in as the builds are made.
 
-1. Run the Release workflow on `main`, and note the run's id and commit once it has passed:
+1. Set the Android app's version in `apps/android/app/build.gradle.kts`, which the workflow checks
+   first. Then run the Release workflow on `main`, and note the run's id and commit once it has
+   passed:
 
    ```bash
    gh workflow run release.yml -f version=0.1.0
