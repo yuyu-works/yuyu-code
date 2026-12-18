@@ -202,6 +202,20 @@ export function isLinuxSystem(cgroup: string): boolean {
 const LINUX_DESKTOP =
   /^(?:systemd|dbus-.*|gnome-shell|gnome-session.*|plasmashell|kwin.*|startplasma.*|xfce4-session|cinnamon|mutter|sway|hyprland|i3|Xorg|Xwayland|pipewire.*|wireplumber|pulseaudio|dockerd|containerd.*)$/i
 
+/** What draws the desktop and opens the apps on it, also when a person restarted it by hand. */
+export const isDesktopShell = (exe: string | null): boolean =>
+  exe !== null &&
+  (LINUX_DESKTOP.test(path.posix.basename(exe)) ||
+    path.win32.basename(exe).toLowerCase() === 'explorer.exe')
+
+/** Whether a Linux computer shows a desktop, whose apps may hold unsaved work. */
+export async function hasLinuxDesktop(): Promise<boolean> {
+  const names = (folder: string): Promise<string[]> => readdir(folder).catch(() => [])
+  const runtime = process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.()}`
+  const [x11, wayland] = await Promise.all([names('/tmp/.X11-unix'), names(runtime)])
+  return x11.length > 0 || wayland.some((name) => name.startsWith('wayland-'))
+}
+
 /** Every Linux Node.js runs on counts process times in hundredths of a second. */
 const TICKS_PER_SECOND = 100
 const READS_AT_ONCE = 32
@@ -241,9 +255,7 @@ async function listLinux(): Promise<UsageRow[]> {
       written: written ? Number(written[1]) : null,
       exe,
       argv: (command ?? '').split('\0').filter(Boolean),
-      system:
-        (cgroup !== null && isLinuxSystem(cgroup)) ||
-        LINUX_DESKTOP.test(path.posix.basename(exe ?? '')),
+      system: (cgroup !== null && isLinuxSystem(cgroup)) || isDesktopShell(exe),
     }
   })
   return rows.filter((row) => row !== null)
@@ -259,7 +271,7 @@ $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $session = (Get-Process -Id $PID).SessionId
-$all = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,SessionId,PrivatePageCount,WriteTransferCount,ExecutablePath,CommandLine)
+$all = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,SessionId,Name,PrivatePageCount,WriteTransferCount,ExecutablePath,CommandLine)
 $owners = @{}; $labels = @{}
 $all | Where-Object { $_.SessionId -eq $session } | Sort-Object PrivatePageCount -Descending | Select-Object -First ${WINDOWS_OWNERS} | ForEach-Object {
   $sid = (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid
@@ -268,7 +280,7 @@ $all | Where-Object { $_.SessionId -eq $session } | Sort-Object PrivatePageCount
 }
 $all | ForEach-Object {
   $start = if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }
-  $fields = $_.ProcessId, $_.ParentProcessId, $start, $owners[$_.ProcessId], $_.PrivatePageCount, $_.WriteTransferCount, $_.ExecutablePath, $labels[$_.ProcessId], $_.CommandLine
+  $fields = $_.ProcessId, $_.ParentProcessId, $start, $owners[$_.ProcessId], $_.PrivatePageCount, $_.WriteTransferCount, $_.ExecutablePath, $labels[$_.ProcessId], $_.Name, $_.CommandLine
   ($fields | ForEach-Object { "$_" -replace '[\\r\\n\\t]+', ' ' }) -join "\`t"
 }`
 
@@ -284,10 +296,11 @@ export function parseWindowsUsage(text: string, systemRoot: string): UsageRow[] 
   const root = `${path.win32.resolve(systemRoot).toLowerCase()}\\`
   return text.split(/\r?\n/).flatMap((line): UsageRow[] => {
     const fields = line.split('\t')
-    if (fields.length < 9) return []
-    const [pid, ppid, start, owner, memory, written, exe, label, ...command] = fields
+    if (fields.length < 10) return []
+    const [pid, ppid, start, owner, memory, written, exe, label, name, ...command] = fields
     if (!/^\d+$/.test(pid!) || !/^\d+$/.test(ppid!)) return []
     const fileTime = Number(start)
+    const argv = windowsArgv(command.join(' '))
     return [
       {
         pid: Number(pid),
@@ -298,10 +311,10 @@ export function parseWindowsUsage(text: string, systemRoot: string): UsageRow[] 
         memory: Number(memory) || 0,
         written: written ? Number(written) : null,
         exe: exe || null,
-        argv: windowsArgv(command.join(' ')),
+        argv: argv.length > 0 || !name ? argv : [name],
         // Windows hides the path of a protected process, so one without a path is the system's.
         system: !exe || path.win32.normalize(exe).toLowerCase().startsWith(root),
-        ...(label ? { label } : {}),
+        ...(label?.trim() ? { label: label.trim() } : {}),
       },
     ]
   })

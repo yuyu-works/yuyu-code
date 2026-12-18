@@ -9,7 +9,7 @@ import type { ShortageKind, ShortageStop } from '@shared/yuyu/host-shortage'
 import { commandTitle, typedTitle } from '../../terminal-host/command-title'
 import { START_SLACK_MS, isProcess } from '../process-tree'
 import type { ServingProcess } from '../agents'
-import type { UsageRow } from './usage'
+import { isDesktopShell, type UsageRow } from './usage'
 
 export interface GroupContext {
   platform: Platform
@@ -19,6 +19,8 @@ export interface GroupContext {
   parent: number
   appName: string
   agents: readonly ServingProcess[]
+  /** Linux: it shows a desktop, so a program may be an app with unsaved work. */
+  desktop?: boolean
 }
 
 export interface ProcessGroup {
@@ -44,10 +46,10 @@ export interface ProcessGroup {
   agent?: ServingProcess
 }
 
-const SHELLS = /^(?:sh|bash|zsh|dash|ash|ksh|csh|tcsh|fish|nu|elvish|xonsh|pwsh|powershell|cmd)$/
+const SHELLS = /^(?:sh|bash|zsh|dash|ash|ksh|csh|tcsh|fish|nu|elvish|pwsh|powershell|cmd)$/
 /** Programs that hold a person's shells: ending one ends everything in them. */
 const SHELL_HOLDERS =
-  /^(?:tmux(?:: server)?|screen|zellij|dtach|abduco|shpool|sshd(?:-session)?|login|mosh-server)$/i
+  /^(?:tmux(?:: server)?|screen|zellij|dtach|abduco|shpool|sshd(?:-session)?|login|mosh-server|openconsole)$/i
 /** Programs that run many unrelated things, so two of them are two rows. */
 const RUNTIMES =
   /^(?:node|nodejs|bun|deno|python[\d.]*|ruby[\d.]*|perl[\d.]*|php[\d.]*|java|dotnet|electron)$/i
@@ -159,6 +161,16 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
   const shell = (row: UsageRow): ProcessGroup =>
     start(`shell:${row.pid}`, () => ({ kind: 'shell', name: nameOf(row), stop: null }))
 
+  /** Whether a person's shell runs somewhere below it. */
+  const opensShells = (row: UsageRow, seen = new Set<number>()): boolean => {
+    if (seen.has(row.pid)) return false
+    seen.add(row.pid)
+    return (children.get(row.pid) ?? []).some(
+      (child) =>
+        parentOf(child) === row && (shellUse(child.argv) === 'prompt' || opensShells(child, seen)),
+    )
+  }
+
   // Windows can only force a program without a window, so one the app did not start stays.
   const elsewhere: ShortageStop = platform === 'win32' ? null : 'confirm'
 
@@ -189,7 +201,7 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
         device,
       }))
     }
-    if (row.system) {
+    if (row.system || row.pid === 1) {
       return start(`system:${nameOf(row)}`, () => ({
         kind: 'system',
         name: nameOf(row),
@@ -205,8 +217,17 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
       }))
     }
     const program = programOf(row.exe ?? row.argv[0])
-    if (platform === 'darwin' || RUNTIMES.test(program) || shellUse(row.argv) !== null) {
-      return command(row, false)
+    const desktop = platform === 'linux' && context.desktop
+    if (
+      platform === 'darwin' ||
+      (platform === 'linux' && !desktop) ||
+      RUNTIMES.test(program) ||
+      shellUse(row.argv) !== null
+    ) {
+      const group = command(row, false)
+      // Several apps may share one Electron, so each is a row, but they are apps all the same.
+      if (desktop && /^electron$/i.test(program)) group.stop = null
+      return group
     }
     return start(`app:${row.exe ?? program}`, () => ({
       kind: 'app',
@@ -240,9 +261,12 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
     }
     if (row.pid === context.self || row.pid === appRoot) return selfGroup()
     const above = place(parent)
-    if (isDaemon(row) && above?.kind !== 'self') {
+    if (isDaemon(row)) {
+      if (above?.kind === 'self') return above
       return start(`copy:${row.pid}`, () => ({ kind: 'self', name: context.appName, stop: null }))
     }
+    // Every app opened since it started may be below it.
+    if (row.system && isDesktopShell(row.exe)) return root(row)
     if (holdsShells(row)) return shell(row)
     if (shellUse(row.argv) === 'prompt') {
       const group = shell(row)
@@ -254,7 +278,7 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
       return platform === 'darwin' && bundleOf(row.exe) !== null ? root(row) : command(row, false)
     }
     if (parent && shellUse(parent.argv) === 'prompt') {
-      // An app opened from a terminal is still asked to quit, since it may hold unsaved work.
+      // macOS tells an app from a command, and asks the app to quit, since it may hold unsaved work.
       const opened = platform === 'darwin' && bundleOf(row.exe) !== null
       return opened ? root(row) : command(row, ours(above))
     }
@@ -266,7 +290,8 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
       !above ||
       above.kind === 'shell' ||
       (above.kind === 'system' && !row.system) ||
-      parent?.own === false
+      parent?.own === false ||
+      parent?.pid === 1
     if (!starts) {
       if (parent && above.services.has(parent.pid)) above.services.add(row.pid)
       return above
@@ -284,7 +309,7 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
         owner.services.add(row.pid)
         return owner
       }
-      if (bundle === null) return command(row, owner.key === 'self')
+      if (bundle === null) return command(row, owner.key === 'self' && !opensShells(row))
     }
     return root(row)
   }
@@ -315,7 +340,13 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
       for (let at = parentOf(row); at && !seen.has(at.pid); at = parentOf(at)) {
         seen.add(at.pid)
         const holder = placed.get(at.pid)
-        if (holder?.kind === 'app') holder.terminals = true
+        if (holder?.kind !== 'app' && holder?.kind !== 'command') continue
+        holder.terminals = true
+        if (holder.kind === 'app' || !holder.stop) continue
+        // One that runs on its own, as tmux does, may be attached to from anywhere.
+        const above = holder.roots.map((from) => placed.get(parentOf(from)?.pid ?? 0))
+        const alone = above.every((from) => !from || from.kind === 'system')
+        holder.stop = alone ? null : elsewhere
       }
     }
   }

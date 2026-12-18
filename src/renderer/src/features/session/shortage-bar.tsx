@@ -240,9 +240,10 @@ function ShortageRow({
   if (state === 'confirming') {
     const ask =
       process.kind === 'app' ? t('shortage.quitAsk', { name }) : t('shortage.stopAsk', { name })
-    const note =
-      process.kind === 'app'
-        ? t(process.terminals ? 'shortage.quitTerminals' : 'shortage.quitNote')
+    const note = process.terminals
+      ? t('shortage.quitTerminals')
+      : process.kind === 'app'
+        ? t('shortage.quitNote')
         : process.kind === 'simulator'
           ? t('shortage.simulatorNote')
           : t('shortage.stopNote')

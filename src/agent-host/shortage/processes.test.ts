@@ -85,6 +85,7 @@ function computer(
     self: HOST.pid,
     parent: MAIN.pid,
     usage: async () => state.rows,
+    desktop: async () => true,
     run,
     now: () => state.now,
   })
