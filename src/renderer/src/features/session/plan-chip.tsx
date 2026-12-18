@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -355,7 +355,7 @@ function Chip({
 
   const triggerBody = (
     <>
-      <PlanRing items={items} />
+      <PlanRing items={items} tone={tone} />
       {text && (
         // The step's text hides once the bar enters compact tiers, leaving the ring and count.
         <span className="ks-chip__text ks-plan-chip__text">
@@ -576,8 +576,20 @@ export function PlanPopoverBody({
     }
   })
 
+  // yuyu: a long list opens with the current step in view.
+  const body = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!open) return
+    const trail = body.current?.querySelector('.ks-plan-trail')
+    const current = trail?.querySelector('.ui-atrc__step:not([data-state="done"])')
+    if (!trail || !current) return
+    const box = trail.getBoundingClientRect()
+    const row = current.getBoundingClientRect()
+    trail.scrollTop += row.top - box.top - trail.clientHeight / 2
+  }, [open])
+
   return (
-    <div data-testid="plan-popover-body">
+    <div ref={body} data-testid="plan-popover-body">
       <AgentTrail
         steps={steps}
         title={t('planChip.title')}
@@ -604,12 +616,25 @@ export function PlanPopoverBody({
   )
 }
 
-/** A segment per step, clockwise from the top; past twelve steps they join into one ring. */
-export function PlanRing({ items }: { items: PlanItem[] }) {
+/**
+ * A segment per step, clockwise from the top; past twelve steps they join into one ring.
+ * yuyu: it has the marks of the list: a dot while a step is under way, a check once all are done.
+ */
+export function PlanRing({ items, tone }: { items: PlanItem[]; tone: Tone }) {
   const count = items.length
   const gap = count > 12 ? 0 : 0.18
+  const ring = { 'aria-hidden': true, viewBox: '0 0 16 16', width: 14, height: 14 } as const
+  if (items.every((item) => item.status === 'completed')) {
+    return (
+      <svg {...ring} className="ks-plan-ring">
+        <circle cx="8" cy="8" r="8" className="ks-plan-ring__done" />
+        <path d="M5 8.3L7 10.2L11 6" className="ks-plan-ring__check" />
+      </svg>
+    )
+  }
   return (
-    <svg aria-hidden viewBox="0 0 16 16" width="14" height="14" className="ks-plan-ring">
+    <svg {...ring} className="ks-plan-ring" data-tone={tone}>
+      {tone !== 'ended' && <circle cx="8" cy="8" r="2.6" className="ks-plan-ring__dot" />}
       {items.map((item, i) => {
         if (count === 1) {
           return <circle key={i} cx="8" cy="8" r="6" data-status={item.status} />
