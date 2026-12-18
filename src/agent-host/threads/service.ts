@@ -237,6 +237,8 @@ function runPlain(
       return db.outline(request.sessionId)
     case 'usages':
       return db.usages(request.sessionIds)
+    case 'billedTurns':
+      return db.billedTurns(request.after)
     case 'search':
       if (!reads)
         throw new ThreadDbError('The search index is not open', 'unavailable', undefined, {

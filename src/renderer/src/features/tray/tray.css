@@ -464,6 +464,10 @@ html[data-theme='dark'] {
   letter-spacing: -0.03em;
   color: var(--tray-ink);
 }
+.tray-usage-big[data-several] {
+  font-size: calc(17px * var(--type-scale-display));
+  line-height: 1.2;
+}
 .tray-usage-sub {
   margin-top: 5px;
   display: flex;
@@ -502,6 +506,10 @@ html[data-theme='dark'] {
   line-height: 1.06;
   color: var(--tray-ink);
   margin-top: 4px;
+}
+.tray-usage-2x2-val[data-several] {
+  font-size: calc(15px * var(--type-scale-display));
+  line-height: 1.2;
 }
 .tray-usage-2x2-sub {
   font-size: calc(10.5px * var(--type-scale-caption));

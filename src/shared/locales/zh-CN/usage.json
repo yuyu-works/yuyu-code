@@ -17,6 +17,7 @@
     "syncFailed": "同步失败",
     "agents": "智能体",
     "metric": "统计指标",
+    "currency": "货币",
     "range": "时间范围",
     "ranges": {
       "1": "今天",
@@ -79,6 +80,12 @@
     "vsYesterday": "比昨天同一时间 <b>{{change}}</b>",
     "vsBefore_other": "比之前 {{count}} 天 <b>{{change}}</b>",
     "yesterdayUntil": "昨天截至 {{time}}",
+    "changesYesterday": "涨跌是比昨天同一时间",
+    "changesBefore_other": "涨跌是比之前 {{count}} 天",
+    "newCost": "新增",
+    "moreCosts": "另有 <n>{{costs}}</n>",
+    "showCurrency": "下面的图看{{currency}}",
+    "savedMore_other": "{{cost}} 和另外 {{count}} 种",
     "tokensPer": {
       "hour_other": "每小时 <b>{{value}}</b> · 用了 {{active}}/{{count}} 小时",
       "day_other": "每天 <b>{{value}}</b> · 用了 {{active}}/{{count}} 天"
@@ -277,6 +284,7 @@
     "fromCache": "<b>{{share}}</b> 来自缓存",
     "tokens": "<b>{{tokens}}</b> token",
     "atPrices": "按 API 价格 <b>{{cost}}</b>",
+    "costsMore_other": "{{cost}} 等 {{count}} 种",
     "andMore_other": "还有 {{count}} 个",
     "expandAll": "展开全部 {{count}} 项",
     "collapseTop": "收起至前 {{count}} 项",
@@ -450,6 +458,7 @@
   },
   "foot": {
     "prices": "费用按 {{date}} 的 API 价格估算",
+    "pricesOwn": "费用按 {{date}} 的 API 价格估算，自己填了单价的模型按你填的算",
     "unpriced": "{{tokens}} token 没有价格，未计入",
     "logs": "{{agents}} 按自己的日志统计",
     "kettu": "{{agents}} 按 Kettu 的记录统计",

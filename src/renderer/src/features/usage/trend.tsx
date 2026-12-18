@@ -4,7 +4,7 @@ import { Trans } from '@renderer/components/trans'
 import { sortAgentIds, type AgentId } from '@shared/thread'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { useClock } from '@renderer/lib/use-now'
-import { tokens, usd } from '@renderer/lib/format'
+import { cost, tokens } from '@renderer/lib/format'
 import { ChartTip, TipRow } from './chart'
 import {
   activeAverage,
@@ -12,6 +12,7 @@ import {
   seriesOf,
   shownSeries,
   type MetricKind,
+  type ShownCurrency,
   type TrendBar,
   type TrendUnit,
 } from './model'
@@ -48,6 +49,8 @@ const TITLE = {
 } as const satisfies Record<MetricKind, Record<TrendUnit, string>>
 
 const PAD_LEFT = 40
+/** About a figure's width in the axis's amounts, which take more room as they grow. */
+const FIGURE_WIDTH = 6.2
 const PAD_TOP = 22
 const PAD_BOTTOM = 20
 /** The least room between two of the axis's dates. */
@@ -67,6 +70,7 @@ export function TrendCard({
   begun,
   zoned,
   kind,
+  currency,
   hourAverage,
   tokensUsed,
   today,
@@ -81,6 +85,7 @@ export function TrendCard({
   begun: number | null
   zoned: boolean
   kind: MetricKind
+  currency: ShownCurrency
   /** For today, each local hour's daily average over the last 30 days. */
   hourAverage: readonly number[] | null
   tokensUsed: boolean
@@ -94,8 +99,9 @@ export function TrendCard({
   const { t } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
   const color = useAgentColor()
-  const text = useMetricText(kind)
-  const format = kind === 'cost' ? usd : (value: number) => tokens(value, tokenUnit)
+  const text = useMetricText(kind, currency.code)
+  const format = (value: number) =>
+    kind === 'cost' ? cost(value, currency.code) : tokens(value, tokenUnit)
   const labels = usePeriodText(unit, bars, zoned)
   const [plot, size] = useSize<HTMLDivElement>()
   const series = useMemo(
@@ -149,16 +155,20 @@ export function TrendCard({
   // The scale holds every agent's part and the averages, so hiding one moves nothing else.
   const width = size.width
   const height = size.height
-  const plotW = Math.max(0, width - PAD_LEFT)
   const plotH = Math.max(0, height - PAD_TOP - PAD_BOTTOM)
   const top = Math.max(...bars.map((bar) => bar.total), ...(hourAverage ?? []), average ?? 0, 0)
   const step = niceStep(top / 2)
   const yMax = top > 0 ? Math.ceil(top / step) * step : 1
+  const ticks: number[] = []
+  for (let value = 0; value <= yMax + step / 1000; value += step) ticks.push(value)
+  const longest = Math.max(...ticks.map((value) => format(value).length))
+  const left = Math.max(PAD_LEFT, Math.round(longest * FIGURE_WIDTH) - 2)
+  const plotW = Math.max(0, width - left)
   const y = (value: number) => PAD_TOP + plotH - (value / yMax) * plotH
   const n = bars.length
   const slot = n > 0 ? plotW / n : 0
   const barW = Math.max(1, Math.min(22, slot * (unit === 'hour' ? 0.64 : 0.7)))
-  const xOf = (i: number) => PAD_LEFT + slot * i
+  const xOf = (i: number) => left + slot * i
 
   const stackTop = (bar: TrendBar) => shown.reduce((sum, id) => sum + (bar.byAgent[id] ?? 0), 0)
   const point = (index: number, target: SVGSVGElement | null) => {
@@ -171,7 +181,7 @@ export function TrendCard({
   const svgOf = () => plot.current?.querySelector('svg') ?? null
   const onPointer = (event: PointerEvent<SVGSVGElement>) => {
     const box = event.currentTarget.getBoundingClientRect()
-    const index = Math.floor((event.clientX - box.left - PAD_LEFT) / slot)
+    const index = Math.floor((event.clientX - box.left - left) / slot)
     if (index < 0 || index >= n) {
       setChosen(null)
       return setTip(null)
@@ -196,8 +206,6 @@ export function TrendCard({
     point(Math.min(n - 1, Math.max(0, next)), svgOf())
   }
 
-  const ticks: number[] = []
-  for (let value = 0; value <= yMax + step / 1000; value += step) ticks.push(value)
   const axis = axisLabels(unit, bars, labels.short, slot, today, firstDay)
   const nowIndex = begun === null ? -1 : bars.findIndex((bar) => bar.from <= now && now < bar.to)
   const nowX =
@@ -206,7 +214,7 @@ export function TrendCard({
       : xOf(nowIndex) +
         slot * ((now - bars[nowIndex]!.from) / (bars[nowIndex]!.to - bars[nowIndex]!.from))
   const peak = busiest && !later(busiest) ? bars.indexOf(busiest) : -1
-  const title = t(TITLE[kind][unit])
+  const title = [t(TITLE[kind][unit]), kind === 'cost' && currency.name].filter(Boolean).join(' · ')
   const chosenBar = chosen === null ? null : bars[chosen]
 
   return (
@@ -308,14 +316,14 @@ export function TrendCard({
                 <g key={value}>
                   <line
                     className={value === 0 ? 'k-u-plot__base' : 'k-u-plot__grid'}
-                    x1={PAD_LEFT}
+                    x1={left}
                     x2={width}
                     y1={y(value)}
                     y2={y(value)}
                   />
                   <text
                     className="k-u-plot__label"
-                    x={PAD_LEFT - 8}
+                    x={left - 8}
                     y={y(value) + 3.5}
                     textAnchor="end"
                   >
@@ -377,7 +385,7 @@ export function TrendCard({
                   <line
                     className="k-u-plot__avg"
                     data-dashed=""
-                    x1={PAD_LEFT}
+                    x1={left}
                     x2={width}
                     y1={y(average)}
                     y2={y(average)}

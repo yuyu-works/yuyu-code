@@ -21,6 +21,7 @@ import { WORKFLOW_SOURCES } from '@shared/workflow'
 import { contentHash, contentPath } from '../artifacts/content'
 import { schemaAt, SCHEMA_VERSION, ThreadDb, ThreadDbError } from './db'
 import {
+  BILLED_THREADS,
   changesStored,
   EMPTY_SESSION,
   INLINE_MEDIA_LIMIT,
@@ -2777,6 +2778,47 @@ describe("the thread database's token counts", () => {
     db.close()
   })
 
+  it("reads the turns billed at a provider's price a page of threads at a time", () => {
+    const db = open()
+    const usage = {
+      models: [],
+      costUsd: null,
+      otherCosts: [{ currency: 'CNY', amount: 2 }],
+      custom: true as const,
+    }
+    const end = (id: string, extra: object): ThreadEntry => ({
+      kind: 'turn_end',
+      id,
+      stopReason: 'end_turn',
+      durationMs: 1,
+      ...extra,
+    })
+    const ids = Array.from(
+      { length: BILLED_THREADS + 1 },
+      (_, i) => `t${String(i).padStart(4, '0')}`,
+    )
+    for (const id of ids) {
+      db.write(id, {
+        head,
+        entries: [
+          { pos: 0, entry: user('u') },
+          { pos: 1, entry: end('listed', { usage: { models: [], costUsd: 1 } }) },
+          { pos: 2, entry: end('billed', { usage }) },
+          { pos: 3, entry: end('plain', {}) },
+        ],
+      })
+    }
+    const first = db.billedTurns(null)
+    expect(first.next).toBe(ids[BILLED_THREADS - 1])
+    expect(first.turns[0]).toEqual({ sessionId: ids[0], entryId: 'billed', usage })
+    const rest = db.billedTurns(first.next)
+    expect(rest.next).toBeNull()
+    expect([...first.turns, ...rest.turns].map((turn) => turn.sessionId)).toEqual(ids)
+    db.close()
+    // Answering with none would end the upkeep that waits for them.
+    expect(() => db.billedTurns(null)).toThrow()
+  })
+
   it('在 session.usage.cost 缺失时按有效时间线各轮 turn_end.usage.costUsd 兜底估算，并妥善处理实报优先与无定价边界', () => {
     const db = open()
     const makeTurnEnd = (id: string, costUsd: number | null, partialCost?: true): ThreadEntry => ({
@@ -3952,6 +3994,7 @@ describe('entries_by_kind query plans', () => {
       'linkingReplies',
       'lastReply',
       'turnUsageCosts',
+      'billedTurns',
       'largeToolEntries',
       'uncompressedEntries',
     ] as const

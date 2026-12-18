@@ -38,6 +38,7 @@ import {
   type Money,
   resolveSessionUsageCost,
   type TurnCostSample,
+  type TurnUsage,
 } from '@shared/turn-usage'
 import { titleWithoutAhead } from '../session-updates'
 import { digestEntry } from './digest'
@@ -64,6 +65,8 @@ import { taskRecordOf, type TaskCall, type TaskCalls } from '../workflow/model'
 import type { AutoFixCall, AutoFixCalls } from '../autofix/calls'
 import { sideChatBlobs } from './side-chat'
 import {
+  BILLED_THREADS,
+  type BilledTurns,
   storedBlobs,
   EMPTY_SESSION,
   INLINE_MEDIA_LIMIT,
@@ -954,6 +957,13 @@ function prepareAll(db: DatabaseSync) {
       FROM entries INDEXED BY entries_by_kind
       WHERE session_id = ? AND kind = 'turn_end'
         AND json_type(json, '$.usage') = 'object'`),
+    threadsAfter: sql(
+      'SELECT session_id FROM threads WHERE session_id > ? ORDER BY session_id LIMIT ?',
+    ),
+    billedTurns: sql(`
+      SELECT entry_id, json_extract(json, '$.usage') AS usage
+      FROM entries INDEXED BY entries_by_kind
+      WHERE session_id = ? AND kind = 'turn_end' AND json_extract(json, '$.usage.custom') = 1`),
     titles: sql('SELECT pos, title FROM outline_titles WHERE session_id = ?'),
     userAt: sql("SELECT 1 FROM entries WHERE session_id = ? AND pos = ? AND kind = 'user'"),
     putTitle: sql(`
@@ -1847,6 +1857,26 @@ export class ThreadDb {
       }
       return out
     }, {})
+  }
+
+  /**
+   * The turns billed at a provider's own price, of the threads whose session id follows `after`;
+   * it fails rather than answer with none while the database is not open.
+   */
+  billedTurns(after: string | null): BilledTurns {
+    return this.must((sql) => {
+      const sessions = sql.threadsAfter
+        .all(after ?? '', BILLED_THREADS)
+        .map((row) => String(row.session_id))
+      const turns = sessions.flatMap((sessionId) =>
+        sql.billedTurns.all(sessionId).map((row) => ({
+          sessionId,
+          entryId: String(row.entry_id),
+          usage: JSON.parse(String(row.usage)) as TurnUsage,
+        })),
+      )
+      return { turns, next: sessions.length < BILLED_THREADS ? null : sessions.at(-1)! }
+    })
   }
 
   /** The session's user messages with their titles, oldest first; null without a stored thread. */

@@ -2,8 +2,9 @@
 // message) or per turn and model (Kettu's record), and a cursor per log file read.
 
 import type { Platform } from '@shared/platform'
+import type { ModelPrice as ProviderPrice } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
-import type { UsageSource } from '@shared/usage'
+import { DOLLARS, type UsageSource } from '@shared/usage'
 import prices from './prices.json'
 
 export type { UsageSource }
@@ -32,8 +33,34 @@ export interface UsageRow {
   cacheWrite1h: number
   /** 1 on one row of each of Kettu's turns, else 0. */
   turn: number
-  /** Confirmed USD cost reported by the agent's own log; null or omitted to estimate from PRICES. */
+  /**
+   * The confirmed cost, as a provider's own price or the agent's log gives it; null or omitted to
+   * estimate it in dollars from PRICES.
+   */
   cost?: number | null
+  /** The currency of `cost`; dollars when omitted. */
+  currency?: string
+  /** What the cache reads saved at a provider's own price, in `currency`; null when unknown. */
+  saved?: number | null
+  /** On a row of Kettu's own, what the turn's requests in the agent's log are billed at too. */
+  billing?: TurnBilling
+}
+
+/** A provider's own price for a model over one turn, which ends at its row's `at`. */
+export interface TurnBilling {
+  from: number
+  price: ProviderPrice
+}
+
+/** A row's cost as a thread's `turn_end` stored it, for the row Kettu recorded without it. */
+export interface StoredCost {
+  key: string
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  currency: string
+  cost: number
 }
 
 /** How far a log file, or a reader's database, has been read. */
@@ -182,4 +209,28 @@ export function estimateRowCost(
   return Number.isFinite(cost) && cost >= 0
     ? { costUsd: cost, fromPriceList: true }
     : { costUsd: null, fromPriceList: false }
+}
+
+/** A currency as the sums are kept by it, whatever case a provider's price wrote it in. */
+export const currencyCode = (currency: string): string => currency.trim().toUpperCase() || DOLLARS
+
+/**
+ * What a row costs at a provider's own price, and what its cache reads saved there; unpriced cache
+ * tokens count as input.
+ */
+export function providerBill(
+  row: Pick<UsageRow, 'input' | 'output' | 'reasoning' | 'cacheRead' | 'cacheWrite'>,
+  price: ProviderPrice,
+): { cost: number; currency: string; saved: number } {
+  const cacheRead = price.cacheRead ?? price.input
+  const cost =
+    row.input * price.input +
+    (row.output + (row.reasoning ?? 0)) * price.output +
+    row.cacheRead * cacheRead +
+    row.cacheWrite * (price.cacheWrite ?? price.input)
+  return {
+    cost: cost / 1_000_000,
+    currency: currencyCode(price.currency),
+    saved: (row.cacheRead * (price.input - cacheRead)) / 1_000_000,
+  }
 }
