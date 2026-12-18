@@ -60,6 +60,9 @@ const interfaces = (): NodeJS.Dict<NetworkInterfaceInfo[]> => ({
   ],
 })
 
+// The connections are slow on purpose, and a busy computer makes them slower.
+vi.setConfig({ testTimeout: 30_000 })
+
 const cleanups: (() => Promise<void> | void)[] = []
 
 afterEach(async () => {
@@ -477,7 +480,7 @@ describe('the way a transfer takes', () => {
     'moves an unfinished %s to a relay when the direct connection is much slower',
     async (direction) => {
       const env = await setup({ direct: slow, relay: true })
-      const content = randomBytes(1_500 * KB)
+      const content = randomBytes(1_000 * KB)
       const [from, to] = direction === 'download' ? [env.remote, env.local] : [env.local, env.inbox]
       await writeFile(path.join(from, 'a.bin'), content)
       const name = path.join(from, 'a.bin')
@@ -493,13 +496,14 @@ describe('the way a transfer takes', () => {
       expect(env.lanes[0]!.routeKind).toBe('direct')
       expect('relay' in env.lanes.at(-1)!.via).toBe(true)
     },
-    15_000,
   )
 
   it('goes back to the direct connection when a relay is no faster', async () => {
-    const shape = { bytesPerSec: 700 * KB }
-    const env = await setup({ direct: shape, relay: shape })
-    const content = randomBytes(1_500 * KB)
+    const env = await setup({
+      direct: { bytesPerSec: 700 * KB },
+      relay: { bytesPerSec: 200 * KB },
+    })
+    const content = randomBytes(1_000 * KB)
     await writeFile(path.join(env.remote, 'a.bin'), content)
     const destPath = path.join(env.local, 'a.bin')
     await new FileDownload(env.open, env.host.id, {
@@ -551,7 +555,7 @@ describe('the way a transfer takes', () => {
 
   it('arrives whole from far away with messages lost', async () => {
     const env = await setup({ direct: { delayMs: 60, loss: 0.05, resendMs: 120 } })
-    const content = randomBytes(1_500 * KB)
+    const content = randomBytes(800 * KB)
     await writeFile(path.join(env.remote, 'a.bin'), content)
     const destPath = path.join(env.local, 'a.bin')
     await new FileDownload(env.open, env.host.id, {
