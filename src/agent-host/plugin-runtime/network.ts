@@ -41,7 +41,16 @@ export const FETCH_MAX_TIMEOUT_MS = 60_000
 const DOWNLOAD_ERROR_BODY_BYTES = 4096
 const MAX_HEADERS = 50
 // 允许常规 REST 方法以及 WebDAV 目录与属性查询方法（MKCOL / PROPFIND）。
-const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'MKCOL', 'PROPFIND'] as const
+export const METHODS = [
+  'GET',
+  'HEAD',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'MKCOL',
+  'PROPFIND',
+] as const
 const HEADER_NAME = /^[A-Za-z0-9-]{1,100}$/
 // The connection's own fields, which the transport sets.
 const FORBIDDEN_HEADERS = new Set([
