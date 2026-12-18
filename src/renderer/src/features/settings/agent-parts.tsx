@@ -225,6 +225,7 @@ export function SignInNotice({
   page,
   remote,
   credentialsCleared = false,
+  optional = false,
   onTerminal,
   onAgyLogin,
   onAuthenticate,
@@ -239,6 +240,8 @@ export function SignInNotice({
   remote: boolean
   /** True after the user cleared local expired credentials and is picking a sign-in method. */
   credentialsCleared?: boolean
+  /** yuyu: a model API already runs the agent, so signing in only adds its own account. */
+  optional?: boolean
   onTerminal?: (command: string) => void
   /** Opens Kettu's in-app Google OAuth login dialog for Google Antigravity. */
   onAgyLogin?: () => void
@@ -247,7 +250,7 @@ export function SignInNotice({
   onClearCredentials?: () => void
   onCancel: () => void
 }) {
-  const { t } = useTranslation(['settings', 'session', 'common'])
+  const { t } = useTranslation(['settings', 'session', 'common', 'yuyu'])
   if (status.harnessId === 'antigravity' && onAgyLogin) {
     const isolated = status.isolation?.mode === 'file'
     const unsupported = !status.isDefault && status.isolation && !status.isolation.supported
@@ -323,13 +326,15 @@ export function SignInNotice({
   const showClear = recovery.canClearCredentials && Boolean(onClearCredentials)
   return (
     <Notice
-      variant="warning"
+      variant={optional && !recovery.credentialExpired ? 'info' : 'warning'}
       title={t(
         recovery.credentialExpired
           ? 'session:signIn.expiredTitle'
-          : modelProviders
-            ? 'agents.addProviderTitle'
-            : 'agents.signInTitle',
+          : optional
+            ? 'yuyu:providers.signInOptional'
+            : modelProviders
+              ? 'agents.addProviderTitle'
+              : 'agents.signInTitle',
         {
           name: status.name,
           agent: status.name,

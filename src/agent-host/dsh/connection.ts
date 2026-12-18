@@ -12,6 +12,7 @@ import path from 'node:path'
 import { carriedEffort } from '@shared/effort'
 import type { ConfigOption, QuestionAnswer, StopReason, TokenTotals } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import { isDeepSeekThinkingModel } from '@shared/yuyu/model-contexts'
 import {
   AgentRequestError,
   optionAnswer,
@@ -450,6 +451,12 @@ export function providerPatch(
           lines.push(`              ${level}: ${q(level)}`)
         }
       }
+    }
+    // yuyu: DeepSeek refuses a history with a reply that lacks its thinking, as one that was stopped
+    // or came from another model does. dsh sends an empty one in its place only to deepseek.com.
+    if (spec.api === 'openai-completions' && isDeepSeekThinkingModel(model.id)) {
+      lines.push('            compat:')
+      lines.push('              requiresReasoningContentOnAssistantMessages: true')
     }
   }
   const normalizedEffort =

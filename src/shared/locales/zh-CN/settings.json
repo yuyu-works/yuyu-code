@@ -5266,7 +5266,7 @@
       "modelMetaEditTitle": "编辑 {{id}}",
       "modelMetaDesc": "填写上下文长度及可选的每百万 token 价格，用于自动压缩与费用估算。",
       "modelIdLabel": "模型 ID",
-      "modelIdPlaceholder": "deepseek-chat",
+      "modelIdPlaceholder": "deepseek-flash",
       "contextLengthLabel": "上下文长度",
       "contextCustomPlaceholder": "例如 128000",
       "reasoningLabel": "支持推理",

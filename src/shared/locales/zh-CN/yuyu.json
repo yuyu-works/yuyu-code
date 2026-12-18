@@ -9,6 +9,7 @@
       "keywords": "赞助 赞助商 合作伙伴 推广 广告 隐藏 预设 服务商 模型 API 鱼鱼 sponsored partner",
       "linkHidden": "赞助的服务商已在「设置 › 模型 API」里关闭，打开「显示赞助的服务商」后即可添加。"
     },
+    "signInOptional": "正在用模型 API，登录是可选的",
     "readyFor": "已添加，{{agents}} 可以直接用了。"
   },
   "turnFailure": {

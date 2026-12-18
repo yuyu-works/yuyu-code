@@ -21,7 +21,7 @@ import {
   type ProviderTestResult,
 } from '@shared/providers'
 import { createRedactor } from '@shared/log/redact'
-import { knownContextWindow } from '@shared/yuyu/model-contexts'
+import { isDeepSeekThinkingModel, knownContextWindow } from '@shared/yuyu/model-contexts'
 import { isChatModelId, orderByPopularity } from '@shared/yuyu/model-order'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
@@ -998,7 +998,7 @@ function parseCodexCatalog(body: unknown): ReadonlyMap<string, ProviderDiscovere
   return out.size > 0 ? out : null
 }
 
-/** Fills what the listing left out: from the catalog, then a hosted model's known context length. */
+/** Fills what the listing left out: from the catalog, then what is known of a hosted model. */
 function withCatalogDetails(
   models: readonly ProviderDiscoveredModel[],
   catalog: ReadonlyMap<string, ProviderDiscoveredModel> | null,
@@ -1006,8 +1006,13 @@ function withCatalogDetails(
 ): ProviderDiscoveredModel[] {
   return models.map((model) => {
     const filled = fillDiscoveredModel(model, catalog?.get(model.id))
-    if (isLocal || filled.contextWindow !== null) return filled
-    return { ...filled, contextWindow: knownContextWindow(model.id) }
+    return {
+      ...filled,
+      contextWindow: filled.contextWindow ?? (isLocal ? null : knownContextWindow(model.id)),
+      ...(filled.reasoning === undefined && isDeepSeekThinkingModel(model.id)
+        ? { reasoning: true }
+        : {}),
+    }
   })
 }
 
