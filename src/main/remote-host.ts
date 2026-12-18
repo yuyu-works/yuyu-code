@@ -1409,6 +1409,15 @@ export class RemoteHost {
     return this.host?.post({ type: 'remote-host:host-display-name', id, name }) ?? false
   }
 
+  /** Whether the known hosts are all on the disk; null when the process cannot tell now. */
+  async hostsWritten(): Promise<boolean | null> {
+    const answer = await this.request(
+      (requestId) => ({ type: 'remote-host:write-hosts', requestId }),
+      10_000,
+    )
+    return answer?.type === 'remote-host:hosts-written' ? answer.written : null
+  }
+
   /** Sets the addresses a host is tried at; false when it is not known. */
   setHostAddresses(id: string, addresses: DirectAddress[]): boolean {
     if (!this.hostList?.some((entry) => entry.id === id)) return false
@@ -2379,6 +2388,7 @@ export class RemoteHost {
       case 'remote-host:client-tunnels-list':
       case 'remote-host:client-ports-result':
       case 'remote-host:sync-handoff-result':
+      case 'remote-host:hosts-written':
       case 'remote-host:plugin-remote-result':
       case 'remote-host:device-removed':
       case 'remote-host:daemon-ready':

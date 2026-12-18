@@ -10,6 +10,7 @@ import {
   normalizePortableProjectLabel,
   normalizePortableRepoId,
   portableProjectKeyForLabel,
+  HostSyncWriteError,
   type HostSyncAppliedCustomSkill,
   type HostSyncApplyItemOutcome,
   type HostSyncApplyOutcomes,
@@ -58,7 +59,11 @@ export interface AgentHostSyncBridgeDeps {
     Partial<
       Pick<
         MemoryService,
-        'syncAddCopy' | 'isBuiltinLayer' | 'providersConfig' | 'syncApplyProviders'
+        | 'syncAddCopy'
+        | 'isBuiltinLayer'
+        | 'providersConfig'
+        | 'providersUnset'
+        | 'syncApplyProviders'
       >
     >
   /** 返回当前本机已打开/登记的项目列表，用于 Routine、Memory 与项目元数据按项目名自动关联。 */
@@ -136,7 +141,7 @@ export class AgentHostSyncBridge {
   /** What sync read or wrote counts as here from now on, so a crash must not lose it. */
   private async settle(): Promise<void> {
     if (this.deps.flush && !(await this.deps.flush())) {
-      throw new Error('The synced files could not be written')
+      throw new HostSyncWriteError()
     }
   }
 
@@ -345,6 +350,9 @@ export class AgentHostSyncBridge {
       modelProviders,
       memories,
       ...(memoryProviders ? { memoryProviders } : {}),
+      ...(memoryProviders && this.deps.memory?.providersUnset
+        ? { memoryProvidersUnset: true as const }
+        : {}),
       projectMetas,
       ...(pluginWorkflowIds && pluginWorkflowIds.length > 0 ? { pluginWorkflowIds } : {}),
       unavailableScopes,

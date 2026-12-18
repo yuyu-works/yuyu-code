@@ -5772,6 +5772,11 @@ export class HostClient {
     return true
   }
 
+  /** Writes the known hosts now, resolving to whether all of them reached the disk. */
+  hostsWritten(): Promise<boolean> {
+    return this.options.hosts.flushWritten()
+  }
+
   /** Forwards a direct renderer window RPC request to an active or resumable host link. */
   sendDirectRequest(
     hostId: string,

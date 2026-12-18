@@ -8,10 +8,11 @@
 //   reverse Undo operations, and atomic reset to `'builtin'` on plugin uninstall.
 
 import { randomBytes } from 'node:crypto'
-import { readdir, realpath, rm } from 'node:fs/promises'
+import { readdir, realpath, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { longer } from '@shared/artifacts'
 import type { AgentId } from '@shared/agents'
+import { noteStamp, stamped } from '@shared/file-stamp'
 import {
   isMemoryEntryId,
   MEMORY_BODY_CHARS,
@@ -51,7 +52,7 @@ import { pathKey } from '../paths'
 import { resolvePortableProjectKey } from '../portable-project-key'
 import type { PluginMemoryBackendDispatcher } from '../plugin-runtime/memory-backend'
 import type { InstalledMemoryBackend } from '../plugins/service'
-import { writeFileAtomic, type LogFn } from '../storage'
+import { corruptName, writeFileAtomic, type LogFn } from '../storage'
 import {
   BuiltinMarkdownDriver,
   contentKey,
@@ -222,6 +223,10 @@ export class MemoryService {
   private readonly listeners = new Set<(scope?: MemoryScope) => void>()
   /** Serializes writes so counts, IDs, undo checks, and settings mutations see consistent state. */
   private tail: Promise<unknown> = Promise.resolve()
+  /** Whether the routing in `providers` was chosen or synced here, rather than being the default. */
+  private providersChosen = false
+  private settingsWritten = true
+  private settingsUnreadable = false
   /** Short-lived cache of `overview()` to avoid rescanning all project folders repeatedly. */
   private overviewCache: { at: number; key: string; value: MemoryOverview } | null = null
   private overviewInFlight: { key: string; promise: Promise<MemoryOverview> } | null = null
@@ -285,21 +290,34 @@ export class MemoryService {
       version: SETTINGS_VERSION,
       enabled: this.on,
       botEnabled: this.botOn,
-      defaultBackend: cleanProviders.defaultBackend,
-      ...(cleanProviders.layerOverrides ? { layerOverrides: cleanProviders.layerOverrides } : {}),
+      // Left out while nobody chose, so that a later start still knows it.
+      ...(this.providersChosen ? cleanProviders : {}),
     }
-    await writeFileAtomic(this.settingsFile, `${JSON.stringify(payload, null, 2)}\n`)
+    this.settingsWritten = false
+    const content = stamped(this.settingsFile, payload)
+    await writeFileAtomic(this.settingsFile, `${JSON.stringify(content, null, 2)}\n`)
+    this.settingsWritten = true
+  }
+
+  /** Resolves to whether the file holds all that memory does, after another try if it did not. */
+  flushWritten(): Promise<boolean> {
+    return this.exclusive(async () => {
+      if (!this.settingsWritten) await this.persistSettings().catch(() => {})
+      return this.settingsWritten
+    })
   }
 
   /** Reads `settings.json`, smoothly upgrading v1 `{ version: 1, enabled }` to v2 in memory. */
   async load(): Promise<void> {
     const text = await readText(this.settingsFile).catch((error: Error) => {
       this.deps.log('warn', `Could not read memory settings: ${error.message}`)
+      this.settingsUnreadable = true
       return null
     })
     if (text === null) return
     try {
       const data = JSON.parse(text) as Record<string, unknown>
+      noteStamp(this.settingsFile, data)
       if (!isRecord(data) || typeof data.enabled !== 'boolean') {
         throw new Error('enabled is not a boolean')
       }
@@ -324,6 +342,7 @@ export class MemoryService {
         if (data.defaultBackend !== undefined) {
           if (isValidMemoryBackendId(data.defaultBackend)) {
             defaultBackend = data.defaultBackend
+            this.providersChosen = true
           } else {
             this.deps.log(
               'warn',
@@ -338,6 +357,7 @@ export class MemoryService {
             if (raw === undefined || raw === null) continue
             if (isValidMemoryBackendId(raw)) {
               layerOverrides[layer] = raw
+              this.providersChosen = true
             } else {
               this.deps.log(
                 'warn',
@@ -357,6 +377,11 @@ export class MemoryService {
       this.deps.log(
         'warn',
         `Memory settings are not valid, so memory stays on: ${(error as Error).message}`,
+      )
+      // Sync sees the copy and does not take the defaults for the user's choice.
+      await rename(this.settingsFile, corruptName(this.settingsFile, this.now())).catch(
+        (failed: Error) =>
+          this.deps.log('warn', `Could not set the memory settings aside: ${failed.message}`),
       )
     }
   }
@@ -389,6 +414,11 @@ export class MemoryService {
       await this.persistSettings()
       this.changed()
     })
+  }
+
+  /** Whether the routing is only the default, which nobody chose here. */
+  get providersUnset(): boolean {
+    return !this.providersChosen
   }
 
   /** Returns a defensive copy of the current backend routing configuration. */
@@ -435,6 +465,7 @@ export class MemoryService {
           ? { defaultBackend: input.defaultBackend, layerOverrides: overrides }
           : { defaultBackend: input.defaultBackend }
       this.providers = next
+      this.providersChosen = true
       await this.persistSettings()
       this.deps.log('info', `Memory routing updated: default=${next.defaultBackend}`)
       this.changed()
@@ -448,7 +479,9 @@ export class MemoryService {
       const normalized = normalizeMemoryProvidersConfig(input)
       if (providersEqual(this.providers, normalized)) return
       this.providers = normalized
-      await this.persistSettings()
+      this.providersChosen = true
+      // The file that cannot be read may say that memory is off, which must not be lost.
+      if (!this.settingsUnreadable) await this.persistSettings()
       this.changed()
     })
   }
@@ -484,6 +517,7 @@ export class MemoryService {
         Object.keys(nextOverrides).length > 0
           ? { defaultBackend: nextDefault, layerOverrides: nextOverrides }
           : { defaultBackend: nextDefault }
+      this.providersChosen = true
       await this.persistSettings()
       this.deps.log(
         'info',

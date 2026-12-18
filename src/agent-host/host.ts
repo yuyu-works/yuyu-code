@@ -111,7 +111,7 @@ import {
   SURFACE_ACCESS_WAIT_MS,
   type ControlOutcome,
 } from '@shared/control'
-import type { HostSyncApplyRequest } from '@shared/config-sync-bridge'
+import { HostSyncWriteError, type HostSyncApplyRequest } from '@shared/config-sync-bridge'
 import type {
   AgentProcess,
   AttentionFront,
@@ -4673,7 +4673,13 @@ export class AgentHost {
       },
       onPluginsChanged: () => this.pluginScripts.whenReady(),
       flush: async () => {
-        const stores = [this.plugins, this.projects, this.routines, this.providerLibrary]
+        const stores = [
+          this.plugins,
+          this.projects,
+          this.routines,
+          this.providerLibrary,
+          this.memory,
+        ]
         return (await Promise.all(stores.map((store) => store.flushWritten()))).every(Boolean)
       },
       log,
@@ -7771,7 +7777,13 @@ export class AgentHost {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       this.diagnostics.log('warn', `Failed to read config sync snapshot: ${message}`)
-      this.options.send({ type: 'host:sync-snapshot', requestId, snapshot: null, error: message })
+      this.options.send({
+        type: 'host:sync-snapshot',
+        requestId,
+        snapshot: null,
+        error: message,
+        ...(error instanceof HostSyncWriteError ? { unwritten: true as const } : {}),
+      })
     }
   }
 

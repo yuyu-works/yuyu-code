@@ -325,6 +325,8 @@ export type SyncStateKind =
 export type SyncIssueReason =
   | 'too_large'
   | 'read_failed'
+  /** This computer could not save it, so it is not counted as here yet. */
+  | 'write_failed'
   | 'invalid'
   | 'quota'
   | 'item_limit'
