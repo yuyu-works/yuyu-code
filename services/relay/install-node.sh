@@ -16,7 +16,8 @@ downloads=https://yuyu-code-download.anzhiyu.com/relay
 https_only='=https'
 # The public half of the key that signs SHA256SUMS; tools/yuyu/node-key.mjs puts it here.
 node_key='-----BEGIN PUBLIC KEY-----
-no key yet
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBRarxMvPQPZQgI9nuMFc7OmFjJKJ
+PgWguMTJ3bmcGrMSVNnkllj+5CnhN5cj/V5y8xQyJ7Vq9OaUQpti34nSYQ==
 -----END PUBLIC KEY-----'
 
 name=yuyu-node

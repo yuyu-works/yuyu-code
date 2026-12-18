@@ -27,9 +27,9 @@ describe.each([
     expect(policy(html)).toBe(policy(page(file)))
   })
 
-  it('holds the glow still under reduced motion and waits 400 ms with the bar', () => {
+  it('cuts the bar short under reduced motion and waits 400 ms with it', () => {
     const reduced = html.slice(html.indexOf('@media (prefers-reduced-motion: reduce)'))
-    expect(reduced).toMatch(/\.yuyu-boot__glow \{\s*animation: none;/)
+    expect(reduced).toMatch(/\.yuyu-boot__track b,[^{]*\{\s*transition-duration: 0\.01s;/)
     expect(html).toContain('yuyu-boot-late 0.16s ease-out 0.4s backwards')
   })
 })
