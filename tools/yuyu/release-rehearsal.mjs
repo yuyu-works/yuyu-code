@@ -5,19 +5,21 @@
 //
 // It makes a checkout of its own with throwaway update keys, builds that do nothing in place of a
 // workflow run's, and stand-ins for GitHub and Apple, then runs tools/yuyu/release.mjs there: once
-// until the upload breaks, again to the end, and the publishing. Apps and programs are signed ad
-// hoc, so nothing it makes can be released, and all of it is removed. It reaches no network, no
+// until the upload breaks, again to the end, and the publishing. Then it goes through the jobs of
+// the Sign release workflow, with the keys in a checkout that has no node_modules, and compares what
+// both made. Apps and programs are signed ad hoc, so nothing it makes can be released, and all of it is removed. It reaches no network, no
 // keychain and no key of ours.
 
 import { execFileSync } from 'node:child_process'
 import { createHash, createPublicKey, generateKeyPairSync } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
-import { chmod, cp, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, mkdtemp, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { stringify } from 'yaml'
+import { isDeepStrictEqual } from 'node:util'
+import { parse, stringify } from 'yaml'
 import { INSTALL_NODE, withKey } from './node-key.mjs'
 import { RELEASE_WORKFLOW, REPO, requiredParts } from './mac-sign.mjs'
 import {
@@ -338,7 +340,92 @@ async function prepare(folder, version) {
     zips[name] = path.join(folder, `${name}.zip`)
     quiet('ditto', '-c', '-k', path.join(parts, name), zips[name])
   }
-  return { checkout, pem, nodePem, ...makeStandIns({ commit, version, zips }) }
+  return { checkout, commit, parts, pem, nodePem, ...makeStandIns({ commit, version, zips }) }
+}
+
+/**
+ * The Sign release workflow's jobs, each given only what it has there.
+ * @param {string} folder
+ * @param {Awaited<ReturnType<typeof prepare>> & { version: string, notes: string, byHand: string }} release
+ */
+async function rehearseJobs(
+  folder,
+  { checkout, commit, parts, pem, nodePem, outside, ...release },
+) {
+  const { version, notes, byHand } = release
+  const load = (/** @type {string} */ name) =>
+    import(pathToFileURL(path.join(checkout, 'tools/yuyu', name)).href)
+  /** @type {typeof import('./release.mjs')} */
+  const { signForApple, checkSigned } = await load('release.mjs')
+  const apple = path.join(folder, 'job-apple')
+  await signForApple({ run: RUN, folder: apple, identity: { name: '-' } }, outside)
+
+  const checked = path.join(folder, 'job-check')
+  const hand = async (
+    /** @type {string} */ from,
+    /** @type {string} */ to,
+    /** @type {string[]} */ ...names
+  ) => {
+    for (const name of names)
+      await cp(path.join(from, name), path.join(to, name), { recursive: true })
+  }
+  await hand(apple, checked, 'apple', 'apple.json')
+  await checkSigned({ run: RUN, folder: checked }, outside)
+
+  const signed = path.join(folder, 'job-keys')
+  await hand(apple, signed, 'apple', 'apple.json')
+  await hand(checked, signed, 'feeds.json')
+  await cp(parts, path.join(signed, 'build'), { recursive: true })
+  await rename(path.join(signed, 'build', artifactName('build')), path.join(signed, 'record'))
+  await write(path.join(signed, 'source.json'), JSON.stringify({ run: RUN, commit, version }))
+  await write(path.join(signed, 'notes.md'), notes)
+  const bare = path.join(folder, 'bare')
+  quiet('git', 'clone', '-q', checkout, bare)
+  await rm(path.join(bare, 'node_modules'))
+  const sign = () =>
+    quiet(
+      'env',
+      '-i',
+      `PATH=${process.env.PATH}`,
+      `TMPDIR=${process.env.TMPDIR}`,
+      `UPDATE_KEY=${pem}`,
+      `NODE_KEY=${nodePem}`,
+      process.execPath,
+      path.join(bare, 'tools/yuyu/release-sign.mjs'),
+      signed,
+    )
+  const changed = path.join(signed, 'build', artifactName('relay'), SUMS)
+  const sums = readFileSync(changed)
+  await write(changed, 'changed')
+  try {
+    sign()
+    throw new Error('a changed file was signed')
+  } catch (error) {
+    if (!`${/** @type {any} */ (error).stderr}`.includes('are not the ones its')) throw error
+  }
+  await write(changed, sums)
+  sign()
+
+  /** @type {typeof import('./release-draft.mjs')} */
+  const { checkRelease, draftRelease } = await load('release-draft.mjs')
+  const files = await checkRelease(signed, version)
+  await draftRelease({ version, commit }, files, notes, outside)
+  // What Apple has no part in is the same to the byte, and the update files say the same.
+  for (const file of files) {
+    const name = path.basename(file)
+    const other = path.join(byHand, 'release', name)
+    if (/mac|darwin-(arm64|x64)(\.tar\.gz)?$|\.dmg$|\.sig$|sums|SUMS|manifest/i.test(name)) continue
+    const same = name.endsWith('.yml')
+      ? isDeepStrictEqual(parse(readFileSync(file, 'utf8')), parse(readFileSync(other, 'utf8')))
+      : readFileSync(file).equals(readFileSync(other))
+    if (!same) throw new Error(`the workflow's ${name} is not the one made by hand`)
+  }
+  const { releaseDate, releaseNotes, ...mac } = parse(
+    readFileSync(path.join(signed, 'release/latest-mac.yml'), 'utf8'),
+  )
+  if (releaseNotes !== notes || !releaseDate || mac.files.length !== 4) {
+    throw new Error("the workflow's latest-mac.yml does not read back")
+  }
 }
 
 async function rehearse() {
@@ -351,7 +438,8 @@ async function rehearse() {
   try {
     await mkdir(process.env.TMPDIR)
     console.log('Making a checkout, throwaway keys and builds that do nothing')
-    const { checkout, pem, nodePem, state, outside } = await prepare(folder, version)
+    const prepared = await prepare(folder, version)
+    const { checkout, pem, nodePem, state, outside } = prepared
     const script = pathToFileURL(path.join(checkout, 'tools/yuyu/release.mjs')).href
     /** @type {typeof import('./release.mjs')} */
     const { makeRelease, publishRelease } = await import(script)
@@ -397,6 +485,15 @@ async function rehearse() {
     state.tags = []
     console.log('\n== Publishing ==')
     await publishRelease(request.folder, outside)
+    console.log("\n== The Sign release workflow's jobs ==")
+    Object.assign(state, { tags: [], releases: [], assets: {} })
+    await rehearseJobs(folder, {
+      ...prepared,
+      version,
+      notes: request.notes,
+      byHand: request.folder,
+    })
+    if (state.tags.length > 0 || !state.releases[0].draft) throw new Error('a draft was published')
     console.log('\nThe rehearsal passed, and its files are removed.')
   } finally {
     process.chdir(here)
