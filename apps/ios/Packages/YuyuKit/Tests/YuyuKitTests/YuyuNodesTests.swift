@@ -104,6 +104,27 @@ private final class FakeCloud: Sendable {
   }
 }
 
+/// A relay that joins, or refuses with a code, a while after it is asked.
+private final class AnsweringSocket: RelaySocket {
+  private let after: Duration
+  private let code: Int?
+
+  init(after: Duration, refusing code: Int?) {
+    self.after = after
+    self.code = code
+  }
+
+  func open() async throws {}
+  func send(_ message: RelaySocketMessage) {}
+  func receive() async throws -> RelaySocketMessage {
+    try await Task.sleep(for: after)
+    if let code { throw RelaySocketClosed(code: code) }
+    return .text(#"{"type":"joined"}"#)
+  }
+  func close() {}
+  func drained(below limit: Int) async {}
+}
+
 private let host = "host-1"
 private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", urls: [main]) }
 
@@ -269,6 +290,40 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
         return try relays.open(url, pin)
       })
     #expect(opened.withLock { $0 } == ["jp-1.example.com", "s-1.example.com"])
+  }
+
+  @Test func aPickedNodeCarriesSessionsAndFilesThoughItJoinsLastAndHandsOverWhenItRefuses() async throws {
+    let cloud = FakeCloud()
+    let service = try await cloud.running()
+    await service.hostRegions(host, message: message("relay.regions", file.lists.response, ["main", "gz-1", "jp-1"]))
+    await service.hostSponsors(host, message: sponsorsMessage())
+    let picked = try #require(await service.snapshot.regions.first { $0.isSponsor })
+    await service.setPreference(.official(id: picked.id))
+    var relay = hostRelay(cloud.main)
+    relay.policy = RelayPolicy(mode: .priority, order: ["community"])
+    let session = await service.rankedEndpoints(for: host, hostRelay: relay, includeOfficial: true)
+    let files = await service.dataLaneRelayEndpoints(
+      for: host, hostRelay: relay, includeOfficial: true, policy: .any)
+    #expect(files.mode == .priority)
+    for relays in [session, files.endpoints] {
+      #expect(relays.count > 2)
+      let joined = { (refuses: Bool) async throws -> String? in
+        let result = try await Relay.dial(
+          relays: relays, id: relay.id, token: "kr1.1", timeout: .seconds(5), mode: .priority,
+          tierStagger: .seconds(4),
+          open: { url, _ in
+            let slow = URL(string: picked.origin)?.host() == url.host()
+            return AnsweringSocket(after: slow ? .milliseconds(300) : .zero, refusing: slow && refuses ? 4404 : nil)
+          })
+        guard case .joined(_, let origin) = result else { return nil }
+        return origin
+      }
+      #expect(try await joined(false) == picked.origin)
+      let started = ContinuousClock.now
+      let next = try await joined(true)
+      #expect(next != nil && next != picked.origin)
+      #expect(ContinuousClock.now - started < .seconds(2))
+    }
   }
 
   @Test func aNodeRefusingItsTokenSaysNothingOfTheAccount() async throws {
