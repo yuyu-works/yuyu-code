@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="yuyu_bg_app">#141416</color>
-    <color name="yuyu_boot_glow">#4D007AFF</color>
     <color name="yuyu_boot_track">#1FFFFFFF</color>
     <color name="yuyu_boot_text">#8B8B92</color>
 </resources>

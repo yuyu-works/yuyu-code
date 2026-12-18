@@ -15,9 +15,9 @@ enum BootClock {
   }
 }
 
-/// The app's first screen after the launch screen: the same icon at the same place, its glow
-/// breathing, and the real step below it once the wait passes 400 ms. It gives way as soon as Home
-/// with lists, Welcome, the lock or another page can draw, and after three seconds at most.
+/// The app's first screen after the launch screen: the same icon at the same place, and the real
+/// step below it once the wait passes 400 ms. It gives way as soon as Home with lists, Welcome, the
+/// lock or another page can draw, and after three seconds at most.
 struct BootScreen: View {
   @Environment(AppModel.self) private var app
   @Environment(\.scenePhase) private var scenePhase
@@ -92,7 +92,6 @@ private struct BootColors {
   let background: Color
   let track: Color
   let text: Color
-  let glow: Color
 
   init(dark: Bool) {
     background = dark ? Color(red: 0x14 / 255, green: 0x14 / 255, blue: 0x16 / 255) : .white
@@ -101,16 +100,12 @@ private struct BootColors {
       dark
       ? Color(red: 0x8B / 255, green: 0x8B / 255, blue: 0x92 / 255)
       : Color(red: 0x8E / 255, green: 0x8E / 255, blue: 0x93 / 255)
-    glow = Color(red: 0, green: 122 / 255, blue: 1).opacity(dark ? 0.3 : 0.2)
   }
 }
 
 private struct BootFace: View {
   let step: BootGate.Step
   let detail: Bool
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var breathing = false
-  @State private var lit = false
   private let colors = BootColors(dark: Self.systemDark)
 
   /// The screen's appearance, which the launch screen follows, not the one the app chose.
@@ -125,7 +120,6 @@ private struct BootFace: View {
       let y = proxy.size.height / 2
       ZStack {
         colors.background
-        glow.position(x: x, y: y)
         // The launch screen's own image, so the icon is the same to the pixel.
         Image("BootIcon")
           .resizable()
@@ -147,24 +141,6 @@ private struct BootFace: View {
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Text(verbatim: line))
     .accessibilityAddTraits([.updatesFrequently, .isModal])
-    .onAppear {
-      // The launch screen has no glow: it comes up instead of appearing at once.
-      withAnimation(.easeOut(duration: 0.4)) { lit = true }
-      guard !reduceMotion else { return }
-      withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) { breathing = true }
-    }
-  }
-
-  /// The design's glow: 132 points, breathing from 0.96 and 75% to 1.06 and full over 2.8 s.
-  private var glow: some View {
-    Circle()
-      .fill(
-        RadialGradient(colors: [colors.glow, colors.glow.opacity(0)], center: .center, startRadius: 0, endRadius: 66)
-      )
-      .frame(width: 132, height: 132)
-      .scaleEffect(reduceMotion ? 1 : (breathing ? 1.06 : 0.96))
-      .opacity(reduceMotion ? 1 : (breathing ? 1 : 0.75))
-      .opacity(lit ? 1 : 0)
   }
 
   private var track: some View {

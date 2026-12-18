@@ -5,7 +5,6 @@
   --boot-desk: light-dark(#f8f8f8, #0e0e10);
   --boot-ink: light-dark(#8e8e93, #8b8b92);
   --boot-track: light-dark(rgb(20 20 30 / 8%), rgb(255 255 255 / 12%));
-  --boot-glow: light-dark(rgb(0 122 255 / 20%), rgb(0 122 255 / 30%));
   color-scheme: light dark;
   position: fixed;
   inset: 0;
@@ -56,13 +55,6 @@ html[data-yuyu-boot] #yuyu-boot {
   width: 112px;
   height: 112px;
 }
-.yuyu-boot__glow {
-  position: absolute;
-  inset: -10px;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, var(--boot-glow), transparent);
-  animation: yuyu-boot-breathe 2.8s ease-in-out infinite;
-}
 .yuyu-boot__tile {
   position: relative;
   display: grid;
@@ -72,8 +64,8 @@ html[data-yuyu-boot] #yuyu-boot {
   border-radius: 17px;
   background: #fff;
   box-shadow:
-    0 0 0 1px rgb(0 60 160 / 7%),
-    0 8px 22px -6px rgb(0 90 220 / 34%);
+    0 0 0 1px rgb(0 0 0 / 6%),
+    0 8px 22px -6px rgb(0 0 0 / 16%);
 }
 .yuyu-boot__fish {
   display: block;
@@ -114,17 +106,6 @@ html[data-yuyu-boot] #yuyu-boot {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-@keyframes yuyu-boot-breathe {
-  0%,
-  100% {
-    opacity: 0.75;
-    transform: scale(0.96);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.06);
-  }
-}
 @keyframes yuyu-boot-late {
   from {
     opacity: 0;
@@ -136,16 +117,10 @@ html[data-yuyu-boot] #yuyu-boot {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .yuyu-boot__glow {
-    animation: none;
-  }
   .yuyu-boot__track b,
   #yuyu-boot[data-leaving] {
     transition-duration: 0.01s;
   }
-}
-:root:is([data-reduce-motion='always'], [data-motion-none]) .yuyu-boot__glow {
-  animation: none;
 }
 :root:is([data-reduce-motion='always'], [data-motion-none]) .yuyu-boot__track b,
 :root:is([data-reduce-motion='always'], [data-motion-none]) #yuyu-boot[data-leaving] {
