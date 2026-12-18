@@ -11,7 +11,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { dayOf } from '@renderer/features/usage/model'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
-import { exactCount, limitLabel, tokens } from '@renderer/lib/format'
+import { costs, exactCount, limitLabel, tokens } from '@renderer/lib/format'
 import { LIMIT_TEXT, limitLevel, limitPercent } from '@renderer/lib/plan-limit'
 import { formatShortcut } from '@renderer/lib/platform'
 import { accountAgents, tightestAccountOf } from '@renderer/lib/plan-readings'
@@ -220,20 +220,23 @@ export function TodayTokens() {
 
 export function TodayCost() {
   const { t } = useTranslation('usage')
-  const cost = useUsageStore((s) => s.todayCost)
+  const today = useUsageStore((s) => s.todayCosts)
   const day = dayOf(useNow())
   // A new day starts from nothing, whether or not a turn ends to say so.
   useEffect(() => void loadToday(), [day])
-  const text = costText(cost)
+  const text = costText(today)
   // Quiet until there is something to show.
   if (!text) return null
   return (
     <Tooltip>
       <TooltipTrigger render={<span className={ROW_END} />} delay={700}>
         <span aria-hidden>{text}</span>
-        <span className="sr-only">{t('nav.todayCost', { cost: text })}</span>
+        <span className="sr-only">{t('nav.todayCost', { cost: costs(today) })}</span>
       </TooltipTrigger>
-      <TooltipContent>{t('nav.costEstimate')}</TooltipContent>
+      <TooltipContent className="flex-col items-start">
+        {today.length > 2 && <b>{costs(today, ' · ')}</b>}
+        {t('nav.costEstimate')}
+      </TooltipContent>
     </Tooltip>
   )
 }

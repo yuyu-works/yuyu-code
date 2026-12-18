@@ -3,8 +3,17 @@
 import type { ModelPrice } from '@shared/providers'
 import type { AgentId, TokenTotals, TurnModelUsage, TurnUsage } from '@shared/thread'
 import { turnModelTotalTokens } from '@shared/turn-usage'
+import { DOLLARS } from '@shared/usage'
 import type { ModelTokens } from '../connection'
-import { estimateRowCost, normalizeModel, PRICES, type UsageRow } from './model'
+import {
+  currencyCode,
+  estimateRowCost,
+  normalizeModel,
+  PRICES,
+  providerBill,
+  type StoredCost,
+  type UsageRow,
+} from './model'
 
 /** Agents whose output leaves the reasoning out, so the total adds it (OpenCode's own does). */
 const REASONING_APART: ReadonlySet<AgentId> = new Set(['opencode'])
@@ -23,6 +32,10 @@ export interface RecordedTurn {
   models: ModelTokens[]
   /** The session's model at the turn's end, for an agent that names none per turn. */
   model: string | null
+  /** The session's provider's own prices, which its models are billed at. */
+  priceOf?: (model: string) => ModelPrice | null
+  /** When the turn began, for its requests in the agent's log to be billed at those prices too. */
+  startedAt?: number
 }
 
 export function recordRows(turn: RecordedTurn): UsageRow[] {
@@ -63,9 +76,42 @@ export function recordRows(turn: RecordedTurn): UsageRow[] {
   const recorded = [...rows.values()].filter(
     (row) => row.input + row.output + (row.reasoning ?? 0) + row.cacheRead + row.cacheWrite > 0,
   )
+  for (const row of recorded) {
+    const price = turn.priceOf?.(row.model)
+    if (!price) continue
+    Object.assign(row, providerBill(row, price))
+    if (turn.startedAt !== undefined) row.billing = { from: turn.startedAt, price }
+  }
   // The page counts turns by one row each; the models of a turn share its time and key prefix.
   if (recorded[0]) recorded[0].turn = 1
   return recorded
+}
+
+/**
+ * The costs a stored turn gives for the rows it was recorded as. A dollar cost counts only where
+ * no model of the turn was priced from the list, which the page still reads for those.
+ */
+export function storedCosts(sessionId: string, turnEntryId: string, turn: TurnUsage): StoredCost[] {
+  return turn.models.flatMap((item) => {
+    const bill =
+      item.otherCost ??
+      (turn.pricesAsOf === undefined && item.costUsd !== null
+        ? { currency: DOLLARS, amount: item.costUsd }
+        : null)
+    if (!bill) return []
+    const { model, input, output, cacheRead, cacheWrite } = item
+    return [
+      {
+        key: `ob:${sessionId}:${turnEntryId}:${model}`,
+        input,
+        output,
+        cacheRead,
+        cacheWrite,
+        currency: currencyCode(bill.currency),
+        cost: bill.amount,
+      },
+    ]
+  })
 }
 
 /**
@@ -80,19 +126,29 @@ export function parseTurnEntryId(key: string, sessionId: string, model: string):
   return key.slice(prefix.length, key.length - suffix.length)
 }
 
-type TurnCostRow = Pick<
+export type TurnCostRow = Pick<
   UsageRow,
-  'model' | 'input' | 'output' | 'reasoning' | 'cacheRead' | 'cacheWrite' | 'cacheWrite1h' | 'cost'
+  | 'model'
+  | 'input'
+  | 'output'
+  | 'reasoning'
+  | 'cacheRead'
+  | 'cacheWrite'
+  | 'cacheWrite1h'
+  | 'cost'
+  | 'currency'
+  | 'saved'
 >
 
-/** What the row costs at a provider's own price; unpriced cache tokens count as input. */
-function providerCost(row: TurnCostRow, price: ModelPrice): number {
-  const cost =
-    row.input * price.input +
-    (row.output + (row.reasoning ?? 0)) * price.output +
-    row.cacheRead * (price.cacheRead ?? price.input) +
-    row.cacheWrite * (price.cacheWrite ?? price.input)
-  return cost / 1_000_000
+/** What a provider billed the row, at `price` or as the row was recorded; null without either. */
+function billOf(
+  row: TurnCostRow,
+  price: ModelPrice | null | undefined,
+): { cost: number; currency: string } | null {
+  if (price) return providerBill(row, price)
+  const currency = row.currency ?? DOLLARS
+  const billed = typeof row.saved === 'number' || currency !== DOLLARS
+  return billed && typeof row.cost === 'number' ? { cost: row.cost, currency } : null
 }
 
 /**
@@ -124,10 +180,8 @@ export function buildTurnUsage(
     const reasoning = row.reasoning ?? 0
     const total = row.input + row.output + reasoning + row.cacheRead + row.cacheWrite
     if (total <= 0) continue
-    const price = options?.priceOf?.(row.model)
-    const estimated = price
-      ? { costUsd: providerCost(row, price), fromPriceList: false }
-      : estimateRowCost(row)
+    const bill = billOf(row, options?.priceOf?.(row.model))
+    const estimated = bill ? { costUsd: bill.cost, fromPriceList: false } : estimateRowCost(row)
     const existing = grouped.get(row.model)
     if (!existing) {
       grouped.set(row.model, {
@@ -141,7 +195,7 @@ export function buildTurnUsage(
         costUsd: estimated.costUsd,
         hasUnpriced: estimated.costUsd === null,
         fromPriceList: estimated.fromPriceList,
-        currency: price?.currency,
+        currency: bill?.currency,
       })
       continue
     }

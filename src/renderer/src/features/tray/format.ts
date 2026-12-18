@@ -3,6 +3,8 @@
 import type { PlanLimit } from '@shared/agent-host'
 import { formatCompactWindowLabel, windowParts, type WindowKind } from '@shared/plan-limits'
 import type { TokenUnit } from '@shared/settings'
+import { DOLLARS } from '@shared/usage'
+import type { Amount } from '@shared/usage-currency'
 import { panelI18n, t } from './i18n'
 
 const MINUTE = 60_000
@@ -103,15 +105,24 @@ export function compactTokens(value: number, unit: TokenUnit = 'locale'): string
   }).format(value)
 }
 
-/** Compact USD spend formatting for tray usage figures and agent rows. */
-export function usdText(value: number): string {
-  if (value > 0 && value < 0.01) return '<$0.01'
+/** Compact spend formatting for tray usage figures and agent rows. */
+export function costText({ amount, currency }: Amount): string {
+  if (currency === DOLLARS && amount > 0 && amount < 0.01) return '<$0.01'
+  if (amount < 100 || !/^[A-Z]{3}$/.test(currency)) return amountText(amount, currency)
   return new Intl.NumberFormat(locale(), {
     style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: value >= 100 ? 0 : 2,
-    maximumFractionDigits: value >= 100 ? 1 : 2,
-  }).format(value)
+    currency,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: currency === DOLLARS ? 1 : 0,
+  }).format(amount)
+}
+
+/** The first two costs, and how many more currencies there are. */
+export function costsText(amounts: readonly Amount[]): string {
+  if (amounts.length === 0) return costText({ currency: DOLLARS, amount: 0 })
+  // No break before the dot or the count, so neither starts a line.
+  const text = amounts.slice(0, 2).map(costText).join('\u00a0· ')
+  return amounts.length > 2 ? `${text}\u00a0+${amounts.length - 2}` : text
 }
 
 /** Short weekday label for 7-day bar tooltips, such as "Mon" (localized via Intl). */
