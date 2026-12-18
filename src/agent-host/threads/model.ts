@@ -25,6 +25,7 @@ import {
   type SubagentInfo,
   type ThreadEntry,
 } from '@shared/thread'
+import type { TurnUsage } from '@shared/turn-usage'
 
 /** A page reaches back at least this many entries, then on to the start of their turn... */
 export const PAGE_ENTRIES = 60
@@ -32,6 +33,8 @@ export const PAGE_ENTRIES = 60
 export const PAGE_LIMIT = 500
 /** Base64 media data longer than this is stored once per session as bytes of its own. */
 export const INLINE_MEDIA_LIMIT = 32 * 1024
+/** How many threads a page of billed turns covers. */
+export const BILLED_THREADS = 100
 
 /** How a read gives an image the store keeps apart: by its hash, or with its bytes. */
 export type ImageMode = 'refs' | 'inline'
@@ -344,6 +347,13 @@ export interface OutlineRow {
   title: string | null
   /** When the message was sent, if it was stored with a time. */
   at?: number
+}
+
+/** Some threads' turns that were billed at a provider's own price. */
+export interface BilledTurns {
+  turns: { sessionId: string; entryId: string; usage: TurnUsage }[]
+  /** The session to go on after; null once every thread was read. */
+  next: string | null
 }
 
 export interface StoredOutline {

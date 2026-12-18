@@ -11,7 +11,11 @@ import {
   type TurnUsage,
 } from '@shared/thread'
 import {
+  addCost,
+  addTokenParts,
+  currencyParts,
   partsTotal,
+  sumCurrencyParts,
   type ClockRequest,
   type ScanProgress,
   type UsageLogStatus,
@@ -23,6 +27,7 @@ import {
   type UsageTotal,
 } from '@shared/usage'
 import type { LogFn } from '../storage'
+import type { BilledTurns } from '../threads/model'
 import {
   AntigravitySubagentUsageCollector,
   type AntigravitySubagentUsageTarget,
@@ -31,6 +36,7 @@ import type { DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './d
 import { deduplicateReaderLocations, type RealpathFn } from './locations'
 import { PRICES, type LogReader, type UsageRow } from './model'
 import type { ScanResult } from './protocol'
+import { storedCosts } from './record'
 import type { UsageStore } from './store'
 
 export interface UsageTimings {
@@ -59,6 +65,8 @@ export interface UsageManagerDeps {
   isScratch(path: string): boolean
   /** The project a session's worktree belongs to, so its usage counts there; null for others. */
   worktreeProject?(path: string): string | null
+  /** The threads' turns billed at a provider's own price, a page at a time; null without threads. */
+  billedTurns?(after: string | null): Promise<BilledTurns> | null
   log: LogFn
   changed(): void
   status(status: UsageStatus): void
@@ -194,6 +202,7 @@ export class UsageManager {
     void this.readEnvs(this.activeReaders.map((r) => r.agentId)).then(() => this.publish())
     this.firstTimer = setTimeout(() => {
       this.firstTimer = null
+      void this.restoreTurnCosts()
       void this.scan()
     }, this.timings.firstScanMs)
     this.interval = setInterval(() => void this.scan(), this.timings.intervalMs)
@@ -240,6 +249,33 @@ export class UsageManager {
       .catch((error: unknown) =>
         this.deps.log('warn', `Could not record a turn's usage: ${(error as Error).message}`),
       )
+  }
+
+  /**
+   * Reads back the costs the threads stored before the record kept a currency, once after an
+   * upgrade. Stopped or failed halfway, it starts over on the next launch and changes only what
+   * is still missing.
+   */
+  private async restoreTurnCosts(): Promise<void> {
+    const { store, billedTurns, log } = this.deps
+    if (!store || !billedTurns) return
+    try {
+      if (!(await store.awaitsTurnCosts())) return
+      let after: string | null = null
+      let restored = 0
+      do {
+        const page: BilledTurns | null = await billedTurns(after)
+        if (!page || this.stopped) return
+        after = page.next
+        const costs = page.turns.flatMap((turn) =>
+          storedCosts(turn.sessionId, turn.entryId, turn.usage),
+        )
+        restored += await store.restoreTurnCosts(costs, after === null)
+      } while (after !== null)
+      log('info', `Usage: ${restored} recorded costs were read back from the threads`)
+    } catch (error) {
+      log('warn', `Could not read recorded costs back: ${(error as Error).message}`)
+    }
   }
 
   /**
@@ -676,8 +712,10 @@ export class UsageManager {
       sum.turns += row.turns
       sum.unpricedTokens += row.unpricedTokens
       sum.cacheSaved += row.cacheSaved
-      // A priced agent adds up; the cost stays null while every agent it holds is unpriced.
-      if (row.cost !== null) sum.cost = (sum.cost ?? 0) + row.cost
+      sum.cost = addCost(sum.cost, row.cost)
+    }
+    if (rows.some((row) => row.currencies)) {
+      sum.currencies = sumCurrencyParts(rows.flatMap(currencyParts))
     }
     return sum
   }
@@ -723,20 +761,8 @@ function mergeProjects(rows: ProjectUsage[]): ProjectUsage[] {
   for (const row of rows) {
     const key = `${row.agentId}\0${row.project ?? ''}`
     const known = merged.get(key)
-    if (!known) {
-      merged.set(key, { ...row })
-      continue
-    }
-    known.requests += row.requests
-    known.turns += row.turns
-    known.cost =
-      known.cost === null && row.cost === null ? null : (known.cost ?? 0) + (row.cost ?? 0)
-    known.unpricedTokens += row.unpricedTokens
-    known.input += row.input
-    known.output += row.output
-    known.reasoning += row.reasoning
-    known.cacheRead += row.cacheRead
-    known.cacheWrite += row.cacheWrite
+    if (known) addTokenParts(known, row)
+    else merged.set(key, { ...row })
   }
   return [...merged.values()]
 }

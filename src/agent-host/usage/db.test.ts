@@ -1247,7 +1247,7 @@ describe('usage.db incremental freelist reclamation', () => {
         state TEXT, seen_at INTEGER NOT NULL
       ) STRICT;
       CREATE INDEX cursors_by_agent ON cursors (agent_id);
-      PRAGMA user_version = ${SCHEMA_VERSION};
+      PRAGMA user_version = 8;
     `)
     raw.close()
 
