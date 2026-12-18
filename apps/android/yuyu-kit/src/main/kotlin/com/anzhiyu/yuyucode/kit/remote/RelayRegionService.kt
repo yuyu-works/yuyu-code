@@ -1881,8 +1881,10 @@ class RelayRegionService(
                 val isOwn = !ep.sendsToken
                 val hTier = healthTier(ep)
                 val slotTier = slotTierIndex(ep.origin, isOwn = isOwn, order = effective.order)
-                val isMain = !isOwn && (Relay.origin(ep.origin) ?: ep.origin) == normalizedMain
-                Triple(idx, ep.copy(tier = slotTier, coolingDown = hTier > 0), Pair(hTier, isMain))
+                val origin = Relay.origin(ep.origin) ?: ep.origin
+                val isMain = !isOwn && origin == normalizedMain
+                val isPicked = !isOwn && origin == preferredOfficialOrigin
+                Triple(idx, ep.copy(tier = slotTier, coolingDown = hTier > 0, isPicked = isPicked), Pair(hTier, isMain))
             }.sortedWith { a, b ->
                 val aHealth = a.third.first
                 val bHealth = b.third.first
@@ -1891,9 +1893,7 @@ class RelayRegionService(
                 val bSlot = b.second.tier ?: Int.MAX_VALUE
                 if (aSlot != bSlot) return@sortedWith aSlot.compareTo(bSlot)
                 if (preferredOfficialOrigin != null && a.second.sendsToken && b.second.sendsToken) {
-                    val aMatch = (Relay.origin(a.second.origin) ?: a.second.origin) == preferredOfficialOrigin
-                    val bMatch = (Relay.origin(b.second.origin) ?: b.second.origin) == preferredOfficialOrigin
-                    if (aMatch != bMatch) return@sortedWith if (aMatch) -1 else 1
+                    if (a.second.isPicked != b.second.isPicked) return@sortedWith if (a.second.isPicked) -1 else 1
                 }
                 val aMain = a.third.second
                 val bMain = b.third.second
