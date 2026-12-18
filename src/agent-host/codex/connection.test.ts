@@ -1827,14 +1827,18 @@ describe('a turn', () => {
 
     it('goes on after a rate limit from the history, and adds up what the parts used', async () => {
       const { server, t, answer, start, end } = await prompted(() => 0)
-      const used = (turnId: string) =>
+      const used = (turnId: string, times: number) =>
         server.notify('thread/tokenUsage/updated', {
           threadId: 'thread-1',
           turnId,
-          tokenUsage: { total: usage(130, 100, 20, 30), last: usage(130, 100, 20, 30) },
+          tokenUsage: {
+            total: usage(130 * times, 100 * times, 20 * times, 30 * times),
+            last: usage(130, 100, 20, 30),
+          },
         })
       start('turn-1')
-      used('turn-1')
+      used('turn-1', 1)
+      used('turn-1', 1) // Codex says it again when the next reply is cut.
       server.notify('error', {
         threadId: 'thread-1',
         turnId: 'turn-1',
@@ -1854,7 +1858,7 @@ describe('a turn', () => {
         turnId: 'turn-2',
         item: { type: 'agentMessage', id: 'msg-1', text: '' },
       })
-      used('turn-2')
+      used('turn-2', 2)
       end('turn-2', 'completed')
       await expect(answer).resolves.toMatchObject({
         stopReason: 'end_turn',
