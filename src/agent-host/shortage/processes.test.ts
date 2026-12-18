@@ -197,6 +197,22 @@ describe('stopping a row', () => {
     expect(state.rows.some(({ pid }) => pid === WORKER.pid)).toBe(false)
   })
 
+  it('ends what a command started since it was listed, and nothing else that is new', async () => {
+    const shell = row(170, HOST.pid, 'bash -i')
+    const build = row(171, 170, 'make all', { pgid: 170, memory: 300 * MB })
+    const { state, sent, control, processes, find } = computer([...ALL, shell, build])
+    const { id } = await find('make all')
+    const late = [
+      row(172, 171, 'cc a.c', { pgid: 170 }),
+      row(173, 172, 'as a.s', { pgid: 170 }),
+      row(174, 170, 'less notes.md', { pgid: 170 }),
+    ]
+    // They start between the full listing and the quick one before the signal.
+    control.list = async () => (state.rows = [...state.rows, ...late.splice(0)])
+    expect(await processes.stop(id, false)).toEqual({ outcome: 'stopped' })
+    expect(sent.map(([pid]) => pid).sort()).toEqual([171, 172, 173])
+  })
+
   it('ends its own command with a terminal in it, once confirmed', async () => {
     const shell = row(160, HOST.pid, 'bash -i')
     const editor = row(161, 160, 'nvim notes.md', { memory: 300 * MB })
