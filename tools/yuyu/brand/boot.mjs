@@ -25,8 +25,8 @@ function icon(size) {
   // The design's shadows: a 1-point ring, and one 8 below, blurred 22 and drawn in by 6.
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
 <defs><filter id="s" filterUnits="userSpaceOnUse" x="0" y="0" width="${size}" height="${size}"><feGaussianBlur stdDeviation="11"/></filter></defs>
-<rect x="${o + 6}" y="${o + 14}" width="${TILE - 12}" height="${TILE - 12}" rx="${RADIUS - 6}" fill="rgb(0,90,220)" fill-opacity="0.34" filter="url(#s)"/>
-<rect x="${o - 1}" y="${o - 1}" width="${TILE + 2}" height="${TILE + 2}" rx="${RADIUS + 1}" fill="rgb(0,60,160)" fill-opacity="0.07"/>
+<rect x="${o + 6}" y="${o + 14}" width="${TILE - 12}" height="${TILE - 12}" rx="${RADIUS - 6}" fill="rgb(0,0,0)" fill-opacity="0.16" filter="url(#s)"/>
+<rect x="${o - 1}" y="${o - 1}" width="${TILE + 2}" height="${TILE + 2}" rx="${RADIUS + 1}" fill="rgb(0,0,0)" fill-opacity="0.06"/>
 <rect x="${o}" y="${o}" width="${TILE}" height="${TILE}" rx="${RADIUS}" fill="#FFFFFF"/>
 <g transform="translate(${f} ${f}) scale(${k}) translate(-8 -8)">${FISH}</g>
 </svg>`
