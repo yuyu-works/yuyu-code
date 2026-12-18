@@ -9,17 +9,21 @@ import {
   Download01Icon,
   FileUploadIcon,
   FolderOpenIcon,
+  RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { RemoteTransferItem } from '@shared/remote/transfers'
+import { hostRouteBadge } from '@renderer/features/settings/host-text'
 import { isWeb } from '@renderer/lib/platform'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { formatStorageBytes } from '@renderer/stores/remote-data-services'
 import {
   cancelTransfer,
   clearCompletedTransfers,
   dismissTransfer,
+  retryTransfer,
   startTransferListener,
   toggleTransferTray,
   useTransfersStore,
@@ -31,8 +35,12 @@ function progressPercent(item: RemoteTransferItem): number | null {
   return Math.max(0, Math.min(100, Math.round((item.bytesDone / item.bytesTotal) * 100)))
 }
 
-function progressSummary(item: RemoteTransferItem, t: TFunction<'files'>): string {
-  if (item.state === 'error') return item.error || t('transfer.error')
+function progressSummary(item: RemoteTransferItem, t: TFunction<['files', 'yuyu']>): string {
+  if (item.state === 'error') {
+    if (item.failure) return t(`yuyu:transfers.failure.${item.failure}`)
+    return item.error || t('transfer.error')
+  }
+  if (item.phase) return t(`yuyu:transfers.${item.phase}`)
   if (item.state === 'cancelled') return t('transfer.cancelled')
   if (item.state === 'done') {
     const size = item.bytesTotal ?? item.bytesDone
@@ -46,8 +54,23 @@ function progressSummary(item: RemoteTransferItem, t: TFunction<'files'>): strin
   return item.bytesDone > 0 ? formatStorageBytes(item.bytesDone) : t('transfer.starting')
 }
 
+/** The way the bytes go, which can be another than the host's session takes. */
+function TransferRoute({ item }: { item: RemoteTransferItem }) {
+  const { t } = useTranslation('settings')
+  const host = useHostsStore((s) => s.status?.hosts.find(({ id }) => id === item.hostId))
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes)
+  if (!item.route) return null
+  const { connection, ssh } = item.route
+  const badge = hostRouteBadge(
+    t,
+    { relay: host?.relay, relayRoute: host?.relayRoute, connection, ssh: ssh && host?.ssh },
+    relayNodes,
+  )
+  return badge && <span className="shrink-0">{badge.label}</span>
+}
+
 export function TransferTray() {
-  const { t } = useTranslation('files')
+  const { t } = useTranslation(['files', 'yuyu'])
   const items = useTransfersStore((s) => s.items)
   const collapsed = useTransfersStore((s) => s.collapsed)
 
@@ -144,6 +167,17 @@ export function TransferTray() {
                       />
                     </button>
                   )}
+                  {item.state === 'error' && !isWeb && (
+                    <button
+                      type="button"
+                      className="shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-muted hover:text-foreground"
+                      title={t('yuyu:transfers.retry')}
+                      aria-label={t('yuyu:transfers.retry')}
+                      onClick={() => void retryTransfer(item.id)}
+                    >
+                      <HugeiconsIcon icon={RefreshIcon} size={13} strokeWidth={1.9} aria-hidden />
+                    </button>
+                  )}
                   {item.state === 'running' ? (
                     <button
                       type="button"
@@ -179,9 +213,12 @@ export function TransferTray() {
                   </div>
                 )}
                 <div className="flex items-center justify-between gap-2 text-caption text-tertiary tabular">
-                  <span className={item.state === 'error' ? 'truncate text-danger' : 'truncate'}>
+                  <span
+                    className={item.state === 'error' ? 'text-danger' : 'min-w-0 flex-1 truncate'}
+                  >
                     {progressSummary(item, t)}
                   </span>
+                  {item.state !== 'error' && <TransferRoute item={item} />}
                   {item.state === 'running' && pct !== null && (
                     <span className="shrink-0">{pct}%</span>
                   )}

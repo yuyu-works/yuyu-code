@@ -216,5 +216,20 @@
       "body": "Anyone who gets the link can open it, with no sign-in or access code. You can change this later.",
       "agree": "Make public"
     }
+  },
+  "transfers": {
+    "reconnecting": "Connection lost. Reconnecting…",
+    "verifying": "Checking the file…",
+    "retry": "Try again",
+    "failure": {
+      "connection_lost": "The connection was lost and did not come back.",
+      "unreachable": "This computer cannot be reached.",
+      "not_found": "The file is no longer there.",
+      "no_access": "You do not have permission for this file or folder.",
+      "disk_full": "There is not enough disk space.",
+      "changed": "The file kept changing while it was sent.",
+      "corrupt": "What arrived does not match the original file.",
+      "failed": "The transfer did not finish."
+    }
   }
 }

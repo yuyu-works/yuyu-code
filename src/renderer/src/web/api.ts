@@ -673,6 +673,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       downloadArchive: (input) => downloadRemoteArchiveWeb(link, input, emitWebTransfer),
       uploadFile: () => unsupported('stream binary files to host inbox from the browser'),
       cancelTransfer: async (transferId) => cancelWebTransfer(transferId),
+      retryTransfer: () => unsupported('try a transfer again from the browser'),
       openTunnel: () => unsupported('open local TCP port tunnels from the browser'),
       closeTunnel: () => unsupported('close local TCP port tunnels from the browser'),
       listTunnels: () => Promise.resolve([]),
