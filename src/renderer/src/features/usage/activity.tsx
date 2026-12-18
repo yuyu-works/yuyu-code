@@ -23,6 +23,7 @@ import {
   type DayTotal,
   type Metric,
   type RangeChoice,
+  type ShownCurrency,
 } from './model'
 import { dayText, useMetricText, useRangeText, wholePercent } from './text'
 
@@ -42,18 +43,20 @@ export function Activity({
   page,
   metric,
   scope,
+  currency,
   className,
 }: {
-  /** The page's days for the agents the filter keeps. */
+  /** The page's days for the agents the filter keeps, in the currency. */
   days: DayTotal[]
   page: PageData
   metric: Metric
   scope: UsageScope
+  currency: ShownCurrency
   className?: string
 }) {
   const { t, i18n } = useTranslation('usage')
   const kind = metricKind(metric, scope)
-  const text = useMetricText(kind)
+  const text = useMetricText(kind, currency.code)
   const rangeText = useRangeText()
   const heat = heatmapRange(page.today, page.firstDay)
   const heatDays = useMemo(
@@ -123,6 +126,7 @@ export function Activity({
       <header className="k-u-card__head">
         <h3 id="activity-title">{t('activity.title')}</h3>
         <span className="k-u-meta">
+          {kind === 'cost' && currency.name && `${currency.name} · `}
           {grayed ? t('activity.spanGray', { range: rangeName }) : t('activity.span')}
         </span>
         <span aria-hidden className="k-u-act__legend">

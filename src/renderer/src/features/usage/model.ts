@@ -3,6 +3,9 @@
 
 import type { AgentId } from '@shared/thread'
 import {
+  addTokenParts,
+  DOLLARS,
+  NO_USAGE,
   partsTotal,
   type ClockZone,
   type HourUsage,
@@ -10,6 +13,7 @@ import {
   type UsageScope,
   type UsageSummary,
 } from '@shared/usage'
+import { partsIn } from '@shared/usage-currency'
 
 export type RangeKind = '1' | '7' | '30' | '90' | '365' | 'all'
 /** A custom range holds local day starts, both ends included. */
@@ -23,6 +27,12 @@ export type MetricKind = 'tokens' | 'requests' | 'turns' | 'cost'
 
 export function metricKind(metric: Metric, scope: UsageScope): MetricKind {
   return metric === 'requests' && scope === 'kettu' ? 'turns' : metric
+}
+
+/** The currency the amounts are in, and its name where the page has more than one. */
+export interface ShownCurrency {
+  code: string
+  name: string | null
 }
 
 /** A sum in the metric; cost is null when nothing in it had a price. */
@@ -56,19 +66,6 @@ export const BREAKDOWN_ROWS = 5
 
 const HOUR_MS = 3_600_000
 const QUARTER_MS = 900_000
-
-const ZERO: TokenParts = {
-  input: 0,
-  output: 0,
-  reasoning: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  requests: 0,
-  turns: 0,
-  cost: null,
-  unpricedTokens: 0,
-  cacheSaved: 0,
-}
 
 /** The start of the local day `at` falls in. */
 export function dayOf(at: number): number {
@@ -242,7 +239,7 @@ export function dayTotals(
 ): DayTotal[] {
   const days: DayTotal[] = starts
     .slice(0, -1)
-    .map((day) => ({ day, total: 0, parts: { ...ZERO }, byAgent: {}, agentParts: {} }))
+    .map((day) => ({ day, total: 0, parts: { ...NO_USAGE }, byAgent: {}, agentParts: {} }))
   for (const row of summary.days) {
     if (agent !== 'all' && row.agentId !== agent) continue
     const day = days[row.day]
@@ -251,24 +248,26 @@ export function dayTotals(
     day.total += total
     day.byAgent[row.agentId] = (day.byAgent[row.agentId] ?? 0) + total
     let agentParts = day.agentParts[row.agentId]
-    if (!agentParts) day.agentParts[row.agentId] = agentParts = { ...ZERO }
-    addInto(agentParts, row)
-    addInto(day.parts, row)
+    if (!agentParts) day.agentParts[row.agentId] = agentParts = { ...NO_USAGE }
+    addTokenParts(agentParts, row)
+    addTokenParts(day.parts, row)
   }
   return days
 }
 
-function addInto(sum: TokenParts, add: TokenParts): void {
-  sum.input += add.input
-  sum.output += add.output
-  sum.reasoning += add.reasoning
-  sum.cacheRead += add.cacheRead
-  sum.cacheWrite += add.cacheWrite
-  sum.requests += add.requests
-  sum.turns += add.turns
-  sum.unpricedTokens += add.unpricedTokens
-  sum.cacheSaved += add.cacheSaved
-  if (add.cost !== null) sum.cost = (sum.cost ?? 0) + add.cost
+/** The days in one currency, as `partsIn` gives it. */
+export function daysIn(days: DayTotal[], currency: string, only: boolean): DayTotal[] {
+  if (currency === DOLLARS && !days.some((day) => day.parts.currencies)) return days
+  return days.map((day) => {
+    const byAgent: DayTotal['byAgent'] = {}
+    const agentParts: DayTotal['agentParts'] = {}
+    for (const [id, own] of Object.entries(day.agentParts) as [AgentId, TokenParts][]) {
+      agentParts[id] = partsIn(own, currency, only)
+      byAgent[id] = partsTotal(agentParts[id])
+    }
+    const parts = partsIn(day.parts, currency, only)
+    return { day: day.day, total: partsTotal(parts), parts, byAgent, agentParts }
+  })
 }
 
 export interface Figures {
@@ -295,7 +294,7 @@ export function figures(
   metric: Metric = 'tokens',
   scope: UsageScope = 'computer',
 ): Figures {
-  const parts = { ...ZERO }
+  const parts = { ...NO_USAGE }
   let total = 0
   let tokens = 0
   let activeDays = 0
@@ -308,7 +307,7 @@ export function figures(
     if (day.total <= 0) continue
     activeDays++
     tokens += day.total
-    addInto(parts, day.parts)
+    addTokenParts(parts, day.parts)
     if (day.parts.cost !== null) priced = true
     const value = metricValue(day.parts, metric, scope) ?? 0
     total += value
@@ -576,6 +575,7 @@ export interface BreakdownRow {
   total: number
   /** The row's value in the metric; null for a row no price covers. */
   value: number | null
+  parts: TokenParts
 }
 
 interface RowSum extends Omit<BreakdownRow, 'agents'> {
@@ -609,9 +609,11 @@ function addRow(
     byAgent: new Map(),
     total: 0,
     value: metricKind(metric, scope) === 'cost' ? null : 0,
+    parts: { ...NO_USAGE },
   }
   const tokens = partsTotal(row)
   sum.total += tokens
+  addTokenParts(sum.parts, row)
   if (tokens > 0) sum.byAgent.set(row.agentId, (sum.byAgent.get(row.agentId) ?? 0) + tokens)
   if (metricKind(metric, scope) === 'cost') {
     if (row.cost !== null) sum.value = (sum.value ?? 0) + row.cost
@@ -739,12 +741,12 @@ function addDetailedRow(
     byAgent: new Map(),
     tokens: 0,
     value: metricKind(metric, scope) === 'cost' ? null : 0,
-    parts: { ...ZERO },
+    parts: { ...NO_USAGE },
   }
   const tokens = partsTotal(row)
   sum.tokens += tokens
   if (tokens > 0) sum.byAgent.set(row.agentId, (sum.byAgent.get(row.agentId) ?? 0) + tokens)
-  addInto(sum.parts, row)
+  addTokenParts(sum.parts, row)
   sum.value = metricValue(sum.parts, metric, scope)
   rows.set(key, sum)
 }

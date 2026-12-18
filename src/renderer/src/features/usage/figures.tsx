@@ -1,7 +1,8 @@
 // The four figures under the plan limits: tokens, requests, the estimated cost and what came from
-// the prompt cache, whatever the metric, each set against the period before.
+// the prompt cache, whatever the metric, each set against the period before. Costs in several
+// currencies stand side by side.
 
-import { useMemo, useState, type PointerEvent, type ReactNode } from 'react'
+import { useMemo, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react'
 import {
   Activity01Icon,
   ArrowUpRight01Icon,
@@ -10,17 +11,19 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import type { UsageScope } from '@shared/usage'
+import { DOLLARS, type UsageScope } from '@shared/usage'
+import { costsOf, partsIn, savingsOf, unpricedTokensOf, type Amount } from '@shared/usage-currency'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
-import { clockTime, percent, tokens, usd } from '@renderer/lib/format'
+import { clockTime, cost, costs, currencyName, percent, tokens } from '@renderer/lib/format'
 import type { UsagePage as PageData } from '@renderer/stores/usage'
 import { ChartTip, TipRow } from './chart'
 import { Count } from './count'
 import {
   addDays,
   change,
+  daysIn,
   dayTotals,
   figures,
   fromCache,
@@ -38,6 +41,7 @@ import { changePercent, dayText, sharePercent, usePeriodText, useRangeText } fro
 
 /** The days the small bars show for a one-day range, whose trend is by hour: the week to it. */
 const WEEK = 7
+const DAY_MS = 86_400_000
 const BARS_WIDTH = 96
 const BARS_HEIGHT = 30
 
@@ -55,15 +59,21 @@ export function FigureCards({
   begun,
   agent,
   scope,
+  currencies,
+  onCurrency,
 }: {
   page: PageData
-  /** The page's days for the agents the filter keeps. */
+  /** The page's days for the agents the filter keeps, in every currency. */
   days: DayTotal[]
   hours: HourTotals | null
   /** The end of the hour under way, for a one-day range. */
   begun: number
   agent: AgentFilter
   scope: UsageScope
+  /** The page's currencies, in the order they are shown. */
+  currencies: readonly string[]
+  /** Shows the charts below in a currency. */
+  onCurrency: (currency: string) => void
 }) {
   const { t } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
@@ -86,26 +96,31 @@ export function FigureCards({
     return null
   }, [compare, days, page.sameTime, agent])
 
+  // The range's own currencies, of the page's, whose charts may reach further back.
+  const spent = useMemo(() => costsOf([facts.parts], currencies), [facts.parts, currencies])
+  const pair = spent.length > 1
+  const currency = spent[0]?.currency ?? currencies[0] ?? DOLLARS
+
   // The small bars: the week up to a one-day range, else the trend's periods.
-  const week = useMemo(
-    () =>
-      hours
-        ? days.filter((d) => d.day >= addDays(range.from, 1 - WEEK) && d.day <= range.from)
-        : null,
-    [hours, days, range.from],
-  )
+  const weekly = hours !== null
   const periods = useMemo(() => {
-    const of = (metric: Metric) =>
-      week
-        ? week.map((d) => ({
-            from: d.day,
-            to: addDays(d.day, 1),
-            total: metricValue(d.parts, metric, scope) ?? 0,
-          }))
-        : trend(days, range, page.firstDay, metric, scope).bars
-    return { tokens: of('tokens'), requests: of('requests'), cost: of('cost') }
-  }, [week, days, range, page.firstDay, scope])
-  const unit = week ? 'day' : trend(days, range, page.firstDay).unit
+    const of = (from: DayTotal[], metric: Metric) =>
+      weekly
+        ? from
+            .filter((d) => d.day >= addDays(range.from, 1 - WEEK) && d.day <= range.from)
+            .map((d) => ({
+              from: d.day,
+              to: addDays(d.day, 1),
+              total: metricValue(d.parts, metric, scope) ?? 0,
+            }))
+        : trend(from, range, page.firstDay, metric, scope).bars
+    return {
+      tokens: of(days, 'tokens'),
+      requests: of(days, 'requests'),
+      cost: pair ? [] : of(daysIn(days, currency, true), 'cost'),
+    }
+  }, [weekly, days, range, page.firstDay, scope, pair, currency])
+  const unit = weekly ? 'day' : trend(days, range, page.firstDay).unit
   const labels = usePeriodText(unit, periods.tokens).long
   const caption = t(`figures.bars.${unit}`, {
     count: periods.tokens.length,
@@ -113,10 +128,11 @@ export function FigureCards({
 
   const used = facts.activeDays > 0
   const requests = metricValue(facts.parts, 'requests', scope) ?? 0
-  const cost = facts.parts.cost
+  const total = pair ? null : (spent[0]?.amount ?? null)
   const per = hours ? 'hour' : 'day'
   const perPeriod = (value: number) => (span.activeDays > 0 ? value / span.activeDays : null)
-  const unpriced = facts.parts.unpricedTokens
+  const unpriced = unpricedTokensOf(facts.parts)
+  const saved = savingsOf([facts.parts], currencies.length > 0 ? currencies : [DOLLARS])
   const cache = fromCache(facts.parts)
 
   /** The line that sets a figure against the period before, or says since when it counts. */
@@ -127,7 +143,7 @@ export function FigureCards({
     if (previous === null) return null
     const shift = change(current, previous)
     const sameTime = compare.kind === 'sameTime'
-    const days = Math.round((compare.range.to - compare.range.from) / 86_400_000)
+    const days = Math.round((compare.range.to - compare.range.from) / DAY_MS)
     return {
       line:
         shift === null ? (
@@ -150,7 +166,8 @@ export function FigureCards({
     requests,
     before ? (metricValue(before.parts, 'requests', scope) ?? 0) : null,
   )
-  const costChange = cost === null ? null : versus(cost, before ? (before.parts.cost ?? 0) : null)
+  const costBefore = (of: string) => before && (partsIn(before.parts, of, true).cost ?? 0)
+  const costChange = total === null ? null : versus(total, costBefore(currency))
 
   const average = perPeriod(facts.tokens)
   const requestAverage = perPeriod(requests)
@@ -215,59 +232,99 @@ export function FigureCards({
           )
         }
       />
-      <Figure
-        icon={Coins01Icon}
-        label={t('figures.cost')}
-        caption={caption}
-        value={cost === null ? null : usd(cost)}
-        side={<MiniBars values={periods.cost.map((p) => p.total)} labels={labels} format={usd} />}
-        change={costChange}
-        second={
-          cost === null ? (
-            used ? (
-              t('figures.noPrice')
+      {pair ? (
+        <CostPair
+          spent={spent}
+          caption={caption}
+          changeOf={({ amount, currency }) => {
+            const previous = costBefore(currency)
+            if (previous === null) return null
+            const shift = change(amount, previous)
+            return shift === null ? t('figures.newCost') : changePercent(shift)
+          }}
+          against={
+            compare.kind === 'since'
+              ? t('figures.since', { date: dayText(compare.from) })
+              : !before
+                ? null
+                : compare.kind === 'sameTime'
+                  ? t('figures.changesYesterday')
+                  : t('figures.changesBefore', {
+                      count: Math.round((compare.range.to - compare.range.from) / DAY_MS),
+                    })
+          }
+          onCurrency={onCurrency}
+        />
+      ) : (
+        <Figure
+          icon={Coins01Icon}
+          label={t('figures.cost')}
+          caption={caption}
+          value={total === null ? null : cost(total, currency)}
+          side={
+            <MiniBars
+              values={periods.cost.map((p) => p.total)}
+              labels={labels}
+              format={(value) => cost(value, currency)}
+            />
+          }
+          change={costChange}
+          second={
+            total === null ? (
+              used ? (
+                t('figures.noPrice')
+              ) : (
+                t('figures.none')
+              )
             ) : (
-              t('figures.none')
+              <>
+                {requests > 0 && (
+                  <Trans
+                    t={t}
+                    i18nKey={`figures.costPer.${requestKind}`}
+                    values={{ value: cost(total / requests, currency) }}
+                    components={{ b: <b /> }}
+                  />
+                )}
+                {unpriced > 0 && (
+                  <>
+                    {requests > 0 && ' · '}
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="k-u-fig__hint" />}>
+                        {t('figures.unpricedShort', { tokens: formatCount(unpriced) })}
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-72">
+                        {t('figures.unpriced', { tokens: formatCount(unpriced) })}
+                      </TooltipContent>
+                    </Tooltip>
+                  </>
+                )}
+              </>
             )
-          ) : (
-            <>
-              {requests > 0 && (
-                <Trans
-                  t={t}
-                  i18nKey={`figures.costPer.${requestKind}`}
-                  values={{ value: usd(cost / requests) }}
-                  components={{ b: <b /> }}
-                />
-              )}
-              {unpriced > 0 && (
-                <>
-                  {requests > 0 && ' · '}
-                  <Tooltip>
-                    <TooltipTrigger render={<span className="k-u-fig__hint" />}>
-                      {t('figures.unpricedShort', { tokens: formatCount(unpriced) })}
-                    </TooltipTrigger>
-                    <TooltipContent className="max-w-72">
-                      {t('figures.unpriced', { tokens: formatCount(unpriced) })}
-                    </TooltipContent>
-                  </Tooltip>
-                </>
-              )}
-            </>
-          )
-        }
-      />
+          }
+        />
+      )}
       <Figure
         icon={DatabaseIcon}
+        wide={pair}
         label={t('figures.cache')}
         caption={t('figures.mix')}
         value={cache.share === null ? null : percent(cache.share)}
         side={<Composition parts={facts.parts} />}
         first={
-          cache.share === null ? null : facts.parts.cacheSaved > 0 ? (
+          cache.share === null ? null : saved.length > 0 ? (
             <Trans
               t={t}
               i18nKey="figures.saved"
-              values={{ cost: usd(facts.parts.cacheSaved) }}
+              values={{
+                cost:
+                  saved.length > 2
+                    ? t('figures.savedMore', {
+                        cost: costs(saved.slice(0, 1)),
+                        count: saved.length - 1,
+                      })
+                    : costs(saved),
+              }}
               components={{ ok: <span className="k-u-fig__saved" /> }}
             />
           ) : (
@@ -297,11 +354,100 @@ export function FigureCards({
 /** A line that sets a figure against the period before, and that period for its tooltip. */
 type Versus = { line: ReactNode; when: string | null }
 
+/** Amounts together longer than this are set smaller, so both fit beside each other. */
+const PAIR_LENGTH = 12
+
+/**
+ * The cost in several currencies: the first two beside each other, each with its name and change,
+ * then what the changes are against or, with more currencies, the other amounts.
+ */
+function CostPair({
+  spent,
+  caption,
+  changeOf,
+  against,
+  onCurrency,
+}: {
+  spent: readonly Amount[]
+  caption: string
+  changeOf: (spent: Amount) => string | null
+  against: string | null
+  onCurrency: (currency: string) => void
+}) {
+  const { t } = useTranslation('usage')
+  const first = spent.slice(0, 2).map((item) => ({
+    currency: item.currency,
+    name: currencyName(item.currency),
+    text: cost(item.amount, item.currency),
+    change: changeOf(item),
+  }))
+  const others = costs(spent.slice(2), ' · ')
+  const chars = first.reduce((sum, item) => sum + item.text.length, 0)
+  return (
+    <div className="k-u-card k-u-fig" data-wide="">
+      <FigureTop icon={Coins01Icon} label={t('figures.cost')} caption={caption} />
+      <div
+        className="k-u-pair"
+        data-long={chars > PAIR_LENGTH || undefined}
+        style={{ '--chars': chars } as CSSProperties}
+      >
+        {first.map((item) => (
+          <button
+            key={item.currency}
+            type="button"
+            title={t('figures.showCurrency', { currency: item.name })}
+            onClick={() => onCurrency(item.currency)}
+          >
+            <strong className="k-num">{item.text}</strong>
+            <span>
+              {item.name}
+              {item.change && <b className="k-num"> {item.change}</b>}
+            </span>
+          </button>
+        ))}
+      </div>
+      <span className="k-u-fig__line" title={others || undefined}>
+        {others ? (
+          <Trans
+            t={t}
+            i18nKey="figures.moreCosts"
+            values={{ costs: others }}
+            components={{ n: <span className="k-num" /> }}
+          />
+        ) : (
+          against
+        )}
+      </span>
+    </div>
+  )
+}
+
+function FigureTop({
+  icon,
+  label,
+  caption,
+}: {
+  icon: Parameters<typeof Icon>[0]['icon']
+  label: string
+  caption: string
+}) {
+  return (
+    <span className="k-u-fig__top">
+      <span className="k-u-fig__name">
+        <Icon icon={icon} size={13} />
+        {label}
+      </span>
+      <span className="k-u-fig__cap">{caption}</span>
+    </span>
+  )
+}
+
 /** A figure's card: its name and the bars' period, the value beside the bars, two lines under. */
 function Figure({
   icon,
   label,
   caption,
+  wide = false,
   value,
   side,
   change,
@@ -311,6 +457,8 @@ function Figure({
   icon: Parameters<typeof Icon>[0]['icon']
   label: string
   caption: string
+  /** Takes a row of its own in a narrow pane, as the card beside it does. */
+  wide?: boolean
   value: ReactNode
   side: ReactNode
   /** The first line when it sets the figure against the period before. */
@@ -319,14 +467,8 @@ function Figure({
   second: ReactNode
 }) {
   return (
-    <div className="k-u-card k-u-fig">
-      <span className="k-u-fig__top">
-        <span className="k-u-fig__name">
-          <Icon icon={icon} size={13} />
-          {label}
-        </span>
-        <span className="k-u-fig__cap">{caption}</span>
-      </span>
+    <div className="k-u-card k-u-fig" data-wide={wide || undefined}>
+      <FigureTop icon={icon} label={label} caption={caption} />
       <span className="k-u-fig__mid">
         <strong className="k-num" data-none={value === null || undefined}>
           {value ?? '—'}

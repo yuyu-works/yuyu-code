@@ -1,4 +1,6 @@
 import type { PlanLimit } from '@shared/agent-host'
+import { DOLLARS } from '@shared/usage'
+import type { Amount } from '@shared/usage-currency'
 import {
   formatExhaustedSecondaryPools,
   windowParts,
@@ -498,6 +500,45 @@ export function money(amount: number, currency: string): string {
   }
 
   return formatNonCurrencyUnit(amount, trimmed, locale)
+}
+
+const costFormatters = new Map<string, Intl.NumberFormat>()
+
+/** A sum of costs in any currency, written as `usd` writes dollars. */
+export function cost(amount: number, currency: string): string {
+  if (currency === DOLLARS) return usd(amount)
+  if (!isIsoCurrencyCode(currency)) return money(amount, currency)
+  const key = `${currentLocale()} ${currency} ${amount < 100 ? '' : 'whole'}`
+  let made = costFormatters.get(key)
+  if (!made) {
+    made = new Intl.NumberFormat(currentLocale(), {
+      style: 'currency',
+      currency,
+      ...(amount < 100 ? {} : { maximumFractionDigits: 0 }),
+    })
+    costFormatters.set(key, made)
+  }
+  return made.format(amount)
+}
+
+/** Costs in several currencies, side by side. */
+export function costs(amounts: readonly Amount[], separator = ' + '): string {
+  return amounts.map(({ amount, currency }) => cost(amount, currency)).join(separator)
+}
+
+/** The first two costs, and how many more currencies there are. */
+export function costsShort(amounts: readonly Amount[]): string {
+  const text = costs(amounts.slice(0, 2), ' · ')
+  return amounts.length > 2 ? `${text} +${amounts.length - 2}` : text
+}
+
+/** A currency's name in the interface language: "US Dollar"; its code when it has none. */
+export function currencyName(currency: string): string {
+  try {
+    return new Intl.DisplayNames(currentLocale(), { type: 'currency' }).of(currency) ?? currency
+  } catch {
+    return currency
+  }
 }
 
 /** 格式化套餐窗口的已用/总量，货币窗口按金额格式展示，其余按单位拼接展示。 */

@@ -87,6 +87,7 @@ export type ThreadRequest =
   | { id: number; op: 'mentions'; sessionId: string; text: string }
   | { id: number; op: 'outline'; sessionId: string }
   | { id: number; op: 'usages'; sessionIds: string[] }
+  | { id: number; op: 'billedTurns'; after: string | null }
   | { id: number; op: 'search'; words: string[] }
   | { id: number; op: 'find'; sessionId: string; words: string[]; limit: number }
   | { id: number; op: 'snippets'; words: string[]; picks: { sessionId: string; pos: number }[] }

@@ -4,11 +4,12 @@ import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { AgentId } from '@shared/thread'
 import type { UsageScope } from '@shared/usage'
+import { costsOf, type Amount } from '@shared/usage-currency'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
-import { basename, exactCount, percent, tokens, usd } from '@renderer/lib/format'
+import { basename, cost, costs, exactCount, percent, tokens } from '@renderer/lib/format'
 import type { UsagePage as PageData } from '@renderer/stores/usage'
 import { ChartTip, TipRow } from './chart'
 import { COMPOSITION, PART_COLOR } from './plot'
@@ -25,6 +26,7 @@ import {
   type Figures,
   type Metric,
   type MetricKind,
+  type ShownCurrency,
 } from './model'
 import { useAgentColor, usageAgentName } from './series'
 import { shareWhole } from './text'
@@ -34,6 +36,8 @@ type Grouping = 'model' | 'project' | 'agent' | 'type'
 /** Folded "other" slice color, kept neutral so it stays distinct from the top series hues. */
 const REST = 'var(--share-rest)'
 const REST_KEY = '\nrest'
+/** A longer currency name gives way to its code beside the title. */
+const NAME_LENGTH = 4
 const DONUT = 92
 const DONUT_STROKE = 13
 /** The room between two of the donut's parts, along its ring. */
@@ -54,8 +58,10 @@ interface Line {
   color: string
   /** In the metric; null where no price covers it. */
   value: number | null
-  /** The third column: the cost, or the tokens while the metric is cost; undefined for none. */
-  side?: number | null
+  /** The third column while the metric is cost. */
+  tokens?: number
+  /** The third column otherwise: the cost, an amount per currency. */
+  costs?: readonly Amount[]
   /** What a folded line holds. */
   folded?: string[]
 }
@@ -72,6 +78,8 @@ export function BreakdownCard({
   metric,
   scope,
   kind,
+  currency,
+  currencies,
   grouping: controlledGrouping,
   onGroupingChange,
   expanded: controlledExpanded,
@@ -92,6 +100,9 @@ export function BreakdownCard({
   metric: Metric
   scope: UsageScope
   kind: MetricKind
+  currency: ShownCurrency
+  /** The page's currencies, in the order they are shown. */
+  currencies: readonly string[]
   grouping?: Grouping
   onGroupingChange?: (next: Grouping) => void
   expanded?: boolean
@@ -132,7 +143,8 @@ export function BreakdownCard({
   const [hover, setHover] = useState<{ donutKey: string; at: DOMRect | null } | null>(null)
   const counted = kind === 'requests' || kind === 'turns'
   const formatCount = useCallback((value: number) => tokens(value, tokenUnit), [tokenUnit])
-  const format = kind === 'cost' && grouping !== 'type' ? usd : formatCount
+  const formatCost = useCallback((value: number) => cost(value, currency.code), [currency.code])
+  const format = kind === 'cost' && grouping !== 'type' ? formatCost : formatCount
 
   const { donutLines, allLines, canExpand, all } = useMemo((): {
     donutLines: Line[]
@@ -150,20 +162,22 @@ export function BreakdownCard({
       }))
       return { donutLines: kinds, allLines: kinds, canExpand: false, all: kinds.length }
     }
-    const rowsOf = (m: Metric) =>
+    const rows =
       grouping === 'model'
-        ? modelRows(summary, agent, m, scope)
+        ? modelRows(summary, agent, metric, scope)
         : grouping === 'project'
-          ? projectRows(summary, agent, basename, m, scope)
-          : agentRows(summary, agent, m, scope)
-    const rows = rowsOf(metric)
+          ? projectRows(summary, agent, basename, metric, scope)
+          : agentRows(summary, agent, metric, scope)
     // The third column: the cost beside any other metric, the tokens beside the cost.
-    const sides = new Map(
-      (metric === 'cost' ? rows : rowsOf('cost')).map((row) => [
-        row.key,
-        metric === 'cost' ? row.total : row.value,
-      ]),
-    )
+    const sideOf = (of: readonly BreakdownRow[]): Pick<Line, 'tokens' | 'costs'> =>
+      metric === 'cost'
+        ? { tokens: of.reduce((sum, row) => sum + row.total, 0) }
+        : {
+            costs: costsOf(
+              of.map((row) => row.parts),
+              currencies,
+            ),
+          }
     const nameOf = (row: BreakdownRow) =>
       grouping === 'agent'
         ? usageAgentName(row.key as AgentId)
@@ -185,27 +199,25 @@ export function BreakdownCard({
       mono: grouping === 'model' && row.name !== null,
       color: grouping === 'agent' ? color(row.key as AgentId) : inRest ? REST : seriesColor(i),
       value: row.value,
-      side: sides.get(row.key) ?? null,
+      ...sideOf([row]),
     })
 
     const top: Line[] = folded.rows.map((row, i) => toLine(row, i, false))
     const full: Line[] = rows.map((row, i) => toLine(row, i, hasRest && i >= BREAKDOWN_ROWS))
     if (folded.rest) {
       const others = rows.slice(BREAKDOWN_ROWS)
-      const sideValues = others.map((row) => sides.get(row.key) ?? null)
-      const priced = sideValues.filter((value): value is number => value !== null)
       top.push({
         key: REST_KEY,
         donutKey: REST_KEY,
         label: t(`breakdown.others.${grouping}`, { count: folded.rest.count }),
         color: REST,
         value: folded.rest.value,
-        side: priced.length > 0 ? priced.reduce((sum, value) => sum + value, 0) : null,
+        ...sideOf(others),
         folded: others.map((row) => nameOf(row)),
       })
     }
     return { donutLines: top, allLines: full, canExpand: hasRest, all: rows.length }
-  }, [grouping, summary, agent, metric, scope, facts.parts, color, t])
+  }, [grouping, summary, agent, metric, scope, facts.parts, currencies, color, t])
 
   const showAll = expanded && canExpand
   const visibleLines = useMemo(
@@ -220,6 +232,8 @@ export function BreakdownCard({
   const noSplit = grouping === 'type' && counted
   const cache = fromCache(facts.parts)
   const tokensTotal = facts.tokens
+  const spent = costsOf([facts.parts], currencies)
+  const costsText = useCostsText()
 
   const donutActive = hover?.donutKey ?? null
   // 表格内悬停由纯 CSS tbody:hover 控制暗淡，仅在鼠标悬停环形图时才向行传递高亮分片键。
@@ -290,6 +304,11 @@ export function BreakdownCard({
     <section className={`k-u-card k-u-bd ${className ?? ''}`} aria-labelledby="breakdown-title">
       <header className="k-u-card__head">
         <h3 id="breakdown-title">{t('breakdown.title')}</h3>
+        {kind === 'cost' && currency.name && (
+          <span className="k-u-meta" title={currency.name}>
+            {currency.name.length > NAME_LENGTH ? currency.code : currency.name}
+          </span>
+        )}
         <SegmentedControl<Grouping>
           aria-label={t('breakdown.groupBy')}
           variant="tray"
@@ -344,11 +363,11 @@ export function BreakdownCard({
                     values={{ tokens: formatCount(tokensTotal) }}
                     components={{ b: <b /> }}
                   />
-                ) : facts.parts.cost !== null ? (
+                ) : spent.length > 0 ? (
                   <Trans
                     t={t}
                     i18nKey="breakdown.atPrices"
-                    values={{ cost: usd(facts.parts.cost) }}
+                    values={{ cost: costsText(spent) }}
                     components={{ b: <b /> }}
                   />
                 ) : (
@@ -442,7 +461,7 @@ export function BreakdownCard({
                   line.value === null
                     ? t('noPrice')
                     : kind === 'cost' && grouping !== 'type'
-                      ? usd(line.value)
+                      ? formatCost(line.value)
                       : exactCount(line.value)
                 }
               />
@@ -451,6 +470,19 @@ export function BreakdownCard({
       </ChartTip>
     </section>
   )
+}
+
+/** Costs in up to two currencies, or the first of more and how many there are. */
+function useCostsText(): (amounts: readonly Amount[]) => string {
+  const { t } = useTranslation('usage')
+  return (amounts) =>
+    amounts.length > 2
+      ? t('breakdown.costsMore', {
+          cost: costs(amounts.slice(0, 1)),
+          count: amounts.length,
+          more: amounts.length - 1,
+        })
+      : costs(amounts)
 }
 
 /** 经 memo 隔离的单行明细，环形图悬停切换时仅重渲染受影响行。 */
@@ -486,6 +518,7 @@ const BreakdownTableRow = memo(function BreakdownTableRow({
   onExpand: () => void
 }) {
   const { t } = useTranslation('usage')
+  const costsText = useCostsText()
   const clickable = canDrill || Boolean(line.folded)
   const onRowClick = canDrill
     ? () => onDrill(line.key, selected)
@@ -573,13 +606,19 @@ const BreakdownTableRow = memo(function BreakdownTableRow({
         <td
           className="k-num"
           data-faint=""
-          title={line.side != null && kind === 'cost' ? exactCount(line.side) : undefined}
+          title={
+            line.tokens !== undefined
+              ? exactCount(line.tokens)
+              : line.costs && line.costs.length > 1
+                ? costs(line.costs)
+                : undefined
+          }
         >
-          {line.side == null
-            ? t('noPrice')
-            : kind === 'cost'
-              ? formatCount(line.side)
-              : usd(line.side)}
+          {line.tokens !== undefined
+            ? formatCount(line.tokens)
+            : line.costs && line.costs.length > 0
+              ? costsText(line.costs)
+              : t('noPrice')}
         </td>
       )}
       <td className="k-num" data-faint="">
