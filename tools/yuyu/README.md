@@ -132,9 +132,10 @@ node tools/yuyu/sync-upstream.mjs merge
 
 ## Releasing
 
-GitHub builds a release, and signs it where a maintainer approves the run. The keys are secrets of
-the `release` environment, which only `main` may use. One Mac keeps them too and can do the same by
-hand, as step 2 says. `package.json` stays at 0.0.0: the version is written in as the builds are made.
+GitHub builds a release and signs it. The signing keys are environment secrets that only `main` may
+use: Apple's and Android's in `release`, and the update and node keys in `update-keys`, which a
+maintainer approves. One Mac keeps them too and can do the same by hand, as step 2 says.
+`package.json` stays at 0.0.0: the version is written in as the builds are made.
 
 1. Run the Release workflow on `main`, and note the run's id and commit once it has passed:
 
@@ -145,9 +146,9 @@ hand, as step 2 says. `package.json` stays at 0.0.0: the version is written in a
 
 2. Sign it, on GitHub or by hand.
 
-   **On GitHub:** start the Sign release workflow on `main`, with the notes as Markdown. Approve it
-   twice: first for Apple's and Android's keys, then, once what they signed is checked, for the
-   update and node keys. It fills the draft Release.
+   **On GitHub:** start the Sign release workflow on `main`, with the notes as Markdown. Apple's and
+   Android's are signed right away. Approve the run once, after what they signed is checked and
+   before the update and node keys are used. It fills the draft Release.
 
    ```bash
    gh workflow run sign-release.yml --ref main -f run=<run id> -F notes=@notes.md

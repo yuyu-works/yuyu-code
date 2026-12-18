@@ -252,7 +252,9 @@ describe('what holds the update key', () => {
       'sign-keys': ['NODE_KEY_PEM', 'UPDATE_KEY_PEM'],
     })
     for (const [name, job] of Object.entries(jobs)) {
-      expect(job.environment, name).toBe(secrets(job).length > 0 ? 'release' : undefined)
+      // Only the update and node keys wait for a maintainer's approval.
+      const environment = name === 'sign-keys' ? 'update-keys' : 'release'
+      expect(job.environment, name).toBe(secrets(job).length > 0 ? environment : undefined)
       const writes = Object.values(job.permissions).includes('write')
       expect(writes, name).toBe(name === 'draft')
     }
