@@ -1,7 +1,7 @@
 name: PR Guard
 
-# Checks a pull request's target branch, title and description. It reads only the event payload;
-# no pull request code is checked out.
+# Checks a pull request's target branch, title and description. It reads them from the API, so a
+# re-run or an overlapping run judges the current ones; no pull request code is checked out.
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
@@ -18,8 +18,10 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
-            const pr = context.payload.pull_request
-            if (!pr) return
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo,
+              pull_number: context.payload.pull_request.number
+            })
 
             const fullRepo = `${context.repo.owner}/${context.repo.repo}`
             const isSameRepo = pr.head.repo?.full_name === fullRepo
@@ -49,21 +51,21 @@ jobs:
             }
 
             const isBot = pr.user?.type === 'Bot' || (pr.user?.login || '').endsWith('[bot]')
-            const isCollaborator = ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(pr.author_association)
-            // A collaborator's own small documentation change may go without an issue.
-            const isDocsOnly = match?.[1] === 'docs'
-            if (!isBot && !(isCollaborator && isDocsOnly)) {
+            // A small documentation change from a branch of this repository may go without an issue.
+            // Only people with write access can push one. `author_association` cannot tell: it says
+            // CONTRIBUTOR for a member whose organization membership is private.
+            const isDocs = match?.[1] === 'docs'
+            if (!isBot && !(isSameRepo && isDocs)) {
               const body = (pr.body || '').replace(/<!--[\s\S]*?-->/g, '')
               if (!/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?):?\s+#\d+\b/i.test(body)) {
                 errors.push(
-                  'The description must link an issue, such as `Closes #123` (or `Refs #123` when the issue stays open).'
+                  'The description must link an issue, such as `Closes #123` (or `Refs #123` when the issue stays open). Only a `docs` pull request from a branch of this repository may go without one.'
                 )
               }
             }
 
             if (errors.length > 0) {
-              for (const msg of errors) core.error(msg)
-              core.setFailed(errors.join(' '))
+              for (const msg of errors) core.setFailed(msg)
             } else {
               core.info('PR target branch, title and linked issue checks passed.')
             }
