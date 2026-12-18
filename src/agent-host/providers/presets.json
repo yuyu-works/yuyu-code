@@ -378,10 +378,10 @@
           "reasoningLevels": ["low", "medium", "high", "max"],
           "price": {
             "currency": "USD",
-            "input": 15,
-            "output": 75,
-            "cacheRead": 1.5,
-            "cacheWrite": 18.75
+            "input": 5,
+            "output": 25,
+            "cacheRead": 0.5,
+            "cacheWrite": 6.25
           }
         },
         {
