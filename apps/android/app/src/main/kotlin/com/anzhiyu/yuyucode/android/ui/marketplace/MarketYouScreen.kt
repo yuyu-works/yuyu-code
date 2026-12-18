@@ -825,12 +825,13 @@ private fun EditPublisherHandleSheet(
             MarketTextField(
                 value = draft,
                 onValueChange = {
-                    draft = it
+                    draft = it.lowercase()
                     error = null
                 },
                 placeholder = "your-handle",
                 mono = true,
             )
+            PublisherHandleProblem(draft)
             MarketPillButton(
                 text = YuyuStrings.t("Save"),
                 variant = MarketPillButtonVariant.Primary,

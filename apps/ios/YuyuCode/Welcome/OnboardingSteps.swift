@@ -117,9 +117,11 @@ private struct TrailingSymbol: View {
 
   var body: some View {
     HStack(spacing: 6) {
-      title
+      // The button style keeps one line, which cuts a long title at the accessibility sizes.
+      title.lineLimit(nil).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
       Image(icon: icon).font(.system(size: 17)).accessibilityHidden(true)
     }
+    .padding(.vertical, 4)
   }
 }
 

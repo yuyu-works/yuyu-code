@@ -213,6 +213,16 @@ export function reviewVersions(listing: Pick<MineListing, 'versions'>): MineVers
   })
 }
 
+/** Whether every published version was withdrawn and none waits, so the listing is not live. */
+export function isWithdrawn(listing: Pick<MineListing, 'current' | 'versions'>): boolean {
+  const { current, versions } = listing
+  return (
+    !current &&
+    versions.some((version) => version.status === 'withdrawn') &&
+    !versions.some((version) => version.status === 'live' || version.status === 'held')
+  )
+}
+
 export interface MarketMine {
   publisher: MarketPublisher | null
   listings: MineListing[]

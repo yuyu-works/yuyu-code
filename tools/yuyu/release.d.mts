@@ -29,6 +29,14 @@ export function makeRelease(
   },
   outside: Outside,
 ): Promise<void>
+export function signForApple(
+  request: { run: string; folder: string; identity: Identity },
+  outside: Outside,
+): Promise<void>
+export function checkSigned(
+  request: { run: string; folder: string },
+  outside: Outside,
+): Promise<void>
 export function publishRelease(folder: string, outside: Outside): Promise<void>
 export function treeHash(folder: string): Promise<string>
 export function signPrograms(folder: string, identity: Identity): Promise<void>

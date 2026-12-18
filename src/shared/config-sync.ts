@@ -950,3 +950,20 @@ export function buildSyncBackendOptions(
     }
   })
 }
+
+/** Whether this computer holds no key that opens the vault, be it none or another vault's. */
+export function needsSyncKey(state: ConfigSyncState | null): boolean {
+  return !state?.keyInitialized || state.status === 'locked'
+}
+
+/**
+ * Whether this computer is the one a key transfer brings the key to. Before the state is read
+ * (`null`), nothing says that it has no key.
+ */
+export function isReceivingSyncKey(state: ConfigSyncState | null): boolean {
+  if (state === null) return false
+  return (
+    needsSyncKey(state) ||
+    (state.handoff?.direction === 'outgoing' && state.handoff.status === 'pending')
+  )
+}

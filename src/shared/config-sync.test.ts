@@ -8,6 +8,7 @@ import {
   CONFIG_SYNC_DOMAINS,
   decodeSyncItemId,
   encodeSyncItemId,
+  isReceivingSyncKey,
   isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
   isValidSyncItemId,
@@ -408,5 +409,20 @@ describe('同步 itemId 契约校验与确定性可逆编码（#4911 / #4908）'
       expect(CONFIG_SYNC_COLLECTION_DOMAINS).toContain(domain)
     }
     expect(new Set([...CONFIG_SYNC_CORE_DOMAINS, 'optional'])).toEqual(new Set(CONFIG_SYNC_DOMAINS))
+  })
+})
+
+describe('isReceivingSyncKey', () => {
+  const state = (over: Partial<ConfigSyncState>): ConfigSyncState =>
+    ({ keyInitialized: true, status: 'idle', handoff: null, ...over }) as ConfigSyncState
+
+  it('is not so before the state is read, or once this computer has the key', () => {
+    expect(isReceivingSyncKey(null)).toBe(false)
+    expect(isReceivingSyncKey(state({}))).toBe(false)
+  })
+
+  it('is so without a key that opens the vault', () => {
+    expect(isReceivingSyncKey(state({ keyInitialized: false }))).toBe(true)
+    expect(isReceivingSyncKey(state({ status: 'locked' }))).toBe(true)
   })
 })
