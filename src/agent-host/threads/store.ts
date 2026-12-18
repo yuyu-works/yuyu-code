@@ -183,6 +183,7 @@ const RUNTIME_READ_OPS: ReadonlySet<RuntimeCallName> = new Set([
   'consents',
 ])
 const ROUTINE_READ_OPS: ReadonlySet<RoutineCallName> = new Set(['page', 'stats', 'active'])
+// `ids` is for the writer, which alone knows whether the database was damaged and started empty.
 const TASK_READ_OPS: ReadonlySet<TaskCallName> = new Set(['all'])
 const AUTOFIX_READ_OPS: ReadonlySet<AutoFixCallName> = new Set(['get', 'all', 'active'])
 const SEARCH_READ_OPS: ReadonlySet<Request['op']> = new Set(['search', 'find', 'snippets'])

@@ -704,6 +704,8 @@ export interface LocalHostsNetworkInput {
 /** 本机待同步的原始输入集合（允许混入非白名单字段，提供器负责全部剥离）。 */
 export interface LocalSyncInput {
   settings?: Partial<SettingsFile> | Record<string, unknown>
+  /** The keys of `settings` whose value is a default that was never chosen or synced here. */
+  unsetSettings?: readonly string[]
   themes?: LocalThemeInput[]
   /** Per-theme user tweaks (including built-in `kettu`) synced under the `themes` domain. */
   themeTweaks?: LocalThemeTweakInput[]
@@ -2325,8 +2327,9 @@ export function exportPortableWorkspace(
   // 13. client-prefs 域（跨端轻量 UI 偏好，供 Web/移动端单对象快速解密读取）
   const clientPrefs: Record<string, PortableClientPrefsItem> = {}
   const clientPrefFields: Record<string, unknown> = {}
+  const unset = new Set(input.unsetSettings)
   for (const key of CLIENT_PREFS_KEYS) {
-    if (Object.hasOwn(settings, key)) {
+    if (Object.hasOwn(settings, key) && !unset.has(key)) {
       clientPrefFields[key] = settings[key]
     }
   }

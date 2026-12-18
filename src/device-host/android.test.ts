@@ -3,19 +3,24 @@ import { isProcessInServiceCgroup, resolveLocalAdbPort } from './adb-server'
 import { prepareAdbServer } from './android'
 
 describe('isProcessInServiceCgroup', () => {
-  it('detects kettu.service in cgroup v2 and v1 systemd hierarchies', () => {
+  it('detects our service in cgroup v2 and v1 systemd hierarchies', () => {
     expect(
       isProcessInServiceCgroup(
-        '0::/user.slice/user-1000.slice/user@1000.service/app.slice/kettu.service\n',
+        '0::/user.slice/user-1000.slice/user@1000.service/app.slice/yuyu-code.service\n',
       ),
     ).toBe(true)
     expect(
       isProcessInServiceCgroup(
-        '1:name=systemd:/user.slice/user-1000.slice/user@1000.service/kettu.service\n',
+        '1:name=systemd:/user.slice/user-1000.slice/user@1000.service/yuyu-code.service\n',
       ),
     ).toBe(true)
     expect(isProcessInServiceCgroup('0::/\n')).toBe(false)
     expect(isProcessInServiceCgroup('0::/user.slice/user-1000.slice/session-2.scope\n')).toBe(false)
+    expect(
+      isProcessInServiceCgroup(
+        '0::/user.slice/user-1000.slice/user@1000.service/app.slice/kettu.service\n',
+      ),
+    ).toBe(false)
   })
 })
 

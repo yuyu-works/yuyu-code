@@ -4778,10 +4778,14 @@ export class AgentHost {
     // Reconcile persisted open inbox items against loaded sessions and workflow tasks before
     // `host:ready` so archived/deleted sessions, missing/archived/cancelled/completed tasks, and
     // superseded auto-generated turn failures cannot stay stuck open across restarts.
+    // An item whose task could not be read stays open, since only a task that is gone closes it.
+    const storedTaskIds = (await host.threads?.task('ids', undefined).catch(() => null)) ?? null
+    const tasksById = new Map(host.tasks.list().map((task) => [task.id, task]))
     reconcileOpenAgentInbox(host.agentInbox, {
       hasSession: (sessionId) => host.sessions.has(sessionId),
       sessionSummary: (sessionId) => host.sessions.summary(sessionId),
-      tasksById: host.threads ? new Map(host.tasks.list().map((task) => [task.id, task])) : null,
+      tasksById: storedTaskIds ? tasksById : null,
+      unreadTaskIds: new Set(storedTaskIds?.filter((id) => !tasksById.has(id))),
     })
     await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
