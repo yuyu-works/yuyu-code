@@ -247,7 +247,8 @@ export const YUYU_STRINGS: Strings = {
       'remote.relay.combo.communityShort': 'Official relay',
       'remote.relay.combo.communityDesc': 'Relays sessions, excluding Remote Desktop video.',
       'remote.relay.combo.communitySignedOut': 'Sign in to Yuyu Code to use the official relay.',
-      'remote.relay.combo.communityBadge': 'Free',
+      'remote.relay.combo.freeBadge': 'Official',
+      'remote.relay.combo.freeUnlimitedBadge': 'Official',
       'appearance.trayIcon.descriptionMac':
         'Shown in the macOS menu bar. Follows the wallpaper by default, or switch to the colored fish or a custom color.',
       'appearance.trayIcon.keywords':
@@ -445,7 +446,8 @@ export const YUYU_STRINGS: Strings = {
       'remote.relay.combo.communityShort': '官方中继',
       'remote.relay.combo.communityDesc': '转发会话，不传输远程桌面画面。',
       'remote.relay.combo.communitySignedOut': '登录鱼鱼 Code 账号后即可使用官方中继。',
-      'remote.relay.combo.communityBadge': '免费',
+      'remote.relay.combo.freeBadge': '官方',
+      'remote.relay.combo.freeUnlimitedBadge': '官方',
       'appearance.trayIcon.descriptionMac':
         '显示在系统顶部菜单栏。默认由系统随壁纸着色，也可切换彩色鱼鱼或自定义颜色。',
       'appearance.trayIcon.keywords':
