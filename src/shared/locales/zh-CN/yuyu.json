@@ -233,7 +233,8 @@
       "invalid_recovery_code": "恢复码的格式不对，请检查有没有漏抄。",
       "invalid_checksum": "恢复码有抄错的地方，请核对一遍。",
       "account_changed": "账号已经换了，请再试一次。",
-      "vault_generation_mismatch": "云端的同步内容刚被重置过，请再试一次。"
+      "vault_generation_mismatch": "云端的同步内容刚被重置过，请再试一次。",
+      "write_failed": "同步的内容存不进这台电脑，请腾出磁盘空间，或检查数据文件夹的权限；稍后会自动再试"
     },
     "vaultHasKey": "云端已经有同步内容，不用再生成新的恢复码。输入原来的恢复码，或从另一台电脑转交密钥；两样都没有，可以重置云端内容。",
     "reset": "重置云端内容"
@@ -265,6 +266,21 @@
       "title": "让任何拿到链接的人都能打开？",
       "body": "拿到链接的人不用登录，也不用访问密码，就能打开这个页面。之后可以随时改回来。",
       "agree": "设为公开"
+    }
+  },
+  "transfers": {
+    "reconnecting": "连接断了，正在重连…",
+    "verifying": "正在核对文件…",
+    "retry": "重试",
+    "failure": {
+      "connection_lost": "连接断了，一直没连回来。",
+      "unreachable": "连不上这台电脑。",
+      "not_found": "文件已经不在了。",
+      "no_access": "没有权限读写这个文件或文件夹。",
+      "disk_full": "磁盘空间不够了。",
+      "changed": "传输时文件一直在变。",
+      "corrupt": "收到的内容和原文件对不上。",
+      "failed": "没有传完。"
     }
   }
 }

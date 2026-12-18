@@ -39,6 +39,8 @@ export type SyncBackendErrorCode =
   | 'http_error'
   | 'network'
   | 'aborted'
+  /** This computer could not save what sync needs on its own disk. */
+  | 'write_failed'
 
 export class SyncBackendError extends Error {
   readonly code: SyncBackendErrorCode

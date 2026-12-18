@@ -16,6 +16,7 @@ import {
   isValidLaneWindow,
   parseDataLaneMessage,
   parseLaneTarget,
+  type CoreLaneService,
   type DataLaneControlMessage,
   type InvalidDataLaneMessageInfo,
   type LaneAck,
@@ -181,6 +182,8 @@ export interface MuxStream {
   consume(bytes: number): void
   /** 接收端显式立即授予 `bytes` 字节信用（可用于小消息及时刷新或动态扩窗）。 */
   grantCredit(bytes: number): void
+  /** Lets the peer have up to `bytes` on their way at once; a window never narrows. */
+  widenWindow?(bytes: number): void
 }
 
 /** 远端请求在本连接上打开新逻辑流时交给处理器的请求上下文。 */
@@ -562,6 +565,14 @@ class MuxStreamImpl implements MuxStream {
     this.sendCreditUpdate(grant)
   }
 
+  widenWindow(bytes: number): void {
+    if (this._closed || this._remoteEnded) return
+    const more = Math.min(Math.floor(bytes), MAX_STREAM_WINDOW_BYTES) - this._receiveWindow
+    if (!(more > 0)) return
+    this._receiveWindow += more
+    this.sendCreditUpdate(more)
+  }
+
   /** 内部方法：处理远端发来的 `lane.credit` 信用补充。 */
   applyRemoteCredit(addBytes: number): void {
     if (this._closed) return
@@ -718,6 +729,15 @@ export class StreamMux {
   /** 当前活跃逻辑流数量（含已打开及正在等待 `lane.ack` / 入站审批的流）。 */
   get activeCount(): number {
     return this.streams.size + this.pendingOpens.size + this.incomingPending.size
+  }
+
+  /** Whether every stream open or opening here belongs to `service`, and there is one. */
+  carriesOnly(service: CoreLaneService): boolean {
+    const open = [...this.streams.values(), ...this.pendingOpens.values()]
+    return (
+      open.length > 0 &&
+      open.every(({ target }) => target.kind === 'core' && target.service === service)
+    )
   }
 
   /** 是否已关闭。 */

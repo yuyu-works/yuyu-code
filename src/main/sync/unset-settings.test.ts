@@ -3,6 +3,7 @@
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { ProjectSortMode } from '@shared/project-sort'
 import { SettingsStore } from '../settings'
 import { FakeSyncGateway } from './fake-gateway'
@@ -13,9 +14,36 @@ import { device, manager, removeDevices, type TestDevice } from './test-devices'
 afterEach(removeDevices)
 
 const KEY = 'appearance.projectSort'
+const DAY_MS = 24 * 60 * 60 * 1000
 const sortOf = (of: TestDevice): ProjectSortMode => of.settings.get().appearance.projectSort
 const setSort = (of: TestDevice, projectSort: ProjectSortMode): unknown =>
   of.settings.update({ appearance: { projectSort } })
+
+const SERVER: MarketServer = {
+  id: 'manual:1f0c6a52-3c1e-4d7a-9b52-0d7f6f0a4c11',
+  name: 'notes',
+  title: 'Notes',
+  source: 'manual',
+  version: null,
+  spec: {
+    type: 'http',
+    transport: 'streamable-http',
+    url: 'https://mcp.example.com/v1',
+    headers: [],
+  },
+  agents: 'all',
+  on: true,
+}
+const SKILL: MarketSkill = {
+  id: 'github:ann/skills/notes',
+  name: 'notes',
+  description: 'Notes',
+  source: 'github',
+  origin: 'https://github.com/ann/skills',
+  version: null,
+  agents: 'all',
+  on: true,
+}
 
 const settingsFile = (of: TestDevice): string => join(of.dir, 'settings.json')
 const stored = async (of: TestDevice) =>
@@ -234,6 +262,105 @@ describe('a default nobody chose', () => {
 })
 
 describe('after the settings file is gone', () => {
+  const syncOf = (
+    of: TestDevice,
+    gateway: FakeSyncGateway,
+    id: string,
+    now?: () => number,
+  ): ConfigSyncManager =>
+    manager(of, gateway, id, { enabledDomains: ['skills', 'mcp', 'hosts-network'], now })
+  const held = ({ settings }: TestDevice): number[] => {
+    const { marketplace, remote } = settings.get()
+    return [marketplace.mcp, marketplace.skills, remote.ownRelays].map((of) => of.length)
+  }
+
+  /** A and B hold a server, a skill and an own relay, which B took from the cloud by its clock. */
+  async function holders(now?: () => number) {
+    const gateway = new FakeSyncGateway()
+    const [a, b] = [await device(), await device()]
+    a.settings.update({ marketplace: { mcp: [SERVER], skills: [SKILL] } })
+    a.settings.addOwnRelay({ url: 'https://relay.example.com', pin: null })
+    const syncA = syncOf(a, gateway, 'dev-a')
+    await syncA.initializeNewKey()
+    await b.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+    await syncA.sync()
+    await syncOf(b, gateway, 'dev-b', now).sync()
+    expect(held(b)).toEqual([1, 1, 1])
+    await b.settings.flush()
+    return { gateway, a, syncA, b }
+  }
+
+  const lose = {
+    missing: (of: TestDevice) => rm(settingsFile(of)),
+    corrupt: (of: TestDevice) => writeFile(settingsFile(of), '{'),
+  }
+
+  it.each([false, true])('deletes nothing on the others, also restarted: %s', async (again) => {
+    const { gateway, a, syncA, b } = await holders()
+    await lose.missing(b)
+    let fresh = await restarted(b)
+    expect(held(fresh)).toEqual([0, 0, 0])
+    if (again) {
+      fresh.settings.update({ appearance: { alwaysOnTop: true } })
+      fresh = await restarted(fresh)
+    }
+    const result = await syncOf(fresh, gateway, 'dev-b').sync()
+    expect(result).toMatchObject({ status: 'ok', deleted: 0, conflicts: [] })
+    await syncA.sync()
+    expect([held(a), held(fresh)]).toEqual([
+      [1, 1, 1],
+      [1, 1, 1],
+    ])
+  })
+
+  it.each(['missing', 'corrupt'] as const)(
+    'deletes nothing when the clock is behind the last sync: %s',
+    async (how) => {
+      const { gateway, a, syncA, b } = await holders(() => Date.now() + DAY_MS)
+      await lose[how](b)
+      const fresh = await restarted(b)
+      expect(await syncOf(fresh, gateway, 'dev-b').sync()).toMatchObject({ deleted: 0 })
+      await syncA.sync()
+      expect([held(a), held(fresh)]).toEqual([
+        [1, 1, 1],
+        [1, 1, 1],
+      ])
+    },
+  )
+
+  it.each(['missing', 'corrupt'] as const)(
+    'syncs later changes when the clock was ahead at that time: %s',
+    async (how) => {
+      const { gateway, a, syncA, b } = await holders()
+      await lose[how](b)
+      const behind = (): number => Date.now() - DAY_MS
+      let fresh = await restarted(b)
+      await syncOf(fresh, gateway, 'dev-b', behind).sync()
+      expect(held(fresh)).toEqual([1, 1, 1])
+      fresh.settings.update({ marketplace: { mcp: [] } })
+      for (let round = 0; round < 2; round++) {
+        fresh = await restarted(fresh)
+        await syncOf(fresh, gateway, 'dev-b', behind).sync()
+        await syncA.sync()
+        expect([held(a), held(fresh)]).toEqual([
+          [0, 1, 1],
+          [0, 1, 1],
+        ])
+      }
+    },
+  )
+
+  it('syncs a deletion on a new computer whose clock was ahead', async () => {
+    const { gateway, a, syncA, b } = await holders(() => Date.now() - DAY_MS)
+    b.settings.update({ marketplace: { mcp: [] } })
+    await syncOf(b, gateway, 'dev-b', () => Date.now() - DAY_MS).sync()
+    await syncA.sync()
+    expect([held(a), held(b)]).toEqual([
+      [0, 1, 1],
+      [0, 1, 1],
+    ])
+  })
+
   it.each([false, true])('takes every value from the cloud, also restarted: %s', async (again) => {
     const { gateway, a, syncA, b } = await olderPeer()
     await sync(b, gateway, 'dev-b').sync()

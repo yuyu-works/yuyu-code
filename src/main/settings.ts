@@ -43,6 +43,7 @@ import {
   withRelayMode,
 } from './settings-schema'
 import { PORTABLE_SETTINGS_KEYS } from './sync/provider'
+import { noteLostFiles } from './sync/synced-files'
 
 const log = createLogger('settings')
 
@@ -179,6 +180,8 @@ export class SettingsStore {
   ) {}
 
   static async load(userDataPath: string): Promise<SettingsStore> {
+    // Every process that writes synced files loads the settings first.
+    await noteLostFiles(userDataPath)
     const path = join(userDataPath, 'settings.json')
     const read = await readJsonFile(path)
     if (read.kind === 'missing') {
@@ -445,6 +448,11 @@ export class SettingsStore {
 
   flush(): Promise<void> {
     return this.writer?.flush() ?? Promise.resolve()
+  }
+
+  /** `flush`, resolving to whether the last write reached the disk. */
+  flushWritten(): Promise<boolean> {
+    return this.writer?.flushWritten() ?? Promise.resolve(true)
   }
 
   private replace(next: SettingsFile): SettingsFile {
