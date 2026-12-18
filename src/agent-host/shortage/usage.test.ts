@@ -155,7 +155,8 @@ describe('this computer', () => {
   it.skipIf(process.platform === 'win32')('finds this process with its figures', async () => {
     const rows = await listUsage(process.platform)
     const self = rows.find(({ pid }) => pid === process.pid)
-    expect(self).toMatchObject({ ppid: process.ppid, own: true })
+    // On Linux also where the tests run in a service of the system, as they do in CI.
+    expect(self).toMatchObject({ ppid: process.ppid, own: true, system: false })
     expect(self!.memory).toBeGreaterThan(10 * 1024 * 1024)
     expect(self!.argv.length).toBeGreaterThan(0)
     const startedAt = Date.now() - process.uptime() * 1000

@@ -224,7 +224,10 @@ describe('rows of the notice', () => {
       row(532, 531, 'zsh', { argv: ['zsh'] }),
     ]
     expect(holding(group(rows), 531)).toMatchObject({ stop: 'confirm', terminals: true })
-    expect(holding(group(rows, { platform: 'win32' }), 531)?.stop).toBeNull()
+    expect(holding(group(rows, { platform: 'win32' }), 531)).toMatchObject({
+      stop: 'confirm',
+      own: true,
+    })
   })
 
   it('leaves the desktop alone when it was restarted from its own terminal', () => {
@@ -241,6 +244,21 @@ describe('rows of the notice', () => {
     expect(holding(groups, 536)).toMatchObject({ kind: 'system', stop: null })
     expect(holding(groups, 537)).toMatchObject({ name: 'Microsoft Word', stop: 'confirm' })
     expect(holding(groups, 538)).toMatchObject({ kind: 'command', stop: 'now' })
+  })
+
+  it('keeps what an agent runs on a message bus of its own in one row', () => {
+    const agent = row(545, HOST.pid, 'claude')
+    const groups = group(
+      [
+        agent,
+        row(546, 545, 'bash -c test'),
+        row(547, 546, 'dbus-run-session -- cargo test', { system: true }),
+        row(548, 547, 'cargo test'),
+      ],
+      { platform: 'linux', desktop: true, agents: [agentOf(agent)] },
+    )
+    expect(pidsOf(holding(groups, 546))).toEqual([546, 547, 548])
+    expect(holding(groups, 546)?.stop).toBe('now')
   })
 
   it('knows the less common shells as well', () => {
@@ -386,6 +404,11 @@ describe('what a shell does', () => {
     for (const argv of command) expect(shellUse(argv), argv.join(' ')).toBe('command')
     expect(shellUse(['powershell.exe', '-NoProfile', '-Command', 'x'])).toBe('command')
     expect(shellUse(['pwsh', '-NoExit', '-Command', 'x'])).toBe('prompt')
+    expect(shellUse(['powershell', '-ExecutionPolicy', 'Bypass', '-NoLogo'])).toBe('prompt')
+    expect(shellUse(['powershell', '-ExecutionPolicy', 'Bypass', '.\\build.ps1'])).toBe('command')
+    expect(shellUse(['pwsh', 'build.ps1'])).toBe('command')
+    expect(shellUse(['pwsh', '-enc', 'eA=='])).toBe('command')
+    expect(shellUse(['sh', '-s', '--', '-y'])).toBe('command')
     expect(shellUse(['node', '-c'])).toBeNull()
   })
 })
