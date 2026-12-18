@@ -8,11 +8,11 @@
 
 import { join } from 'node:path'
 import { generateKeyPair } from '@shared/remote/noise'
-import { rm } from 'node:fs/promises'
 import { isAccessKey } from '@shared/remote/own-relay'
 import { isOwnRelayId, newRelaySeed } from '@shared/remote/relay'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import { createLogger } from './log'
+import { removeEmptiedFile } from './sync/synced-files'
 
 const log = createLogger('remote-identity')
 
@@ -289,7 +289,7 @@ export async function saveAccessKeys(
     clean[id] = value
   }
   if (Object.keys(clean).length === 0) {
-    await rm(path, { force: true })
+    await removeEmptiedFile(userDataPath, 'remote/relay-access-key.json')
     return
   }
   const encrypted = await cipher.available()

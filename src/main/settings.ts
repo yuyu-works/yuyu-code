@@ -43,6 +43,7 @@ import {
   withRelayMode,
 } from './settings-schema'
 import { PORTABLE_SETTINGS_KEYS } from './sync/provider'
+import { noteLostFiles } from './sync/synced-files'
 
 const log = createLogger('settings')
 
@@ -170,22 +171,22 @@ export class SettingsStore {
 
   /**
    * `unset` has the synced settings whose value here is a default nobody chose. The file leaves
-   * them out, so that this outlives a restart. The file also keeps `createdAt`.
+   * them out, so that this outlives a restart.
    */
   private constructor(
     private current: SettingsFile,
     private readonly writer: JsonFileWriter | null,
     private readonly unset: Set<string>,
-    /** When a start found no settings.json and began a new one, in Unix milliseconds. */
-    readonly createdAt: number | null,
   ) {}
 
   static async load(userDataPath: string): Promise<SettingsStore> {
+    // Every process that writes synced files loads the settings first.
+    await noteLostFiles(userDataPath)
     const path = join(userDataPath, 'settings.json')
     const read = await readJsonFile(path)
     if (read.kind === 'missing') {
       const { settings } = parseSettingsFile({ version: SETTINGS_VERSION })
-      return new SettingsStore(settings, writer(), unsetIn({}, settings), Date.now())
+      return new SettingsStore(settings, writer(), unsetIn({}, settings))
     }
     const loaded =
       read.kind === 'ok'
@@ -219,7 +220,7 @@ export class SettingsStore {
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
       log.warn('settings.json comes from a newer version; changes this run are not saved')
-      return new SettingsStore(settings, null, new Set(), null)
+      return new SettingsStore(settings, null, new Set())
     }
     const savedMarker =
       read.kind === 'ok' && isRecord(read.value) ? read.value.agentRegistrationVersion : undefined
@@ -284,18 +285,16 @@ export class SettingsStore {
     const clearedRetiredDefault =
       settings.general.defaultAgent !== null && isRetiredHarness(settings.general.defaultAgent)
     if (clearedRetiredDefault) settings.general.defaultAgent = null
-    const raw: Record<string, unknown> =
-      read.kind === 'ok' && isRecord(read.value) ? read.value : {}
+    const raw = read.kind === 'ok' && isRecord(read.value) ? read.value : {}
     const unset = unsetIn(raw, settings)
-    const createdAt = typeof raw.createdAt === 'number' ? raw.createdAt : null
-    const store = new SettingsStore(settings, writer(), unset, createdAt)
+    const store = new SettingsStore(settings, writer(), unset)
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
       try {
         log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
       } catch (error) {
         log.error('Could not move the invalid settings.json aside', error)
-        return new SettingsStore(settings, null, unset, createdAt)
+        return new SettingsStore(settings, null, unset)
       }
       store.save()
     } else if (
@@ -451,6 +450,11 @@ export class SettingsStore {
     return this.writer?.flush() ?? Promise.resolve()
   }
 
+  /** `flush`, resolving to whether the last write reached the disk. */
+  flushWritten(): Promise<boolean> {
+    return this.writer?.flushWritten() ?? Promise.resolve(true)
+  }
+
   private replace(next: SettingsFile): SettingsFile {
     const changed = changedSections(this.current, next)
     if (changed.size === 0) return this.current
@@ -470,7 +474,6 @@ export class SettingsStore {
   }
 
   private save(): void {
-    const file = without(this.current, this.unset)
-    this.writer?.schedule(this.createdAt === null ? file : { ...file, createdAt: this.createdAt })
+    this.writer?.schedule(without(this.current, this.unset))
   }
 }

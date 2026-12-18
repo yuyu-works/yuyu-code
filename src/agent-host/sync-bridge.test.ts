@@ -1142,6 +1142,28 @@ describe('AgentHostSyncBridge', () => {
     }
   })
 
+  it('gives sync nothing that has not reached the disk', async () => {
+    const h = await createTestHarness()
+    try {
+      let written = true
+      const bridge = new AgentHostSyncBridge({
+        plugins: h.plugins,
+        marketSkills: h.marketSkills,
+        bots: h.bots,
+        routines: h.routines,
+        providers: h.providers,
+        listProjects: () => [],
+        flush: async () => written,
+      })
+      expect((await bridge.readSnapshot()).unavailableScopes).toEqual([])
+      written = false
+      await expect(bridge.readSnapshot()).rejects.toThrow('could not be written')
+      await expect(bridge.applyChanges({})).rejects.toThrow('could not be written')
+    } finally {
+      await h.dispose()
+    }
+  })
+
   it('单模块出错时优雅降级隔离，不拖垮其余 4 个同步域', async () => {
     const h = await createTestHarness()
     try {

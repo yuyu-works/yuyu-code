@@ -184,7 +184,7 @@ export interface PluginWorkflowOrigin {
 export interface PluginsDeps {
   userDataPath: string
   file: Pick<JsonFile<PluginsFile>, 'load' | 'save' | 'flush'> &
-    Partial<Pick<JsonFile<PluginsFile>, 'status'>>
+    Partial<Pick<JsonFile<PluginsFile>, 'flushWritten' | 'status'>>
   log: LogFn
   appVersion: string
   /** The lists as their owner holds them now. */
@@ -536,6 +536,11 @@ export class PluginsService {
 
   flush(): Promise<void> {
     return this.deps.file.flush()
+  }
+
+  /** `flush`, resolving to whether the last write reached the disk. */
+  async flushWritten(): Promise<boolean> {
+    return (await this.deps.file.flushWritten?.()) ?? true
   }
 
   async list(): Promise<InstalledYuyuPlugin[]> {

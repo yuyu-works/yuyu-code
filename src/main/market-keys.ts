@@ -7,8 +7,7 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 // a sign-in.
 
 import { randomBytes } from 'node:crypto'
-import { rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { BOT_CHANNEL_CONNECTION_ID } from '@shared/plugin-bot-channels'
 import { PLUGIN_ID } from '@shared/plugins'
 import { PROVIDER_ID_RE, PROVIDER_MAX_COUNT } from '@shared/providers'
@@ -21,6 +20,7 @@ import {
 import { t, tEnglish } from './i18n'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
+import { removeEmptiedFile } from './sync/synced-files'
 import type { IdentityCipher } from './remote-identity'
 import { MAX_MARKET_SERVERS } from './settings-schema'
 
@@ -1053,7 +1053,7 @@ export class MarketKeys {
       contents.backupKey === null &&
       contents.providerKeys.size === 0
     ) {
-      await rm(file, { force: true })
+      await removeEmptiedFile(dirname(file), 'market-keys.json')
       return
     }
     const encrypted = await cipher.available()

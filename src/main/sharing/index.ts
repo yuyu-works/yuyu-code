@@ -362,6 +362,8 @@ export class Sharing {
 
   /** Returns the decrypted Cloudflare API token for E2EE secrets sync, or null when disconnected. */
   async cloudflareToken(): Promise<string | null> {
+    // Sync counts the token as here from now on, so a crash must not lose it.
+    await this.store.flush()
     return this.store.token()
   }
 
