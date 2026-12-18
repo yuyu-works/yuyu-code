@@ -55,6 +55,21 @@ jobs:
             echo "::error::v$VERSION is already tagged, or the tags could not be read"
             exit 1
           fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # The Android app has its version in its own build file. Signing is the first to read it from
+      # the app, after everything else was built.
+      - name: Check the Android app's version
+        run: |
+          file=apps/android/app/build.gradle.kts
+          IFS=. read -r major minor patch <<< "$VERSION"
+          code=$((major * 10000 + minor * 100 + patch))
+          if ! grep -qxE " *versionName = \"${VERSION//./\\.}\"" "$file" ||
+            ! grep -qxE " *versionCode = $code" "$file"; then
+            echo "::error file=$file::Set versionName to $VERSION and versionCode to $code"
+            exit 1
+          fi
 
   desktop:
     name: ${{ matrix.target }}
