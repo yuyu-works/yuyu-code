@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { utils as sshUtils } from 'ssh2'
+import { stamped } from '@shared/file-stamp'
 import type { SshCredentialSecret, SshSecretsPush } from '@shared/ssh-vault'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
@@ -334,7 +335,11 @@ export class SshSecretsStore {
               plainText: true,
               payload: this.secrets,
             }
-      await writeFileAtomic(this.file, `${JSON.stringify(data, null, 2)}\n`, FILE_MODE)
+      await writeFileAtomic(
+        this.file,
+        `${JSON.stringify(stamped(this.file, data), null, 2)}\n`,
+        FILE_MODE,
+      )
       this.landed = true
     })
     // A failed write must not stop the next one, which holds its change too.

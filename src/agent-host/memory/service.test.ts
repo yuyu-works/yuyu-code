@@ -269,7 +269,7 @@ describe('MemoryService store', () => {
       version: 2,
       enabled: false,
       botEnabled: true,
-      defaultBackend: 'builtin',
+      savedAt: expect.any(Number) as number,
     })
     const again = service()
     await again.load()
@@ -1079,6 +1079,7 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
       botEnabled: false,
       defaultBackend: 'builtin',
       layerOverrides: { global: BACKEND_A },
+      savedAt: expect.any(Number) as number,
     })
     expect(
       await readFile(path.join(root, 'global', `${localSaved.entry.id}.md`), 'utf8'),

@@ -31,7 +31,7 @@ import {
   type SyncStatusSummary,
   type SyncStorageBackend,
 } from '@shared/config-sync'
-import { readJsonFile, writeFileAtomic } from '../json-file'
+import { readJsonFile } from '../json-file'
 import {
   isUntouchedItem,
   optionalDomainKeyOf,
@@ -63,6 +63,8 @@ import {
   SyncBackupStore,
   type CollectionItemRecord,
   type ScalarFieldMap,
+  type MergeScalarFieldsResult,
+  type ScalarFieldRecord,
 } from './merge'
 import {
   assertNoSensitiveLeak,
@@ -81,9 +83,11 @@ import {
   type LocalBotOwnerIdentity,
   type LocalSyncInput,
   type PortableBotPersonaItem,
+  type PortableClientPrefsItem,
   type PortableRoutineItem,
   type PortableThemeItem,
   type SyncProviderOptions,
+  PORTABLE_SETTINGS_SECTIONS,
 } from './provider'
 import {
   contentOf,
@@ -94,6 +98,7 @@ import {
   valueAt,
   type KnownPlace,
 } from './read-ranges'
+import { writeForSync, type SyncedFilesLoss } from './synced-files'
 
 const STATE_FILE_VERSION = 1
 const STATE_FILE_MODE = 0o600
@@ -123,6 +128,19 @@ const FOLDER_SCOPES: Partial<Record<SyncUnavailableScope, ConfigSyncDomain>> = {
   'commandsRoles.commands': 'commands-roles',
   'commandsRoles.roles': 'commands-roles',
   workflows: 'workflows',
+}
+
+/** The domains of the content the agent host keeps, for what it cannot write. */
+const HOST_SCOPES: Partial<
+  Record<SyncUnavailableScope, { domain: CollectionDomain; optional?: keyof SyncOptionalDomains }>
+> = {
+  plugins: { domain: 'plugins' },
+  'skills.custom': { domain: 'skills' },
+  memory: { domain: 'memory' },
+  'optional.botPersonas': { domain: 'optional', optional: 'botPersonas' },
+  'optional.routines': { domain: 'optional', optional: 'routines' },
+  'optional.modelProviders': { domain: 'optional', optional: 'modelProviders' },
+  tasksBoard: { domain: 'tasks-board' },
 }
 
 /** 应用到本机的增量变更批次（经脱敏、合并与可执行门禁过滤）。 */
@@ -163,8 +181,15 @@ export interface LocalSyncAdapter {
   readLocalInput(): Promise<LocalSyncInput>
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
   applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
-  /** Every time a file this adapter reads was lost or moved aside, in Unix milliseconds. */
-  lossTimes?(): Promise<number[]>
+  /** Every time a file this adapter reads was lost, replaced by an older copy or moved aside. */
+  losses?(): Promise<SyncedFilesLoss[]>
+  /**
+   * A value from the cloud as it would read back here once taken over, or undefined when this
+   * version does not accept it. `key` is a setting, or `section.field` for one field of a section.
+   */
+  settingHere?(key: string, value: unknown): unknown
+  /** What the cloud has of the lost files is here again. */
+  lostContentReturned?(): Promise<void>
   /** 回滚时将快照中的完整导出状态写回本机。 */
   restoreBackupState(snapshotState: ExportedSyncItems, context?: SyncRestoreContext): Promise<void>
 }
@@ -248,8 +273,15 @@ interface PersistedSyncState {
   cursor: number
   lamport: number
   lastSyncAt: number | null
-  /** The `lossTimes` already dealt with, told apart by value since the clock may be wrong. */
+  /** The times of the `losses` already dealt with, told apart by value since the clock may be wrong. */
   knownLosses?: number[]
+  /**
+   * Settings whose value in the cloud this version cannot hold, with the checksum of the one here.
+   * While that one stays as it is, it is no change, so the cloud keeps its own.
+   */
+  held?: Record<string, string | null>
+  /** Settings to take from the cloud in this round whatever they are here. */
+  retaken?: string[]
   usedBytes: number | null
   quotaBytes: number | null
   settingsGroups: Record<string, PersistedSettingsGroupState>
@@ -274,6 +306,15 @@ interface RemoteIssue extends SyncIssue {
 
 type SyncUpsert = SyncApplyBatch['upserts'][number]
 
+/** Before the key of a client preference in `held`, which differs from the setting of that key. */
+const HELD_PREF = 'prefs:'
+
+const MEMORY_SETTINGS = 'memory/settings.json'
+/** The one item that says which of its values nobody chose, as `unset` does. */
+const PREFS_ITEM = 'prefs:default'
+/** The first start picks them by what is installed, also when only the settings file was lost. */
+const FIRST_START_SETTINGS = ['general.defaultAgent']
+
 /** One pass of pull and push, with what it has gathered so far. */
 interface SyncRound {
   masterKey: Uint8Array
@@ -297,10 +338,13 @@ interface LocalRead {
   exported: ExportedSyncItems
   /** The settings whose value is a default that was never chosen or synced here. */
   unset: ReadonlySet<string>
+  /** Client preferences as last synced, which stand in for those unset or held here. */
+  knownPrefs: Readonly<Record<string, unknown>>
   originals: LocalOriginals
   gaps: SyncGaps
   ranges: SyncRanges
   gapScopes: SyncUnavailableScope[]
+  unwrittenScopes: readonly SyncUnavailableScope[]
   owner: LocalBotOwnerScope
 }
 
@@ -378,6 +422,26 @@ function exportedItem(
 ): unknown {
   const items = exported[domain] as Record<string, unknown>
   return Object.hasOwn(items, itemId) ? items[itemId] : undefined
+}
+
+function isFields(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** The setting a name stands for, and which of its fields if it is a section. */
+function settingOf(name: string): { key: string; field?: string } {
+  const dot = name.indexOf('.')
+  const section = name.slice(0, dot)
+  if (dot < 0 || !PORTABLE_SETTINGS_SECTIONS.has(section)) return { key: name }
+  return { key: section, field: name.slice(dot + 1) }
+}
+
+/** The value of a setting here, by its name in `unset` or `held`. */
+function valueHere({ exported }: LocalRead, name: string): unknown {
+  const { key, field } = settingOf(name.startsWith(HELD_PREF) ? name.slice(HELD_PREF.length) : name)
+  const value = exported.settings[key]
+  if (field === undefined) return value
+  return isFields(value) ? value[field] : undefined
 }
 
 function checksumOf(value: unknown): string | null {
@@ -657,6 +721,9 @@ export class ConfigSyncManager {
         }
         for (const entry of Object.values(this.state.items)) {
           if (entry.record.domain !== 'secrets') continue
+          // A key that could not be written was marked like one nobody can see, so each start tries
+          // these once more.
+          if (entry.pendingApplyReason === 'not_visible') delete entry.pendingApplyReason
           const hasPlaintext = entry.record.value !== null && entry.record.value !== undefined
           if (hasPlaintext) {
             needsScrubSave = true
@@ -706,7 +773,8 @@ export class ConfigSyncManager {
       }
     }
     if (needsScrubSave) {
-      await this.saveState(loadedMasterKey ?? undefined)
+      // The end of every round saves it again, and says so when it cannot.
+      await this.saveState(loadedMasterKey ?? undefined).catch(() => {})
     }
     if (this.pendingCursorReset) {
       this.state.cursor = 0
@@ -903,11 +971,7 @@ export class ConfigSyncManager {
   private async saveState(masterKeyOverride?: Uint8Array): Promise<void> {
     const persisted = await this.serializeStateForDisk(masterKeyOverride)
     if (this.disposed) return
-    await writeFileAtomic(
-      this.statePath,
-      `${JSON.stringify(persisted, null, 2)}\n`,
-      STATE_FILE_MODE,
-    )
+    await writeForSync(this.statePath, `${JSON.stringify(persisted, null, 2)}\n`, STATE_FILE_MODE)
   }
 
   /** Refuses a key that does not open the vault, before anything here is replaced by it. */
@@ -1694,6 +1758,7 @@ export class ConfigSyncManager {
       if (incoming.wrongKey) return { result: this.keyMismatch(round), rerun: false }
       this.takeUnsetSettings(round.state, first, incoming.batch)
       const latest = await this.applyIncoming(round, first, incoming)
+      delete round.state.retaken
 
       // Backup and local writes succeeded: the pulled metadata and the cursor become the state.
       const nextCursor = Math.max(round.state.cursor, list.nextCursor)
@@ -1730,6 +1795,12 @@ export class ConfigSyncManager {
       this.state.lastSyncAt = this.now()
       this.runState = 'idle'
       await this.saveState(masterKey)
+      // A server that still waits for the user needs the keys kept for it.
+      const waits = Object.values(this.state.items).some(
+        ({ record, gated, pendingApply }) =>
+          record.domain === 'mcp' && !record.deleted && (gated || pendingApply),
+      )
+      if (!waits) await this.options.adapter.lostContentReturned?.()
       return { result: this.roundResult('ok', round), rerun: round.rerun }
     } catch (error) {
       if (this.disposed) {
@@ -1819,24 +1890,43 @@ export class ConfigSyncManager {
   }
 
   /**
-   * A file that is gone or was moved aside as corrupt leaves its content looking deleted. The
-   * metadata is dropped, so this computer joins as a new one and takes that content back from the
-   * cloud.
+   * A file that is gone, older than before or moved aside as corrupt leaves its content looking
+   * deleted. The metadata of all items is dropped, so this computer joins as a new one and takes
+   * that content back from the cloud. Settings stay as they are: one changed here since the last
+   * sync is still the newest, and one whose file is gone is known to be unset.
    */
   private async forgetLostContent(state: PersistedSyncState): Promise<boolean> {
-    const losses = await this.options.adapter.lossTimes?.()
+    const losses = await this.options.adapter.losses?.()
     if (!losses) return false
     const { knownLosses: known, lastSyncAt } = state
-    state.knownLosses = losses
+    state.knownLosses = losses.map(({ at }) => at)
     // A state from before they were kept has only the time of its last sync to go by.
-    const isNew = known
-      ? losses.some((at) => !known.includes(at))
-      : lastSyncAt !== null && losses.some((at) => at > lastSyncAt)
-    if (!isNew) return false
+    const fresh = losses.filter(({ at }) =>
+      known ? !known.includes(at) : lastSyncAt !== null && at > lastSyncAt,
+    )
+    if (fresh.length === 0) return false
+    const isUnknown = fresh.some(({ files }) => files === null)
+    const gone = new Set(fresh.flatMap(({ files }) => files?.gone ?? []))
+    const replaced = new Set(fresh.flatMap(({ files }) => files?.replaced ?? []))
+
+    const { settingsGroups } = state
+    for (const groupId of Object.keys(settingsGroups)) {
+      // In an older copy nothing tells an old value from a new choice, so the cloud's counts.
+      const file = groupId === 'memory' ? MEMORY_SETTINGS : 'settings.json'
+      if (isUnknown || replaced.has(file)) delete settingsGroups[groupId]
+    }
+    if (gone.has('settings.json')) state.retaken = [...FIRST_START_SETTINGS]
     state.cursor = 0
+    // Only the settings are in that file.
+    if (!isUnknown && [...gone, ...replaced].every((file) => file === MEMORY_SETTINGS)) return true
+    const isKept = (itemId: string): boolean => {
+      if (isUnknown || replaced.has('settings.json')) return false
+      return gone.has('settings.json') ? itemId === PREFS_ITEM : SINGLETON_ITEM_IDS.has(itemId)
+    }
+    for (const [key, entry] of Object.entries(state.items)) {
+      if (!isKept(entry.record.itemId)) delete state.items[key]
+    }
     state.lastSyncAt = null
-    state.settingsGroups = {}
-    state.items = {}
     state.stagedExecutables = {}
     return true
   }
@@ -1860,11 +1950,16 @@ export class ConfigSyncManager {
     return added
   }
 
-  private async readLocal(state: PersistedSyncState): Promise<LocalRead> {
+  private async readLocal(
+    state: PersistedSyncState,
+    knownPrefs = this.knownPrefs(state),
+  ): Promise<LocalRead> {
     const raw = await this.options.adapter.readLocalInput()
     this.checkLive()
     if (raw.optional?.botOwner?.hostId) this.localHostId = raw.optional.botOwner.hostId
     const exported = exportPortableWorkspace(raw, this.providerOptions)
+    const unset = new Set([...(raw.unsetSettings ?? []), ...(state.retaken ?? [])])
+    this.keepKnownPrefs(state, exported, unset, knownPrefs)
     const gaps = new SyncGaps(exported)
     const gapScopes: SyncUnavailableScope[] = [...(exported.unavailableScopes ?? [])]
     for (const scope of exported.missingScopes ?? []) {
@@ -1884,13 +1979,43 @@ export class ConfigSyncManager {
     }
     return {
       exported,
-      unset: new Set(raw.unsetSettings),
+      unset,
+      knownPrefs,
       originals: localOriginals(raw),
       gaps,
       ranges: new SyncRanges(exported.readRanges),
       gapScopes,
+      unwrittenScopes: raw.unwrittenScopes ?? [],
       owner: this.localBotOwner(raw.optional?.botOwner?.hostId),
     }
+  }
+
+  /**
+   * A preference that has no value here yet is not one the user removed from the last synced, and
+   * one this version cannot hold is not one the user changed.
+   */
+  private keepKnownPrefs(
+    state: PersistedSyncState,
+    exported: ExportedSyncItems,
+    unset: ReadonlySet<string>,
+    known: Readonly<Record<string, unknown>>,
+  ): void {
+    const missing = Object.entries(known).filter(
+      ([key]) => unset.has(key) || this.isHeld(state, HELD_PREF + key, exported.settings[key]),
+    )
+    if (missing.length === 0) return
+    const prefs = exported['client-prefs']
+    prefs[PREFS_ITEM] = {
+      kind: 'client_prefs',
+      fields: { ...prefs[PREFS_ITEM]?.fields, ...Object.fromEntries(missing) },
+    }
+  }
+
+  /** The client preferences as last synced, unless they still wait to be written here. */
+  private knownPrefs(state: PersistedSyncState): Record<string, unknown> {
+    const entry = state.items[itemKey('client-prefs', PREFS_ITEM)]
+    if (!entry || entry.record.deleted || entry.pendingApply || entry.conflictHold) return {}
+    return (entry.record.value as Partial<PortableClientPrefsItem> | null)?.fields ?? {}
   }
 
   /** The cursor stays below what could not land now, so a later round sees it again. */
@@ -2053,6 +2178,9 @@ export class ConfigSyncManager {
     const localFields = state.settingsGroups[groupId]?.fields ?? {}
     const merged = mergeScalarFields(localFields, payload.fields, state.lamport)
     state.lamport = Math.max(state.lamport, merged.nextLamport)
+    for (const key of PORTABLE_SETTINGS_SECTIONS) {
+      this.keepOtherFields(round, merged, key, localFields[key], payload.fields[key])
+    }
     const needsPush = computeSyncChecksum(merged.merged) !== computeSyncChecksum(payload.fields)
     state.settingsGroups[groupId] = {
       etag: fetched.etag,
@@ -2068,6 +2196,33 @@ export class ConfigSyncManager {
       }
     }
     return 'merged'
+  }
+
+  /**
+   * The newer of two versions of a section wins, but a field only the other one has was written by
+   * a version that knows it, so it stays.
+   */
+  private keepOtherFields(
+    round: SyncRound,
+    { merged, changedKeys }: MergeScalarFieldsResult,
+    key: string,
+    ...sides: (ScalarFieldRecord | undefined)[]
+  ): void {
+    const winner = merged[key]
+    const values = sides.flatMap((side) =>
+      side && !side.deleted && isFields(side.value) ? [side.value] : [],
+    )
+    if (values.length < 2 || !winner || !isFields(winner.value)) return
+    const value = structuredClone(Object.assign({}, ...values, winner.value)) as unknown
+    if (computeSyncChecksum(value) === computeSyncChecksum(winner.value)) return
+    round.state.lamport += 1
+    merged[key] = {
+      value,
+      lamport: round.state.lamport,
+      updatedAt: round.now,
+      deviceId: this.options.deviceId,
+    }
+    if (!changedKeys.includes(key)) changedKeys.push(key)
   }
 
   private async fetchRemote(
@@ -2511,11 +2666,12 @@ export class ConfigSyncManager {
     const { state } = round
     const { batch } = incoming
     const retries = this.pendingRetries(round, first, batch)
+    this.dropUnknownValues(state, first, batch, retries)
     const changes = (): number =>
       Object.keys(batch.settings).length + batch.upserts.length + batch.deletes.length
     if (changes() + retries.length === 0) return first
 
-    const before = await this.readLocal(state)
+    const before = await this.readLocal(state, first.knownPrefs)
     this.dropChangedSettings(round, first, before, batch)
     const writes = [...batch.upserts, ...retries]
     const lands = (item: SyncUpsert | { domain: CollectionDomain; itemId: string }): boolean =>
@@ -2598,12 +2754,108 @@ export class ConfigSyncManager {
     local: LocalRead,
     batch: SyncApplyBatch,
   ): void {
-    if (!this.enabledDomains.has('settings')) return
-    for (const key of local.unset) {
-      const known = state.settingsGroups[settingsGroupOf(key)]?.fields[key]
-      if (!known || known.deleted || Object.hasOwn(batch.settings, key)) continue
-      if (checksumOf(known.value) === checksumOf(local.exported.settings[key])) continue
-      batch.settings[key] = structuredClone(known.value)
+    const prefs = this.enabledDomains.has('client-prefs') ? this.knownPrefs(state) : {}
+    // What was held may be one this version, newer than the one before, can take.
+    const held = Object.keys(state.held ?? {}).map((name) =>
+      name.startsWith(HELD_PREF) ? name.slice(HELD_PREF.length) : name,
+    )
+    for (const name of new Set([...local.unset, ...held])) {
+      const { key, field } = settingOf(name)
+      const record = this.enabledDomains.has('settings')
+        ? state.settingsGroups[settingsGroupOf(key)]?.fields[key]
+        : undefined
+      const value = record && !record.deleted ? record.value : prefs[key]
+      const known = field === undefined ? value : isFields(value) ? value[field] : undefined
+      if (known === undefined || checksumOf(known) === checksumOf(valueHere(local, name))) continue
+      if (field === undefined) {
+        if (!Object.hasOwn(batch.settings, key)) batch.settings[key] = structuredClone(known)
+        continue
+      }
+      const section = batch.settings[key]
+      if (section !== undefined && (!isFields(section) || Object.hasOwn(section, field))) continue
+      batch.settings[key] = { ...section, [field]: structuredClone(known) }
+    }
+  }
+
+  /**
+   * A setting as this computer has it, for the cloud. A default nobody chose never uploads, since
+   * it would win over a choice that has yet to sync; undefined stands for it. What the cloud has
+   * and this version cannot hold or does not know stays in place.
+   */
+  private ownSetting(state: PersistedSyncState, local: LocalRead, key: string): unknown {
+    const value = local.exported.settings[key]
+    const field = state.settingsGroups[settingsGroupOf(key)]?.fields[key]
+    const known = field && !field.deleted ? field.value : undefined
+    const knownFields = isFields(known) ? known : {}
+    if (known !== undefined && this.isHeld(state, key, value)) return known
+    if (!PORTABLE_SETTINGS_SECTIONS.has(key)) return local.unset.has(key) ? undefined : value
+    if (!isFields(value)) return undefined
+    const own = Object.entries(value).filter(
+      ([name, chosen]) =>
+        !local.unset.has(`${key}.${name}`) &&
+        !(Object.hasOwn(knownFields, name) && this.isHeld(state, `${key}.${name}`, chosen)),
+    )
+    if (own.length === 0) return known
+    return { ...knownFields, ...Object.fromEntries(own) }
+  }
+
+  private isHeld(state: PersistedSyncState, name: string, value: unknown): boolean {
+    const held = state.held?.[name]
+    return held !== undefined && held === checksumOf(value)
+  }
+
+  /** A setting changed here since it was held is a choice like any other. */
+  private releaseHeld(state: PersistedSyncState, local: LocalRead): void {
+    for (const name of Object.keys(state.held ?? {})) {
+      if (!this.isHeld(state, name, valueHere(local, name))) delete state.held![name]
+    }
+  }
+
+  /** Whether a value from the cloud is to be written here; the cloud keeps one that is not. */
+  private takesSetting(
+    state: PersistedSyncState,
+    local: LocalRead,
+    name: string,
+    value: unknown,
+  ): boolean {
+    const { adapter } = this.options
+    const key = name.startsWith(HELD_PREF) ? name.slice(HELD_PREF.length) : name
+    const here = adapter.settingHere ? adapter.settingHere(key, value) : value
+    if (here !== undefined && checksumOf(here) === checksumOf(value)) {
+      delete state.held?.[name]
+      return true
+    }
+    const own = checksumOf(valueHere(local, name))
+    const left = here === undefined ? own : checksumOf(here)
+    ;(state.held ??= {})[name] = left
+    return left !== own
+  }
+
+  /** Leaves out what this version cannot hold, which would fail the whole round. */
+  private dropUnknownValues(
+    state: PersistedSyncState,
+    local: LocalRead,
+    batch: SyncApplyBatch,
+    retries: readonly SyncUpsert[],
+  ): void {
+    for (const [key, value] of Object.entries(batch.settings)) {
+      if (!PORTABLE_SETTINGS_SECTIONS.has(key) || !isFields(value)) {
+        if (!this.takesSetting(state, local, key, value)) delete batch.settings[key]
+        continue
+      }
+      const taken = Object.entries(value).filter(([name, field]) =>
+        this.takesSetting(state, local, `${key}.${name}`, field),
+      )
+      if (taken.length > 0) batch.settings[key] = Object.fromEntries(taken)
+      else delete batch.settings[key]
+    }
+    for (const upsert of [...batch.upserts, ...retries]) {
+      const prefs = upsert.value as Partial<PortableClientPrefsItem> | null
+      if (upsert.itemId !== PREFS_ITEM || !isFields(prefs?.fields)) continue
+      const taken = Object.entries(prefs.fields).filter(([key, value]) =>
+        this.takesSetting(state, local, `${HELD_PREF}${key}`, value),
+      )
+      upsert.value = { ...prefs, fields: Object.fromEntries(taken) }
     }
   }
 
@@ -2617,8 +2869,9 @@ export class ConfigSyncManager {
     const { state } = round
     for (const key of Object.keys(batch.settings)) {
       const was = checksumOf(first.exported.settings[key])
-      const current = before.exported.settings[key]
-      if (current === undefined || computeSyncChecksum(current) === was) continue
+      if (checksumOf(before.exported.settings[key]) === was) continue
+      const current = this.ownSetting(state, before, key)
+      if (current === undefined) continue
       delete batch.settings[key]
       const group = state.settingsGroups[settingsGroupOf(key)]
       if (!group) continue
@@ -2848,9 +3101,10 @@ export class ConfigSyncManager {
   ): void {
     const { state, now } = round
     const { includeUnknown } = options
-    for (const [fieldKey, value] of Object.entries(local.exported.settings)) {
-      // A default nobody chose never uploads: it would win over a choice that has yet to sync.
-      if (local.unset.has(fieldKey)) continue
+    this.releaseHeld(state, local)
+    for (const fieldKey of Object.keys(local.exported.settings)) {
+      const value = this.ownSetting(state, local, fieldKey)
+      if (value === undefined) continue
       const groupId = settingsGroupOf(fieldKey)
       const existing = state.settingsGroups[groupId]?.fields[fieldKey]
       if (!existing && !includeUnknown) continue
@@ -3294,6 +3548,18 @@ export class ConfigSyncManager {
       const domain = FOLDER_SCOPES[scope]
       if (!domain || !this.enabledDomains.has(domain)) continue
       round.issues.set(`scope\0${scope}`, { domain, itemId: '', title: '', reason: 'read_failed' })
+    }
+    for (const scope of local.unwrittenScopes) {
+      const part = HOST_SCOPES[scope]
+      if (!part || !this.enabledDomains.has(part.domain)) continue
+      if (part.optional && !this.optionalDomains[part.optional]) continue
+      const { domain } = part
+      round.issues.set(`unwritten\0${domain}`, {
+        domain,
+        itemId: '',
+        title: '',
+        reason: 'write_failed',
+      })
     }
     this.state.issues = [...round.issues.values()]
   }
