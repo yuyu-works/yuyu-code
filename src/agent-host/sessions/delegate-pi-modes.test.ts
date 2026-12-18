@@ -11,6 +11,7 @@ import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
+import { setLocale } from '../i18n'
 import { returnedFile, sessionsFile } from '../storage'
 
 const CLAUDE_MODES: ConfigOption = {
@@ -220,6 +221,19 @@ describe('manual delegation with Pi permission modes opt-in (#5492)', () => {
     expect(claudeEntry?.modes.length).toBeGreaterThan(0)
     expect(piEntry).toMatchObject({ modes: [], inheritedMode: null })
     expect(piWorkEntry).toMatchObject({ modes: [], inheritedMode: null })
+
+    // The delegation menus show these names, so they follow the user's language.
+    setLocale('zh-CN')
+    try {
+      const chinese = await fx.sessions.delegateAgents(parent.id, statuses)
+      const entry = chinese.agents.find((a) => a.id === 'claude-code')
+      expect(entry?.inheritedMode).toEqual({ id: 'bypassPermissions', name: '完全访问' })
+      expect(entry?.modes).toContainEqual(
+        expect.objectContaining({ id: 'default', name: '编辑前询问' }),
+      )
+    } finally {
+      setLocale('en')
+    }
 
     // 2. Explicit `mode` on sessions.delegate targeting Pi is rejected with invalid_params.
     await expect(

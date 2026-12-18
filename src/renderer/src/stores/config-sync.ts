@@ -377,8 +377,11 @@ export async function initConfigSync(): Promise<void> {
 export type ActiveSyncDialog =
   | null
   | { kind: 'gate' }
-  /** `vaultHasKey` explains why a new key was refused. */
-  | { kind: 'key'; mode: KeyDialogMode; vaultHasKey?: boolean }
+  /**
+   * `vaultHasKey` explains why a new key was refused. `receiving` is the side of a key transfer this
+   * computer was on when the dialog opened, kept while the settings page under it changes.
+   */
+  | { kind: 'key'; mode: KeyDialogMode; vaultHasKey?: boolean; receiving: boolean }
   /** Asks to merge this computer's content into the account, then goes on with `resume`. */
   | { kind: 'account'; resume: () => Promise<void> }
   | { kind: 'issues' }
@@ -400,7 +403,15 @@ interface SyncDialogStore {
 export const useSyncDialogStore = create<SyncDialogStore>()((set) => ({
   dialog: null,
   openGate: () => set({ dialog: { kind: 'gate' } }),
-  openKey: (mode, vaultHasKey = false) => set({ dialog: { kind: 'key', mode, vaultHasKey } }),
+  openKey: (mode, vaultHasKey = false) =>
+    set(({ dialog }) => {
+      const { state } = useConfigSyncStore.getState()
+      const receiving =
+        (dialog?.kind === 'key' && dialog.receiving) ||
+        needsSyncKey(state) ||
+        (state?.handoff?.direction === 'outgoing' && state.handoff.status === 'pending')
+      return { dialog: { kind: 'key', mode, vaultHasKey, receiving } }
+    }),
   openAccount: (resume) => set({ dialog: { kind: 'account', resume } }),
   openIssues: () => set({ dialog: { kind: 'issues' } }),
   openConflict: () => set({ dialog: { kind: 'conflict' } }),

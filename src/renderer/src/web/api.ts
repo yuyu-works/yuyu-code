@@ -795,6 +795,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           activeProjects(useProjectsStore.getState().projects)[0]?.path ?? null,
         )
       },
+      chooseFolder: () => askPath('folder', null),
       chooseScratchRoot: (defaultPath = null) => askPath('scratchRoot', defaultPath ?? null),
       chooseRepository: (defaultPath = null) => askPath('project', defaultPath ?? null),
       chooseAgentFolder: () => askPath('agentFolder', null),

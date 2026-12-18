@@ -191,7 +191,7 @@ function brandTable(text) {
     ['Make public', '设为公开'],
     [
       'Anyone who gets the link can open it, with no sign-in or access code. You can change this later.',
-      '拿到链接的人不用登录，也不用访问码，就能打开这个页面。之后可以随时改回来。',
+      '拿到链接的人不用登录，也不用访问密码，就能打开这个页面。之后可以随时改回来。',
     ],
     [
       'Page sharing is closed for now, so this page cannot be opened or changed.',

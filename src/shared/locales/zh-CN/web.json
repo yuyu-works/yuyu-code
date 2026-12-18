@@ -121,6 +121,10 @@
       "title": "打开项目",
       "description": "输入 {{host}} 上一个文件夹的路径。"
     },
+    "folder": {
+      "title": "选择文件夹",
+      "description": "输入 {{host}} 上一个文件夹的路径。"
+    },
     "agentFolder": {
       "title": "选择智能体的配置目录",
       "description": "输入 {{host}} 上智能体配置目录的路径。"

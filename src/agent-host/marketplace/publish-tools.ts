@@ -12,7 +12,6 @@ import {
   VERSION,
   nextPatch,
   reviewVersions,
-  suggestHandle,
   type ListingChange,
   type MarketAccount,
   type MarketCall,
@@ -1219,7 +1218,8 @@ export class MarketTools {
       publisher:
         !plan.mine || plan.mine.publisher || !account
           ? null
-          : { suggested: suggestHandle(account) },
+          : // Never derived from the account: an email's local part can be a phone number.
+            { suggested: '' },
     }
   }
 
