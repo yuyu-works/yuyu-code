@@ -319,13 +319,15 @@
       "self": "正在用，不能停",
       "system": "系统进程，不能停",
       "shell": "终端窗口，不能停",
-      "holds": "鱼鱼 Code 靠它运行，不能停"
+      "holds": "鱼鱼 Code 靠它运行，不能停",
+      "elsewhere": "这里停不了，请到它运行的地方退出"
     },
     "stop": "停止",
     "quit": "退出",
     "stopping": "正在停…",
     "quitAsk": "让 {{name}} 退出？",
-    "quitNote": "不会强行关掉，没保存的内容它会先问你。",
+    "quitNote": "和平时退出它一样，没保存的内容它可能会先问你。",
+    "quitTerminals": "里面开着的终端会一起关掉，先确认没有还在跑的东西。",
     "stopAsk": "停掉 {{name}}？",
     "stopNote": "它不是鱼鱼 Code 启动的，先确认没有别的事在用它。",
     "outcome": {

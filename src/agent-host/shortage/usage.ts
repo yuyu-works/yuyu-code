@@ -273,7 +273,7 @@ $all | ForEach-Object {
 }`
 
 // Windows file times count 100 ns intervals from 1601.
-const FILETIME_EPOCH_MS = 11_644_473_600_000
+export const FILETIME_EPOCH_MS = 11_644_473_600_000
 
 /** Splits a Windows command line at its spaces, those inside double quotes apart. */
 function windowsArgv(command: string): string[] {

@@ -183,6 +183,95 @@ describe('rows of the notice', () => {
     }
   })
 
+  it('leaves a tmux server alone when the app started it, and asks about what runs in it', () => {
+    // It left its parent, but macOS still holds the app responsible for it.
+    const from = { responsible: MAIN.pid }
+    const groups = group([
+      row(510, 1, 'tmux new-session -d -s dev', from),
+      row(511, 510, 'node pnpm dev', from),
+      row(512, 510, 'zsh', { argv: ['-zsh'], ...from }),
+      row(513, 512, 'vim notes.md', from),
+      row(514, 1, 'SCREEN -dmS work', from),
+    ])
+    for (const pid of [510, 512, 514]) {
+      expect(holding(groups, pid)).toMatchObject({ kind: 'shell', stop: null })
+    }
+    for (const pid of [511, 513]) {
+      expect(holding(groups, pid)).toMatchObject({ kind: 'command', stop: 'confirm' })
+    }
+  })
+
+  it('knows the less common shells as well', () => {
+    for (const name of ['tcsh', 'nu', 'elvish']) {
+      const groups = group([row(520, 1, name, { argv: [`-${name}`] }), row(521, 520, 'make')])
+      expect(holding(groups, 520), name).toMatchObject({ kind: 'shell', stop: null })
+      expect(pidsOf(holding(groups, 521))).toEqual([521])
+    }
+  })
+
+  it('stops a command of its own terminal at once, whichever pid is lower', () => {
+    const groups = group([
+      row(40, 530, 'node server.js', { startedAt: 2_000_000 }),
+      row(530, HOST.pid, 'zsh', { argv: ['-zsh'] }),
+    ])
+    expect(holding(groups, 40)).toMatchObject({ kind: 'command', stop: 'now' })
+  })
+
+  it('never offers to stop the daemon, or an agent it runs', () => {
+    const folder = '/Users/me/.local/share/yuyu-code/versions/0.2.0'
+    const groups = group([
+      row(540, 1, `${folder}/node/bin/node ${folder}/daemon/main.cjs run`),
+      row(541, 540, `${folder}/node/bin/node ${folder}/daemon/agent-host.cjs`),
+      row(542, 541, 'claude'),
+    ])
+    expect(pidsOf(holding(groups, 540))).toEqual([540, 541, 542])
+    expect(holding(groups, 540)).toMatchObject({ kind: 'self', stop: null })
+  })
+
+  it('stops what the daemon itself runs, when the daemon is the host', () => {
+    const [main, host, terminals] = ['main', 'agent-host', 'terminal-host'].map((name, at) =>
+      row(540 + at, at ? 540 : 1, `node /opt/yuyu-code/daemon/${name}.cjs`),
+    )
+    const groups = group(
+      [main!, host!, terminals!, row(545, 542, 'bash -i'), row(546, 545, 'node server.js')],
+      { platform: 'linux', self: 541, parent: 540 },
+    )
+    expect(holding(groups, 542)).toMatchObject({ kind: 'self', stop: null })
+    expect(holding(groups, 546)).toMatchObject({ kind: 'command', stop: 'now' })
+  })
+
+  it('keeps the services macOS runs for a command out of what starts it', () => {
+    const vm = '/System/Library/Frameworks/Virtualization.framework/VirtualMachine'
+    const groups = group([
+      row(550, 1, '/opt/homebrew/bin/limactl hostagent', { responsible: 550 }),
+      row(551, 1, vm, { system: true, responsible: 550 }),
+    ])
+    const found = holding(groups, 550)
+    expect(pidsOf(found)).toEqual([550, 551])
+    expect(found?.roots.map(({ pid }) => pid)).toEqual([550])
+    expect([...found!.services]).toEqual([551])
+  })
+
+  it('says when terminals would close with an app', () => {
+    const app = '/Applications/iTerm.app/Contents/MacOS/iTerm2'
+    const groups = group([
+      row(560, 1, 'iterm', { exe: app }),
+      row(561, 560, 'login -fp me', { own: false }),
+      row(562, 561, 'zsh', { argv: ['-zsh'] }),
+      row(563, 1, 'chrome', { exe: `${CHROME}/MacOS/Google Chrome` }),
+    ])
+    expect(holding(groups, 560)).toMatchObject({ kind: 'app', stop: 'confirm', terminals: true })
+    expect(holding(groups, 563)?.terminals).toBeUndefined()
+  })
+
+  it('offers only what each system can ask politely', () => {
+    const rows = [row(570, 1, '/usr/bin/gimp'), row(571, 1, 'node server.js')]
+    const stops = (platform: GroupContext['platform']) =>
+      rows.map(({ pid }) => holding(group(rows, { platform }), pid)?.stop)
+    expect(stops('linux')).toEqual([null, 'confirm'])
+    expect(stops('win32')).toEqual(['confirm', null])
+  })
+
   it('never offers to stop a part of the system', () => {
     const groups = group([
       row(600, 1, '/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder', {

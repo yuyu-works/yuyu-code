@@ -1,6 +1,7 @@
 // The rows of the shortage notice: what uses the most now, and stopping one of them. A row stops
 // only after a new listing shows the same processes, by pid and start time, still in a row that may
-// be stopped, so nothing that took over a pid since is ever touched.
+// be stopped, so nothing that took over a pid since is ever touched, and another app's row reaches
+// only the processes that were confirmed.
 
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
@@ -17,6 +18,7 @@ import type { ServingProcess } from '../agents'
 import { groupProcesses, type ProcessGroup } from './groups'
 import type { Short } from './monitor'
 import { listUsage, type UsageRow } from './usage'
+import { endOnWindows } from './windows-end'
 
 /** The rows shown at most, and what a process must use to take one. */
 const ROWS = 6
@@ -25,8 +27,8 @@ const LEAST_MEMORY = 150 * 1024 * 1024
 export const HEAVY_WRITES = 5e6
 /** How long the first look at what writes to the disk takes. */
 const WRITES_SAMPLE_MS = 3_000
-/** What a command gets to end by itself before it is killed. */
-const TERM_MS = 3_000
+/** What a command gets to end by itself before it is killed, as much as Docker gives. */
+const TERM_MS = 10_000
 /** How long another app gets to quit before the row says it was asked. */
 const QUIT_MS = 5_000
 const POLL_MS = 200
@@ -71,6 +73,10 @@ const MAC_QUIT_SCRIPT = `function run(argv) {
   }
   return asked.join(' ')
 }`
+
+/** What stopping a row may signal: all of it but the services the system runs for it. */
+const signalled = ({ members, services }: ProcessGroup): UsageRow[] =>
+  members.filter((row) => !services.has(row.pid))
 
 export class ShortageProcesses {
   /** The rows last offered, by the id the clients got. */
@@ -155,6 +161,8 @@ export class ShortageProcesses {
           ...(writes >= HEAVY_WRITES ? { writing: Math.round(writes) } : {}),
           count: group.members.length,
           stop: group.stop,
+          ...(group.holdsHost ? { holdsHost: true as const } : {}),
+          ...(group.terminals ? { terminals: true as const } : {}),
           ...(session ? { session } : {}),
         }
       })
@@ -177,8 +185,8 @@ export class ShortageProcesses {
         group.kind === 'agent' && group.agent
           ? await this.stopAgent(group.agent)
           : group.stop === 'now'
-            ? await this.stopTree(group.members, rows)
-            : await this.askToQuit(group, rows)
+            ? await this.stopTree(group, rows)
+            : await this.askToQuit(group, running)
       const outcome = !left ? 'stopped' : group.stop === 'confirm' ? 'asked' : 'failed'
       log('info', `Stopping ${group.kind} ${group.roots[0]!.pid} from the notice: ${outcome}`)
       return { outcome }
@@ -195,21 +203,16 @@ export class ShortageProcesses {
     await this.deps.stopAgent(agent)
     if (await this.ended([agent], QUIT_MS)) return false
     const rows = await this.usage()
-    const group = this.groups(rows).find((item) => item.kind === 'agent' && item.agent === agent)
-    const found =
-      group ?? this.groups(rows).find((item) => item.roots.some((row) => isProcess(row, agent)))
-    return found ? this.stopTree(found.members, rows) : false
+    if (!rows.some((row) => isProcess(row, agent))) return false
+    const left = this.groups(rows).find((item) => item.roots.some((row) => isProcess(row, agent)))
+    return left?.stop === 'now' ? this.stopTree(left, rows) : true
   }
 
   /** `SIGTERM`, then `SIGKILL` to what a new listing still shows; true when something is left. */
-  private async stopTree(
-    members: readonly UsageRow[],
-    rows: readonly UsageRow[],
-  ): Promise<boolean> {
-    const { control, platform } = this.deps
-    const pids = members.map((row) => row.pid)
-    if (platform === 'win32') {
-      await control.taskkill(pids)
+  private async stopTree(group: ProcessGroup, rows: readonly UsageRow[]): Promise<boolean> {
+    const members = signalled(group)
+    if (this.deps.platform === 'win32') {
+      await endOnWindows(members, { force: true }, this.deps.run)
       return !(await this.ended(members, TERM_MS))
     }
     this.signal(safeSubtreeSignalTargets(members, rows), 'SIGTERM')
@@ -236,10 +239,11 @@ export class ShortageProcesses {
   }
 
   /** Asks another app or command to end, and never forces it; true when it still runs. */
-  private async askToQuit(group: ProcessGroup, rows: readonly UsageRow[]): Promise<boolean> {
+  private async askToQuit(group: ProcessGroup, confirmed: readonly ProcessId[]): Promise<boolean> {
     const { platform } = this.deps
     const run = this.deps.run ?? runTool
-    const roots = group.roots
+    // A second copy of an app may have opened since the row was shown.
+    const roots = group.roots.filter((row) => confirmed.some((one) => isProcess(row, one)))
     if (group.device) {
       // Shuts it down as its own menu does, with what is installed on it kept.
       const udid = path.posix.basename(group.device)
@@ -258,22 +262,19 @@ export class ShortageProcesses {
       )
       if (!asked.trim()) throw new Error('macOS would not ask it to quit')
     } else if (platform === 'win32') {
-      const root = process.env.SystemRoot ?? 'C:\\Windows'
-      // Without /F it only asks the windows to close.
-      await run(
-        path.win32.join(root, 'System32', 'taskkill.exe'),
-        roots.flatMap((row) => ['/PID', String(row.pid)]),
-        QUIT_TOOL_MS,
-      )
+      await endOnWindows(roots, { force: false }, run)
     } else {
-      // An app ends its helpers itself; a command may leave what it started behind.
-      const targets = group.kind === 'app' ? roots : group.members
       this.signal(
-        group.kind === 'app'
-          ? roots.map((row) => row.pid)
-          : safeSubtreeSignalTargets(targets, rows),
+        roots.map((row) => row.pid),
         'SIGTERM',
       )
+      if (!(await this.ended(roots, QUIT_MS))) return true
+      // It had its time to end what it started; what it left behind is asked as well.
+      const now = await this.usage()
+      const members = signalled(group)
+      const left = now.filter((row) => members.some((member) => isProcess(row, member)))
+      this.signal(safeSubtreeSignalTargets(left, now), 'SIGTERM')
+      return false
     }
     return !(await this.ended(roots, QUIT_MS))
   }

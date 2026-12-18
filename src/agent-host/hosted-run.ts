@@ -35,7 +35,6 @@ const CHILD_EXIT_WINDOW_MS = 5_000
 
 export interface Served {
   sessions: ServedSessions
-  folder?: string
 }
 
 export class HostedRun implements AgentRun {
@@ -106,12 +105,7 @@ export class HostedRun implements AgentRun {
       },
     )
     this.running.add(child)
-    if (options.serves) {
-      this.served.set(child, {
-        sessions: options.serves,
-        ...(options.cwd ? { folder: options.cwd } : {}),
-      })
-    }
+    if (options.serves) this.served.set(child, { sessions: options.serves })
     this.hooks.spawned(child)
     const { signal } = options
     const abort = (): void => void this.hooks.stop(child, {})

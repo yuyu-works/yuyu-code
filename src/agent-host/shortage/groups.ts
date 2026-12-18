@@ -29,7 +29,13 @@ export interface ProcessGroup {
   /** The processes it began with; stopping it starts from these. */
   roots: UsageRow[]
   members: UsageRow[]
+  /** macOS: services the system runs for it and ends itself, such as a virtual machine's. */
+  services: Set<number>
   stop: ShortageStop
+  /** The host runs inside it. */
+  holdsHost?: true
+  /** A person's shells run in it, and end with it. */
+  terminals?: true
   /** macOS: the app's bundle, which is asked to quit. */
   bundle?: string
   /** macOS: the folder of the simulated device, named by the id it is shut down by. */
@@ -38,15 +44,19 @@ export interface ProcessGroup {
   agent?: ServingProcess
 }
 
-const SHELLS = /^(?:sh|bash|zsh|dash|ash|ksh|fish|pwsh|powershell|cmd)$/
+const SHELLS = /^(?:sh|bash|zsh|dash|ash|ksh|csh|tcsh|fish|nu|elvish|xonsh|pwsh|powershell|cmd)$/
 /** Programs that hold a person's shells: ending one ends everything in them. */
-const SHELL_HOLDERS = /^(?:tmux(?:: server)?|screen|zellij|sshd(?:-session)?|login|mosh-server)$/
+const SHELL_HOLDERS =
+  /^(?:tmux(?:: server)?|screen|zellij|dtach|abduco|shpool|sshd(?:-session)?|login|mosh-server)$/i
 /** Programs that run many unrelated things, so two of them are two rows. */
 const RUNTIMES =
   /^(?:node|nodejs|bun|deno|python[\d.]*|ruby[\d.]*|perl[\d.]*|php[\d.]*|java|dotnet|electron)$/i
 
 /** Package runners: an agent starts its MCP servers through them, and those go with the agent. */
 const RUNNERS = /^(?:npm|npx|pnpm|yarn|bunx|uvx?|pipx|docker)(?:-cli)?(?:\.[cm]?js)?$/i
+
+/** The daemon's processes, which Node.js runs: another host of this app, with sessions of its own. */
+const DAEMON = /(?:^|[\\/])daemon[\\/](?:main|[a-z]+-host)\.cjs$/
 
 /** A program's name without its folder, its `.exe` and a login shell's dash. */
 function programOf(file: string | undefined): string {
@@ -57,6 +67,12 @@ function programOf(file: string | undefined): string {
 }
 
 const nameOf = (row: UsageRow): string => programOf(row.argv[0] ?? row.exe ?? undefined)
+
+const holdsShells = (row: UsageRow): boolean => SHELL_HOLDERS.test(nameOf(row).replace(/:$/, ''))
+
+const isDaemon = (row: UsageRow): boolean =>
+  RUNTIMES.test(programOf(row.exe ?? row.argv[0])) &&
+  row.argv.slice(1, 6).some((word) => DAEMON.test(word))
 
 /** What a shell does: hold a prompt, or run one command or script and end. */
 export function shellUse(argv: readonly string[]): 'prompt' | 'command' | null {
@@ -118,10 +134,13 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
 
   const groups = new Map<string, ProcessGroup>()
   const placed = new Map<number, ProcessGroup | null>()
-  const start = (key: string, make: () => Omit<ProcessGroup, 'key' | 'roots' | 'members'>) => {
+  const start = (
+    key: string,
+    make: () => Pick<ProcessGroup, 'kind' | 'name' | 'stop' | 'bundle' | 'device' | 'agent'>,
+  ) => {
     let group = groups.get(key)
     if (!group) {
-      group = { key, roots: [], members: [], ...make() }
+      group = { key, roots: [], members: [], services: new Set(), ...make() }
       groups.set(key, group)
     }
     return group
@@ -129,18 +148,25 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
   const selfGroup = (): ProcessGroup =>
     start('self', () => ({ kind: 'self', name: context.appName, stop: null }))
 
+  /** The shells the app started, in its terminals. */
+  const ownShells = new Set<ProcessGroup>()
   const ours = (group: ProcessGroup | null): boolean =>
     group !== null &&
     (group.key === 'self' ||
       group.agent !== undefined ||
       (group.kind === 'command' && group.stop === 'now') ||
-      (group.kind === 'shell' && group.roots.some((row) => ours(place(parentOf(row))))))
+      ownShells.has(group))
+  const shell = (row: UsageRow): ProcessGroup =>
+    start(`shell:${row.pid}`, () => ({ kind: 'shell', name: nameOf(row), stop: null }))
+
+  // Windows can only force a program without a window, so one the app did not start stays.
+  const elsewhere: ShortageStop = platform === 'win32' ? null : 'confirm'
 
   const command = (row: UsageRow, mine: boolean, agent?: ServingProcess): ProcessGroup =>
     start(`command:${row.pid}`, () => ({
       kind: 'command',
       name: commandName(row, children),
-      stop: mine ? 'now' : 'confirm',
+      stop: mine ? 'now' : elsewhere,
       ...(agent ? { agent } : {}),
     }))
 
@@ -179,16 +205,14 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
       }))
     }
     const program = programOf(row.exe ?? row.argv[0])
-    if (SHELL_HOLDERS.test(nameOf(row))) {
-      return start(`shell:${row.pid}`, () => ({ kind: 'shell', name: nameOf(row), stop: null }))
-    }
     if (platform === 'darwin' || RUNTIMES.test(program) || shellUse(row.argv) !== null) {
       return command(row, false)
     }
     return start(`app:${row.exe ?? program}`, () => ({
       kind: 'app',
       name: row.label || program,
-      stop: 'confirm',
+      // Linux has no way to ask an app to quit that lets it ask about unsaved work.
+      stop: platform === 'linux' ? null : 'confirm',
     }))
   }
 
@@ -215,15 +239,25 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
       }))
     }
     if (row.pid === context.self || row.pid === appRoot) return selfGroup()
+    const above = place(parent)
+    if (isDaemon(row) && above?.kind !== 'self') {
+      return start(`copy:${row.pid}`, () => ({ kind: 'self', name: context.appName, stop: null }))
+    }
+    if (holdsShells(row)) return shell(row)
     if (shellUse(row.argv) === 'prompt') {
-      return start(`shell:${row.pid}`, () => ({ kind: 'shell', name: nameOf(row), stop: null }))
+      const group = shell(row)
+      if (ours(above)) ownShells.add(group)
+      return group
+    }
+    if (parent && holdsShells(parent)) {
+      // Whoever started it, people attach to it from anywhere, so what runs in it may be theirs.
+      return platform === 'darwin' && bundleOf(row.exe) !== null ? root(row) : command(row, false)
     }
     if (parent && shellUse(parent.argv) === 'prompt') {
       // An app opened from a terminal is still asked to quit, since it may hold unsaved work.
       const opened = platform === 'darwin' && bundleOf(row.exe) !== null
-      return opened ? root(row) : command(row, ours(place(parent)))
+      return opened ? root(row) : command(row, ours(above))
     }
-    const above = place(parent)
     if (above?.kind === 'agent' && shellUse(row.argv) === 'command' && !throughRunner(row)) {
       return command(row, true, above.agent)
     }
@@ -233,7 +267,10 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
       above.kind === 'shell' ||
       (above.kind === 'system' && !row.system) ||
       parent?.own === false
-    if (!starts) return above
+    if (!starts) {
+      if (parent && above.services.has(parent.pid)) above.services.add(row.pid)
+      return above
+    }
     if (simulatorOf(row) !== null) return root(row)
     // macOS starts an app's services itself, and a program whose parent ended has none left; the
     // app it holds responsible says whose both are.
@@ -242,7 +279,11 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
     const owner = responsible?.own ? place(responsible) : null
     if (owner) {
       const bundle = bundleOf(row.exe)
-      if (row.system || (bundle !== null && bundle === owner.bundle)) return owner
+      if (bundle !== null && bundle === owner.bundle) return owner
+      if (row.system) {
+        owner.services.add(row.pid)
+        return owner
+      }
       if (bundle === null) return command(row, owner.key === 'self')
     }
     return root(row)
@@ -263,11 +304,26 @@ export function groupProcesses(rows: readonly UsageRow[], context: GroupContext)
     if (!group) continue
     group.members.push(row)
     const parent = parentOf(row)
+    if (group.services.has(row.pid)) continue
     if (!parent || placed.get(parent.pid) !== group) group.roots.push(row)
   }
 
   for (const group of groups.values()) {
-    if (group.members.some((row) => held.has(row.pid))) group.stop = null
+    if (group.kind !== 'shell') continue
+    for (const row of group.roots) {
+      const seen = new Set<number>()
+      for (let at = parentOf(row); at && !seen.has(at.pid); at = parentOf(at)) {
+        seen.add(at.pid)
+        const holder = placed.get(at.pid)
+        if (holder?.kind === 'app') holder.terminals = true
+      }
+    }
+  }
+  for (const group of groups.values()) {
+    if (group.members.some((row) => held.has(row.pid))) {
+      group.stop = null
+      group.holdsHost = true
+    }
     if (group.bundle) {
       // Its helpers may have no parent left; the app itself is what can be asked to quit.
       const own = `${group.bundle}/Contents/MacOS/`

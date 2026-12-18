@@ -87,6 +87,10 @@ export interface ShortageProcess {
   /** How many processes the row holds. */
   count: number
   stop: ShortageStop
+  /** The host itself runs inside it. */
+  holdsHost?: true
+  /** A person's terminals run in it, and close with it. */
+  terminals?: true
   /** The session an agent or its command runs for. */
   session?: {
     id: string

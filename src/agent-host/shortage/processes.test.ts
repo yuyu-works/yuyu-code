@@ -3,6 +3,7 @@ import type { Platform } from '@shared/platform'
 import type { ServingProcess } from '../agents'
 import type { ProcessControl, runTool } from '../process-tree'
 import { ShortageProcesses } from './processes'
+import { endScript } from './windows-end'
 import type { UsageRow } from './usage'
 
 const MB = 1024 * 1024
@@ -96,6 +97,8 @@ function computer(
   return { state, sent, control, stopAgent, processes, find, run }
 }
 
+const SERVER = row(140, 1, 'node server.js', { memory: 700 * MB })
+const WORKER = row(141, 140, 'node worker.js', { pgid: 140 })
 const ALL = [MAIN, HOST, AGENT, BUILD, COMPILER, BROWSER, TAB]
 
 describe('listing what uses the most', () => {
@@ -103,7 +106,7 @@ describe('listing what uses the most', () => {
     const { processes } = computer(ALL)
     const list = await processes.list({ memory: true, disk: false })
     expect(list.map(({ name, memory, count, stop }) => [name, memory / MB, count, stop])).toEqual([
-      ['firefox', 3200, 2, 'confirm'],
+      ['firefox', 3200, 2, null],
       ['rustc main.rs', 2500, 2, 'now'],
       ['Yuyu Code', 400, 2, null],
       ['Claude Code', 200, 1, 'now'],
@@ -174,12 +177,45 @@ describe('stopping a row', () => {
   })
 
   it('touches another app only once confirmed, and never forces it', async () => {
-    const { sent, processes, find } = computer(ALL, { stubborn: [BROWSER.pid] })
-    const { id } = await find('firefox')
+    const { sent, processes, find } = computer([...ALL, SERVER], { stubborn: [SERVER.pid] })
+    const { id } = await find('node server.js')
     expect(await processes.stop(id, false)).toEqual({ outcome: 'refused' })
     expect(sent).toEqual([])
     expect(await processes.stop(id, true)).toEqual({ outcome: 'asked' })
-    expect(sent).toEqual([[BROWSER.pid, 'SIGTERM']])
+    expect(sent).toEqual([[SERVER.pid, 'SIGTERM']])
+  })
+
+  it('lets a command end what it started, then asks what it left behind', async () => {
+    const { state, sent, processes, find } = computer([...ALL, SERVER, WORKER])
+    const { id } = await find('node server.js')
+    expect(await processes.stop(id, true)).toEqual({ outcome: 'stopped' })
+    expect(sent).toEqual([
+      [SERVER.pid, 'SIGTERM'],
+      [WORKER.pid, 'SIGTERM'],
+    ])
+    expect(state.rows.some(({ pid }) => pid === WORKER.pid)).toBe(false)
+  })
+
+  it('never signals the services macOS runs for a command', async () => {
+    const vm = row(142, 1, '/System/VirtualMachine', { system: true, responsible: SERVER.pid })
+    const server = { ...SERVER, responsible: SERVER.pid }
+    const { sent, processes, find } = computer([...ALL, server, vm], { platform: 'darwin' })
+    const { id, memory } = await find('node server.js')
+    expect(memory).toBe(900 * MB)
+    expect(await processes.stop(id, true)).toEqual({ outcome: 'stopped' })
+    expect(sent).toEqual([[SERVER.pid, 'SIGTERM']])
+  })
+
+  it('asks only the copy of an app that was confirmed', async () => {
+    const exe = '/Applications/Draw.app/Contents/MacOS/Draw'
+    const first = row(150, 1, exe, { memory: 800 * MB })
+    const run = vi.fn<typeof runTool>(async () => '150')
+    const machine = computer([...ALL, first], { platform: 'darwin', run })
+    const { id } = await machine.find('Draw')
+    machine.state.rows = [...machine.state.rows, row(151, 1, exe, { memory: 800 * MB })]
+    await machine.processes.stop(id, true)
+    const args = run.mock.lastCall?.[1].slice(4)
+    expect(args).toEqual(['150', '/Applications/Draw.app'])
   })
 
   it('asks a Windows app to close without force', async () => {
@@ -187,12 +223,18 @@ describe('stopping a row', () => {
     const { processes, find, control } = computer(ALL, { platform: 'win32', run })
     const { id } = await find('firefox')
     expect(await processes.stop(id, true)).toEqual({ outcome: 'asked' })
-    expect(run).toHaveBeenCalledWith(
-      expect.stringMatching(/taskkill\.exe$/),
-      ['/PID', '130'],
-      expect.any(Number),
-    )
+    const script = Buffer.from(run.mock.lastCall![1].at(-1)!, 'base64').toString('utf16le')
+    expect(script).toContain(`'130:`)
+    expect(script).not.toContain(`'131:`)
+    expect(script).toContain('taskkill.exe" /PID $id')
+    expect(script).not.toMatch(/\/F|Kill\(\)/)
     expect(control.taskkill).not.toHaveBeenCalled()
+  })
+
+  it('looks up each Windows process by its start in the run that ends it', () => {
+    const script = endScript([{ pid: 120, startedAt: 1_000_000 }], true)
+    expect(script).toContain(`'120:116444746000000000'`)
+    expect(script).toContain('.Kill()')
   })
 
   it('shuts a simulated device down by its id, under its own name', async () => {
