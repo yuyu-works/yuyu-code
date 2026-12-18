@@ -328,10 +328,8 @@ class YuyuAccount(
             dirtyStored = false
             resetClientMetadataSyncLocked()
             setStatusLocked(AccountStatus.PlainSignedOut)
+            removeStoredLocked()
             currentToken
-        }
-        withContext(Dispatchers.IO) {
-            runCatching { store.remove() }
         }
         if (tokenToRevoke != null) {
             runCatching { service.revoke(tokenToRevoke) }
@@ -356,28 +354,7 @@ class YuyuAccount(
                     throw e
                 }
             }
-            val toPersist = mutex.withLock {
-                val kept = stored
-                if (checkingGen != generation || kept == null) return@withLock null
-                if (kept.account != reading.account) {
-                    val updated = kept.copy(account = reading.account)
-                    stored = updated
-                    setStatusLocked(AccountStatus.SignedIn(reading.account))
-                    updated
-                } else if (dirtyStored) {
-                    kept
-                } else {
-                    null
-                }
-            }
-            if (toPersist != null) {
-                val written = writeStoredWithRetry(toPersist)
-                mutex.withLock {
-                    if (checkingGen == generation && stored == toPersist) {
-                        dirtyStored = !written
-                    }
-                }
-            }
+            updateAccount(checkingGen) { reading.account }
             val stillSameGen = mutex.withLock { checkingGen == generation && stored != null }
             if (stillSameGen) {
                 syncClientMetadata()
@@ -637,27 +614,7 @@ class YuyuAccount(
         val tokenGroups = result.relayGroups?.takeIf { it.isNotEmpty() }
             ?: Relay.relayTokenGroups(result.token)?.takeIf { it.isNotEmpty() }
         if (tokenGroups != null) {
-            val toPersist = mutex.withLock {
-                val kept = stored
-                if (startGen != generation || kept == null) return@withLock null
-                if (kept.account.relayGroups == null) {
-                    val updatedAccount = kept.account.copy(relayGroups = tokenGroups)
-                    val updated = kept.copy(account = updatedAccount)
-                    stored = updated
-                    setStatusLocked(AccountStatus.SignedIn(updatedAccount))
-                    updated
-                } else {
-                    null
-                }
-            }
-            if (toPersist != null) {
-                val written = writeStoredWithRetry(toPersist)
-                mutex.withLock {
-                    if (startGen == generation && stored == toPersist) {
-                        dirtyStored = !written
-                    }
-                }
-            }
+            updateAccount(startGen) { if (it.relayGroups == null) it.copy(relayGroups = tokenGroups) else it }
         }
         return result
     }
@@ -905,6 +862,30 @@ class YuyuAccount(
         return token
     }
 
+    /**
+     * Changes the account kept with the sign-in, and writes again what could not be written before.
+     * Like every write and removal of the sign-in, this happens under the lock. Outside it, an older
+     * copy could land on a newer refresh token, or bring back a sign-in that was signed out.
+     */
+    private suspend fun updateAccount(expectedGen: Long, change: (SignedInAccount) -> SignedInAccount) {
+        withContext(NonCancellable) {
+            mutex.withLock {
+                val kept = stored
+                if (expectedGen != generation || kept == null) return@withLock
+                val updated = kept.copy(account = change(kept.account))
+                if (updated == kept && !dirtyStored) return@withLock
+                stored = updated
+                setStatusLocked(AccountStatus.SignedIn(updated.account))
+                dirtyStored = !writeStoredWithRetry(updated)
+            }
+        }
+    }
+
+    /** Takes the sign-in off the device, even when the caller goes away meanwhile. */
+    private suspend fun removeStoredLocked() {
+        withContext(NonCancellable + Dispatchers.IO) { runCatching { store.remove() } }
+    }
+
     /** 在 IO 线程持久化账号刷新令牌，遇到底层密钥库瞬态抖动时短重试最多 3 次，返回是否成功落盘。 */
     private suspend fun writeStoredWithRetry(updated: AccountStore.Stored): Boolean =
         withContext(Dispatchers.IO) {
@@ -933,28 +914,16 @@ class YuyuAccount(
     /** 仅在错误对应当前 generation 时执行登出，防止旧请求迟到错误误踢刚登录的新账号。 */
     private suspend fun handleError(error: Throwable, expectedGen: Long) {
         val serviceErr = error as? AccountServiceException ?: return
-        val shouldRemove = mutex.withLock {
-            if (expectedGen != generation) return@withLock false
-            when (serviceErr.code) {
-                "invalid_grant" -> {
-                    forgetStateLocked(SignedOutReason.fromServiceReason(serviceErr.reason))
-                    true
-                }
-                "account_disabled" -> {
-                    forgetStateLocked(SignedOutReason.DISABLED)
-                    true
-                }
-                "invalid_token" -> {
-                    forgetStateLocked(SignedOutReason.INVALID)
-                    true
-                }
-                else -> false
+        mutex.withLock {
+            if (expectedGen != generation) return@withLock
+            val reason = when (serviceErr.code) {
+                "invalid_grant" -> SignedOutReason.fromServiceReason(serviceErr.reason)
+                "account_disabled" -> SignedOutReason.DISABLED
+                "invalid_token" -> SignedOutReason.INVALID
+                else -> return@withLock
             }
-        }
-        if (shouldRemove) {
-            withContext(Dispatchers.IO) {
-                runCatching { store.remove() }
-            }
+            forgetStateLocked(reason)
+            removeStoredLocked()
         }
     }
 
