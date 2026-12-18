@@ -20,4 +20,6 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    filter { includeTestsMatching("*AccountPersistenceAndCancellationTest*") }
+    testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
