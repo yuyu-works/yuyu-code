@@ -5395,7 +5395,7 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     expect(logs.some((line) => line.includes(omitted))).toBe(true)
   })
 
-  it('suppresses missing model metadata warnings on custom provider sessions while preserving them on official sessions (#5308)', async () => {
+  it('suppresses missing model metadata and switched model warnings on custom provider sessions while preserving them on official sessions (#5308)', async () => {
     const { server, connection, logs } = await connect()
     const metadataWarning =
       'Model metadata for `deepseek-chat` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.'
@@ -5418,6 +5418,11 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     connection.register(providerSession.sessionId, providerTarget.target)
 
     server.notify('warning', { threadId: providerSession.sessionId, message: metadataWarning })
+    server.notify('warning', {
+      threadId: providerSession.sessionId,
+      message:
+        'This session was recorded with model `gpt-6.2-sol` but is resuming with `deepseek-chat`. Consider switching back to `gpt-6.2-sol` as it may affect Codex performance.',
+    })
     server.notify('warning', {
       threadId: providerSession.sessionId,
       message: 'Keep provider warning.',

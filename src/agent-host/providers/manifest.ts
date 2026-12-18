@@ -643,6 +643,11 @@ export function mergePresetIntoProvider(
     } else {
       merged.push({
         ...presetModel,
+        // What the provider's own listing told and the preset leaves open.
+        ...(current.reasoningLevels && !presetModel.reasoningLevels
+          ? { reasoningLevels: current.reasoningLevels }
+          : {}),
+        contextWindow: presetModel.contextWindow ?? current.contextWindow,
         enabled: current.enabled,
         source: current.source,
         ...(current.missingUpstream !== undefined
@@ -652,7 +657,8 @@ export function mergePresetIntoProvider(
     }
   }
   for (const model of provider.models) {
-    if (!handled.has(model.id)) merged.push(model)
+    if (handled.has(model.id)) continue
+    merged.push(model.recommended && !model.userModified ? { ...model, recommended: false } : model)
   }
 
   const prevRouteId = provider.routeId ?? null

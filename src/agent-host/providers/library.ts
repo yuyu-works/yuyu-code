@@ -50,6 +50,7 @@ import {
   type ProviderTestResult,
   type ProviderUpdatePatch,
 } from '@shared/providers'
+import { orderProviderModels } from '@shared/yuyu/model-order'
 import { HostError } from '../errors'
 import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, readProviderBalance } from './balance'
@@ -195,6 +196,12 @@ function sanitizeProtocolResults(
     count++
   }
   return count > 0 ? out : undefined
+}
+
+function timedOutProtocol(provider: Pick<StoredProvider, 'status'>): boolean {
+  return Object.values(provider.status.protocols ?? {}).some(
+    (probe) => probe.status === 'error' && probe.errorKind === 'timeout',
+  )
 }
 
 function defaultStatus(): ProviderStatus {
@@ -415,6 +422,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     { generation: number; promise: Promise<boolean> }
   >()
   private secretKeysHydrated = false
+  private readonly retestedTimeouts = new Set<string>()
   private keysPlainText = false
   /** Why providers.json was not read; it is never written over then. */
   private fileProblem: 'unreadable' | 'newer' | null = null
@@ -615,6 +623,7 @@ export class ProviderLibrary implements ProviderLibraryService {
             ? { httpStatus: raw.status.httpStatus }
             : {}),
           ...(protocols ? { protocols } : {}),
+          ...(raw.status.codexCatalog === true ? { codexCatalog: true } : {}),
         }
       : defaultStatus()
 
@@ -705,7 +714,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     return { manifest: this.bundledManifest, source: 'bundled' }
   }
 
-  private findPreset(presetId: string): ProviderPreset | null {
+  findPreset(presetId: string): ProviderPreset | null {
     return this.activeManifest().manifest.presets.find((preset) => preset.id === presetId) ?? null
   }
 
@@ -734,7 +743,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       balance: isLocal ? null : stored.balance ? structuredClone(stored.balance) : null,
       budget: stored.budget ? { ...stored.budget } : null,
       status: structuredClone(stored.status),
-      models: structuredClone(stored.models),
+      models: orderProviderModels(structuredClone(stored.models)),
       createdAt: stored.createdAt,
       updatedAt: stored.updatedAt,
     }
@@ -1049,6 +1058,9 @@ export class ProviderLibrary implements ProviderLibraryService {
       if (Object.keys(nextStatus.protocols).length === 0) {
         delete nextStatus.protocols
       }
+    }
+    if (patch.endpoints && current.endpoints.responses !== nextEndpoints.responses) {
+      delete nextStatus.codexCatalog
     }
 
     const nextAuthKind = patch.authKind ?? current.authKind
@@ -1493,6 +1505,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           errorKind: state === 'connected' ? null : (result.errorKind ?? null),
           httpStatus: result.httpStatus ?? null,
           ...(result.protocols ? { protocols: result.protocols } : {}),
+          ...((result.codexCatalog ?? current.status.codexCatalog) ? { codexCatalog: true } : {}),
         }
         const balanceSpecMatches =
           !overridesBalanceSpec && sameBalanceSpec(current.balanceSpec, startBalanceSpec)
@@ -1667,6 +1680,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         : latest.status.protocols
           ? { protocols: latest.status.protocols }
           : {}),
+      ...((probe.codexCatalog ?? latest.status.codexCatalog) ? { codexCatalog: true } : {}),
     }
     if (flaggedChanged) {
       latest.updatedAt = checkedAt
@@ -1735,6 +1749,20 @@ export class ProviderLibrary implements ProviderLibraryService {
     return { updatedIds }
   }
 
+  /**
+   * Routing avoids a protocol whose last test ran out of time, which one slow moment would
+   * otherwise settle until the user tests by hand. A session asks once a run: a protocol that
+   * never answers takes its full time again.
+   */
+  async retestTimedOut(providerId: string): Promise<void> {
+    const entry = this.entries.get(providerId)
+    if (!entry || !timedOutProtocol(entry) || this.retestedTimeouts.has(providerId)) return
+    this.retestedTimeouts.add(providerId)
+    await this.test({ providerId }).catch((error: unknown) =>
+      this.log('warn', `Could not test ${providerId} again: ${String(error)}`),
+    )
+  }
+
   private refreshSingleProviderModels(providerId: string, force: boolean): Promise<boolean> {
     const entry = this.entries.get(providerId)
     if (!entry) return Promise.resolve(false)
@@ -1751,7 +1779,16 @@ export class ProviderLibrary implements ProviderLibraryService {
       return Promise.resolve(false)
     }
 
-    const promise = this.runSingleProviderModelsRefresh(providerId, generation)
+    // A listing does not ask the protocols; a local gateway is listed too often to test each time.
+    const promise =
+      timedOutProtocol(entry) && !isLocal
+        ? this.test({ providerId }).then(() => {
+            if (this.getConfigGeneration(providerId) === generation) {
+              this.modelsCheckedAt.set(providerId, this.now())
+            }
+            return true
+          })
+        : this.runSingleProviderModelsRefresh(providerId, generation)
     const inFlight = { generation, promise }
     this.inFlightModelRefresh.set(providerId, inFlight)
     return promise.finally(() => {
@@ -1799,7 +1836,9 @@ export class ProviderLibrary implements ProviderLibraryService {
         presetId: current.presetId,
         complete: probe.modelsComplete !== false,
       })
-      const statusChanged = current.status.state !== 'connected'
+      const statusChanged =
+        current.status.state !== 'connected' ||
+        (probe.codexCatalog === true && !current.status.codexCatalog)
       if (!merged.changed && !statusChanged) {
         return false
       }
@@ -1825,6 +1864,7 @@ export class ProviderLibrary implements ProviderLibraryService {
             : current.status.protocols
               ? { protocols: current.status.protocols }
               : {}),
+          ...((probe.codexCatalog ?? current.status.codexCatalog) ? { codexCatalog: true } : {}),
         }
       }
       await this.persist()

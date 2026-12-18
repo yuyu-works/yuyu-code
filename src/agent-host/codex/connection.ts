@@ -119,6 +119,7 @@ import {
   configWarningDedupeKey,
   isMissingModelMetadataWarningMessage,
   isOmittedServiceTierWarningMessage,
+  isSwitchedModelWarningMessage,
   parseConfigWarningNotification,
 } from './config-warning'
 import { readCodexGeneratedImage } from './generated-image'
@@ -3044,7 +3045,9 @@ export class CodexConnection implements AgentConnection {
       if (method === 'warning' && typeof p.message === 'string') {
         if (
           isOmittedServiceTierWarningMessage(p.message) ||
-          (isMissingModelMetadataWarningMessage(p.message) && this.isCustomProviderThread(threadId))
+          ((isMissingModelMetadataWarningMessage(p.message) ||
+            isSwitchedModelWarningMessage(p.message)) &&
+            this.isCustomProviderThread(threadId))
         ) {
           this.hooks.log('info', `Codex: ${p.message.trim()}`)
         } else {

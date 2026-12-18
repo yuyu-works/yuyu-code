@@ -42,6 +42,10 @@ export interface ProviderLibraryPort {
   readProviderKey(providerId: string): Promise<string | null>
   /** 将发现或迁移得到的服务商写入模型服务商库并返回新视图。 */
   importProvider(input: ImportProviderPayload): Promise<ModelProvider>
+  /** Tests a provider again when its last test ran out of time on a protocol, once a run. */
+  retestTimedOut?(providerId: string): Promise<void>
+  /** The preset a provider was added from, for its console links. */
+  presetOf?(provider: ModelProvider): ProviderPreset | null
   /** 订阅底层服务商库变更，便于 OpenCode 等进程级配置镜像保持同步。 */
   onProvidersChanged?(listener: () => void): () => void
 }
@@ -88,6 +92,12 @@ export function createHostProviderLibraryPort(
     },
     async readProviderKey(providerId) {
       return library.getSecretKey(providerId)
+    },
+    async retestTimedOut(providerId) {
+      await library.retestTimedOut(providerId)
+    },
+    presetOf(provider) {
+      return provider.presetId ? library.findPreset(provider.presetId) : null
     },
     async importProvider(input) {
       return library.create(toCreateInput(input))

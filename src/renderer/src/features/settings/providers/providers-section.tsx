@@ -8,6 +8,7 @@ import type { DiscoveredConfigProvider, ModelProvider } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
 import { useHostContext } from '@renderer/lib/host-features'
+import { currentLocale } from '@renderer/lib/i18n'
 import { agentName } from '@renderer/stores/agents'
 import { reloadAgentProviderConfig } from '@renderer/stores/agent-providers'
 import { useConnectionStore } from '@renderer/stores/connection'
@@ -29,11 +30,12 @@ import { hostOfEndpoints } from './helpers'
 import { UpdateKeyDialog } from './provider-detail-dialogs'
 import { ProviderDetailPage } from './provider-detail-page'
 import { DiscoveredStrip, EmptyProvidersCatalog, ProviderListTable } from './providers-rows'
+import { turnOnForIdleAgents } from './turn-on-for-agents'
 import { useSponsoredProvidersRow } from './yuyu-sponsored' // yuyu: Show sponsored providers
 import './providers.css'
 
 export function useProvidersSection(): SectionDef {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'yuyu'])
   const sponsored = useSponsoredProvidersRow() // yuyu: Show sponsored providers
   const onHost = useHostContext()
   const { hostId, request } = useHostScope()
@@ -139,7 +141,16 @@ export function useProvidersSection(): SectionDef {
         onTest={actions.test}
         onCreate={async (input) => {
           const added = await actions.createProvider(input)
-          toast(t('providers.toast.providerAdded'))
+          const ready = await turnOnForIdleAgents(hostId, added)
+          toast(
+            ready.length > 0
+              ? t('yuyu:providers.readyFor', {
+                  agents: new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(
+                    ready,
+                  ),
+                })
+              : t('providers.toast.providerAdded'),
+          )
           void actions
             .test({
               providerId: added.id,

@@ -140,7 +140,11 @@ export function ModelFamilyPicker({
     const modelLabel = model.name || model.id
 
     if (!rowAction.showEditAction) {
-      const dot = model.isNew ? 'new' : model.contextWindow === null ? 'unknown' : ''
+      const dot = model.isNew
+        ? 'new'
+        : model.contextWindow === null && model.enabled
+          ? 'unknown'
+          : ''
       return (
         <button
           key={model.id}
@@ -160,7 +164,8 @@ export function ModelFamilyPicker({
       )
     }
 
-    const isFillCtx = rowAction.editKind === 'fill-context'
+    // Asked for the models in use alone: a relay lists a hundred more that nobody needs it for.
+    const isFillCtx = rowAction.editKind === 'fill-context' && model.enabled
     const editAriaLabel = isFillCtx
       ? t('providers.detail.models.fillContextModel', { model: modelLabel })
       : t('providers.detail.models.editModel', { model: modelLabel })
