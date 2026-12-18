@@ -185,7 +185,8 @@ maintainer approves. One Mac keeps them too and can do the same by hand, as step
 3. Open the app from `release/` in another macOS account. Try a terminal, a device, computer use,
    the camera and microphone prompts and the Dock icon after quitting.
 4. Put the contents of `site/` on the download service, without making it the latest version yet.
-5. Publish the draft, which tags the commit:
+5. Publish the draft, which tags the commit and offers the version to everyone, unless
+   [a rollout](#offering-a-version-to-some-people-first) holds them back:
 
    ```bash
    node tools/yuyu/release.mjs publish ~/yuyu-code-releases/0.1.0
