@@ -1494,20 +1494,20 @@ class RemoteChannel private constructor(
                         val promotedMove = try {
                             promoteAside(keptAside)
                         } catch (e: CancellationException) {
+                            keptAside.transport.close()
                             throw e
                         } catch (_: Throwable) {
                             null
                         } finally {
                             synchronized(lock) { promoting = false }
                         }
-                        val shouldContinue = synchronized(lock) {
-                            if (stopped) return
-                            if (promotedMove != null) {
-                                movedTarget = promotedMove
-                                true
-                            } else {
-                                false
-                            }
+                        val (stoppedMeanwhile, shouldContinue) = synchronized(lock) {
+                            if (!stopped && promotedMove != null) movedTarget = promotedMove
+                            stopped to (promotedMove != null)
+                        }
+                        if (stoppedMeanwhile) {
+                            promotedMove?.session?.transport?.close()
+                            return
                         }
                         if (shouldContinue) continue
                     }
@@ -2353,11 +2353,17 @@ class RemoteChannel private constructor(
                             own = true,
                         )
                     } else {
-                        resolveOfficialRelayReach(
-                            origin = result.relay,
-                            main = access.main,
-                            regions = regions,
-                        )
+                        try {
+                            resolveOfficialRelayReach(
+                                origin = result.relay,
+                                main = access.main,
+                                regions = regions,
+                            )
+                        } catch (e: Throwable) {
+                            // Reading the region may wait, and the try be given up meanwhile.
+                            result.socket.close()
+                            throw e
+                        }
                     }
                     val handoff = HandoffTransport(
                         RelayTransport(result.socket) {
@@ -2863,6 +2869,8 @@ class RemoteChannel private constructor(
         val toClose = ArrayList<Transport>()
         try {
             val probed = probeCandidates(prep.candidates, prep.hostKey, prep.deviceKey, timing.probeMs)
+            // Closed below if this is given up before they are compared.
+            for (result in probed) if (result is ProbeResult.Opened) toClose.add(result.route.transport)
             val failedRelayOrigins = ArrayList<String>()
             for (result in probed) {
                 if (result is ProbeResult.Failed) {
@@ -2876,6 +2884,7 @@ class RemoteChannel private constructor(
 
             synchronized(lock) {
                 comparing = false
+                toClose.clear()
                 val opened = ArrayList<OpenedRoute>()
                 val openedPreferredIdx = ArrayList<Int>()
                 effectiveFailing = failing || (snap.isEarlyCompare && isPingPendingLocked())
@@ -3056,23 +3065,25 @@ class RemoteChannel private constructor(
             coroutineScope {
                 val jobs = candidates.mapIndexed { idx, candidate ->
                     launch {
-                        val outcome = withTimeoutOrNull(limitMs) {
-                            var transport: Transport? = null
-                            var openedReach: HostReach? = null
-                            try {
-                                val (tr, reach) = candidate.open()
-                                transport = tr
-                                openedReach = reach
-                                ProbeResult.Opened(shake(tr, reach, hostKey, key, null))
-                            } catch (e: CancellationException) {
-                                transport?.close()
-                                throw e
-                            } catch (_: Throwable) {
-                                transport?.close()
-                                ProbeResult.Failed(openedReach)
-                            }
-                        } ?: ProbeResult.Failed(null)
-                        out[idx] = outcome
+                        var transport: Transport? = null
+                        try {
+                            out[idx] = withTimeoutOrNull(limitMs) {
+                                var openedReach: HostReach? = null
+                                try {
+                                    val (tr, reach) = candidate.open()
+                                    transport = tr
+                                    openedReach = reach
+                                    ProbeResult.Opened(shake(tr, reach, hostKey, key, null))
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    ProbeResult.Failed(openedReach)
+                                }
+                            } ?: ProbeResult.Failed(null)
+                        } finally {
+                            // The time may run out with the handshake done and its result not yet kept.
+                            if (out[idx] !is ProbeResult.Opened) transport?.close()
+                        }
                     }
                 }
                 for (j in jobs) j.join()
@@ -3174,7 +3185,12 @@ class RemoteChannel private constructor(
         var moveHandedOff = false
         var promotedMove: PendingMove? = null
         return try {
-            val move = promoteAside(kept)
+            val move = try {
+                promoteAside(kept)
+            } catch (e: CancellationException) {
+                kept.transport.close()
+                throw e
+            }
             promotedMove = move
             synchronized(lock) {
                 if (move == null || stopped || connectionId != fromConn || session == null) {
@@ -3307,23 +3323,20 @@ class RemoteChannel private constructor(
         }
         val (fromConn, route, keyPair) = prep
         try {
-            val opened = withTimeoutOrNull(timing.attemptMs) {
-                var transport: Transport? = null
-                try {
-                    val (tr, reach) = route()
-                    transport = tr
-                    shake(tr, reach, keyPair.first, keyPair.second, null)
-                } catch (e: CancellationException) {
-                    transport?.close()
-                    throw e
-                } catch (_: Throwable) {
-                    transport?.close()
-                    null
-                }
-            } ?: return
-
+            var transport: Transport? = null
             var handedOff = false
             try {
+                val opened = withTimeoutOrNull(timing.attemptMs) {
+                    try {
+                        val (tr, reach) = route()
+                        transport = tr
+                        shake(tr, reach, keyPair.first, keyPair.second, null)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
+                } ?: return
                 synchronized(lock) {
                     val handoff = opened.transport as? HandoffTransport
                     val token = resumeToken
@@ -3355,7 +3368,7 @@ class RemoteChannel private constructor(
                     }
                 }
             } finally {
-                if (!handedOff) opened.transport.close()
+                if (!handedOff) transport?.close()
             }
             relay?.regions?.let(::leaveBarredRelays)
         } finally {
