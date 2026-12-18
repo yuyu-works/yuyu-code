@@ -55,6 +55,7 @@ import { HostError } from '../errors'
 import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import type { ProviderLibraryService } from './index'
+import { ownBalanceSpec, presetListsEndpoints } from './key-hosts'
 import {
   PROVIDERS_MANIFEST_KEYS,
   PROVIDERS_MANIFEST_URL,
@@ -94,6 +95,8 @@ interface StoredProvider {
   presetId: string | null
   routeId?: string | null
   endpointsModified?: boolean
+  /** yuyu: Whether the preset listed the addresses when they were stored. Unset by 0.2.0. */
+  presetEndpoints?: boolean
   followPresetUpdates: boolean
   endpoints: ProviderEndpoints
   authKind: ProviderAuthKind
@@ -641,6 +644,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       ...(typeof raw.endpointsModified === 'boolean'
         ? { endpointsModified: raw.endpointsModified }
         : {}),
+      ...(typeof raw.presetEndpoints === 'boolean' ? { presetEndpoints: raw.presetEndpoints } : {}),
       followPresetUpdates: raw.followPresetUpdates === true,
       endpoints,
       authKind,
@@ -849,6 +853,16 @@ export class ProviderLibrary implements ProviderLibraryService {
     return false
   }
 
+  /**
+   * yuyu: Whether the addresses are the user's own. `endpointsModified` alone does not tell: sync
+   * leaves it out, and 0.2.0 stored it as false beside addresses that came from the cloud.
+   */
+  private hasOwnEndpoints(stored: StoredProvider, preset: ProviderPreset): boolean {
+    if (hasLegacyYuyuEndpoints(stored.endpoints)) return false
+    if (stored.endpointsModified) return true
+    return !stored.presetEndpoints && !presetListsEndpoints(preset, stored.endpoints)
+  }
+
   private async reconcileLoadedProviders(): Promise<void> {
     const manifest = this.activeManifest().manifest
     const yuyuPreset = manifest.presets.find((p) => p.id === 'yuyu') ?? null
@@ -895,23 +909,28 @@ export class ProviderLibrary implements ProviderLibraryService {
       const preset = byId.get(stored.presetId)
       if (!preset) continue
       const view = this.toPublicView(stored)
-      const merged = mergePresetIntoProvider(view, preset, {
-        endpointsModified: stored.endpointsModified === true,
-      })
-      const adoptBalance =
-        stored.balanceSpec === null &&
-        Boolean(preset.balance) &&
-        !isLocalEndpoints(merged.endpoints)
-      if (!merged.changed && !adoptBalance) continue
-      const endpointsChanged = !sameEndpoints(stored.endpoints, merged.endpoints)
+      const ownEndpoints = this.hasOwnEndpoints(stored, preset)
+      const merged = mergePresetIntoProvider(view, preset, { endpointsModified: ownEndpoints })
       const nextIsLocal = isLocalEndpoints(merged.endpoints)
+      const balanceSpec = nextIsLocal
+        ? stored.balanceSpec
+        : ownBalanceSpec(stored.balanceSpec ?? preset.balance, merged.endpoints, preset)
+      const balanceSpecChanged = !sameBalanceSpec(stored.balanceSpec, balanceSpec)
+      if (!merged.changed && !balanceSpecChanged) {
+        if (stored.presetEndpoints === !ownEndpoints) continue
+        this.entries.set(id, { ...stored, presetEndpoints: !ownEndpoints })
+        anyChanged = true
+        continue
+      }
+      const endpointsChanged = !sameEndpoints(stored.endpoints, merged.endpoints)
       this.entries.set(id, {
         ...stored,
         endpoints: merged.endpoints,
         routeId: merged.routeId,
         ...(hasLegacyYuyuEndpoints(stored.endpoints) ? { endpointsModified: false } : {}),
-        ...(adoptBalance ? { balanceSpec: cloneBalanceSpec(preset.balance) } : {}),
-        ...(endpointsChanged || nextIsLocal ? { balance: null } : {}),
+        presetEndpoints: !ownEndpoints,
+        balanceSpec: cloneBalanceSpec(balanceSpec),
+        ...(endpointsChanged || balanceSpecChanged || nextIsLocal ? { balance: null } : {}),
         models: merged.models,
         updatedAt: this.now(),
       })
@@ -984,6 +1003,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           ? { routeId: input.routeId }
           : {}),
       ...(endpointsModified ? { endpointsModified: true } : {}),
+      ...(preset ? { presetEndpoints: presetListsEndpoints(preset, input.endpoints) } : {}),
       followPresetUpdates: input.followPresetUpdates ?? Boolean(preset),
       endpoints: { ...input.endpoints },
       // 本机反代（如 Magpie / CLIProxy / OneAPI）可能要求 Bearer / x-api-key 鉴权，
@@ -993,9 +1013,13 @@ export class ProviderLibrary implements ProviderLibraryService {
       currency: input.currency !== undefined ? input.currency : (preset?.currency ?? null),
       balanceSpec: isLocal
         ? null
-        : input.balanceSpec !== undefined
-          ? cloneBalanceSpec(input.balanceSpec)
-          : cloneBalanceSpec(preset?.balance),
+        : cloneBalanceSpec(
+            ownBalanceSpec(
+              input.balanceSpec !== undefined ? input.balanceSpec : preset?.balance,
+              input.endpoints,
+              preset,
+            ),
+          ),
       balance: null,
       budget: input.budget ?? null,
       status: defaultStatus(),
@@ -1073,9 +1097,13 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const nextBalanceSpec = isLocal
       ? null
-      : patch.balanceSpec !== undefined
-        ? cloneBalanceSpec(patch.balanceSpec)
-        : cloneBalanceSpec(current.balanceSpec)
+      : cloneBalanceSpec(
+          ownBalanceSpec(
+            patch.balanceSpec !== undefined ? patch.balanceSpec : current.balanceSpec,
+            nextEndpoints,
+            preset,
+          ),
+        )
     const balanceSpecChanged = !sameBalanceSpec(current.balanceSpec, nextBalanceSpec)
 
     const updated: StoredProvider = {
@@ -1084,6 +1112,9 @@ export class ProviderLibrary implements ProviderLibraryService {
       ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
       routeId: nextRouteId,
       endpointsModified: nextEndpointsModified,
+      ...(patch.endpoints
+        ? { presetEndpoints: preset !== null && presetListsEndpoints(preset, nextEndpoints) }
+        : {}),
       ...(patch.followPresetUpdates !== undefined
         ? { followPresetUpdates: patch.followPresetUpdates }
         : {}),
@@ -1262,6 +1293,12 @@ export class ProviderLibrary implements ProviderLibraryService {
       : []
 
     const now = this.now()
+    const preset = presetId ? this.findPreset(presetId) : null
+    // yuyu: the cloud does not say whose addresses these are, so they are compared each time.
+    const origin = {
+      endpointsModified: false,
+      presetEndpoints: preset !== null && presetListsEndpoints(preset, endpoints),
+    }
     if (current) {
       const nextKind: ProviderKind =
         isLocal && item.providerKind !== 'plugin'
@@ -1284,6 +1321,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         icon,
         kind: nextKind,
         presetId,
+        ...origin,
         followPresetUpdates: Boolean(item.followPresetUpdates),
         endpoints,
         authKind,
@@ -1291,7 +1329,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         currency: typeof item.currency === 'string' ? item.currency : null,
         budget: item.budget ? { ...item.budget } : null,
         models,
-        balanceSpec: isLocal ? null : current.balanceSpec,
+        balanceSpec: isLocal ? null : ownBalanceSpec(current.balanceSpec, endpoints, preset),
         balance: isLocal || connectionConfigChanged ? null : current.balance,
         updatedAt: now,
       }
@@ -1311,7 +1349,6 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
     }
 
-    const preset = presetId ? this.findPreset(presetId) : null
     const kind: ProviderKind =
       isLocal && item.providerKind !== 'plugin'
         ? 'local'
@@ -1330,12 +1367,15 @@ export class ProviderLibrary implements ProviderLibraryService {
       icon,
       kind,
       presetId,
+      ...origin,
       followPresetUpdates: Boolean(item.followPresetUpdates),
       endpoints,
       authKind,
       headers,
       currency: typeof item.currency === 'string' ? item.currency : (preset?.currency ?? null),
-      balanceSpec: isLocal ? null : (preset?.balance ?? null),
+      balanceSpec: isLocal
+        ? null
+        : cloneBalanceSpec(ownBalanceSpec(preset?.balance, endpoints, preset)),
       balance: null,
       budget: item.budget ? { ...item.budget } : null,
       status: defaultStatus(),
@@ -1407,12 +1447,19 @@ export class ProviderLibrary implements ProviderLibraryService {
       : existing?.presetId
         ? this.findPreset(existing.presetId)
         : null
-    const balanceSpec =
+    const balanceEndpoints: ProviderEndpoints =
+      Object.keys(endpoints).length > 0
+        ? endpoints
+        : (result.detectedEndpoints ?? (input.baseUrl ? { chat: input.baseUrl } : {}))
+    const balanceSpec = ownBalanceSpec(
       input.balanceSpec !== undefined
         ? input.balanceSpec
         : existing
           ? existing.balanceSpec
-          : (preset?.balance ?? null)
+          : preset?.balance,
+      balanceEndpoints,
+      preset,
+    )
     const hasNonGeminiEndpoint = Boolean(
       endpoints.anthropic || endpoints.chat || endpoints.responses || input.baseUrl,
     )
@@ -1438,10 +1485,6 @@ export class ProviderLibrary implements ProviderLibraryService {
       (balanceSpec || shouldAutoDetectBalance) &&
       (apiKey || authKind === 'none')
     ) {
-      const balanceEndpoints: ProviderEndpoints =
-        Object.keys(endpoints).length > 0
-          ? endpoints
-          : (result.detectedEndpoints ?? (input.baseUrl ? { chat: input.baseUrl } : {}))
       try {
         if (shouldAutoDetectBalance) {
           const detected = await detectProviderBalance(
@@ -1563,7 +1606,10 @@ export class ProviderLibrary implements ProviderLibraryService {
     const current = this.entries.get(providerId)
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
     const view = this.toPublicView(current)
+    const preset = current.presetId ? this.findPreset(current.presetId) : null
     if (view.isLocal || !view.balanceSpec) return null
+    // yuyu: what 0.2.0 stored may still name the vendor's address beside a relay's.
+    if (!ownBalanceSpec(view.balanceSpec, view.endpoints, preset)) return null
 
     const generation = this.getConfigGeneration(providerId)
     const balanceSpecSnapshot = cloneBalanceSpec(current.balanceSpec)

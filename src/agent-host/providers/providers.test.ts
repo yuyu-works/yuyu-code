@@ -4,7 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { redactLogText } from '@shared/log/process-log'
-import type { ProviderPresetManifest } from '@shared/providers'
+import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
+import type { ProviderEndpoints, ProviderPresetManifest } from '@shared/providers'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import { LOCAL_MODELS_FRESH_MS, ProviderLibrary, REMOTE_MODELS_FRESH_MS } from './library'
 import {
@@ -196,6 +197,125 @@ describe('provider preset manifest signing and merging', () => {
 })
 
 describe('ProviderLibrary security, persistence, local gateways, and sync', () => {
+  describe("the key of a user's own relay", () => {
+    const relay = { chat: 'https://relay.example/v1' }
+    const official = {
+      anthropic: 'https://api.deepseek.com/anthropic',
+      chat: 'https://api.deepseek.com/v1',
+    }
+    const vendorBalance = { reader: 'deepseek', url: 'https://api.deepseek.com/user/balance' }
+    const item = (id: string, endpoints: ProviderEndpoints): HostSyncModelProviderItem => ({
+      kind: 'model_provider',
+      id,
+      name: id,
+      icon: 'deepseek',
+      providerKind: 'preset',
+      presetId: 'deepseek',
+      followPresetUpdates: true,
+      endpoints,
+      authKind: 'bearer',
+      headers: {},
+      currency: 'CNY',
+      budget: null,
+      models: [],
+      needsCredentials: true,
+    })
+
+    async function open(userDataPath: string, bundledManifest = loadBundledProviderManifest()) {
+      const asked: string[] = []
+      const library = new ProviderLibrary({
+        userDataPath,
+        bundledManifest,
+        saveSecretKey: async () => {},
+        fetch: async (input) => {
+          asked.push(new URL(String(input)).host)
+          return String(input).endsWith('/models')
+            ? Response.json({ data: [{ id: 'deepseek-v4-pro' }] })
+            : new Response('{}', { status: 404 })
+        },
+      })
+      await library.load()
+      return { library, asked }
+    }
+
+    it('stays with addresses that came from the cloud or from 0.2.0', async () => {
+      const dir = await makeTempDir()
+      const { library } = await open(dir)
+      await library.syncUpsertStructure(item('new', relay))
+      await library.syncUpsertStructure(item('changed', official))
+      await library.syncUpsertStructure(item('changed', relay))
+      await library.syncUpsertStructure(item('old', relay))
+      await library.syncUpsertStructure(item('fixed', relay))
+      await library.syncUpsertStructure(item('plain', official))
+      const file = path.join(dir, 'state', 'providers.json')
+      const stored = JSON.parse(await readFile(file, 'utf8'))
+      for (const provider of stored.providers) {
+        if (!['old', 'fixed', 'plain'].includes(provider.id)) continue
+        delete provider.presetEndpoints
+        provider.endpointsModified = false
+        provider.balanceSpec = vendorBalance
+        provider.followPresetUpdates = provider.id !== 'fixed'
+      }
+      await writeFile(file, JSON.stringify(stored))
+
+      const next = await open(dir)
+      for (const id of ['new', 'changed', 'old', 'fixed']) {
+        expect(next.library.get(id)?.endpoints).toEqual(relay)
+        await next.library.setKey(id, 'sk-relay-key-1234')
+        await next.library.refreshBalance(id)
+      }
+      expect(next.asked).toEqual([])
+
+      // Addresses nobody changed go on following the preset, also to another host.
+      const responses = 'https://api.deepseek.com'
+      expect(next.library.get('plain')?.endpoints).toEqual({ ...official, responses })
+      const moved = structuredClone(loadBundledProviderManifest())
+      const endpoints = { chat: 'https://new.deepseek.example/v1' }
+      const manifest = {
+        ...moved,
+        presets: moved.presets.map((p) => (p.id === 'deepseek' ? { ...p, endpoints } : p)),
+      }
+      const last = await open(dir, manifest)
+      expect(last.library.get('plain')?.endpoints).toEqual(endpoints)
+      expect(last.library.get('old')?.endpoints).toEqual(relay)
+    })
+
+    it("does not go to the vendor's balance address", async () => {
+      const { library, asked } = await open(await makeTempDir())
+      const apiKey = 'sk-relay-key-1234'
+      const preset = { name: 'DeepSeek', presetId: 'deepseek', apiKey }
+      const own = await library.create({ ...preset, endpoints: relay })
+      await library.refreshBalance(own.id)
+      const edited = await library.create({ ...preset, endpoints: official })
+      await library.update(edited.id, { endpoints: relay, balanceSpec: vendorBalance })
+      await library.refreshBalance(edited.id)
+      // The form tests the connection before it saves.
+      const tested = { presetId: 'deepseek', endpoints: relay, balanceSpec: vendorBalance, apiKey }
+      expect((await library.test(tested)).outcome).toBe('ok')
+      const custom = await library.create({
+        name: 'Relay',
+        endpoints: relay,
+        apiKey,
+        balanceSpec: { reader: 'deepseek' },
+      })
+      await library.refreshBalance(custom.id)
+      expect(new Set(asked)).toEqual(new Set(['relay.example']))
+
+      // An address the user typed is asked, and so is the vendor's over its own addresses.
+      const url = 'https://billing.example/balance'
+      const typed = await library.create({
+        ...preset,
+        endpoints: relay,
+        balanceSpec: { reader: 'deepseek', url },
+      })
+      await library.refreshBalance(typed.id)
+      expect(asked.at(-1)).toBe('billing.example')
+      const vendor = await library.create({ ...preset, endpoints: official })
+      await library.refreshBalance(vendor.id)
+      expect(asked.at(-1)).toBe('api.deepseek.com')
+    })
+  })
+
   it('never writes secrets to providers.json or returns them in client payloads or errors', async () => {
     const dir = await makeTempDir()
     const secret = 'sk-live-very-secret-provider-key-7f3a'
