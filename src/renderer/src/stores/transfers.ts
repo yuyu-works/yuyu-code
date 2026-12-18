@@ -39,7 +39,7 @@ export function startTransferListener(): () => void {
           projectRefreshByTransferId.delete(item.id)
           void loadFiles(projectPath, { queue: true })
         }
-      } else if (item.state === 'error' || item.state === 'cancelled') {
+      } else if (item.state === 'cancelled') {
         projectRefreshByTransferId.delete(item.id)
       }
     })
@@ -72,12 +72,23 @@ export function toggleTransferTray(): void {
 }
 
 export function dismissTransfer(id: string): void {
+  giveUp(useTransfersStore.getState().items.filter((item) => item.id === id))
   useTransfersStore.setState((state) => ({
     items: state.items.filter((item) => item.id !== id),
   }))
 }
 
+/** Drops what was kept of failed transfers, which nobody can try again now. */
+function giveUp(items: RemoteTransferItem[]): void {
+  for (const { id, state } of items) {
+    if (state !== 'error') continue
+    projectRefreshByTransferId.delete(id)
+    void window.kettu.remote.cancelTransfer(id).catch(() => {})
+  }
+}
+
 export function clearCompletedTransfers(): void {
+  giveUp(useTransfersStore.getState().items)
   useTransfersStore.setState((state) => ({
     items: state.items.filter((item) => item.state === 'running'),
   }))
@@ -86,6 +97,14 @@ export function clearCompletedTransfers(): void {
 export async function cancelTransfer(id: string): Promise<void> {
   try {
     await window.kettu.remote.cancelTransfer(id)
+  } catch (error) {
+    toast(i18n.t('files:transfer.failed', { error: errorMessage(error) }))
+  }
+}
+
+export async function retryTransfer(id: string): Promise<void> {
+  try {
+    await window.kettu.remote.retryTransfer(id)
   } catch (error) {
     toast(i18n.t('files:transfer.failed', { error: errorMessage(error) }))
   }

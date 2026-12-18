@@ -414,6 +414,7 @@ const api: YuyuApi = {
     downloadArchive: (input) => invoke('remote:download-archive', input),
     uploadFile: (input) => invoke('remote:upload-file', input),
     cancelTransfer: (transferId) => invoke('remote:cancel-transfer', transferId),
+    retryTransfer: (transferId) => invoke('remote:retry-transfer', transferId),
     openTunnel: (input) => invoke('remote:open-tunnel', input),
     closeTunnel: (tunnelId) => invoke('remote:close-tunnel', tunnelId),
     listTunnels: (hostId) => invoke('remote:list-tunnels', hostId ?? null),

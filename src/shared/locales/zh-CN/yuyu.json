@@ -5,7 +5,7 @@
   "providers": {
     "sponsored": {
       "name": "显示赞助的服务商",
-      "description": "关掉后，添加服务商时不再列出赞助的服务商；已经添加的不受影响。",
+      "description": "关掉后，这里和添加服务商时都不再列出赞助的服务商；已经添加的不受影响。",
       "keywords": "赞助 赞助商 合作伙伴 推广 广告 隐藏 预设 服务商 模型 API 鱼鱼 sponsored partner",
       "linkHidden": "赞助的服务商已在「设置 › 模型 API」里关闭，打开「显示赞助的服务商」后即可添加。"
     },
@@ -257,6 +257,21 @@
       "title": "让任何拿到链接的人都能打开？",
       "body": "拿到链接的人不用登录，也不用访问密码，就能打开这个页面。之后可以随时改回来。",
       "agree": "设为公开"
+    }
+  },
+  "transfers": {
+    "reconnecting": "连接断了，正在重连…",
+    "verifying": "正在核对文件…",
+    "retry": "重试",
+    "failure": {
+      "connection_lost": "连接断了，一直没连回来。",
+      "unreachable": "连不上这台电脑。",
+      "not_found": "文件已经不在了。",
+      "no_access": "没有权限读写这个文件或文件夹。",
+      "disk_full": "磁盘空间不够了。",
+      "changed": "传输时文件一直在变。",
+      "corrupt": "收到的内容和原文件对不上。",
+      "failed": "没有传完。"
     }
   }
 }
