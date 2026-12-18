@@ -597,6 +597,11 @@ const SINGLE_REQUEST_READERS: Readonly<Record<string, ReaderDef>> = {
   },
 }
 
+/** yuyu: The vendor's address a reader asks when the spec names none. */
+export function readerBalanceUrl(reader: string): string | undefined {
+  return SINGLE_REQUEST_READERS[reader]?.defaultUrl
+}
+
 export function hasBalanceReader(spec: ProviderBalanceSpec | null | undefined): boolean {
   if (!spec) return false
   if (spec.reader === 'auto' || spec.reader === 'new-api') return true
