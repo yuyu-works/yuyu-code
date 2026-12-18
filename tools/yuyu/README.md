@@ -207,6 +207,54 @@ SHA-256 that the Release run or Apple's job recorded. `release-draft.mjs` writes
 only job that may write to GitHub, which has no keys. This keeps the keys from a package that was
 tampered with. It does not show that what such a package built is sound.
 
+### Offering a version to some people first
+
+The desktop app reads `D/sources.json` before each update check, hourly. While that list has a
+rollout, the app takes the version it names and looks at no latest release. Without one, or with no
+list, it takes the latest release, from `D` or, when `D` has nothing newer, from `G`: so publishing
+in step 5 offers a version to everyone. People who chose GitHub alone, the Android app and the
+daemon never read the list.
+
+[`update-rollout.mjs`](./update-rollout.mjs) makes the next list from the one that is live. Without
+the key it only shows what would change:
+
+```bash
+node tools/yuyu/update-rollout.mjs stable 0.3.0 --percent 20
+```
+
+| To                                                  | Change                                                             |
+| --------------------------------------------------- | ------------------------------------------------------------------ |
+| keep everyone on the version that is out            | `stable 0.2.0`, before step 5                                      |
+| offer the new one on the beta channel               | `beta 0.3.0`, after step 5                                         |
+| offer it to some, then to all                       | `stable 0.3.0 --percent 20`, then `percent 100`; or `stable 0.3.0` |
+| stop it, and go on                                  | `pause`, `resume`                                                  |
+| stop it for good, on both channels                  | `block 0.3.0`, until `stable 0.3.1`                                |
+| stop a bad release that went out without a rollout  | `stable 0.2.0`, the last good one                                  |
+| end the rollout                                     | `off`, once the version is the latest on `D` too                   |
+| see what is live, and whether it is behind `latest` | `show`                                                             |
+
+Stopping a version does not take it back: who has it keeps it, and what is downloaded already is
+still installed. The fix is a newer release. Pressing the update check passes over the percentage,
+but not over a pause or a block.
+
+Sign the change on GitHub, which needs no approval, or where the key is:
+
+```bash
+gh workflow run update-rollout.yml --ref main -f change=stable -f value=0.3.0 -f percent=20
+gh run download <run id> -n sources
+
+node tools/yuyu/update-rollout.mjs stable 0.3.0 --percent 20 --key <sources-current.pem> > sources.json
+```
+
+Then put `sources.json` on the download service, whose own command for it is not in this repository.
+The first list of all needs `--from none`, or `-f first=true`.
+
+A mistake in the list is put right by the next one, which apps take at their next check. The app
+keeps the last list it took, so deleting `D/sources.json` undoes nothing: sign `off` instead. It
+refuses a serial below the last it saw. The tool therefore uses the time, and where even the
+highest serial was used, the same one again. A rollout that a release forgot holds everyone back
+without a word, so end each one with `off`, and run `show` after a release.
+
 ### What release.mjs checks
 
 - `CSC_NAME` is the SHA-1 of the Developer ID Application identity, as
@@ -538,6 +586,14 @@ update files, the daemon's install script and checksums, and the native plugins 
 manifests; `sources` signs `sources.json`, and `harnesses` signs `harnesses.json` and
 `providers.json`, on the download host. Each has a `current` key and a `next` one. The app takes
 either, while a release is signed with `current` alone.
+
+The `sources` key is worth less than the `release` one. Whoever has it, and can also put a file on
+the download service, cannot give anyone an update: each needs a signature of the `release` key, and
+the app never goes back to an older version. They can keep people on the version they have, offer
+them one of our own that is not the newest, send the download elsewhere, which shows that server who
+asks, or choose the picture above the release notes, the one thing there without a signature. A new
+list ends all of these. That is why `sources-current` may be a secret of the
+`update-rollout` environment, which needs no approval, and the others may not.
 
 Make the keys once, on the Mac that signs releases:
 
