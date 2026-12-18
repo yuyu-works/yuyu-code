@@ -621,8 +621,19 @@ export function mergePresetIntoProvider(
     (provider.isLocal || options?.endpointsModified === true) &&
     !hasLegacyYuyuEndpoints(provider.endpoints)
 
+  // yuyu: an address the preset gained is taken only on a host the user already sends the key to.
+  const ownHosts = new Set(
+    PROVIDER_PROTOCOLS.map((protocol) => endpointHostOf(provider.endpoints[protocol])),
+  )
+  const added = PROVIDER_PROTOCOLS.filter(
+    (protocol) =>
+      targetBaseEndpoints[protocol] && ownHosts.has(endpointHostOf(targetBaseEndpoints[protocol])),
+  )
   const endpoints: ProviderEndpoints = preserveExistingEndpoints
-    ? { ...targetBaseEndpoints, ...provider.endpoints }
+    ? {
+        ...Object.fromEntries(added.map((protocol) => [protocol, targetBaseEndpoints[protocol]])),
+        ...provider.endpoints,
+      }
     : { ...targetBaseEndpoints }
 
   const existingById = new Map(provider.models.map((model) => [model.id, model]))
