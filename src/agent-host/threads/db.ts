@@ -3524,6 +3524,15 @@ export class ThreadDb {
     }, [])
   }
 
+  /**
+   * The id of every stored task, so that no tasks and tasks that could not be read differ: null
+   * while the database is not open, or when it was damaged and started empty.
+   */
+  taskIds(): TaskCalls['ids']['result'] {
+    if (this.status === 'recovered') return null
+    return this.guard((sql) => sql.allTasks.all().map((row) => String(row.task_id)), null)
+  }
+
   taskRemove({ taskId }: TaskCalls['remove']['params']): null {
     this.guard((sql) => sql.deleteTask.run(taskId), undefined)
     return null
@@ -3536,6 +3545,8 @@ export class ThreadDb {
         return this.taskPut(call.params)
       case 'all':
         return this.taskAll()
+      case 'ids':
+        return this.taskIds()
       case 'remove':
         return this.taskRemove(call.params)
     }
