@@ -587,6 +587,8 @@ export interface TaskCalls {
   put: { params: { task: TaskRecord }; result: null }
   /** Every task that reads; one that does not is left out and logged. */
   all: { params: void; result: TaskRecord[] }
+  /** The id of every stored task, also of one that does not read; null when none could be read. */
+  ids: { params: void; result: string[] | null }
   remove: { params: { taskId: string }; result: null }
 }
 
