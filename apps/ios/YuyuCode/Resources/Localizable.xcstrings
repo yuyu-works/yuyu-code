@@ -9708,6 +9708,16 @@
         }
       }
     },
+    "A publisher name can't be only digits and hyphens.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发布者名不能只有数字和连字符。"
+          }
+        }
+      }
+    },
     "A publisher name is 1 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit.": {
       "localizations": {
         "zh-Hans": {

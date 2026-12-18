@@ -545,6 +545,7 @@ struct MarketYouPage: View {
     {
       return (String(localized: "In review"), .warn)
     }
+    if listing.isWithdrawn { return (String(localized: "Withdrawn"), .neutral) }
     switch listing.visibility {
     case .onlyMe: return (String(localized: "Only you"), .neutral)
     case .unlisted: return (String(localized: "Unlisted"), .neutral)
