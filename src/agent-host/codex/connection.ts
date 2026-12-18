@@ -3207,7 +3207,12 @@ export class CodexConnection implements AgentConnection {
   private countTokens(threadId: string, params: Record<string, unknown>): void {
     const record = this.threads.get(threadId)
     const usage = params.tokenUsage as ThreadTokenUsage | undefined
+    // yuyu: Codex reports its last request once more when the reply to the next one is cut.
+    const repeated =
+      usage?.total !== undefined &&
+      JSON.stringify(usage.total) === JSON.stringify(record?.usage?.total)
     if (record && usage?.total) record.usage = usage
+    if (repeated) return
     const running = record?.running
     const last = usage?.last
     if (!running || !last || (params.turnId && params.turnId !== running.id)) return
