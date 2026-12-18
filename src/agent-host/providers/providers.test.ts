@@ -181,6 +181,17 @@ describe('provider preset manifest signing and merging', () => {
     const added = merged.models.find((m) => m.id === 'deepseek-v4')!
     expect(added.enabled).toBe(false)
     expect(added.contextWindow).toBe(262144)
+
+    // An address the preset gains later must not send the key of a user's own relay to the vendor.
+    const responses = 'https://api.deepseek.com'
+    const before = SAMPLE_MANIFEST.presets[0]!
+    const gained = { ...before, endpoints: { ...before.endpoints, responses } }
+    expect(mergePresetIntoProvider(created, gained).endpoints.responses).toBe(responses)
+    for (const chat of ['https://relay.example/v1', 'http://127.0.0.1:8317/v1']) {
+      const own = await library.create({ name: 'Own', presetId: 'deepseek', endpoints: { chat } })
+      const options = { endpointsModified: !own.isLocal }
+      expect(mergePresetIntoProvider(own, gained, options).endpoints).toEqual({ chat })
+    }
   })
 })
 
