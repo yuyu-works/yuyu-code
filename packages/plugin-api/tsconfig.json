@@ -1,5 +1,6 @@
 {
-  // The sample plugin's script, checked against the API's types.
+  // The sample plugins' scripts, checked against the API's types, and the types against the
+  // frozen ones.
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2022"],
@@ -11,6 +12,6 @@
     "noEmit": true,
     "skipLibCheck": false
   },
-  "files": ["index.d.ts"],
-  "include": ["sample/**/*.js"]
+  "files": ["index.d.ts", "stable/check.ts"],
+  "include": ["sample/**/*.js", "compat/**/*.js"]
 }

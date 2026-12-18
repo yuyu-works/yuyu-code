@@ -61,6 +61,8 @@ jobs:
           package-manager-cache: false
       - name: Check client branding
         run: node tools/yuyu/check-leaks.mjs
+      - name: Check what plugins rely on
+        run: node tools/yuyu/plugin-contract.mjs
       - if: steps.changes.outputs.lint == 'true'
         run: pnpm install --frozen-lockfile --ignore-scripts
       - if: steps.changes.outputs.lint == 'true'
@@ -78,5 +80,17 @@ jobs:
         run: pnpm typecheck
         env:
           NODE_OPTIONS: --max-old-space-size=8192
+      # compat.test.ts installs every plugin of the Marketplace. The commit is pinned, so that a change
+      # there cannot fail a pull request here; raise it when the Marketplace gets a new plugin.
+      - name: Check out the Marketplace's plugins
+        if: steps.changes.outputs.code == 'true' && github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: yuyu-works/market
+          ref: 1e03efa6dc22a8664a842b5cc7603e762724fe63
+          path: out/market
+          persist-credentials: false
       - if: steps.changes.outputs.code == 'true' && github.event_name == 'pull_request'
         run: pnpm test
+        env:
+          YUYU_MARKET_DIR: ${{ github.workspace }}/out/market

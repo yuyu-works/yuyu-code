@@ -1,0 +1,58 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "task-board",
+  "displayName": "Task board",
+  "version": "1.0.0",
+  "description": "Keeps a list of tasks, draws it and gives it to agents.",
+  "license": "MIT",
+  "locales": { "zh-CN": { "title": "任务板", "description": "记下任务，画出来，也给 Agent 用。" } },
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "title": { "en": "Task board", "zh-CN": "任务板" },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["tools"],
+      "settings": [
+        { "key": "showDone", "type": "boolean", "title": "Show finished tasks", "default": true },
+        { "key": "owner", "type": "string", "title": "Owner", "default": "me" },
+        {
+          "key": "order",
+          "type": "select",
+          "title": { "en": "Order", "zh-CN": "顺序" },
+          "default": "newest",
+          "options": [
+            { "value": "newest", "title": { "en": "Newest first", "zh-CN": "新的在前" } },
+            { "value": "name", "title": "By name" }
+          ]
+        },
+        { "key": "signingKey", "type": "secret", "title": "Signing key" },
+        { "key": "docs", "type": "url", "title": "Where the docs are" }
+      ],
+      "tools": [
+        {
+          "name": "add_task",
+          "description": "Adds a task to the board.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string", "description": "What to do." },
+              "size": { "type": "string", "enum": ["small", "large"] },
+              "points": { "type": "integer", "minimum": 0, "maximum": 13 },
+              "urgent": { "type": "boolean" }
+            },
+            "required": ["title"],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "views": [
+        { "id": "tasks", "kind": "list", "title": "Tasks", "icon": "list", "pane": true },
+        { "id": "task", "kind": "detail", "title": "Task" },
+        { "id": "edit", "kind": "form", "title": "New task" },
+        { "id": "tidy", "kind": "actions", "title": "Tidy up", "page": true }
+      ],
+      "actions": [{ "id": "open-tasks", "title": "Open the task board", "icon": "list" }]
+    }
+  }
+}

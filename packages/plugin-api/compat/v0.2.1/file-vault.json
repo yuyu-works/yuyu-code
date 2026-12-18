@@ -1,0 +1,52 @@
+{
+  "reads": {
+    "settings": [{ "key": "server", "type": "url", "required": true }],
+    "syncBackend": { "id": "vault" },
+    "warnings": []
+  },
+  "settings": { "server": "http://192.168.1.5:8080" },
+  "steps": [
+    {
+      "ask": "sync.getStatus",
+      "trigger": "syncBackend:vault",
+      "payload": {},
+      "gives": [
+        { "generation": 1, "nextRevision": 1, "itemCount": 0, "usedBytes": 0, "quotaBytes": null }
+      ]
+    },
+    {
+      "ask": "sync.putItem",
+      "payload": {
+        "domain": "settings",
+        "itemId": "a",
+        "generation": 1,
+        "expectedEtag": null,
+        "schemaVersion": 1,
+        "ciphertextBase64": "aGk="
+      },
+      "gives": [{ "ok": true, "revision": 1, "etag": "e1", "sizeBytes": 4, "updatedAt": 1 }]
+    },
+    {
+      "ask": "sync.listItems",
+      "payload": { "sinceRevision": 0 },
+      "gives": [
+        { "latestRevision": 1, "hasMore": false, "items": [{ "itemId": "a", "etag": "e1" }] }
+      ]
+    },
+    {
+      "ask": "sync.getItem",
+      "payload": { "domain": "settings", "itemId": "a" },
+      "gives": [{ "itemId": "a", "ciphertextBase64": "aGk=" }]
+    },
+    {
+      "ask": "sync.deleteItem",
+      "payload": { "domain": "settings", "itemId": "a", "generation": 1, "expectedEtag": "e1" },
+      "gives": [{ "ok": true, "revision": 2, "etag": "e2", "tombstoneExpiresAt": 2 }]
+    },
+    {
+      "ask": "sync.resetVault",
+      "payload": {},
+      "gives": [{ "generation": 2, "nextRevision": 1, "updatedAt": 1 }]
+    }
+  ]
+}
