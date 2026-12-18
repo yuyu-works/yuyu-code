@@ -80,7 +80,14 @@ export interface HostedSpawnOptions {
   env: Env
   /** Stops the process, as a stop of the agent does, once it aborts. */
   signal?: AbortSignal
+  /**
+   * The sessions that end with the process: one, by the agent's own id for it, those in the
+   * process's folder, or all of the agent's. Left out for a helper that no session runs in.
+   */
+  serves?: ServedSessions
 }
+
+export type ServedSessions = (() => string) | 'folder' | 'all'
 
 /**
  * Spawns a process for an agent that runs in the host, with stdin, stdout and stderr piped; its

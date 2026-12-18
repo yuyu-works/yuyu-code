@@ -358,7 +358,7 @@ import {
   type TargetRelease,
   type VersionChoice,
 } from './harness-versions'
-import { HostedRun, type HostedRunHooks } from './hosted-run'
+import { HostedRun, type HostedRunHooks, type Served } from './hosted-run'
 import { t } from './i18n'
 import {
   installOffer,
@@ -578,6 +578,12 @@ export interface AgentSessionHooks {
 export interface RunningConfig {
   folder: string
   chosen: string | null
+}
+
+/** A process of an agent, and the sessions that end with it; null for a helper. */
+export interface ServingProcess extends AgentProcess {
+  name: string
+  served: Served | null
 }
 
 export interface AgentManagerDeps extends DriverOverrides {
@@ -13267,6 +13273,22 @@ export class AgentManager {
     return [...running].flatMap(([run, slot]) =>
       run.pid != null ? [{ agentId: slot.id, pid: run.pid, startedAt: run.startedAt }] : [],
     )
+  }
+
+  /** The processes that run, with the sessions that end with each. */
+  servingProcesses(): ServingProcess[] {
+    return this.processes().flatMap((process) => {
+      const slot = this.slots.get(process.agentId)
+      if (!slot) return []
+      const { launched } = slot
+      if (!(launched instanceof HostedRun)) {
+        // One that a stop gave up no longer serves any.
+        const served = launched?.pid === process.pid ? { sessions: 'all' as const } : null
+        return [{ ...process, name: slot.name, served }]
+      }
+      const child = launched.children.find((run) => run.pid === process.pid)
+      return [{ ...process, name: slot.name, served: child ? launched.servedBy(child) : null }]
+    })
   }
 }
 
