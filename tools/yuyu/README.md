@@ -131,9 +131,9 @@ node tools/yuyu/sync-upstream.mjs merge
 
 ## Releasing
 
-GitHub builds a release and holds no key. One Mac has the Developer ID certificate, the notarization
-profile and the update key, and it signs, notarizes and drafts. `package.json` stays at 0.0.0: the
-version is written in as the builds are made.
+GitHub builds a release, and signs it where a maintainer approves the run. The keys are secrets of
+the `release` environment, which only `main` may use. One Mac keeps them too and can do the same by
+hand, as step 2 says. `package.json` stays at 0.0.0: the version is written in as the builds are made.
 
 1. Run the Release workflow on `main`, and note the run's id and commit once it has passed:
 
@@ -142,8 +142,18 @@ version is written in as the builds are made.
    gh run list --workflow release.yml --limit 1 --json databaseId,headSha,conclusion
    ```
 
-2. On that Mac, in a desktop session, check out the commit the run built, then sign and draft. The
-   notes are Markdown, for the Release and for the app's update window:
+   To sign on GitHub, make a draft Release tagged `v<version>` whose text is the release notes, run the
+   Sign release workflow and approve it. It signs and notarizes, fills the draft, and leaves the signed
+   Android app and the download service's small files in its `signed-extras` artifact. Go on with
+   step 3. Before step 5, put the draft's files in `release/` and the artifact's `release.json` beside
+   it, and publish that folder. Then add the Android app to the Release.
+
+   ```bash
+   gh workflow run sign-release.yml -f run=<run id>
+   ```
+
+2. Or sign by hand: on that Mac, in a desktop session, check out the commit the run built, then sign
+   and draft. The notes are Markdown, for the Release and for the app's update window:
 
    ```bash
    git fetch origin && git switch --detach <commit>
