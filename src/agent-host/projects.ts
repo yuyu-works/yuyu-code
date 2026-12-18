@@ -1627,6 +1627,11 @@ export class Projects {
     return this.deps.file.flush()
   }
 
+  /** `flush`, resolving to whether the last write reached the disk. */
+  flushWritten(): Promise<boolean> {
+    return this.deps.file.flushWritten()
+  }
+
   /** Stops watching the projects' folders and cancels any in-flight deep scans. */
   dispose(): void {
     for (const active of this.activeDeepScans.values()) active.controller.abort()

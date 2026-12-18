@@ -87,6 +87,8 @@ export interface AgentHostSyncBridgeDeps {
   onCustomSkillsChanged?: () => Promise<void> | void
   /** 插件变更后等待脚本宿主就绪，确保界面状态实时一致。 */
   onPluginsChanged?: () => Promise<void> | void
+  /** Writes the changes that still wait, resolving to whether all reached the disk. */
+  flush?: () => Promise<boolean>
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }
 
@@ -130,6 +132,13 @@ function placeOf(projectPath: string): string {
  */
 export class AgentHostSyncBridge {
   constructor(private readonly deps: AgentHostSyncBridgeDeps) {}
+
+  /** What sync read or wrote counts as here from now on, so a crash must not lose it. */
+  private async settle(): Promise<void> {
+    if (this.deps.flush && !(await this.deps.flush())) {
+      throw new Error('The synced files could not be written')
+    }
+  }
 
   /** 读取全部 5 个域的当前真实快照；单模块出错仅标记该子域为不可用，不影响其余域同步。 */
   async readSnapshot(): Promise<HostSyncSnapshot> {
@@ -327,6 +336,7 @@ export class AgentHostSyncBridge {
       ? this.deps.workflows.pluginWorkflowIds()
       : undefined
 
+    await this.settle()
     return {
       plugins,
       customSkills,
@@ -712,6 +722,7 @@ export class AgentHostSyncBridge {
       }
     }
 
+    await this.settle()
     return { appliedCustomSkills, warnings, outcomes }
   }
 
