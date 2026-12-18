@@ -130,18 +130,6 @@ pnpm preview
 
 <!-- contributors:end -->
 
-## 鸣谢
-
-鱼鱼 Code 基于 [Kettu](https://github.com/KettuAI/Kettu) 开发，感谢 Kettu 和它的作者。
-
-## 上游与许可
-
-鱼鱼 Code 基于 Amigoer 开发的 [Kettu](https://github.com/KettuAI/Kettu)，自 2026 年 12 月 15 日起修改。鱼鱼 Code 有独立的应用标识、数据目录和服务，可以和 Kettu 在同一台电脑上并用。
-
-代码按 [AGPL-3.0](./LICENSE) 发布（affectUI 的例外见 [LICENSE-EXCEPTION](./LICENSE-EXCEPTION)）。标有许可声明的 affectUI 组件仍受 [affectUI 自身许可](https://www.affectui.com/license)约束。
-
-Copyright (C) 2026 Amigoer。修改部分版权归鱼鱼 Code 贡献者所有。
-
 ### 品牌素材
 
 鱼鱼 Code 的名称、标识、应用图标、吉祥物和原创品牌插画（包括由品牌源文件生成的衍生素材）不在 AGPL-3.0 许可范围内，不得用于建立其他产品的品牌身份。第三方素材和上游项目的品牌归各自权利人所有。
