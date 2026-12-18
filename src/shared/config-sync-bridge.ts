@@ -201,6 +201,8 @@ export interface HostSyncModelProviderItem {
   needsCredentials: boolean
   /** What a snapshot of this computer held before sync left out its keys; never uploaded. */
   original?: { endpoints: ProviderEndpoints; headers: Record<string, string> }
+  /** yuyu: The models their user edited, on whichever computer. Unset by versions before 0.2.2. */
+  editedModels?: string[]
 }
 
 /** 跨机可移植记忆条目（Global / Project / Bot 三层，项目层以仓库或目录名索引，不含本机绝对路径）。 */
@@ -307,6 +309,8 @@ export interface HostSyncApplyRequest {
   routineDeletes?: string[]
   providerUpserts?: HostSyncModelProviderItem[]
   providerDeletes?: string[]
+  /** yuyu: Providers whose stored key was given for their present addresses. */
+  providerKeysGiven?: string[]
   memoryUpserts?: HostSyncMemoryEntry[]
   memoryDeletes?: Array<{
     layer: 'global' | 'project' | 'bot'

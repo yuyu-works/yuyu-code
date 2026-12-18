@@ -68,3 +68,13 @@ export function isSameProviderChoice(
     otherModels.every((model) => ownIds.has(model.id) || (isFilledIn(model) && !model.enabled))
   )
 }
+
+/** A provider without what the app filled in, to tell later whether its user changed it since. */
+export function providerChoiceOf(own: unknown, edited: ReadonlySet<string>): unknown {
+  if (!isProviderItem(own)) return own
+  const models = own.models.flatMap((model) => {
+    if (model.source === 'custom' || edited.has(model.id)) return [model]
+    return model.enabled ? [{ id: model.id }] : []
+  })
+  return { ...own, models }
+}

@@ -6,6 +6,7 @@ import {
   type ProviderEndpoints,
   type ProviderPreset,
 } from '@shared/providers'
+import { isGivenFor, keyOriginsOf } from '@shared/yuyu/key-origins'
 import { readerBalanceUrl } from './balance'
 
 const trimmed = (url: string | undefined): string => url?.trim().replace(/\/+$/, '') ?? ''
@@ -52,4 +53,86 @@ export function ownBalanceSpec(
   const typed = spec.url !== undefined && !brought.includes(host)
   const inUse = PROVIDER_PROTOCOLS.some((protocol) => hostOf(endpoints[protocol]) === host)
   return typed || (host !== null && inUse) ? spec : null
+}
+
+/** What is stored here for other addresses than the present ones, and not in use until they match. */
+export interface HeldCredentials {
+  /** Where the stored key may go. */
+  keyOrigins?: string[]
+  /** Headers that hold a key, which are no longer among the provider's. */
+  headers?: { values: Record<string, string>; origins: string[] }
+}
+
+type PresetAddresses = Pick<ProviderPreset, 'endpoints' | 'routes'>
+
+/** Whether a key may go to the addresses. All of one vendor's, as its preset lists them, are one. */
+export function mayGoTo(
+  origins: readonly string[],
+  endpoints: ProviderEndpoints,
+  preset: PresetAddresses | null,
+): boolean {
+  if (isGivenFor(origins, endpoints)) return true
+  if (!preset || origins.length === 0) return false
+  const vendor = [preset.endpoints, ...(preset.routes ?? []).map((route) => route.endpoints)]
+    .map(keyOriginsOf)
+    .flat()
+  return origins.every((origin) => vendor.includes(origin)) && isGivenFor(vendor, endpoints)
+}
+
+/**
+ * What of a provider's credentials stays in use when its addresses change without its user, such
+ * as through sync. The rest is held rather than deleted: it counts again for its own addresses.
+ */
+export function holdCredentials(
+  own: {
+    endpoints: ProviderEndpoints
+    headers: Record<string, string>
+    held?: HeldCredentials
+  },
+  endpoints: ProviderEndpoints,
+  preset: PresetAddresses | null,
+): { headers: Record<string, string>; held: HeldCredentials | undefined } {
+  const origins = keyOriginsOf(own.endpoints)
+  const keyOrigins = own.held?.keyOrigins ?? origins
+  const sets = [{ values: own.headers, origins }, own.held?.headers].filter(
+    (set) => set !== undefined && Object.keys(set.values).length > 0,
+  )
+  const used = sets.find((set) => mayGoTo(set!.origins, endpoints, preset))
+  const headers = sets.find((set) => set !== used)
+  const held: HeldCredentials = {
+    ...(mayGoTo(keyOrigins, endpoints, preset) ? {} : { keyOrigins }),
+    ...(headers ? { headers } : {}),
+  }
+  return {
+    headers: used?.values ?? {},
+    held: Object.keys(held).length > 0 ? held : undefined,
+  }
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const textsOf = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : []
+
+export function parseHeldCredentials(raw: unknown): HeldCredentials | undefined {
+  if (!isRecord(raw)) return undefined
+  const { keyOrigins, headers } = raw
+  const held: HeldCredentials = {
+    // Present but damaged, it still says that the key is for other addresses.
+    ...(keyOrigins === undefined ? {} : { keyOrigins: textsOf(keyOrigins) }),
+    ...(isRecord(headers) && isRecord(headers.values)
+      ? {
+          headers: {
+            values: Object.fromEntries(
+              Object.entries(headers.values).filter(
+                (entry): entry is [string, string] => typeof entry[1] === 'string',
+              ),
+            ),
+            origins: textsOf(headers.origins),
+          },
+        }
+      : {}),
+  }
+  return Object.keys(held).length > 0 ? held : undefined
 }

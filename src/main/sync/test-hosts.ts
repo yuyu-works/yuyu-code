@@ -90,11 +90,20 @@ export async function host(
   const loadProviders = async (): Promise<ProviderLibrary> => {
     const providers = new ProviderLibrary({
       userDataPath: root,
-      saveSecretKey: async () => {},
+      saveSecretKey: (id, key) => keys.setProviderKey(id, key),
     } as ConstructorParameters<typeof ProviderLibrary>[0])
     await providers.load()
+    providers.setSecretKeys(keys.contentsForHost().providerKeys ?? {})
     return providers
   }
+  const keys = await MarketKeys.load({
+    file: marketKeysFile(root),
+    cipher: NO_SYSTEM_ENCRYPTION,
+    plainTextAllowed: true,
+    servers: () => computer.settings.get().marketplace.mcp,
+    changed: ({ providerKeys }) => providers.setSecretKeys(providerKeys ?? {}),
+    log: createLogger('test-hosts'),
+  })
   let routines = await loadRoutines()
   let providers = await loadProviders()
 
@@ -115,6 +124,7 @@ export async function host(
       syncUpsertStructure: (item: Parameters<ProviderLibrary['syncUpsertStructure']>[0]) =>
         providers.syncUpsertStructure(item),
       syncRemoveStructure: (id: string) => providers.syncRemoveStructure(id),
+      syncKeyGiven: (id: string) => providers.syncKeyGiven(id),
     },
     get memory() {
       return memory
@@ -125,14 +135,6 @@ export async function host(
         Boolean,
       ),
   } as unknown as AgentHostSyncBridgeDeps)
-  const keys = await MarketKeys.load({
-    file: marketKeysFile(root),
-    cipher: NO_SYSTEM_ENCRYPTION,
-    plainTextAllowed: true,
-    servers: () => computer.settings.get().marketplace.mcp,
-    changed: () => {},
-    log: createLogger('test-hosts'),
-  })
   const adapter = new DesktopLocalSyncAdapter({
     userDataPath: root,
     settings: computer.settings,
