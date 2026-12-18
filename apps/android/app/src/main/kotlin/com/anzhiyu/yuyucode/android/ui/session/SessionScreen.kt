@@ -180,6 +180,7 @@ import com.anzhiyu.yuyucode.android.ui.composer.SessionInfoSheet
 import com.anzhiyu.yuyucode.android.ui.composer.resolveComposerTightestLimitWindow
 import com.anzhiyu.yuyucode.android.ui.genui.GenUiTimelineCard
 import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
+import com.anzhiyu.yuyucode.android.system.ApkInstaller
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletWorkbenchState
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionCompareSheet
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionThreadCard
@@ -902,6 +903,8 @@ fun SessionScreen(
                         }
                         if (decision.kind == MediaKind.VIDEO || decision.kind == MediaKind.AUDIO) {
                             playingMediaFile = Triple(file, decision.kind, decision.title to mime)
+                        } else if (ApkInstaller.isApkFile(file.name, mime)) {
+                            app.apkInstaller.presentDownloadedApk(file, displayName = decision.title, mimeType = mime)
                         } else {
                             shareOrOpenExportedFile(context, file, mime, preferOpen = true)
                         }

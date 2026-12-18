@@ -12,10 +12,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -28,6 +31,7 @@ import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
 import java.io.ByteArrayOutputStream
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -530,6 +534,9 @@ object Discovery {
     /** 单次查询最多接受的主机条目数。 */
     const val MAX_LISTED: Int = 64
 
+    /** Overall timeout cap (ms) for fan-out `GET /v1/hosts` queries so one black-holed node never stalls discovery. */
+    const val ACCOUNT_HOSTS_TIMEOUT_MS: Long = 5_000L
+
     /** Maximum length of a relay-verified account client id (`token_family.id`). */
     private const val MAX_CLIENT_ID: Int = 64
 
@@ -689,20 +696,27 @@ object Discovery {
      * Queries `GET /v1/hosts` across all available relays concurrently (honoring per-endpoint SPKI
      * certificate pins for bare-IP official regions), filters out paired hosts, and merges relay
      * origins, verified pins, and optional relay-verified client ids per host id.
+     * Enforces an overall [timeoutMs] deadline so a single slow or black-holed node cannot stall
+     * the batch once faster relays have replied.
      */
     @JvmName("accountHostsEndpoints")
     suspend fun accountHosts(
         endpoints: List<RelayEndpoint>,
         token: String?,
         pairedPublicKeys: Set<String>,
+        timeoutMs: Long = ACCOUNT_HOSTS_TIMEOUT_MS,
         fetch: suspend (endpoint: RelayEndpoint, url: String, token: String) -> Pair<Int, ByteArray> = ::defaultPinnedFetch,
     ): AccountHosts {
         if (token == null) return AccountHosts.SignedOut
+        if (endpoints.isEmpty()) return AccountHosts.Unavailable
         data class Answer(val index: Int, val list: List<ListedHost>?, val unauthorized: Boolean)
-        val answers = coroutineScope {
-            endpoints.mapIndexed { index, endpoint ->
-                async {
-                    try {
+        val completed = ConcurrentHashMap<Int, Answer>()
+        val batchJob = SupervisorJob(coroutineContext[Job])
+        val batchScope = CoroutineScope(coroutineContext + batchJob)
+        try {
+            val jobs = endpoints.mapIndexed { index, endpoint ->
+                batchScope.launch {
+                    val answer = try {
                         val (status, body) = fetch(endpoint, endpoint.origin + HOSTS_PATH, token)
                         Answer(index, if (status == 200) listed(body) else null, status == 401)
                     } catch (e: CancellationException) {
@@ -710,9 +724,20 @@ object Discovery {
                     } catch (_: Throwable) {
                         Answer(index, null, false)
                     }
+                    completed[index] = answer
                 }
-            }.awaitAll().sortedBy { it.index }
+            }
+            if (timeoutMs > 0L) {
+                withTimeoutOrNull(timeoutMs) {
+                    jobs.joinAll()
+                }
+            } else {
+                jobs.joinAll()
+            }
+        } finally {
+            batchJob.cancel()
         }
+        val answers = completed.values.sortedBy { it.index }
         if (answers.none { it.list != null }) {
             return if (answers.any { it.unauthorized }) AccountHosts.SignedOut else AccountHosts.Unavailable
         }

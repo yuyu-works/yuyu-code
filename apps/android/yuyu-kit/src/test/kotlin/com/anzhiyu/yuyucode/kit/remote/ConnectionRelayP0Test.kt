@@ -949,13 +949,22 @@ class ConnectionRelayP0Test {
                         allowed = { true },
                         staggerMs = 20L,
                         open = { url, _ ->
-                            if (url.contains("hk-1") && !allowHk.get()) {
-                                throw RuntimeException("hk-1 temporarily unavailable")
+                            if ((url.contains("hk-1") || url.contains("203.0.113.80")) && !allowHk.get()) {
+                                // Host B is initially only reachable on main before regional relays come up.
+                                object : RelaySocket {
+                                    override suspend fun open() = Unit
+                                    override fun send(message: RelaySocketMessage) = Unit
+                                    override suspend fun receive(): RelaySocketMessage =
+                                        throw RelaySocketClosedException(RelayRefusal.OFFLINE.closeCode)
+                                    override suspend fun drained(below: Int) = Unit
+                                    override fun close() = Unit
+                                }
+                            } else {
+                                val (devEnd, hostEnd) = makePair()
+                                val hsDelay = if (url.contains("hk-1")) 0L else 500L
+                                hostScope.launch { serveHost(hostKey, hostEnd, relay = hostRelay, handshakeDelayMs = hsDelay)() }
+                                BridgedRelaySocket(onConnectText = {}, mem = devEnd)
                             }
-                            val (devEnd, hostEnd) = makePair()
-                            val hsDelay = if (url.contains("hk-1")) 0L else 500L
-                            hostScope.launch { serveHost(hostKey, hostEnd, relay = hostRelay, handshakeDelayMs = hsDelay)() }
-                            BridgedRelaySocket(onConnectText = {}, mem = devEnd)
                         },
                     ),
                     timing = RemoteChannel.Timing(

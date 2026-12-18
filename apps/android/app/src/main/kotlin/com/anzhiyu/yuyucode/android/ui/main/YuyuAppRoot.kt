@@ -129,6 +129,7 @@ import com.anzhiyu.yuyucode.android.ui.bots.BotPanelScreen
 import com.anzhiyu.yuyucode.android.ui.changes.ChangesPanelScreen
 import com.anzhiyu.yuyucode.android.ui.common.AccountAvatar
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.ApkInstallDialogHost
 import com.anzhiyu.yuyucode.android.ui.common.AppUpdateDialogHost
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -520,6 +521,9 @@ fun YuyuAppRoot(
 
         // 全局应用内在线更新对话框（支持下载进度、SHA-256 校验与系统安装权限引导）
         AppUpdateDialogHost(updater = app.updater)
+
+        // Global downloaded APK install action / permission guidance / error dialog host.
+        ApkInstallDialogHost(apkInstaller = app.apkInstaller)
 
         // Global same-account discovery pairing approval sheet above all tabs and overlays.
         PairingRequestSheetHost(app = app, activity = activity)

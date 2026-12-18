@@ -194,6 +194,7 @@ class YuyuNotificationManager(
             LiveUpdatesController.ensureChannel(context)
         }
         YuyuKeepAliveService.ensureChannel(context)
+        AppUpdateDownloadService.ensureChannel(context)
     }
 
     /**
@@ -866,6 +867,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
         @Volatile
         var onLiveUpdateDismissed: ((key: String?) -> Unit)? = null
+
+        @Volatile
+        var onCancelUpdateDownload: (() -> Unit)? = null
+
+        @Volatile
+        var onRetryUpdateDownload: (() -> Unit)? = null
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -881,6 +888,32 @@ class NotificationActionReceiver : BroadcastReceiver() {
         if (intent.action == YuyuKeepAliveService.ACTION_STOP_BROADCAST) {
             YuyuKeepAliveService.stop(context)
             runCatching { NotificationManagerCompat.from(context).cancel(YuyuKeepAliveService.NOTIFICATION_ID) }
+            return
+        }
+        if (intent.action == AppUpdateDownloadService.ACTION_CANCEL_BROADCAST) {
+            val hook = onCancelUpdateDownload
+            if (hook != null) {
+                hook.invoke()
+            } else {
+                val app = (context.applicationContext as? YuyuApplication)?.appModel
+                if (app != null) {
+                    app.updater.cancelDownload()
+                } else {
+                    AppUpdateDownloadService.stopDownload(context)
+                    AppUpdateDownloadService.cancelResultNotification(context)
+                }
+            }
+            return
+        }
+        if (intent.action == AppUpdateDownloadService.ACTION_RETRY_BROADCAST) {
+            AppUpdateDownloadService.cancelResultNotification(context)
+            val hook = onRetryUpdateDownload
+            if (hook != null) {
+                hook.invoke()
+            } else {
+                val app = (context.applicationContext as? YuyuApplication)?.appModel
+                app?.updater?.retryDownloadFromNotification()
+            }
             return
         }
         val hostId = intent.getStringExtra(YuyuNotificationManager.EXTRA_HOST_ID) ?: return

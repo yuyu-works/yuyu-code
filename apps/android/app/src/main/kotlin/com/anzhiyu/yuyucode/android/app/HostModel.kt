@@ -969,6 +969,28 @@ class HostModel(
     val isOnline: Boolean
         get() = _state.value.linkVisual == HostLinkVisual.Online
 
+    /**
+     * Whether this host is currently in a failed/offline state that can benefit from official
+     * same-account relay discovery auto-heal (explicitly excluding `Online`, `Connecting`, and
+     * `Reconnecting` so cold-start dials are never disrupted).
+     */
+    internal fun needsOfflineAutoHeal(): Boolean {
+        val st = _state.value
+        if (currentKnownHost.wasRemoved || !st.usesKettuRelay) return false
+        if (st.closingReason?.forgetsDevice == true) return false
+        return when (st.linkVisual) {
+            HostLinkVisual.Offline -> true
+            HostLinkVisual.Failed -> st.closingReason == null &&
+                st.missedProblem != RelayProblem.SIGNED_OUT &&
+                st.missedProblem != RelayProblem.WRONG_ACCOUNT &&
+                st.failureReason != ConnectionFailure.RELAY_DISABLED
+            HostLinkVisual.Online,
+            HostLinkVisual.Connecting,
+            HostLinkVisual.Reconnecting,
+            -> false
+        }
+    }
+
     /** Records externally fetched [SessionOutputs] into this host's shared reactive cache. */
     internal fun recordSessionOutputs(
         sessionId: String,
@@ -1187,6 +1209,8 @@ class HostModel(
                 linkVisual = visual,
                 lastOnlineMs = offlineSince ?: cur.lastOnlineMs,
                 disconnectedAtMs = nextDisconnectedAt,
+                retryAttempt = if (st is ConnectionState.Online) 0 else cur.retryAttempt,
+                retryUntilMs = if (st is ConnectionState.Online) 0L else cur.retryUntilMs,
                 closingReason = nextClosing,
                 missedProblem = nextProblem,
                 failureReason = nextFailure,
@@ -1253,6 +1277,9 @@ class HostModel(
             }
             updateTrackerState { it.connectionChanged(connected = false, nowMs = nowMs()) }
             app?.onHostDisconnectedForPairing(id)
+            if (st is ConnectionState.Offline || st is ConnectionState.Failed) {
+                app?.onHostNeedsOfflineAutoHeal(this)
+            }
         }
         runCatching { app?.syncWidgetsAndLiveNotifications() }
     }
