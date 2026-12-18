@@ -1907,7 +1907,7 @@
   "Parsed address and access key": "已解析中继地址与访问密钥",
   "Parsed address, access key, and certificate pin": "已解析中继地址、访问密钥与证书指纹",
   "Pass a check": "通过验证",
-  "Passcode: %@": "访问码：%@",
+  "Passcode: %@": "访问密码：%@",
   "Paste a full kettu-relay link to auto-fill address, access key, and pin.": "粘贴完整的 kettu-relay 分享链接可自动填充地址、密钥与证书指纹。",
   "Paste a kettu.sh/pair link or code directly here.": "在此直接粘贴 kettu.sh/pair 链接或配对码。",
   "Paste a server URL, command, or JSON first.": "请先粘贴服务器 URL、命令或 JSON。",

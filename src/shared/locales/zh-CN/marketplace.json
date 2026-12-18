@@ -1607,6 +1607,7 @@
     "another": "再导入一份…",
     "renameConflict": "这个名字已在使用或需要更改。",
     "importAs": "导入为",
+    "nameRule": "名称只能用小写英文字母、数字、连字符和下划线，以字母或数字开头，最多 48 个字符。",
     "importTitle": "导入 MCP 服务器",
     "alreadyKept": "已经在 Kettu 里",
     "keepOriginal": "智能体自己的条目会保留，在终端里照常能用。",

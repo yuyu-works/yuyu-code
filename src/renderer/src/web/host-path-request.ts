@@ -8,10 +8,11 @@ import type { HostPathKind } from './host-path'
 
 /** What the picker is for, which names it and decides whether it takes folders or programs. */
 export type HostPathPurpose =
-  'project' | 'agentFolder' | 'shell' | 'agentProgram' | 'worktreeRoot' | 'scratchRoot'
+  'project' | 'folder' | 'agentFolder' | 'shell' | 'agentProgram' | 'worktreeRoot' | 'scratchRoot'
 
 export const PATH_KINDS: Record<HostPathPurpose, HostPathKind> = {
   project: 'folder',
+  folder: 'folder',
   agentFolder: 'folder',
   shell: 'program',
   agentProgram: 'program',

@@ -23,6 +23,7 @@ import {
   type ModeRank,
   type RankedHarness,
 } from '@shared/permission-modes'
+import type { ConfigOption } from '@shared/thread'
 import { availableModes, modeDescription, modeName } from './claude/config'
 import { DEFAULT_MODE as CODEX_DEFAULT, MODES as CODEX_MODES, type ModeId } from './codex/config'
 import {
@@ -31,7 +32,7 @@ import {
   MODES as DSH_MODES,
   type Mode as DshMode,
 } from './dsh/options'
-import { tEnglish } from './i18n'
+import { t, tEnglish } from './i18n'
 import { DEFAULT_OMP_MODE, OMP_MODE_KEYS, OMP_MODES, type OmpMode } from './acp/omp-access'
 import { DEFAULT_PI_MODE, PI_MODE_KEYS, PI_MODES, type PiMode } from './pi/options'
 
@@ -294,59 +295,90 @@ export interface ModeLabel {
   description: string
 }
 
-/** A mode's name and description, in English for agents; the id for a mode Kettu does not know. */
-export function modeLabel(harness: RankedHarness, mode: string): ModeLabel {
+/** Harnesses whose mode menu Kettu words from its own catalog, in the language of the moment. */
+export function hasWordedModes(harness: HarnessId): harness is 'claude-code' | 'codex' | 'grok' {
+  return harness === 'claude-code' || harness === 'codex' || harness === 'grok'
+}
+
+/**
+ * Cached and stored options keep the mode names of the language they were read in; this words
+ * them again in the user's language now.
+ */
+export function localizeModeChoices(
+  harness: HarnessId,
+  config: readonly ConfigOption[],
+): ConfigOption[] {
+  if (!hasWordedModes(harness)) return [...config]
+  return config.map((option) => {
+    if (option.category !== 'mode' || !option.choices) return option
+    const choices = option.choices.map((choice) => {
+      const label = modeLabel(harness, choice.value, t)
+      return label.name === choice.value ? choice : { ...choice, ...label }
+    })
+    return { ...option, choices }
+  })
+}
+
+/**
+ * A mode's name and description, in English for agents unless `translate` is the host's `t` for a
+ * menu the user reads; the id for a mode Kettu does not know.
+ */
+export function modeLabel(
+  harness: RankedHarness,
+  mode: string,
+  translate: typeof t = tEnglish,
+): ModeLabel {
   switch (harness) {
     case 'claude-code':
       return {
-        name: modeName(mode, tEnglish),
-        description: modeDescription(mode, tEnglish) ?? '',
+        name: modeName(mode, translate),
+        description: modeDescription(mode, translate) ?? '',
       }
     case 'codex':
       return CODEX_MODES.some((known) => known.id === mode)
         ? {
-            name: tEnglish(`codex.mode.${mode as ModeId}.name`),
-            description: tEnglish(`codex.mode.${mode as ModeId}.description`),
+            name: translate(`codex.mode.${mode as ModeId}.name`),
+            description: translate(`codex.mode.${mode as ModeId}.description`),
           }
         : { name: mode, description: '' }
     case 'deepseek': {
       if (!Object.hasOwn(DSH_KEYS, mode)) return { name: mode, description: '' }
       const key = DSH_KEYS[mode as DshMode]
       return {
-        name: tEnglish(`dsh.mode.${key}`),
-        description: tEnglish(`dsh.mode.${key}Description`),
+        name: translate(`dsh.mode.${key}`),
+        description: translate(`dsh.mode.${key}Description`),
       }
     }
     case 'antigravity': {
       if (!Object.hasOwn(AGY_KEYS, mode)) return { name: mode, description: '' }
       const key = AGY_KEYS[mode as AgyMode]
       return {
-        name: tEnglish(`antigravity.mode.${key}.name`),
-        description: tEnglish(`antigravity.mode.${key}.description`),
+        name: translate(`antigravity.mode.${key}.name`),
+        description: translate(`antigravity.mode.${key}.description`),
       }
     }
     case 'grok': {
       if (!(GROK_MODES as readonly string[]).includes(mode)) return { name: mode, description: '' }
       const key = mode as GrokMode
       return {
-        name: tEnglish(`grok.mode.${key}.name`),
-        description: tEnglish(`grok.mode.${key}.description`),
+        name: translate(`grok.mode.${key}.name`),
+        description: translate(`grok.mode.${key}.description`),
       }
     }
     case 'pi': {
       if (!Object.hasOwn(PI_MODE_KEYS, mode)) return { name: mode, description: '' }
       const key = PI_MODE_KEYS[mode as PiMode]
       return {
-        name: tEnglish(`pi.mode.${key}.name`),
-        description: tEnglish(`pi.mode.${key}.description`),
+        name: translate(`pi.mode.${key}.name`),
+        description: translate(`pi.mode.${key}.description`),
       }
     }
     case 'omp': {
       if (!Object.hasOwn(OMP_MODE_KEYS, mode)) return { name: mode, description: '' }
       const key = OMP_MODE_KEYS[mode as OmpMode]
       return {
-        name: tEnglish(`omp.mode.${key}.name`),
-        description: tEnglish(`omp.mode.${key}.description`),
+        name: translate(`omp.mode.${key}.name`),
+        description: translate(`omp.mode.${key}.description`),
       }
     }
   }

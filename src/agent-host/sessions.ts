@@ -660,6 +660,8 @@ import {
   FULL_ACCESS_RANK,
   inheritedMode,
   isRanked,
+  hasWordedModes,
+  localizeModeChoices,
   modeLabel,
   modeRank,
   normalizeModeAlias,
@@ -13693,15 +13695,19 @@ export class SessionManager {
     this.update(live, { config: next })
   }
 
-  /** Re-localizes cached Kettu-managed OMP mode options on unattached sessions after a locale change. */
+  /** Words Kettu's mode options again on open and watched sessions after a locale change. */
   localeChanged(): void {
     for (const live of this.live.values()) {
       this.refreshLocalizedOmpConfig(live)
+      const current = live.thread.session.config
+      const next = localizeModeChoices(harnessOf(live.record.agentId), current)
+      if (JSON.stringify(next) !== JSON.stringify(current)) this.update(live, { config: next })
     }
     for (const [sessionId, ports] of this.watchers) {
       if (ports.size === 0 || this.live.has(sessionId)) continue
       const record = this.records.get(sessionId)
-      if (!record || harnessOf(record.agentId) !== 'omp') continue
+      const harness = record && harnessOf(record.agentId)
+      if (!record || !harness || (harness !== 'omp' && !hasWordedModes(harness))) continue
       void this.readHead(record)
         .catch(() => null)
         .then((stored) => {
@@ -13715,7 +13721,10 @@ export class SessionManager {
             stored.session.config,
             record,
           )
-          if (!restored.some((option) => isManagedOmpModeOption(option))) return
+          const worded = hasWordedModes(harness)
+            ? restored.some((option) => option.category === 'mode')
+            : restored.some((option) => isManagedOmpModeOption(option))
+          if (!worded) return
           const seq = (this.seqs.get(sessionId) ?? 0) + 1
           this.seqs.set(sessionId, seq)
           this.deps.events.patches(
@@ -41348,7 +41357,7 @@ export class SessionManager {
           defaultId = startedMode(harness, configured, ceiling, { allowFullAccess })
         }
         const allowed = startableModes(harness, ceiling, { allowFullAccess })
-        const modes = allowed.map((id) => ({ id, ...modeLabel(harness, id) }))
+        const modes = allowed.map((id) => ({ id, ...modeLabel(harness, id, t) }))
         return {
           id: status.id,
           name: status.name,
@@ -41357,7 +41366,7 @@ export class SessionManager {
           isCurrent: status.id === record.agentId,
           status: state,
           modes,
-          inheritedMode: { id: defaultId, name: modeLabel(harness, defaultId).name },
+          inheritedMode: { id: defaultId, name: modeLabel(harness, defaultId, t).name },
         }
       }),
     )

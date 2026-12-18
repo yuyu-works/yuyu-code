@@ -1641,6 +1641,7 @@
     "another": "Import another copy…",
     "renameConflict": "This name is already used or needs to be changed.",
     "importAs": "Import as",
+    "nameRule": "Use 1 to 48 lowercase letters (a-z), digits, hyphens and underscores, starting with a letter or digit.",
     "importTitle": "Import MCP servers",
     "alreadyKept": "Already in Kettu",
     "keepOriginal": "The agents’ own entries stay in place and keep working in the terminal.",
