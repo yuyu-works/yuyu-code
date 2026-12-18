@@ -52,8 +52,9 @@ import {
   type ProviderTestResult,
   type ProviderUpdatePatch,
 } from '@shared/providers'
+import { keyOriginsOf } from '@shared/yuyu/key-origins'
 import { orderProviderModels } from '@shared/yuyu/model-order'
-import { hasSameDetails } from '@shared/yuyu/provider-choices'
+import { hasSameDetails, modelsHere } from '@shared/yuyu/provider-choices'
 import { HostError } from '../errors'
 import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, readProviderBalance } from './balance'
@@ -1119,7 +1120,16 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
 
     const nextAuthKind = patch.authKind ?? current.authKind
-    const nextHeaders = patch.headers !== undefined ? { ...patch.headers } : current.headers
+    // yuyu: whoever changes the addresses of a key in use gives it for the new ones, and headers
+    // held for these addresses come back.
+    const held: HeldCredentials = { ...current.held }
+    if (patch.endpoints && this.usableKey(current) !== null) delete held.keyOrigins
+    const back =
+      patch.endpoints && held.headers && mayGoTo(held.headers.origins, nextEndpoints, preset)
+        ? held.headers.values
+        : undefined
+    if (back) delete held.headers
+    const nextHeaders = { ...back, ...(patch.headers ?? current.headers) }
     const endpointsChanged = !sameEndpoints(current.endpoints, nextEndpoints)
     const authKindChanged = nextAuthKind !== current.authKind
     const headersChanged = !sameHeaders(current.headers, nextHeaders)
@@ -1152,8 +1162,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       status: nextStatus,
       authKind: nextAuthKind,
       headers: { ...nextHeaders },
-      // Whoever changes the addresses of a key in use gives it for the new ones.
-      ...(patch.endpoints && this.usableKey(current) !== null ? { held: keyGiven(current) } : {}),
+      held: Object.keys(held).length > 0 ? held : undefined,
       ...(patch.currency !== undefined ? { currency: patch.currency } : {}),
       ...(patch.budget !== undefined ? { budget: patch.budget ? { ...patch.budget } : null } : {}),
       ...(patch.models !== undefined ? { models: structuredClone([...patch.models]) } : {}),
@@ -1350,6 +1359,13 @@ export class ProviderLibrary implements ProviderLibraryService {
                 : 'custom',
           }))
       : []
+    // yuyu: what this computer found by itself never uploads, so the item says nothing about it.
+    if (!item.original) {
+      const listed = new Set(models.map(({ id }) => id))
+      const { found } = modelsHere(current?.models ?? [])
+      const own = current?.models.filter(({ id }) => found.has(id) && !listed.has(id)) ?? []
+      models.push(...structuredClone(own.slice(0, PROVIDER_MAX_MODELS - models.length)))
+    }
 
     const now = this.now()
     // yuyu: the cloud does not say whose addresses these are, so new ones are compared. The same
@@ -1394,7 +1410,16 @@ export class ProviderLibrary implements ProviderLibraryService {
         currency: typeof item.currency === 'string' ? item.currency : null,
         budget: item.budget ? { ...item.budget } : null,
         models,
-        balanceSpec: isLocal ? null : ownBalanceSpec(current.balanceSpec, endpoints, preset),
+        balanceSpec: isLocal
+          ? null
+          : ownBalanceSpec(
+              // yuyu: an address typed for the balance is for the relay that was here.
+              mayGoTo(keyOriginsOf(current.endpoints), endpoints, preset)
+                ? current.balanceSpec
+                : preset?.balance,
+              endpoints,
+              preset,
+            ),
         balance: isLocal || connectionConfigChanged ? null : current.balance,
         updatedAt: now,
       }

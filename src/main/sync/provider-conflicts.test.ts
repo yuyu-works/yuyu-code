@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigSyncConflictItem, ConfigSyncDomain } from '@shared/config-sync'
 import type { ProviderModel } from '@shared/providers'
+import { mergeUpstreamModels } from '../../agent-host/providers/library'
 import { FakeSyncGateway, type GatewayRequest } from './fake-gateway'
 import { conflictPreview } from './provider-pairs'
 import { manager, removeDevices, service } from './test-devices'
@@ -25,6 +26,14 @@ async function changeModel(of: TestHost, change: Partial<ProviderModel>): Promis
   const { models } = of.providers().get(ID)!
   const next = models.map((model) => (model.id === PRO ? { ...model, ...change } : model))
   await of.providers().update(ID, { models: next })
+}
+
+/** Adds models as a listing does, which turns them on. */
+async function find(of: TestHost, ...ids: string[]): Promise<void> {
+  const found = ids.map((id) => ({ id, contextWindow: null }))
+  const options = { isLocal: true, presetId: null, complete: false }
+  const { models } = mergeUpstreamModels(of.providers().get(ID)!.models, found, options)
+  await of.providers().update(ID, { models })
 }
 
 const proOf = (of: TestHost): ProviderModel | undefined =>
@@ -62,6 +71,30 @@ describe('a provider that nobody changed', () => {
     expect(await b.sync.listConflicts()).toEqual([])
   })
 
+  it('stays in sync while each computer finds and turns on models of its own', async () => {
+    const { a, b } = await hostPair(new FakeSyncGateway())
+    await addProvider(a)
+    await a.sync.sync()
+    await b.sync.sync()
+    const isOn = (of: TestHost, id: string) =>
+      of
+        .providers()
+        .get(ID)
+        ?.models.find((model) => model.id === id)?.enabled
+    await find(a, 'both', 'only-a')
+    await find(b, 'both', 'only-b')
+    for (const computer of [a, b, a]) {
+      const { conflicts, pushed } = await computer.sync.sync()
+      expect([conflicts, pushed]).toEqual([[], 0])
+    }
+
+    await changeModel(a, { enabled: false, userModified: true })
+    await a.sync.sync()
+    expect((await b.sync.sync()).conflicts).toEqual([])
+    expect(proOf(b)?.enabled).toBe(false)
+    expect(['both', 'only-a', 'only-b'].map((id) => isOn(b, id))).toEqual([true, true, true])
+  })
+
   it('takes a change from the other computer over details filled in here', async () => {
     const { a, b } = await hostPair(new FakeSyncGateway())
     await addProvider(a)
@@ -85,6 +118,7 @@ it('does not ask about details filled in while a change could not be written', a
   vi.spyOn(b.providers(), 'syncUpsertStructure').mockRejectedValueOnce(new Error('full'))
   await b.sync.sync()
   await changeModel(b, { contextWindow: 900_000 })
+  await find(b, 'only-b')
   expect((await b.sync.sync()).conflicts).toEqual([])
   expect(b.providers().get(ID)?.name).toBe('Renamed')
 })
@@ -200,26 +234,30 @@ describe('the addresses and the key of one provider', () => {
     of.providers().getSecretKey(ID),
   ]
 
+  /** Each has moved with a key of its own, and `b` has the conflict. */
+  async function conflictPair() {
+    const { gateway, a, b } = await pair()
+    for (const [of, name] of [
+      [a, 'a'],
+      [b, 'b'],
+    ] as const) {
+      await point(of, AT[name])
+      await of.providers().setKey(ID, KEY[name])
+    }
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(await b.sync.listConflicts()).toHaveLength(2)
+    return { gateway, a, b }
+  }
+
   it('are settled together when both were changed on both computers', async () => {
     for (const [choice, address, key] of [
       ['remote', AT.a, KEY.a],
       ['local', AT.b, KEY.b],
     ] as const) {
-      const { a, b } = await pair()
-      for (const [of, name] of [
-        [a, 'a'],
-        [b, 'b'],
-      ] as const) {
-        await point(of, AT[name])
-        await of.providers().setKey(ID, KEY[name])
-      }
-      await a.sync.sync()
-      await b.sync.sync()
-      const conflicts = await b.sync.listConflicts()
-      expect(conflicts).toHaveLength(2)
-
+      const { a, b } = await conflictPair()
       // Whichever of the two is asked for, the other one follows.
-      const asked = conflicts.find(({ domain }) => domain === 'secrets')!
+      const asked = (await b.sync.listConflicts()).find(({ domain }) => domain === 'secrets')!
       await b.sync.resolveConflict(asked.id, choice)
       expect(await b.sync.listConflicts()).toEqual([])
       expect(inUse(b)).toEqual([address, key])
@@ -321,6 +359,226 @@ describe('the addresses and the key of one provider', () => {
     expect(inUse(a)).toEqual([AT.b, null])
     await a.providers().setKey(ID, KEY.a)
     expect(inUse(a)).toEqual([AT.b, KEY.a])
+  })
+
+  /** Moves `a` with a key that does not arrive, so the key on `b` is out of use. */
+  async function heldPair() {
+    const { gateway, a, b } = await pair()
+    await point(a, AT.a)
+    await a.providers().setKey(ID, KEY.a)
+    gateway.fault = (request) => (isPutOf(request, 'secrets') ? { status: 500 } : null)
+    await a.sync.sync()
+    await b.sync.sync()
+    gateway.fault = null
+    expect(inUse(b)).toEqual([AT.a, null])
+    return { gateway, a, b }
+  }
+
+  it.each(['local', 'remote'] as const)(
+    'are settled with the %s side while the key here is not in use',
+    async (choice) => {
+      const { a, b } = await heldPair()
+      await point(b, AT.b)
+      await point(a, 'https://c.example/v1')
+      await a.sync.sync()
+      await b.sync.sync()
+      expect(inUse(b)).toEqual([AT.b, null])
+      const [conflict] = await b.sync.listConflicts()
+      await b.sync.resolveConflict(conflict!.id, choice)
+      for (const computer of [b, a, b]) {
+        await computer.sync.sync()
+        expect(await computer.sync.listConflicts()).toEqual([])
+      }
+      const settled = choice === 'local' ? [AT.b, null] : ['https://c.example/v1', KEY.a]
+      expect([inUse(a), inUse(b)]).toEqual([settled, settled])
+    },
+  )
+
+  it('keep a key out of use when its provider is kept against a removal', async () => {
+    const { a, b } = await heldPair()
+    await point(b, AT.b)
+    await a.providers().remove(ID)
+    await a.sync.sync()
+    await b.sync.sync()
+    const [conflict] = await b.sync.listConflicts()
+    await b.sync.resolveConflict(conflict!.id, 'local')
+    await b.sync.sync()
+    await a.sync.sync()
+    expect([inUse(a), inUse(b)]).toEqual([
+      [AT.b, null],
+      [AT.b, null],
+    ])
+  })
+
+  it('leave a key alone that never synced when another one is cleared', async () => {
+    const { a, b } = await pair()
+    b.sync.updateDomainConfig(['optional'], OPTIONAL)
+    await b.providers().setKey(ID, KEY.b)
+    await a.providers().clearKey(ID)
+    await point(a, AT.a)
+    await a.sync.sync()
+    await a.sync.sync()
+    await b.sync.sync()
+    b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    await b.sync.sync()
+    expect(await b.sync.listConflicts()).toEqual([])
+    expect(inUse(b)).toEqual([AT.a, null])
+    await point(b, AT.old)
+    expect(inUse(b)).toEqual([AT.old, KEY.b])
+  })
+
+  it('keep the key in use when one that waits for other addresses is cleared', async () => {
+    const { a, b } = await pair()
+    b.sync.updateDomainConfig(DOMAINS, { ...OPTIONAL, modelProviders: false })
+    await point(a, AT.a)
+    await a.providers().setKey(ID, KEY.a)
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(inUse(b)).toEqual([AT.old, KEY.old])
+    await a.providers().clearKey(ID)
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(inUse(b)).toEqual([AT.old, KEY.old])
+  })
+
+  it('ask nothing when the user goes back to the addresses of the key here', async () => {
+    const { a, b } = await pair()
+    a.sync.updateDomainConfig(['optional'], OPTIONAL)
+    await point(b, AT.b)
+    await b.sync.sync()
+    await a.sync.sync()
+    await point(a, AT.a)
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(inUse(b)).toEqual([AT.a, null])
+    await point(b, AT.old)
+    for (let round = 0; round < 2; round++) {
+      await b.sync.sync()
+      expect(await b.sync.listConflicts()).toEqual([])
+      expect(inUse(b)).toEqual([AT.old, KEY.old])
+    }
+  })
+
+  it('do not bring back a key that was cleared while they were in conflict', async () => {
+    for (const keysSync of [true, false]) {
+      const { a, b } = await conflictPair()
+      if (!keysSync) b.sync.updateDomainConfig(['optional'], OPTIONAL)
+      await b.providers().clearKey(ID)
+      await point(b, 'https://c.example/v1')
+      const [conflict] = await b.sync.listConflicts()
+      await b.sync.resolveConflict(conflict!.id, 'local')
+      expect(await b.sync.listConflicts()).toEqual([])
+      await b.sync.sync()
+      await a.sync.sync()
+      expect(inUse(b)).toEqual(['https://c.example/v1', null])
+      expect(inUse(a)).toEqual(['https://c.example/v1', null])
+    }
+  })
+
+  it('do not give others a key that has no provider here', async () => {
+    const gateway = new FakeSyncGateway()
+    const a = await host(gateway, 'dev-a', undefined, DOMAINS)
+    const b = await host(gateway, 'dev-b', a, DOMAINS)
+    b.sync.updateDomainConfig(DOMAINS, { ...OPTIONAL, modelProviders: false })
+    await addProvider(a)
+    await a.providers().setKey(ID, KEY.a)
+    await a.sync.sync()
+    await b.keys.setProviderKey(ID, KEY.b)
+    await b.sync.sync()
+    const [conflict] = await b.sync.listConflicts()
+    await b.sync.resolveConflict(conflict!.id, 'local')
+    await b.sync.sync()
+    expect(b.keys.contentsForHost().providerKeys).toEqual({ [ID]: KEY.a })
+  })
+
+  it.each([
+    ['providers', ['secrets'], { ...OPTIONAL, modelProviders: false }],
+    ['keys', ['optional'], OPTIONAL],
+  ] as const)('stay here as they are when %s no longer sync', async (_name, domains, optional) => {
+    const { b } = await conflictPair()
+    b.sync.updateDomainConfig(domains, optional)
+    const [conflict] = await b.sync.listConflicts()
+    await b.sync.resolveConflict(conflict!.id, 'local')
+    expect(await b.sync.listConflicts()).toEqual([])
+    expect(inUse(b)).toEqual([AT.b, KEY.b])
+    b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    await b.sync.sync()
+    expect(inUse(b)).toEqual([AT.b, KEY.b])
+  })
+
+  it('do not bring a key into use that a backup put out of use', async () => {
+    const { a, b } = await pair()
+    await point(a, AT.a)
+    await a.sync.sync()
+    await b.sync.sync()
+    for (const [of, name] of [
+      [a, 'a'],
+      [b, 'b'],
+    ] as const) {
+      await point(of, `https://${name}.moved.example/v1`)
+      await of.providers().setKey(ID, KEY[name])
+      await of.sync.sync()
+    }
+    const [backup] = await b.sync.listBackups()
+    await b.sync.rollback(backup!.id)
+    expect(inUse(b)).toEqual([AT.old, null])
+    const [conflict] = await b.sync.listConflicts()
+    await b.sync.resolveConflict(conflict!.id, 'local')
+    await b.sync.sync()
+    await a.sync.sync()
+    expect([inUse(a), inUse(b)]).toEqual([
+      [AT.old, null],
+      [AT.old, null],
+    ])
+  })
+
+  it('can be taken from a computer that does not sync its key', async () => {
+    const { gateway, a, b } = await pair()
+    a.sync.updateDomainConfig(['optional'], OPTIONAL)
+    await point(a, AT.a)
+    await a.providers().setKey(ID, KEY.a)
+    await a.sync.sync()
+    await b.providers().setKey(ID, KEY.b)
+    await b.sync.sync()
+    const [conflict] = await b.sync.listConflicts()
+    await b.sync.resolveConflict(conflict!.id, 'remote')
+    await b.sync.sync()
+    expect(await b.sync.listConflicts()).toEqual([])
+    expect(inUse(b)).toEqual([AT.a, null])
+    await b.providers().setKey(ID, KEY.a)
+    expect(await uploadsOf(gateway, b)).toEqual(['secrets'])
+  })
+
+  it('do not delete the key elsewhere for a computer that has none', async () => {
+    const { a, b } = await pair(['optional'])
+    await point(b, AT.b)
+    await point(a, AT.a)
+    a.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    await a.sync.sync()
+    b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    await b.sync.sync()
+    const [conflict] = await b.sync.listConflicts()
+    await b.sync.resolveConflict(conflict!.id, 'local')
+    await b.sync.sync()
+    await a.sync.sync()
+    expect(inUse(a)).toEqual([AT.b, null])
+    await point(a, AT.a)
+    expect(inUse(a)).toEqual([AT.a, KEY.old])
+  })
+
+  it('leave an address behind that was typed for the balance of another relay', async () => {
+    const { a, b } = await pair()
+    const url = 'https://panel.example/balance'
+    await b.providers().update(ID, { balanceSpec: { reader: 'custom', url, jsonPath: 'left' } })
+    await point(a, 'https://api.deepseek.com/v2')
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(b.providers().get(ID)?.balanceSpec?.url).toBe(url)
+    await point(a, AT.a)
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(inUse(b)).toEqual([AT.a, KEY.old])
+    expect(b.providers().get(ID)?.balanceSpec ?? null).toBeNull()
   })
 
   it('both move when the user of one computer takes the key to a new address', async () => {
@@ -515,6 +773,25 @@ describe('the addresses and the key of one provider', () => {
     expect(inUse(b)).toEqual([AT.b, KEY.old])
   })
 
+  it('wait while the addresses here are unknown, also where only keys sync', async () => {
+    const { a, b } = await pair()
+    b.sync.updateDomainConfig(DOMAINS, { ...OPTIONAL, modelProviders: false })
+    await point(a, AT.a)
+    await a.providers().setKey(ID, KEY.a)
+    await a.sync.sync()
+    const read = vi.spyOn(b.providers(), 'listForSync').mockImplementation(() => {
+      throw new Error('down')
+    })
+    await b.sync.sync()
+    expect(inUse(b)).toEqual([AT.old, KEY.old])
+    read.mockRestore()
+    await b.sync.sync()
+    expect(inUse(b)).toEqual([AT.old, KEY.old])
+    await point(b, AT.a)
+    await b.sync.sync()
+    expect(inUse(b)).toEqual([AT.a, KEY.a])
+  })
+
   it('leave the old key out of use when the new one cannot be written', async () => {
     const { a, b } = await pair()
     await point(a, AT.a)
@@ -616,14 +893,31 @@ describe('the addresses and the key of one provider', () => {
     })
     await b.sync.sync()
     const [conflict] = await b.sync.listConflicts()
-    for (const readable of [false, true]) {
-      if (readable) read.mockRestore()
-      await expect(b.sync.resolveConflict(conflict!.id, 'remote')).rejects.toThrow()
-      expect(inUse(b)).toEqual([AT.old, KEY.b])
+    for (const side of ['remote', 'local'] as const) {
+      await expect(b.sync.resolveConflict(conflict!.id, side)).rejects.toThrow('cannot be read')
     }
-    await b.sync.sync()
+    read.mockRestore()
+    // Its addresses were not read yet, so the chosen key waits for them.
     await b.sync.resolveConflict(conflict!.id, 'remote')
+    expect(inUse(b)).toEqual([AT.old, KEY.b])
+    await b.sync.sync()
     expect(inUse(b)).toEqual([AT.a, KEY.a])
+  })
+
+  it('get the key in use elsewhere after the addresses alone were settled', async () => {
+    const { a, b } = await pair()
+    await b.providers().update(ID, { name: 'Renamed' })
+    await b.sync.sync()
+    await point(a, AT.a)
+    await a.providers().setKey(ID, KEY.a)
+    const unreadable = vi.spyOn(a.keys, 'isReadOnly').mockReturnValue(true)
+    await a.sync.sync()
+    unreadable.mockRestore()
+    const [conflict] = await a.sync.listConflicts()
+    await a.sync.resolveConflict(conflict!.id, 'remote')
+    expect(inUse(a)).toEqual([AT.old, null])
+    await a.sync.sync()
+    expect(inUse(a)).toEqual([AT.old, KEY.old])
   })
 
   it('do not lose the key to a conflict that was saved while the keychain was locked', async () => {
@@ -670,10 +964,17 @@ describe('the addresses and the key of one provider', () => {
     await b.sync.sync()
     await b.restart()
     expect(b.providers().get(ID)?.headers).toEqual({ 'X-Team': 'blue' })
-    await point(a, AT.old)
-    await a.sync.sync()
-    await b.sync.sync()
-    expect(b.providers().get(ID)?.headers).toEqual(headers)
+    for (const [of, from] of [
+      [a, AT.old],
+      [a, AT.a],
+      [b, AT.old],
+    ] as const) {
+      await point(of, from)
+      await of.sync.sync()
+      await b.sync.sync()
+      const isBack = from === AT.old
+      expect(b.providers().get(ID)?.headers).toEqual(isBack ? headers : { 'X-Team': 'blue' })
+    }
   })
 
   it('are one conflict without any key in plain text', async () => {
@@ -731,8 +1032,25 @@ it('shows no kept secret in a preview', () => {
   ]) {
     expect(conflictPreview('secrets', value)).not.toMatch(/value|enough|short/)
   }
-  const text = 'Bearer authentication is used, with sk-fake-relay-key-0123456789 as the key.'
-  expect(conflictPreview('memory', { content: text })).toBe(
-    'Bearer authentication is used, with ••••6789 as the key.',
-  )
+})
+
+it('shows no key inside a text in a preview', () => {
+  const shown = (content: string) => conflictPreview('optional', { content })
+  const key = 'sk-fake-relay-key-0123456789'
+  for (const [text, masked] of [
+    [`Bearer authentication is used, with ${key} as the key.`, '••••6789'],
+    [`OPENAI_API_KEY=${key} codex`, '••••6789'],
+    [`Use "${key}" or (${key}).`, '••••6789'],
+    [`{"apiKey":"0123456789"}`, '••••'],
+    [`https://relay.example/v1?key=0123456789&page=2`, '••••'],
+    [`https://me:0123456789@relay.example/v1`, '••••'],
+    [`Authorization: Bearer 0123456789`, '••••'],
+    [`--token=0123456789 --password '0123456789' password: 0123456789`, '••••'],
+    [`x\n-----BEGIN PRIVATE KEY-----\n0123456789\n-----END PRIVATE KEY-----\ny`, '••••'],
+  ] as const) {
+    const left = text.replace(/-----BEGIN[^]*KEY-----/, '0123456789')
+    expect(shown(text)).toBe(left.replaceAll(key, masked).replaceAll('0123456789', masked))
+  }
+  const ordinary = 'A basic 3-step plan for bearer authentication; max tokens: 4000.'
+  expect(shown(ordinary)).toBe(ordinary)
 })

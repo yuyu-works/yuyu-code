@@ -1807,6 +1807,7 @@ export class ConfigSyncService {
     const conflicts = groupConflicts(rawConflicts).map((group): ConfigSyncConflictItem => {
       const { conflict: c, pair, halves } = group
       const known = pair && manager?.knownItem(pair.provider)
+      const isKeyAlone = pair !== undefined && !halves?.provider
       const preview = (side: 'localValue' | 'remoteValue'): string => {
         const provider = halves?.provider ? halves.provider[side] : known
         return pair && provider
@@ -1817,7 +1818,7 @@ export class ConfigSyncService {
         id: c.id,
         domain: c.domain,
         itemId: c.itemId,
-        title: pair && !halves?.provider ? syncItemTitle(c.itemId, known) : conflictTitleOf(c),
+        title: isKeyAlone ? syncItemTitle(c.itemId, known) : conflictTitleOf(c),
         detectedAt: c.detectedAt,
         localUpdatedAt: c.localUpdatedAt,
         remoteUpdatedAt: c.remoteUpdatedAt,
@@ -1829,8 +1830,9 @@ export class ConfigSyncService {
         localPreview: preview('localValue'),
         remotePreview: preview('remoteValue'),
         canKeepBoth: this.canKeepBoth(c),
-        ...(c.localChecksum === 'deleted' ? { localDeleted: true } : {}),
-        ...(c.remoteChecksum === 'deleted' ? { remoteDeleted: true } : {}),
+        // Without its key a provider is still there.
+        ...(c.localChecksum === 'deleted' && !isKeyAlone ? { localDeleted: true } : {}),
+        ...(c.remoteChecksum === 'deleted' && !isKeyAlone ? { remoteDeleted: true } : {}),
       }
     })
 

@@ -3,7 +3,7 @@
 // the two are held, shown and settled as one, and no key is shown in full.
 
 import type { ConfigSyncDomain, SyncConflictCopy } from '@shared/config-sync'
-import { isSensitiveFieldName, LEFT_OUT, looksLikeSecretValue } from '@shared/left-out-values'
+import { isSensitiveFieldName, LEFT_OUT } from '@shared/left-out-values'
 import { keyOriginsOf } from '@shared/yuyu/key-origins'
 
 const PROVIDER_PREFIX = 'model-provider:'
@@ -77,13 +77,24 @@ function maskedSecret(value: string, showsEnd = true): string {
   return `••••${showsEnd && /^\S{16,}$/.test(value) ? value.slice(-4) : ''}`
 }
 
+const KEYS =
+  /\b(?:sk-|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|AIza|AKIA|ASIA|eyJ)[A-Za-z0-9_.-]{10,}/g
+const SECRETS: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
+  // What follows a scheme, unless it is an ordinary word.
+  /(?<=\b(?:[Bb]earer|[Bb]asic)\s+)(?=\S*(?:\d|[a-z][A-Z]|\S{20}))[A-Za-z0-9._~+/=-]{8,}/g,
+  /(?<=--?[a-z_-]*(?:key|token|secret|password|passwd)\s+["'`]?)[^\s"'`]{8,}/gi,
+  /(?<=:\/\/[^\s/@:]*:)[^\s/@]+(?=@)/g,
+  /(?<=(?:[?&]key|api[_-]?key|access[_-]?key|private[_-]?key|token|secret|passw(?:or)?d|passphrase|credential|authorization)["'`]?\s*[=:]\s*["'`]?)(?!(?:bearer|basic)\s)[^\s"'`,;&)}\]]+/gi,
+]
+
 /** A text of the user's without the keys in it. */
 function withoutKeys(text: string): string {
-  if (text.includes(' PRIVATE KEY-----')) return maskedSecret(text, false)
-  return text.replace(/(\b(?:bearer|basic)\s+)?(\S+)/gi, (all, scheme = '', word: string) => {
-    const isKey = looksLikeSecretValue(word) || (scheme && /\d|^\S{20,}$/.test(word))
-    return isKey ? `${scheme}${maskedSecret(word)}` : all
-  })
+  return SECRETS.reduce(
+    (rest, pattern) =>
+      rest.replace(pattern, (found) => (found.startsWith('••••') ? found : '••••')),
+    text.replace(KEYS, (key) => maskedSecret(key)),
+  )
 }
 
 /** One side of a conflict as text for its user, with the last characters of a key at most. */
