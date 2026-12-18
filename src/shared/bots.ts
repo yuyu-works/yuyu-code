@@ -372,6 +372,8 @@ export type BotTargetAccessOutcome =
       level?: BotGrantLevel
       /** True when the user explicitly promoted an unregistered local folder to a sidebar project. */
       promotedProject?: true
+      /** True when the user explicitly confirmed unregistering one or more local sidebar projects. */
+      unregisteredProjects?: true
     }
   | { decision: 'decline' | 'expired' | 'ended' }
 
@@ -1629,6 +1631,10 @@ export interface BotGrantAsk {
   expiresAt: number
   /** True when this card asks to register an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
+  /** True when this card asks to unregister one or more registered local sidebar projects. */
+  unregisterProjectOnly?: true
+  /** Number of projects proposed for unregistration when `unregisterProjectOnly` is true. */
+  unregisterProjectCount?: number
   /** Existing exact same-path permanent folder grant level when migrating to a project grant. */
   existingFolderGrantLevel?: BotGrantLevel
   /** An ask for an SSH server instead, `hostName` being its endpoint. */
@@ -2832,7 +2838,9 @@ export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAcce
       o.projectPaths.length <= BOT_MAX_TARGETS &&
       o.projectPaths.every((p) => typeof p === 'string' && p.trim().length > 0) &&
       (o.level === undefined || isBotGrantLevel(o.level)) &&
-      (o.promotedProject === undefined || o.promotedProject === true)
+      (o.promotedProject === undefined || o.promotedProject === true) &&
+      (o.unregisteredProjects === undefined || o.unregisteredProjects === true) &&
+      !(o.promotedProject === true && o.unregisteredProjects === true)
     )
   }
   return false
