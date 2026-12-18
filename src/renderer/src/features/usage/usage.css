@@ -2035,6 +2035,17 @@ button.k-u-legend__item:hover {
   .k-u-fig__line b {
     white-space: nowrap;
   }
+  /* The groupings take a line of their own when a currency stands beside the title */
+  .k-u-bd > .k-u-card__head {
+    flex-wrap: wrap;
+    row-gap: 0;
+    height: auto;
+    min-height: 40px;
+    padding-block: 5px;
+  }
+  .k-u-bd > .k-u-card__head .k-u-meta {
+    flex: none;
+  }
   .k-u-heat__months {
     font-size: calc(10px * var(--type-scale-caption));
   }
