@@ -1411,6 +1411,11 @@ export class RemoteHost {
 
   /** Whether the known hosts are all on the disk; null when the process cannot tell now. */
   async hostsWritten(): Promise<boolean | null> {
+    // With no known hosts the process may be stopped, and only the file is left to ask.
+    if (!this.host && !this.known) {
+      const known = await this.deps.hostsKnown().catch(() => null)
+      return known === false ? true : null
+    }
     const answer = await this.request(
       (requestId) => ({ type: 'remote-host:write-hosts', requestId }),
       10_000,
