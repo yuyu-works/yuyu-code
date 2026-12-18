@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -594,6 +595,50 @@ class TcpTransportCancellationTest {
 
         assertTrue(dialing.isCompleted)
         assertTrue(client.isClosed, "the joined relay was left open")
+    }
+
+    @Test
+    fun `a connection the host welcomes just as the channel stops is closed`() = runBlocking {
+        val dir = Files.createTempDirectory("kettu-stop-at-welcome").toFile()
+        try {
+            val hostKey = NoiseKeyPair.generate()
+            val deviceKey = NoiseKeyPair.generate()
+            val secret = ByteArray(32) { (it + 3).toByte() }
+            val (client, hostEnd) = MemoryTransport.pair()
+            val hostRelay = HostRelay(id = Relay.hostId(ByteArray(32) { 0x78 }), urls = listOf(Relay.MAIN))
+            val serving = launch(Dispatchers.Default) { serveMockHost(hostEnd, hostKey, secret, hostRelay) }
+
+            lateinit var channel: RemoteChannel
+            val stopsAtWelcome = object : Transport by client {
+                private var frames = 0
+
+                override suspend fun receive(): ByteArray {
+                    val frame = client.receive()
+                    frames += 1
+                    // The first frame ends the handshake; the second is the welcome.
+                    if (frames == 2) channel.stop()
+                    return frame
+                }
+            }
+            channel = RemoteChannel(
+                pairingCode = PairingCode.create(
+                    hostKey = hostKey.publicKey,
+                    secret = secret,
+                    addresses = listOf(DirectAddress("127.0.0.1", 47821)),
+                ),
+                device = PairingDevice("Pixel", "Android"),
+                client = ClientInfo(version = "0.0.8", platform = "android"),
+                deviceKey = { deviceKey },
+                store = KnownHostStore(File(dir, "known-hosts.json")),
+            ) { _ -> stopsAtWelcome }
+
+            assertTrue(withTimeout(15_000L) { runCatching { channel.pair() } }.isFailure)
+            withTimeoutOrNull(5_000L) { while (!client.isClosed) delay(10L) }
+            assertTrue(client.isClosed, "the welcomed connection was left open")
+            serving.cancel()
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     private class InstantJoinedRelaySocket(
