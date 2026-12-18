@@ -127,7 +127,7 @@ export const isMacSystem = (exe: string): boolean => MAC_SYSTEM.test(exe) && !MA
 
 // Chromium browsers run a copy of their program kept outside the app, so an update can replace the
 // app meanwhile; their command still names the app.
-const MAC_CLONE = /\/code_sign_clone\//
+const MAC_CLONE = /\/code_sign_clone\.[^/]+\//
 
 /** The program's file: what libproc says, or what its command begins with. */
 export function macProgram(file: string | null, args: string): string | null {

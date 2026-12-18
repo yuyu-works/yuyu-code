@@ -80,6 +80,19 @@ describe('what the user sent away', () => {
     expect(undismissed(both)).toEqual(both)
     expect(undismissed(undefined)).toBeNull()
   })
+
+  it('takes the programs listed for it along', () => {
+    const row = { kind: 'app', count: 1, stop: 'confirm', memory: 5 } as const
+    const large = { ...row, id: '1-1', name: 'Large' }
+    const writer = { ...row, id: '2-1', name: 'Writer', writing: 7 }
+    const listed = { ...both, processes: [large, writer] }
+    expect(undismissed(listed, ['memory'])?.processes).toEqual([writer])
+    expect(undismissed(listed, ['disk'])?.processes).toEqual([
+      large,
+      { ...row, id: '2-1', name: 'Writer' },
+    ])
+    expect(undismissed({ ...both, processes: null }, ['memory'])?.processes).toBeNull()
+  })
 })
 
 describe('another computer’s answer', () => {
