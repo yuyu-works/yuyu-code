@@ -1,9 +1,12 @@
 package com.anzhiyu.yuyucode.kit.account
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -198,6 +201,44 @@ class AccountPersistenceAndCancellationTest {
         assertEquals("at_3", freshToken)
         assertEquals("rt_3", AccountStore(secretStore).read()?.refreshToken)
         assertTrue(restarted.status.value is AccountStatus.SignedIn)
+    }
+
+    @Test
+    fun `a caller asking again as soon as a refresh ends gets a new one`() = runBlocking {
+        for (failing in listOf(false, true)) {
+            val answer = CompletableDeferred<Unit>()
+            val refreshes = AtomicInteger(0)
+            val service = AccountService(
+                baseUrl = "https://account.test",
+                fetcher = AccountHttpFetcher {
+                    answer.await()
+                    val count = refreshes.incrementAndGet()
+                    if (failing && count == 1) {
+                        AccountHttpResponse(statusCode = 503, body = ByteArray(0))
+                    } else {
+                        AccountHttpResponse(
+                            statusCode = 200,
+                            body = """{"access_token":"at_$count","refresh_token":"rt_$count","expires_in":900}""".toByteArray(),
+                        )
+                    }
+                },
+            )
+            val account = YuyuAccount(
+                service = service,
+                store = seedAccountStore(MemorySecretStore(), refreshToken = "rt_0"),
+                client = AccountClientInfo(name = "Pixel", os = "Android 16", arch = "arm64", version = "0.0.6"),
+            )
+
+            // Unconfined goes on inside the very call that ends the refresh, the earliest anyone can ask.
+            val tokens = async(Dispatchers.Unconfined) {
+                val first = account.accessToken()
+                listOf(first, account.accessToken(refused = first))
+            }
+            answer.complete(Unit)
+
+            val first = if (failing) null else "at_1"
+            assertEquals(listOf(first, "at_2"), withTimeout(5_000L) { tokens.await() })
+        }
     }
 
     @Test
