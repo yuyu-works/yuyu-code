@@ -672,3 +672,5 @@ func TestTriggerOfflineConcurrentSerializesViaLock(t *testing.T) {
 		t.Fatalf("expected exactly 1 offline run to download and update, got %d (%+v)", updatedCount, results)
 	}
 }
+
+// Touched to see CI run these tests.
