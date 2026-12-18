@@ -58,6 +58,7 @@ class LeakProbeTest {
         val dir = Files.createTempDirectory("probe").toFile()
         val left = ConcurrentLinkedQueue<String>()
         val opened = ConcurrentLinkedQueue<String>()
+        val everyone = ConcurrentLinkedQueue<Pair<String, MemoryTransport>>()
         runBlocking(Dispatchers.Default) {
             val hosts = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             repeat(rounds) { round ->
@@ -130,15 +131,13 @@ class LeakProbeTest {
                     delay(20)
                 }
                 channel.stop()
-                var waited = 0
-                while (clients.any { !it.second.isClosed } && waited < 100) {
-                    delay(20)
-                    waited += 1
-                }
-                clients.forEach { (path, client) ->
-                    opened.add(path)
-                    if (!client.isClosed) left.add(path)
-                }
+                everyone.addAll(clients)
+            }
+            // Every connection has had at least this long to be closed since its stop().
+            delay(10_000)
+            everyone.forEach { (path, client) ->
+                opened.add(path)
+                if (!client.isClosed) left.add(path)
             }
             hosts.cancel()
         }
