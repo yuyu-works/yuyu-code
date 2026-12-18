@@ -161,7 +161,25 @@ public struct MineListing: Hashable, Sendable, Codable, Identifiable {
   }
 }
 
+/// The rules of a publisher name, the same as the host's.
+public enum PublisherName {
+  public enum Problem: Sendable { case invalid, digits }
+
+  /// Why `name` cannot be a publisher name, or nil when it can.
+  public static func problem(_ name: String) -> Problem? {
+    guard (try? /[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?/.wholeMatch(in: name)) != nil else { return .invalid }
+    // Digits and hyphens alone read as a phone or account number; the service refuses them too.
+    return (try? /[0-9-]+/.wholeMatch(in: name)) != nil ? .digits : nil
+  }
+}
+
 extension MineListing {
+  /// Whether every published version was withdrawn and none waits, so the listing is not live.
+  public var isWithdrawn: Bool {
+    (current ?? "").isEmpty && versions.contains { $0.status == .withdrawn }
+      && !versions.contains { $0.status == .live || $0.status == .held }
+  }
+
   /// `change` without the text a locked listing does not take.
   public func allowed(_ change: ListingChange) -> ListingChange {
     textLocked == true ? ListingChange(visibility: change.visibility) : change

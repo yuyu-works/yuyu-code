@@ -406,18 +406,11 @@ struct PublishCard: View {
 
   // MARK: Answers
 
-  private static let handlePattern = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
-
   private func confirm() {
     guard host.canPublishToMarket else { return }
     let name = draft.handle.trimmingCharacters(in: .whitespaces)
-    if entry.suggestedPublisher != nil, (try? Self.handlePattern.wholeMatch(in: name)) == nil {
-      edit {
-        $0.problem = String(
-          localized:
-            "A publisher name is 1 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit."
-        )
-      }
+    if entry.suggestedPublisher != nil, let problem = PublisherName.problem(name) {
+      edit { $0.problem = problem.text }
       return
     }
     answer(
@@ -463,7 +456,7 @@ struct PublishCard: View {
     items[entry.id]
       ?? Draft(
         visibility: entry.visibility == .onlyMe ? .onlyMe : .everyone, notes: entry.notes ?? "",
-        handle: entry.suggestedPublisher ?? "")
+        handle: "")
   }
 }
 

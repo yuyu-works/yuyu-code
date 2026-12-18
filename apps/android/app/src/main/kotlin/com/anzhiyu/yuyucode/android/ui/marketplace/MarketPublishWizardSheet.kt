@@ -107,7 +107,6 @@ internal fun MarketPublishWizardSheet(
             checked.ask?.let { ask ->
                 visibility = ask.visibility
                 notesDraft = ask.notes.orEmpty()
-                handleDraft = ask.suggestedPublisher.orEmpty()
             }
             step = PublishStep.Check
         }.onFailure { err ->
@@ -347,10 +346,11 @@ internal fun MarketPublishWizardSheet(
                                     MarketSectionHeader(title = YuyuStrings.t("Your publisher handle"))
                                     MarketTextField(
                                         value = handleDraft,
-                                        onValueChange = { handleDraft = it },
+                                        onValueChange = { handleDraft = it.lowercase() },
                                         placeholder = "your-handle",
                                         mono = true,
                                     )
+                                    PublisherHandleProblem(handleDraft)
                                 }
                             }
 

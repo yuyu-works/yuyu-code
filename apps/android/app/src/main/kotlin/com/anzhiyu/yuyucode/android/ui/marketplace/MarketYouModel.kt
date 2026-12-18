@@ -100,6 +100,7 @@ internal fun listingRedesignPill(listing: MineListing): Pair<String, String> {
     if (!listing.current.isNullOrBlank() || listing.versions.any { it.status == VersionStatus.LIVE }) {
         return YuyuStrings.t("Live") to "ok"
     }
+    if (listing.versions.any { it.status == VersionStatus.WITHDRAWN }) return YuyuStrings.t("Withdrawn") to "muted"
     return YuyuStrings.t("Draft") to "muted"
 }
 
