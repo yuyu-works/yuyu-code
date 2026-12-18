@@ -29,6 +29,8 @@ func pageTarball(t *testing.T, label string) []byte {
 	})
 }
 
+// fastUpdater polls fast but gives up slowly: on a busy machine either side may pause for longer
+// than a short limit, and would then take the other for gone. A test of a limit sets its own.
 func fastUpdater(g *github, dir string) *Updater {
 	host := strings.TrimPrefix(g.server.URL, "http://")
 	return &Updater{
@@ -37,12 +39,17 @@ func fastUpdater(g *github, dir string) *Updater {
 		AllowedPrefix:     g.server.URL + "/download/",
 		Hosts:             []string{host},
 		pollInterval:      10 * time.Millisecond,
-		ackTimeout:        120 * time.Millisecond,
+		ackTimeout:        5 * time.Second,
 		heartbeatInterval: 25 * time.Millisecond,
-		staleTimeout:      180 * time.Millisecond,
 		resultTimeout:     10 * time.Second,
-		orphanMaxAge:      50 * time.Millisecond,
 	}
+}
+
+// offlineUpdater is fastUpdater where no relay runs, so it need not wait long for one.
+func offlineUpdater(g *github, dir string) *Updater {
+	u := fastUpdater(g, dir)
+	u.ackTimeout = 120 * time.Millisecond
+	return u
 }
 
 func waitForTag(t *testing.T, u *Updater, want string) string {
@@ -314,7 +321,9 @@ func TestTriggerOfflineUpdateAndStaleLockRecovery(t *testing.T) {
 	old := time.Now().Add(-time.Hour)
 	_ = os.Chtimes(orphanRes, old, old)
 
-	res, err := fastUpdater(g, webDir).TriggerUpdate(context.Background())
+	recovering := offlineUpdater(g, webDir)
+	recovering.staleTimeout = 180 * time.Millisecond
+	res, err := recovering.TriggerUpdate(context.Background())
 	if err != nil {
 		t.Fatalf("offline TriggerUpdate v0.1.30: %v", err)
 	}
@@ -337,7 +346,7 @@ func TestTriggerOfflineUpdateAndStaleLockRecovery(t *testing.T) {
 	}
 
 	// Offline check when already up to date.
-	res, err = fastUpdater(g, webDir).TriggerUpdate(context.Background())
+	res, err = offlineUpdater(g, webDir).TriggerUpdate(context.Background())
 	if err != nil {
 		t.Fatalf("offline TriggerUpdate up-to-date: %v", err)
 	}
@@ -347,7 +356,7 @@ func TestTriggerOfflineUpdateAndStaleLockRecovery(t *testing.T) {
 
 	// Offline upgrade to v0.1.32.
 	g.publish("v0.1.32", pageTarball(t, "v0.1.32"))
-	res, err = fastUpdater(g, webDir).TriggerUpdate(context.Background())
+	res, err = offlineUpdater(g, webDir).TriggerUpdate(context.Background())
 	if err != nil {
 		t.Fatalf("offline TriggerUpdate v0.1.32: %v", err)
 	}
@@ -361,7 +370,7 @@ func TestTriggerOfflineUpdateAndStaleLockRecovery(t *testing.T) {
 	g.archive = append([]byte{}, g.archive...)
 	g.archive[0] ^= 0xff
 	g.mu.Unlock()
-	if _, err := fastUpdater(g, webDir).TriggerUpdate(context.Background()); err == nil {
+	if _, err := offlineUpdater(g, webDir).TriggerUpdate(context.Background()); err == nil {
 		t.Fatal("corrupt offline update succeeded")
 	}
 	verify := &Updater{Dir: webDir}
@@ -491,7 +500,9 @@ func TestTriggerWhileSlowDownloadInProgressKeepsHeartbeat(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		res, err := fastUpdater(g, webDir).TriggerUpdate(context.Background())
+		cli := fastUpdater(g, webDir)
+		cli.ackTimeout, cli.staleTimeout = time.Second, time.Second
+		res, err := cli.TriggerUpdate(context.Background())
 		done <- outcome{res, err}
 	}()
 
@@ -503,7 +514,7 @@ func TestTriggerWhileSlowDownloadInProgressKeepsHeartbeat(t *testing.T) {
 
 	// Keep the download running longer than both ackTimeout and staleTimeout so active marker
 	// heartbeats must keep the CLI waiting without falsely declaring a crash.
-	time.Sleep(350 * time.Millisecond)
+	time.Sleep(1500 * time.Millisecond)
 	close(blockDownload)
 
 	out := <-done
@@ -640,7 +651,7 @@ func TestTriggerOfflineConcurrentSerializesViaLock(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			results[idx], errs[idx] = fastUpdater(g, webDir).TriggerUpdate(context.Background())
+			results[idx], errs[idx] = offlineUpdater(g, webDir).TriggerUpdate(context.Background())
 		}(i)
 	}
 	wg.Wait()
