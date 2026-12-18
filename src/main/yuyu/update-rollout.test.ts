@@ -408,6 +408,7 @@ describe('the command itself', () => {
     dirs.push(dir)
     for (const file of [
       'tools/yuyu/update-rollout.mjs',
+      'tools/yuyu/app-code.mjs',
       'src/main/update-sources.ts',
       'src/shared/updates.ts',
       'src/shared/yuyu/brand.ts',
