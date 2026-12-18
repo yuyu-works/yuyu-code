@@ -878,6 +878,7 @@ function createScope(hostId: string): OtherScope {
     downloadArchive: (input) => window.kettu.remote.downloadArchive(input),
     uploadFile: (input) => window.kettu.remote.uploadFile(input),
     cancelTransfer: (transferId) => window.kettu.remote.cancelTransfer(transferId),
+    retryTransfer: (transferId) => window.kettu.remote.retryTransfer(transferId),
     openTunnel: (input) => window.kettu.remote.openTunnel(input),
     closeTunnel: (tunnelId) => window.kettu.remote.closeTunnel(tunnelId),
     listTunnels: (filterHostId) => window.kettu.remote.listTunnels(filterHostId ?? hostId),

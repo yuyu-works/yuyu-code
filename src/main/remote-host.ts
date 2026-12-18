@@ -320,6 +320,12 @@ function isStatus(value: unknown): value is RemoteHostStatus {
   )
 }
 
+/** What a file transfer is started with. */
+type FileTransferStart = Omit<
+  Extract<MainToRemoteHost, { type: 'remote-host:file-transfer-start' }>,
+  'type'
+>
+
 export class RemoteHost {
   private host: UtilityHost<MainToRemoteHost, RemoteHostToMain> | null = null
   private changes: Promise<void> = Promise.resolve()
@@ -336,6 +342,8 @@ export class RemoteHost {
   private inboxOn: string | null = null
   /** 当前活跃的受控回环端口转发隧道快照列表。 */
   private activeTunnels: ActiveUserForwardTunnel[] = []
+  /** What each unfinished transfer was started with, to start it again after it failed. */
+  private readonly fileTransfers = new Map<string, FileTransferStart>()
   /** The relay, as the running process was last told, in JSON. */
   private relayOn: string | null = null
   /** The client relay preference, as the running process was last told. */
@@ -669,14 +677,21 @@ export class RemoteHost {
   }
 
   /** 启动一条内置文件/目录流式传输任务（结果与进度通过 `fileTransferEvent` 推送）。 */
-  startFileTransfer(
-    message: Omit<Extract<MainToRemoteHost, { type: 'remote-host:file-transfer-start' }>, 'type'>,
-  ): boolean {
-    return this.host?.post({ type: 'remote-host:file-transfer-start', ...message }) ?? false
+  startFileTransfer(message: FileTransferStart): boolean {
+    const sent = this.host?.post({ type: 'remote-host:file-transfer-start', ...message }) ?? false
+    if (sent) this.fileTransfers.set(message.transferId, message)
+    return sent
+  }
+
+  /** Starts a failed transfer again, which goes on from what the remote host kept of it. */
+  retryFileTransfer(transferId: string): boolean {
+    const message = this.fileTransfers.get(transferId)
+    return message !== undefined && this.startFileTransfer(message)
   }
 
   /** 取消正在进行的内置文件/目录传输任务。 */
   cancelFileTransfer(transferId: string): void {
+    this.fileTransfers.delete(transferId)
     this.host?.post({ type: 'remote-host:file-transfer-cancel', transferId })
   }
 
@@ -2319,6 +2334,7 @@ export class RemoteHost {
         break
       case 'remote-host:file-transfer-event':
         if (this.host === host && message.item) {
+          if (message.item.state === 'done') this.fileTransfers.delete(message.item.id)
           this.deps.fileTransferEvent?.(message.item)
         }
         break

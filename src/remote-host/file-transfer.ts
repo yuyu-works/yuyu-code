@@ -4,26 +4,45 @@
 // - `pull-archive`: stream one or more files/directories as a standard ZIP archive with zero
 //   temporary disk copies and immediate cancellation on StreamCancel.
 // - `push-file`: stream any file from a paired device directly into either the host's inbox or an
-//   explicit target directory on the host using `.part` atomic writes and optional resume offset.
+//   explicit target directory on the host using `.part` atomic writes. With `resume`, the part of an
+//   upload whose connection was lost is kept a while, and the same upload goes on from it.
+// - `hash-file`: the SHA-256 of a host file, to check a download that came in several pieces.
+// `FileDownload` and `FileUpload` go on over a new connection from where the last one stopped. A host
+// up to 0.2.0 answers downloads from an offset, but knows neither `resume` nor `hash-file`.
 
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomUUID, type Hash } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import { mkdir, open, realpath, rename, rm, stat, type FileHandle } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { PortRequestError } from '@shared/port-rpc'
+import { PortRequestError, portErrorCode, type PortError } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import { formatCollisionFilename, sanitizeInboxFilename } from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import { DEFAULT_INBOX_DIR_NAME, type RemoteInboxSettings } from '@shared/settings'
 import type { LogFn } from '../agent-host/storage'
 import type { DataLaneRouter, IncomingLaneRequest, OpenDataStreamOptions } from './data-lane'
+import {
+  runTransfer,
+  TransferFailure,
+  type TransferAttempt,
+  type TransferRunOptions,
+} from './transfer-run'
 import { collectZipEntries, streamZipEntries, type ZipInputTarget } from './zip-stream'
 
 const CHUNK_BYTES = 64 * 1024
 const MAX_CONTROL_FRAME_BYTES = 16 * 1024
 const MAX_ARCHIVE_PATHS = 200
 const MAX_COLLISION_ATTEMPTS = 10_000
+/** How long the host keeps what it has of an upload whose connection was lost. */
+const HELD_UPLOAD_MS = 10 * 60_000
+const MAX_HELD_UPLOADS = 64
+/** How often a transfer starts over, as for a file that changed, before it gives up. */
+const MAX_STARTS_OVER = 3
+/** An archive is made as it is sent and cannot go on midway, so only a young one changes routes. */
+const ARCHIVE_MOVABLE_BYTES = 8 * 1024 * 1024
+/** The end the host takes for the user's, after which it keeps nothing. */
+const CANCELLED: PortError = { code: 'unavailable', message: 'Cancelled by user' }
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
@@ -58,7 +77,10 @@ export type FileTransferMeta =
       targetDir?: string
       projectPath?: string
       overwrite?: 'rename' | 'replace'
+      /** The sender can go on with this `transferId` after its connection is lost. */
+      resume?: true
     }
+  | { op: 'hash-file'; path: string; projectPath?: string }
 
 export interface PullFileAck {
   ok: true
@@ -78,6 +100,15 @@ export interface PullArchiveAck {
 export interface PushFileAck {
   ok: true
   resumeOffset: number
+  /** The host keeps what it has when the connection is lost. */
+  resumable?: true
+}
+
+export interface HashFileResult {
+  ok: true
+  sha256: string
+  sizeBytes: number
+  mtimeMs: number
 }
 
 export interface PushFileDone {
@@ -99,6 +130,24 @@ export interface HostFileTransferServiceOptions {
   getInboxConfig: () => RemoteInboxSettings
   defaultInboxDir?: () => string
   log?: LogFn
+}
+
+/** What the host has of an upload whose connection was lost. */
+interface HeldUpload {
+  partPath: string
+  targetRoot: string
+  sizeBytes: number
+  sha256: string
+  bytesWritten: number
+  hasher: Hash
+  timer: ReturnType<typeof setTimeout>
+}
+
+/** An upload that was saved, for a sender that lost its connection before it heard so. */
+interface SavedUpload {
+  targetRoot: string
+  done: PushFileDone
+  timer: ReturnType<typeof setTimeout>
 }
 
 const defaultInboxDir = (): string => path.join(os.homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
@@ -146,6 +195,11 @@ export function defaultArchiveFilename(paths: readonly string[]): string {
 
 export class HostFileTransferService {
   private readonly getDefaultInboxDir: () => string
+  // By device and transfer, so no other device goes on with an upload.
+  private readonly receiving = new Map<string, { stop(): void; settled: Promise<void> }>()
+  private readonly held = new Map<string, HeldUpload>()
+  private readonly saved = new Map<string, SavedUpload>()
+  private closed = false
 
   constructor(private readonly options: HostFileTransferServiceOptions) {
     this.getDefaultInboxDir = options.defaultInboxDir ?? defaultInboxDir
@@ -153,6 +207,17 @@ export class HostFileTransferService {
 
   register(router: DataLaneRouter): () => void {
     return router.registerCore('file-transfer', (req) => this.handleIncoming(req))
+  }
+
+  /** Ends the uploads that can go on later, and drops what it keeps of them. */
+  async close(): Promise<void> {
+    this.closed = true
+    const receiving = [...this.receiving.values()]
+    for (const { stop } of receiving) stop()
+    await Promise.all(receiving.map(({ settled }) => settled))
+    for (const { timer } of this.saved.values()) clearTimeout(timer)
+    this.saved.clear()
+    await Promise.all([...this.held.keys()].map((key) => this.dropHeld(key)))
   }
 
   private async handleIncoming(request: IncomingLaneRequest): Promise<void> {
@@ -170,6 +235,9 @@ export class HostFileTransferService {
         return
       case 'push-file':
         await this.handlePushFile(request, meta)
+        return
+      case 'hash-file':
+        await this.handleHashFile(request, meta)
         return
       default:
         request.reject({
@@ -279,6 +347,47 @@ export class HostFileTransferService {
     }
   }
 
+  private async handleHashFile(
+    request: IncomingLaneRequest,
+    meta: Record<string, unknown>,
+  ): Promise<void> {
+    const resolved = resolveHostPath(
+      typeof meta.path === 'string' ? meta.path : '',
+      typeof meta.projectPath === 'string' ? meta.projectPath : undefined,
+    )
+    if (!resolved) {
+      request.reject({ code: 'invalid_params', message: 'Invalid file path' })
+      return
+    }
+    const info = await stat(resolved).catch(() => null)
+    if (!info?.isFile()) {
+      request.reject({ code: 'not_found', message: 'File not found' })
+      return
+    }
+    const stream = request.accept()
+    try {
+      const sha256 = await hashFile(resolved, () => {
+        if (stream.closed) throw new Error('Nobody waits for the checksum')
+      })
+      await stream.write(
+        encodeNdjson({
+          ok: true,
+          sha256,
+          sizeBytes: info.size,
+          mtimeMs: info.mtimeMs,
+        } satisfies HashFileResult),
+      )
+      await stream.end()
+    } catch (error) {
+      if (!stream.closed) {
+        void stream.cancel({
+          code: 'internal',
+          message: error instanceof Error ? error.message : 'File read failed',
+        })
+      }
+    }
+  }
+
   private async handlePullArchive(
     request: IncomingLaneRequest,
     meta: Record<string, unknown>,
@@ -372,10 +481,15 @@ export class HostFileTransferService {
         ? meta.sha256.toLowerCase()
         : null
     const overwrite = meta.overwrite === 'replace' ? 'replace' : 'rename'
-    const transferId =
+    const ownTransferId =
       typeof meta.transferId === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(meta.transferId)
         ? meta.transferId
-        : randomUUID()
+        : null
+    const transferId = ownTransferId ?? randomUUID()
+    const key =
+      meta.resume === true && ownTransferId && expectedSha256
+        ? `${request.device.id}\0${ownTransferId}`
+        : null
 
     let targetRoot: string
     if (typeof meta.targetDir === 'string' && meta.targetDir.trim() !== '') {
@@ -401,22 +515,95 @@ export class HostFileTransferService {
       return
     }
 
-    const partPath = path.join(targetRoot, `.kettu-upload-${transferId}.part`)
+    if (!key || !expectedSha256) {
+      const partPath = path.join(targetRoot, `.kettu-upload-${transferId}.part`)
+      const upload = { partPath, targetRoot, sizeBytes, sha256: expectedSha256, rawName, overwrite }
+      await this.receive(request, upload, null)
+      return
+    }
+
+    // The connection this upload had may not know yet that it is gone.
+    for (let last = this.receiving.get(key); last; last = this.receiving.get(key)) {
+      last.stop()
+      await last.settled
+    }
+    let settle!: () => void
+    let stopped = false
+    const receiving = {
+      stop: () => {
+        stopped = true
+      },
+      settled: new Promise<void>((resolve) => (settle = resolve)),
+    }
+    this.receiving.set(key, receiving)
+    try {
+      const partPath = path.join(targetRoot, `.kettu-upload-${transferId}.part`)
+      const upload = { partPath, targetRoot, sizeBytes, sha256: expectedSha256, rawName, overwrite }
+      await this.receive(request, upload, {
+        key,
+        stopBy: (stop) => {
+          receiving.stop = stop
+          if (stopped) stop()
+        },
+      })
+    } finally {
+      this.receiving.delete(key)
+      settle()
+    }
+  }
+
+  /** Takes an upload's bytes, from where `resume` left off when it did, and saves the file. */
+  private async receive(
+    request: IncomingLaneRequest,
+    upload: {
+      partPath: string
+      targetRoot: string
+      sizeBytes: number
+      sha256: string | null
+      rawName: string
+      overwrite: 'rename' | 'replace'
+    },
+    resume: { key: string; stopBy(stop: () => void): void } | null,
+  ): Promise<void> {
+    const { partPath, targetRoot, sizeBytes } = upload
+    const saved = resume ? this.saved.get(resume.key) : undefined
+    if (
+      saved &&
+      saved.targetRoot === targetRoot &&
+      saved.done.sha256 === upload.sha256 &&
+      saved.done.bytesWritten === sizeBytes
+    ) {
+      await this.answerSaved(request, saved.done)
+      return
+    }
+    const held = resume ? await this.takeHeld(resume.key, upload) : null
+
     const stream = request.accept()
     let handle: FileHandle | null = null
-    const hasher = createHash('sha256')
-    let bytesWritten = 0
+    const hasher = held?.hasher ?? createHash('sha256')
+    let bytesWritten = held?.bytesWritten ?? 0
     let writeError: Error | null = null
     let aborted = false
+    let cancelled = false
     let writeChain: Promise<void> = Promise.resolve()
+    resume?.stopBy(() => {
+      aborted = true
+      void stream.cancel({ code: 'unavailable', message: 'Goes on over another connection' })
+    })
 
     try {
       handle = await open(
         partPath,
-        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | (held ? 0 : fsConstants.O_TRUNC),
         0o600,
       )
-      await stream.write(encodeNdjson({ ok: true, resumeOffset: 0 } satisfies PushFileAck))
+      await stream.write(
+        encodeNdjson({
+          ok: true,
+          resumeOffset: bytesWritten,
+          ...(resume ? { resumable: true } : {}),
+        } satisfies PushFileAck),
+      )
 
       await new Promise<void>((resolve) => {
         stream.onData((chunk) => {
@@ -431,7 +618,7 @@ export class HostFileTransferService {
                 writeError = new Error('Received more bytes than declared sizeBytes')
                 return
               }
-              await handle.write(chunk)
+              await writeAll(handle, chunk, bytesWritten)
               hasher.update(chunk)
               bytesWritten += chunk.byteLength
             } catch (err) {
@@ -444,6 +631,7 @@ export class HostFileTransferService {
         stream.onEnd(() => resolve())
         stream.onClose((err) => {
           if (err || !stream.remoteEnded) aborted = true
+          if (err?.message === CANCELLED.message) cancelled = true
           resolve()
         })
       })
@@ -452,15 +640,31 @@ export class HostFileTransferService {
       await handle.close()
       handle = null
 
+      const failedWrite = writeError as Error | null
       if (aborted) {
+        const keep = !this.closed && !cancelled && !failedWrite && bytesWritten > 0
+        if (resume && upload.sha256 && keep) {
+          this.hold(resume.key, {
+            partPath,
+            targetRoot,
+            sizeBytes,
+            sha256: upload.sha256,
+            bytesWritten,
+            hasher,
+          })
+          return
+        }
         await rm(partPath, { force: true }).catch(() => {})
         return
       }
-      const failedWrite = writeError as Error | null
       if (failedWrite) {
         await rm(partPath, { force: true }).catch(() => {})
         await stream.write(
-          encodeNdjson({ done: false, error: 'io_error', message: failedWrite.message }),
+          encodeNdjson({
+            done: false,
+            error: portErrorCode(failedWrite) === 'ENOSPC' ? 'disk_full' : 'io_error',
+            message: failedWrite.message,
+          }),
         )
         await stream.end()
         return
@@ -474,7 +678,7 @@ export class HostFileTransferService {
         return
       }
       const actualSha = hasher.digest('hex')
-      if (expectedSha256 && actualSha !== expectedSha256) {
+      if (upload.sha256 && actualSha !== upload.sha256) {
         await rm(partPath, { force: true }).catch(() => {})
         await stream.write(
           encodeNdjson({ done: false, error: 'checksum_mismatch', message: 'SHA-256 mismatch' }),
@@ -483,16 +687,21 @@ export class HostFileTransferService {
         return
       }
 
-      const final = await this.finalizeUpload(partPath, targetRoot, rawName, overwrite)
-      await stream.write(
-        encodeNdjson({
-          done: true,
-          savedPath: final.savedPath,
-          savedName: final.savedName,
-          bytesWritten,
-          sha256: actualSha,
-        } satisfies PushFileDone),
+      const final = await this.finalizeUpload(
+        partPath,
+        targetRoot,
+        upload.rawName,
+        upload.overwrite,
       )
+      const done: PushFileDone = {
+        done: true,
+        savedPath: final.savedPath,
+        savedName: final.savedName,
+        bytesWritten,
+        sha256: actualSha,
+      }
+      if (resume) this.remember(resume.key, targetRoot, done)
+      await stream.write(encodeNdjson(done))
       await stream.end()
     } catch (error) {
       await handle?.close().catch(() => {})
@@ -504,6 +713,63 @@ export class HostFileTransferService {
         })
       }
     }
+  }
+
+  /** Tells a sender that has every byte here already what became of its file. */
+  private async answerSaved(request: IncomingLaneRequest, done: PushFileDone): Promise<void> {
+    const stream = request.accept()
+    stream.onData((chunk) => stream.consume(chunk.byteLength))
+    const ack: PushFileAck = { ok: true, resumeOffset: done.bytesWritten, resumable: true }
+    try {
+      await stream.write(encodeNdjson(ack))
+      await stream.write(encodeNdjson(done))
+      await stream.end()
+    } catch {
+      // Its connection is gone as well; the next one asks again.
+    }
+  }
+
+  /** Keeps what there is of an upload for the same device to go on with. */
+  private hold(key: string, upload: Omit<HeldUpload, 'timer'>): void {
+    if (this.held.size >= MAX_HELD_UPLOADS) void this.dropHeld(this.held.keys().next().value!)
+    const timer = setTimeout(() => void this.dropHeld(key), HELD_UPLOAD_MS)
+    timer.unref?.()
+    this.held.set(key, { ...upload, timer })
+  }
+
+  /** What was kept of this very upload, if it is still what the disk has. */
+  private async takeHeld(
+    key: string,
+    upload: { targetRoot: string; sizeBytes: number; sha256: string | null },
+  ): Promise<HeldUpload | null> {
+    const held = this.held.get(key)
+    if (!held) return null
+    const same =
+      held.targetRoot === upload.targetRoot &&
+      held.sizeBytes === upload.sizeBytes &&
+      held.sha256 === upload.sha256 &&
+      (await stat(held.partPath).catch(() => null))?.size === held.bytesWritten
+    if (!same) {
+      await this.dropHeld(key)
+      return null
+    }
+    clearTimeout(held.timer)
+    this.held.delete(key)
+    return held
+  }
+
+  private async dropHeld(key: string): Promise<void> {
+    const held = this.held.get(key)
+    if (!held) return
+    clearTimeout(held.timer)
+    this.held.delete(key)
+    await rm(held.partPath, { force: true }).catch(() => {})
+  }
+
+  private remember(key: string, targetRoot: string, done: PushFileDone): void {
+    const timer = setTimeout(() => this.saved.delete(key), HELD_UPLOAD_MS)
+    timer.unref?.()
+    this.saved.set(key, { targetRoot, done, timer })
   }
 
   private async finalizeUpload(
@@ -530,9 +796,40 @@ export class HostFileTransferService {
   }
 }
 
+/** Writes all of `data` at `position`. */
+async function writeAll(handle: FileHandle, data: Uint8Array, position: number): Promise<void> {
+  let written = 0
+  while (written < data.length) {
+    const { bytesWritten } = await handle.write(
+      data,
+      written,
+      data.length - written,
+      position + written,
+    )
+    written += bytesWritten
+  }
+}
+
+/** The SHA-256 of a file; `check` may throw to stop. */
+async function hashFile(filePath: string, check: () => void): Promise<string> {
+  const hasher = createHash('sha256')
+  const handle = await open(filePath, 'r')
+  try {
+    const buf = Buffer.allocUnsafe(CHUNK_BYTES)
+    for (;;) {
+      check()
+      const { bytesRead } = await handle.read(buf, 0, buf.length, null)
+      if (bytesRead === 0) return hasher.digest('hex')
+      hasher.update(buf.subarray(0, bytesRead))
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
 function transferCancelledError(signal?: AbortSignal): Error {
   if (signal?.reason instanceof Error) return signal.reason
-  return new PortRequestError({ code: 'unavailable', message: 'Cancelled by user' })
+  return new PortRequestError(CANCELLED)
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -544,21 +841,20 @@ async function openTransferStream(
   hostId: string,
   meta: FileTransferMeta,
   signal?: AbortSignal,
+  options?: Pick<OpenDataStreamOptions, 'relayOnly' | 'onLane'>,
 ): Promise<MuxStream> {
   throwIfAborted(signal)
-  const openPromise = openDataStream(
-    hostId,
-    { kind: 'core', service: 'file-transfer' },
-    meta,
-    signal ? { signal } : undefined,
-  )
+  const openPromise = openDataStream(hostId, { kind: 'core', service: 'file-transfer' }, meta, {
+    ...options,
+    ...(signal ? { signal } : {}),
+  })
   if (!signal) return openPromise
 
   let settled = false
   return new Promise<MuxStream>((resolve, reject) => {
     const cancelLateStream = (stream: MuxStream): void => {
       if (!stream.closed) {
-        void stream.cancel({ code: 'unavailable', message: 'Cancelled by user' })
+        void stream.cancel(CANCELLED)
       }
     }
     const onAbort = (): void => {
@@ -713,104 +1009,284 @@ export interface PullTransferProgress {
   totalBytes: number | null
 }
 
+/** Ends `stream` once the attempt is over, telling the host whether another one follows. */
+function endWithAttempt(stream: MuxStream, attempt: TransferAttempt): () => void {
+  const end = (): void => {
+    if (stream.closed) return
+    void stream.cancel(
+      attempt.moving()
+        ? { code: 'unavailable', message: 'Goes on over another connection' }
+        : CANCELLED,
+    )
+  }
+  if (attempt.signal.aborted) end()
+  else attempt.signal.addEventListener('abort', end, { once: true })
+  return () => attempt.signal.removeEventListener('abort', end)
+}
+
+function cancelAfter(stream: MuxStream, error: unknown): void {
+  if (stream.closed) return
+  void stream.cancel({
+    code: 'unavailable',
+    message: error instanceof Error ? error.message : 'Transfer failed',
+  })
+}
+
+/** The file at the other end is not the one this transfer began with. */
+class SourceChanged extends Error {}
+
+/**
+ * A download into `destPath`. What has arrived waits in a file beside it, so `run` after a failure
+ * goes on from there; `discard` gives that up.
+ */
+export class FileDownload {
+  private readonly partPath: string
+  private handle: FileHandle | null = null
+  private hasher = createHash('sha256')
+  private written = 0
+  /** The file as the host first described it. */
+  private source: PullFileAck | null = null
+  private pieces = 0
+  private startsOver = 0
+
+  constructor(
+    private readonly openDataStream: FileTransferOpenStreamFn,
+    private readonly hostId: string,
+    private readonly params: { path: string; projectPath?: string; destPath: string },
+  ) {
+    this.partPath = `${params.destPath}.kettu-dl-${randomUUID()}.part`
+  }
+
+  async run(
+    options: TransferRunOptions & { onProgress?: (progress: PullTransferProgress) => void } = {},
+  ): Promise<{ filename: string; bytesWritten: number; sha256: string }> {
+    const { signal } = options
+    this.startsOver = 0
+    try {
+      throwIfAborted(signal)
+      const sha256 = await runTransfer((attempt) => this.attempt(attempt, options), options)
+      await this.handle?.close()
+      this.handle = null
+      throwIfAborted(signal)
+      await rename(this.partPath, this.params.destPath)
+      return { filename: this.source!.filename, bytesWritten: this.written, sha256 }
+    } finally {
+      await this.handle?.close().catch(() => {})
+      this.handle = null
+    }
+  }
+
+  async discard(): Promise<void> {
+    await this.reset()
+    await rm(this.partPath, { force: true }).catch(() => {})
+  }
+
+  private async attempt(
+    attempt: TransferAttempt,
+    options: Parameters<FileDownload['run']>[0] & object,
+  ): Promise<string> {
+    for (;;) {
+      try {
+        if (!this.source || this.written < this.source.sizeBytes) await this.pull(attempt, options)
+        return await this.verify(attempt, options)
+      } catch (error) {
+        if (!(error instanceof SourceChanged)) throw error
+        if (++this.startsOver > MAX_STARTS_OVER) {
+          throw new TransferFailure('changed', error.message, { cause: error })
+        }
+        await this.reset()
+      }
+    }
+  }
+
+  /** Receives from where the last piece ended to the end of the file. */
+  private async pull(
+    attempt: TransferAttempt,
+    options: Parameters<FileDownload['run']>[0] & object,
+  ): Promise<void> {
+    const { signal } = attempt
+    const offset = this.written
+    let stream: MuxStream
+    try {
+      stream = await openTransferStream(
+        this.openDataStream,
+        this.hostId,
+        {
+          op: 'pull-file',
+          path: this.params.path,
+          ...(this.params.projectPath ? { projectPath: this.params.projectPath } : {}),
+          ...(offset > 0 ? { offset } : {}),
+        },
+        options.signal,
+        attempt.open,
+      )
+    } catch (error) {
+      // The file is shorter now than what came of it.
+      if (offset > 0 && portErrorCode(error) === 'invalid_params') {
+        throw new SourceChanged('The file changed on the host')
+      }
+      throw error
+    }
+    const letGo = endWithAttempt(stream, attempt)
+    try {
+      throwIfAborted(signal)
+      if (!this.handle) {
+        await mkdir(path.dirname(this.params.destPath), { recursive: true })
+        this.handle = await open(this.partPath, offset > 0 ? 'r+' : 'w', 0o644)
+      }
+      const handle = this.handle
+      throwIfAborted(signal)
+
+      let length = 0
+      let doneResolve!: () => void
+      let doneReject!: (err: Error) => void
+      const finished = new Promise<void>((res, rej) => {
+        doneResolve = res
+        doneReject = rej
+      })
+      finished.catch(() => {})
+      const report = (): void =>
+        options.onProgress?.({ bytesReceived: this.written, totalBytes: offset + length })
+      attempt.opened(() => ({
+        moved: this.written - offset,
+        left: this.source ? this.source.sizeBytes - this.written : null,
+        movable: true,
+      }))
+
+      await readFirstFrameAndRemainder(
+        stream,
+        (rawHeader) => {
+          const ack = parsePullFileAck(rawHeader)
+          const { source } = this
+          if (
+            source &&
+            (ack.offset !== offset ||
+              ack.sizeBytes !== source.sizeBytes ||
+              ack.mtimeMs !== source.mtimeMs)
+          ) {
+            throw new SourceChanged('The file changed on the host')
+          }
+          this.source ??= { ...ack, sizeBytes: ack.length }
+          length = ack.length
+          this.pieces++
+          attempt.started()
+          return ack
+        },
+        async (chunk) => {
+          throwIfAborted(signal)
+          if (this.written - offset + chunk.byteLength > length) {
+            throw new Error(`Remote file download exceeded declared length (${length} bytes)`)
+          }
+          await writeAll(handle, chunk, this.written)
+          this.hasher.update(chunk)
+          this.written += chunk.byteLength
+          report()
+        },
+        () => doneResolve(),
+        (err) => doneReject(err),
+      )
+      report()
+      await finished
+      throwIfAborted(signal)
+      if (this.written - offset !== length) {
+        throw new Error(
+          `Incomplete remote file download: received ${this.written - offset} of ${length} bytes`,
+        )
+      }
+      // Half-close local sending direction so both endpoints release the logical stream slot.
+      await stream.end()
+      throwIfAborted(signal)
+    } catch (error) {
+      cancelAfter(stream, error)
+      throw error
+    } finally {
+      letGo()
+    }
+  }
+
+  /** The checksum of what arrived, held against the host's when it came in several pieces. */
+  private async verify(
+    attempt: TransferAttempt,
+    options: Parameters<FileDownload['run']>[0] & object,
+  ): Promise<string> {
+    const sha256 = this.hasher.copy().digest('hex')
+    if (this.pieces < 2) return sha256
+    options.onPhase?.('verifying')
+    let stream: MuxStream
+    try {
+      stream = await openTransferStream(
+        this.openDataStream,
+        this.hostId,
+        {
+          op: 'hash-file',
+          path: this.params.path,
+          ...(this.params.projectPath ? { projectPath: this.params.projectPath } : {}),
+        },
+        options.signal,
+        attempt.open,
+      )
+    } catch (error) {
+      // A host up to 0.2.0 cannot say; each piece came from a file of the same size and time.
+      if (portErrorCode(error) === 'invalid_params') return sha256
+      throw error
+    }
+    const letGo = endWithAttempt(stream, attempt)
+    try {
+      attempt.opened(() => ({ moved: 0, left: 0, movable: false }))
+      const result = await readFirstFrameAndRemainder(
+        stream,
+        parseHashFileResult,
+        async () => {},
+        () => {},
+        () => {},
+      )
+      await stream.end().catch(() => {})
+      const { sizeBytes, mtimeMs } = this.source!
+      if (result.sizeBytes !== sizeBytes || result.mtimeMs !== mtimeMs) {
+        throw new SourceChanged('The file changed on the host')
+      }
+      if (result.sha256 !== sha256) {
+        throw new TransferFailure('corrupt', 'The download does not match the file on the host')
+      }
+      return sha256
+    } catch (error) {
+      cancelAfter(stream, error)
+      throw error
+    } finally {
+      letGo()
+    }
+  }
+
+  private async reset(): Promise<void> {
+    await this.handle?.close().catch(() => {})
+    this.handle = null
+    this.hasher = createHash('sha256')
+    this.written = 0
+    this.source = null
+    this.pieces = 0
+  }
+}
+
+function parseHashFileResult(raw: unknown): HashFileResult {
+  if (!isPlainObject(raw) || raw.ok !== true || typeof raw.sha256 !== 'string') {
+    throw new Error('Malformed checksum answer')
+  }
+  return raw as unknown as HashFileResult
+}
+
 /** Pulls any remote file over Data Lane directly into `destPath` on local disk. */
 export async function pullRemoteFileToPath(
   openDataStream: FileTransferOpenStreamFn,
   hostId: string,
   params: { path: string; projectPath?: string; destPath: string },
-  options?: { signal?: AbortSignal; onProgress?: (progress: PullTransferProgress) => void },
+  options?: Parameters<FileDownload['run']>[0],
 ): Promise<{ filename: string; bytesWritten: number; sha256: string }> {
-  const signal = options?.signal
-  const stream = await openTransferStream(
-    openDataStream,
-    hostId,
-    {
-      op: 'pull-file',
-      path: params.path,
-      ...(params.projectPath ? { projectPath: params.projectPath } : {}),
-    },
-    signal,
-  )
-  const onAbortSignal = (): void => {
-    if (!stream.closed) {
-      void stream.cancel({ code: 'unavailable', message: 'Cancelled by user' })
-    }
-  }
-  signal?.addEventListener('abort', onAbortSignal, { once: true })
-
-  const partPath = `${params.destPath}.kettu-dl-${randomUUID()}.part`
-  let handle: FileHandle | null = null
-  let renamed = false
+  const download = new FileDownload(openDataStream, hostId, params)
   try {
-    throwIfAborted(signal)
-    await mkdir(path.dirname(params.destPath), { recursive: true })
-    throwIfAborted(signal)
-    handle = await open(partPath, 'w', 0o644)
-    throwIfAborted(signal)
-
-    const hasher = createHash('sha256')
-    let bytesWritten = 0
-    let expectedLength: number | null = null
-    let doneResolve!: () => void
-    let doneReject!: (err: Error) => void
-    const finished = new Promise<void>((res, rej) => {
-      doneResolve = res
-      doneReject = rej
-    })
-    finished.catch(() => {})
-
-    const ack = await readFirstFrameAndRemainder(
-      stream,
-      (rawHeader) => {
-        const parsed = parsePullFileAck(rawHeader)
-        expectedLength = parsed.length
-        return parsed
-      },
-      async (chunk) => {
-        throwIfAborted(signal)
-        if (expectedLength !== null && bytesWritten + chunk.byteLength > expectedLength) {
-          throw new Error(`Remote file download exceeded declared length (${expectedLength} bytes)`)
-        }
-        await handle!.write(chunk)
-        hasher.update(chunk)
-        bytesWritten += chunk.byteLength
-        options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes: expectedLength })
-      },
-      () => doneResolve(),
-      (err) => doneReject(err),
-    )
-    options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes: ack.length })
-    await finished
-    throwIfAborted(signal)
-    if (bytesWritten !== ack.length) {
-      throw new Error(
-        `Incomplete remote file download: received ${bytesWritten} of ${ack.length} bytes`,
-      )
-    }
-    // Half-close local sending direction so both endpoints release the logical stream slot.
-    await stream.end()
-    throwIfAborted(signal)
-    await handle.close()
-    handle = null
-    throwIfAborted(signal)
-    await rename(partPath, params.destPath)
-    renamed = true
-    return { filename: ack.filename, bytesWritten, sha256: hasher.digest('hex') }
-  } catch (err) {
-    if (!stream.closed) {
-      void stream.cancel({
-        code: 'unavailable',
-        message: err instanceof Error ? err.message : 'Transfer failed',
-      })
-    }
-    await handle?.close().catch(() => {})
-    handle = null
-    if (!renamed) {
-      await rm(partPath, { force: true }).catch(() => {})
-    }
-    throw err
-  } finally {
-    signal?.removeEventListener('abort', onAbortSignal)
+    return await download.run(options)
+  } catch (error) {
+    await download.discard()
+    throw error
   }
 }
 
@@ -819,247 +1295,322 @@ export async function pullRemoteArchiveToPath(
   openDataStream: FileTransferOpenStreamFn,
   hostId: string,
   params: { paths: string[]; projectPath?: string; archiveName?: string; destPath: string },
-  options?: { signal?: AbortSignal; onProgress?: (progress: PullTransferProgress) => void },
+  options: TransferRunOptions & { onProgress?: (progress: PullTransferProgress) => void } = {},
 ): Promise<{ archiveName: string; entryCount: number; bytesWritten: number }> {
-  const signal = options?.signal
-  const stream = await openTransferStream(
-    openDataStream,
-    hostId,
-    {
-      op: 'pull-archive',
-      format: 'zip',
-      paths: params.paths,
-      ...(params.projectPath ? { projectPath: params.projectPath } : {}),
-      ...(params.archiveName ? { archiveName: params.archiveName } : {}),
+  let starts = 0
+  let received = 0
+  return runTransfer(async (attempt) => {
+    // The host makes the archive as it sends it, so another connection begins another archive.
+    if (++starts > MAX_STARTS_OVER + 1) {
+      throw new TransferFailure('connection_lost', 'The connection was lost too often')
+    }
+    received = 0
+    const { signal } = attempt
+    const stream = await openTransferStream(
+      openDataStream,
+      hostId,
+      {
+        op: 'pull-archive',
+        format: 'zip',
+        paths: params.paths,
+        ...(params.projectPath ? { projectPath: params.projectPath } : {}),
+        ...(params.archiveName ? { archiveName: params.archiveName } : {}),
+      },
+      options.signal,
+      attempt.open,
+    )
+    const letGo = endWithAttempt(stream, attempt)
+    attempt.opened(() => ({
+      moved: received,
+      left: null,
+      movable: starts === 1 && received < ARCHIVE_MOVABLE_BYTES,
+    }))
+
+    const partPath = `${params.destPath}.kettu-dl-${randomUUID()}.part`
+    let handle: FileHandle | null = null
+    let renamed = false
+    try {
+      throwIfAborted(signal)
+      await mkdir(path.dirname(params.destPath), { recursive: true })
+      throwIfAborted(signal)
+      handle = await open(partPath, 'w', 0o644)
+      throwIfAborted(signal)
+
+      let doneResolve!: () => void
+      let doneReject!: (err: Error) => void
+      const finished = new Promise<void>((res, rej) => {
+        doneResolve = res
+        doneReject = rej
+      })
+      finished.catch(() => {})
+
+      const ack = await readFirstFrameAndRemainder(
+        stream,
+        (rawHeader) => {
+          if (!isPlainObject(rawHeader) || rawHeader.ok !== true) {
+            throw new Error(
+              isPlainObject(rawHeader) && typeof rawHeader.message === 'string'
+                ? rawHeader.message
+                : 'Remote archive pull rejected',
+            )
+          }
+          attempt.started()
+          return rawHeader as unknown as PullArchiveAck
+        },
+        async (chunk) => {
+          throwIfAborted(signal)
+          await handle!.write(chunk)
+          received += chunk.byteLength
+          options.onProgress?.({ bytesReceived: received, totalBytes: null })
+        },
+        () => doneResolve(),
+        (err) => doneReject(err),
+      )
+      await finished
+      throwIfAborted(signal)
+      // Half-close local sending direction so both endpoints release the logical stream slot.
+      await stream.end()
+      throwIfAborted(signal)
+      await handle.close()
+      handle = null
+      throwIfAborted(signal)
+      await rename(partPath, params.destPath)
+      renamed = true
+      return { archiveName: ack.archiveName, entryCount: ack.entryCount, bytesWritten: received }
+    } catch (error) {
+      cancelAfter(stream, error)
+      throw error
+    } finally {
+      letGo()
+      await handle?.close().catch(() => {})
+      if (!renamed) await rm(partPath, { force: true }).catch(() => {})
+    }
+  }, options)
+}
+
+/** Every NDJSON frame the host sends on a stream, one at a time. */
+class HostFrames {
+  private readonly frames: unknown[] = []
+  private error: Error | null = null
+  private wake: (() => void) | null = null
+  private text = ''
+
+  constructor(stream: MuxStream) {
+    const decoder = new TextDecoder()
+    stream.onData((chunk) => {
+      this.text += decoder.decode(chunk, { stream: true })
+      stream.consume(chunk.byteLength)
+      for (let nl = this.text.indexOf('\n'); nl >= 0; nl = this.text.indexOf('\n')) {
+        const line = this.text.slice(0, nl).trim()
+        this.text = this.text.slice(nl + 1)
+        if (!line) continue
+        try {
+          this.frames.push(JSON.parse(line))
+        } catch (error) {
+          this.error = error instanceof Error ? error : new Error('Malformed server frame')
+        }
+      }
+      this.wake?.()
+    })
+    stream.onClose((error) => {
+      this.error ??= new PortRequestError(
+        error ?? { code: 'unavailable', message: 'Upload cancelled' },
+      )
+      this.wake?.()
+    })
+  }
+
+  async next(): Promise<unknown> {
+    while (this.frames.length === 0) {
+      if (this.error) throw this.error
+      await new Promise<void>((resolve) => (this.wake = resolve))
+      this.wake = null
+    }
+    return this.frames.shift()
+  }
+}
+
+/** An upload of a local file; `run` after a failure goes on from what the host kept of it. */
+export class FileUpload {
+  private transferId = randomUUID()
+  private sha256 = ''
+  /** The file as it was when its checksum was taken. */
+  private source: { size: number; mtimeMs: number } | null = null
+  /** Whether the host said it keeps what it has when the connection is lost. */
+  private resumable = false
+  private startsOver = 0
+
+  constructor(
+    private readonly openDataStream: FileTransferOpenStreamFn,
+    private readonly hostId: string,
+    private readonly params: {
+      localPath: string
+      filename?: string
+      targetDir?: string
+      projectPath?: string
+      overwrite?: 'rename' | 'replace'
     },
-    signal,
-  )
-  const onAbortSignal = (): void => {
-    if (!stream.closed) {
-      void stream.cancel({ code: 'unavailable', message: 'Cancelled by user' })
+  ) {}
+
+  run(
+    options: TransferRunOptions & {
+      onProgress?: (progress: { bytesSent: number; totalBytes: number }) => void
+    } = {},
+  ): Promise<PushFileDone> {
+    this.startsOver = 0
+    return runTransfer(async (attempt) => {
+      for (;;) {
+        try {
+          return await this.push(attempt, options)
+        } catch (error) {
+          if (!(error instanceof SourceChanged)) throw error
+          if (++this.startsOver > MAX_STARTS_OVER) {
+            throw new TransferFailure('changed', error.message, { cause: error })
+          }
+          this.source = null
+        }
+      }
+    }, options)
+  }
+
+  /** Takes the checksum of the file, unless it is the one this upload began with. */
+  private async prepare(signal: AbortSignal | undefined): Promise<number> {
+    const info = await stat(this.params.localPath)
+    if (!info.isFile()) throw new Error('Only regular files can be pushed')
+    if (this.source?.size !== info.size || this.source.mtimeMs !== info.mtimeMs) {
+      this.sha256 = await hashFile(this.params.localPath, () => throwIfAborted(signal))
+      this.source = { size: info.size, mtimeMs: info.mtimeMs }
+      this.resumable = false
+    }
+    // A host that keeps nothing may still be removing the last part under the old name.
+    if (!this.resumable) this.transferId = randomUUID()
+    return info.size
+  }
+
+  /** Whether the local file is still the one whose checksum the host has. */
+  private async unchanged(): Promise<boolean> {
+    const info = await stat(this.params.localPath)
+    return info.size === this.source?.size && info.mtimeMs === this.source.mtimeMs
+  }
+
+  private async push(
+    attempt: TransferAttempt,
+    options: Parameters<FileUpload['run']>[0] & object,
+  ): Promise<PushFileDone> {
+    const { params } = this
+    throwIfAborted(options.signal)
+    const size = await this.prepare(options.signal)
+    const stream = await openTransferStream(
+      this.openDataStream,
+      this.hostId,
+      {
+        op: 'push-file',
+        transferId: this.transferId,
+        filename: params.filename ?? path.basename(params.localPath),
+        sizeBytes: size,
+        sha256: this.sha256,
+        resume: true,
+        ...(params.targetDir ? { targetDir: params.targetDir } : {}),
+        ...(params.projectPath ? { projectPath: params.projectPath } : {}),
+        ...(params.overwrite ? { overwrite: params.overwrite } : {}),
+      },
+      options.signal,
+      attempt.open,
+    )
+    const letGo = endWithAttempt(stream, attempt)
+    const { signal } = attempt
+    const frames = new HostFrames(stream)
+    // What the host has taken, rather than what waits in this computer's buffers.
+    const credit = stream.sendCredit
+    let sent = 0
+    let offset = 0
+    let allSent = false
+    attempt.opened(() => {
+      const moved = Math.max(0, sent - Math.max(0, credit - stream.sendCredit))
+      return { moved, left: size - offset - moved, movable: this.resumable }
+    })
+    try {
+      throwIfAborted(signal)
+      const ack = await frames.next()
+      if (!isPlainObject(ack) || ack.ok !== true) {
+        throw new Error(
+          isPlainObject(ack) && typeof ack.message === 'string' ? ack.message : 'Upload rejected',
+        )
+      }
+      this.resumable = ack.resumable === true
+      const kept = ack.resumeOffset
+      offset =
+        this.resumable && typeof kept === 'number' && Number.isSafeInteger(kept) && kept > 0
+          ? Math.min(kept, size)
+          : 0
+      attempt.started()
+      options.onProgress?.({ bytesSent: offset, totalBytes: size })
+
+      const file = await open(params.localPath, 'r')
+      try {
+        const chunkBuf = Buffer.allocUnsafe(CHUNK_BYTES)
+        while (offset + sent < size) {
+          throwIfAborted(signal)
+          const want = Math.min(CHUNK_BYTES, size - offset - sent)
+          const { bytesRead } = await file.read(chunkBuf, 0, want, offset + sent)
+          if (bytesRead === 0) throw new SourceChanged('The file got shorter while it was sent')
+          await sendChunk(stream, Uint8Array.from(chunkBuf.subarray(0, bytesRead)), signal)
+          sent += bytesRead
+          options.onProgress?.({ bytesSent: offset + sent, totalBytes: size })
+        }
+      } finally {
+        await file.close()
+      }
+      throwIfAborted(signal)
+      allSent = true
+      await stream.end()
+
+      const done = await frames.next()
+      if (isPlainObject(done) && done.done === true) return done as unknown as PushFileDone
+      const message =
+        isPlainObject(done) && typeof done.message === 'string' ? done.message : 'Upload failed'
+      const code = isPlainObject(done) ? done.error : null
+      if (code === 'size_mismatch' || code === 'checksum_mismatch') {
+        if (!(await this.unchanged())) throw new SourceChanged('The file changed while it was sent')
+        throw new TransferFailure('corrupt', message)
+      }
+      throw new TransferFailure(code === 'disk_full' ? 'disk_full' : 'failed', message)
+    } catch (error) {
+      cancelAfter(stream, error)
+      // Sent again, a file this host may have saved already would be there twice.
+      if (allSent && !this.resumable && !signal.aborted && !(error instanceof TransferFailure)) {
+        throw new TransferFailure(
+          'connection_lost',
+          error instanceof Error ? error.message : 'Upload failed',
+          { cause: error },
+        )
+      }
+      throw error
+    } finally {
+      letGo()
     }
   }
-  signal?.addEventListener('abort', onAbortSignal, { once: true })
+}
 
-  const partPath = `${params.destPath}.kettu-dl-${randomUUID()}.part`
-  let handle: FileHandle | null = null
-  let renamed = false
+/** Writes to a stream whose connection may go, which then reads as one lost. */
+async function sendChunk(stream: MuxStream, data: Uint8Array, signal: AbortSignal): Promise<void> {
   try {
-    throwIfAborted(signal)
-    await mkdir(path.dirname(params.destPath), { recursive: true })
-    throwIfAborted(signal)
-    handle = await open(partPath, 'w', 0o644)
-    throwIfAborted(signal)
-
-    let bytesWritten = 0
-    let doneResolve!: () => void
-    let doneReject!: (err: Error) => void
-    const finished = new Promise<void>((res, rej) => {
-      doneResolve = res
-      doneReject = rej
+    await stream.write(data, { signal })
+  } catch (error) {
+    if (signal.aborted || error instanceof PortRequestError) throw error
+    throw new PortRequestError({
+      code: 'unavailable',
+      message: error instanceof Error ? error.message : 'The connection was lost',
     })
-    finished.catch(() => {})
-
-    const ack = await readFirstFrameAndRemainder(
-      stream,
-      (rawHeader) => {
-        if (!isPlainObject(rawHeader) || rawHeader.ok !== true) {
-          throw new Error(
-            isPlainObject(rawHeader) && typeof rawHeader.message === 'string'
-              ? rawHeader.message
-              : 'Remote archive pull rejected',
-          )
-        }
-        return rawHeader as unknown as PullArchiveAck
-      },
-      async (chunk) => {
-        throwIfAborted(signal)
-        await handle!.write(chunk)
-        bytesWritten += chunk.byteLength
-        options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes: null })
-      },
-      () => doneResolve(),
-      (err) => doneReject(err),
-    )
-    await finished
-    throwIfAborted(signal)
-    // Half-close local sending direction so both endpoints release the logical stream slot.
-    await stream.end()
-    throwIfAborted(signal)
-    await handle.close()
-    handle = null
-    throwIfAborted(signal)
-    await rename(partPath, params.destPath)
-    renamed = true
-    return { archiveName: ack.archiveName, entryCount: ack.entryCount, bytesWritten }
-  } catch (err) {
-    if (!stream.closed) {
-      void stream.cancel({
-        code: 'unavailable',
-        message: err instanceof Error ? err.message : 'Transfer failed',
-      })
-    }
-    await handle?.close().catch(() => {})
-    handle = null
-    if (!renamed) {
-      await rm(partPath, { force: true }).catch(() => {})
-    }
-    throw err
-  } finally {
-    signal?.removeEventListener('abort', onAbortSignal)
   }
 }
 
 /** Pushes any local file directly to a remote host's targetDir (or default inbox) over Data Lane. */
-export async function pushLocalFileToRemote(
+export function pushLocalFileToRemote(
   openDataStream: FileTransferOpenStreamFn,
   hostId: string,
-  params: {
-    localPath: string
-    filename?: string
-    targetDir?: string
-    projectPath?: string
-    overwrite?: 'rename' | 'replace'
-  },
-  options?: {
-    signal?: AbortSignal
-    onProgress?: (progress: { bytesSent: number; totalBytes: number }) => void
-  },
+  params: ConstructorParameters<typeof FileUpload>[2],
+  options?: Parameters<FileUpload['run']>[0],
 ): Promise<PushFileDone> {
-  const signal = options?.signal
-  throwIfAborted(signal)
-  const info = await stat(params.localPath)
-  if (!info.isFile()) throw new Error('Only regular files can be pushed')
-  throwIfAborted(signal)
-
-  // Compute SHA-256 first for end-to-end integrity.
-  const hasher = createHash('sha256')
-  const hashHandle = await open(params.localPath, 'r')
-  try {
-    const buf = Buffer.allocUnsafe(CHUNK_BYTES)
-    for (;;) {
-      throwIfAborted(signal)
-      const { bytesRead } = await hashHandle.read(buf, 0, buf.length, null)
-      if (bytesRead === 0) break
-      hasher.update(buf.subarray(0, bytesRead))
-    }
-  } finally {
-    await hashHandle.close()
-  }
-  const sha256 = hasher.digest('hex')
-  const filename = params.filename ?? path.basename(params.localPath)
-
-  const stream = await openTransferStream(
-    openDataStream,
-    hostId,
-    {
-      op: 'push-file',
-      transferId: randomUUID(),
-      filename,
-      sizeBytes: info.size,
-      sha256,
-      ...(params.targetDir ? { targetDir: params.targetDir } : {}),
-      ...(params.projectPath ? { projectPath: params.projectPath } : {}),
-      ...(params.overwrite ? { overwrite: params.overwrite } : {}),
-    },
-    signal,
-  )
-  const onAbortSignal = (): void => {
-    if (!stream.closed) {
-      void stream.cancel({ code: 'unavailable', message: 'Cancelled by user' })
-    }
-  }
-  signal?.addEventListener('abort', onAbortSignal, { once: true })
-
-  const frames: unknown[] = []
-  let frameWaiter: (() => void) | null = null
-  let streamError: Error | null = null
-  let buf = ''
-  stream.onData((chunk) => {
-    buf += textDecoder.decode(chunk, { stream: true })
-    stream.consume(chunk.byteLength)
-    for (;;) {
-      const nl = buf.indexOf('\n')
-      if (nl < 0) break
-      const line = buf.slice(0, nl).trim()
-      buf = buf.slice(nl + 1)
-      if (line) {
-        try {
-          frames.push(JSON.parse(line))
-        } catch (err) {
-          streamError = err instanceof Error ? err : new Error('Malformed server frame')
-        }
-        frameWaiter?.()
-      }
-    }
-  })
-  stream.onClose((error) => {
-    if (error || frames.length === 0) {
-      streamError = new PortRequestError(
-        error ?? { code: 'unavailable', message: 'Upload cancelled' },
-      )
-      frameWaiter?.()
-    }
-  })
-
-  const nextFrame = async (): Promise<unknown> => {
-    while (frames.length === 0) {
-      if (streamError) throw streamError
-      throwIfAborted(signal)
-      await new Promise<void>((res) => {
-        frameWaiter = () => {
-          frameWaiter = null
-          res()
-        }
-      })
-    }
-    return frames.shift()
-  }
-
-  try {
-    throwIfAborted(signal)
-    const ack = await nextFrame()
-    if (!isPlainObject(ack) || ack.ok !== true) {
-      throw new Error(
-        isPlainObject(ack) && typeof ack.message === 'string' ? ack.message : 'Upload rejected',
-      )
-    }
-    const readHandle = await open(params.localPath, 'r')
-    let bytesSent = 0
-    try {
-      const chunkBuf = Buffer.allocUnsafe(CHUNK_BYTES)
-      for (;;) {
-        throwIfAborted(signal)
-        const { bytesRead } = await readHandle.read(chunkBuf, 0, chunkBuf.length, null)
-        if (bytesRead === 0) break
-        const slice = new Uint8Array(bytesRead)
-        slice.set(chunkBuf.subarray(0, bytesRead))
-        await stream.write(slice, signal ? { signal } : undefined)
-        bytesSent += bytesRead
-        options?.onProgress?.({ bytesSent, totalBytes: info.size })
-      }
-    } finally {
-      await readHandle.close()
-    }
-    throwIfAborted(signal)
-    await stream.end()
-
-    const done = await nextFrame()
-    if (!isPlainObject(done) || done.done !== true) {
-      throw new Error(
-        isPlainObject(done) && typeof done.message === 'string' ? done.message : 'Upload failed',
-      )
-    }
-    return done as unknown as PushFileDone
-  } catch (err) {
-    if (!stream.closed) {
-      void stream.cancel({
-        code: 'unavailable',
-        message: err instanceof Error ? err.message : 'Upload failed',
-      })
-    }
-    throw err
-  } finally {
-    signal?.removeEventListener('abort', onAbortSignal)
-  }
+  return new FileUpload(openDataStream, hostId, params).run(options)
 }

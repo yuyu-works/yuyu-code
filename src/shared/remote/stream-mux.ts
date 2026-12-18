@@ -16,6 +16,7 @@ import {
   isValidLaneWindow,
   parseDataLaneMessage,
   parseLaneTarget,
+  type CoreLaneService,
   type DataLaneControlMessage,
   type InvalidDataLaneMessageInfo,
   type LaneAck,
@@ -718,6 +719,15 @@ export class StreamMux {
   /** 当前活跃逻辑流数量（含已打开及正在等待 `lane.ack` / 入站审批的流）。 */
   get activeCount(): number {
     return this.streams.size + this.pendingOpens.size + this.incomingPending.size
+  }
+
+  /** Whether every stream open or opening here belongs to `service`, and there is one. */
+  carriesOnly(service: CoreLaneService): boolean {
+    const open = [...this.streams.values(), ...this.pendingOpens.values()]
+    return (
+      open.length > 0 &&
+      open.every(({ target }) => target.kind === 'core' && target.service === service)
+    )
   }
 
   /** 是否已关闭。 */

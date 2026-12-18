@@ -21,6 +21,8 @@ import {
   KEEPALIVE_VERSION,
   Keepalive,
   keepaliveMessage,
+  TRANSFER_BEAT_MS,
+  TRANSFER_PATIENCE_MS,
   type KeepaliveTimings,
   type Ping,
   type Pong,
@@ -67,6 +69,20 @@ export function resolveDataLaneRelayPolicy(options?: {
   if (options?.relayPolicy) return options.relayPolicy
   if (options?.disallowMainRelay === true || options?.allowMainRelay === false) return 'no-main'
   return 'any'
+}
+
+/** Pings every few seconds while `mux` carries only file transfers; returns what stops it. */
+function beatTransfers(mux: StreamMux, ping: () => void): () => void {
+  const timer = setInterval(() => {
+    if (mux.carriesOnly('file-transfer')) ping()
+  }, TRANSFER_BEAT_MS)
+  timer.unref?.()
+  return () => clearInterval(timer)
+}
+
+/** How much longer than usual a lane waits for an answer. */
+function lanePatience(mux: StreamMux): number {
+  return mux.carriesOnly('file-transfer') ? TRANSFER_PATIENCE_MS : 0
 }
 
 /** Picks the stricter of two relay policies (`no-official` > `no-community` > `no-main` > `any`). */
@@ -276,6 +292,7 @@ export class HostDataLane {
   private readonly idleMs: number
   private readonly onEnded: () => void
   private keepalive: Keepalive | null = null
+  private stopBeat: (() => void) | null = null
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private closing: Promise<void> | null = null
   private closed = false
@@ -329,11 +346,13 @@ export class HostDataLane {
       this.keepalive = new Keepalive({
         ...(options.keepalive ?? HOST_KEEPALIVE),
         ping: () => this.sendKeepalive({ type: 'ping' } satisfies Ping),
+        patienceMs: () => lanePatience(this.mux),
         silent: () => {
           this.log('info', `Data lane for device ${this.device.id} stopped answering`)
           this.end()
         },
       })
+      this.stopBeat = beatTransfers(this.mux, () => this.sendKeepalive({ type: 'ping' }))
     }
 
     // 初始零活跃流时立即开始空闲计时，避免客户端建连后闲置占用中继槽位。
@@ -390,6 +409,7 @@ export class HostDataLane {
     this.clearIdleTimer()
     this.keepalive?.stop()
     this.keepalive = null
+    this.stopBeat?.()
     this.mux.close({ code: 'unavailable', message: 'Host data lane closed' })
     this.transport.close()
     this.onEnded()
@@ -479,6 +499,7 @@ export class ClientDataLane {
   private readonly idleMs: number
   private readonly onEnded: () => void
   private keepalive: Keepalive | null = null
+  private stopBeat: (() => void) | null = null
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private _draining = false
   private _closed = false
@@ -530,16 +551,19 @@ export class ClientDataLane {
     })
 
     if (options.welcome.protocol >= KEEPALIVE_VERSION) {
+      const ping = (): void => {
+        this.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
+      }
       this.keepalive = new Keepalive({
         ...(options.keepalive ?? DEVICE_KEEPALIVE),
-        ping: () => {
-          this.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
-        },
+        ping,
+        patienceMs: () => lanePatience(this.mux),
         silent: () => {
           this.log('warn', `Data lane to host ${this.hostId} stopped answering`)
           this.close()
         },
       })
+      this.stopBeat = beatTransfers(this.mux, ping)
     }
 
     this.channel.onMessage((value) => this.receiveJson(value))
@@ -652,6 +676,7 @@ export class ClientDataLane {
     this.clearIdleTimer()
     this.keepalive?.stop()
     this.keepalive = null
+    this.stopBeat?.()
     this.mux.close({
       code:
         this._closingReason === 'removed' || this._closingReason === 'other_account'
@@ -679,6 +704,13 @@ export interface OpenDataStreamOptions {
   disallowMainRelay?: boolean
   /** When true, bypasses client P2P failure backoff for explicit user reconnect actions. */
   bypassP2pBackoff?: boolean
+  /**
+   * Keeps off the host's direct addresses. The connection is this stream's and others' that ask
+   * the same: what other streams use stays as it is.
+   */
+  relayOnly?: boolean
+  /** Told the connection the stream is to open on, once there is one. */
+  onLane?(lane: ClientDataLane): void
 }
 
 export interface DialDataLaneOptions {
@@ -688,6 +720,8 @@ export interface DialDataLaneOptions {
   allowMainRelay?: boolean
   /** When true, bypasses client P2P failure backoff for explicit user reconnect actions. */
   bypassP2pBackoff?: boolean
+  /** Keeps off the host's direct addresses. */
+  relayOnly?: boolean
 }
 
 /** 底层数据面拨号结果，由 `HostClient` 完成直连/SSH/P2P/中继选路及握手后交付给连接池。 */
@@ -741,6 +775,8 @@ interface PendingDial {
  */
 export class ClientDataLanePool {
   private readonly activeLanes = new Map<string, ClientDataLane>()
+  /** Relayed connections beside a host's active one, for streams that keep off direct addresses. */
+  private readonly relayedLanes = new Map<string, ClientDataLane>()
   private readonly drainingLanes = new Map<string, Set<ClientDataLane>>()
   private readonly pendingDials = new Map<string, PendingDial>()
   private closed = false
@@ -753,14 +789,31 @@ export class ClientDataLanePool {
     return lane && !lane.closed && !lane.draining ? lane : null
   }
 
+  /** A host's connection through a relay that takes new streams, if there is one. */
+  getRelayedLane(hostId: string): ClientDataLane | null {
+    const active = this.getActiveLane(hostId)
+    if (active && 'relay' in active.via) return active
+    const lane = this.relayedLanes.get(hostId) ?? null
+    return lane && !lane.closed && !lane.draining ? lane : null
+  }
+
+  /** Has a connection through a relay ready for streams opened with `relayOnly`. */
+  async readyRelay(hostId: string, options: OpenDataStreamOptions = {}): Promise<void> {
+    await this.acquireLane(hostId, options.signal, {
+      relayPolicy: resolveDataLaneRelayPolicy(options),
+      relayOnly: true,
+    })
+  }
+
   /** 返回某主机（或所有主机）当前仍存活的数据面连接总数（含排空收尾中的连接）。 */
   laneCount(hostId?: string): number {
     if (hostId !== undefined) {
       const active = this.activeLanes.has(hostId) ? 1 : 0
+      const relayed = this.relayedLanes.has(hostId) ? 1 : 0
       const draining = this.drainingLanes.get(hostId)?.size ?? 0
-      return active + draining
+      return active + relayed + draining
     }
-    let total = this.activeLanes.size
+    let total = this.activeLanes.size + this.relayedLanes.size
     for (const set of this.drainingLanes.values()) total += set.size
     return total
   }
@@ -783,8 +836,10 @@ export class ClientDataLanePool {
     }
 
     const relayPolicy = resolveDataLaneRelayPolicy(options)
-    const reused = this.getActiveLane(hostId)
+    const relayOnly = options.relayOnly === true
+    const reused = relayOnly ? this.getRelayedLane(hostId) : this.getActiveLane(hostId)
     if (reused && laneSatisfiesRelayPolicy(reused, relayPolicy)) {
+      options.onLane?.(reused)
       try {
         const stream = await reused.openStream(target, meta, options)
         return { stream, lane: reused }
@@ -798,7 +853,9 @@ export class ClientDataLanePool {
       relayPolicy,
       allowMainRelay: relayPolicy === 'any',
       ...(options.bypassP2pBackoff ? { bypassP2pBackoff: true } : {}),
+      ...(relayOnly ? { relayOnly } : {}),
     })
+    options.onLane?.(lane)
     const stream = await lane.openStream(target, meta, options)
     return { stream, lane }
   }
@@ -829,6 +886,11 @@ export class ClientDataLanePool {
       this.activeLanes.delete(hostId)
       active.close()
     }
+    const relayed = this.relayedLanes.get(hostId)
+    if (relayed) {
+      this.relayedLanes.delete(hostId)
+      relayed.close()
+    }
     const draining = this.drainingLanes.get(hostId)
     if (draining) {
       this.drainingLanes.delete(hostId)
@@ -843,6 +905,7 @@ export class ClientDataLanePool {
     const hostIds = new Set<string>([
       ...[...this.pendingDials.values()].map((pending) => pending.hostId),
       ...this.activeLanes.keys(),
+      ...this.relayedLanes.keys(),
       ...this.drainingLanes.keys(),
     ])
     for (const hostId of hostIds) this.closeHost(hostId)
@@ -854,10 +917,15 @@ export class ClientDataLanePool {
     dialOptions: DialDataLaneOptions = {},
   ): Promise<ClientDataLane> {
     const relayPolicy = resolveDataLaneRelayPolicy(dialOptions)
-    const existing = this.getActiveLane(hostId)
+    const relayOnly = dialOptions.relayOnly === true
+    const existing = relayOnly ? this.getRelayedLane(hostId) : this.getActiveLane(hostId)
     if (existing && laneSatisfiesRelayPolicy(existing, relayPolicy)) return existing
 
-    const dialKey = relayPolicy === 'any' ? hostId : `${hostId}\0${relayPolicy}`
+    const dialKey = [
+      hostId,
+      ...(relayPolicy === 'any' ? [] : [relayPolicy]),
+      ...(relayOnly ? ['relay'] : []),
+    ].join('\0')
     let pending = this.pendingDials.get(dialKey)
     if (!pending) {
       const controller = new AbortController()
@@ -865,6 +933,7 @@ export class ClientDataLanePool {
         relayPolicy,
         allowMainRelay: relayPolicy === 'any',
         ...(dialOptions.bypassP2pBackoff ? { bypassP2pBackoff: true } : {}),
+        ...(relayOnly ? { relayOnly } : {}),
       }).finally(() => {
         if (this.pendingDials.get(dialKey)?.controller === controller) {
           this.pendingDials.delete(dialKey)
@@ -941,6 +1010,7 @@ export class ClientDataLanePool {
         if (this.activeLanes.get(hostId) === lane) {
           this.activeLanes.delete(hostId)
         }
+        if (this.relayedLanes.get(hostId) === lane) this.relayedLanes.delete(hostId)
         const set = this.drainingLanes.get(hostId)
         if (set) {
           set.delete(lane)
@@ -952,6 +1022,11 @@ export class ClientDataLanePool {
     if (dialed.alreadyDrained) {
       // 握手刚完成中继就已发出 drain：放进排空集合允许首条流正常收尾，同时不再接纳后续新流。
       this.moveToDraining(hostId, lane, false)
+    } else if (dialOptions.relayOnly) {
+      const previous = this.relayedLanes.get(hostId)
+      if (previous) this.moveToDraining(hostId, previous, true)
+      this.relayedLanes.set(hostId, lane)
+      unsubscribeDrain = dialed.onDrained(() => this.moveToDraining(hostId, lane, true))
     } else {
       const previous = this.activeLanes.get(hostId)
       if (previous && previous !== lane) {
@@ -982,6 +1057,7 @@ export class ClientDataLanePool {
     if (this.activeLanes.get(hostId) === lane) {
       this.activeLanes.delete(hostId)
     }
+    if (this.relayedLanes.get(hostId) === lane) this.relayedLanes.delete(hostId)
     let set = this.drainingLanes.get(hostId)
     if (!set) {
       set = new Set()
