@@ -313,22 +313,21 @@ class YuyuAccount(
 
     /** 登出当前账号：立即原子清空本地登录态并递增 generation，避免与并发刷新竞态导致登出失效；旧令牌与在途新令牌均异步吊销。 */
     suspend fun signOut() {
-        val tokenToRevoke = mutex.withLock {
-            if (_status.value is AccountStatus.SigningIn) {
-                generation += 1L
-                setStatusLocked(AccountStatus.PlainSignedOut)
-                return
-            }
-            val currentToken = stored?.refreshToken
+        val tokenToRevoke = withStoredLock {
             // 立即递增 generation 并清空本地登录态：
             // 若此时有在途 refresh，它返回后检测到 refreshGen != generation 会自动 revoke 刚换出的新令牌，绝不覆盖登出态。
             generation += 1L
+            if (_status.value is AccountStatus.SigningIn) {
+                setStatusLocked(AccountStatus.PlainSignedOut)
+                return@withStoredLock null
+            }
+            val currentToken = stored?.refreshToken
             stored = null
             access = null
             dirtyStored = false
             resetClientMetadataSyncLocked()
             setStatusLocked(AccountStatus.PlainSignedOut)
-            removeStoredLocked()
+            runCatching { store.remove() }
             currentToken
         }
         if (tokenToRevoke != null) {
@@ -863,27 +862,24 @@ class YuyuAccount(
     }
 
     /**
-     * Changes the account kept with the sign-in, and writes again what could not be written before.
-     * Like every write and removal of the sign-in, this happens under the lock. Outside it, an older
-     * copy could land on a newer refresh token, or bring back a sign-in that was signed out.
+     * Changes the kept sign-in and writes or removes it under one lock. Let go in between, an older
+     * copy could land on a newer refresh token, or bring back a sign-in that was signed out. All of
+     * it runs on the IO threads, so the lock never waits for the caller's thread, such as the UI's.
      */
-    private suspend fun updateAccount(expectedGen: Long, change: (SignedInAccount) -> SignedInAccount) {
-        withContext(NonCancellable) {
-            mutex.withLock {
-                val kept = stored
-                if (expectedGen != generation || kept == null) return@withLock
-                val updated = kept.copy(account = change(kept.account))
-                if (updated == kept && !dirtyStored) return@withLock
-                stored = updated
-                setStatusLocked(AccountStatus.SignedIn(updated.account))
-                dirtyStored = !writeStoredWithRetry(updated)
-            }
-        }
-    }
+    private suspend fun <T> withStoredLock(change: suspend () -> T): T =
+        withContext(NonCancellable + Dispatchers.IO) { mutex.withLock { change() } }
 
-    /** Takes the sign-in off the device, even when the caller goes away meanwhile. */
-    private suspend fun removeStoredLocked() {
-        withContext(NonCancellable + Dispatchers.IO) { runCatching { store.remove() } }
+    /** Changes the account kept with the sign-in, and writes again what could not be written before. */
+    private suspend fun updateAccount(expectedGen: Long, change: (SignedInAccount) -> SignedInAccount) {
+        withStoredLock {
+            val kept = stored
+            if (expectedGen != generation || kept == null) return@withStoredLock
+            val updated = kept.copy(account = change(kept.account))
+            if (updated == kept && !dirtyStored) return@withStoredLock
+            stored = updated
+            setStatusLocked(AccountStatus.SignedIn(updated.account))
+            dirtyStored = !writeStoredWithRetry(updated)
+        }
     }
 
     /** 在 IO 线程持久化账号刷新令牌，遇到底层密钥库瞬态抖动时短重试最多 3 次，返回是否成功落盘。 */
@@ -914,16 +910,16 @@ class YuyuAccount(
     /** 仅在错误对应当前 generation 时执行登出，防止旧请求迟到错误误踢刚登录的新账号。 */
     private suspend fun handleError(error: Throwable, expectedGen: Long) {
         val serviceErr = error as? AccountServiceException ?: return
-        mutex.withLock {
-            if (expectedGen != generation) return@withLock
+        withStoredLock<Unit> {
+            if (expectedGen != generation) return@withStoredLock
             val reason = when (serviceErr.code) {
                 "invalid_grant" -> SignedOutReason.fromServiceReason(serviceErr.reason)
                 "account_disabled" -> SignedOutReason.DISABLED
                 "invalid_token" -> SignedOutReason.INVALID
-                else -> return@withLock
+                else -> return@withStoredLock
             }
             forgetStateLocked(reason)
-            removeStoredLocked()
+            runCatching { store.remove() }
         }
     }
 
