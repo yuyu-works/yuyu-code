@@ -3,6 +3,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { parse } from 'yaml'
+import { PRODUCT_NAME, PRODUCT_NAME_ZH } from '@shared/yuyu/brand-text'
 import type { Logger } from '../log'
 import { createStorageCleanupService } from '../storage-cleanup'
 import { cleanupStaleUpdateCache, readPendingUpdateVersion } from '../update-cache'
@@ -29,11 +31,12 @@ function write(file: string, content: string): void {
 
 const log: Logger = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }
 
+function read(file: string): string {
+  return readFileSync(fileURLToPath(new URL(`../../../${file}`, import.meta.url)), 'utf8')
+}
+
 function artifactNames(config: string): string[] {
-  const file = fileURLToPath(new URL(`../../../${config}`, import.meta.url))
-  return [...readFileSync(file, 'utf8').matchAll(/^\s*artifactName:\s*(\S+)\s*$/gm)].map(
-    (match) => match[1]!,
-  )
+  return [...read(config).matchAll(/^\s*artifactName:\s*(\S+)\s*$/gm)].map((match) => match[1]!)
 }
 
 describe("our installers' names", () => {
@@ -98,5 +101,33 @@ describe("our installers' names", () => {
   it('let the Windows installer be looked for while it runs', () => {
     expect(isSafeWindowsExecutableName('Yuyu-Code-0.2.0-x64-setup.exe')).toBe(true)
     expect(isSafeWindowsExecutableName('Yuyu Code-0.2.0-x64-setup.exe')).toBe(false)
+  })
+})
+
+describe("the Mac app's name", () => {
+  const config = parse(read('electron-builder.yml')) as {
+    productName: string
+    mac: {
+      extendInfo: Record<string, unknown>
+      extraResources: { from: string; to: string }[]
+    }
+  }
+
+  it('stays the same on disk, where updates and installed copies look for it', () => {
+    expect(config.productName).toBe(PRODUCT_NAME)
+    expect(config.mac.extendInfo).not.toHaveProperty('CFBundleName')
+    expect(config.mac.extendInfo).not.toHaveProperty('CFBundleDisplayName')
+  })
+
+  it('is Chinese on a Chinese system, and found by that name on any', () => {
+    expect(config.mac.extendInfo).toMatchObject({
+      LSHasLocalizedDisplayName: true,
+      CFBundleAlternateNames: [PRODUCT_NAME_ZH],
+    })
+    const strings = config.mac.extraResources.filter(({ to }) => to.endsWith('/InfoPlist.strings'))
+    expect(strings.map(({ to }) => to.split('/')[0])).toEqual(['zh_CN.lproj', 'zh_TW.lproj'])
+    for (const { from } of strings) {
+      expect(read(from)).toContain(`CFBundleDisplayName = "${PRODUCT_NAME_ZH}";`)
+    }
   })
 })
