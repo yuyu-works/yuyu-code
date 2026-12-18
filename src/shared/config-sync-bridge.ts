@@ -276,6 +276,8 @@ export interface HostSyncSnapshot {
   memories?: HostSyncMemoryEntry[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`) synced under `settings`. */
   memoryProviders?: MemoryProvidersConfig
+  /** Set when `memoryProviders` is the default and nobody chose it here. */
+  memoryProvidersUnset?: true
   projectMetas?: HostSyncProjectMetaItem[]
   /** 插件自带的只读工作流 ID 列表，供主进程同步适配器排除插件工作流导出。 */
   pluginWorkflowIds?: string[]
@@ -359,8 +361,19 @@ export interface HostSyncApplyResult {
   outcomes?: HostSyncApplyOutcomes
 }
 
+/** The agent host holds changes it could not write, so sync gets none of its content. */
+export class HostSyncWriteError extends Error {
+  readonly code = 'write_failed'
+
+  constructor() {
+    super('The synced files could not be written')
+    this.name = 'HostSyncWriteError'
+  }
+}
+
 /** 主进程同步适配器依赖的 agent-host 同步桥接抽象接口。 */
 export interface HostConfigSyncBridge {
+  /** Rejects with a `HostSyncWriteError` when that is why there is no snapshot. */
   readSnapshot(): Promise<HostSyncSnapshot | null>
   applyChanges(request: HostSyncApplyRequest): Promise<HostSyncApplyResult | null>
 }
