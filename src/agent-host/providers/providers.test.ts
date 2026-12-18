@@ -2502,6 +2502,8 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
 
     reloaded.setSecretKeys({ [created.id]: keyNoBalance })
     expect(reloaded.get(created.id)?.balance).toBeNull()
+    // The cleared balance is saved in the background; let it land before the folder goes.
+    await reloaded.flush()
   })
 
   it('isolates in-flight /models refreshes by auth generation and drops stale commits (#6664)', async () => {
