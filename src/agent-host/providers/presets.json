@@ -1,6 +1,6 @@
 {
-  "sequence": 9,
-  "updatedAt": "2026-12-17T00:00:00Z",
+  "sequence": 10,
+  "updatedAt": "2026-12-18T00:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -168,27 +168,33 @@
       "dashboardUrl": "https://platform.deepseek.com/usage",
       "endpoints": {
         "anthropic": "https://api.deepseek.com/anthropic",
-        "chat": "https://api.deepseek.com/v1"
+        "chat": "https://api.deepseek.com/v1",
+        "responses": "https://api.deepseek.com"
       },
       "authKind": "bearer",
       "balance": {
         "reader": "deepseek",
         "url": "https://api.deepseek.com/user/balance"
       },
-      "modelKeywords": ["deepseek", "r1", "v3", "reasoner"],
+      "modelKeywords": ["deepseek", "v4"],
       "models": [
         {
-          "id": "deepseek-reasoner",
-          "contextWindow": 131072,
+          "id": "deepseek-flash",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 393216,
           "reasoning": true,
+          "reasoningLevels": ["low", "medium", "high", "max"],
           "recommended": true,
-          "price": { "currency": "CNY", "input": 4, "output": 16, "cacheRead": 1 }
+          "price": { "currency": "CNY", "input": 2, "output": 8, "cacheRead": 0.04 }
         },
         {
-          "id": "deepseek-chat",
-          "contextWindow": 131072,
+          "id": "deepseek-v4-pro",
+          "contextWindow": 1048576,
+          "maxOutputTokens": 393216,
+          "reasoning": true,
+          "reasoningLevels": ["low", "medium", "high", "max"],
           "recommended": true,
-          "price": { "currency": "CNY", "input": 2, "output": 8, "cacheRead": 0.5 }
+          "price": { "currency": "CNY", "input": 9, "output": 27, "cacheRead": 0.3 }
         }
       ]
     },
