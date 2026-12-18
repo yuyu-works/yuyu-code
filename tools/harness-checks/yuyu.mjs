@@ -25,9 +25,9 @@ const MODULES = {
 const ALIASES = [{ find: '@shared', replacement: path.join(ROOT, 'src/shared') }]
 
 /** The modules above, as one object. */
-export async function loadKettu() {
+export async function loadYuyu() {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-harness-modules-'))
-  const entry = path.join(dir, 'kettu.ts')
+  const entry = path.join(dir, 'yuyu.ts')
   const lines = Object.entries(MODULES).map(([file, names]) => {
     const source = path.join(ROOT, file).split(path.sep).join('/')
     return `export { ${names.join(', ')} } from ${JSON.stringify(source)}`

@@ -4,7 +4,7 @@
 
 import { ACCESS_CODE, SHARE_ACCESS, type ShareAccess, type SharingFailure } from '@shared/sharing'
 import { SharingError, type PageFile, type Published, type SharingProvider } from './provider'
-import { KETTU_PAGE, pageUrl } from './store'
+import { YUYU_PAGE, pageUrl } from './store'
 
 const TIMEOUT_MS = 120_000
 const MAX_MESSAGE = 500
@@ -12,31 +12,31 @@ const MAX_MESSAGE = 500
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
 /** Who can open a page as the service says, and whether it takes no code for now. */
-export interface KettuAccess {
+export interface YuyuAccess {
   access: ShareAccess
   code: string | null
   codeLocked: boolean
 }
 
 /** A page as the service lists it. */
-export interface KettuPage extends KettuAccess {
+export interface YuyuPage extends YuyuAccess {
   id: string
   url: string
   bytes: number
 }
 
 /** The account's pages and its cloud storage, in bytes. */
-export interface KettuPages {
-  pages: KettuPage[]
+export interface YuyuPages {
+  pages: YuyuPage[]
   used: number
   limit: number
 }
 
 /** The service refused the access token: refreshing it may help, once. */
-export class KettuUnauthorized extends SharingError {
+export class YuyuUnauthorized extends SharingError {
   constructor(message: string) {
     super('signed_out', message)
-    this.name = 'KettuUnauthorized'
+    this.name = 'YuyuUnauthorized'
   }
 }
 
@@ -63,7 +63,7 @@ const isSize = (value: unknown): value is number =>
  * The level a page answer names; a service from before levels names none, and its pages are
  * public. A code comes only with the `code` level.
  */
-function accessOf(body: Record<string, unknown> | null): KettuAccess {
+function accessOf(body: Record<string, unknown> | null): YuyuAccess {
   const raw = body?.access
   if (raw !== undefined && !SHARE_ACCESS.includes(raw as ShareAccess)) {
     throw unexpected('the page’s level')
@@ -76,15 +76,15 @@ function accessOf(body: Record<string, unknown> | null): KettuAccess {
   return { access, code: code as string | null, codeLocked: body?.codeLocked === true }
 }
 
-export interface KettuShareDeps {
+export interface YuyuShareDeps {
   /** The sharing API's base, the account service's own: `<base>/api/v1/shares`. */
   base: string
   token: string
   fetch: Fetch
 }
 
-export class KettuShare implements SharingProvider {
-  constructor(private readonly deps: KettuShareDeps) {}
+export class YuyuShare implements SharingProvider {
+  constructor(private readonly deps: YuyuShareDeps) {}
 
   async publish(
     files: readonly PageFile[],
@@ -94,7 +94,7 @@ export class KettuShare implements SharingProvider {
     const body = await this.request(`?access=${access}`, { method: 'POST', body: form(files) })
     const id = body?.id
     const url = pageUrl(body?.url)
-    if (typeof id !== 'string' || !KETTU_PAGE.test(id) || url === null) {
+    if (typeof id !== 'string' || !YUYU_PAGE.test(id) || url === null) {
       throw unexpected('the page it published')
     }
     const { access: given, code } = accessOf(body)
@@ -105,7 +105,7 @@ export class KettuShare implements SharingProvider {
   async setAccess(
     ref: string,
     change: { access?: ShareAccess; newCode?: true },
-  ): Promise<KettuAccess> {
+  ): Promise<YuyuAccess> {
     const body = await this.request(`/${page(ref)}`, {
       method: 'PATCH',
       body: JSON.stringify(change),
@@ -160,17 +160,17 @@ export class KettuShare implements SharingProvider {
   }
 
   /** Every page of the account, with the address the service gives it now, and the storage. */
-  async list(): Promise<KettuPages> {
+  async list(): Promise<YuyuPages> {
     const body = await this.request('', { method: 'GET' })
     const usage = record(body?.usage)
     if (!Array.isArray(body?.pages) || !usage || !isSize(usage.bytes) || !isSize(usage.limit)) {
       throw unexpected('its pages')
     }
-    const pages: KettuPage[] = []
+    const pages: YuyuPage[] = []
     for (const raw of body.pages as unknown[]) {
       const entry = record(raw)
       const url = pageUrl(entry?.url)
-      if (!entry || typeof entry.id !== 'string' || !KETTU_PAGE.test(entry.id) || url === null) {
+      if (!entry || typeof entry.id !== 'string' || !YUYU_PAGE.test(entry.id) || url === null) {
         throw unexpected('its pages')
       }
       pages.push({
@@ -218,7 +218,7 @@ export class KettuShare implements SharingProvider {
     const code = typeof body?.error === 'string' ? body.error : null
     const said = typeof body?.message === 'string' ? body.message.slice(0, MAX_MESSAGE) : null
     if (response.status === 401 || code === 'unauthorized') {
-      throw new KettuUnauthorized(said ?? 'Kettu did not take the sign-in.')
+      throw new YuyuUnauthorized(said ?? 'Kettu did not take the sign-in.')
     }
     const failure =
       (code ? FAILURES[code] : undefined) ?? (response.status === 404 ? 'not_found' : 'failed')
@@ -236,7 +236,7 @@ function form(files: readonly PageFile[]): FormData {
 }
 
 function page(ref: string): string {
-  if (!KETTU_PAGE.test(ref)) throw new SharingError('failed', 'Not a Kettu page id.')
+  if (!YUYU_PAGE.test(ref)) throw new SharingError('failed', 'Not a Kettu page id.')
   return ref
 }
 

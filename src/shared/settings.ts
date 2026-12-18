@@ -10,7 +10,7 @@ import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './exter
 import { AUTOFIX_MAX_FAILURES } from './autofix'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleSessionsSettings } from './idle-release'
-import type { KettuBuiltinGroup } from './kettu-builtin'
+import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
 import {
@@ -388,7 +388,7 @@ export interface SettingsFile {
       off: AgentId[]
       /** 对外开放 Kettu 内置 MCP 给本机其他 Agent 的配置（旧版主机/测试缺省时按默认关闭处理）。 */
       external?: ExternalMcpSettings
-      disabledGroups?: KettuBuiltinGroup[]
+      disabledGroups?: YuyuBuiltinGroup[]
       disabledTools?: string[]
     }
   }
@@ -1297,7 +1297,7 @@ export interface SettingsPatch {
     kettu?: {
       off?: AgentId[]
       external?: Partial<ExternalMcpSettings>
-      disabledGroups?: KettuBuiltinGroup[]
+      disabledGroups?: YuyuBuiltinGroup[]
       disabledTools?: string[]
     }
   } // off / disabledGroups / disabledTools 按需替换，external 按字段合并，未传入的字段保留现有值

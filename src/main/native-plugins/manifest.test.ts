@@ -101,17 +101,17 @@ function makeEntry(
     id: 'sh.kettu.dynamic-island',
     name: 'Dynamic Island',
     version: '0.1.51',
-    publisher: '@kettu-labs',
+    publisher: '@yuyu-works',
     official: true,
     runtimeTier: 3,
     category: 'desktop',
     platforms: ['darwin'],
-    binaryName: 'kettu-island',
+    binaryName: 'yuyu-island',
     sizeBytes: bytes.byteLength,
     sha256: sha256Hex(bytes),
     urls: {
-      mirror: 'https://download.kettu.sh/download/v0.1.51/kettu-island',
-      github: 'https://github.com/KettuAI/Kettu/releases/download/v0.1.51/kettu-island',
+      mirror: 'https://yuyu-code-download.anzhiyu.com/download/v0.1.51/yuyu-island',
+      github: 'https://github.com/yuyu-works/yuyu-code/releases/download/v0.1.51/yuyu-island',
     },
     minProtocolVersion: 4,
     maxProtocolVersion: 4,
@@ -163,7 +163,7 @@ describe('Ed25519 发版清单签名校验', () => {
         {
           ...signed.plugins[0]!,
           urls: {
-            github: 'https://evil.example.com/kettu-island',
+            github: 'https://evil.example.com/yuyu-island',
           },
         },
       ],
@@ -233,7 +233,7 @@ describe('双线路路由与清单拉取回退', () => {
     const requested: string[] = []
     const fetcher: NativePluginFetcher = async (url) => {
       requested.push(url)
-      if (url.startsWith('https://download.kettu.sh/')) {
+      if (url.startsWith('https://yuyu-code-download.anzhiyu.com/')) {
         return makeJsonResponse('service unavailable', 503)
       }
       return makeJsonResponse(signed, 200)
@@ -248,11 +248,11 @@ describe('双线路路由与清单拉取回退', () => {
 
     expect(res.source).toBe('github')
     expect(requested).toHaveLength(2)
-    expect(requested[0]).toContain('download.kettu.sh')
+    expect(requested[0]).toContain('yuyu-code-download.anzhiyu.com')
     expect(requested[1]).toContain('github.com')
   })
 
-  it('仅 GitHub 模式或本地模式绝不请求 download.kettu.sh', () => {
+  it('仅 GitHub 模式或本地模式绝不请求 yuyu-code-download.anzhiyu.com', () => {
     const githubOnly = resolveManifestUrls('0.1.51', {
       downloadSource: 'github',
       cloudEnabled: true,
@@ -305,14 +305,14 @@ describe('原子下载、SHA-256 校验、权限设置与版本回滚', () => {
     const bytes = Buffer.from('#!/bin/sh\necho dynamic-island\n', 'utf8')
     const entrySig = cryptoSign(
       null,
-      updateFileMessage('kettu-island', bytes),
+      updateFileMessage('yuyu-island', bytes),
       keys.privateKey,
     ).toString('base64')
     const entry = makeEntry(bytes, { signature: entrySig })
 
     const stages: string[] = []
     const fetcher: NativePluginFetcher = async (url) => {
-      if (url.includes('download.kettu.sh')) return makeBinaryResponse(bytes, 200)
+      if (url.includes('yuyu-code-download.anzhiyu.com')) return makeBinaryResponse(bytes, 200)
       return makeBinaryResponse(Buffer.alloc(0), 404)
     }
 
@@ -374,7 +374,7 @@ describe('原子下载、SHA-256 校验、权限设置与版本回滚', () => {
     const entry = makeEntry(goodBytes)
 
     const fetcher: NativePluginFetcher = async (url) => {
-      if (url.includes('download.kettu.sh')) return makeBinaryResponse(corruptMirrorBytes, 200)
+      if (url.includes('yuyu-code-download.anzhiyu.com')) return makeBinaryResponse(corruptMirrorBytes, 200)
       return makeBinaryResponse(goodBytes, 200)
     }
 
@@ -529,10 +529,10 @@ describe('独立原生插件频道清单（schema v2）与协议兼容筛选', (
     })
     expect(urls.map((u) => u.source)).toEqual(['mirror', 'github'])
     expect(urls[0]!.url).toBe(
-      `https://download.kettu.sh/native-plugins/${DYNAMIC_ISLAND_PLUGIN_ID}/latest/manifest.json`,
+      `https://yuyu-code-download.anzhiyu.com/native-plugins/${DYNAMIC_ISLAND_PLUGIN_ID}/latest/manifest.json`,
     )
     expect(urls[1]!.url).toBe(
-      'https://github.com/KettuAI/plugins/releases/download/dynamic-island-latest/manifest.json',
+      'https://github.com/yuyu-works/native-plugins/releases/download/dynamic-island-latest/manifest.json',
     )
 
     const fetched = await fetchSignedChannelManifest({
@@ -541,7 +541,7 @@ describe('独立原生插件频道清单（schema v2）与协议兼容筛选', (
       route: { downloadSource: 'auto', cloudEnabled: true },
       keys: [keys.rawPublicKey],
       fetcher: async (url) =>
-        url.includes('download.kettu.sh')
+        url.includes('yuyu-code-download.anzhiyu.com')
           ? makeJsonResponse({}, 503)
           : makeJsonResponse(signed, 200),
     })

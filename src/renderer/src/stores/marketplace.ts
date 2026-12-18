@@ -3,10 +3,10 @@ import type { McpTerminalRow } from '@shared/mcp-terminal'
 import type { SkillTerminalRow } from '@shared/skill-terminal'
 import type { McpToolChanges } from '@shared/mcp-insight'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
-import type { KettuApi } from '@shared/ipc'
+import type { YuyuApi } from '@shared/ipc'
 import type { HostEvent } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
-import type { InstalledKettuPlugin } from '@shared/plugins'
+import type { InstalledYuyuPlugin } from '@shared/plugins'
 import type { WorkflowUpdateRisk } from '@shared/marketplace-updates'
 import {
   MARKET_KEPT_MS,
@@ -150,7 +150,7 @@ export interface MarketplaceStore {
   /** By server id. */
   connecting: Record<string, ConnectFlow>
   /** The Kettu plugins installed on the host; null until it answers. */
-  plugins: InstalledKettuPlugin[] | null
+  plugins: InstalledYuyuPlugin[] | null
   pluginsError: string | null
   /** The plugins the agents have of their own; null until the host answers. */
   ownPlugins: AgentOwnPlugins | null
@@ -213,7 +213,7 @@ export interface MarketplaceStore {
   loadOwnPlugins(refresh?: boolean): Promise<void>
   loadPlugins(): Promise<void>
   /** A plugin as the host just changed it, in place of the one shown. */
-  putPlugin(plugin: InstalledKettuPlugin): void
+  putPlugin(plugin: InstalledYuyuPlugin): void
   removePlugin(pluginId: string): void
   /** A `cached` answer that lacks a repository, or holds an old one, has each read on its own. */
   loadSkills(refresh?: boolean, cached?: boolean): Promise<void>
@@ -268,7 +268,7 @@ export const busyKey = (kind: 'mcp' | 'skill' | 'community' | 'plugin', id: stri
 /** The Marketplace of the host `request` reaches, whose keys `storeKeys` fills or clears. */
 export function createMarketplaceStore(
   request: HostRequest,
-  storeKeys: KettuApi['marketplace']['setKeys'],
+  storeKeys: YuyuApi['marketplace']['setKeys'],
 ): MarketplaceStoreHook {
   // Each read answers only if no later one of its kind started meanwhile.
   let catalogRead = 0

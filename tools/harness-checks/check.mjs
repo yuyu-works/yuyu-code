@@ -17,7 +17,7 @@ import { codex } from './codex.mjs'
 import { expect, Log } from './common.mjs'
 import { deepseek } from './deepseek.mjs'
 import { beyondCatalog } from './hosted.mjs'
-import { loadKettu, ROOT } from './kettu.mjs'
+import { loadYuyu, ROOT } from './yuyu.mjs'
 import { muse } from './muse.mjs'
 import { opencodeServer } from './opencode-server.mjs'
 import { qoderCn } from './qoder-cn.mjs'
@@ -51,7 +51,7 @@ const { values: options } = parseArgs({
 })
 
 const now = new Date()
-const kettu = await loadKettu()
+const kettu = await loadYuyu()
 const catalog = new Map(kettu.buildCatalog(null).map((def) => [def.id, def]))
 const previous = await readPrevious(options.previous)
 const only = options.only?.split(',').map((id) => id.trim())

@@ -64,10 +64,10 @@ import type { Duplex } from 'node:stream'
 import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
 import {
   isBuiltinToolDisabled,
-  KETTU_BUILTIN_GROUPS,
+  YUYU_BUILTIN_GROUPS,
   type BuiltinMcpFilter,
-  type KettuBuiltinGroup,
-} from '@shared/kettu-builtin'
+  type YuyuBuiltinGroup,
+} from '@shared/yuyu-builtin'
 import type { MarketServer } from '@shared/marketplace'
 import {
   isMarketToolName,
@@ -1249,12 +1249,12 @@ export class ArtifactService {
   }
 
   /** 计算当前实际关闭的内置能力组集合（含显式整组关闭以及组内工具已被单工具项全关的分组）。 */
-  private effectiveDisabledGroups(): KettuBuiltinGroup[] {
+  private effectiveDisabledGroups(): YuyuBuiltinGroup[] {
     const filter = this.deps.builtinFilter?.()
-    const explicit = new Set<KettuBuiltinGroup>(filter?.disabledGroups ?? [])
+    const explicit = new Set<YuyuBuiltinGroup>(filter?.disabledGroups ?? [])
     if (filter?.disabledTools?.length) {
       const disabledTools = new Set(filter.disabledTools)
-      const byGroup = new Map<KettuBuiltinGroup, string[]>()
+      const byGroup = new Map<YuyuBuiltinGroup, string[]>()
       for (const tool of this.availableTools(undefined, undefined, false)) {
         if (INFRA_TOOLS.has(tool.name) || this.deps.plugins?.has(tool.name)) continue
         const group = TOOL_GROUPS.get(tool.name)
@@ -1269,12 +1269,12 @@ export class ArtifactService {
         }
       }
     }
-    return KETTU_BUILTIN_GROUPS.filter((group) => explicit.has(group))
+    return YUYU_BUILTIN_GROUPS.filter((group) => explicit.has(group))
   }
 
   /** 计算指定会话的受保护能力组集合（步骤会话保护 workflows；Bot 会话保护 bots 与 sessions）。 */
-  private protectedGroupsFor(sessionId: string | null): ReadonlySet<KettuBuiltinGroup> {
-    const groups = new Set<KettuBuiltinGroup>()
+  private protectedGroupsFor(sessionId: string | null): ReadonlySet<YuyuBuiltinGroup> {
+    const groups = new Set<YuyuBuiltinGroup>()
     if (sessionId === null) return groups
     if (this.workflowTools?.isStep(sessionId) === true) groups.add('workflows')
     const { origin, routineAllowSubsessions, isBotRoutine } = this.sessionRoleOf(sessionId)

@@ -2,11 +2,11 @@
 
 import type { AppCommand } from '@shared/ipc'
 import {
-  KETTU_URL_SCHEME,
+  YUYU_URL_SCHEME,
   extractDeepLinkSecrets,
-  isKettuDeepLink,
+  isYuyuDeepLink,
   parseProviderImportLink,
-  redactKettuDeepLink,
+  redactYuyuDeepLink,
 } from '@shared/provider-links'
 
 export interface ProtocolClientApp {
@@ -39,17 +39,17 @@ const MAX_PENDING_COMMANDS = 4
  * Registers Kettu as the OS handler for `kettu://` in packaged builds.
  * Development runs intentionally skip registration so `pnpm dev` does not hijack the installed app.
  */
-export function registerKettuProtocolClient(app: ProtocolClientApp, log?: DeepLinkLogger): boolean {
+export function registerYuyuProtocolClient(app: ProtocolClientApp, log?: DeepLinkLogger): boolean {
   if (!app.isPackaged) return false
   try {
-    const ok = app.setAsDefaultProtocolClient(KETTU_URL_SCHEME)
+    const ok = app.setAsDefaultProtocolClient(YUYU_URL_SCHEME)
     if (!ok) {
-      log?.warn('Could not register custom URL protocol client', { scheme: KETTU_URL_SCHEME })
+      log?.warn('Could not register custom URL protocol client', { scheme: YUYU_URL_SCHEME })
     }
     return ok
   } catch (error) {
     log?.warn('Failed to register custom URL protocol client', {
-      scheme: KETTU_URL_SCHEME,
+      scheme: YUYU_URL_SCHEME,
       error: error instanceof Error ? error.message : String(error),
     })
     return false
@@ -62,7 +62,7 @@ export function registerDeepLinkArgvSecrets(
   registerSecret: (secret: string) => void,
 ): void {
   for (const arg of argv) {
-    if (typeof arg !== 'string' || !isKettuDeepLink(arg)) continue
+    if (typeof arg !== 'string' || !isYuyuDeepLink(arg)) continue
     for (const secret of extractDeepLinkSecrets(arg)) {
       registerSecret(secret)
     }
@@ -89,14 +89,14 @@ export function createDeepLinkDispatcher(options: DeepLinkDispatcherOptions): De
 
   return {
     handle(rawUrl: string): boolean {
-      if (!isKettuDeepLink(rawUrl)) return false
+      if (!isYuyuDeepLink(rawUrl)) return false
 
       // Register any embedded API key with the log redactor before doing anything else.
       for (const secret of extractDeepLinkSecrets(rawUrl)) {
         options.registerSecret(secret)
       }
 
-      const safeUrl = redactKettuDeepLink(rawUrl)
+      const safeUrl = redactYuyuDeepLink(rawUrl)
       const parsed = parseProviderImportLink(rawUrl)
       if (parsed.ok) {
         options.log.info('Received provider import deep link', {

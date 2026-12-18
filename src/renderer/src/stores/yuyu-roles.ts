@@ -1,22 +1,22 @@
 import { create } from 'zustand'
-import type { KettuRole } from '@shared/agent-host'
+import type { YuyuRole } from '@shared/agent-host'
 import { hostAt } from '@renderer/lib/host'
 
-interface KettuRolesStore {
+interface YuyuRolesStore {
   /** Each host's roles, by host id, '' for this computer. */
-  byHost: Record<string, KettuRole[]>
+  byHost: Record<string, YuyuRole[]>
 }
 
-const NONE: KettuRole[] = []
+const NONE: YuyuRole[] = []
 
 /** The roles that each host's plugins and its user's own folder hold. */
-export const useKettuRolesStore = create<KettuRolesStore>()(() => ({ byHost: {} }))
+export const useYuyuRolesStore = create<YuyuRolesStore>()(() => ({ byHost: {} }))
 
 const keyOf = (hostId: string | null): string => hostId ?? ''
 
 /** The host's roles, null being this computer; empty until they are read. */
-export function useKettuRoles(hostId: string | null): KettuRole[] {
-  return useKettuRolesStore((s) => s.byHost[keyOf(hostId)] ?? NONE)
+export function useYuyuRoles(hostId: string | null): YuyuRole[] {
+  return useYuyuRolesStore((s) => s.byHost[keyOf(hostId)] ?? NONE)
 }
 
 const reading = new Map<string, Promise<void>>()
@@ -25,7 +25,7 @@ const reading = new Map<string, Promise<void>>()
  * Reads a host's roles again. A host that does not know the request, as an older one does, has
  * none to list.
  */
-export function loadKettuRoles(hostId: string | null): Promise<void> {
+export function loadYuyuRoles(hostId: string | null): Promise<void> {
   const key = keyOf(hostId)
   const running = reading.get(key)
   if (running) return running
@@ -35,7 +35,7 @@ export function loadKettuRoles(hostId: string | null): Promise<void> {
       () => NONE,
     )
     .then((roles) => {
-      useKettuRolesStore.setState((s) => ({ byHost: { ...s.byHost, [key]: roles } }))
+      useYuyuRolesStore.setState((s) => ({ byHost: { ...s.byHost, [key]: roles } }))
     })
     .finally(() => reading.delete(key))
   reading.set(key, read)

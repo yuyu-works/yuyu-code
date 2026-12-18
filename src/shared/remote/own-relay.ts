@@ -3,7 +3,7 @@
 // connect to it with no token at all: the host still decides inside the channel who may connect.
 // The access key stays on the host. Imports nothing of Node.js, since browsers run it too.
 
-import { isKettuServiceUrl } from '../kettu-hosts'
+import { isYuyuServiceUrl } from '../yuyu-hosts'
 import {
   ACCESS_KEY_FEATURE,
   PING,
@@ -67,7 +67,7 @@ export type OwnRelayAddressProblem =
 export function ownRelayProblem(url: string): OwnRelayAddressProblem | null {
   const origin = relayOrigin(url)
   if (!origin || origin !== url) return 'address'
-  if (isKettuServiceUrl(origin)) return 'kettu'
+  if (isYuyuServiceUrl(origin)) return 'kettu'
   if (origin.startsWith('http:') && !isLoopbackOrigin(origin)) return 'http'
   return null
 }

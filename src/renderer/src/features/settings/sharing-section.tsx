@@ -71,7 +71,7 @@ export function SharingPending() {
  * The Kettu account the host publishes to Kettu with, or Sign in; its pages and storage are read
  * again each time it shows.
  */
-export function KettuSharingAccount() {
+export function YuyuSharingAccount() {
   const { sharing, hostId } = useHostScope()
   const { t } = useTranslation('settings')
   const onHost = useHostContext()
@@ -138,7 +138,7 @@ export function AutoPublishSwitch() {
 }
 
 /** The Kettu account's cloud storage against its limit, as the service last said. */
-export function KettuStorage() {
+export function YuyuStorage() {
   const { sharing } = useHostScope()
   const { t } = useTranslation('settings')
   const storage = sharing.useSharingStore((s) => s.status?.kettu.storage ?? null)

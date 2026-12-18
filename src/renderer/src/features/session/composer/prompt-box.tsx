@@ -56,7 +56,7 @@ import {
 } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { loadKettuCommands } from '@renderer/stores/kettu-commands'
+import { loadYuyuCommands } from '@renderer/stores/yuyu-commands'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { TextDialog, type TextDialogTarget } from '../attachments/text-dialog'
@@ -443,7 +443,7 @@ export const PromptBox = memo(function PromptBox({
   // The user's own folder is read as the list opens, since nothing tells the host it changed.
   const slashTyped = slash !== null
   useEffect(() => {
-    if (slashTyped) void loadKettuCommands(hostId)
+    if (slashTyped) void loadYuyuCommands(hostId)
   }, [slashTyped, hostId])
   if (slashDismissed !== null && slash?.start !== slashDismissed) setSlashDismissed(null)
   const slashMatches = useMemo(

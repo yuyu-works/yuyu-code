@@ -279,7 +279,7 @@ const ORIGAMI_FOX_POLYS = [
 // Nine curated origami app icon variants: three brand oranges, three classic dark/paper tones, and
 // three Bot paper palettes (sage, indigo, rose), each with calm 5-8% facet lighting.
 export const ORIGAMI_APP_ICONS = {
-  'origami-kettu': {
+  'origami-yuyu': {
     ground: '#fa5615',
     sheets: ['#ff7d3b', '#e03e06'],
     palette: {
@@ -472,7 +472,7 @@ export const ORIGAMI_APP_ICONS = {
 }
 
 export const APP_ICON_VARIANTS = [
-  'kettu',
+  'yuyu',
   ...Object.keys(PLAIN_APP_ICONS),
   ...Object.keys(ORIGAMI_APP_ICONS),
 ]
@@ -576,8 +576,8 @@ export function origamiFoxSvg(variant, framing = 'tile') {
 }
 
 /** Any of the selectable app icons (`kettu`, plain, or origami) on the 1024 px canvas. */
-export function appIconSvg(variant = 'kettu', framing = 'tile') {
-  if (variant === 'kettu') return foxSvg(framing)
+export function appIconSvg(variant = 'yuyu', framing = 'tile') {
+  if (variant === 'yuyu') return foxSvg(framing)
   if (Object.hasOwn(ORIGAMI_APP_ICONS, variant)) return origamiFoxSvg(variant, framing)
   return plainFoxSvg(variant, framing)
 }

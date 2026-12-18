@@ -11,12 +11,12 @@ import { app } from 'electron'
 import { sanitizedNativeEnv } from '../native-plugins/host'
 import type { HelperProcess } from './bridge'
 
-const NAME = 'kettu-island'
+const NAME = 'yuyu-island'
 
 /**
- * 解析本地开发或历史遗留随包 `kettu-island` 路径：
- * - 非打包开发态：优先 `KETTU_ISLAND_BIN`，其次同级独立插件仓 `../plugins/dynamic-island/out/kettu-island`，
- *   最后回退历史 `out/helpers/kettu-island`；
+ * 解析本地开发或历史遗留随包 `yuyu-island` 路径：
+ * - 非打包开发态：优先 `KETTU_ISLAND_BIN`，其次同级独立插件仓 `../plugins/dynamic-island/out/yuyu-island`，
+ *   最后回退历史 `out/helpers/yuyu-island`；
  * - 打包正式版：灵动岛已迁至独立发版通道，仅在存在历史随包文件时返回以支持老用户迁移，否则返回 null。
  */
 export function bundledIslandHelperFile(): string | null {

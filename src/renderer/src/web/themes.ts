@@ -2,7 +2,7 @@
 // install or remove, and this browser keeps which one it shows, as a window keeps its own.
 
 import { safeName } from '@shared/file-name'
-import type { KettuApi } from '@shared/ipc'
+import type { YuyuApi } from '@shared/ipc'
 import type {
   HostAdminMethod,
   HostAdminParams,
@@ -129,7 +129,7 @@ function kept(storage: WebThemesDeps['storage']): HostThemes {
   return { installed: [], failed: [] }
 }
 
-export function webThemes(deps: WebThemesDeps): KettuApi['themes'] {
+export function webThemes(deps: WebThemesDeps): YuyuApi['themes'] {
   let host = kept(deps.storage)
   // Whether the host's list was read since the page loaded, or only kept from last time.
   let fresh = false

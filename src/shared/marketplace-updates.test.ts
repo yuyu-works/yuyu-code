@@ -10,7 +10,7 @@ import {
   summarizeBatchUpdateOutcomes,
 } from './marketplace-updates'
 import type { NativePluginRecord } from './native-plugins'
-import type { InstalledKettuPlugin } from './plugins'
+import type { InstalledYuyuPlugin } from './plugins'
 import type { WireWorkflowEntry, Workflow } from './workflow'
 import { diffWorkflows } from './workflow-diff'
 
@@ -52,7 +52,7 @@ function makeNativePlugin(overrides: Partial<NativePluginRecord> = {}): NativePl
       category: 'desktop',
       platforms: ['darwin'],
       arches: ['arm64'],
-      binaryName: 'kettu-remote-desktop',
+      binaryName: 'yuyu-remote-desktop',
       sizeBytes: 2_000_000,
       sha256: 'a'.repeat(64),
       urls: { mirror: 'https://example.com/a', github: 'https://example.com/b' },
@@ -74,7 +74,7 @@ function makeNativePlugin(overrides: Partial<NativePluginRecord> = {}): NativePl
     activeSessionCount: 0,
     activeSessionLabel: null,
     lastCheckedAt: null,
-    installedPath: '/tmp/kettu-remote-desktop',
+    installedPath: '/tmp/yuyu-remote-desktop',
     diskBytes: 2_000_000,
     enabled: true,
     runState: { state: 'running' },
@@ -93,7 +93,7 @@ function makeNativePlugin(overrides: Partial<NativePluginRecord> = {}): NativePl
   }
 }
 
-function makePlugin(overrides: Partial<InstalledKettuPlugin> = {}): InstalledKettuPlugin {
+function makePlugin(overrides: Partial<InstalledYuyuPlugin> = {}): InstalledYuyuPlugin {
   return {
     id: 'p1234567890ab',
     source: { kind: 'kettu', id: 'listing-plugin' },

@@ -6,7 +6,7 @@
 import '@shared/url-parse-polyfill'
 import './web.css'
 
-import type { KettuApi } from '@shared/ipc'
+import type { YuyuApi } from '@shared/ipc'
 import { matchLocale } from '@shared/locale'
 import { isLocalHost } from '@shared/remote/address'
 import { generateKeyPair } from '@shared/remote/noise'
@@ -53,7 +53,7 @@ window.kettu = {
     update: async (patch) => settings.update(patch),
     onChanged: (listener) => settings.onChanged(listener),
   },
-} as KettuApi
+} as YuyuApi
 
 const dial = dialWebSocket(channelUrl(location))
 

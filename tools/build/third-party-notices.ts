@@ -290,7 +290,7 @@ export function thirdPartyNotices(root: string): () => Plugin {
   return () => {
     let write = false
     return {
-      name: 'kettu:third-party-notices',
+      name: 'yuyu:third-party-notices',
       apply: 'build',
       configResolved(config) {
         write = config.mode === 'production' && !config.build.watch
@@ -323,7 +323,7 @@ export function standaloneThirdPartyNotices(
   const bundled = new Set<string>()
   let outDir = ''
   return {
-    name: 'kettu:standalone-third-party-notices',
+    name: 'yuyu:standalone-third-party-notices',
     apply: 'build',
     configResolved(config) {
       outDir = path.resolve(config.root, config.build.outDir)

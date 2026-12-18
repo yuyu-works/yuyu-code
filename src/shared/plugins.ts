@@ -628,7 +628,7 @@ export interface PluginAvailableUpdate {
 }
 
 /** A plugin installed on the host. */
-export interface InstalledKettuPlugin {
+export interface InstalledYuyuPlugin {
   id: string
   source: PluginSource
   /** Added from a folder: only on this host, changed by Reload. */
@@ -681,7 +681,7 @@ export type PluginState = 'ready' | 'needsSetup' | 'off' | 'error'
 
 /** The required settings that are empty: a text with nothing but spaces, a secret not set. */
 export function missingSettings(
-  plugin: Pick<InstalledKettuPlugin, 'contents' | 'values' | 'secretsSet'>,
+  plugin: Pick<InstalledYuyuPlugin, 'contents' | 'values' | 'secretsSet'>,
 ): PluginSetting[] {
   return plugin.contents.settings.filter((setting) => {
     if (!setting.required) return false
@@ -692,7 +692,7 @@ export function missingSettings(
   })
 }
 
-export function pluginState(plugin: InstalledKettuPlugin): PluginState {
+export function pluginState(plugin: InstalledYuyuPlugin): PluginState {
   if (!plugin.enabled) return 'off'
   if (plugin.scriptState === 'disabled') return 'error'
   return missingSettings(plugin).length > 0 ? 'needsSetup' : 'ready'
@@ -704,7 +704,7 @@ export function pluginState(plugin: InstalledKettuPlugin): PluginState {
  * against an older host that did not bump `updatedAt` on setting changes.
  */
 export function pluginViewRevision(
-  plugin: Pick<InstalledKettuPlugin, 'updatedAt' | 'enabled' | 'values' | 'secretsSet'>,
+  plugin: Pick<InstalledYuyuPlugin, 'updatedAt' | 'enabled' | 'values' | 'secretsSet'>,
 ): string {
   const values = Object.entries(plugin.values ?? {}).sort(([a], [b]) => a.localeCompare(b))
   const secrets = [...(plugin.secretsSet ?? [])].sort()

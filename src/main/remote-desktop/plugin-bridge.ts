@@ -1,5 +1,5 @@
 // Host-side bridge to the Tier 3 `sh.kettu.remote-desktop` native plugin.
-// Manages on-demand process startup (materializing `Kettu Remote Desktop.app` on macOS),
+// Manages on-demand process startup (materializing `Yuyu Code Remote Desktop.app` on macOS),
 // binds a local 0600 Stream Bus socket via `PluginStreamBus.bindNativeSocket`, exchanges
 // stdio JSON line control messages, and opens bidirectional `rd/control` + unidirectional
 // `rd/video` streams per viewer.

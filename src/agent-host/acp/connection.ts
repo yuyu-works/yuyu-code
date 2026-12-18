@@ -344,7 +344,7 @@ import {
   sessionMeta,
   type Removal,
 } from './hidden-sessions'
-import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './kettu-calls'
+import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './yuyu-calls'
 import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
 import { formatRpcErrorMessage } from './rpc-error'

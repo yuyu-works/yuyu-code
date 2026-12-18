@@ -9,7 +9,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import type { GitTools } from '@shared/git'
-import type { AppInfo, KettuApi } from '@shared/ipc'
+import type { AppInfo, YuyuApi } from '@shared/ipc'
 import type { Platform } from '@shared/platform'
 import { normalizeDeviceName } from '@shared/remote/device'
 import {
@@ -77,12 +77,12 @@ import { useWebHostStore } from './web-host'
 /** What the host sections ask of their host beyond its agent host. */
 export interface ScopeApi {
   settings: Pick<
-    KettuApi['settings'],
+    YuyuApi['settings'],
     'addAgent' | 'renameAgent' | 'setAgentColor' | 'setAgentSharedConfig' | 'removeAgent'
   >
-  remote: KettuApi['remote']
+  remote: YuyuApi['remote']
   dialogs: Pick<
-    KettuApi['dialogs'],
+    YuyuApi['dialogs'],
     | 'chooseAgentFolder'
     | 'chooseMcpbFile'
     | 'chooseExtensionFile'
@@ -106,11 +106,11 @@ export interface ScopeApi {
     restartNormally(): Promise<void>
   }
   /** Lossless local storage scanning and safe cleanup on this host. */
-  storage: KettuApi['storage']
+  storage: YuyuApi['storage']
   /** Sets or clears a variable an agent of the host starts with; the value is never read back. */
-  setAgentEnv: KettuApi['marketplace']['setAgentEnv']
+  setAgentEnv: YuyuApi['marketplace']['setAgentEnv']
   /** Host-local Managed SSH Servers vault, shared credentials, import and audit log. */
-  sshVault: KettuApi['sshVault']
+  sshVault: YuyuApi['sshVault']
 }
 
 /** A store the host sections only read. */
@@ -760,7 +760,7 @@ function createScope(hostId: string): OtherScope {
     })
   }
 
-  const remoteApi: KettuApi['remote'] = {
+  const remoteApi: YuyuApi['remote'] = {
     status: () => admin('remote.status'),
     pair: () => admin('remote.pair'),
     closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
@@ -882,7 +882,7 @@ function createScope(hostId: string): OtherScope {
     onTransferEvent: (listener) => window.kettu.remote.onTransferEvent(listener),
     onPairing: (listener) => listen('remote.pairing', (event) => listener(event.event)),
   }
-  const sharingApi: KettuApi['sharing'] = {
+  const sharingApi: YuyuApi['sharing'] = {
     status: () => admin('sharing.status'),
     refresh: () => admin('sharing.refresh'),
     connect: (token, accountId) => admin('sharing.connect', { token, accountId }),

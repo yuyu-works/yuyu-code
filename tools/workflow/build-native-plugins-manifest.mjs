@@ -1,7 +1,7 @@
 // @ts-check
 // 在发版 publish 阶段生成并签名 Tier 3 客户端原生插件发版清单 `native-plugins-manifest.json`。
 // 复用与客户端 `src/main/native-plugins/manifest.ts` 完全一致的规范化 JSON 与 Ed25519 签名规则：
-//   - 条目二进制签名：sign("kettu-island\n" + binaryBytes, UPDATE_SIGNING_KEY)
+//   - 条目二进制签名：sign("yuyu-island\n" + binaryBytes, UPDATE_SIGNING_KEY)
 //   - 清单顶层签名：sign("kettu-native-plugins-manifest-v1\n" + canonicalJson(unsigned), UPDATE_SIGNING_KEY)
 // 并用 `src/main/update-keys.json` 内置的 `release.current` 公钥反向验签自检后落盘。
 // 零第三方依赖。
@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 export const NATIVE_PLUGINS_MANIFEST_FILE = 'native-plugins-manifest.json'
 export const MANIFEST_SIGNING_DOMAIN = 'kettu-native-plugins-manifest-v1\n'
 export const DYNAMIC_ISLAND_PLUGIN_ID = 'sh.kettu.dynamic-island'
-export const DYNAMIC_ISLAND_ASSET_NAME = 'kettu-island-darwin-universal'
+export const DYNAMIC_ISLAND_ASSET_NAME = 'yuyu-island-darwin-universal'
 export const PROTOCOL_BRIDGE_PLUGIN_ID = 'sh.kettu.protocol-bridge'
 /** Every target the protocol bridge is built for, as Node names the platform and architecture. */
 export const PROTOCOL_BRIDGE_TARGETS = /** @type {const} */ ([
@@ -25,9 +25,9 @@ export const PROTOCOL_BRIDGE_TARGETS = /** @type {const} */ ([
   ['win32', 'arm64'],
   ['win32', 'x64'],
 ])
-export const DOWNLOADS_BASE_URL = 'https://download.kettu.sh'
-export const GITHUB_RELEASES_BASE_URL = 'https://github.com/KettuAI/Kettu/releases'
-const DEFAULT_SIGNING_IDENTITY = 'KettuAI · Team 5PY8L3B2PV'
+export const DOWNLOADS_BASE_URL = 'https://yuyu-code-download.anzhiyu.com'
+export const GITHUB_RELEASES_BASE_URL = 'https://github.com/yuyu-works/yuyu-code/releases'
+const DEFAULT_SIGNING_IDENTITY = 'Yuyu Code · Team 6HR7NG45WU'
 const SAFE_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/
 
 /**
@@ -203,20 +203,20 @@ export function buildAndSignNativePluginsManifest(options) {
       throw new Error(`原生插件二进制为空: ${options.islandBinaryPath}`)
     }
     const sha256 = createHash('sha256').update(binaryBytes).digest('hex')
-    const binaryName = 'kettu-island'
+    const binaryName = 'yuyu-island'
 
     // 条目级二进制签名按 `binaryName\n + bytes` 签名，与客户端 verifyEntryBinarySignature 完全一致。
     const binaryMessage = Buffer.concat([Buffer.from(`${binaryName}\n`, 'utf8'), binaryBytes])
     const binarySignature = sign(null, binaryMessage, privateKey)
     if (!verify(null, binaryMessage, publicKey, binarySignature)) {
-      throw new Error('当前内置 release 公钥无法验证 kettu-island 二进制签名，请检查密钥配对')
+      throw new Error('当前内置 release 公钥无法验证 yuyu-island 二进制签名，请检查密钥配对')
     }
 
     islandEntries.push({
       id: DYNAMIC_ISLAND_PLUGIN_ID,
       name: 'Dynamic Island',
       version,
-      publisher: '@kettu-labs',
+      publisher: '@yuyu-works',
       official: true,
       runtimeTier: 3,
       category: 'desktop',
@@ -274,7 +274,7 @@ export function buildAndSignNativePluginsManifest(options) {
       id: PROTOCOL_BRIDGE_PLUGIN_ID,
       name: 'Protocol converter',
       version: bridgeVersion,
-      publisher: '@kettu-labs',
+      publisher: '@yuyu-works',
       official: true,
       runtimeTier: 3,
       category: 'automation',

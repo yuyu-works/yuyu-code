@@ -226,7 +226,7 @@ import type {
   ConfigOption,
   FromChannel,
   FromDevice,
-  FromKettuEvent,
+  FromYuyuEvent,
   FromSession,
   FromWorkAsk,
   SessionInterrupted,
@@ -18342,7 +18342,7 @@ function defaultWorkWaitingTitle(
 }
 
 /** What a work session's request asks, drawn as an event line in the chat it wakes. */
-function workAskEvent(snapshot: BotWorkPermissionSnapshot): FromKettuEvent {
+function workAskEvent(snapshot: BotWorkPermissionSnapshot): FromYuyuEvent {
   const { permission } = snapshot
   let ask: FromWorkAsk = 'permission'
   let label = snapshot.toolTitle

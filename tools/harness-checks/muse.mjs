@@ -5,7 +5,7 @@
 import path from 'node:path'
 import { acpHandshake } from './acp.mjs'
 import { brief, CheckFailure, expect, harnessEnv } from './common.mjs'
-import { oldestOf } from './kettu.mjs'
+import { oldestOf } from './yuyu.mjs'
 
 // From the vendor's launcher, https://api.meta.ai/muse-launcher.sh, read on 2026-11-17.
 const CHANNEL = 'muse-stable'

@@ -23,7 +23,7 @@ import {
   missingSettings,
   permissionRisk,
   pluginState,
-  type InstalledKettuPlugin,
+  type InstalledYuyuPlugin,
   type PluginPlan,
   type PluginSource,
 } from '@shared/plugins'
@@ -279,19 +279,19 @@ export interface ExtensionToolsDeps {
   mcpServers(): readonly MarketServer[]
 
   /** Installed Kettu plugins. */
-  listPlugins(): Promise<InstalledKettuPlugin[]>
+  listPlugins(): Promise<InstalledYuyuPlugin[]>
   /** Pre-inspects a plugin package without writing to disk or running code. */
   inspectPlugin(source: PluginSource): Promise<PluginPlan>
   /** Installs a previously inspected plugin plan token. */
-  installPlugin(token: string): Promise<InstalledKettuPlugin>
+  installPlugin(token: string): Promise<InstalledYuyuPlugin>
   /** Discards a pending plugin plan token (on decline, timeout, or error). */
   discardPlugin(token: string): void
   /** Removes a plugin (used only by Undo of a newly installed plugin). */
   uninstallPlugin(id: string): Promise<void>
   /** Enables or disables an installed plugin (never applies held updates). */
-  setPluginEnabled(id: string, enabled: boolean): Promise<InstalledKettuPlugin>
+  setPluginEnabled(id: string, enabled: boolean): Promise<InstalledYuyuPlugin>
   /** Sets the agents a plugin's tools go to. */
-  setPluginToolAgents(id: string, agents: 'all' | readonly AgentId[]): Promise<InstalledKettuPlugin>
+  setPluginToolAgents(id: string, agents: 'all' | readonly AgentId[]): Promise<InstalledYuyuPlugin>
 
   /** Installed managed skills from settings. */
   listSkills(): readonly MarketSkill[]
@@ -1098,7 +1098,7 @@ export class ExtensionTools {
     const wantThemes = kind === undefined || kind === 'theme'
 
     const [rawPlugins, themeState] = await Promise.all([
-      wantPlugins ? this.deps.listPlugins() : Promise.resolve([] as InstalledKettuPlugin[]),
+      wantPlugins ? this.deps.listPlugins() : Promise.resolve([] as InstalledYuyuPlugin[]),
       wantThemes
         ? this.deps
             .listThemes()
@@ -1792,8 +1792,8 @@ export class ExtensionTools {
     const disabledBuiltin = new Set(this.deps.disabledBuiltinSkills())
 
     type Op =
-      | { kind: 'plugin_enabled'; plugin: InstalledKettuPlugin; to: boolean }
-      | { kind: 'plugin_agents'; plugin: InstalledKettuPlugin; to: 'all' | AgentId[] }
+      | { kind: 'plugin_enabled'; plugin: InstalledYuyuPlugin; to: boolean }
+      | { kind: 'plugin_agents'; plugin: InstalledYuyuPlugin; to: 'all' | AgentId[] }
       | { kind: 'skill_enabled'; skill: MarketSkill; to: boolean }
       | { kind: 'skill_agents'; skill: MarketSkill; to: 'all' | AgentId[] }
       | { kind: 'builtin_skill_enabled'; skill: BuiltinSkillInfo; to: boolean }
@@ -2025,7 +2025,7 @@ export class ExtensionTools {
 
         const livePlugins = hasPluginOp
           ? new Map((await this.deps.listPlugins()).map((p) => [p.id, p]))
-          : new Map<string, InstalledKettuPlugin>()
+          : new Map<string, InstalledYuyuPlugin>()
         const liveSkills = hasSkillOp
           ? new Map(this.deps.listSkills().map((s) => [s.id, s]))
           : new Map<string, MarketSkill>()

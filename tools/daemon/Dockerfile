@@ -21,10 +21,10 @@ RUN set -eu; \
     arm64) arch=arm64 ;; \
     *) echo "The daemon has no package for '${TARGETARCH:-}'; build with BuildKit" >&2; exit 1 ;; \
   esac; \
-  file="kettu-daemon-linux-$arch.tar.gz"; \
+  file="yuyu-daemon-linux-$arch.tar.gz"; \
   from="$RELEASES_URL/download/v$VERSION"; \
   curl -fsSL --retry 3 -o "$file" "$from/$file"; \
-  curl -fsSL --retry 3 -o sums "$from/kettu-daemon-sha256sums.txt"; \
+  curl -fsSL --retry 3 -o sums "$from/yuyu-daemon-sha256sums.txt"; \
   expected="$(awk -v name="$file" '$2 == name || $2 == "*" name { print $1; exit }' sums)"; \
   test -n "$expected" || { echo "The checksums list no $file" >&2; exit 1; }; \
   echo "$expected  $file" | sha256sum -c -; \

@@ -3,7 +3,7 @@
 
 import type { AgentId } from '@shared/agents'
 import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
-import type { InstalledKettuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
+import type { InstalledYuyuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
 import { toast } from '@renderer/components/ui/toast'
 import { errorCode, errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
@@ -47,7 +47,7 @@ export function discardPlan(scope: HostScope, token: string): void {
 export async function installPlan(
   scope: HostScope,
   plan: PluginPlan,
-): Promise<InstalledKettuPlugin> {
+): Promise<InstalledYuyuPlugin> {
   const plugin = await scope.request('plugins.install', { token: plan.token })
   scope.useMarketplaceStore.getState().putPlugin(plugin)
   void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
@@ -61,10 +61,10 @@ function warn(text: string): void {
 /** Runs one change of an installed plugin; a failure shows as a toast. Null when it failed. */
 async function change(
   scope: HostScope,
-  plugin: InstalledKettuPlugin,
-  run: () => Promise<InstalledKettuPlugin>,
+  plugin: InstalledYuyuPlugin,
+  run: () => Promise<InstalledYuyuPlugin>,
   failure: 'toast.changeFailed' | 'plugin.toast.reloadFailed' | 'plugin.toast.rollBackFailed',
-): Promise<InstalledKettuPlugin | null> {
+): Promise<InstalledYuyuPlugin | null> {
   const market = scope.useMarketplaceStore
   const busy = pluginBusy(plugin.id)
   if (market.getState().busy.includes(busy)) return null
@@ -88,9 +88,9 @@ async function change(
 
 export function setPluginOn(
   scope: HostScope,
-  plugin: InstalledKettuPlugin,
+  plugin: InstalledYuyuPlugin,
   enabled: boolean,
-): Promise<InstalledKettuPlugin | null> {
+): Promise<InstalledYuyuPlugin | null> {
   return change(
     scope,
     plugin,
@@ -102,7 +102,7 @@ export function setPluginOn(
 /** Picks the agents the plugin's tools go to; a failure shows as a toast. */
 export async function setPluginToolAgents(
   scope: HostScope,
-  plugin: InstalledKettuPlugin,
+  plugin: InstalledYuyuPlugin,
   agents: AgentId[] | 'all',
 ): Promise<void> {
   await change(
@@ -113,7 +113,7 @@ export async function setPluginToolAgents(
   )
 }
 
-export async function reloadPlugin(scope: HostScope, plugin: InstalledKettuPlugin): Promise<void> {
+export async function reloadPlugin(scope: HostScope, plugin: InstalledYuyuPlugin): Promise<void> {
   const next = await change(
     scope,
     plugin,
@@ -132,7 +132,7 @@ export async function reloadPlugin(scope: HostScope, plugin: InstalledKettuPlugi
 /** Looks for a newer version of one plugin; says what it found. */
 export async function checkPluginUpdate(
   scope: HostScope,
-  plugin: InstalledKettuPlugin,
+  plugin: InstalledYuyuPlugin,
 ): Promise<void> {
   const market = scope.useMarketplaceStore
   const busy = pluginBusy(plugin.id)
@@ -173,7 +173,7 @@ export async function checkPluginUpdate(
 /** Installs an unchanged-permission available update when safe auto-update is off. */
 export async function applyAvailablePluginUpdate(
   scope: HostScope,
-  plugin: InstalledKettuPlugin,
+  plugin: InstalledYuyuPlugin,
   onNeedsReview?: (pluginId: string) => void,
   options?: { silentSuccess?: boolean },
 ): Promise<Extract<BatchUpdateOutcome, 'updated' | 'needs-review' | 'failed' | 'skipped'>> {
@@ -219,7 +219,7 @@ export async function applyAvailablePluginUpdate(
 /** Installs the held update the user agreed to. Throws why it could not, which the card shows. */
 export async function applyHeldUpdate(
   scope: HostScope,
-  plugin: InstalledKettuPlugin,
+  plugin: InstalledYuyuPlugin,
 ): Promise<void> {
   try {
     const next = await scope.request('plugins.applyUpdate', { pluginId: plugin.id })
@@ -241,7 +241,7 @@ export async function applyHeldUpdate(
 
 export async function declineHeldUpdate(
   scope: HostScope,
-  plugin: InstalledKettuPlugin,
+  plugin: InstalledYuyuPlugin,
 ): Promise<void> {
   await change(
     scope,
@@ -253,7 +253,7 @@ export async function declineHeldUpdate(
 
 export async function rollBackPlugin(
   scope: HostScope,
-  plugin: InstalledKettuPlugin,
+  plugin: InstalledYuyuPlugin,
 ): Promise<void> {
   const next = await change(
     scope,
@@ -276,7 +276,7 @@ export async function rollBackPlugin(
 /** Removes a plugin with every item it brought. Throws when it could not. */
 export async function uninstallPlugin(
   scope: HostScope,
-  plugin: InstalledKettuPlugin,
+  plugin: InstalledYuyuPlugin,
 ): Promise<void> {
   await scope.request('plugins.uninstall', { pluginId: plugin.id })
   const market = scope.useMarketplaceStore.getState()

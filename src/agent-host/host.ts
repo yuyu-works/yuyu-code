@@ -67,7 +67,7 @@ import {
   type AgentToPluginHost,
   type PluginDeadline,
 } from '@shared/plugin-host'
-import { pluginText, type InstalledKettuPlugin } from '@shared/plugins'
+import { pluginText, type InstalledYuyuPlugin } from '@shared/plugins'
 import { createRedactor, type Redactor } from '@shared/log/redact'
 import { toolId, type CatalogPlugin } from '@shared/settings-catalog'
 import { writeReport } from '@shared/log/report-bundle'
@@ -168,13 +168,13 @@ import {
   type MarketCallAnswer,
   type MarketResults,
 } from '@shared/market-publish'
-import { HARNESSES_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
+import { HARNESSES_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
 import type {
   AgentId,
   DigestedThreadEntry,
   FormValues,
   FromDevice,
-  FromKettuEvent,
+  FromYuyuEvent,
   QuestionAnswer,
   ThreadEntry,
   UserContent,
@@ -797,7 +797,7 @@ async function moveHarnessInstalls(
 function harnessesFolder(options: HostOptions): string {
   return (
     options.harnessesDir ??
-    path.join(options.homeDir ?? os.homedir(), KETTU_HOME_FOLDER, HARNESSES_FOLDER)
+    path.join(options.homeDir ?? os.homedir(), YUYU_HOME_FOLDER, HARNESSES_FOLDER)
   )
 }
 
@@ -5838,7 +5838,7 @@ export class AgentHost {
     if (notify) {
       const text = typeof params.answer === 'object' ? params.answer.text?.trim() : undefined
       const prompt = formatAgentInboxFollowUpPrompt(open, params.answer, resolvedLabel)
-      const event: FromKettuEvent = {
+      const event: FromYuyuEvent = {
         kind: 'inbox_answer',
         inboxId: open.id,
         inboxKind: open.kind,
@@ -7419,7 +7419,7 @@ export class AgentHost {
     pluginId: string,
     key: string,
     value: string | null,
-  ): Promise<InstalledKettuPlugin> {
+  ): Promise<InstalledYuyuPlugin> {
     if (!this.plugins.declaresSecret(pluginId, key)) {
       throw new HostError('invalid_params', t('plugins.noSecret', { key }))
     }

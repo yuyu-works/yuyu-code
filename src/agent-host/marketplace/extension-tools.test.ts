@@ -4,7 +4,7 @@ import type { HostThemeSummary } from '@shared/host-control'
 import type { CommunityDirectory, CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { BuiltinSkillInfo, CatalogSkill, MarketSkill } from '@shared/marketplace'
-import type { InstalledKettuPlugin, PluginContents, PluginPlan } from '@shared/plugins'
+import type { InstalledYuyuPlugin, PluginContents, PluginPlan } from '@shared/plugins'
 import type {
   ExtensionChangeOutcome,
   ExtensionInstallPreview,
@@ -78,7 +78,7 @@ function makeListing(overrides: Partial<MarketListing> = {}): MarketListing {
   }
 }
 
-function makeInstalledPlugin(overrides: Partial<InstalledKettuPlugin> = {}): InstalledKettuPlugin {
+function makeInstalledPlugin(overrides: Partial<InstalledYuyuPlugin> = {}): InstalledYuyuPlugin {
   return {
     id: 'p111111111111',
     source: { kind: 'kettu', id: 'abcdefgh23' },
@@ -113,7 +113,7 @@ function createHarness(
   options: {
     directAccess?: boolean
     isBotWork?: boolean
-    plugins?: InstalledKettuPlugin[]
+    plugins?: InstalledYuyuPlugin[]
     skills?: MarketSkill[]
     builtinSkills?: BuiltinSkillInfo[]
     disabledBuiltin?: string[]

@@ -467,7 +467,7 @@ export function isRemoteDownloadFailure(run: SshRun): boolean {
   return REMOTE_DOWNLOAD_FAILURE_PATTERNS.some((pattern) => pattern.test(combined))
 }
 
-const SAFE_PACKAGE_FILE = /^kettu-daemon-(?:linux|darwin)-(?:x64|arm64)\.tar\.gz$/
+const SAFE_PACKAGE_FILE = /^yuyu-daemon-(?:linux|darwin)-(?:x64|arm64)\.tar\.gz$/
 const SHA256_HEX = /^[0-9a-f]{64}$/i
 const ARCHIVE_MARK = `${MARK} archive `
 const CLEANUP_TIMEOUT_MS = 10_000

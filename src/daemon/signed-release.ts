@@ -7,7 +7,7 @@
 import { RELEASE_KEYS, verifyUpdateFile } from '../main/update-sources'
 
 export const INSTALL_SCRIPT = 'install.sh'
-export const CHECKSUMS = 'kettu-daemon-sha256sums.txt'
+export const CHECKSUMS = 'yuyu-daemon-sha256sums.txt'
 
 /** A release's install script and its packages' checksums, both with a signature that held. */
 export interface SignedRelease {

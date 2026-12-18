@@ -1,10 +1,14 @@
 [package]
-name = "kettu-ios-device"
+name = "yuyu-ios-device"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
 description = "Streams an iPhone or iPad screen and injects input for Kettu's device host"
+
+[[bin]]
+name = "kettu-ios-device"
+path = "src/main.rs"
 
 [dependencies]
 idevice = { version = "=0.1.68", default-features = false, features = [

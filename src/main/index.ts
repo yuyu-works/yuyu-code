@@ -26,7 +26,7 @@ import { BROWSER_PARTITION, isDraftBrowserSession, sessionBrowserTabsOf } from '
 import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
 import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
-import { guardKettuFetch } from '@shared/kettu-hosts'
+import { guardYuyuFetch } from '@shared/yuyu-hosts'
 import { matchLocale, resolveLocale, type Locale } from '@shared/locale'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import {
@@ -73,7 +73,7 @@ import {
   type SettingsFile,
   type ZoomStep,
 } from '@shared/settings'
-import { AGENTS_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
+import { AGENTS_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
 import { Account, NotSignedIn } from './account'
 import {
   ACCOUNT_URL,
@@ -127,9 +127,9 @@ import {
 import {
   createDeepLinkDispatcher,
   registerDeepLinkArgvSecrets,
-  registerKettuProtocolClient,
+  registerYuyuProtocolClient,
 } from './deep-link'
-import { findKettuDeepLinkInArgv } from '@shared/provider-links'
+import { findYuyuDeepLinkInArgv } from '@shared/provider-links'
 import { broadcast, sendCommand } from './events'
 import { GlobalToggleShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
@@ -193,7 +193,7 @@ import {
   sessionProxy,
 } from './proxy'
 import { Sharing } from './sharing'
-import { KettuUnauthorized } from './sharing/kettu'
+import { YuyuUnauthorized } from './sharing/yuyu'
 import { restrictPermissions } from './permissions'
 import { QuitFlow } from './quit'
 import { loadStoredDevices } from './remote-devices'
@@ -232,7 +232,7 @@ import { formatDisplayInboxDir } from '../remote-host/plugin-remote'
 import {
   ConfigSyncService,
   DesktopLocalSyncAdapter,
-  KettuCloudSyncBackend,
+  YuyuCloudSyncBackend,
   PluginSyncStorageBackend,
   resolveOwnRelaySyncConfigs,
 } from './sync'
@@ -268,7 +268,7 @@ import {
 import { collectAllowedThemeIds, readThemeMix, resolveMixOwner } from '@shared/theme-mix'
 import { BUILTIN_THEME_ID, resolveThemeIcons } from '@shared/themes'
 import type { PowerState } from '@shared/ipc'
-import { KettuTray } from './tray'
+import { YuyuTray } from './tray'
 import { TrayHostAgentsFeed } from './tray-host-agents'
 import { openTrayTarget, TrayPanel } from './tray-panel'
 import { TRAY_HOST_EVENTS } from '@shared/tray'
@@ -373,7 +373,7 @@ async function start(): Promise<void> {
     sendCommand,
     log,
   })
-  const initialDeepLink = findKettuDeepLinkInArgv(process.argv)
+  const initialDeepLink = findYuyuDeepLinkInArgv(process.argv)
   if (initialDeepLink) deepLinks.handle(initialDeepLink)
   app.on('open-url', (event, url) => {
     event.preventDefault()
@@ -384,7 +384,7 @@ async function start(): Promise<void> {
   app.on('second-instance', (_event, argv, _cwd, data) => {
     cancelPendingSessionEnd()
     registerDeepLinkArgvSecrets(argv, addLogSecret)
-    const deepLinkUrl = findKettuDeepLinkInArgv(argv)
+    const deepLinkUrl = findYuyuDeepLinkInArgv(argv)
     log.info('Second instance activated existing app')
     if (isAppQuitting()) return
     if (ready && hasSafeThemeFlag(argv)) {
@@ -411,7 +411,7 @@ async function start(): Promise<void> {
     app.quit()
     return
   }
-  registerKettuProtocolClient(app, log)
+  registerYuyuProtocolClient(app, log)
   watchProcesses()
   void markRunning().catch((error: unknown) => log.error('Could not mark the run', error))
   electronApp.setAppUserModelId(APP_USER_MODEL_ID)
@@ -516,7 +516,7 @@ async function start(): Promise<void> {
   // The Kettu account's requests and avatars, on a session of their own for the same reasons.
   const accountSession = session.fromPartition('kettu-account')
   let accountProxy = accountSession.setProxy(sessionProxy(settings.get().proxy))
-  const accountFetch = guardKettuFetch(
+  const accountFetch = guardYuyuFetch(
     async (url, init) => {
       await accountProxy
       return accountSession.fetch(url, init) as unknown as Promise<Response>
@@ -545,7 +545,7 @@ async function start(): Promise<void> {
   // The overlays follow the themes as the window does; they are made after them.
   const browserViewsRef: { current: BrowserViews | null } = { current: null }
   const computerOverlayRef: { current: ComputerOverlay | null } = { current: null }
-  const trayRef: { current: KettuTray | null } = { current: null }
+  const trayRef: { current: YuyuTray | null } = { current: null }
   const themeSafeGuard = new ThemeSafeModeGuard({ file: themeHealthFile(userDataPath) })
   let themeStabilityTimer: ReturnType<typeof setTimeout> | null = null
   const clearThemeStabilityTimer = (): void => {
@@ -746,7 +746,7 @@ async function start(): Promise<void> {
           onHidden: () => trayHostAgents?.deactivate(),
         })
       : null
-  const tray = new KettuTray({
+  const tray = new YuyuTray({
     open: () => {
       if (!isAppQuitting()) showMainWindow()
     },
@@ -2586,7 +2586,7 @@ async function start(): Promise<void> {
       })),
     createBackend: (backendId) => {
       if (backendId === 'kettu-cloud') {
-        return new KettuCloudSyncBackend({
+        return new YuyuCloudSyncBackend({
           accountUrl: accountBase,
           getAccessToken: configSyncAccessToken,
           deviceId: resolvedAccountDeviceId,
@@ -2598,7 +2598,7 @@ async function start(): Promise<void> {
         if (!own || !own.supportsSync) {
           throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
         }
-        return new KettuCloudSyncBackend({
+        return new YuyuCloudSyncBackend({
           id: backendId,
           syncBaseUrl: `${own.url.replace(/\/+$/, '')}/v1/sync`,
           getAccessToken: own.getAccessKey,
@@ -2698,7 +2698,7 @@ async function start(): Promise<void> {
       base: accountBase,
       account: () => (cloudOn() ? account.signedIn() : null),
       withToken: (call) =>
-        account.withAccessToken(call, (error) => error instanceof KettuUnauthorized),
+        account.withAccessToken(call, (error) => error instanceof YuyuUnauthorized),
     },
     viewerFiles: (type, languages) => artifacts.viewers.forPage(type, languages),
     locale: currentLocale,
@@ -2711,7 +2711,7 @@ async function start(): Promise<void> {
     plainText: () =>
       process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text',
     // Kettu's hosts alone: the same session publishes to the user's own Cloudflare account.
-    fetch: guardKettuFetch(
+    fetch: guardYuyuFetch(
       (url, init) => sharingSession.fetch(url, init) as unknown as Promise<Response>,
       cloudOn,
       [accountBase],
@@ -2866,7 +2866,7 @@ async function start(): Promise<void> {
   checkForUpdates = () => void updater.check()
   const agentFolders = new AgentFolders(
     settings,
-    join(homedir(), KETTU_HOME_FOLDER, AGENTS_FOLDER),
+    join(homedir(), YUYU_HOME_FOLDER, AGENTS_FOLDER),
     (folder) => shell.trashItem(folder),
     (message) => log.warn(message),
   )

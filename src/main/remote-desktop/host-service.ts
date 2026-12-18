@@ -1,5 +1,5 @@
 // Host-side security gate, single-controller mutex, Computer Use coordinator, and dual-path
-// transport (RPC + raw binary Data Lane) for Kettu Remote Desktop (`sh.kettu.remote-desktop`).
+// transport (RPC + raw binary Data Lane) for Yuyu Code Remote Desktop (`sh.kettu.remote-desktop`).
 
 import { randomUUID } from 'node:crypto'
 import {

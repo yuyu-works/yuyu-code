@@ -3,13 +3,13 @@ import type { AppCommand } from '@shared/ipc'
 import {
   createDeepLinkDispatcher,
   registerDeepLinkArgvSecrets,
-  registerKettuProtocolClient,
+  registerYuyuProtocolClient,
 } from './deep-link'
 
-describe('registerKettuProtocolClient', () => {
+describe('registerYuyuProtocolClient', () => {
   it('skips OS registration in development runs', () => {
     const calls: string[] = []
-    const ok = registerKettuProtocolClient({
+    const ok = registerYuyuProtocolClient({
       isPackaged: false,
       setAsDefaultProtocolClient(scheme) {
         calls.push(scheme)
@@ -22,7 +22,7 @@ describe('registerKettuProtocolClient', () => {
 
   it('registers kettu scheme in packaged builds', () => {
     const calls: string[] = []
-    const ok = registerKettuProtocolClient({
+    const ok = registerYuyuProtocolClient({
       isPackaged: true,
       setAsDefaultProtocolClient(scheme) {
         calls.push(scheme)

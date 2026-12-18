@@ -55,7 +55,7 @@ const VERSION_IN_FILENAME_RE = /Kettu-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-/
 const UPDATE_INSTALLER_EXT_RE = /\.(?:dmg|zip|exe|AppImage|nupkg|blockmap)$/i
 const PARTIAL_EXT_RE = /\.(?:part|tmp)$/i
 
-const DAEMON_TEMP_PREFIXES = ['kettu-daemon-stage-', 'kettu-daemon-update-'] as const
+const DAEMON_TEMP_PREFIXES = ['yuyu-daemon-stage-', 'yuyu-daemon-update-'] as const
 const DEFAULT_DAEMON_STALE_AGE_MS = 60 * 60 * 1000
 const MAX_WALK_DEPTH = 16
 
@@ -69,7 +69,7 @@ export interface StorageCleanupOptions {
   updaterCacheDir?: string | null
   /** Desktop macOS Link-mode DMG download folder (<userData>/updates); null when unused. */
   dmgFolder?: string | null
-  /** Daemon temp root holding kettu-daemon-stage-* / kettu-daemon-update-* directories. */
+  /** Daemon temp root holding yuyu-daemon-stage-* / yuyu-daemon-update-* directories. */
   daemonTmpDir?: string | null
   /** Daemon installed versions folder holding leftover .install.* directories. */
   daemonVersionsDir?: string | null

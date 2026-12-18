@@ -1,6 +1,6 @@
 // @ts-check
 // Packages the daemon for this computer's system and architecture, after pnpm build, into
-// <out>/kettu-daemon-<os>-<arch>.tar.gz with its checksum beside it, for a release to upload:
+// <out>/yuyu-daemon-<os>-<arch>.tar.gz with its checksum beside it, for a release to upload:
 //
 //   node tools/daemon/package.mjs --out <folder> [--node <folder>] [--build <folder>]
 //
@@ -37,7 +37,7 @@ export function packageName(platform, arch) {
     (platform === 'linux' && (arch === 'x64' || arch === 'arm64')) ||
     (platform === 'darwin' && arch === 'arm64')
   if (!supported) throw new Error(`The daemon has no package for ${platform}-${arch}`)
-  return `kettu-daemon-${platform}-${arch}`
+  return `yuyu-daemon-${platform}-${arch}`
 }
 
 /** @param {string} file */
@@ -135,7 +135,7 @@ export async function packageDaemon({
     path.join(build, 'viewers', 'document.js'),
     "The type viewers' build; run pnpm build first. It",
   )
-  const stage = await mkdtemp(path.join(os.tmpdir(), 'kettu-daemon-package-'))
+  const stage = await mkdtemp(path.join(os.tmpdir(), 'yuyu-daemon-package-'))
   try {
     const dir = path.join(stage, name)
     // The daemon finds the web client beside its own folder, as in out/.
@@ -221,7 +221,7 @@ export async function packageDaemon({
     await copyFile(path.join(nodeDir, 'LICENSE'), path.join(dir, 'node', 'LICENSE'))
 
     await mkdir(path.join(dir, 'bin'))
-    await copyFile(path.join(ROOT, 'tools', 'daemon', 'kettu.sh'), path.join(dir, 'bin', 'kettu'))
+    await copyFile(path.join(ROOT, 'tools', 'daemon', 'yuyu.sh'), path.join(dir, 'bin', 'kettu'))
     await chmod(path.join(dir, 'bin', 'kettu'), 0o755)
     await copyFile(path.join(root, 'LICENSE'), path.join(dir, 'LICENSE'))
 

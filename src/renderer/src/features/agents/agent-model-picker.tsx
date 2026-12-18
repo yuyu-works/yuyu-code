@@ -32,7 +32,7 @@ import {
   WorkflowSquare01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { AgentStatus, KettuRole } from '@shared/agent-host'
+import type { AgentStatus, YuyuRole } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import {
   classifyProviderSwitch,
@@ -287,11 +287,11 @@ export interface AgentModelPickerProps {
   /** Bot name when `surface === 'bot'`. */
   owner?: string
   /** Roles offered on this host (hidden in Workflow mode and Bot surfaces when `onChooseRole` is omitted). */
-  roles?: readonly KettuRole[]
+  roles?: readonly YuyuRole[]
   activeRoleRef?: string | null
   /** Fallback `{ name, title }` from `session.role` so deleted or uninstalled roles still appear in the trigger. */
   activeRoleFallback?: { name: string; title: string } | null
-  onChooseRole?: (role: KettuRole, suggested: AgentId | null) => void
+  onChooseRole?: (role: YuyuRole, suggested: AgentId | null) => void
   /** Called to clear/exit the active role (e.g. from the Roles view exit row). */
   onClearRole?: () => void
   /** Active third-party model provider for `agentId`. */

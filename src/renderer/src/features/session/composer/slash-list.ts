@@ -1,4 +1,4 @@
-import type { KettuCommand } from '@shared/agent-host'
+import type { YuyuCommand } from '@shared/agent-host'
 import { commandQualifier, type CommandSource, type SlashCommand } from '@shared/thread'
 
 /**
@@ -14,7 +14,7 @@ export function mergeCommands({
   agent,
 }: {
   builtin: readonly SlashCommand[]
-  kettu: readonly KettuCommand[]
+  kettu: readonly YuyuCommand[]
   agent: readonly SlashCommand[]
 }): SlashCommand[] {
   const builtinNames = new Set(builtin.map((command) => command.name))

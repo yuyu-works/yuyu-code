@@ -25,7 +25,7 @@ const stranger = keyPair()
 const DOWNLOADS = 'https://download.kettu.sh'
 const GITHUB = 'https://github.com/KettuAI/Kettu/releases'
 
-const SUMS = `${'c'.repeat(64)}  kettu-daemon-linux-x64.tar.gz\n`
+const SUMS = `${'c'.repeat(64)}  yuyu-daemon-linux-x64.tar.gz\n`
 const signed = (key = release.privateKey) =>
   signedFiles('0.2.0', { [INSTALL_SCRIPT]: '#!/bin/sh\n', [CHECKSUMS]: SUMS }, key)
 const place = (files: Record<string, string>): TestPlace => ({ latest: '0.2.0', files })
@@ -102,7 +102,7 @@ const system = (() => {
     arch !== null &&
     // The script refuses Intel Macs.
     !(os === 'darwin' && arch === 'x64')
-  return { supported, name: `kettu-daemon-${os}-${arch}` }
+  return { supported, name: `yuyu-daemon-${os}-${arch}` }
 })()
 
 const folders: string[] = []
@@ -141,7 +141,7 @@ function setup(
   const hash = createHash('sha256')
     .update(spawnSync('cat', [path.join(folder, file)], { maxBuffer: 1 << 26 }).stdout)
     .digest('hex')
-  if (sums) writeFileSync(path.join(folder, 'kettu-daemon-sha256sums.txt'), sums(hash))
+  if (sums) writeFileSync(path.join(folder, 'yuyu-daemon-sha256sums.txt'), sums(hash))
   return {
     root,
     home,

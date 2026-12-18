@@ -4,7 +4,7 @@
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { displayTitle, specInputs, type MarketServer, type MarketSkill } from '@shared/marketplace'
-import type { InstalledKettuPlugin } from '@shared/plugins'
+import type { InstalledYuyuPlugin } from '@shared/plugins'
 import { TextField } from '@renderer/components/affect/text-field'
 import {
   AlertDialog,
@@ -202,7 +202,7 @@ export function PluginToolAgentsDialog({
   open,
   onOpenChange,
 }: {
-  plugin: InstalledKettuPlugin
+  plugin: InstalledYuyuPlugin
   name: string
   open: boolean
   onOpenChange: (open: boolean) => void

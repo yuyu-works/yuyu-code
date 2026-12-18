@@ -35,8 +35,8 @@ import {
   isBuiltinToolDisabled,
   matchBuiltinPreset,
   type BuiltinMcpPresetId,
-  type KettuBuiltinGroup,
-} from '@shared/kettu-builtin'
+  type YuyuBuiltinGroup,
+} from '@shared/yuyu-builtin'
 import { displayTitle, type BuiltinSkill } from '@shared/marketplace'
 import { tokensOf } from '@shared/mcp-insight'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -58,7 +58,7 @@ import {
   setBuiltinSkillOn,
   takePendingBuiltinFocusGroup,
 } from './actions'
-import { useKettuSwitches } from './hooks'
+import { useYuyuSwitches } from './hooks'
 import { ExternalMcpSection } from './external-mcp'
 import { AgentSwitchRow } from './installed'
 import { builtinSkillItemKey } from './model'
@@ -89,7 +89,7 @@ const GROUPS: { id: McpToolGroup; icon: IconSvgElement }[] = [
 ]
 
 // 避免缺省配置时 selector 每次返回新数组引用，触发 React 无限重渲染。
-const EMPTY_GROUPS: readonly KettuBuiltinGroup[] = []
+const EMPTY_GROUPS: readonly YuyuBuiltinGroup[] = []
 const EMPTY_STRINGS: readonly string[] = []
 
 type GroupFilter = 'all' | 'on' | 'off'
@@ -124,13 +124,13 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
   const [version, setVersion] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<GroupFilter>('all')
-  const [initialFocus] = useState<KettuBuiltinGroup | null>(() => takePendingBuiltinFocusGroup())
+  const [initialFocus] = useState<YuyuBuiltinGroup | null>(() => takePendingBuiltinFocusGroup())
   const [expanded, setExpanded] = useState<Set<McpToolGroup>>(() => {
     const initial = new Set<McpToolGroup>()
     if (initialFocus) initial.add(initialFocus)
     return initial
   })
-  const [focusedGroup, setFocusedGroup] = useState<KettuBuiltinGroup | null>(initialFocus)
+  const [focusedGroup, setFocusedGroup] = useState<YuyuBuiltinGroup | null>(initialFocus)
 
   useEffect(() => {
     void load()
@@ -174,7 +174,7 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
     const locked: McpToolSummary[] = []
     const manageable: BuiltinToolRowState[] = []
     const buckets = new Map<McpToolGroup, BuiltinToolRowState[]>()
-    const available = new Set<KettuBuiltinGroup>()
+    const available = new Set<YuyuBuiltinGroup>()
 
     for (const tool of all) {
       if (tool.locked) {
@@ -479,7 +479,7 @@ function BuiltinSkillsSection({
   disabledGroups,
   disabledBuiltinSkills,
 }: {
-  disabledGroups: readonly KettuBuiltinGroup[]
+  disabledGroups: readonly YuyuBuiltinGroup[]
   disabledBuiltinSkills: readonly string[]
 }) {
   const { t } = useTranslation('marketplace')
@@ -560,7 +560,7 @@ function Facts({
   version: string | null
 }) {
   const { t } = useTranslation('marketplace')
-  const { agents, off } = useKettuSwitches()
+  const { agents, off } = useYuyuSwitches()
   const enabledAgents = agents.filter((agent) => !off.includes(agent.id))
   return (
     <div className="k-mkt-facts k-pub-facts">
@@ -818,7 +818,7 @@ function Side({
   useShowsPublished()
   const published = usePublishedStore()
   const account = published((s) => s.account)
-  const { agents, off, error, set } = useKettuSwitches()
+  const { agents, off, error, set } = useYuyuSwitches()
   const runs =
     hostId === null
       ? t(isMac ? 'builtin.side.runsMac' : 'builtin.side.runsComputer')

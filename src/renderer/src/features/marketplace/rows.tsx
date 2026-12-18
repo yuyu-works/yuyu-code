@@ -44,7 +44,7 @@ export function OfficialBadge({ label }: { label?: string }) {
 }
 
 /** The Kettu mark, after the name of the publisher Kettu publishes its own listings as. */
-export function KettuMark() {
+export function YuyuMark() {
   const { t } = useTranslation('marketplace')
   return <OfficialBadge label={t('community.kettu')} />
 }
@@ -79,7 +79,7 @@ export function Publisher({ name, kettu }: { name: string; kettu?: boolean }) {
   return (
     <span className="k-mkt-publisher" title={name}>
       <span>{name}</span>
-      {kettu && <KettuMark />}
+      {kettu && <YuyuMark />}
     </span>
   )
 }

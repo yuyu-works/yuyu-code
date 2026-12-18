@@ -217,7 +217,7 @@ const KETTU_GATEWAY_TOOL = mcpToolName(SERVICE_NAME, GATEWAY_TOOL)
  * Unwraps a `kettu__call_kettu_tool` call targeting Kettu's own server so permission checks evaluate
  * the actual built-in tool (and auto-allow read-only schema lookups without `arguments`).
  */
-function kettuGatewayTarget(
+function yuyuGatewayTarget(
   session: Session,
   toolName: string,
   input: unknown,
@@ -1001,7 +1001,7 @@ export class Host {
     request: SdkApprovalRequest,
   ): Promise<{ approved: boolean; reason?: string }> {
     const { toolName } = request
-    const gatewayTarget = kettuGatewayTarget(session, toolName, request.input)
+    const gatewayTarget = yuyuGatewayTarget(session, toolName, request.input)
     const autoApproved =
       session.settings.autoApprove ||
       session.allowed.has(toolName) ||

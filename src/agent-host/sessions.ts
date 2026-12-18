@@ -372,7 +372,7 @@ import {
   type BotHandoffEntry,
   type BotWorkRequestEntry,
   type DecisionEntry,
-  type FromKettuEvent,
+  type FromYuyuEvent,
   type InterruptedResumeWaiting,
   type GenUiEntry,
   type ComputerAppEntry,
@@ -1898,7 +1898,7 @@ interface Live {
    * Lifecycle callbacks and due-checks for waiting prompts Kettu queued itself (such as workflow
    * round handoffs or step reminders), keyed by queued item id.
    */
-  kettuQueued: Map<string, KettuQueuedMeta>
+  kettuQueued: Map<string, YuyuQueuedMeta>
   /** In-flight steering attempts keyed by queued item id to coordinate removal and delivery. */
   steeringInFlight: Map<
     string,
@@ -2073,7 +2073,7 @@ interface Live {
   unreadSuggestTurnId: string | null
 }
 
-interface KettuQueuedMeta {
+interface YuyuQueuedMeta {
   due?: () => boolean
   wakeInterruptible?: boolean
   onDelivered?: () => void
@@ -2218,7 +2218,7 @@ function interruptedResumeFrom(interrupted: SessionInterrupted, appVersion?: str
       ? 'background'
       : undefined
   const version = appVersion?.trim() || undefined
-  const event: FromKettuEvent = {
+  const event: FromYuyuEvent = {
     kind: 'resumed',
     reason: interrupted.reason,
     ...(waiting !== undefined ? { waiting } : {}),
@@ -2848,7 +2848,7 @@ interface HeldUnqueuedPrompt {
   afterId: string | null
   queuedBy?: string
   queuedLanguage?: string
-  kettuMeta?: KettuQueuedMeta
+  kettuMeta?: YuyuQueuedMeta
   expiresAt: number
   timer: ReturnType<typeof setTimeout> | null
   restoring?: Promise<{ restored: boolean }>
@@ -7373,7 +7373,7 @@ export class SessionManager {
   async deliverInboxAnswer(
     sessionId: string,
     prompt: string,
-    event: FromKettuEvent,
+    event: FromYuyuEvent,
     portId?: string,
     device?: FromDevice,
   ): Promise<boolean> {
@@ -7850,7 +7850,7 @@ export class SessionManager {
     }
 
     const prompt = formatDecisionResumePrompt(entry, committedAnswer)
-    const event: FromKettuEvent = {
+    const event: FromYuyuEvent = {
       kind: 'decision_answer',
       decisionId: entry.id,
       answer: committedAnswer.kind,
@@ -14686,7 +14686,7 @@ export class SessionManager {
     const append = runtime?.connection.systemPromptAppend
       ? frozen && frozen.systemPromptAppend !== undefined
         ? frozen.systemPromptAppend
-        : kettuAhead(
+        : yuyuAhead(
             reached
               ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool, record, sessionId) ??
                   null)
@@ -18298,7 +18298,7 @@ export class SessionManager {
     }
     if (due && !due()) return 'dropped'
     const id = randomUUID()
-    const meta: KettuQueuedMeta = {
+    const meta: YuyuQueuedMeta = {
       ...(due ? { due } : {}),
       ...(options?.wakeInterruptible ? { wakeInterruptible: true } : {}),
       ...(options?.onDelivered ? { onDelivered: options.onDelivered } : {}),
@@ -27521,7 +27521,7 @@ export class SessionManager {
     const role = record.role ? roleBlock(record.role.title, record.role.instructions) : null
     const workspacePrompt = this.workspacePromptFor(record, runtime)
     const botContext = await this.botMainContextFor(live.id, record)
-    return kettuAhead(
+    return yuyuAhead(
       tools && this.deps.mcp && text ? text : null,
       memory,
       role,
@@ -46053,7 +46053,7 @@ function sessionRole(role: FoundRole): SessionRole {
 }
 
 /** Kettu's guide, marked as such, then its memory, role, multi-directory workspace, and Bot context blocks; null when none. */
-function kettuAhead(
+function yuyuAhead(
   guide: string | null,
   memory: string | null,
   role: string | null = null,

@@ -23,10 +23,10 @@ import {
 } from '@shared/bots'
 import type {
   FromBot,
-  FromKettuEvent,
+  FromYuyuEvent,
   FromSession,
   FromSessionEnded,
-  KettuDividerEvent,
+  YuyuDividerEvent,
   StopReason,
   UserContent,
 } from '@shared/thread'
@@ -272,7 +272,7 @@ export function FromBotCard({
  * A message Kettu itself wrote to the agent, such as a workflow step's prompt or reminder: the same
  * right-aligned quoted card on the input side, headed by Kettu's own mark.
  */
-export function KettuCard({ children }: { children: ReactNode }) {
+export function YuyuCard({ children }: { children: ReactNode }) {
   const { t } = useTranslation('session')
   return (
     <figure className="ks-from">
@@ -289,12 +289,12 @@ export function KettuCard({ children }: { children: ReactNode }) {
  * Full-width divider for Kettu's resume and retry prompts: shares the compaction divider's fading
  * rules, pill trigger, and expandable card holding the exact prompt text sent to the agent.
  */
-export function KettuResumeDivider({
+export function YuyuResumeDivider({
   event,
   content,
   className,
 }: {
-  event: KettuDividerEvent
+  event: YuyuDividerEvent
   content: readonly UserContent[]
   className?: string
 }) {
@@ -375,13 +375,13 @@ export function KettuResumeDivider({
  * that handed the work out, or the prompt that resumes cut-off work: a muted event line drawn from
  * the event's fields, while the agent still gets the full text.
  */
-export function KettuEventLine({
+export function YuyuEventLine({
   from,
   event,
   className,
 }: {
   from: FromSession
-  event: Exclude<FromKettuEvent, KettuDividerEvent>
+  event: Exclude<FromYuyuEvent, YuyuDividerEvent>
   className?: string
 }) {
   const { t } = useTranslation('session')

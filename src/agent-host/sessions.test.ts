@@ -25175,7 +25175,7 @@ describe('workflowToolCalled backfill and reportDrafted replay anchor (#4614)', 
         })
       }
 
-      // 2. 模拟 report_problem：因 call_mcp_tool -> call_kettu_tool -> report_problem 已在 kettu-calls 层隐藏行，
+      // 2. 模拟 report_problem：因 call_mcp_tool -> call_kettu_tool -> report_problem 已在 yuyu-calls 层隐藏行，
       //    reportDrafted 写入的 ProblemReportEntry 应锚定在已有真实条目后并立即可见。
       expect(
         sessions.reportDrafted(created.id, {

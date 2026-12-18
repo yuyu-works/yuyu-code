@@ -12,7 +12,7 @@ const TAG = /<(?:script|link)\b[^>]*?\b(?:src|href)="\/([^"]+)"[^>]*>/g
 
 export function integrity(): Plugin {
   return {
-    name: 'kettu:integrity',
+    name: 'yuyu:integrity',
     apply: 'build',
     async writeBundle(options) {
       const dir = options.dir!

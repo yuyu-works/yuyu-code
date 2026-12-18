@@ -404,7 +404,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kettu-ios-device"
+name = "yuyu-ios-device"
 version = "0.1.0"
 dependencies = [
  "idevice",

@@ -12,7 +12,7 @@ import {
   matchKnownHostsPattern,
   parseKnownHostsText,
   sshKnownHostsFile,
-  upsertKettuKnownHost,
+  upsertYuyuKnownHost,
 } from './ssh-known-hosts'
 import { formatHostKeyFingerprint } from './ssh-secrets'
 
@@ -151,7 +151,7 @@ describe('ssh-known-hosts', () => {
     const userBefore = `bastion.local ${key1.algorithm} ${key1.base64}\n`
     await writeFile(userKh, userBefore)
 
-    await upsertKettuKnownHost(kettuKh, {
+    await upsertYuyuKnownHost(kettuKh, {
       hostPattern: '10.0.1.11',
       algorithm: key1.algorithm,
       publicKeyBase64: key1.base64,
@@ -169,7 +169,7 @@ describe('ssh-known-hosts', () => {
     expect(trusted).toMatchObject({ status: 'trusted', trustSource: 'kettu_known_hosts' })
 
     // Replace existing Kettu entry with key2.
-    await upsertKettuKnownHost(kettuKh, {
+    await upsertYuyuKnownHost(kettuKh, {
       hostPattern: '10.0.1.11',
       algorithm: key2.algorithm,
       publicKeyBase64: key2.base64,
@@ -184,7 +184,7 @@ describe('ssh-known-hosts', () => {
 
     // Rejects unsafe patterns or malformed keys.
     await expect(
-      upsertKettuKnownHost(kettuKh, {
+      upsertYuyuKnownHost(kettuKh, {
         hostPattern: 'bad host\nline',
         algorithm: key1.algorithm,
         publicKeyBase64: key1.base64,
@@ -229,7 +229,7 @@ describe('ssh-known-hosts', () => {
 
     // User trusts new key in Kettu's file -> filtered view drops only runner-01 from user copy
     // while preserving bastion and leaving the user's real known_hosts untouched.
-    await upsertKettuKnownHost(kettuKh, {
+    await upsertYuyuKnownHost(kettuKh, {
       hostPattern: 'runner-01',
       algorithm: keyNew.algorithm,
       publicKeyBase64: keyNew.base64,

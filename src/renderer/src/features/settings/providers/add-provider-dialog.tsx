@@ -21,7 +21,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { isProviderKeyQuota } from '@shared/agent-providers'
 import {
-  isKettuDeepLink,
+  isYuyuDeepLink,
   parseProviderImportLink,
   resolveProviderImportTarget,
   summarizeImportTargetHosts,
@@ -919,7 +919,7 @@ export function AddProviderDialog({
                 <FindField
                   value={query}
                   onChange={(next) => {
-                    if (isKettuDeepLink(next)) {
+                    if (isYuyuDeepLink(next)) {
                       setQuery('')
                       setLinkInput(next.trim())
                       handleLinkImport(next)

@@ -11,7 +11,7 @@ declare const __KETTU_RELAY_URL__: string
 /** The region list keys a development relay signs with; empty for the project's. */
 declare const __KETTU_REGION_KEYS__: string
 
-declare module 'virtual:kettu-sandbox-shim' {
+declare module 'virtual:yuyu-sandbox-shim' {
   /** Bundled IIFE source of the sandbox virtual filesystem bootstrap shim. */
   const script: string
   export default script

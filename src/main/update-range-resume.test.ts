@@ -226,7 +226,7 @@ describe('update-range-resume security boundaries (#6384)', () => {
     const expectedHash = 'b'.repeat(64)
     const { partPath, metaPath } = partFilePaths(dir, {
       version: '0.2.0',
-      fileName: 'kettu-daemon-linux-x64.tar.gz',
+      fileName: 'yuyu-daemon-linux-x64.tar.gz',
       expectedHash,
     })
 
@@ -234,7 +234,7 @@ describe('update-range-resume security boundaries (#6384)', () => {
     await expect(
       prepareResumePart(dir, {
         version: '0.2.0',
-        fileName: 'kettu-daemon-linux-x64.tar.gz',
+        fileName: 'yuyu-daemon-linux-x64.tar.gz',
         expectedHash,
         hashAlgorithm: 'sha256',
         hashEncoding: 'hex',
@@ -254,7 +254,7 @@ describe('update-range-resume security boundaries (#6384)', () => {
     await expect(
       writePartMeta(metaPath, {
         version: '0.2.0',
-        fileName: 'kettu-daemon-linux-x64.tar.gz',
+        fileName: 'yuyu-daemon-linux-x64.tar.gz',
         expectedHash,
         hashAlgorithm: 'sha256',
         hashEncoding: 'hex',
@@ -267,7 +267,7 @@ describe('update-range-resume security boundaries (#6384)', () => {
     await expect(
       prepareResumePart(dir, {
         version: '0.2.0',
-        fileName: 'kettu-daemon-linux-x64.tar.gz',
+        fileName: 'yuyu-daemon-linux-x64.tar.gz',
         expectedHash,
         hashAlgorithm: 'sha256',
         hashEncoding: 'hex',
@@ -322,7 +322,7 @@ describe('update-range-resume security boundaries (#6384)', () => {
     await mkdir(lockedDir, { mode: 0o700 })
     const { partPath, metaPath } = partFilePaths(lockedDir, {
       version: '0.2.0',
-      fileName: 'kettu-daemon-linux-x64.tar.gz',
+      fileName: 'yuyu-daemon-linux-x64.tar.gz',
       expectedHash: 'c'.repeat(64),
     })
     await writeFile(partPath, 'stale')
@@ -338,7 +338,7 @@ describe('update-range-resume security boundaries (#6384)', () => {
     // ENOENT is still ignored cleanly.
     const missing = partFilePaths(lockedDir, {
       version: '0.2.1',
-      fileName: 'kettu-daemon-linux-x64.tar.gz',
+      fileName: 'yuyu-daemon-linux-x64.tar.gz',
       expectedHash: 'd'.repeat(64),
     })
     await expect(removePartEntry(missing.partPath, missing.metaPath)).resolves.toBeUndefined()

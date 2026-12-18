@@ -342,8 +342,8 @@ describe('Dynamic Island 首个试点：迁移、卸载删二进制与自动恢�
   it('老用户升级无感迁移、卸载后彻底删二进制且自动恢复系统通知兜底、重装立即可用', async () => {
     const baseDir = await makeTempDir()
     const bundledDir = await makeTempDir()
-    const bundledBinary = join(bundledDir, 'kettu-island')
-    const bundledBytes = Buffer.from('#!/bin/sh\necho kettu-island\n', 'utf8')
+    const bundledBinary = join(bundledDir, 'yuyu-island')
+    const bundledBytes = Buffer.from('#!/bin/sh\necho yuyu-island\n', 'utf8')
     await writeFile(bundledBinary, bundledBytes)
     if (process.platform !== 'win32') await chmod(bundledBinary, 0o755)
 
@@ -490,15 +490,15 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
   it('App 升级时自动同步新版随包二进制、保留 previousVersion 支持回滚并尊重显式回滚与卸载', async () => {
     const baseDir = await makeTempDir()
     const bundledDir = await makeTempDir()
-    const bundledBinary = join(bundledDir, 'kettu-island')
+    const bundledBinary = join(bundledDir, 'yuyu-island')
 
-    const v53Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.53\n', 'utf8')
-    const v63Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.63-IslandPanelLayout\n', 'utf8')
+    const v53Bytes = Buffer.from('#!/bin/sh\necho yuyu-island-0.1.53\n', 'utf8')
+    const v63Bytes = Buffer.from('#!/bin/sh\necho yuyu-island-0.1.63-IslandPanelLayout\n', 'utf8')
     const v63RebuiltBytes = Buffer.from(
-      '#!/bin/sh\necho kettu-island-0.1.63-rebuilt-digest\n',
+      '#!/bin/sh\necho yuyu-island-0.1.63-rebuilt-digest\n',
       'utf8',
     )
-    const v64Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.64\n', 'utf8')
+    const v64Bytes = Buffer.from('#!/bin/sh\necho yuyu-island-0.1.64\n', 'utf8')
 
     await writeFile(bundledBinary, v53Bytes)
     if (process.platform !== 'win32') await chmod(bundledBinary, 0o755)
@@ -593,7 +593,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
 
     // 6. 已安装但被用户关闭（enabled: false）时升级：同步新版二进制但保持禁用状态
     await host64.setEnabled(DYNAMIC_ISLAND_PLUGIN_ID, false)
-    const v65Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.65\n', 'utf8')
+    const v65Bytes = Buffer.from('#!/bin/sh\necho yuyu-island-0.1.65\n', 'utf8')
     await writeFile(bundledBinary, v65Bytes)
     currentTime = 6_000
     const host65 = makeHost('0.1.65')
@@ -605,7 +605,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
 
     // 7. 用户卸载后升级至 0.1.66：严格尊重 uninstalledByUser，绝不重新安装
     await host65.uninstall(DYNAMIC_ISLAND_PLUGIN_ID)
-    const v66Bytes = Buffer.from('#!/bin/sh\necho kettu-island-0.1.66\n', 'utf8')
+    const v66Bytes = Buffer.from('#!/bin/sh\necho yuyu-island-0.1.66\n', 'utf8')
     await writeFile(bundledBinary, v66Bytes)
     const host66 = makeHost('0.1.66')
     await host66.init()
@@ -616,7 +616,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
   it('随包同步校验失败时安全回退保留旧版受管二进制，不破坏现有安装', async () => {
     const baseDir = await makeTempDir()
     const bundledDir = await makeTempDir()
-    const bundledBinary = join(bundledDir, 'kettu-island')
+    const bundledBinary = join(bundledDir, 'yuyu-island')
     const v53Bytes = Buffer.from('#!/bin/sh\necho old-0.1.53\n', 'utf8')
     await writeFile(bundledBinary, v53Bytes)
     if (process.platform !== 'win32') await chmod(bundledBinary, 0o755)
@@ -672,7 +672,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
       const sha256 = createHash('sha256').update(bytes).digest('hex')
       const binSig = cryptoSign(
         null,
-        updateFileMessage('kettu-island', bytes),
+        updateFileMessage('yuyu-island', bytes),
         privateKey,
       ).toString('base64')
       const entry = {
@@ -713,7 +713,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
           body: null,
         }
       }
-      const match = /v(\d+\.\d+\.\d+)\/kettu-island-darwin-universal$/.exec(url)
+      const match = /v(\d+\.\d+\.\d+)\/yuyu-island-darwin-universal$/.exec(url)
       const bytes = match ? binByVersion[match[1]!] : undefined
       if (!bytes) {
         return {
@@ -785,7 +785,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     expect(host.get(DYNAMIC_ISLAND_PLUGIN_ID)?.installedVersion).toBe('1.1.0')
 
     // 重启 Kettu 时即使本地存在更老的随包二进制（1.0.0），绝不降级覆盖已独立升级的 1.1.0
-    const bundledOld = join(await makeTempDir(), 'kettu-island')
+    const bundledOld = join(await makeTempDir(), 'yuyu-island')
     await writeFile(bundledOld, v100Bytes)
     const reopened = new ClientNativePluginHost({
       baseDir,
@@ -813,7 +813,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     const bytes = Buffer.from('#!/bin/sh\nexit 0\n', 'utf8')
     const binSig = cryptoSign(
       null,
-      updateFileMessage('kettu-remote-desktop', bytes),
+      updateFileMessage('yuyu-remote-desktop', bytes),
       privateKey,
     ).toString('base64')
     const unsigned = {
@@ -906,7 +906,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     const rdEntry = createRemoteDesktopManifestEntry('1.0.0', 'darwin', 'arm64')
     const binSig = cryptoSign(
       null,
-      updateFileMessage('kettu-remote-desktop', v2Bytes),
+      updateFileMessage('yuyu-remote-desktop', v2Bytes),
       privateKey,
     ).toString('base64')
     const unsigned = {

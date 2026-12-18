@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from 'react'
 import type { SlashCommand } from '@shared/thread'
-import { loadKettuCommands, useKettuCommands } from '@renderer/stores/kettu-commands'
+import { loadYuyuCommands, useYuyuCommands } from '@renderer/stores/yuyu-commands'
 import { mergeCommands } from './slash-list'
 
 /**
@@ -12,9 +12,9 @@ export function useSlashCommands(
   builtin: readonly SlashCommand[],
   agent: readonly SlashCommand[],
 ): SlashCommand[] {
-  const kettu = useKettuCommands(hostId)
+  const kettu = useYuyuCommands(hostId)
   useEffect(() => {
-    void loadKettuCommands(hostId)
+    void loadYuyuCommands(hostId)
   }, [hostId])
   return useMemo(() => mergeCommands({ builtin, kettu, agent }), [builtin, kettu, agent])
 }

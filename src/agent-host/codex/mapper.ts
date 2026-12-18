@@ -3,7 +3,7 @@
 
 import path from 'node:path'
 import { CARRIED_MEDIA_BYTES, type MediaImageType } from '@shared/media'
-import { kettuGatewayCallOf } from '@shared/mcp-call'
+import { yuyuGatewayCallOf } from '@shared/mcp-call'
 import { resetTimeText } from '@shared/plan-limits'
 import {
   cutToolOutput,
@@ -676,7 +676,7 @@ export class ThreadMapper {
         const own =
           done && item.server === SERVICE_NAME
             ? workflowToolStructured(
-                kettuGatewayCallOf(`mcp__${SERVICE_NAME}__${item.tool}`, item.arguments)?.tool ??
+                yuyuGatewayCallOf(`mcp__${SERVICE_NAME}__${item.tool}`, item.arguments)?.tool ??
                   item.tool,
                 item.result?.structuredContent,
               )

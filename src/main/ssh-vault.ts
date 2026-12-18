@@ -53,7 +53,7 @@ import {
 import {
   formatKnownHostsHostPattern,
   sshKnownHostsFile,
-  upsertKettuKnownHost,
+  upsertYuyuKnownHost,
 } from './ssh-known-hosts'
 import { inspectLocalSshKeyFile, sshKeyFileErrorMessage } from './ssh-key-file'
 import {
@@ -740,7 +740,7 @@ export class SshVault {
             `Cannot trust host key for "${server.alias}": public key payload is missing. Check the server again first.`,
           )
         }
-        const saved = await upsertKettuKnownHost(this.knownHostsFile, {
+        const saved = await upsertYuyuKnownHost(this.knownHostsFile, {
           hostPattern,
           algorithm: entry.algorithm,
           publicKeyBase64,

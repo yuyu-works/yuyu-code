@@ -24,7 +24,7 @@ export const DEFAULT_PART_TTL_MS = 7 * 24 * 60 * 60 * 1000
 export const DESKTOP_RESUME_DIR_NAME = 'resume'
 
 /** Subdirectory under daemon temp root holding resumable `.part` files. */
-export const DAEMON_RESUME_DIR_NAME = 'kettu-daemon-resume'
+export const DAEMON_RESUME_DIR_NAME = 'yuyu-daemon-resume'
 
 export const PART_EXT = '.part'
 export const PART_META_EXT = '.part.meta.json'

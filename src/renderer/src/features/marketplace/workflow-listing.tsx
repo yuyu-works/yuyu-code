@@ -72,7 +72,7 @@ import { ExternalLink, ListingFrame, ListingSkeleton } from './parts'
 import { PublishFolderDialog } from './publish-dialogs'
 import type { FolderChoice } from './published-hooks'
 import { ReportDialog } from './report-dialog'
-import { KettuMark, KindTag } from './rows'
+import { YuyuMark, KindTag } from './rows'
 import {
   awaitsApproval,
   backArrowsOf,
@@ -175,7 +175,7 @@ export function WorkflowListing({
             {kettu ? (
               <>
                 {kettu}
-                <KettuMark />
+                <YuyuMark />
                 <span className="k-mkt-head__trust">{t('listing.official')}</span>
               </>
             ) : listed ? (
@@ -1499,7 +1499,7 @@ function Side({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workflo
           {kettu ? (
             <>
               {kettu}
-              <KettuMark />
+              <YuyuMark />
             </>
           ) : origin?.kind === 'community' ? (
             origin.handle

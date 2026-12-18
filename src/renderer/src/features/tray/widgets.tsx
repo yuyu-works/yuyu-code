@@ -154,7 +154,7 @@ function NewSessionWidget({ size, editing }: { size: TrayWidgetSize; editing: bo
   )
 }
 
-function OpenKettuWidget({ size, editing }: { size: TrayWidgetSize; editing: boolean }) {
+function OpenYuyuWidget({ size, editing }: { size: TrayWidgetSize; editing: boolean }) {
   const api = useContext(PanelApiContext)!
   const onClick = () => {
     if (!editing) api.tray.open({ kind: 'app' })
@@ -1419,7 +1419,7 @@ export function TrayWidgetView({
     case 'new-session':
       return <NewSessionWidget size={item.size} editing={editing} />
     case 'open-kettu':
-      return <OpenKettuWidget size={item.size} editing={editing} />
+      return <OpenYuyuWidget size={item.size} editing={editing} />
     case 'pages':
       return <QuickPagesWidget editing={editing} />
     case 'remote':

@@ -4,11 +4,11 @@
 import type { ThemeRegistration } from 'shiki'
 import type { ThemeMode } from '@shared/themes'
 
-export const KETTU_CODE_THEMES = { light: 'kettu-light', dark: 'kettu-dark' } as const
-export type KettuCodeTheme = (typeof KETTU_CODE_THEMES)[ThemeMode]
+export const YUYU_CODE_THEMES = { light: 'kettu-light', dark: 'kettu-dark' } as const
+export type YuyuCodeTheme = (typeof YUYU_CODE_THEMES)[ThemeMode]
 
-export const isKettuCodeTheme = (id: string): id is KettuCodeTheme =>
-  id === KETTU_CODE_THEMES.light || id === KETTU_CODE_THEMES.dark
+export const isYuyuCodeTheme = (id: string): id is YuyuCodeTheme =>
+  id === YUYU_CODE_THEMES.light || id === YUYU_CODE_THEMES.dark
 
 const syntax = (role: string) => `var(--syntax-${role})`
 const PLAIN = 'var(--text-primary)'
@@ -90,9 +90,9 @@ const RULES: [string, string[]][] = [
 ]
 
 /** A built-in code theme: the same six colors in both modes, which tokens.css sets per theme. */
-export function kettuCodeTheme(mode: ThemeMode): ThemeRegistration {
+export function yuyuCodeTheme(mode: ThemeMode): ThemeRegistration {
   return {
-    name: KETTU_CODE_THEMES[mode],
+    name: YUYU_CODE_THEMES[mode],
     type: mode,
     fg: PLAIN,
     bg: 'var(--bg-code-block)',

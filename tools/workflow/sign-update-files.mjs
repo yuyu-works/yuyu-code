@@ -6,7 +6,7 @@
 // release fails without the key, or when the current key would refuse a signature:
 //
 //   UPDATE_SIGNING_KEY="$(cat release.pem)" node tools/workflow/sign-update-files.mjs \
-//     release/latest*.yml release/install.sh release/kettu-daemon-sha256sums.txt
+//     release/latest*.yml release/install.sh release/yuyu-daemon-sha256sums.txt
 //
 // No dependencies.
 
@@ -20,7 +20,7 @@ function fail(message) {
   process.exit(1)
 }
 
-const SIGNED_NAMES = /^(latest.*\.yml|install\.sh|kettu-daemon-sha256sums\.txt)$/
+const SIGNED_NAMES = /^(latest.*\.yml|install\.sh|yuyu-daemon-sha256sums\.txt)$/
 
 const files = process.argv.slice(2)
 if (files.length === 0) fail('Name the files to sign')

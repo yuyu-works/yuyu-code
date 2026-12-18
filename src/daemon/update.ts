@@ -65,7 +65,7 @@ export function daemonPackageFile(platform: NodeJS.Platform, arch: string): stri
   if (!supported) {
     throw new UpdateError(`The Kettu daemon has no package for ${platform}-${arch}`)
   }
-  return `kettu-daemon-${platform}-${arch}.tar.gz`
+  return `yuyu-daemon-${platform}-${arch}.tar.gz`
 }
 
 /** 从已验签的 checksums 文本中提取目标文件对应的 64 位小写 SHA-256 摘要，缺失或格式非法返回 null。 */

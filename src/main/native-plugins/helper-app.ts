@@ -1,5 +1,5 @@
 // Materializes an isolated macOS `.app` bundle for the Tier 3 Remote Desktop helper binary so
-// macOS TCC attributes Screen Recording and Accessibility grants to `sh.kettu.remote-desktop.helper`
+// macOS TCC attributes Screen Recording and Accessibility grants to `com.anzhiyu.yuyucode.remote-desktop.helper`
 // instead of the main Kettu desktop application.
 
 import { execFile } from 'node:child_process'
@@ -11,10 +11,10 @@ import { hashFileSha256 } from './manifest'
 
 const execFileAsync = promisify(execFile)
 
-export const REMOTE_DESKTOP_HELPER_APP_NAME = 'Kettu Remote Desktop.app'
-export const REMOTE_DESKTOP_HELPER_BUNDLE_ID = 'sh.kettu.remote-desktop.helper'
-export const REMOTE_DESKTOP_HELPER_DISPLAY_NAME = 'Kettu Remote Desktop'
-export const REMOTE_DESKTOP_HELPER_EXECUTABLE = 'kettu-remote-desktop'
+export const REMOTE_DESKTOP_HELPER_APP_NAME = 'Yuyu Code Remote Desktop.app'
+export const REMOTE_DESKTOP_HELPER_BUNDLE_ID = 'com.anzhiyu.yuyucode.remote-desktop.helper'
+export const REMOTE_DESKTOP_HELPER_DISPLAY_NAME = 'Yuyu Code Remote Desktop'
+export const REMOTE_DESKTOP_HELPER_EXECUTABLE = 'yuyu-remote-desktop'
 
 export interface MaterializeHelperAppOptions {
   version?: string
@@ -83,7 +83,7 @@ export function buildRemoteDesktopHelperInfoPlist(
     '  <key>LSUIElement</key>',
     '  <true/>',
     '  <key>NSScreenCaptureUsageDescription</key>',
-    '  <string>Kettu Remote Desktop captures your screen only while you explicitly allow paired owner devices to view or control this Mac.</string>',
+    '  <string>Yuyu Code Remote Desktop captures your screen only while you explicitly allow paired owner devices to view or control this Mac.</string>',
     '</dict>',
     '</plist>',
     '',
@@ -135,8 +135,8 @@ async function copyAtomicExecutable(sourcePath: string, targetPath: string): Pro
 }
 
 /**
- * Materializes `<versionDir>/Kettu Remote Desktop.app` on macOS and returns the executable path
- * inside `Contents/MacOS/kettu-remote-desktop`. On non-macOS platforms, returns `binaryPath` as-is.
+ * Materializes `<versionDir>/Yuyu Code Remote Desktop.app` on macOS and returns the executable path
+ * inside `Contents/MacOS/yuyu-remote-desktop`. On non-macOS platforms, returns `binaryPath` as-is.
  */
 export async function materializeRemoteDesktopHelperApp(
   binaryPath: string,

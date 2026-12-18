@@ -23,7 +23,7 @@ export function webSandbox(options: WebSandboxOptions): Plugin {
   }
 
   return {
-    name: 'kettu:web-sandbox',
+    name: 'yuyu:web-sandbox',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const parsed = URL.parse(req.url ?? '', 'http://localhost')
@@ -82,11 +82,11 @@ export function webSandbox(options: WebSandboxOptions): Plugin {
     async writeBundle(bundleOptions) {
       const outDir = bundleOptions.dir
       if (!outDir) return
-      const kettuDir = path.join(outDir, '_kettu')
-      await mkdir(kettuDir, { recursive: true })
+      const sandboxDir = path.join(outDir, '_kettu')
+      await mkdir(sandboxDir, { recursive: true })
       for (const route of Object.keys(options.frames)) {
         const name = `${path.basename(route)}.html`
-        await writeFile(path.join(kettuDir, name), options.shellHtml, 'utf8')
+        await writeFile(path.join(sandboxDir, name), options.shellHtml, 'utf8')
       }
       const hasViewers = await stat(options.viewersDir).then(
         (info) => info.isDirectory(),
@@ -97,7 +97,7 @@ export function webSandbox(options: WebSandboxOptions): Plugin {
           `Missing built artifact viewers at ${options.viewersDir}; run vite.viewers.config.mts first.`,
         )
       }
-      const target = path.join(kettuDir, 'viewer')
+      const target = path.join(sandboxDir, 'viewer')
       await cp(options.viewersDir, target, {
         recursive: true,
         filter: (src) => path.basename(src) !== 'parts.json',

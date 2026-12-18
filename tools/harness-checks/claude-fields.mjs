@@ -6,14 +6,14 @@
 import { copyFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { ROOT } from './kettu.mjs'
+import { ROOT } from './yuyu.mjs'
 
 // Walks Kettu's types beside the SDK's, from the module's exports through objects, arrays,
 // promises, async iterables and functions' parameters and results. A member of one of Kettu's
 // unions tagged by `type` meets the SDK's members with the same tag, and is skipped when the SDK
 // has none there, as for image blocks in a reply. Node.js's own types are not Kettu's to check.
 const FIELDS = `import type { ChildProcess } from 'node:child_process'
-import type * as Kettu from './kettu.mts'
+import type * as Yuyu from './yuyu.mts'
 
 type Sdk = typeof import('@anthropic-ai/claude-agent-sdk')
 
@@ -73,7 +73,7 @@ type Inner<T, S, P extends string, D extends number> = T extends unknown
     : Lacks<T, NonNullable<Matching<T, S>>, \`\${P}\${Label<T>}\`, D>
   : never
 
-export type Lacking = Lacks<Kettu.ClaudeSdk, Sdk, 'sdk', 10>
+export type Lacking = Lacks<Yuyu.ClaudeSdk, Sdk, 'sdk', 10>
 `
 
 /**
@@ -85,7 +85,7 @@ export async function lackingFields(dir) {
   const require = createRequire(path.join(ROOT, 'package.json'))
   const ts = require('typescript')
   const fields = path.join(dir, 'fields.mts')
-  const kettu = path.join(dir, 'kettu.mts')
+  const kettu = path.join(dir, 'yuyu.mts')
   await copyFile(path.join(ROOT, 'src/agent-host/claude/sdk.ts'), kettu)
   await writeFile(fields, FIELDS)
   const program = ts.createProgram([fields], {

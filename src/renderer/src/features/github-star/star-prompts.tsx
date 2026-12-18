@@ -10,7 +10,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
   dismissGitHubStar,
-  starKettu,
+  starYuyu,
   useGitHubStarStore,
   useStarPhase,
   useStarsInBrowser,
@@ -202,7 +202,7 @@ export function AboutStarButton() {
     <AffectButton
       variant="secondary"
       size="md"
-      onClick={() => void starKettu()}
+      onClick={() => void starYuyu()}
       disabled={phase !== 'idle'}
       icon={<StarMark size={14} />}
       iconRight={inBrowser && phase === 'idle' ? <BrowserMark className="ml-0" /> : undefined}

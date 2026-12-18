@@ -141,8 +141,8 @@ import {
 import { ClientRelayNodesSummary, ClientRelayNodesSummaryFromStore } from './client-relay-nodes'
 import {
   AutoPublishSwitch,
-  KettuSharingAccount,
-  KettuStorage,
+  YuyuSharingAccount,
+  YuyuStorage,
   NoSharing,
   PublishedRow,
   SharingAccount,
@@ -2141,7 +2141,7 @@ export function useSharingSection(): SectionDef {
         description: kettu ? null : undefined,
         group: kettuGroup,
         layout: 'custom',
-        render: () => <KettuSharingAccount />,
+        render: () => <YuyuSharingAccount />,
       },
       {
         id: 'auto',
@@ -2160,7 +2160,7 @@ export function useSharingSection(): SectionDef {
         id: 'kettu-storage',
         setting: 'sharing.kettu-storage',
         group: kettuGroup,
-        render: () => <KettuStorage />,
+        render: () => <YuyuStorage />,
       })
     }
   }

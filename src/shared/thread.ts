@@ -638,7 +638,7 @@ export interface FromSession {
    * work session's request or the prompt that resumes cut-off work: drawn as an event line from
    * these fields, never as the text the agent got.
    */
-  event?: FromKettuEvent
+  event?: FromYuyuEvent
 }
 
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
@@ -648,7 +648,7 @@ export type FromWorkAsk = 'permission' | 'question' | 'plan' | 'elicitation'
 export type InterruptedResumeWaiting = 'background' | 'user'
 
 /** Event carried by a Kettu divider entry: resuming an interrupted session, retrying, or file access. */
-export type KettuDividerEvent =
+export type YuyuDividerEvent =
   | {
       kind: 'resumed'
       reason: SessionInterruptedReason
@@ -660,10 +660,10 @@ export type KettuDividerEvent =
   | { kind: 'file_access_allowed'; label: string }
 
 /** What a message Kettu sent to a session on its own was for. */
-export type FromKettuEvent =
+export type FromYuyuEvent =
   | { kind: 'work_asks'; ask: FromWorkAsk; label: string }
   | { kind: 'resumed'; reason: 'cut' | 'background' | 'released' }
-  | KettuDividerEvent
+  | YuyuDividerEvent
   | {
       kind: 'decision_answer'
       decisionId: string
@@ -687,7 +687,7 @@ export type FromKettuEvent =
     }
 
 /** Whether a Kettu event renders as a full-width divider rather than an inline event line. */
-export function isKettuDividerEvent(event: FromKettuEvent): event is KettuDividerEvent {
+export function isYuyuDividerEvent(event: FromYuyuEvent): event is YuyuDividerEvent {
   return (
     event.kind === 'retried' ||
     event.kind === 'file_access_reopened' ||
@@ -706,7 +706,7 @@ export const FROM_EVENT_VERSION_CHARS = 64
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\r\n\x00-\x1f\x7f]/
 
-export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
+export function parseFromYuyuEvent(value: unknown): FromYuyuEvent | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
   if (raw.kind === 'work_asks') {
@@ -978,7 +978,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
   const hostName =
     typeof raw.hostName === 'string' && raw.hostName.trim() !== '' ? raw.hostName : undefined
   const handoff = parseFromHandoff(raw.handoff)
-  const event = parseFromKettuEvent(raw.event)
+  const event = parseFromYuyuEvent(raw.event)
   return {
     sessionId: raw.sessionId,
     title: raw.title,

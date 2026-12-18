@@ -6,7 +6,7 @@ import {
   type CallToolResult,
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js'
-import { KETTU_BUILTIN_GROUPS, type BuiltinMcpFilter } from '@shared/kettu-builtin'
+import { YUYU_BUILTIN_GROUPS, type BuiltinMcpFilter } from '@shared/yuyu-builtin'
 import { GUIDE_TOOL } from '../guide/guide'
 import { answerOf, DeviceBrowserCalls } from '../device-browser'
 import { isThreadEntry } from '@shared/thread'
@@ -3720,7 +3720,7 @@ describe('Gemini FunctionDeclaration inputSchema projection (#6548)', () => {
 describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)', () => {
   it('仅保留 genui 与 plan 时，各链路提示词、MCP instructions、工具清单与跨主题引用均不泄露已关闭能力', async () => {
     const onlyUiAndPlan: BuiltinMcpFilter = {
-      disabledGroups: KETTU_BUILTIN_GROUPS.filter((group) => group !== 'genui' && group !== 'plan'),
+      disabledGroups: YUYU_BUILTIN_GROUPS.filter((group) => group !== 'genui' && group !== 'plan'),
     }
     const deps = {
       log: () => {},
@@ -3891,7 +3891,7 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
   })
 
   it('全部内置能力组关闭时，清空 read_kettu_guide 与空网关 call_kettu_tool，且引导段不残留多余工具声明', async () => {
-    const allOff: BuiltinMcpFilter = { disabledGroups: [...KETTU_BUILTIN_GROUPS] }
+    const allOff: BuiltinMcpFilter = { disabledGroups: [...YUYU_BUILTIN_GROUPS] }
     const deps = {
       log: () => {},
       plan: {},

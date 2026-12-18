@@ -3,7 +3,7 @@
 // hosts are kept apart from any other account's that signed in on the same browser.
 
 import type { AccountStatus, SignedOutReason } from '@shared/account'
-import type { KettuApi } from '@shared/ipc'
+import type { YuyuApi } from '@shared/ipc'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
 import { BROWSER_PAIRING_PATH, type PairingPayload } from '@shared/remote/pairing'
 import type { RelayProblem } from '@shared/remote/hosts'
@@ -415,7 +415,7 @@ async function showApp(
     keep({ ...kept, current: id })
     location.replace('/')
   }
-  const accountApi: KettuApi['account'] = {
+  const accountApi: YuyuApi['account'] = {
     status: async () => account.status(),
     check: () => account.check(),
     signIn: () => account.signIn('/'),

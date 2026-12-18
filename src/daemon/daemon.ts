@@ -76,7 +76,7 @@ import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
 import { SshVault, sshVaultFile } from '../main/ssh-vault'
 import { findAccounts } from '../main/sharing/cloudflare'
 import { SharingStore } from '../main/sharing/store'
-import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
+import { YuyuCloudSyncBackend } from '../main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
 import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
 import { ConfigSyncService, resolveOwnRelaySyncConfigs } from '../main/sync/service'
@@ -1407,7 +1407,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     createBackend: (backendId) => {
       if (backendId === 'kettu-cloud') {
         if (!accountBase) throw new Error('Account service URL is not configured')
-        return new KettuCloudSyncBackend({
+        return new YuyuCloudSyncBackend({
           accountUrl: accountBase,
           getAccessToken: configSyncAccessToken,
           deviceId: resolvedDaemonDeviceId,
@@ -1419,7 +1419,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         if (!own || !own.supportsSync) {
           throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
         }
-        return new KettuCloudSyncBackend({
+        return new YuyuCloudSyncBackend({
           id: backendId,
           syncBaseUrl: `${own.url.replace(/\/+$/, '')}/v1/sync`,
           getAccessToken: own.getAccessKey,

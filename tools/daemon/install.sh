@@ -15,7 +15,7 @@
 #   --local-archive <path>    Install from a local package archive verified against KETTU_CHECKSUMS
 #
 # KETTU_RELEASES_URL names the one place to download releases from, laid out as GitHub's.
-# KETTU_CHECKSUMS holds the text of kettu-daemon-sha256sums.txt that the caller has already
+# KETTU_CHECKSUMS holds the text of yuyu-daemon-sha256sums.txt that the caller has already
 # verified; the checksums are then not downloaded, and the package must match them.
 # KETTU_PACKAGE_FILE names a pre-downloaded package archive to verify against KETTU_CHECKSUMS and
 # install locally without re-downloading; if missing or invalid, it falls back to remote download.
@@ -184,7 +184,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-file=kettu-daemon-$os-$arch.tar.gz
+file=yuyu-daemon-$os-$arch.tar.gz
 # Set, even to nothing, the checksums are the caller's, who verified them; an empty list names no
 # package, so the install fails instead of falling back to downloaded ones.
 given=0
@@ -258,9 +258,9 @@ fetch() {
     why="Could not download $from/$file"
     return 1
   fi
-  if [ "$given" = 0 ] && ! download "$from/kettu-daemon-sha256sums.txt" "$work/sums" "$has_fallback"; then
+  if [ "$given" = 0 ] && ! download "$from/yuyu-daemon-sha256sums.txt" "$work/sums" "$has_fallback"; then
     rm -f "$work/$file"
-    why="Could not download $from/kettu-daemon-sha256sums.txt"
+    why="Could not download $from/yuyu-daemon-sha256sums.txt"
     return 1
   fi
   expected=$(expected_checksum)
@@ -295,7 +295,7 @@ fi
 
 tar -xzf "$archive" -C "$work"
 if [ "$archive" = "$work/$file" ]; then rm -f "$work/$file"; fi
-package=$work/kettu-daemon-$os-$arch
+package=$work/yuyu-daemon-$os-$arch
 [ -x "$package/bin/kettu" ] || fail "$file holds no bin/kettu; nothing was installed"
 if ! version=$("$package/bin/kettu" --version 2>&1); then
   printf '%s\n' "$version" >&2

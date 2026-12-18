@@ -21,7 +21,7 @@ import { parseGenUiActionNotice } from '@shared/genui'
 import { parseReplyRunNotice } from '@shared/terminal-agent'
 import {
   entryTextLineage,
-  isKettuDividerEvent,
+  isYuyuDividerEvent,
   parseAgyInlineWarning,
   sessionReportFrom,
   turnFailedNoticeState,
@@ -75,9 +75,9 @@ import { HandoffResultCard } from './handoff-cards'
 import {
   FromBotCard,
   FromSessionCard,
-  KettuCard,
-  KettuEventLine,
-  KettuResumeDivider,
+  YuyuCard,
+  YuyuEventLine,
+  YuyuResumeDivider,
   ReportLine,
 } from './session-origin'
 import { turnEndTagText } from './turn-end'
@@ -150,10 +150,10 @@ export const UserEntry = memo(function UserEntry({
   if (entry.from?.event) {
     return (
       <div className={cn('flex flex-col', animation)}>
-        {isKettuDividerEvent(entry.from.event) ? (
-          <KettuResumeDivider event={entry.from.event} content={entry.content} />
+        {isYuyuDividerEvent(entry.from.event) ? (
+          <YuyuResumeDivider event={entry.from.event} content={entry.content} />
         ) : (
-          <KettuEventLine from={entry.from} event={entry.from.event} />
+          <YuyuEventLine from={entry.from} event={entry.from.event} />
         )}
         {end && <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} />}
       </div>
@@ -194,9 +194,9 @@ export const UserEntry = memo(function UserEntry({
             <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
           </FromBotCard>
         ) : entry.kettu ? (
-          <KettuCard>
+          <YuyuCard>
             <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
-          </KettuCard>
+          </YuyuCard>
         ) : genuiNotice ? (
           <GenUiActionRow notice={genuiNotice} />
         ) : (

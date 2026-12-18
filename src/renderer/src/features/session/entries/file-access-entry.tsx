@@ -190,7 +190,7 @@ function ReopenPicture() {
   )
 }
 
-function DraggableKettuTile() {
+function DraggableYuyuTile() {
   const { t } = useTranslation('session')
   const onDragStart = (event: DragEvent<HTMLSpanElement>) => {
     event.preventDefault()
@@ -785,7 +785,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
             <Trans t={t} i18nKey="fileAccess.step1.body" components={{ b: <b /> }} />
           </p>
           {openedSettings && <p className="fa-step-note">{t('fileAccess.step1.pickLaterNote')}</p>}
-          <DraggableKettuTile />
+          <DraggableYuyuTile />
           <span className="ks-setup__dots" aria-hidden>
             <span data-state="current" />
             <span />

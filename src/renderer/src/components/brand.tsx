@@ -1,4 +1,4 @@
-import foxUrl from '@renderer/assets/kettu-fox.svg'
+import foxUrl from '@renderer/assets/yuyu-mark.svg'
 import { lockupGeometry, WORDMARK, type LockupLayout } from '@shared/brand'
 import type { AppIcon } from '@shared/settings'
 import { appIconUrl } from '@renderer/lib/app-icons'

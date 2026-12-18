@@ -1257,7 +1257,7 @@ export interface PreloadEventContract {
 }
 
 /** API the preload script exposes to the renderer as `window.kettu`. */
-export interface KettuApi {
+export interface YuyuApi {
   /** The system of the device the page runs on, which picks the shortcuts' modifier. */
   platform: Platform
   /** The desktop app's window, or the web client in a browser, which has no main process. */

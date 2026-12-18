@@ -1,4 +1,4 @@
-// Builds the app icons, the tray's images, the renderer's icon, fox and glyphs, the README's lockups
+// Builds the app icons, the tray's images, the renderer's icon, fox, the README's lockups
 // and the macOS disk image's backgrounds from the icon's drawing in tools/brand/fox.mjs, Kettu's
 // daytime snowfield illustration in tools/brand/snowfield-day.jpg and the wordmark in
 // src/shared/brand.ts, with `pnpm exec electron tools/brand/build.mjs`. No dependencies but the
@@ -16,7 +16,6 @@ import {
   foxMarkSvg,
   foxSvg,
   GLYPH_CANVAS,
-  glyphSvg,
   trayBrandGlyphSvg,
   trayGlyphSvg,
 } from './fox.mjs'
@@ -37,14 +36,14 @@ function svg(width, height, body) {
 }
 
 /** The icon's tile framing, its canvas `size` wide with its top left at x, y. */
-function icon(x, y, size, variant = 'kettu') {
+function icon(x, y, size, variant = 'yuyu') {
   const text = appIconSvg(variant, 'tile')
   const body = text.slice(text.indexOf('>') + 1, text.lastIndexOf('</svg>'))
   return `<svg x="${n(x)}" y="${n(y)}" width="${n(size)}" height="${n(size)}" viewBox="0 0 ${ICON_CANVAS} ${ICON_CANVAS}">${body}</svg>`
 }
 
 /** The icon with its tile `tile` wide and centred on cx, cy. */
-function centredTile(cx, cy, tile, variant = 'kettu') {
+function centredTile(cx, cy, tile, variant = 'yuyu') {
   const size = (tile * ICON_CANVAS) / ICON_TILE
   return icon(cx - size / 2, cy - size / 2, size, variant)
 }
@@ -65,7 +64,7 @@ function lockupSvg(layout, fontSize, color) {
 }
 
 /** Linux's icon, on Apple's grid before Liquid Glass: an 824 px tile on 1024 px with a soft shadow. */
-function linuxIcon(size, variant = 'kettu') {
+function linuxIcon(size, variant = 'yuyu') {
   const k = size / 1024
   const body = `
 <defs><filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="${n(10 * k)}" stdDeviation="${n(12 * k)}" flood-color="#000" flood-opacity="0.3"/></filter></defs>
@@ -74,7 +73,7 @@ function linuxIcon(size, variant = 'kettu') {
 }
 
 /** The Windows icon: the tile filling the canvas, with its own corners. */
-function windowsIcon(size, variant = 'kettu') {
+function windowsIcon(size, variant = 'yuyu') {
   return svg(size, size, centredTile(size / 2, size / 2, size, variant))
 }
 
@@ -277,23 +276,16 @@ async function main() {
   const write = (path, text) => writeFileSync(path, `${text}\n`)
   write(join(assets, 'lockup-horizontal.svg'), lockupSvg('horizontal', 100, INK))
   write(join(assets, 'lockup-horizontal-dark.svg'), lockupSvg('horizontal', 100, PAPER))
-  writeFileSync(join(root, 'src/renderer/src/assets/kettu-icon.svg'), foxSvg('tile'))
+  writeFileSync(join(root, 'src/renderer/src/assets/yuyu-icon.svg'), foxSvg('tile'))
   for (const variant of APP_ICON_VARIANTS) {
-    if (variant === 'kettu') continue
+    if (variant === 'yuyu') continue
     writeFileSync(
-      join(root, `src/renderer/src/assets/kettu-icon-${variant}.svg`),
+      join(root, `src/renderer/src/assets/yuyu-icon-${variant}.svg`),
       appIconSvg(variant, 'tile'),
     )
   }
   // The fox without its tile, one drawing for light and dark grounds.
-  writeFileSync(join(root, 'src/renderer/src/assets/kettu-fox.svg'), foxMarkSvg())
-  // The launch cover's fox, masks the renderer fills with the theme's text color.
-  for (const ground of ['dark', 'light']) {
-    writeFileSync(
-      join(root, `src/renderer/src/assets/kettu-glyph-on-${ground}.svg`),
-      glyphSvg('tray', { color: '#fff', ground }),
-    )
-  }
+  writeFileSync(join(root, 'src/renderer/src/assets/yuyu-mark.svg'), foxMarkSvg())
 
   await iconComposer(join(build, 'icon.icon'))
 

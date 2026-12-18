@@ -47,7 +47,7 @@ export function createProtocolBridgeManifestEntry(
     id: PROTOCOL_BRIDGE_PLUGIN_ID,
     name: 'Protocol converter',
     version: PROTOCOL_BRIDGE_VERSION,
-    publisher: '@kettu-labs',
+    publisher: '@yuyu-works',
     official: true,
     runtimeTier: 3,
     category: 'automation',

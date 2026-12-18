@@ -1,5 +1,5 @@
 [package]
-name = "kettu-browser-host"
+name = "yuyu-browser-host"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-only"
@@ -7,6 +7,10 @@ publish = false
 description = "Native Messaging stdio bridge connecting Kettu Browser Connector to Kettu desktop"
 
 # Standard library only: browsers spawn one host per profile, so it stays tiny and starts fast.
+[[bin]]
+name = "kettu-browser-host"
+path = "src/main.rs"
+
 [dependencies]
 
 [profile.release]

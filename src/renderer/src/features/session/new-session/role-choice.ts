@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { AgentStatus, KettuRole } from '@shared/agent-host'
+import type { AgentStatus, YuyuRole } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { isSelect } from '@renderer/features/session/composer/options'
@@ -68,7 +68,7 @@ export function matchChoice(option: ConfigOption | undefined, suggested: string)
  * agent, silently omitting suggestions the target agent does not offer.
  */
 export function suggestedRoleValues(
-  role: KettuRole,
+  role: YuyuRole,
   config: readonly ConfigOption[],
   levels?: Readonly<Record<string, ConfigOption>>,
 ): Record<string, string | boolean> {
@@ -106,7 +106,7 @@ const shown = (option: ConfigOption | undefined): string =>
  * the user chose another agent than the role suggests.
  */
 export function applyRole(
-  role: KettuRole,
+  role: YuyuRole,
   agentId: AgentId | null,
   agents: readonly Pick<AgentStatus, 'id'>[],
   hostId: string | null,

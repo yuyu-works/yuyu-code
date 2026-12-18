@@ -106,7 +106,7 @@ import {
   marketPluginsChanged,
 } from '@renderer/stores/marketplace'
 import { marketPublishedChanged } from '@renderer/stores/market-published'
-import { loadKettuCommands } from '@renderer/stores/kettu-commands'
+import { loadYuyuCommands } from '@renderer/stores/yuyu-commands'
 import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
 import {
   loadHostSshForwards,
@@ -114,7 +114,7 @@ import {
   receiveSshLeases,
   receiveSshVault,
 } from '@renderer/stores/ssh-vault'
-import { loadKettuRoles } from '@renderer/stores/kettu-roles'
+import { loadYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
@@ -225,8 +225,8 @@ export function refreshHostPlugins(
   hostId: string | null,
   options: { loadSurfaces?: boolean } = {},
 ): void {
-  void loadKettuCommands(hostId)
-  void loadKettuRoles(hostId)
+  void loadYuyuCommands(hostId)
+  void loadYuyuRoles(hostId)
   if (options.loadSurfaces) void loadPluginSurfaces(hostId)
   else pluginSurfacesChanged(hostId)
   void loadPluginRefs(hostId, { retryFailed: true })

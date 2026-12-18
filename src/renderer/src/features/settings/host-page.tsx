@@ -48,7 +48,7 @@ import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
 import { HostFileBrowserDialog } from '@renderer/features/files/host-file-browser'
 import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-desktop-entry'
-import { PairedHostKettuRow } from '@renderer/features/updates/remote-host-update'
+import { PairedHostYuyuRow } from '@renderer/features/updates/remote-host-update'
 import { uploadHostFiles } from '@renderer/stores/transfers'
 import {
   CONFIRM,
@@ -63,8 +63,8 @@ import {
 import { AddHostBody, AddHostDialog, type AddHostStep } from './host-add'
 import {
   ChangeSshAddress,
-  KettuRow,
-  KettuUpdateFailure,
+  YuyuRow,
+  YuyuUpdateFailure,
   ReconnectNow,
   RemoveSshHost,
 } from './host-ssh-manage'
@@ -233,7 +233,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                 >
                   <ChangeSshAddress host={sshHost} />
                 </RowFrame>
-                {version && <KettuRow host={sshHost} version={version} />}
+                {version && <YuyuRow host={sshHost} version={version} />}
               </>
             ) : (
               <>
@@ -334,11 +334,11 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                 >
                   <EditAddresses host={host} />
                 </RowFrame>
-                {!isWeb && <PairedHostKettuRow host={host} />}
+                {!isWeb && <PairedHostYuyuRow host={host} />}
               </>
             )}
           </RowGroup>
-          {sshHost && <KettuUpdateFailure host={sshHost} />}
+          {sshHost && <YuyuUpdateFailure host={sshHost} />}
           <GroupNote>
             {host.ssh
               ? t('hosts.page.sshNote', { name, target: host.ssh.target })

@@ -77,7 +77,7 @@ export interface SharingStorage {
 }
 
 /** Publishing to Kettu: the Kettu account the host is signed in to, and its storage. */
-export interface KettuSharing {
+export interface YuyuSharing {
   /** Null when the host is signed out. */
   account: { email: string } | null
   /** Null until the service answered for the account signed in. */
@@ -110,7 +110,7 @@ export interface AutoPublish {
 
 /** What `sharing:status` and `sharing:changed` carry; the token never leaves main. */
 export interface SharingStatus {
-  kettu: KettuSharing
+  kettu: YuyuSharing
   cloudflare: CloudflareAccount | null
   published: PublishedArtifact[]
   auto: AutoPublish

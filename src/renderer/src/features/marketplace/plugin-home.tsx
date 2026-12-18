@@ -33,7 +33,7 @@ import {
   pluginItemId,
   pluginState,
   pluginViewRevision,
-  type InstalledKettuPlugin,
+  type InstalledYuyuPlugin,
   type PluginLogEntry,
   type PluginState,
   type PluginTemplateSummary,
@@ -150,7 +150,7 @@ function useLastSession(hostId: string | null): { sessionId: string; projectPath
 }
 
 /** Side panel, @ menu, replies, Search and agents: each place the plugin adds something. */
-function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
+function WhereSection({ plugin }: { plugin: InstalledYuyuPlugin }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const agentName = useAgentName()
@@ -360,7 +360,7 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
 }
 
 /** The views the plugin draws on its own page, and its actions as buttons beside them. */
-export function StatusSection({ plugin }: { plugin: InstalledKettuPlugin }) {
+export function StatusSection({ plugin }: { plugin: InstalledYuyuPlugin }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const locale = currentLocale()
@@ -453,7 +453,7 @@ interface PluginLogsHandle {
   clear: () => Promise<void>
 }
 
-function usePluginLogs(plugin: InstalledKettuPlugin | null): PluginLogsHandle {
+function usePluginLogs(plugin: InstalledYuyuPlugin | null): PluginLogsHandle {
   const scope = useHostScope()
   const pluginId = plugin?.contents.script ? plugin.id : null
   const revision = plugin
@@ -527,7 +527,7 @@ function PluginDiagnosticsSection({
   state,
   logsHandle,
 }: {
-  plugin: InstalledKettuPlugin
+  plugin: InstalledYuyuPlugin
   state: PluginState
   logsHandle: PluginLogsHandle
 }) {
@@ -701,7 +701,7 @@ function PluginBody({
   flash,
   onRemoved,
 }: {
-  plugin: InstalledKettuPlugin
+  plugin: InstalledYuyuPlugin
   state: PluginState
   logsHandle: PluginLogsHandle
   /** The setting to put the caret in, the first missing one on landing. */
@@ -969,7 +969,7 @@ function PluginCommandsAndRolesSection({
 }
 
 /** The line under the head: what the script says about itself (errors use the crash banner). */
-function StatusLine({ plugin, state }: { plugin: InstalledKettuPlugin; state: PluginState }) {
+function StatusLine({ plugin, state }: { plugin: InstalledYuyuPlugin; state: PluginState }) {
   if (state === 'error' || !plugin.status) return null
   return (
     <p className="k-plug-status" data-selectable="">
@@ -994,7 +994,7 @@ interface Taken {
  * result does, and the first missing setting to focus, with a toast after an install.
  */
 function useLanding(
-  plugin: InstalledKettuPlugin | null,
+  plugin: InstalledYuyuPlugin | null,
   hostId: string | null,
 ): {
   focus: string | null

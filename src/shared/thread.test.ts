@@ -10,7 +10,7 @@ import {
   failedTurnRetryContent,
   hasTrailingRetryableNotice,
   isDiffHunk,
-  isKettuDividerEvent,
+  isYuyuDividerEvent,
   isLatestLimitContinueNotice,
   isMemoryProposal,
   isMemoryStep,
@@ -21,7 +21,7 @@ import {
   latestErrorNotice,
   outOfCreditTurn,
   parseAgyInlineWarning,
-  parseFromKettuEvent,
+  parseFromYuyuEvent,
   parseFromSession,
   parseLegacyBotWorkReport,
   PENDING_INTER_SESSION_SUMMARY_CHARS,
@@ -1850,25 +1850,25 @@ describe("Kettu's event on a message origin", () => {
         event: { kind: 'resumed', reason },
       })?.event
       expect(event).toEqual({ kind: 'resumed', reason })
-      expect(event && isKettuDividerEvent(event)).toBe(false)
+      expect(event && isYuyuDividerEvent(event)).toBe(false)
     }
   })
 
   it('parses interrupted-resume and retry divider events with optional waiting and version', () => {
-    const update = parseFromKettuEvent({
+    const update = parseFromYuyuEvent({
       kind: 'resumed',
       reason: 'update',
       version: ' 0.1.58 ',
       extra: 'ignored',
     })
     expect(update).toEqual({ kind: 'resumed', reason: 'update', version: '0.1.58' })
-    expect(update && isKettuDividerEvent(update)).toBe(true)
+    expect(update && isYuyuDividerEvent(update)).toBe(true)
 
-    const updateNoVersion = parseFromKettuEvent({ kind: 'resumed', reason: 'update' })
+    const updateNoVersion = parseFromYuyuEvent({ kind: 'resumed', reason: 'update' })
     expect(updateNoVersion).toEqual({ kind: 'resumed', reason: 'update' })
-    expect(updateNoVersion && isKettuDividerEvent(updateNoVersion)).toBe(true)
+    expect(updateNoVersion && isYuyuDividerEvent(updateNoVersion)).toBe(true)
 
-    const restartBg = parseFromKettuEvent({
+    const restartBg = parseFromYuyuEvent({
       kind: 'resumed',
       reason: 'restart',
       waiting: 'background',
@@ -1881,16 +1881,16 @@ describe("Kettu's event on a message origin", () => {
       version: 'v'.repeat(64),
     })
 
-    const crashUser = parseFromKettuEvent({
+    const crashUser = parseFromYuyuEvent({
       kind: 'resumed',
       reason: 'crash',
       waiting: 'user',
     })
     expect(crashUser).toEqual({ kind: 'resumed', reason: 'crash', waiting: 'user' })
 
-    const retried = parseFromKettuEvent({ kind: 'retried', extra: 1 })
+    const retried = parseFromYuyuEvent({ kind: 'retried', extra: 1 })
     expect(retried).toEqual({ kind: 'retried' })
-    expect(retried && isKettuDividerEvent(retried)).toBe(true)
+    expect(retried && isYuyuDividerEvent(retried)).toBe(true)
   })
 
   it('rejects unknown reasons, waiting values, and malformed versions strictly', () => {
@@ -1902,18 +1902,18 @@ describe("Kettu's event on a message origin", () => {
       title: 't',
     })
     expect(
-      parseFromKettuEvent({ kind: 'resumed', reason: 'update', waiting: 'agent' }),
+      parseFromYuyuEvent({ kind: 'resumed', reason: 'update', waiting: 'agent' }),
     ).toBeUndefined()
     expect(
-      parseFromKettuEvent({ kind: 'resumed', reason: 'restart', waiting: true }),
+      parseFromYuyuEvent({ kind: 'resumed', reason: 'restart', waiting: true }),
     ).toBeUndefined()
-    expect(parseFromKettuEvent({ kind: 'resumed', reason: 'update', version: 123 })).toBeUndefined()
-    expect(parseFromKettuEvent({ kind: 'resumed', reason: 'update', version: '' })).toBeUndefined()
+    expect(parseFromYuyuEvent({ kind: 'resumed', reason: 'update', version: 123 })).toBeUndefined()
+    expect(parseFromYuyuEvent({ kind: 'resumed', reason: 'update', version: '' })).toBeUndefined()
     expect(
-      parseFromKettuEvent({ kind: 'resumed', reason: 'update', version: '   ' }),
+      parseFromYuyuEvent({ kind: 'resumed', reason: 'update', version: '   ' }),
     ).toBeUndefined()
     expect(
-      parseFromKettuEvent({ kind: 'resumed', reason: 'update', version: '0.1\n58' }),
+      parseFromYuyuEvent({ kind: 'resumed', reason: 'update', version: '0.1\n58' }),
     ).toBeUndefined()
   })
 })

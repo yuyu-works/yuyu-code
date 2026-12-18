@@ -1,4 +1,4 @@
-import type { KettuBuiltinGroup } from './kettu-builtin'
+import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
   McpTerminalBackup,
@@ -253,7 +253,7 @@ import type {
   PluginViewResult,
 } from './plugin-views'
 import type {
-  InstalledKettuPlugin,
+  InstalledYuyuPlugin,
   PluginLogEntry,
   PluginPlan,
   PluginResource,
@@ -1176,7 +1176,7 @@ export interface AgentConfigItem {
 }
 
 /** Kettu 内置 MCP 工具在市场详情页上的能力分组。 */
-export type McpToolGroup = KettuBuiltinGroup | 'plugins'
+export type McpToolGroup = YuyuBuiltinGroup | 'plugins'
 
 export interface McpToolSummary {
   name: string
@@ -1799,7 +1799,7 @@ export interface StartNotice {
 }
 
 /** One of Kettu's commands that a file holds, a plugin's or the user's own. */
-export interface KettuCommand {
+export interface YuyuCommand {
   /** The command's own name, as its file names it. */
   name: string
   description: string
@@ -1818,7 +1818,7 @@ export interface RoleSuggests {
 }
 
 /** One of Kettu's roles that a file holds, a plugin's or the user's own. */
-export interface KettuRole {
+export interface YuyuRole {
   /** What names it where a session starts as it: its own name, qualified when two share it. */
   ref: string
   title: string
@@ -2764,55 +2764,55 @@ export interface HostContract {
     result: void
   }
   // Kettu's plugins: packages in the Agent Plugins format, installed on the host. See plugins.
-  'plugins.list': { params: void; result: { plugins: InstalledKettuPlugin[] } }
+  'plugins.list': { params: void; result: { plugins: InstalledYuyuPlugin[] } }
   // Reads a package from its source and says what it holds and would run. Nothing is installed
   // and nothing of it runs; the answer's token names the package for plugins.install.
   'plugins.inspect': { params: { source: PluginSource }; result: PluginPlan }
   // Installs the package an inspection showed, once the user confirmed it: its skills and MCP
   // servers go into settings.marketplace marked with the plugin, its workflows into the library.
-  'plugins.install': { params: { token: string }; result: InstalledKettuPlugin }
+  'plugins.install': { params: { token: string }; result: InstalledYuyuPlugin }
   'plugins.discard': { params: { token: string }; result: void }
   // Removes the plugin with every item it brought.
   'plugins.uninstall': { params: { pluginId: string }; result: void }
   'plugins.setEnabled': {
     params: { pluginId: string; enabled: boolean }
-    result: InstalledKettuPlugin
+    result: InstalledYuyuPlugin
   }
   // Sets a setting the plugin declares, other than a secret, to a value its declaration takes.
   'plugins.setSetting': {
     params: { pluginId: string; key: string; value: string | boolean }
-    result: InstalledKettuPlugin
+    result: InstalledYuyuPlugin
   }
   // Sets a secret the plugin declares, or with null clears it. The host keeps it in the system's
   // key store and never gives it back: the plugin's `secretsSet` only says it is set.
   'plugins.setSecret': {
     params: { pluginId: string; key: string; value: string | null }
-    result: InstalledKettuPlugin
+    result: InstalledYuyuPlugin
   }
   // Picks which kinds of notice go to one of the plugin's declared channels, in place of what it
   // had; none turns the channel off.
   'plugins.setChannelKinds': {
     params: { pluginId: string; channel: string; kinds: PluginNoticeKind[] }
-    result: InstalledKettuPlugin
+    result: InstalledYuyuPlugin
   }
   // Picks the agents the plugin's tools go to on Kettu's MCP service, in place of what it had.
   'plugins.setToolAgents': {
     params: { pluginId: string; agents: 'all' | AgentId[] }
-    result: InstalledKettuPlugin
+    result: InstalledYuyuPlugin
   }
   // Copies a development plugin's folder again, in place of the copy installed.
-  'plugins.reload': { params: { pluginId: string }; result: InstalledKettuPlugin }
+  'plugins.reload': { params: { pluginId: string }; result: InstalledYuyuPlugin }
   // Looks for newer versions, of one plugin or all: a newer one is installed and the one before
   // kept, but one that adds a script or asks for more permissions waits as the plugin's `held`.
   'plugins.checkUpdates': {
     params: { pluginId?: string }
-    result: { plugins: InstalledKettuPlugin[] }
+    result: { plugins: InstalledYuyuPlugin[] }
   }
   // The user's answer to an update that waits: install it, or stay on the version in place.
-  'plugins.applyUpdate': { params: { pluginId: string }; result: InstalledKettuPlugin }
-  'plugins.declineUpdate': { params: { pluginId: string }; result: InstalledKettuPlugin }
+  'plugins.applyUpdate': { params: { pluginId: string }; result: InstalledYuyuPlugin }
+  'plugins.declineUpdate': { params: { pluginId: string }; result: InstalledYuyuPlugin }
   // Goes back to the version before the last update.
-  'plugins.rollBack': { params: { pluginId: string }; result: InstalledKettuPlugin }
+  'plugins.rollBack': { params: { pluginId: string }; result: InstalledYuyuPlugin }
   // A view of a plugin that is on, as its script gives it now. A script that fails, hangs or
   // answers badly gives `ok: false` with why, never an error, so one view alone shows it.
   'plugins.viewData': {
@@ -2863,9 +2863,9 @@ export interface HostContract {
   // Clears the in-memory runtime log buffer for one plugin.
   'plugins.clearLogs': { params: { pluginId: string }; result: void }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
-  'commands.list': { params: void; result: { commands: KettuCommand[] } }
+  'commands.list': { params: void; result: { commands: YuyuCommand[] } }
   // Kettu's roles that the plugins that are on and the user's own folder hold, for New session and sessions.
-  'roles.list': { params: void; result: { roles: KettuRole[] } }
+  'roles.list': { params: void; result: { roles: YuyuRole[] } }
   // Full role definitions (including instructions and dependencies) for Settings > Roles.
   'roles.listEditable': { params: void; result: { roles: EditableKettuRole[]; rolesDir: string } }
   // Creates or updates a user-authored role Markdown file under marketplace/roles/<slug>.md.

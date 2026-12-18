@@ -26,7 +26,7 @@ import { useTranslation } from 'react-i18next'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
   settingTitle,
-  type InstalledKettuPlugin,
+  type InstalledYuyuPlugin,
   type PluginContents,
   type PluginPlan,
   type PluginSource,
@@ -80,7 +80,7 @@ export interface PluginInstall {
     options?: {
       scope?: HostScope
       meta?: PluginMeta
-      onInstalled?: (plugin: InstalledKettuPlugin) => void
+      onInstalled?: (plugin: InstalledYuyuPlugin) => void
     },
   ) => Promise<boolean>
   dialogs: ReactNode
@@ -415,7 +415,7 @@ export function PluginConsent({
 }: {
   plan: PluginPlan
   meta: PluginMeta
-  onInstalled?: (plugin: InstalledKettuPlugin) => void
+  onInstalled?: (plugin: InstalledYuyuPlugin) => void
   onClose: () => void
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
@@ -539,7 +539,7 @@ export function PluginConsent({
 }
 
 /** The permissions an update would have that the installed version does not, and the rest. */
-function updateSplit(plugin: InstalledKettuPlugin): { added: string[]; unchanged: string[] } {
+function updateSplit(plugin: InstalledYuyuPlugin): { added: string[]; unchanged: string[] } {
   const held = plugin.held
   const added = held?.permissions ?? []
   const declared = held?.declared ?? [...plugin.contents.permissions, ...added]
@@ -552,7 +552,7 @@ export function PluginUpdateDialog({
   open,
   onOpenChange,
 }: {
-  plugin: InstalledKettuPlugin
+  plugin: InstalledYuyuPlugin
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {

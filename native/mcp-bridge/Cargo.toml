@@ -1,5 +1,5 @@
 [package]
-name = "kettu-mcp-bridge"
+name = "yuyu-mcp-bridge"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-only"
@@ -7,6 +7,10 @@ publish = false
 description = "Carries a stdio MCP client to a server Kettu runs on its loopback service"
 
 # Standard library only: a client starts one bridge per server, so it stays small and starts fast.
+[[bin]]
+name = "kettu-mcp-bridge"
+path = "src/main.rs"
+
 [dependencies]
 
 [profile.release]

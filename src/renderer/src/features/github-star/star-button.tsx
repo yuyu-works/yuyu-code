@@ -8,7 +8,7 @@ import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { CARD_BUTTON } from '@renderer/features/updates/update-actions'
 import {
-  starKettu,
+  starYuyu,
   useGitHubStarStore,
   useStarPhase,
   useStarsInBrowser,
@@ -86,7 +86,7 @@ export function StarButton({
     <Button
       size={size}
       variant={variant}
-      onClick={() => void starKettu()}
+      onClick={() => void starYuyu()}
       disabled={phase === 'starring'}
       data-starred={phase === 'starred' ? '' : undefined}
       className={cn(CARD_BUTTON, 'kstar-btn gap-1.5', className)}

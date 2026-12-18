@@ -98,7 +98,7 @@ tools/
 
 ### Adding an IPC call
 
-1. Declare the channel in `IpcInvokeContract` and the method in `KettuApi`, both in `src/shared/ipc.ts`. Channel names are `domain:action` in kebab-case, e.g. `app:get-info`.
+1. Declare the channel in `IpcInvokeContract` and the method in `YuyuApi`, both in `src/shared/ipc.ts`. Channel names are `domain:action` in kebab-case, e.g. `app:get-info`.
 2. Register the handler in `src/main/ipc.ts` with `handle()`, which rejects senders outside the app.
 3. Expose the method in `src/preload/index.ts` through `invoke()`.
 

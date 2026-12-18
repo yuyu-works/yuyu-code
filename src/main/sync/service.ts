@@ -49,7 +49,7 @@ import type {
 import { computeHandoffSasCode } from '../../remote-host/sync-relay'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
-import { KettuCloudSyncBackend } from './cloud-backend'
+import { YuyuCloudSyncBackend } from './cloud-backend'
 import {
   encodeRecoveryCode,
   masterKeyFingerprint,
@@ -1351,7 +1351,7 @@ export class ConfigSyncService {
       const backend: SyncStorageBackend = this.deps.createBackend
         ? this.deps.createBackend(backendId, accountId)
         : targetsOwnRelay && ownRelay?.supportsSync
-          ? new KettuCloudSyncBackend({
+          ? new YuyuCloudSyncBackend({
               id: backendId,
               syncBaseUrl: `${ownRelay.url.replace(/\/+$/, '')}/v1/sync`,
               getAccessToken: () => ownRelay.getAccessKey(),
@@ -1360,7 +1360,7 @@ export class ConfigSyncService {
                 ? { fetch: ownRelay.fetch ?? this.deps.fetch }
                 : {}),
             })
-          : new KettuCloudSyncBackend({
+          : new YuyuCloudSyncBackend({
               accountUrl: this.deps.accountBaseUrl ?? ACCOUNT_URL,
               getAccessToken: () => this.deps.getAccessToken(),
               deviceId: this.deps.getDeviceId(),

@@ -36,7 +36,7 @@ const { version } = JSON.parse(readFileSync(source('package.json'), 'utf8')) as 
 // but in the dev server the browser resolves them against the root first, so they go through
 // Vite's /@fs/ prefix there instead.
 const devSourceLinks = (): Plugin => ({
-  name: 'kettu-web-dev-source-links',
+  name: 'yuyu-web-dev-source-links',
   apply: 'serve',
   transformIndexHtml: {
     order: 'pre',
@@ -50,7 +50,7 @@ const devSourceLinks = (): Plugin => ({
 
 // The relay's build reaches nothing but its own origin, which the page says itself too.
 const relayPagePolicy = (): Plugin => ({
-  name: 'kettu-web-relay-csp',
+  name: 'yuyu-web-relay-csp',
   transformIndexHtml: () => [
     {
       tag: 'meta',

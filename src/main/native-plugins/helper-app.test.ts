@@ -30,15 +30,15 @@ describe('macOS Remote Desktop helper .app materialization & cleanup', () => {
   it('builds Info.plist with isolated bundle id and LSUIElement', () => {
     const plist = buildRemoteDesktopHelperInfoPlist({ version: '1.2.3' })
     expect(plist).toContain(`<string>${REMOTE_DESKTOP_HELPER_BUNDLE_ID}</string>`)
-    expect(plist).toContain('<string>Kettu Remote Desktop</string>')
+    expect(plist).toContain('<string>Yuyu Code Remote Desktop</string>')
     expect(plist).toContain(`<string>${REMOTE_DESKTOP_HELPER_EXECUTABLE}</string>`)
     expect(plist).toContain('<key>LSUIElement</key>\n  <true/>')
     expect(plist).toContain('<string>1.2.3</string>')
   })
 
-  it('materializes Kettu Remote Desktop.app on darwin, preserves signature, and stays idempotent', async () => {
+  it('materializes Yuyu Code Remote Desktop.app on darwin, preserves signature, and stays idempotent', async () => {
     const dir = await makeTempDir()
-    const rawBin = join(dir, 'kettu-remote-desktop')
+    const rawBin = join(dir, 'yuyu-remote-desktop')
     await writeFile(rawBin, '#!/bin/sh\necho ok\n', { mode: 0o755 })
 
     const adhocSign = vi.fn(async () => {})
@@ -93,7 +93,7 @@ describe('macOS Remote Desktop helper .app materialization & cleanup', () => {
 
   it('returns the raw binary path untouched on non-darwin platforms', async () => {
     const dir = await makeTempDir()
-    const rawBin = join(dir, 'kettu-remote-desktop.exe')
+    const rawBin = join(dir, 'yuyu-remote-desktop.exe')
     await writeFile(rawBin, 'binary')
     const result = await materializeRemoteDesktopHelperApp(rawBin, { platform: 'win32' })
     expect(result).toEqual({ appPath: rawBin, executablePath: rawBin, updated: false })
@@ -102,7 +102,7 @@ describe('macOS Remote Desktop helper .app materialization & cleanup', () => {
 
   it('removes the entire plugin directory including .app bundle and disables remote desktop on uninstall', async () => {
     const baseDir = await makeTempDir()
-    const bundledSrc = join(baseDir, 'src-kettu-remote-desktop')
+    const bundledSrc = join(baseDir, 'src-yuyu-remote-desktop')
     await writeFile(bundledSrc, '#!/bin/sh\nexit 0\n')
     await chmod(bundledSrc, 0o755)
 

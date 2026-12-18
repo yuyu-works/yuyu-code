@@ -9,7 +9,7 @@ import type { ToolEntry } from '@shared/thread'
 import { relativePath } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
 
-type KettuTool = keyof (typeof session)['kettuTool']
+type YuyuTool = keyof (typeof session)['kettuTool']
 
 /**
  * Where a call's target comes from: an argument as written, a path shown from the project's
@@ -177,9 +177,9 @@ const TARGETS = {
   handoff_to_bot: ['bot', 'title'],
   open_bot_chat: ['title', 'bot'],
   register_project: [{ path: 'path' }],
-} satisfies Record<KettuTool, readonly Target[]>
+} satisfies Record<YuyuTool, readonly Target[]>
 
-const known = (tool: string): tool is KettuTool => Object.hasOwn(TARGETS, tool)
+const known = (tool: string): tool is YuyuTool => Object.hasOwn(TARGETS, tool)
 
 /** The names of what an id stands for, where the window knows it. */
 export interface CallNames {

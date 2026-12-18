@@ -23,9 +23,9 @@ const MAX_TOKEN_CHARS = 16_384
 const SUBDOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const WORKER = /^ob-[a-z2-7]{16}$/
 /** A page's id at Kettu's sharing service: 10 lowercase base32 characters, or 20 for older pages. */
-export const KETTU_PAGE = /^(?:[a-z2-7]{10}|[a-z2-7]{20})$/
+export const YUYU_PAGE = /^(?:[a-z2-7]{10}|[a-z2-7]{20})$/
 /** A Kettu account's id as the account service gives it. */
-export const KETTU_ACCOUNT = /^[A-Za-z0-9-]{1,64}$/
+export const YUYU_ACCOUNT = /^[A-Za-z0-9-]{1,64}$/
 const MAX_URL_CHARS = 2_048
 const MAX_EMAIL_CHARS = 320
 
@@ -128,7 +128,7 @@ function parseAuto(raw: unknown): AutoState | null | undefined {
   const { enabled, confirmed, since, accountId, declined } = raw
   if (typeof enabled !== 'boolean' || typeof confirmed !== 'boolean') return undefined
   if (since !== null && (!Number.isFinite(since) || (since as number) < 0)) return undefined
-  if (accountId !== null && (typeof accountId !== 'string' || !KETTU_ACCOUNT.test(accountId))) {
+  if (accountId !== null && (typeof accountId !== 'string' || !YUYU_ACCOUNT.test(accountId))) {
     return undefined
   }
   if (!Array.isArray(declined) || declined.length > MAX_DECLINED) return undefined
@@ -161,7 +161,7 @@ function parsePage(raw: unknown, version: 1 | 2 | 3): PublishedPage | null {
     if (!WORKER.test(ref) || !CLOUDFLARE_ACCOUNT_ID.test(accountId)) return null
     if (!url.startsWith('https://') || accountEmail !== null) return null
   } else if (target === 'kettu') {
-    if (!KETTU_PAGE.test(ref) || !KETTU_ACCOUNT.test(accountId)) return null
+    if (!YUYU_PAGE.test(ref) || !YUYU_ACCOUNT.test(accountId)) return null
     if (
       accountEmail !== null &&
       (typeof accountEmail !== 'string' || accountEmail.length > MAX_EMAIL_CHARS)
@@ -180,7 +180,7 @@ function parsePage(raw: unknown, version: 1 | 2 | 3): PublishedPage | null {
   if (target === 'cloudflare' && access !== 'public') return null
   let ownerAccountId: string | undefined
   if (raw.ownerAccountId !== undefined && raw.ownerAccountId !== null) {
-    if (typeof raw.ownerAccountId !== 'string' || !KETTU_ACCOUNT.test(raw.ownerAccountId)) {
+    if (typeof raw.ownerAccountId !== 'string' || !YUYU_ACCOUNT.test(raw.ownerAccountId)) {
       return null
     }
     ownerAccountId = raw.ownerAccountId

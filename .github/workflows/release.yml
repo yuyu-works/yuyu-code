@@ -282,7 +282,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: release-daemon-${{ matrix.os }}
-          path: daemon-package/kettu-daemon-*
+          path: daemon-package/yuyu-daemon-*
           if-no-files-found: error
       - if: matrix.target == '--linux --x64'
         uses: actions/upload-artifact@v7
@@ -414,9 +414,9 @@ jobs:
           mkdir release
           cp artifacts/*/*.dmg artifacts/*/*-setup.exe artifacts/*/*.AppImage release/
           # The daemon's packages, with one list of their checksums for the install script.
-          cp artifacts/*/kettu-daemon-*.tar.gz tools/daemon/install.sh release/
-          cat artifacts/*/kettu-daemon-*.tar.gz.sha256 > release/kettu-daemon-sha256sums.txt
-          packages="$(wc -l < release/kettu-daemon-sha256sums.txt)"
+          cp artifacts/*/yuyu-daemon-*.tar.gz tools/daemon/install.sh release/
+          cat artifacts/*/yuyu-daemon-*.tar.gz.sha256 > release/yuyu-daemon-sha256sums.txt
+          packages="$(wc -l < release/yuyu-daemon-sha256sums.txt)"
           if [ "$packages" != 3 ]; then
             echo "The checksums list $packages daemon packages, expected 3" >&2
             exit 1
@@ -464,7 +464,7 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           node tools/workflow/sign-update-files.mjs release/latest*.yml \
-            release/install.sh release/kettu-daemon-sha256sums.txt
+            release/install.sh release/yuyu-daemon-sha256sums.txt
           release_version="${VERSION:-$(yq '.version' release/latest-mac.yml)}"
           # Dynamic Island now publishes independently via KettuAI/plugins; this release manifest carries protocol-bridge.
           node tools/workflow/build-native-plugins-manifest.mjs \

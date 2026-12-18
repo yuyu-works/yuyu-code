@@ -455,7 +455,7 @@ describe('IslandSnapshotWriter', () => {
   let snapshotFile: string
 
   beforeEach(() => {
-    tempDir = mkdtempSync(join(tmpdir(), 'kettu-island-snapshot-'))
+    tempDir = mkdtempSync(join(tmpdir(), 'yuyu-island-snapshot-'))
     snapshotFile = islandSnapshotPath(tempDir)
   })
 
@@ -620,7 +620,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
   let snapshotFile: string
 
   beforeEach(() => {
-    tempDir = mkdtempSync(join(tmpdir(), 'kettu-island-bridge-'))
+    tempDir = mkdtempSync(join(tmpdir(), 'yuyu-island-bridge-'))
     snapshotFile = islandSnapshotPath(tempDir)
   })
 

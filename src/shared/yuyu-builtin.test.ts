@@ -5,17 +5,17 @@ import {
   BUILTIN_MCP_PRESETS,
   BUILTIN_SKILL_GROUP,
   isBuiltinToolDisabled,
-  isKettuBuiltinGroup,
-  KETTU_BUILTIN_GROUPS,
+  isYuyuBuiltinGroup,
+  YUYU_BUILTIN_GROUPS,
   matchBuiltinPreset,
   toggleBuiltinGroup,
   toggleBuiltinTool,
-} from './kettu-builtin'
+} from './yuyu-builtin'
 
 describe('BUILTIN_MCP_PRESETS', () => {
   it('keeps full preset empty and minimal preset leaving only memory and plan enabled', () => {
     expect(BUILTIN_MCP_PRESETS.full).toEqual([])
-    const minimalEnabled = KETTU_BUILTIN_GROUPS.filter(
+    const minimalEnabled = YUYU_BUILTIN_GROUPS.filter(
       (group) => !BUILTIN_MCP_PRESETS.minimal.includes(group),
     )
     expect(minimalEnabled).toEqual(['memory', 'plan'])
@@ -23,7 +23,7 @@ describe('BUILTIN_MCP_PRESETS', () => {
 
   it('disables artifacts in the coding preset while keeping core coding groups enabled (#5391)', () => {
     expect(BUILTIN_MCP_PRESETS.coding).toContain('artifacts')
-    const codingEnabled = KETTU_BUILTIN_GROUPS.filter(
+    const codingEnabled = YUYU_BUILTIN_GROUPS.filter(
       (group) => !BUILTIN_MCP_PRESETS.coding.includes(group),
     )
     expect(codingEnabled).toEqual(['browser', 'terminal', 'memory', 'plan', 'ssh'])
@@ -88,8 +88,8 @@ describe('group and tool toggling', () => {
   })
 
   it('maps artifacts group to kettu-artifacts skill bidirectionally', () => {
-    expect(isKettuBuiltinGroup('artifacts')).toBe(true)
-    expect(isKettuBuiltinGroup('unknown')).toBe(false)
+    expect(isYuyuBuiltinGroup('artifacts')).toBe(true)
+    expect(isYuyuBuiltinGroup('unknown')).toBe(false)
     expect(BUILTIN_GROUP_SKILL.artifacts).toBe('kettu-artifacts')
     expect(BUILTIN_SKILL_GROUP['kettu-artifacts']).toBe('artifacts')
   })

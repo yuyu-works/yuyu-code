@@ -2,9 +2,9 @@ import AppKit
 import Foundation
 
 // Renders Kettu's selected custom app icon in the macOS Dock tile while the app is not running.
-// Loaded out-of-process by com.apple.dock.extra from Contents/PlugIns/KettuDockTile.docktileplugin.
-@objc(KettuDockTilePlugIn)
-final class KettuDockTilePlugin: NSObject, NSDockTilePlugIn {
+// Loaded out-of-process by com.apple.dock.extra from Contents/PlugIns/YuyuDockTile.docktileplugin.
+@objc(YuyuDockTilePlugIn)
+final class YuyuDockTilePlugin: NSObject, NSDockTilePlugIn {
     private static let defaultIconId = "kettu"
     private static let notificationName = Notification.Name("sh.kettu.app.dock-icon-changed")
     private static let maxDockIconBytes = 8 * 1024
@@ -31,7 +31,7 @@ final class KettuDockTilePlugin: NSObject, NSDockTilePlugIn {
 
     private var tile: NSDockTile?
     private let notificationCenter = DistributedNotificationCenter.default()
-    private let pluginBundle = Bundle(for: KettuDockTilePlugin.self)
+    private let pluginBundle = Bundle(for: YuyuDockTilePlugin.self)
 
     private lazy var appIconsDir: URL? = {
         let pluginsDir = pluginBundle.bundleURL.deletingLastPathComponent()
@@ -118,7 +118,8 @@ final class KettuDockTilePlugin: NSObject, NSDockTilePlugIn {
             return nil
         }
 
-        let iconURL = appIconsDir.appendingPathComponent("\(normalized).png", isDirectory: false)
+        let file = normalized.replacingOccurrences(of: "kettu", with: "yuyu")
+        let iconURL = appIconsDir.appendingPathComponent("\(file).png", isDirectory: false)
         return loadImage(at: iconURL, allowedDirectory: appIconsDir)
     }
 

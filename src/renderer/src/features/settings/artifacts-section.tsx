@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { RefreshIcon, ShapesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
-import type { KettuBuiltinGroup } from '@shared/kettu-builtin'
+import type { YuyuBuiltinGroup } from '@shared/yuyu-builtin'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
 import { openBuiltinMcpGroup } from '@renderer/features/marketplace/actions'
@@ -11,7 +11,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { ControlError, Pill, SetButton } from './controls'
 import { EmptyCard, ItemLine, Notice, PendingCard, Thing } from './rows'
 
-const EMPTY_DISABLED_GROUPS: readonly KettuBuiltinGroup[] = []
+const EMPTY_DISABLED_GROUPS: readonly YuyuBuiltinGroup[] = []
 
 /** Status pill and shortcut button jumping directly to Kettu's built-in MCP `artifacts` group. */
 export function ArtifactsBuiltinMcpControl() {

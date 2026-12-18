@@ -13,8 +13,8 @@ import {
 import type { SessionTarget } from '../connection'
 import { newTurnScope } from '../session-updates'
 import { AcpConnection, inProcessTransport } from './connection'
-import { streamedWrite } from './kettu-calls'
-import opencodeCalls from './fixtures/opencode-kettu-tools.json'
+import { streamedWrite } from './yuyu-calls'
+import opencodeCalls from './fixtures/opencode-yuyu-tools.json'
 import opencodeErrors from './fixtures/opencode-script-errors.json'
 
 /** A permission request the agent sends for a call, in place of an update. */
@@ -27,7 +27,7 @@ async function rows(
   info: { name: string; version: string },
   updates: readonly (Ask | unknown)[],
 ): Promise<ThreadEntry[]> {
-  const app = agent({ name: 'kettu-calls-test' })
+  const app = agent({ name: 'yuyu-calls-test' })
     .onRequest(methods.agent.initialize, () => ({
       protocolVersion: 1,
       agentCapabilities: { mcpCapabilities: { http: true } },

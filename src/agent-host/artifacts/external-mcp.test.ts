@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { EXTERNAL_MCP_STARTER } from '@shared/external-mcp'
-import { KETTU_BUILTIN_GROUPS } from '@shared/kettu-builtin'
+import { YUYU_BUILTIN_GROUPS } from '@shared/yuyu-builtin'
 import { MemoryTools, type MemoryToolsDeps } from '../memory/tools'
 import { ArtifactTools, type ArtifactToolsDeps } from './tools'
 import {
@@ -630,7 +630,7 @@ describe('ArtifactTools 与 MemoryTools 外部模式边界校验', () => {
   })
 
   it('对外 MCP 工具列表与 initialize instructions 同步遵循内置 MCP 能力组与单工具裁剪 (#6109)', async () => {
-    const disabledGroups = KETTU_BUILTIN_GROUPS.filter((g) => g !== 'browser')
+    const disabledGroups = YUYU_BUILTIN_GROUPS.filter((g) => g !== 'browser')
     const service = await createService({
       builtinFilter: () => ({ disabledGroups, disabledTools: ['browser_navigate'] }),
       disabledBuiltinSkills: () => ['kettu-browser'],

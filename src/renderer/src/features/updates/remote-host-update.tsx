@@ -38,10 +38,10 @@ const MINUTE = 60_000
 
 /**
  * Interactive Kettu version & update row for a paired remote host detail page (and the remote
- * Settings update card). Mirrors SSH KettuRow capabilities with check, update, progress, and
+ * Settings update card). Mirrors SSH YuyuRow capabilities with check, update, progress, and
  * inline manual command guidance for legacy daemons.
  */
-export function PairedHostKettuRow({
+export function PairedHostYuyuRow({
   host,
   standalone = false,
 }: {
@@ -387,7 +387,7 @@ export function RemoteHostUpdateCard({ hostId }: { hostId: string }) {
       data-pulse-focus={flashed || undefined}
       className="ui-sg-card k-fleet-card"
     >
-      <PairedHostKettuRow host={host} standalone />
+      <PairedHostYuyuRow host={host} standalone />
     </div>
   )
 }

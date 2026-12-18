@@ -5,7 +5,7 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import { defineConfig, globalIgnores } from 'eslint/config'
 import globals from 'globals'
 import tseslint from 'typescript-eslint'
-import kettu from './tools/lint/eslint-plugin.mjs'
+import yuyu from './tools/lint/eslint-plugin.mjs'
 
 const SDK_MESSAGE = 'Load the SDK with loadClaudeSdk from src/agent-host/claude/sdk.ts.'
 const SDK_PATHS = [{ name: '@anthropic-ai/claude-agent-sdk', message: SDK_MESSAGE }]
@@ -110,10 +110,10 @@ export default defineConfig([
     // Unstable store selectors (returning fresh objects/arrays without useShallow) trigger React #185.
     files: ['src/renderer/**/*.{ts,tsx}'],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
-    plugins: { kettu },
+    plugins: { yuyu },
     rules: {
-      'kettu/no-color-literals': 'error',
-      'kettu/no-unstable-store-selector': 'error',
+      'yuyu/no-color-literals': 'error',
+      'yuyu/no-unstable-store-selector': 'error',
     },
   },
   {

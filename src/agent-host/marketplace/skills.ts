@@ -54,14 +54,14 @@ import type { SkillsListResponse } from '../codex/protocol'
 import type { SessionOptions } from '../connection'
 import { HostError } from '../errors'
 import type { Env } from '../find-command'
-import { BUILTIN_SKILL_GROUP } from '@shared/kettu-builtin'
+import { BUILTIN_SKILL_GROUP } from '@shared/yuyu-builtin'
 import {
-  allKettuSkills,
+  allYuyuSkills,
   isSkillDisabledByGroup,
-  kettuSkills,
+  yuyuSkills,
   type GuideFlags,
 } from '../guide/guide'
-import { kettuSkillDirs, kettuSkillRoot, writeKettuSkills } from '../guide/skill-files'
+import { yuyuSkillDirs, yuyuSkillRoot, writeYuyuSkills } from '../guide/skill-files'
 import { t } from '../i18n'
 import { JsonFile, type LogFn } from '../storage'
 import { kettuId, listingIdOf } from '@shared/market-community'
@@ -692,7 +692,7 @@ export class MarketSkillsService {
     const flags = this.deps.ownSkills?.()
     const disabled = new Set(flags?.disabledSkills ?? [])
     const builtIn = flags
-      ? allKettuSkills(flags).map(({ name, description }) => {
+      ? allYuyuSkills(flags).map(({ name, description }) => {
           const group = BUILTIN_SKILL_GROUP[name]
           const disabledByGroup = isSkillDisabledByGroup(name, flags)
           return {
@@ -712,7 +712,7 @@ export class MarketSkillsService {
     const flags = this.deps.ownSkills?.()
     if (!flags) return { skills: [] }
     const disabled = new Set(flags.disabledSkills ?? [])
-    const skills: BuiltinSkillInfo[] = allKettuSkills(flags).map((skill) => {
+    const skills: BuiltinSkillInfo[] = allYuyuSkills(flags).map((skill) => {
       const group = BUILTIN_SKILL_GROUP[skill.name]
       const disabledByGroup = isSkillDisabledByGroup(skill.name, flags)
       return {
@@ -746,7 +746,7 @@ export class MarketSkillsService {
     // 1. 内置技能优先匹配
     const flags = this.deps.ownSkills?.()
     if (params.kind === 'builtin' || (!params.kind && flags)) {
-      const builtin = flags ? allKettuSkills(flags).find((item) => item.name === params.id) : null
+      const builtin = flags ? allYuyuSkills(flags).find((item) => item.name === params.id) : null
       if (builtin) {
         return {
           name: builtin.name,
@@ -1167,17 +1167,17 @@ export class MarketSkillsService {
   /** Kettu's own skill roots, for an agent that reaches Kettu's server. */
   private kettuRoots(): string[] {
     const flags = this.deps.ownSkills?.()
-    if (!flags || kettuSkills(flags).length === 0) return []
-    const root = kettuSkillRoot(this.kettuRoot, flags)
+    if (!flags || yuyuSkills(flags).length === 0) return []
+    const root = yuyuSkillRoot(this.kettuRoot, flags)
     this.handedOwn.add(path.basename(root))
     return [root]
   }
 
   /** The folder of each of Kettu's own skills, for a plugin to link. */
   private kettuDirs(flags: GuideFlags): [string, string][] {
-    const dirs = [...kettuSkillDirs(this.kettuRoot, flags)]
+    const dirs = [...yuyuSkillDirs(this.kettuRoot, flags)]
     if (dirs.length === 0) return []
-    this.handedOwn.add(path.basename(kettuSkillRoot(this.kettuRoot, flags)))
+    this.handedOwn.add(path.basename(yuyuSkillRoot(this.kettuRoot, flags)))
     return dirs
   }
 
@@ -1327,7 +1327,7 @@ export class MarketSkillsService {
     const flags = this.deps.ownSkills?.()
     if (flags) {
       try {
-        await writeKettuSkills(this.kettuRoot, flags, this.handedOwn)
+        await writeYuyuSkills(this.kettuRoot, flags, this.handedOwn)
       } catch (error) {
         this.deps.log('warn', `Could not write Kettu's own skills: ${(error as Error).message}`)
       }

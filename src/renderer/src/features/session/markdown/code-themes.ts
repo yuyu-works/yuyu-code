@@ -9,20 +9,20 @@ import {
 } from '@renderer/lib/theme-code-registry'
 import { useThemesStore } from '@renderer/stores/themes'
 import {
-  isKettuCodeTheme,
-  KETTU_CODE_THEMES,
-  kettuCodeTheme,
-  type KettuCodeTheme,
-} from './kettu-code-theme'
+  isYuyuCodeTheme,
+  YUYU_CODE_THEMES,
+  yuyuCodeTheme,
+  type YuyuCodeTheme,
+} from './yuyu-code-theme'
 
 export {
   DEFAULT_CODE_THEMES,
-  isKettuCodeTheme,
-  KETTU_CODE_THEMES,
-  kettuCodeTheme,
+  isYuyuCodeTheme,
+  YUYU_CODE_THEMES,
+  yuyuCodeTheme,
   type CodeTheme,
   type CodeThemes,
-  type KettuCodeTheme,
+  type YuyuCodeTheme,
 }
 
 export const isCodeTheme = (id: string): id is BundledTheme => isBundledCodeTheme(id)
@@ -31,11 +31,11 @@ export const isCodeTheme = (id: string): id is BundledTheme => isBundledCodeThem
 export function codeThemeInput(theme: CodeTheme): BundledTheme | ThemeRegistration {
   const custom = getResolvedCustomCodeTheme(theme)
   if (custom) return custom
-  if (isKettuCodeTheme(theme)) {
-    return kettuCodeTheme(theme === KETTU_CODE_THEMES.dark ? 'dark' : 'light')
+  if (isYuyuCodeTheme(theme)) {
+    return yuyuCodeTheme(theme === YUYU_CODE_THEMES.dark ? 'dark' : 'light')
   }
   if (isCodeTheme(theme)) return theme
-  return kettuCodeTheme('dark')
+  return yuyuCodeTheme('dark')
 }
 
 /** The themes code takes in each mode under a theme, or under the built-in one for null. */

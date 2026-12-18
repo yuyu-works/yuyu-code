@@ -16,7 +16,7 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { BUILTIN_SKILL_GROUP, type KettuBuiltinGroup } from '@shared/kettu-builtin'
+import { BUILTIN_SKILL_GROUP, type YuyuBuiltinGroup } from '@shared/yuyu-builtin'
 import type {
   BuiltinSkill,
   CatalogSkill,
@@ -265,7 +265,7 @@ function SkillFilesPreview({ id, kind }: { id: string; kind: 'installed' | 'buil
 
 // 避免缺省配置或技能列表尚未加载时 selector 每次返回新数组引用，触发 React #185 无限更新循环。
 const EMPTY_DISABLED_BUILTIN_SKILLS: readonly string[] = []
-const EMPTY_DISABLED_MCP_GROUPS: readonly KettuBuiltinGroup[] = []
+const EMPTY_DISABLED_MCP_GROUPS: readonly YuyuBuiltinGroup[] = []
 const EMPTY_BUILTIN_SKILLS: readonly BuiltinSkill[] = []
 
 /** 内置 kettu-* 技能专属详情页：可浏览 SKILL.md 与文件树，并可独立开关（#3002）及与内置 MCP 能力组联动。 */

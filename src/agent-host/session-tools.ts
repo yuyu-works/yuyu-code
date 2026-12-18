@@ -5,7 +5,7 @@ import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type {
   AgentOptions,
   AgentStatus,
-  KettuRole,
+  YuyuRole,
   RoleSuggests,
   RunningWork,
   SessionSummary,
@@ -296,9 +296,9 @@ export interface SessionToolsDeps {
   /** 宿主设置的默认 Agent（外部 MCP 未指定 agent 时用于兜底）。 */
   defaultAgent?(): AgentId | null
   /** The roles a session can start as. */
-  roles(): Promise<KettuRole[]>
+  roles(): Promise<YuyuRole[]>
   /** The role a reference names; null when none does. */
-  role(ref: string): Promise<KettuRole | null>
+  role(ref: string): Promise<YuyuRole | null>
   /** A session's permission mode, from memory or its stored thread. */
   mode(sessionId: string): Promise<ToolMode | null>
   /** The rank the caller's mode holds the sessions it starts to; null when Kettu cannot rank it. */
@@ -4524,7 +4524,7 @@ export class SessionTools {
       }
     }
 
-    let role: KettuRole | null
+    let role: YuyuRole | null
     let set: string[]
     let left: string[]
     let target: AgentId

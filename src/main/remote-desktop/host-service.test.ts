@@ -1352,7 +1352,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
 const REAL_RD_BIN = process.env.KETTU_RD_BIN?.trim() || ''
 const describeRealBinary = REAL_RD_BIN && existsSync(REAL_RD_BIN) ? describe : describe.skip
 
-describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desktop binary', () => {
+describeRealBinary('Remote Desktop cross-repo E2E against real yuyu-remote-desktop binary', () => {
   it('completes v4 handshake, Stream Bus v1, H.264 Data Lane + JPEG RPC streaming, takeOver, input, and clean stop', async () => {
     const socketDir = await makeTempDir()
     const realBridge = new LocalRemoteDesktopPluginBridge({

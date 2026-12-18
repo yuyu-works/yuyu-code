@@ -9,7 +9,7 @@ import type {
   HostResult,
   PlanLimit,
 } from './agent-host'
-import type { IpcEventChannel, KettuApi } from './ipc'
+import type { IpcEventChannel, YuyuApi } from './ipc'
 import type { AgentId, HarnessId } from './thread'
 import type { TrayWidgetItem } from './tray-widgets'
 
@@ -120,13 +120,13 @@ export interface TrayHostAgents {
 
 /** What the panel's preload exposes as `window.kettu`: the reads it shares and its own calls. */
 export interface TrayPanelApi {
-  platform: KettuApi['platform']
+  platform: YuyuApi['platform']
   client: 'desktop'
-  systemLocale: KettuApi['systemLocale']
-  settings: Pick<KettuApi['settings'], 'get' | 'onChanged'>
-  themes: Pick<KettuApi['themes'], 'get' | 'onChanged'>
-  remote: Pick<KettuApi['remote'], 'status' | 'onChanged'>
-  island: Pick<KettuApi['island'], 'status' | 'onChanged'>
+  systemLocale: YuyuApi['systemLocale']
+  settings: Pick<YuyuApi['settings'], 'get' | 'onChanged'>
+  themes: Pick<YuyuApi['themes'], 'get' | 'onChanged'>
+  remote: Pick<YuyuApi['remote'], 'status' | 'onChanged'>
+  island: Pick<YuyuApi['island'], 'status' | 'onChanged'>
   agents: Pick<AgentsApi, 'onEvent' | 'onConnection'> & {
     request<M extends TrayHostMethod>(method: M, params: HostParams<M>): Promise<HostResult<M>>
     /** Starts the agent host again after it stopped, as the window's banner does. */

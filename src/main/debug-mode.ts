@@ -3,7 +3,7 @@
 // 127.0.0.1, and lists them in the log folder and Settings › Advanced.
 
 import { app, type RelaunchOptions } from 'electron'
-import { stripKettuDeepLinksFromArgv } from '@shared/provider-links'
+import { stripYuyuDeepLinksFromArgv } from '@shared/provider-links'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -127,7 +127,7 @@ export function prepareRelaunch(debug: boolean): RelaunchOptions {
   const switches = app.isPackaged
     ? /^--(debug|remote-debugging-port|remote-debugging-pipe|updated)(=|$)/
     : /^--(debug|updated)(=|$)/
-  const args = stripKettuDeepLinksFromArgv(process.argv.slice(1)).filter(
+  const args = stripYuyuDeepLinksFromArgv(process.argv.slice(1)).filter(
     (arg) => !switches.test(arg),
   )
   if (app.isPackaged) {

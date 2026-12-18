@@ -12,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { KETTU_BUILTIN_GROUPS } from '@shared/kettu-builtin'
+import { YUYU_BUILTIN_GROUPS } from '@shared/yuyu-builtin'
 import { githubSkillUpdateUrl, type MarketSkill } from '@shared/marketplace'
 import type { GuideFlags } from '../guide/guide'
 import { tarball } from '../testing/tarball'
@@ -650,7 +650,7 @@ describe('内置 kettu-* Skills 随能力组与单关裁剪的落盘与 Agent �
       suggest: false,
       memory: false,
       passwords: false,
-      disabledGroups: KETTU_BUILTIN_GROUPS.filter((g) => g !== 'genui'),
+      disabledGroups: YUYU_BUILTIN_GROUPS.filter((g) => g !== 'genui'),
     }
     const service = makeBuiltinService(() => flags)
     await service.sync()
@@ -683,7 +683,7 @@ describe('内置 kettu-* Skills 随能力组与单关裁剪的落盘与 Agent �
       suggest: false,
       memory: false,
       passwords: false,
-      disabledGroups: [...KETTU_BUILTIN_GROUPS],
+      disabledGroups: [...YUYU_BUILTIN_GROUPS],
     }
     const service = makeBuiltinService(() => flags)
     await expect(service.sync()).resolves.toBeUndefined()

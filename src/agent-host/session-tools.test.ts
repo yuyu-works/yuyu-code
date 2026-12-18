@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type {
   AgentOptions,
   AgentStatus,
-  KettuRole,
+  YuyuRole,
   RunningWork,
   SessionUsageItem,
 } from '@shared/agent-host'
@@ -763,7 +763,7 @@ function starting(
     offersFullAccess?: boolean | Record<string, boolean>
     piPermissionModes?: boolean
     mode?: ToolMode
-    roles?: KettuRole[]
+    roles?: YuyuRole[]
     others?: { id: string; name: string }[]
     started?: ToolSession[]
     usages?: Record<string, SessionUsage | null> | (() => Promise<SessionUsageItem[]>)
@@ -1725,7 +1725,7 @@ describe('list_agents models', () => {
   })
 })
 
-function role(ref: string, suggests: KettuRole['suggests'] = {}): KettuRole {
+function role(ref: string, suggests: YuyuRole['suggests'] = {}): YuyuRole {
   return { ref, title: `Role ${ref}`, description: '', suggests, origin: { kind: 'user' } }
 }
 
@@ -3939,7 +3939,7 @@ describe('SESSION_TOOLS outputSchema validation', () => {
           description: 'Reviews changes',
           suggests: { agent: 'codex', model: 'gpt-5.4' },
           origin: 'user',
-        } as unknown as KettuRole,
+        } as unknown as YuyuRole,
       ],
     } as unknown as SessionToolsDeps)
 
@@ -7552,8 +7552,8 @@ function makeToolDeps(overrides: {
   limits?: StartedSessionLimits
   agents?: AgentStatus[]
   agentOptions?: (agentId: AgentStatus['id']) => AgentOptions | null
-  roles?: KettuRole[]
-  role?: (ref: string) => Promise<KettuRole | null>
+  roles?: YuyuRole[]
+  role?: (ref: string) => Promise<YuyuRole | null>
   start?: SessionToolsDeps['start']
   archiveNow?: SessionToolsDeps['archiveNow']
   botIdOfSession?: SessionToolsDeps['botIdOfSession']
@@ -7729,7 +7729,7 @@ describe('parallel start_session child limits (#5966)', () => {
 
 describe('Bot start_session explicit role validation and forwarding (#5967)', () => {
   const botCaller: Caller = { sessionId: 'bot-main', project: '/bot' }
-  const reviewerRole: KettuRole = {
+  const reviewerRole: YuyuRole = {
     ref: 'reviewer',
     title: 'Code Reviewer',
     description: 'Reviews diffs for regressions',
@@ -7738,7 +7738,7 @@ describe('Bot start_session explicit role validation and forwarding (#5967)', ()
   }
 
   function makeBotRoleHarness(options?: {
-    roles?: KettuRole[]
+    roles?: YuyuRole[]
     remoteRoles?: { id: string; name: string; description: string; agent?: string }[]
   }) {
     const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(async (params) => ({

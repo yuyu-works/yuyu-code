@@ -37,7 +37,7 @@ import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SwarmMemberInfo } from '@shared/swarm'
-import type { AgentAccount, KettuRole, SessionSummary } from '@shared/agent-host'
+import type { AgentAccount, YuyuRole, SessionSummary } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
 import type { PaneSelection } from '@renderer/stores/artifacts'
 import type { PendingSwitch } from '@renderer/stores/agent-switch'
@@ -92,7 +92,7 @@ import {
   preparedConfig,
   startConfig,
 } from '@renderer/features/session/new-session/start-options'
-import { loadKettuRoles, useKettuRoles } from '@renderer/stores/kettu-roles'
+import { loadYuyuRoles, useYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { runningWorkOf, workItems, type WorkItem } from '@renderer/features/sidebar/running-work'
 import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -1107,9 +1107,9 @@ function ComposerInner({
   // A phone has no keys to name.
   const phone = usePhoneWindow()
   const rolesEnabled = !isBotMain && !isSwarmWorker && session.origin !== 'task'
-  const roles = useKettuRoles(hostId)
+  const roles = useYuyuRoles(hostId)
   useEffect(() => {
-    if (rolesEnabled) void loadKettuRoles(hostId)
+    if (rolesEnabled) void loadYuyuRoles(hostId)
   }, [hostId, rolesEnabled])
   const currentRole = session.role ?? null
   const effectiveRoleRef =
@@ -1125,7 +1125,7 @@ function ComposerInner({
   // The models the agent offers may have changed since the session started.
   useEffect(() => {
     if (!modelMenuOpen || isSwarmWorker) return
-    if (rolesEnabled) void loadKettuRoles(hostId)
+    if (rolesEnabled) void loadYuyuRoles(hostId)
     host('sessions.refreshModels', { sessionId }).catch((error: unknown) =>
       console.warn(`Could not read the agent's models again: ${errorMessage(error)}`),
     )
@@ -2166,7 +2166,7 @@ function ComposerInner({
     })
   }
 
-  const handleChooseRole = (picked: KettuRole, suggested: AgentId | null) => {
+  const handleChooseRole = (picked: YuyuRole, suggested: AgentId | null) => {
     if (!rolesEnabled || (!canSwitchAgent && !mustSwitch)) return
     if (picked.ref === effectiveRoleRef) {
       handleClearRole()

@@ -10,7 +10,7 @@ import { INTEGRATION_TESTS, ISOLATED_UNIT_TESTS } from './tools/testing/projects
 function hugeiconsStub(): Plugin {
   const IMPORT_RE = /^\s*import\s*\{([^}]+)\}\s*from\s*['"]@hugeicons\/core-free-icons['"]\s*;?/gm
   return {
-    name: 'kettu:test-hugeicons-stub',
+    name: 'yuyu:test-hugeicons-stub',
     enforce: 'pre',
     transform(code, id) {
       if (!code.includes('@hugeicons/core-free-icons') || id.includes('node_modules')) return null

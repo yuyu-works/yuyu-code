@@ -4,12 +4,12 @@ import {
   PROVIDER_IMPORT_LINK_MAX_CHARS,
   buildProviderImportLink,
   extractDeepLinkSecrets,
-  findKettuDeepLinkInArgv,
-  isKettuDeepLink,
+  findYuyuDeepLinkInArgv,
+  isYuyuDeepLink,
   parseProviderImportLink,
-  redactKettuDeepLink,
+  redactYuyuDeepLink,
   resolveProviderImportTarget,
-  stripKettuDeepLinksFromArgv,
+  stripYuyuDeepLinksFromArgv,
   summarizeImportTargetHosts,
 } from './provider-links'
 
@@ -286,9 +286,9 @@ describe('resolveProviderImportTarget', () => {
 describe('redaction, secret extraction, and argv helpers', () => {
   it('redacts query and fragment secrets from kettu:// URLs', () => {
     expect(
-      redactKettuDeepLink('kettu://provider/import?preset=deepseek&key=sk-secret#key=sk-fragment'),
+      redactYuyuDeepLink('kettu://provider/import?preset=deepseek&key=sk-secret#key=sk-fragment'),
     ).toBe('kettu://provider/import')
-    expect(redactKettuDeepLink('https://example.com/?key=sk-secret')).toBe('[non-kettu-url]')
+    expect(redactYuyuDeepLink('https://example.com/?key=sk-secret')).toBe('[non-kettu-url]')
   })
 
   it('extracts secrets from fragment, query, and data payloads', () => {
@@ -303,9 +303,9 @@ describe('redaction, secret extraction, and argv helpers', () => {
 
   it('finds and strips kettu:// deep links from process argv', () => {
     const argv = ['Kettu.exe', '--debug', 'kettu://provider/import?preset=deepseek#key=sk-123']
-    expect(isKettuDeepLink(argv[2]!)).toBe(true)
-    expect(findKettuDeepLinkInArgv(argv)).toBe(argv[2])
-    expect(stripKettuDeepLinksFromArgv(argv)).toEqual(['Kettu.exe', '--debug'])
+    expect(isYuyuDeepLink(argv[2]!)).toBe(true)
+    expect(findYuyuDeepLinkInArgv(argv)).toBe(argv[2])
+    expect(stripYuyuDeepLinksFromArgv(argv)).toEqual(['Kettu.exe', '--debug'])
   })
 
   it('summarizes distinct target hosts from endpoints, baseUrl, and custom balanceUrl', () => {

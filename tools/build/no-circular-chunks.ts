@@ -60,7 +60,7 @@ export function findCircularChunkGroups(
 
 export function noCircularChunks(): Plugin {
   return {
-    name: 'kettu:no-circular-chunks',
+    name: 'yuyu:no-circular-chunks',
     generateBundle(_options, bundle) {
       const importsByChunk = new Map<string, readonly string[]>()
       for (const item of Object.values(bundle)) {

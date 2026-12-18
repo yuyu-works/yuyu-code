@@ -24,11 +24,11 @@ import {
 } from './package-download'
 import { partFilePaths, UnsafeResumePathError, writePartMeta } from '../main/update-range-resume'
 
-const FILE_NAME = 'kettu-daemon-linux-x64.tar.gz'
+const FILE_NAME = 'yuyu-daemon-linux-x64.tar.gz'
 const SOURCE_A = 'https://download.kettu.sh'
 const SOURCE_B = 'https://github.com/KettuAI/Kettu/releases'
 
-const PAYLOAD = Buffer.from('kettu-daemon-archive-payload-'.repeat(256))
+const PAYLOAD = Buffer.from('yuyu-daemon-archive-payload-'.repeat(256))
 const PAYLOAD_SHA256 = createHash('sha256').update(PAYLOAD).digest('hex')
 
 const tempRoots: string[] = []
@@ -787,7 +787,7 @@ describe('downloadVerifiedPackage HTTP Range resume over local mock HTTP server 
 })
 
 describe('downloadVerifiedPackage resume directory security (#6384)', () => {
-  it('defaults to a user-private cache directory rather than shared /tmp/kettu-daemon-resume', () => {
+  it('defaults to a user-private cache directory rather than shared /tmp/yuyu-daemon-resume', () => {
     expect(
       defaultDaemonResumeDir({
         platform: 'linux',
@@ -844,7 +844,7 @@ describe('downloadVerifiedPackage resume directory security (#6384)', () => {
     const victimFile = path.join(attackerTarget, 'victim.txt')
     writeFileSync(victimFile, 'untouched-victim', 'utf8')
 
-    // Case 1: Pre-created symlink at <tmpDir>/kettu-daemon-resume
+    // Case 1: Pre-created symlink at <tmpDir>/yuyu-daemon-resume
     const symlinkResumeDir = path.join(tmpDir, RESUME_CACHE_DIR_NAME)
     symlinkSync(attackerTarget, symlinkResumeDir)
     const { partPath: plantedPart } = partFilePaths(attackerTarget, {

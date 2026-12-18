@@ -79,12 +79,12 @@ const INSTALL_FLUSH_MS = 150
 const DEFAULT_RESTART_TIMEOUT_MS = 75_000
 /** 安装脚本以 0 退出但旧守护进程仍未被停掉时的额外宽限时间。 */
 const POST_EXIT_RESTART_GRACE_MS = 5_000
-/** 过期临时更新目录（`kettu-daemon-stage-*` / `kettu-daemon-update-*` / `versions/.install.*`）清理门槛。 */
+/** 过期临时更新目录（`yuyu-daemon-stage-*` / `yuyu-daemon-update-*` / `versions/.install.*`）清理门槛。 */
 const STALE_TEMP_MAX_AGE_MS = 60 * 60 * 1000
 /** 安装日志文件名（保存在守护进程日志目录下，保留最近一次更新输出便于排查）。 */
 export const DAEMON_UPDATE_LOG_FILE = 'daemon-update.log'
 /** 远程更新临时工作目录前缀（与 `cgroup-processes.ts` 过滤规则保持一致）。 */
-export const UPDATE_WORK_DIR_PREFIX = 'kettu-daemon-update-'
+export const UPDATE_WORK_DIR_PREFIX = 'yuyu-daemon-update-'
 /** 进度节流最小间隔（毫秒），防止高频推送撑爆 IPC/Relay。 */
 const PROGRESS_EMIT_INTERVAL_MS = 250
 /** 探测 `systemd-run --user` 可用性的超时时间。 */
@@ -401,7 +401,7 @@ function buildInstallWrapperScript(dir: string, logFile: string, env: NodeJS.Pro
 
 /**
  * 清理超过一定时长（默认 1 小时）的过期更新临时残留目录与临时日志：
- * - `tmpDir` 下的 `kettu-daemon-stage-*`、`kettu-daemon-update-*`（含残留临时 `.log`）；
+ * - `tmpDir` 下的 `yuyu-daemon-stage-*`、`yuyu-daemon-update-*`（含残留临时 `.log`）；
  * - `versionsDir` 下的 `.install.*`（如曾因异常中断遗留的解压临时目录）。
  */
 export async function cleanupStaleUpdateTempArtifacts(options: {
@@ -520,7 +520,7 @@ export async function spawnDetachedInstallScript(
             '--wait',
             '--collect',
             '--quiet',
-            `--unit=kettu-daemon-update-${unitSuffix}`,
+            `--unit=yuyu-daemon-update-${unitSuffix}`,
             '--',
             '/bin/sh',
             runFile,

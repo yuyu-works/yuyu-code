@@ -82,7 +82,7 @@ export function findForbiddenViewerModules(
 
 export function viewerParts(): Plugin {
   return {
-    name: 'kettu:viewer-parts',
+    name: 'yuyu:viewer-parts',
     apply: 'build',
     generateBundle(_, bundle) {
       const chunks = new Map<string, Rolldown.OutputChunk>()

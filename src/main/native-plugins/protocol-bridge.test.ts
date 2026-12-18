@@ -86,7 +86,7 @@ function bridgeEntry(
     id: PROTOCOL_BRIDGE_PLUGIN_ID,
     name: 'Protocol converter',
     version,
-    publisher: '@kettu-labs',
+    publisher: '@yuyu-works',
     official: true,
     runtimeTier: 3,
     category: 'automation',
@@ -97,8 +97,8 @@ function bridgeEntry(
     sizeBytes: bytes.byteLength,
     sha256: sha256Hex(bytes),
     urls: {
-      mirror: `https://download.kettu.sh/download/v${APP_VERSION}/${asset}`,
-      github: `https://github.com/KettuAI/Kettu/releases/download/v${APP_VERSION}/${asset}`,
+      mirror: `https://yuyu-code-download.anzhiyu.com/download/v${APP_VERSION}/${asset}`,
+      github: `https://github.com/yuyu-works/yuyu-code/releases/download/v${APP_VERSION}/${asset}`,
     },
     minProtocolVersion: 1,
     maxProtocolVersion: 1,
@@ -370,7 +370,7 @@ describe('release manifest with a build per target', () => {
     const dir = await makeTempDir()
     const { publicKey, privateKey } = generateKeyPairSync('ed25519')
     const raw = exportRawEd25519PublicKey(publicKey)
-    const island = join(dir, 'kettu-island-darwin-universal')
+    const island = join(dir, 'yuyu-island-darwin-universal')
     await writeFile(island, 'island')
     const builds = new Map<string, Buffer>()
     for (const [platform, arch] of PROTOCOL_BRIDGE_TARGETS) {
@@ -408,7 +408,7 @@ describe('release manifest with a build per target', () => {
       expect(entry.headless).toBe(true)
       expect(entry.sha256).toBe(sha256Hex(bytes))
       expect(entry.urls.github).toBe(
-        `https://github.com/KettuAI/Kettu/releases/download/v${APP_VERSION}/${protocolBridgeAssetName(PROTOCOL_BRIDGE_VERSION, platform!, arch!)}`,
+        `https://github.com/yuyu-works/yuyu-code/releases/download/v${APP_VERSION}/${protocolBridgeAssetName(PROTOCOL_BRIDGE_VERSION, platform!, arch!)}`,
       )
       expect(verifyEntryBinarySignature(entry.binaryName, bytes, entry.signature!, [raw])).toBe(
         true,

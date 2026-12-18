@@ -3,7 +3,7 @@
 
 import { readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
-import type { KettuCommand } from '@shared/agent-host'
+import type { YuyuCommand } from '@shared/agent-host'
 import type { MarketCommandItem } from '@shared/marketplace'
 import { PLUGIN_ITEM_NAME, type PluginResource } from '@shared/plugins'
 import { commandQualifier, type CommandOrigin, type CommandRun } from '@shared/thread'
@@ -135,7 +135,7 @@ export class CommandsService {
   }
 
   /** The commands for the slash list. */
-  async list(): Promise<KettuCommand[]> {
+  async list(): Promise<YuyuCommand[]> {
     return (await this.entries()).map(({ name, origin, definition }) => {
       const hint = inputHint(definition)
       return {

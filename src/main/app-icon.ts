@@ -23,7 +23,7 @@ const log = createLogger('app-icon')
 // Must match appId in electron-builder.yml so Windows groups taskbar entries and notifications.
 export const APP_USER_MODEL_ID = 'sh.kettu.app'
 
-// State file and distributed notification shared with Contents/PlugIns/KettuDockTile.docktileplugin.
+// State file and distributed notification shared with Contents/PlugIns/YuyuDockTile.docktileplugin.
 export const MAC_DOCK_ICON_FILE = 'dock-icon.json'
 export const MAC_DOCK_ICON_CHANGED_NOTIFICATION = 'sh.kettu.app.dock-icon-changed'
 
@@ -32,7 +32,7 @@ export interface MacDockIconState {
   themeIconPath: string | null
 }
 
-/** Serializes the persisted macOS Dock tile state read by KettuDockTile.docktileplugin. */
+/** Serializes the persisted macOS Dock tile state read by YuyuDockTile.docktileplugin. */
 export function serializeMacDockIconState(state: MacDockIconState): string {
   return state.themeIconPath
     ? `${JSON.stringify({ icon: state.icon, themeIconPath: state.themeIconPath })}\n`
@@ -125,7 +125,8 @@ export function appIconsDir(paths?: Partial<AppIconPaths>): string {
 
 /** File name for `icon` on `platform`: multi-size `.ico` on Windows, 512 px PNG elsewhere. */
 export function appIconFileName(icon: AppIcon, platform: NodeJS.Platform): string {
-  return platform === 'win32' ? `${icon}.ico` : `${icon}.png`
+  const file = icon.replace('kettu', 'yuyu')
+  return platform === 'win32' ? `${file}.ico` : `${file}.png`
 }
 
 /** Full path on disk for `icon` on `platform`. */

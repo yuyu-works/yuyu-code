@@ -4,18 +4,18 @@
 
 import { AccountNetworkError, type AccountFetch } from './account-api'
 
-const KETTU_DOMAINS = ['kettu.sh', 'kettu.page']
+const YUYU_DOMAINS = ['kettu.sh', 'kettu.page']
 
 /**
  * Whether `url` is on one of Kettu's domains or a subdomain of one, or at one of `origins`, as a
  * development run's own copy of a service.
  */
-export function isKettuServiceUrl(url: string, origins: readonly string[] = []): boolean {
+export function isYuyuServiceUrl(url: string, origins: readonly string[] = []): boolean {
   const parsed = URL.parse(url)
   if (!parsed) return false
   // The parser lowercases the host; a trailing dot names the same one.
   const host = parsed.hostname.replace(/\.$/, '')
-  if (KETTU_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`))) return true
+  if (YUYU_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`))) return true
   return (
     parsed.origin !== 'null' &&
     origins.some((origin) => URL.parse(origin)?.origin === parsed.origin)
@@ -23,13 +23,13 @@ export function isKettuServiceUrl(url: string, origins: readonly string[] = []):
 }
 
 /** `fetch`, refusing as unreachable each request to Kettu's services while `cloud` says they are off. */
-export function guardKettuFetch(
+export function guardYuyuFetch(
   fetch: AccountFetch,
   cloud: () => boolean,
   origins: readonly string[] = [],
 ): AccountFetch {
   return (url, init) =>
-    !cloud() && isKettuServiceUrl(url, origins)
+    !cloud() && isYuyuServiceUrl(url, origins)
       ? Promise.reject(new AccountNetworkError('Kettu’s services are off on this computer'))
       : fetch(url, init)
 }

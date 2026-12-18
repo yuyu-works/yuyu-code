@@ -56,7 +56,7 @@ import { firstLineSelectionRect } from '@shared/selection-anchor'
 import { MarkdownTocPanel } from '@renderer/components/markdown-toc'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
-import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
+import { yuyuCodeTheme } from '@renderer/features/session/markdown/code-themes'
 import {
   handleSessionLinkAuxClick,
   handleSessionLinkClick,
@@ -124,14 +124,14 @@ const CALLOUT_ICONS: Record<CalloutKind, IconSvgElement> = {
   caution: AlertDiamondIcon,
 }
 
-const codePlugin = createCodePlugin({ themes: [kettuCodeTheme('light'), kettuCodeTheme('dark')] })
+const codePlugin = createCodePlugin({ themes: [yuyuCodeTheme('light'), yuyuCodeTheme('dark')] })
 type Language = Parameters<typeof codePlugin.highlight>[0]['language']
 const highlight: Highlight = (code, language, done) =>
   codePlugin.highlight(
     {
       code,
       language: language as Language,
-      themes: [kettuCodeTheme('light'), kettuCodeTheme('dark')],
+      themes: [yuyuCodeTheme('light'), yuyuCodeTheme('dark')],
     },
     () => done(),
   ) as ReturnType<Highlight>

@@ -3,7 +3,7 @@
 
 import { acpHandshake } from './acp.mjs'
 import { harnessEnv, npmVersions } from './common.mjs'
-import { rangeOf } from './kettu.mjs'
+import { rangeOf } from './yuyu.mjs'
 
 export const autohand = {
   id: 'autohand',

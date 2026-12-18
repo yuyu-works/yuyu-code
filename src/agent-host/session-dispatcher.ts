@@ -7,7 +7,7 @@ import path from 'node:path'
 import type {
   AgentOptions,
   AgentStatus,
-  KettuRole,
+  YuyuRole,
   Project,
   RemoteDelegationRecordParams,
   SessionSummary,
@@ -86,7 +86,7 @@ export interface SessionDispatcherDeps {
   agents(): readonly AgentStatus[]
   localWorkingSessions(): number
   agentOptions?(agentId: AgentId): AgentOptions | null
-  roles?(): Promise<KettuRole[]>
+  roles?(): Promise<YuyuRole[]>
   /** Main's cross-host bridge; absent without a daemon, leaving only the local host. */
   bridge?(call: HostBridgeCall): Promise<HostBridgeAnswer>
   /** Tells main whether remote host and session events must keep being forwarded here. */

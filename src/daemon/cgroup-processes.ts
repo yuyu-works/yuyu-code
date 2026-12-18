@@ -217,7 +217,7 @@ function isKettuCliCommand(proc: UnixProcess): boolean {
 }
 
 function isDaemonUpdateInstallerCommand(proc: UnixProcess): boolean {
-  return proc.argv.some((arg) => arg.includes('kettu-daemon-update-'))
+  return proc.argv.some((arg) => arg.includes('yuyu-daemon-update-'))
 }
 
 /**

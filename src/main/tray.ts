@@ -250,7 +250,7 @@ export interface TrayDeps {
   disposePanel?(): void
 }
 
-export class KettuTray {
+export class YuyuTray {
   private readonly platform: NodeJS.Platform
   private tray: Tray | null = null
   private counts: BusyCounts = { running: 0, waiting: 0 }

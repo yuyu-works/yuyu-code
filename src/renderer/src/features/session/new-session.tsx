@@ -22,7 +22,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { StarLine } from '@renderer/features/github-star/star-prompts'
-import type { KettuRole, Project, SessionSummary, StartNotice } from '@shared/agent-host'
+import type { YuyuRole, Project, SessionSummary, StartNotice } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import {
   providerEffortOptionId,
@@ -122,7 +122,7 @@ import {
 } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { loadKettuRoles, useKettuRoles } from '@renderer/stores/kettu-roles'
+import { loadYuyuRoles, useYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
@@ -903,9 +903,9 @@ function DraftComposer({
       ? effectiveDraftProvider
       : (defaultProviderView ?? undefined)
   // The role chosen for the next session, which a workflow's steps replace with their own.
-  const roles = useKettuRoles(hostId)
+  const roles = useYuyuRoles(hostId)
   useEffect(() => {
-    void loadKettuRoles(hostId)
+    void loadYuyuRoles(hostId)
   }, [hostId])
   const roleRef = useRoleChoice((s) => s.ref)
   const role = workflowMode ? null : (roles.find((r) => r.ref === roleRef) ?? null)
@@ -1415,7 +1415,7 @@ function DraftComposer({
   }
 
   // The role's suggested agent, when this computer has it, is the tray's agent; the user may change it.
-  const chooseRole = (picked: KettuRole, suggested: AgentId | null) => {
+  const chooseRole = (picked: YuyuRole, suggested: AgentId | null) => {
     toggleRole(picked.ref)
     if (useRoleChoice.getState().ref !== null && suggested && paneId) {
       choosePaneAgent(paneId, suggested)
@@ -1658,7 +1658,7 @@ function DraftComposer({
   const stableSelectProvider = useStableCallback(handleSelectProvider)
   const stableModelMenuOpenChange = useStableCallback((open: boolean) => {
     if (!open) return
-    void loadKettuRoles(hostId)
+    void loadYuyuRoles(hostId)
     refreshOnMenu(
       hostId,
       railAgents.filter((s) => s.state === 'ready').map((s) => s.id),
@@ -2002,7 +2002,7 @@ function RoleNotices({
   agents,
   hostId,
 }: {
-  role: KettuRole
+  role: YuyuRole
   agentId: AgentId
   agents: readonly { id: AgentId }[]
   hostId: string | null

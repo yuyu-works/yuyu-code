@@ -268,7 +268,7 @@ function WorkList({ items }: { items: string[] }) {
  * older, which names what the restart stops before it goes on; the update's step and how it
  * failed show here.
  */
-export function KettuRow({
+export function YuyuRow({
   host,
   version,
 }: {
@@ -403,7 +403,7 @@ export function KettuRow({
 }
 
 /** How the last update of the host failed, under the Connection group's rows. */
-export function KettuUpdateFailure({ host }: { host: HostStatus & { ssh: SshAddress } }) {
+export function YuyuUpdateFailure({ host }: { host: HostStatus & { ssh: SshAddress } }) {
   const { t } = useTranslation(['settings', 'common'])
   const update = useHostsStore((s) => s.sshUpdates[host.id] ?? null)
   if (update?.state !== 'failed') return null

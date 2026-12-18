@@ -6,7 +6,7 @@
 import { ATTENTION_SETTING, attentionTarget } from '@shared/attention'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
-import icon from '@renderer/assets/kettu-icon.svg'
+import icon from '@renderer/assets/yuyu-icon.svg'
 
 const TITLE = 'Kettu'
 const ICON_SIZE = 64

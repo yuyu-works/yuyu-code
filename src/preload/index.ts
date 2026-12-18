@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { HOST_METHODS, type AgentsApi, type HostEvent } from '@shared/agent-host'
 import type { GrantedAttachment } from '@shared/attachments'
-import type { AppCommand, KettuApi, QuitRequest } from '@shared/ipc'
+import type { AppCommand, YuyuApi, QuitRequest } from '@shared/ipc'
 import { isLocale, type Locale } from '@shared/locale'
 import { TERMINAL_METHODS, type TerminalEvent, type TerminalsApi } from '@shared/terminal-host'
 import { DEVICE_METHODS, type DeviceEvent } from '@shared/device-host'
@@ -289,7 +289,7 @@ async function fromFiles(files: File[]): Promise<(GrantedAttachment | null)[]> {
   return paths.map((path) => (path === '' ? null : (granted[next++] ?? null)))
 }
 
-const api: KettuApi = {
+const api: YuyuApi = {
   platform: process.platform,
   client: 'desktop',
   hostPlatform: () => process.platform,
@@ -839,13 +839,13 @@ const api: KettuApi = {
     restart: () => invoke('device-host:restart'),
     onOpened: onDeviceOpened,
     saveCapture: (device, kind, data) => invoke('devices:save-capture', device, kind, data),
-  } as KettuApi['devices'],
+  } as YuyuApi['devices'],
   remoteDesktop: {
     request: (method, params) => remoteDesktop.request(method, params),
     onEvent: (listener) => remoteDesktop.onEvent(listener),
     onConnection: (listener) => remoteDesktop.onConnection(listener),
     openBinaryViewer: (hostId, params) => openRemoteDesktopBinaryViewer(hostId, params),
-  } as KettuApi['remoteDesktop'],
+  } as YuyuApi['remoteDesktop'],
 }
 
 contextBridge.exposeInMainWorld('kettu', api)

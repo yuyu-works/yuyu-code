@@ -1,5 +1,5 @@
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
-import type { KettuApi } from '@shared/ipc'
+import type { YuyuApi } from '@shared/ipc'
 import type {
   PublishedArtifact,
   ShareAccess,
@@ -45,7 +45,7 @@ function failure(error: unknown): SharingResult {
 }
 
 /** The sharing of the host `api` reaches: this computer's main, or another host's parent. */
-export function createSharing(api: () => KettuApi['sharing']): Sharing {
+export function createSharing(api: () => YuyuApi['sharing']): Sharing {
   const useSharingStore = create<SharingStore>()(() => ({ status: null }))
   const take = (result: SharingResult): SharingResult => {
     if ('status' in result) useSharingStore.setState({ status: result.status })

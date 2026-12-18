@@ -29,7 +29,7 @@ import {
   PROTOCOL_BRIDGE_PLUGIN_ID,
   type NativePluginRecord,
 } from '@shared/native-plugins'
-import { missingSettings, pluginState, type InstalledKettuPlugin } from '@shared/plugins'
+import { missingSettings, pluginState, type InstalledYuyuPlugin } from '@shared/plugins'
 import type { AgentId } from '@shared/thread'
 import { themeVariant, type InstalledTheme } from '@shared/themes'
 import type { WireWorkflowEntry } from '@shared/workflow'
@@ -1347,7 +1347,7 @@ function HostInstalledView({
           </div>
         </div>
 
-        {showBuiltIn && <BuiltIntoKettuSection summary={builtInSummary} />}
+        {showBuiltIn && <BuiltIntoYuyuSection summary={builtInSummary} />}
 
         {starterCards.length > 0 && (
           <section className="mx-sec">
@@ -1402,7 +1402,7 @@ function HostInstalledView({
               ? t('marketplace:multiHost.group.empty')
               : t('marketplace:multiHost.group.emptyKind')}
         </div>
-        {showBuiltIn && !hostAway && <BuiltIntoKettuSection summary={builtInSummary} pinHost />}
+        {showBuiltIn && !hostAway && <BuiltIntoYuyuSection summary={builtInSummary} pinHost />}
       </div>
     )
   }
@@ -1709,7 +1709,7 @@ function HostInstalledView({
         ))}
 
       {showBuiltIn && (!embeddedHost || !hostAway) && (
-        <BuiltIntoKettuSection summary={builtInSummary} pinHost={embeddedHost} />
+        <BuiltIntoYuyuSection summary={builtInSummary} pinHost={embeddedHost} />
       )}
 
       {reviewServer && (
@@ -1899,7 +1899,7 @@ function RemoteInstalledThemesSection({ themes }: { themes: readonly InstalledTh
 }
 
 /** Built-in Kettu MCP server and skills entry shown in Installed, including empty state. */
-function BuiltIntoKettuSection({
+function BuiltIntoYuyuSection({
   summary,
   pinHost = false,
 }: {
@@ -1949,7 +1949,7 @@ function InstalledPluginRow({
   isPublished,
   onPublish,
 }: {
-  plugin: InstalledKettuPlugin
+  plugin: InstalledYuyuPlugin
   pinHost?: boolean
   onReviewHeld: (pluginId: string) => void
   isPublished?: boolean

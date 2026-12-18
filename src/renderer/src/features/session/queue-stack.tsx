@@ -23,7 +23,7 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import {
   sessionReportFrom,
-  type FromKettuEvent,
+  type FromYuyuEvent,
   type FromSession,
   type FromSessionEnded,
   type QueuedPrompt,
@@ -562,7 +562,7 @@ function QueueItem({
 
 type Translate = ReturnType<typeof useTranslation<'session'>>['t']
 
-function decisionEventText(event: FromKettuEvent | undefined, t: Translate): string | null {
+function decisionEventText(event: FromYuyuEvent | undefined, t: Translate): string | null {
   if (!event) return null
   if (event.kind === 'decision_answer') {
     if (event.answer === 'pick') {

@@ -1,10 +1,10 @@
 // A Vite plugin that bundles the artifact page runtime on its own, as one script for the server to
 // put at the start of every HTML file it serves an artifact's frame, and gives the script's text
-// as the module `virtual:kettu-page-runtime`.
+// as the module `virtual:yuyu-page-runtime`.
 
 import { build, type Plugin, type Rolldown } from 'vite'
 
-const ID = 'virtual:kettu-page-runtime'
+const ID = 'virtual:yuyu-page-runtime'
 const RESOLVED = `\0${ID}`
 /** The global the bundle assigns, which the served script keeps local. */
 export const RUNTIME_GLOBAL = '__kettuRuntime'
@@ -12,7 +12,7 @@ export const RUNTIME_GLOBAL = '__kettuRuntime'
 /** `entry` is the runtime's module, which exports `start(config)`. */
 export function pageRuntime(entry: string): Plugin {
   return {
-    name: 'kettu:page-runtime',
+    name: 'yuyu:page-runtime',
     resolveId(id) {
       return id === ID ? RESOLVED : null
     },

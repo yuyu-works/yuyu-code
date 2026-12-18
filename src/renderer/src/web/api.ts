@@ -42,7 +42,7 @@ import type { HostToMain } from '@shared/host-control'
 import type { ArtifactContent } from '@shared/artifacts'
 import { CANVAS_FILE } from '@shared/canvas-doc'
 import { DEBUG_OFF } from '@shared/debug'
-import type { AppCommand, KettuApi } from '@shared/ipc'
+import type { AppCommand, YuyuApi } from '@shared/ipc'
 import { safeName } from '@shared/file-name'
 import { matchLocale } from '@shared/locale'
 import type { PortConnectionState } from '@shared/port-rpc'
@@ -227,7 +227,7 @@ function askPath(
   })
 }
 
-export function webApi(link: HostLink, settings: WebSettings, context: WebHostContext): KettuApi {
+export function webApi(link: HostLink, settings: WebSettings, context: WebHostContext): YuyuApi {
   // The last welcome's, kept while the link reconnects.
   let hostSystem: Platform | null = null
   const webTransferListeners = new Set<(item: RemoteTransferItem) => void>()
@@ -1150,7 +1150,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     agents: {
       request: ((method: string, params: unknown) =>
         mediaRequest(link, method, params) ??
-        link.request(method, params)) as KettuApi['agents']['request'],
+        link.request(method, params)) as YuyuApi['agents']['request'],
       onEvent: (listener) => link.onHostEvent((event) => listener(event as HostEvent)),
       onConnection: connectionListener,
       // The link connects again by itself; a host that stopped its agent host starts it here.
@@ -1161,51 +1161,51 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     },
     providers: {
       list: () =>
-        link.request('providers.list', undefined) as ReturnType<KettuApi['providers']['list']>,
+        link.request('providers.list', undefined) as ReturnType<YuyuApi['providers']['list']>,
       get: (providerId) =>
-        link.request('providers.get', { providerId }) as ReturnType<KettuApi['providers']['get']>,
+        link.request('providers.get', { providerId }) as ReturnType<YuyuApi['providers']['get']>,
       presets: (options) =>
-        link.request('providers.presets', options) as ReturnType<KettuApi['providers']['presets']>,
+        link.request('providers.presets', options) as ReturnType<YuyuApi['providers']['presets']>,
       create: (input) =>
-        link.request('providers.create', input) as ReturnType<KettuApi['providers']['create']>,
+        link.request('providers.create', input) as ReturnType<YuyuApi['providers']['create']>,
       update: (providerId, patch) =>
         link.request('providers.update', { providerId, patch }) as ReturnType<
-          KettuApi['providers']['update']
+          YuyuApi['providers']['update']
         >,
       setKey: (providerId, apiKey) =>
         link.request('providers.setKey', { providerId, apiKey }) as ReturnType<
-          KettuApi['providers']['setKey']
+          YuyuApi['providers']['setKey']
         >,
       clearKey: (providerId) =>
         link.request('providers.clearKey', { providerId }) as ReturnType<
-          KettuApi['providers']['clearKey']
+          YuyuApi['providers']['clearKey']
         >,
       remove: (providerId) =>
         link.request('providers.remove', { providerId }) as ReturnType<
-          KettuApi['providers']['remove']
+          YuyuApi['providers']['remove']
         >,
       test: (input) =>
-        link.request('providers.test', input) as ReturnType<KettuApi['providers']['test']>,
+        link.request('providers.test', input) as ReturnType<YuyuApi['providers']['test']>,
       refreshBalance: (providerId) =>
         link.request('providers.refreshBalance', { providerId }) as ReturnType<
-          KettuApi['providers']['refreshBalance']
+          YuyuApi['providers']['refreshBalance']
         >,
       syncModels: (providerId) =>
         link.request('providers.syncModels', { providerId }) as ReturnType<
-          KettuApi['providers']['syncModels']
+          YuyuApi['providers']['syncModels']
         >,
       applyModelSync: (input) =>
         link.request('providers.applyModelSync', input) as ReturnType<
-          KettuApi['providers']['applyModelSync']
+          YuyuApi['providers']['applyModelSync']
         >,
       refreshModels: (input) =>
         link.request('providers.refreshModels', input) as ReturnType<
-          KettuApi['providers']['refreshModels']
+          YuyuApi['providers']['refreshModels']
         >,
       discover: (input) =>
-        link.request('providers.discover', input) as ReturnType<KettuApi['providers']['discover']>,
+        link.request('providers.discover', input) as ReturnType<YuyuApi['providers']['discover']>,
       import: (input) =>
-        link.request('providers.import', input) as ReturnType<KettuApi['providers']['import']>,
+        link.request('providers.import', input) as ReturnType<YuyuApi['providers']['import']>,
       onChanged: (listener) =>
         link.onHostEvent((event) => {
           if ((event as HostEvent).type === 'providers.changed') listener()
@@ -1214,39 +1214,39 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     agentProviders: {
       listAll: () =>
         link.request('agentProviders.listAll', undefined) as ReturnType<
-          KettuApi['agentProviders']['listAll']
+          YuyuApi['agentProviders']['listAll']
         >,
       get: (agentId) =>
         link.request('agentProviders.get', { agentId }) as ReturnType<
-          KettuApi['agentProviders']['get']
+          YuyuApi['agentProviders']['get']
         >,
       setSelected: (agentId, selections) =>
         link.request('agentProviders.setSelected', { agentId, selections }) as ReturnType<
-          KettuApi['agentProviders']['setSelected']
+          YuyuApi['agentProviders']['setSelected']
         >,
       updateBinding: (agentId, binding) =>
         link.request('agentProviders.updateBinding', { agentId, binding }) as ReturnType<
-          KettuApi['agentProviders']['updateBinding']
+          YuyuApi['agentProviders']['updateBinding']
         >,
       disconnect: (agentId, providerId) =>
         link.request('agentProviders.disconnect', { agentId, providerId }) as ReturnType<
-          KettuApi['agentProviders']['disconnect']
+          YuyuApi['agentProviders']['disconnect']
         >,
       setDefault: (agentId, choice) =>
         link.request('agentProviders.setDefault', { agentId, choice }) as ReturnType<
-          KettuApi['agentProviders']['setDefault']
+          YuyuApi['agentProviders']['setDefault']
         >,
       setOfficialDisabled: (agentId, disabled) =>
         link.request('agentProviders.setOfficialDisabled', { agentId, disabled }) as ReturnType<
-          KettuApi['agentProviders']['setOfficialDisabled']
+          YuyuApi['agentProviders']['setOfficialDisabled']
         >,
       discover: (agentId) =>
         link.request('agentProviders.discover', { agentId }) as ReturnType<
-          KettuApi['agentProviders']['discover']
+          YuyuApi['agentProviders']['discover']
         >,
       importDiscovered: (input) =>
         link.request('agentProviders.import', input) as ReturnType<
-          KettuApi['agentProviders']['importDiscovered']
+          YuyuApi['agentProviders']['importDiscovered']
         >,
       onChanged: (listener) =>
         link.onHostEvent((event) => {
@@ -1256,7 +1256,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     },
     terminals: {
       request: ((method: string, params: unknown) =>
-        link.request(method, params)) as KettuApi['terminals']['request'],
+        link.request(method, params)) as YuyuApi['terminals']['request'],
       onEvent: (listener) => link.onTerminalEvent((event) => listener(event as TerminalEvent)),
       onConnection: connectionListener,
       restart: async () => {
@@ -1290,7 +1290,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           return { ...(result as object), frame: { ...frame, images } }
         }
         return result
-      }) as KettuApi['devices']['request'],
+      }) as YuyuApi['devices']['request'],
       onEvent: (listener) =>
         link.onDeviceEvent((event) => {
           const frame = event as DeviceEvent
@@ -1318,7 +1318,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           )
         }
         return link.request(method, params)
-      }) as KettuApi['remoteDesktop']['request'],
+      }) as YuyuApi['remoteDesktop']['request'],
       onEvent: (listener) =>
         link.onRemoteDesktopEvent((event) => {
           const rdEvent = event as RemoteDesktopEvent

@@ -2,7 +2,7 @@
 // and serves both the skill file Kettu hands an agent and the read_kettu_guide tool.
 
 import { ARTIFACT_ENTRY, ARTIFACT_RESERVED, VERSION_FILES } from '@shared/artifact-files'
-import { BUILTIN_GROUP_SKILL, type KettuBuiltinGroup } from '@shared/kettu-builtin'
+import { BUILTIN_GROUP_SKILL, type YuyuBuiltinGroup } from '@shared/yuyu-builtin'
 import { CANVAS_FILE } from '@shared/canvas-doc'
 import { TERMINAL_QUIET_MS, TERMINAL_WAIT_MS } from '@shared/terminal-agent'
 import { DEFAULT_SEND_BACK_LIMIT, MAX_WORKFLOW_STEPS, WORKFLOW_FILE_BYTES } from '@shared/workflow'
@@ -55,7 +55,7 @@ export interface GuideFlags {
   /** 用户在 Marketplace 中主动关闭的内置 kettu-* 技能名称列表。 */
   disabledSkills?: readonly string[]
   /** 用户在内置 Kettu MCP 中关闭（或单工具全部关光）的能力组列表。 */
-  disabledGroups?: readonly KettuBuiltinGroup[]
+  disabledGroups?: readonly YuyuBuiltinGroup[]
   /** 用户在内置 Kettu MCP 中单独关闭的工具名称列表（用于同步剔除指引中的单工具提及）。 */
   disabledTools?: readonly string[]
   /** `browser_navigate` 是否已禁用（用于同步省略系统提示词末尾的网页预览强制句）。 */
@@ -64,7 +64,7 @@ export interface GuideFlags {
   fileAccess?: boolean
 }
 
-function groupOn(flags: GuideFlags, group: KettuBuiltinGroup): boolean {
+function groupOn(flags: GuideFlags, group: YuyuBuiltinGroup): boolean {
   if (flags.disabledGroups?.includes(group)) return false
   switch (group) {
     case 'computer':
@@ -84,11 +84,11 @@ function groupOn(flags: GuideFlags, group: KettuBuiltinGroup): boolean {
   }
 }
 
-function toolOn(flags: GuideFlags, group: KettuBuiltinGroup, name: string): boolean {
+function toolOn(flags: GuideFlags, group: YuyuBuiltinGroup, name: string): boolean {
   return groupOn(flags, group) && !flags.disabledTools?.includes(name)
 }
 
-function topicSkillOn(flags: GuideFlags, group: KettuBuiltinGroup): boolean {
+function topicSkillOn(flags: GuideFlags, group: YuyuBuiltinGroup): boolean {
   if (!groupOn(flags, group)) return false
   const skill = BUILTIN_GROUP_SKILL[group]
   return !skill || !flags.disabledSkills?.includes(skill)

@@ -411,8 +411,8 @@ describe('storage-cleanup', () => {
     writeSized(newerPendingFile, 'ready-to-install')
 
     // Daemon staging dirs: one old (2h ago -> stale), one fresh (5m ago -> preserved)
-    const oldStage = path.join(daemonTmp, 'kettu-daemon-stage-old')
-    const freshStage = path.join(daemonTmp, 'kettu-daemon-stage-fresh')
+    const oldStage = path.join(daemonTmp, 'yuyu-daemon-stage-old')
+    const freshStage = path.join(daemonTmp, 'yuyu-daemon-stage-fresh')
     const oldInstall = path.join(daemonVersions, '.install.old')
     writeSized(path.join(oldStage, 'bundle.tgz'), 'old-stage-bytes')
     writeSized(path.join(freshStage, 'bundle.tgz'), 'fresh-stage-bytes')

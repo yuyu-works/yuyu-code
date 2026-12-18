@@ -32,7 +32,7 @@ import {
   useWorkflowStanding,
   type InspectedWorkflowUpdate,
 } from './workflow-actions'
-import { InstalledCheck, ItemRow, KettuMark, KindTag, StepsCount, StepsLine } from './rows'
+import { InstalledCheck, ItemRow, YuyuMark, KindTag, StepsCount, StepsLine } from './rows'
 import {
   flowGroups,
   githubRepo,
@@ -61,7 +61,7 @@ export function WorkflowByline({ entry }: { entry: WireWorkflowEntry }) {
     return (
       <>
         <span className="k-workflow-by">{kettu}</span>
-        <KettuMark />
+        <YuyuMark />
       </>
     )
   }
