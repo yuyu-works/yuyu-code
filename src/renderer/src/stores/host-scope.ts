@@ -91,6 +91,7 @@ export interface ScopeApi {
     | 'chooseAgentBinary'
     | 'chooseShell'
     | 'openProject'
+    | 'chooseFolder'
     | 'chooseScratchRoot'
   >
   /** Shows a file of the host in this computer's file manager, or copies a path it cannot show. */
@@ -931,6 +932,7 @@ function createScope(hostId: string): OtherScope {
         chooseExtensionFile: () => Promise.resolve(null),
         choosePublishZip: () => Promise.resolve(null),
         openProject: () => askPath('project', null),
+        chooseFolder: () => askPath('folder', null),
         chooseScratchRoot: (defaultPath = null) => askPath('scratchRoot', defaultPath ?? null),
         chooseAgentBinary: (harnessId: HarnessId) =>
           askPath(

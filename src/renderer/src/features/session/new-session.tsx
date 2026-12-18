@@ -1957,6 +1957,11 @@ function DraftComposer({
             {projectError ?? t('newSession.missingLine')}
           </p>
         )}
+        {holdsMessage && !inScratch && !project && !shownError && (
+          <p role="status" className="m-0 px-[11px] text-small text-secondary">
+            {t('newSession.sendNeedsProject')}
+          </p>
+        )}
         {shownError && (
           <p className="kettu-start__error" role="alert">
             {shownError}

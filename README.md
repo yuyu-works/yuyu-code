@@ -130,18 +130,6 @@ Thank you to everyone helping shape Yuyu Code, whether through merged changes, a
 
 <!-- contributors:end -->
 
-## Acknowledgments
-
-Yuyu Code is built on [Kettu](https://github.com/KettuAI/Kettu). Thanks to Kettu and its author.
-
-## Upstream and license
-
-Yuyu Code is a fork of [Kettu](https://github.com/KettuAI/Kettu) by Amigoer, modified since December 15, 2026. Its separate app identity, data directories, and services let it run alongside Kettu.
-
-The code is licensed under [AGPL-3.0](./LICENSE) (see [LICENSE-EXCEPTION](./LICENSE-EXCEPTION) for the affectUI exception). Marked affectUI components remain subject to the [affectUI license](https://www.affectui.com/license).
-
-Copyright (C) 2026 Amigoer. The Yuyu Code contributors hold copyright in their modifications.
-
 ### Brand assets
 
 The Yuyu Code name, logos, app icons, mascot, and original brand illustrations, including assets derived from the brand source files, are outside the scope of AGPL-3.0. You may not use them to establish another product’s brand identity. Third-party assets and upstream brands belong to their respective rights holders.

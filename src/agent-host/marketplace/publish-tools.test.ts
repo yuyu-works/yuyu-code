@@ -347,4 +347,21 @@ describe('MarketTools (#4609)', () => {
       findings: [expect.objectContaining({ rule: 'download-and-run', path: 'SKILL.md', line: 6 })],
     })
   })
+
+  it('suggests no publisher name on a first publish, so no part of the email goes public', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'market-first-'))
+    tempDirs.push(dir)
+    await writeFile(
+      path.join(dir, 'SKILL.md'),
+      '---\nname: first-skill\ndescription: A first skill.\n---\nBody.\n',
+    )
+    const harness = createHarness({
+      mine: { publisher: null, listings: [], storage: { bytes: 0, limit: 10_000 } },
+      publishResult: makeListing(),
+    })
+
+    await harness.tools.call(CALLER, MARKET_PUBLISH, { path: dir })
+
+    expect(harness.asks[0]?.publisher).toEqual({ suggested: '' })
+  })
 })

@@ -287,7 +287,7 @@ function SmartAddBody({
   }
 
   const pickLocalFolder = async () => {
-    const picked = await scope.api.dialogs.openProject()
+    const picked = await scope.api.dialogs.chooseFolder()
     if (picked) void inspectLocalTarget(picked)
   }
 
