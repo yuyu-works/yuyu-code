@@ -57,6 +57,7 @@ const CONTEXTS: readonly (readonly [tokens: number, ids: readonly string[]])[] =
       'gemini-4-argon',
       'gemini-4-carbon',
       'gemini-4-hydrogen',
+      'gemini-flash-latest',
       'kimi-k3',
     ],
   ],

@@ -2251,14 +2251,27 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       return isWritten
     })
     if (providerKeys.length > 0 && this.deps.marketKeys) {
-      await this.deps.marketKeys
-        .applySyncSecrets({
+      const { marketKeys, agentHost } = this.deps
+      try {
+        await marketKeys.applySyncSecrets({
           providerKeys: Object.fromEntries(providerKeys.map(({ id, key }) => [id, key])),
         })
-        .catch((error: unknown) => {
-          this.deps.log?.warn(`Failed to apply synced provider keys: ${syncErrorKind(error)}`)
-          failSecrets(providerKeys.map(({ itemId }) => itemId))
-        })
+        // Only a key that is really stored was given, not the one it did not replace.
+        const stored = marketKeys.contentsForHost().providerKeys ?? {}
+        const given = providerKeys.filter(({ id, key }) => stored[id] === key)
+        failSecrets(providerKeys.filter((item) => !given.includes(item)).map((item) => item.itemId))
+        const providerKeysGiven = given.map(({ id }) => id)
+        if (
+          agentHost &&
+          given.length > 0 &&
+          !(await agentHost.applyChanges({ providerKeysGiven }))
+        ) {
+          throw new Error('agent_host_unavailable')
+        }
+      } catch (error: unknown) {
+        this.deps.log?.warn(`Failed to apply synced provider keys: ${syncErrorKind(error)}`)
+        failSecrets(providerKeys.map(({ itemId }) => itemId))
+      }
     }
 
     await this.settle()

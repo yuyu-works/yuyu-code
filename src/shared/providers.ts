@@ -90,6 +90,8 @@ export interface ProviderKeySummary {
   last4: string | null
   /** True when kept in an unencrypted owner-only file (such as on the daemon). */
   plainText?: boolean
+  /** yuyu: A key is stored that was given for other addresses, so it is not in use. */
+  held?: boolean
 }
 
 export interface ProviderBalancePart {

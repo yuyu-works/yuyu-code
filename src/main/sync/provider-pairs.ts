@@ -4,7 +4,7 @@
 
 import type { ConfigSyncDomain, SyncConflictCopy } from '@shared/config-sync'
 import { isSensitiveFieldName, LEFT_OUT, looksLikeSecretValue } from '@shared/left-out-values'
-import { maskKeyLast4, PROVIDER_PROTOCOLS } from '@shared/providers'
+import { keyOriginsOf } from '@shared/yuyu/key-origins'
 
 const PROVIDER_PREFIX = 'model-provider:'
 const KEY_PREFIX = 'provider-key:'
@@ -28,19 +28,34 @@ export function providerPairOf(domain: ConfigSyncDomain, itemId: string): Provid
   }
 }
 
-function originsOf(provider: unknown): string {
-  const { endpoints } = (provider ?? {}) as { endpoints?: Record<string, unknown> }
-  const origins = PROVIDER_PROTOCOLS.map((protocol) => {
-    const address = endpoints?.[protocol]
-    if (typeof address !== 'string' || !address.trim()) return ''
-    return URL.parse(address.trim())?.origin ?? address.trim()
-  })
-  return [...new Set(origins.filter(Boolean))].sort().join(' ')
-}
+const endpointsOf = (provider: unknown): unknown =>
+  (provider as { endpoints?: unknown } | null | undefined)?.endpoints
 
 /** Whether a key goes to the same hosts with both versions of a provider. */
 export function hasSameHosts(a: unknown, b: unknown): boolean {
-  return originsOf(a) === originsOf(b)
+  return keyOriginsOf(endpointsOf(a)).join() === keyOriginsOf(endpointsOf(b)).join()
+}
+
+/**
+ * What an upload says beside an item, outside its value: versions before 0.2.2 do not know it, and
+ * would take it for a change.
+ */
+export interface BesideItem {
+  /** Where a key may go, from everyone who gave it. */
+  keyOrigins?: string[]
+  /** The models of a provider that its user edited. */
+  editedModels?: string[]
+}
+
+/** What stands beside an item from the cloud. */
+export function besideItem(payload: object): BesideItem {
+  const { keyOrigins, editedModels } = payload as Record<string, unknown>
+  const texts = (value: unknown): string[] | undefined =>
+    Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : undefined
+  return {
+    ...(keyOrigins === undefined ? {} : { keyOrigins: texts(keyOrigins) ?? [] }),
+    ...(texts(editedModels) ? { editedModels: texts(editedModels) } : {}),
+  }
 }
 
 /** The fields of a kept secret that say whose it is. */
@@ -56,28 +71,40 @@ const SECRET_NAMES: ReadonlySet<string> = new Set([
   'relayId',
 ])
 
-function maskedSecret(value: string): string {
-  return value ? `••••${/\s/.test(value) ? '' : (maskKeyLast4(value) ?? '')}` : ''
+/** Dots for a kept secret, with the end of one long enough that it helps nobody guess the rest. */
+function maskedSecret(value: string, showsEnd = true): string {
+  if (!value) return ''
+  return `••••${showsEnd && /^\S{16,}$/.test(value) ? value.slice(-4) : ''}`
 }
 
-function masked(value: unknown, isSecret: (name: string, text: string) => boolean): unknown {
-  const visit = (entry: unknown, name: string): unknown => {
-    if (typeof entry === 'string') return isSecret(name, entry) ? maskedSecret(entry) : entry
-    if (Array.isArray(entry)) return entry.map((item) => visit(item, name))
-    if (typeof entry !== 'object' || entry === null) return entry
-    return Object.fromEntries(Object.entries(entry).map(([key, field]) => [key, visit(field, key)]))
-  }
-  return visit(value, '')
+/** A text of the user's without the keys in it. */
+function withoutKeys(text: string): string {
+  if (text.includes(' PRIVATE KEY-----')) return maskedSecret(text, false)
+  return text.replace(/(\b(?:bearer|basic)\s+)?(\S+)/gi, (all, scheme = '', word: string) => {
+    const isKey = looksLikeSecretValue(word) || (scheme && /\d|^\S{20,}$/.test(word))
+    return isKey ? `${scheme}${maskedSecret(word)}` : all
+  })
 }
 
 /** One side of a conflict as text for its user, with the last characters of a key at most. */
 export function conflictPreview(domain: ConfigSyncDomain, value: unknown): string {
   if (value === null || value === undefined) return ''
-  const shown = masked(value, (name, text) =>
-    domain === 'secrets'
-      ? !SECRET_NAMES.has(name)
-      : text !== LEFT_OUT && (isSensitiveFieldName(name) || looksLikeSecretValue(text)),
-  )
+  const showsEnd = (value as { kind?: unknown }).kind !== 'ssh_secret'
+  const visit = (entry: unknown, name: string, depth: number): unknown => {
+    if (typeof entry === 'string') {
+      const isSecret =
+        domain === 'secrets'
+          ? depth !== 1 || !SECRET_NAMES.has(name)
+          : entry !== LEFT_OUT && isSensitiveFieldName(name)
+      return isSecret ? maskedSecret(entry, showsEnd) : withoutKeys(entry)
+    }
+    if (Array.isArray(entry)) return entry.map((item) => visit(item, name, depth + 1))
+    if (typeof entry !== 'object' || entry === null) return entry
+    return Object.fromEntries(
+      Object.entries(entry).map(([key, field]) => [key, visit(field, key, depth + 1)]),
+    )
+  }
+  const shown = visit(value, '', 0)
   if (typeof shown !== 'object' || shown === null) return String(shown)
   const { content } = shown as { content?: unknown }
   return typeof content === 'string' ? content : JSON.stringify(shown, null, 2)

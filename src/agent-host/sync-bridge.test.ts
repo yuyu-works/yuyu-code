@@ -1071,7 +1071,7 @@ describe('AgentHostSyncBridge', () => {
         providerKind: 'custom',
         presetId: null,
         followPresetUpdates: false,
-        endpoints: { chat: 'https://new.example.com/v1' },
+        endpoints: { chat: 'https://old.example.com/v2' },
         authKind: 'bearer',
         headers: {
           'X-Workspace': 'synced-ws',
@@ -1119,7 +1119,7 @@ describe('AgentHostSyncBridge', () => {
       // 已有服务商：结构已更新，本机 API Key 与敏感 Header 完整保留，入站敏感 Header 被丢弃
       const existingAfter = h.providers.get(existing.id)
       expect(existingAfter?.name).toBe('公司中转（新名称）')
-      expect(existingAfter?.endpoints.chat).toBe('https://new.example.com/v1')
+      expect(existingAfter?.endpoints.chat).toBe('https://old.example.com/v2')
       expect(existingAfter?.models.map((m) => m.id)).toEqual(['gpt-5'])
       expect(existingAfter?.key.set).toBe(true)
       expect(h.providerKeys[existing.id]).toBe('sk-local-provider-secret-999999')
