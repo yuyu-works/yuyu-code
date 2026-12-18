@@ -27,12 +27,6 @@
       },
       "reason": "Offline demo data, never used to select a service."
     },
-    "apps/ios/YuyuCode/Artifacts/ArtifactsGallery.swift": {
-      "matches": {
-        "kettu.page": 1
-      },
-      "reason": "Offline demo data, never used to select a service."
-    },
     "apps/ios/YuyuCode/Hosts/ComputersGallery.swift": {
       "matches": {
         "kettu.sh": 1
@@ -154,12 +148,6 @@
         "tyo-2.relay.kettu.sh": 2
       },
       "reason": "Signed protocol test vectors depend on the exact origin."
-    },
-    "src/shared/yuyu/brand.ts": {
-      "matches": {
-        "kettuai/kettu": 1
-      },
-      "reason": "The About notice links to the upstream source."
     },
     "tools/fake-agent/artifacts.ts": {
       "matches": {

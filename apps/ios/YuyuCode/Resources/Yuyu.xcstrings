@@ -199,18 +199,6 @@
         }
       }
     },
-    "Modified from [Kettu](https://github.com/KettuAI/Kettu) since December 15, 2026 · [AGPL-3.0](https://github.com/yuyu-works/yuyu-code/blob/main/LICENSE)": {
-      "comment": "About: a modified version says so and since when (AGPL section 5)",
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自 2026 年 12 月 15 日起基于 [Kettu](https://github.com/KettuAI/Kettu) 修改 · [AGPL-3.0](https://github.com/yuyu-works/yuyu-code/blob/main/LICENSE)"
-          }
-        }
-      }
-    },
     "Monsters": {
       "extractionState": "manual",
       "localizations": {
