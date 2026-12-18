@@ -609,6 +609,7 @@ class TcpTransportCancellationTest {
             val serving = launch(Dispatchers.Default) { serveMockHost(hostEnd, hostKey, secret, hostRelay) }
 
             lateinit var channel: RemoteChannel
+            val welcomed = AtomicBoolean(false)
             val stopsAtWelcome = object : Transport by client {
                 private var frames = 0
 
@@ -616,7 +617,10 @@ class TcpTransportCancellationTest {
                     val frame = client.receive()
                     frames += 1
                     // The first frame ends the handshake; the second is the welcome.
-                    if (frames == 2) channel.stop()
+                    if (frames == 2) {
+                        channel.stop()
+                        welcomed.set(true)
+                    }
                     return frame
                 }
             }
@@ -633,6 +637,8 @@ class TcpTransportCancellationTest {
             ) { _ -> stopsAtWelcome }
 
             assertTrue(withTimeout(15_000L) { runCatching { channel.pair() } }.isFailure)
+            withTimeoutOrNull(5_000L) { while (!welcomed.get()) delay(10L) }
+            assertTrue(welcomed.get(), "the channel was never welcomed")
             withTimeoutOrNull(5_000L) { while (!client.isClosed) delay(10L) }
             assertTrue(client.isClosed, "the welcomed connection was left open")
             serving.cancel()
