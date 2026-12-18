@@ -1130,7 +1130,14 @@ class RelayRegionService(
             if (!explicitlyUnsupported) {
                 val refreshedRelay = renewRelayToken()?.token
                 val stillSupported = mutex.withLock {
-                    features?.let { Relay.RELAY_TOKENS_FEATURE !in it } != true
+                    val supported = features?.let { Relay.RELAY_TOKENS_FEATURE !in it } != true
+                    // The probe said no while the token was made. Kept, it would still count as one
+                    // held, and authorized() would go on giving nodes theirs.
+                    if (!supported) {
+                        relay = null
+                        syncWakeMirrorsLocked()
+                    }
+                    supported
                 }
                 if (refreshedRelay != null && stillSupported) return refreshedRelay
             }
