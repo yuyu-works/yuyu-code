@@ -313,7 +313,7 @@ class YuyuAccount(
 
     /** 登出当前账号：立即原子清空本地登录态并递增 generation，避免与并发刷新竞态导致登出失效；旧令牌与在途新令牌均异步吊销。 */
     suspend fun signOut() {
-        val tokenToRevoke = withStoredLock {
+        val revoking = withStoredLock {
             // 立即递增 generation 并清空本地登录态：
             // 若此时有在途 refresh，它返回后检测到 refreshGen != generation 会自动 revoke 刚换出的新令牌，绝不覆盖登出态。
             generation += 1L
@@ -328,11 +328,10 @@ class YuyuAccount(
             resetClientMetadataSyncLocked()
             setStatusLocked(AccountStatus.PlainSignedOut)
             runCatching { store.remove() }
-            currentToken
+            // On its own, so leaving the page that signed out does not leave the token valid.
+            currentToken?.let { backgroundScope.launch { runCatching { service.revoke(it) } } }
         }
-        if (tokenToRevoke != null) {
-            runCatching { service.revoke(tokenToRevoke) }
-        }
+        revoking?.join()
     }
 
     /** 刷新并同步最新账号档案（`/api/v1/me`）；若登录态已被服务端结束则更新为对应的 `SignedOutReason`。 */
