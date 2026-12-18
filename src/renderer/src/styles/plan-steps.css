@@ -1,16 +1,31 @@
 /* yuyu: the steps list behind the ring in the top bar. The Agent Trail component draws it; these
    rules only change its look to a plain checklist: done steps are ticked off and gray, the current
-   one stands out, and those still to do have a dashed circle. */
+   one stands out with a dot in its ring, and those still to do have a dashed circle. The ring in the
+   bar uses the same marks and colors. */
 
 .ui-atrc.ks-plan-trail {
   --ui-atrc-accent: var(--thread-trail);
   --ui-atrc-badge: var(--attention);
   --ks-steps-quiet: var(--text-tertiary);
 }
+/* Nothing is drawn from the row height any more, so the rows may breathe; touch keeps its own. */
+@media not ((hover: none) and (pointer: coarse)) {
+  .ui-atrc.ks-plan-trail {
+    --ui-atrc-row: 34px;
+    --ui-atrc-sub: 26px;
+  }
+}
 
-/* The count stands beside the title it counts. */
+/* The count stands beside the title it counts, and both stay while a long list scrolls. */
 .ks-plan-trail .ui-atrc__head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   gap: calc(8px * var(--spacing-scale));
+  background: var(--ui-atrc-card);
+}
+.ks-plan-trail--flat .ui-atrc__head {
+  background: var(--popover);
 }
 .ks-plan-trail .ui-atrc__task {
   flex: 0 1 auto;
@@ -38,19 +53,19 @@
   background: none;
   box-shadow: none;
 }
-/* As large as the other marks: its ring is drawn 1px inside the same box. */
-.ks-plan-trail .ui-atrc__mark[data-kind='running'] {
-  scale: 1.14;
+/* The current step: a ring with a dot, amber while it waits for the user. */
+.ks-plan-trail .ui-atrc__mark:is([data-kind='running'], [data-kind='waiting']) {
+  --ks-steps-now: var(--ui-atrc-accent);
 }
-.ks-plan-trail .ui-atrc__mark[data-kind='waiting']::before {
-  background: radial-gradient(
-    circle,
-    var(--attention-dot) 0 4px,
-    color-mix(in srgb, var(--attention-dot) 18%, transparent) 4.5px
-  );
+.ks-plan-trail .ui-atrc__mark[data-kind='waiting'] {
+  --ks-steps-now: var(--attention-dot);
 }
-.ks-plan-trail .ui-atrc__mark[data-kind='waiting'] path {
-  stroke: none;
+.ks-plan-trail .ui-atrc__mark:is([data-kind='running'], [data-kind='waiting'])::before {
+  background: radial-gradient(circle, var(--ks-steps-now) 0 3px, transparent 3.5px);
+  box-shadow: inset 0 0 0 1.5px var(--ks-steps-now);
+}
+.ks-plan-trail .ui-atrc__mark:is([data-kind='running'], [data-kind='waiting']) > * {
+  display: none;
 }
 
 .ks-plan-trail .ui-atrc__step:is([data-state='done'], [data-state='pending']) .ui-atrc__title {
@@ -60,7 +75,7 @@
   font-weight: var(--weight-semibold);
   color: var(--ui-atrc-strong);
 }
-/* The spinner says that it works; the time beside it says how long. */
+/* The mark says that it works; the time at the end says how long. */
 .ks-plan-trail .ui-atrc__status {
   display: none;
 }
@@ -75,7 +90,53 @@
   background: var(--ui-atrc-faint);
 }
 
-/* The ring's current step turns amber while the agent waits for the user. */
-.ks-plan-chip[data-tone='waiting'] .ks-plan-ring [data-status='in_progress'] {
-  stroke: var(--attention-dot);
+/* Sub-sessions stand under the title of their step, each with its own small dot. */
+.ks-plan-trail .ui-atrc__sub {
+  padding-inline-start: 36px;
+}
+.ks-plan-trail :is(.ui-atrc__subbtn, .ui-atrc__fold) {
+  gap: calc(8px * var(--spacing-scale));
+}
+.ks-plan-trail .ui-atrc__dot {
+  margin-inline-end: 0;
+}
+
+/* ---------- The ring in the bar ---------- */
+.ks-chip.ks-plan-chip {
+  gap: calc(6px * var(--spacing-scale));
+}
+.ks-plan-chip .ks-plan-chip__text {
+  font-weight: var(--weight-medium);
+}
+.ks-plan-ring {
+  --ks-steps-now: var(--thread-trail);
+}
+.ks-plan-ring[data-tone='waiting'] {
+  --ks-steps-now: var(--attention-dot);
+}
+.ks-plan-ring :is(path, circle) {
+  stroke-width: 1.8;
+}
+.ks-plan-ring [data-status='in_progress'] {
+  stroke: var(--ks-steps-now);
+}
+.ks-plan-ring .ks-plan-ring__dot {
+  fill: var(--ks-steps-now);
+  stroke: none;
+}
+/* Its turn ended with steps left: nothing is under way. */
+.ks-plan-ring[data-tone='ended'] [data-status='completed'] {
+  stroke: var(--text-tertiary);
+}
+.ks-plan-ring[data-tone='ended'] [data-status='in_progress'] {
+  stroke: var(--shell-line-strong);
+}
+.ks-plan-ring .ks-plan-ring__done {
+  fill: var(--text-tertiary);
+  stroke: none;
+}
+.ks-plan-ring .ks-plan-ring__check {
+  stroke: var(--bg-app);
+  stroke-width: 1.7;
+  stroke-linejoin: round;
 }
