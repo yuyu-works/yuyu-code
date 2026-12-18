@@ -404,11 +404,13 @@ export function providerPatch(
     `        displayName: ${q(spec.displayName)}`,
     `        api: ${q(spec.api)}`,
     `        baseURL: ${q(spec.baseUrl)}`,
-    // yuyu: by default dsh fails at once when the provider asks for a wait over ten seconds.
+    // yuyu: by default dsh fails at once when the provider asks for a wait over ten seconds. A key
+    // it does not know here has it leave the whole provider out.
     '        retryPolicy:',
     '          mode: normal',
     `          maxRetries: ${MAX_TURN_RETRIES}`,
-    `          maxDelayMs: ${MAX_RETRY_WAIT_MS}`,
+    '          backoff:',
+    `            maxDelayMs: ${MAX_RETRY_WAIT_MS}`,
   ]
   if (spec.apiKey !== null) {
     const keyEnv = 'KETTU_PROVIDER_SECRET_KEY'
