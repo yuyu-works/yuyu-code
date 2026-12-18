@@ -2556,6 +2556,7 @@ async function start(): Promise<void> {
         },
       },
       hostAliases: {
+        flushWritten: () => remoteHost.hostsWritten(),
         list: () => {
           if (remoteHost.hosts === null) return null
           return remoteHost.knownHosts

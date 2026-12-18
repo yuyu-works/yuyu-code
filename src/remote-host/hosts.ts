@@ -79,6 +79,7 @@ export class HostStore {
       parse: parseHostsFile,
       empty: () => ({ version: 1, hosts: [] }),
       log,
+      stamp: true,
     })
     const { hosts } = await file.load()
     // An id is derived from the key; an entry whose id is not is dropped rather than trusted.
@@ -193,6 +194,11 @@ export class HostStore {
 
   flush(): Promise<void> {
     return this.file.flush()
+  }
+
+  /** `flush`, resolving to whether the file holds all that memory does. */
+  flushWritten(): Promise<boolean> {
+    return this.file.flushWritten()
   }
 
   private snapshot(): KnownHost[] {
