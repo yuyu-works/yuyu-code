@@ -1,15 +1,24 @@
 name: Sign release
 
-# Signs, notarizes and drafts what a finished run of the Release workflow built, with
-# tools/yuyu/release.mjs, and signs the Android app. Nothing is published. The keys are secrets of the
-# release environment, which only main may use and a maintainer approves for every run.
+# Signs, notarizes and drafts what a finished run of the Release workflow built. Nothing is
+# published. The keys are secrets of the release environment, which only main may use and a
+# maintainer approves: once for Apple's and Android's, and once more for the update and node keys.
 #
-# First make a draft Release tagged v<version> whose text is the release notes.
+# Each job has only the secrets it uses. npm packages and what was built run only in jobs without
+# the update and node keys, whose job runs this repository's own code on Node.js alone, after it has
+# compared every file with the SHA-256 recorded when it was built or signed. The one job that may
+# write to GitHub has no keys.
+#
+#   gh workflow run sign-release.yml --ref main -f run=<run id> -F notes=@notes.md
 on:
   workflow_dispatch:
     inputs:
       run:
         description: Id of the Release workflow's run
+        type: string
+        required: true
+      notes:
+        description: The release notes, in Markdown
         type: string
         required: true
 
@@ -64,12 +73,14 @@ jobs:
           version="$(jq -r .display_title run.json)"
           version="${version#Release }"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # Read from the event in every job: an env value would show in the log.
+          jq -e '.inputs.notes | test("\\S")' "$GITHUB_EVENT_PATH" > /dev/null
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   # Builds with Gradle and its plugins away from the keys.
-  android:
-    name: Android app
+  build-android:
+    name: Build the Android app
     needs: source
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -90,43 +101,21 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  sign:
-    name: Sign and draft
-    needs: [source, android]
-    runs-on: macos-latest
+  # The two jobs below wait for the same approval, so they need the same jobs.
+  sign-android:
+    name: 签名：安卓（第 1 次批准）
+    needs: [source, build-android]
+    runs-on: ubuntu-24.04
     environment: release
-    # Apple's answer can take hours.
-    timeout-minutes: 350
-    permissions:
-      actions: read
-      contents: write
+    timeout-minutes: 15
+    permissions: {}
     env:
       VERSION: ${{ needs.source.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.source.outputs.commit }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - run: pnpm install --frozen-lockfile --ignore-scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: android-unsigned
           path: ${{ runner.temp }}/android
-      - name: Read the notes from the draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-            jq -ej --arg tag "v$VERSION" \
-              '[.[] | select(.draft and .tag_name == $tag)] | if length == 1 then .[0].body else empty end' \
-              > "$RUNNER_TEMP/notes.md"
-          test -s "$RUNNER_TEMP/notes.md"
       - name: Sign the Android app
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_P12 }}
@@ -135,7 +124,7 @@ jobs:
           umask 077
           cd "$RUNNER_TEMP/android"
           trap 'rm -f key.p12' EXIT
-          printf '%s' "$KEYSTORE" | base64 -D > key.p12
+          printf '%s' "$KEYSTORE" | base64 -d > key.p12
           tools="$(ls -d "$ANDROID_HOME"/build-tools/* | grep -E '/[0-9.]+$' | sort -V | tail -1)"
           "$tools/zipalign" -P 16 -f 4 app-release-unsigned.apk aligned.apk
           "$tools/apksigner" sign --ks key.p12 --ks-type PKCS12 --ks-pass env:KEYSTORE_PASSWORD \
@@ -144,7 +133,41 @@ jobs:
           # Kept first: grep -q stops reading early, which would fail aapt2 under pipefail.
           badging="$("$tools/aapt2" dump badging "Yuyu-Code-$VERSION.apk")"
           grep -q "versionName='$VERSION'" <<< "$badging"
-          shasum -a 256 "Yuyu-Code-$VERSION.apk" | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum "Yuyu-Code-$VERSION.apk" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-android
+          path: ${{ runner.temp }}/android/Yuyu-Code-*.apk
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+
+  sign-apple:
+    name: 签名：苹果（第 1 次批准）
+    needs: [source, build-android]
+    runs-on: macos-latest
+    environment: release
+    # Apple's answer can take hours.
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      # The release is made from its own commit, by the tools of the main this run started from.
+      - name: Take this run's tools
+        run: |
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD -- tools/yuyu tools/workflow
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       # A keychain of this job's own, which notarytool and codesign find as the default one.
       - name: Open a keychain
         env:
@@ -171,28 +194,17 @@ jobs:
           security default-keychain -d user -s "$keychain"
           xcrun notarytool store-credentials release --apple-id "$NOTARY_APPLE_ID" \
             --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD" > /dev/null
-      - name: Sign, notarize and draft
+      - name: Sign and notarize
         env:
           GH_TOKEN: ${{ github.token }}
-          UPDATE_KEY: ${{ secrets.UPDATE_KEY_PEM }}
-          NODE_KEY: ${{ secrets.NODE_KEY_PEM }}
           APPLE_KEYCHAIN_PROFILE: release
         run: |
-          umask 077
-          keys="$(mktemp -d)"
-          trap 'rm -rf "$keys"' EXIT
-          printf '%s\n' "$UPDATE_KEY" > "$keys/update.pem"
-          printf '%s\n' "$NODE_KEY" > "$keys/node.pem"
-          unset UPDATE_KEY NODE_KEY
           CSC_NAME="$(security find-identity -v -p codesigning |
             awk '/"Developer ID Application: / {print $2; exit}')"
           export CSC_NAME
           # A step that stopped is taken up again: what Apple already has is not sent twice.
           for attempt in 1 2 3; do
-            if node tools/yuyu/release.mjs "$RUN" "$RUNNER_TEMP/release" --key "$keys/update.pem" \
-              --notes "$RUNNER_TEMP/notes.md" --node-key "$keys/node.pem"; then
-              exit 0
-            fi
+            if node tools/yuyu/release.mjs sign "$RUN" "$RUNNER_TEMP/release"; then exit 0; fi
             echo "::warning::Attempt $attempt stopped"
             sleep 30
           done
@@ -200,8 +212,118 @@ jobs:
       - name: Remove the keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
-      # The draft has every other file. These are for the download service and the Android app,
-      # which is added to the Release once it is public.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-apple
+          path: |
+            ${{ runner.temp }}/release/apple/
+            ${{ runner.temp }}/release/apple.json
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
+  # Runs the signed daemon, and reads the builds' update files, which takes a package.
+  check:
+    name: Check what was signed
+    needs: [source, sign-apple]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      # The release is made from its own commit, by the tools of the main this run started from.
+      - name: Take this run's tools
+        run: |
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD -- tools/yuyu tools/workflow
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signed-apple
+          path: ${{ runner.temp }}/release
+      - name: Check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/yuyu/release.mjs check "$RUN" "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: update-feeds
+          path: ${{ runner.temp }}/release/feeds.json
+          retention-days: 3
+          if-no-files-found: error
+
+  # Installs nothing and runs nothing that was built: only tools/yuyu/release-sign.mjs, on the
+  # runner's own Node.js.
+  sign-keys:
+    name: 签名：更新和节点私钥（第 2 次批准）
+    needs: [source, sign-android, check]
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      # The release is made from its own commit, by the tools of the main this run started from.
+      - name: Take this run's tools
+        run: |
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD -- tools/yuyu tools/workflow
+      # From the Release run itself, not from the jobs above.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+          pattern: release-*
+          path: ${{ runner.temp }}/release/build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signed-apple
+          path: ${{ runner.temp }}/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: update-feeds
+          path: ${{ runner.temp }}/release
+      - name: Lay out the files
+        env:
+          COMMIT: ${{ needs.source.outputs.commit }}
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          mv build/release-build record
+          jq -n --arg run "$RUN" --arg commit "$COMMIT" --arg version "$VERSION" \
+            '{run: $run, commit: $commit, version: $version}' > source.json
+          jq -j .inputs.notes "$GITHUB_EVENT_PATH" > notes.md
+          node --version
+      - name: Compare every file, then sign
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY_PEM }}
+          NODE_KEY: ${{ secrets.NODE_KEY_PEM }}
+        run: node tools/yuyu/release-sign.mjs "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-release
+          path: |
+            ${{ runner.temp }}/release/release/
+            ${{ runner.temp }}/release/release.json
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      # What the download service has and the draft has not.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: signed-extras
@@ -209,6 +331,33 @@ jobs:
             ${{ runner.temp }}/release/release.json
             ${{ runner.temp }}/release/site/relay/
             ${{ runner.temp }}/release/site/extension/
-            ${{ runner.temp }}/android/Yuyu-Code-*.apk
           retention-days: 14
           if-no-files-found: error
+
+  draft:
+    name: Draft the Release
+    needs: [source, sign-keys]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      # The release is made from its own commit, by the tools of the main this run started from.
+      - name: Take this run's tools
+        run: |
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD -- tools/yuyu tools/workflow
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signed-release
+          path: ${{ runner.temp }}/release
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jq -j .inputs.notes "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/notes.md"
+          node tools/yuyu/release-draft.mjs "$RUNNER_TEMP/release" "$RUNNER_TEMP/notes.md"
