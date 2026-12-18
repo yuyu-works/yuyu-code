@@ -1,8 +1,11 @@
 package com.anzhiyu.yuyucode.kit.account
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -30,6 +33,10 @@ import com.anzhiyu.yuyucode.kit.remote.Welcome
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
+import java.util.TreeMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+import org.junit.jupiter.api.Assertions.fail
 
 class DaemonDelegationTest {
 
@@ -53,7 +60,8 @@ class DaemonDelegationTest {
         val requests = mutableListOf<JsonObject>()
         val authorizations = mutableListOf<String?>()
         var now = 0L
-        var refreshes = 0
+        @Volatile var refreshes = 0
+        var refreshDelayMs = 0L
         var refreshError: AccountHttpResponse? = null
         var respond: suspend (String, JsonObject) -> AccountHttpResponse = { path, _ ->
             when (path) {
@@ -69,6 +77,7 @@ class DaemonDelegationTest {
             val service = AccountService(baseUrl = base, nowMs = { now }, fetcher = { request ->
                 val path = URI(request.url).path
                 if (path == "/api/oauth/token") {
+                    if (refreshDelayMs > 0L) delay(refreshDelayMs)
                     refreshes++
                     refreshError ?: reply("""{"access_token":"local-$refreshes","refresh_token":"local","expires_in":61}""")
                 } else {
@@ -471,6 +480,51 @@ class DaemonDelegationTest {
             reopened.delegateDaemon(info(), DaemonDelegationMode.EXISTING, approval = reopened.reviewDaemon(host))
         }.isFailure)
         assertEquals(pending, f.requestId(f.paths.lastIndex))
+    }
+
+    @Test
+    fun probeTokenAskedForRightAfterARefresh() = runBlocking {
+        val f = Fixture()
+        f.refreshDelayMs = 100L
+        val account = f.account()
+        val tokens = withContext(Dispatchers.Unconfined) {
+            val first = account.accessToken()
+            f.now += 2_000
+            listOf(first, account.accessToken())
+        }
+        assertEquals(listOf("local-1", "local-2"), tokens)
+    }
+
+    @Test
+    fun probeLostApprovalUnderLoad() = runBlocking {
+        val stop = AtomicBoolean()
+        val load = List(8) { thread { while (!stop.get()) Thread.onSpinWait() } }
+        val seen = TreeMap<String, Int>()
+        repeat(3_000) {
+            val f = Fixture()
+            var valid = true
+            f.respond = { path, body ->
+                when {
+                    path == prepare -> {
+                        f.now += 2_000
+                        reply(prepared)
+                    }
+                    body.str("action") == "discard" -> reply("", 204)
+                    else -> reply(delivered)
+                }
+            }
+            val attempt = runCatching {
+                f.account().delegateDaemon(info()) {
+                    if (f.refreshes == 2) valid = false
+                    check(valid)
+                }
+            }
+            val what = "refused=${attempt.isFailure} refreshes=${f.refreshes} action=${f.requests.last().str("action")} bearer=${f.authorizations.last()}"
+            seen.merge(what, 1, Int::plus)
+        }
+        stop.set(true)
+        load.forEach { it.join() }
+        fail<Unit>("PROBE delegation $seen")
     }
 
     @Test

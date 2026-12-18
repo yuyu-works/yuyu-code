@@ -326,6 +326,52 @@ class ThreadStateTest {
     }
 
     @Test
+    fun probeFileTime(@TempDir tempDir: File) {
+        val seen = java.util.TreeMap<String, Int>()
+        for (until in listOf("any change", "the time set")) {
+            repeat(300) { round ->
+                val clock = java.util.concurrent.atomic.AtomicLong(20_000L)
+                val folder = File(tempDir, "${until.length}-$round")
+                val cache = DeviceCache(
+                    folder = folder,
+                    limits = DeviceCache.Limits(threadsPerHost = 4, entriesPerThread = 50, bytesPerThread = 64 * 1024),
+                    delayMillis = 120L,
+                    maxWaitMillis = 300L,
+                    nowMs = { clock.get() },
+                )
+                try {
+                    val thread = ThreadState.fromSnapshot(
+                        SessionSnapshot(
+                            session = sampleSessionJson(id = "s-probe"),
+                            entries = listOf(obj("""{ "id": "a1", "kind": "agent", "markdown": "one", "streaming": false }""")),
+                            seq = 1,
+                        ),
+                    )
+                    cache.save(thread, hostId = "host-1", savedAtMillis = 20_000L)
+                    cache.flushNow()
+                    val file = File(File(File(folder, DeviceCache.hashId("host-1")), "threads"), "${DeviceCache.hashId("s-probe")}.json")
+                    val before = file.lastModified()
+                    clock.set(30_000L)
+                    cache.save(thread, hostId = "host-1", savedAtMillis = 30_000L)
+                    clock.set(30_500L)
+                    cache.save(thread, hostId = "host-1", savedAtMillis = 30_500L)
+                    val deadline = System.currentTimeMillis() + 2_000L
+                    while (System.currentTimeMillis() < deadline) {
+                        val at = file.lastModified()
+                        if (if (until == "any change") at != before else at == 30_500L) break
+                    }
+                    val at = file.lastModified()
+                    val what = if (at == 30_500L) "right" else if (at > 1_000_000L) "the write's own time" else "$at"
+                    seen.merge("$until: $what", 1, Int::plus)
+                } finally {
+                    cache.close()
+                }
+            }
+        }
+        org.junit.jupiter.api.Assertions.fail<Unit>("PROBE file time $seen")
+    }
+
+    @Test
     fun `DeviceCache 缓存未变条目字节数，静默防抖与最长等待上限及后台 flush 均正确`(@TempDir tempDir: File) {
         val clock = java.util.concurrent.atomic.AtomicLong(10_000L)
         val cache = DeviceCache(
