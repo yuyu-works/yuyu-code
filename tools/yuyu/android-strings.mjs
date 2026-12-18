@@ -95,10 +95,42 @@ function generate({ english, chinese }) {
 // Where the tables start in YuyuStrings.kt; the code before them stays as the file has it.
 const TABLES = '    private val enOverrides'
 
+// Upstream's formatter leaves the space a template has around a placeholder, which shows between
+// two Han characters once a Chinese word fills it.
+const FORMATTER = [
+  [
+    '        return try {\n            String.format(locale, pattern, *args)',
+    '        val formatted = try {\n            String.format(locale, pattern, *args)',
+  ],
+  [
+    '            withSeq.replace("%%", "%")\n        }\n    }\n',
+    `            withSeq.replace("%%", "%")
+        }
+        return if (locale.language == "zh") HAN_GAP_REGEX.replace(formatted, "") else formatted
+    }
+
+    /** A space the template keeps around a placeholder, left between two Han characters once a Chinese word fills it. */
+    private val HAN_GAP_REGEX = Regex("""(?<=\\p{IsHan}) +(?=\\p{IsHan})""")
+`,
+  ],
+]
+
+/** YuyuStrings.kt with a formatter that closes those gaps. */
+function closeHanGaps(text) {
+  if (text.includes('HAN_GAP_REGEX')) return text
+  return FORMATTER.reduce((code, [from, to]) => {
+    if (code.split(from).length !== 2) throw new Error(`${TABLE} has another formatter`)
+    return code.replace(from, () => to)
+  }, text)
+}
+
+const PUBLISHING_AS = 'Publishing as %@. Your public page lives at marketplace.kettu.sh/@<handle>.'
+
 /** YuyuStrings.kt with Yuyu Code in its tables, and how many strings that changed. */
-function brandTable(text) {
+function brandTable(source) {
+  const text = closeHanGaps(source)
   const table = readTable(text)
-  let changed = 0
+  let changed = text === source ? 0 : 1
   const ours = (value, branded) => {
     if (branded !== value) changed++
     return branded
@@ -211,6 +243,28 @@ function brandTable(text) {
       'This page has a file that cannot be shared, such as an installer, a program or an archive. Remove it and publish again.',
       '页面里有不能分享的文件，比如安装包、可执行文件或压缩包。去掉后再发布。',
     ],
+    // `sharing` in yuyu.json says 访问密码 for the access code of a shared page.
+    ['%@\nAccess code: %@', '%1$@\n访问密码：%2$@'],
+    ['Access code', '访问密码'],
+    ['Access code %@', '访问密码 %@'],
+    ['Anyone with the link and its access code can open it.', '拿到链接和访问密码的人都能打开。'],
+    ['Code', '访问密码'],
+    ['Copies the access code', '复制访问密码'],
+    ['Passcode: %@', '访问密码：%@'],
+    [
+      'Too many wrong codes were entered, so the page takes none for now. A new code lets people in again.',
+      '输错访问密码的次数太多，页面暂时不再接受访问密码。换一个访问密码就能让大家重新进入。',
+    ],
+    ['with a code', '需访问密码'],
+    ['Always deny', '始终拒绝'],
+    ['None', '无'],
+    [PUBLISHING_AS, '将以 %@ 身份发布。'],
+    ["A publisher name can't be only digits and hyphens.", '发布者名不能只有数字和连字符。'],
+    ['Community Sponsored Pool regions', '中继节点'],
+    [
+      'The name, line and about are reviewed, so they can’t be edited here. Change your files and publish them with “New version…”. The new text replaces this once approved.',
+      '名字、一句话描述和介绍都要审核，不能直接改。先改文件，再点「新版本…」发布，审核通过后一起换上。',
+    ],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
@@ -218,6 +272,8 @@ function brandTable(text) {
       changed++
     }
   }
+  // Authors have no public page of their own here.
+  english.set(PUBLISHING_AS, ours(english.get(PUBLISHING_AS), 'Publishing as %@.'))
   // Keys told apart from upstream's same English, which reads as before.
   for (const [key, en] of [
     ['Try again (pairing)', 'Try again'],

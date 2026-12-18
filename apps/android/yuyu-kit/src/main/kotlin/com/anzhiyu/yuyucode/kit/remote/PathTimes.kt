@@ -65,6 +65,12 @@ class PathTimes(
         }
     }
 
+    /** Clears recorded path failures and cooldowns (e.g. after a network change or manual retry). */
+    fun clearFailures() {
+        failures.clear()
+        repeatedCooldownUntil.clear()
+    }
+
     /** Returns the median of recent RTT samples (ms) for [key], or null before the first sample. */
     fun rtt(key: String): Double? {
         val kept = times[key]

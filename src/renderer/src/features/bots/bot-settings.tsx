@@ -1076,8 +1076,13 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
     }
   }
 
-  const answerTarget = async (decision: BotTargetAccessDecision, registerProject = false) => {
+  const answerTarget = async (
+    decision: BotTargetAccessDecision,
+    options?: { registerProject?: boolean; unregisterProject?: boolean },
+  ) => {
     if (busy) return
+    const registerProject = options?.registerProject === true
+    const unregisterProject = options?.unregisterProject === true
     setBusy(true)
     try {
       await host('sessions.answerBotTargetAccess', {
@@ -1089,7 +1094,7 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
           : {
               projectMode: 'selected_projects' as const,
               projectPaths: [requestedPath],
-              level: ask.level,
+              ...(unregisterProject ? { unregisterProject: true } : { level: ask.level }),
               ...(registerProject ? { registerProject: true } : {}),
             }),
       })
@@ -1101,7 +1106,10 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
   }
 
   const isFolderMigration =
-    !ask.ssh && !ask.registerProjectOnly && Boolean(ask.existingFolderGrantLevel)
+    !ask.ssh &&
+    !ask.registerProjectOnly &&
+    !ask.unregisterProjectOnly &&
+    Boolean(ask.existingFolderGrantLevel)
   const what =
     ask.projectName === null
       ? t('targetAccess.askHost')
@@ -1110,11 +1118,17 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
         : t('targetAccess.askWrite')
   const title = ask.ssh
     ? t(ask.ssh.level === 'exec' ? 'sshAccess.askRowExec' : 'sshAccess.askRowRead', { name })
-    : ask.registerProjectOnly
-      ? t('targetAccess.askRowRegisterProject', { name })
-      : isFolderMigration
-        ? t('targetAccess.askRowMigrateProject', { name })
-        : t('targetAccess.askRow', { what, name })
+    : ask.unregisterProjectOnly
+      ? ask.projectName
+        ? t('targetAccess.askRowUnregisterProject', { name })
+        : t('targetAccess.askRowUnregisterProjects', {
+            count: ask.unregisterProjectCount ?? 1,
+          })
+      : ask.registerProjectOnly
+        ? t('targetAccess.askRowRegisterProject', { name })
+        : isFolderMigration
+          ? t('targetAccess.askRowMigrateProject', { name })
+          : t('targetAccess.askRow', { what, name })
   const meta = [
     ...(isFolderMigration && ask.existingFolderGrantLevel
       ? [t('grants.folderKind'), t(`grants.levels.${ask.existingFolderGrantLevel}`)]
@@ -1144,9 +1158,24 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
               {t('targetAccess.decline')}
             </SetButton>
           </>
+        ) : canAnswerTarget && ask.unregisterProjectOnly ? (
+          <>
+            <SetButton
+              disabled={busy}
+              onClick={() => void answerTarget('allow_permanent', { unregisterProject: true })}
+            >
+              {t('targetAccess.removeFromSidebar')}
+            </SetButton>
+            <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>
+              {t('targetAccess.decline')}
+            </SetButton>
+          </>
         ) : canAnswerTarget && ask.registerProjectOnly ? (
           <>
-            <SetButton disabled={busy} onClick={() => void answerTarget('allow_permanent', true)}>
+            <SetButton
+              disabled={busy}
+              onClick={() => void answerTarget('allow_permanent', { registerProject: true })}
+            >
               {t('targetAccess.addAsProjectAndAllow')}
             </SetButton>
             <SetButton variant="ghost" disabled={busy} onClick={() => void answerTarget('decline')}>

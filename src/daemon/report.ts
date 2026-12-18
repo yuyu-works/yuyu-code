@@ -6,6 +6,7 @@ import type { RelayStatus } from '@shared/remote/relay-host'
 import type { RelayReport } from '@shared/remote/status'
 import type { DaemonStatus, DeviceSummary, HostStatus } from './control'
 import { directLine } from './direct'
+import { serviceLogHint } from './service'
 
 /** Why a relay did not sign the host in, as Settings says it. */
 const RELAY_ERRORS: Record<string, string> = {
@@ -123,14 +124,40 @@ ${rows(inspectors.length > 0 ? inspectors : [['Inspectors', 'none open yet']])}
 ${debug.file ? `They are also listed in ${debug.file}.\n` : ''}`
 }
 
-export function stoppedReport(version: string, dataPath: string, account: string): string {
+export interface ActiveSystemdServiceHint {
+  activeState: string
+  subState: string | null
+  mainPid: number | null
+}
+
+export function stoppedReport(
+  version: string,
+  dataPath: string,
+  account: string,
+  activeService?: ActiveSystemdServiceHint | null,
+): string {
+  const stateDetail = activeService
+    ? activeService.subState
+      ? `${activeService.activeState} (${activeService.subState})`
+      : activeService.activeState
+    : null
+  const pidDetail = activeService?.mainPid ? `, pid ${activeService.mainPid}` : ''
+  const entries: [string, string][] = [
+    ['Version', version],
+    ['Data folder', dataPath],
+    ...(stateDetail
+      ? ([['Systemd service', `kettu.service is ${stateDetail}${pidDetail}`]] as [string, string][])
+      : []),
+    ['Account', account],
+  ]
+  const note = stateDetail
+    ? '\nNote: kettu.service is active in systemd, but no daemon answered on the control socket\n' +
+      `in this data folder. Check \`${serviceLogHint(null)}\` or set KETTU_DAEMON_DATA to\n` +
+      "the running service's data folder rather than reinstalling the service.\n"
+    : ''
   return `Kettu daemon is not running
-${rows([
-  ['Version', version],
-  ['Data folder', dataPath],
-  ['Account', account],
-])}
-`
+${rows(entries)}
+${note}`
 }
 
 export function devicesReport(devices: DeviceSummary[], now: number): string {

@@ -185,7 +185,8 @@ export class AgentHostSyncBridge {
       return projectIdentities
     }
 
-    // 6. Export builtin-routed memory layers only (Global / Project / Bot); external plugins sync themselves.
+    // 6. Export builtin-routed memory layers only (Global / Project / Bot); mark externally routed layers
+    // unavailable so switching backends never tombstones synced builtin memories on other devices.
     const memories: HostSyncMemoryEntry[] = []
     const readRanges: HostSyncReadRanges = { globalMemory: null, botMemory: {}, projects: [] }
     const isBuiltinMemoryLayer = (layer: MemoryLayer): boolean =>
