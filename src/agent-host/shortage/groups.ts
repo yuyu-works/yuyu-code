@@ -87,12 +87,12 @@ export function shellUse(argv: readonly string[]): 'prompt' | 'command' | null {
     return words.some((word) => /^\/c/i.test(word)) ? 'command' : 'prompt'
   }
   if (program === 'pwsh' || program === 'powershell') {
-    if (words.some((word) => /^-noe/i.test(word))) return 'prompt'
+    if (words.some((word) => /^[-/]noe/i.test(word))) return 'prompt'
     // It takes any start of an option's name.
     for (let i = 0; i < words.length; i++) {
       const word = words[i]!
-      if (/^-(?:ex.*|ep|v.*|w.*|inp.*|if|o.*|conf.*|set.*)$/i.test(word)) i++
-      else if (!word.startsWith('-') || /^-(?:c(?:om.*)?|co|e|ec|en.*|f.*)$/i.test(word)) {
+      if (/^[-/](?:ex.*|ep|v.*|w.*|inp.*|if|o.*|conf.*|cus.*|psc.*|set.*)$/i.test(word)) i++
+      else if (!/^[-/]/.test(word) || /^[-/](?:c(?:om.*)?|co|e|ec|en.*|f.*)$/i.test(word)) {
         return 'command'
       }
     }

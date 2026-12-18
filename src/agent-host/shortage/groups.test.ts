@@ -406,6 +406,8 @@ describe('what a shell does', () => {
     expect(shellUse(['pwsh', '-NoExit', '-Command', 'x'])).toBe('prompt')
     expect(shellUse(['powershell', '-ExecutionPolicy', 'Bypass', '-NoLogo'])).toBe('prompt')
     expect(shellUse(['powershell', '-ExecutionPolicy', 'Bypass', '.\\build.ps1'])).toBe('command')
+    expect(shellUse(['powershell', '/NoLogo'])).toBe('prompt')
+    expect(shellUse(['pwsh', '-CustomPipeName', 'x'])).toBe('prompt')
     expect(shellUse(['pwsh', 'build.ps1'])).toBe('command')
     expect(shellUse(['pwsh', '-enc', 'eA=='])).toBe('command')
     expect(shellUse(['sh', '-s', '--', '-y'])).toBe('command')

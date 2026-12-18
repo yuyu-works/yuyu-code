@@ -200,7 +200,8 @@ describe('stopping a row', () => {
   it('ends what a command started since it was listed, and nothing else that is new', async () => {
     const shell = row(170, HOST.pid, 'bash -i')
     const build = row(171, 170, 'make all', { pgid: 170, memory: 300 * MB })
-    const { state, sent, control, processes, find } = computer([...ALL, shell, build])
+    const machine = computer([...ALL, shell, build], { platform: 'darwin' })
+    const { state, sent, control, processes, find } = machine
     const { id } = await find('make all')
     const late = [
       row(172, 171, 'cc a.c', { pgid: 170 }),
@@ -211,6 +212,36 @@ describe('stopping a row', () => {
     control.list = async () => (state.rows = [...state.rows, ...late.splice(0)])
     expect(await processes.stop(id, false)).toEqual({ outcome: 'stopped' })
     expect(sent.map(([pid]) => pid).sort()).toEqual([171, 172, 173])
+  })
+
+  it('compares start times of one clock only, and needs no `ps` on Linux', async () => {
+    const { sent, control, processes, find } = computer(ALL)
+    const { id } = await find('rustc main.rs')
+    control.list = vi.fn(async () => Promise.reject(new Error('no ps')))
+    expect(await processes.stop(id, false)).toEqual({ outcome: 'stopped' })
+    expect(control.list).not.toHaveBeenCalled()
+    expect(sent).toEqual([[-BUILD.pid, 'SIGTERM']])
+  })
+
+  it('never says stopped, or ends another row, when start times are misread', async () => {
+    const shell = row(175, HOST.pid, 'bash -i')
+    const build = row(176, 175, 'make all', { pgid: 175, memory: 300 * MB })
+    const daemon = row(177, 176, 'node /opt/yuyu-code/daemon/main.cjs run', { pgid: 175 })
+    const machine = computer([...ALL, shell, build, daemon], { platform: 'darwin' })
+    const { state, sent, control, processes, find } = machine
+    const { id } = await find('make all')
+    control.list = async () =>
+      state.rows.map((item) =>
+        item.pid === daemon.pid ? { ...item, startedAt: item.startedAt + 2100 } : item,
+      )
+    expect(await processes.stop(id, false)).toEqual({ outcome: 'stopped' })
+    expect(sent).toEqual([[build.pid, 'SIGTERM']])
+
+    state.rows = [...state.rows, build]
+    const again = await find('make all')
+    control.list = async () =>
+      state.rows.map((item) => ({ ...item, startedAt: item.startedAt + 2100 }))
+    expect(await processes.stop(again.id, false)).toEqual({ outcome: 'failed' })
   })
 
   it('ends its own command with a terminal in it, once confirmed', async () => {

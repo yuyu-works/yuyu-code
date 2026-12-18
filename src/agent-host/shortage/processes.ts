@@ -224,10 +224,10 @@ export class ShortageProcesses {
       await endOnWindows(members, { force: true }, this.deps.run)
       return !(await this.ended(members, TERM_MS))
     }
-    const asked = await this.signalTree(members, rows, 'SIGTERM')
+    const asked = [...members, ...(await this.signalTree(members, rows, 'SIGTERM'))]
     if (await this.ended(asked, TERM_MS)) return false
     const killed = await this.signalTree(asked, rows, 'SIGKILL')
-    return !(await this.ended(killed, TERM_MS))
+    return !(await this.ended([...asked, ...killed], TERM_MS))
   }
 
   /**
@@ -239,19 +239,26 @@ export class ShortageProcesses {
     listed: readonly UsageRow[],
     signal: NodeJS.Signals,
   ): Promise<ProcessRow[]> {
-    const rows = await this.deps.control.list()
-    const before = new Map(listed.map((row) => [row.pid, row]))
+    const rows = await this.quickly(listed)
+    const before = new Set(listed.map((row) => row.pid))
     const tree = rows.filter((row) => members.some((member) => isProcess(row, member)))
     // Grows as it is walked, so what a new process started is found too.
     for (const { pid } of tree) {
       for (const row of rows) {
-        const known = before.get(row.pid)
-        if (row.ppid !== pid || tree.includes(row) || (known && isProcess(row, known))) continue
-        tree.push(row)
+        if (row.ppid === pid && !before.has(row.pid) && !tree.includes(row)) tree.push(row)
       }
     }
     this.signal(safeSubtreeSignalTargets(tree, rows), signal)
     return tree
+  }
+
+  /**
+   * The processes once more, with start times by the clock of the full listing: `ps` on macOS, which
+   * the figures there take longer than, and `/proc` on Linux, where `ps` can be two seconds off it.
+   */
+  private async quickly(listed: readonly UsageRow[]): Promise<readonly ProcessRow[]> {
+    if (this.deps.platform === 'linux') return this.usage()
+    return this.deps.control.list().catch(() => listed)
   }
 
   /** A simulated device's own name, such as "iPhone 17 Pro". */
