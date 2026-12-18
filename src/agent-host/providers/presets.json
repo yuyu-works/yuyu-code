@@ -378,10 +378,10 @@
           "reasoningLevels": ["low", "medium", "high", "max"],
           "price": {
             "currency": "USD",
-            "input": 15,
-            "output": 75,
-            "cacheRead": 1.5,
-            "cacheWrite": 18.75
+            "input": 5,
+            "output": 25,
+            "cacheRead": 0.5,
+            "cacheWrite": 6.25
           }
         },
         {
@@ -492,7 +492,13 @@
           "contextWindow": 200000,
           "reasoning": true,
           "recommended": true,
-          "price": { "currency": "USD", "input": 3, "output": 15, "cacheRead": 0.3 }
+          "price": {
+            "currency": "USD",
+            "input": 3,
+            "output": 15,
+            "cacheRead": 0.3,
+            "cacheWrite": 3.75
+          }
         },
         {
           "id": "openai/gpt-5.2",
@@ -826,7 +832,7 @@
         {
           "id": "mistral-large-latest",
           "contextWindow": 131072,
-          "price": { "currency": "USD", "input": 2, "output": 6 }
+          "price": { "currency": "USD", "input": 0.7, "output": 2.1, "cacheRead": 0.07 }
         }
       ]
     },
