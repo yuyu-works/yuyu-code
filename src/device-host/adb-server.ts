@@ -4,12 +4,13 @@
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
+import { DAEMON_SYSTEMD_UNIT } from '@shared/yuyu/brand'
 import type { Env } from '../agent-host/find-command'
 
 const DEFAULT_ADB_PORT = 5037
 const PORT_PROBE_TIMEOUT_MS = 250
 const SYSTEMD_RUN_TIMEOUT_MS = 5_000
-const SERVICE_UNIT = 'kettu.service'
+const SERVICE_UNIT = DAEMON_SYSTEMD_UNIT
 
 /** Parses whether a Linux `/proc/<pid>/cgroup` file places the process inside `unitName`. */
 export function isProcessInServiceCgroup(cgroupText: string, unitName = SERVICE_UNIT): boolean {
