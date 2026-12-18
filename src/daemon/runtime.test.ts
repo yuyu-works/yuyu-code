@@ -491,7 +491,7 @@ describeUnix('resolveCliDaemonTarget', () => {
     })
     expect(probed).toBe(false)
     expect(macTarget.dataPath).toBe(
-      path.join(home, 'Library', 'Application Support', 'Kettu Daemon'),
+      path.join(home, 'Library', 'Application Support', 'Yuyu Code Daemon'),
     )
     expect(macTarget.running).toBeUndefined()
   })

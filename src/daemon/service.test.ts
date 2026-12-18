@@ -621,7 +621,7 @@ describeUnix('Linux systemd service operations', () => {
 
     const installed = await installService(deps, COMMAND, path.join(root, 'data'))
     expect(installed.file).toBe(expectedUnitFile)
-    expect(await readFile(expectedUnitFile, 'utf8')).toContain('Description=Kettu daemon')
+    expect(await readFile(expectedUnitFile, 'utf8')).toContain('Description=Yuyu Code daemon')
     await expect(
       readFile(path.join(dotfilesCfg, 'systemd', 'user', SYSTEMD_UNIT), 'utf8'),
     ).rejects.toMatchObject({ code: 'ENOENT' })

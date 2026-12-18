@@ -445,8 +445,8 @@ describe.skipIf(!system.supported)('the install script rollback when service ins
       XDG_DATA_HOME: dotfilesData,
     })
     expect(run.status).toBe(0)
-    expect(readlinkSync(t.linkPath)).toBe(path.join(t.versionsDir, '0.2.0', 'bin', 'kettu'))
-    expect(existsSync(path.join(dotfilesData, 'kettu'))).toBe(false)
+    expect(readlinkSync(t.linkPath)).toBe(path.join(t.versionsDir, '0.2.0', 'bin', 'yuyu'))
+    expect(existsSync(path.join(dotfilesData, 'yuyu-code'))).toBe(false)
 
     const removed = sh(null, [UNINSTALL], t.home, { XDG_DATA_HOME: dotfilesData })
     expect(removed.status).toBe(0)
@@ -485,8 +485,8 @@ describe.skipIf(!system.supported || process.platform !== 'linux')(
         XDG_DATA_HOME: dotfilesData,
       })
       expect(run.status).toBe(0)
-      expect(readlinkSync(t.linkPath)).toBe(path.join(t.versionsDir, '0.2.0', 'bin', 'kettu'))
-      expect(existsSync(path.join(dotfilesData, 'kettu'))).toBe(false)
+      expect(readlinkSync(t.linkPath)).toBe(path.join(t.versionsDir, '0.2.0', 'bin', 'yuyu'))
+      expect(existsSync(path.join(dotfilesData, 'yuyu-code'))).toBe(false)
     })
 
     it('exports DBUS_SESSION_BUS_ADDRESS from XDG_RUNTIME_DIR/bus before service install when unset', async () => {
