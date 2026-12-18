@@ -43,7 +43,14 @@ function Dialog({
   )
   return (
     <ProtectedDialogContext value={state}>
-      <DialogPrimitive.Root data-slot="dialog" open={ctrl.open} onOpenChange={change} {...props} />
+      <DialogPrimitive.Root
+        data-slot="dialog"
+        open={ctrl.open}
+        onOpenChange={change}
+        // yuyu: a pasted key is gone once its form closes, so a click beside the form does not.
+        disablePointerDismissal={isProtected && surface === 'secret-entry'}
+        {...props}
+      />
     </ProtectedDialogContext>
   )
 }
