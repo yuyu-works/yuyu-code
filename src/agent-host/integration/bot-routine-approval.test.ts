@@ -1,0 +1,285 @@
+// A routine bound to a Bot runs out of sight, so what its run may not do on its own is asked in
+// the Bot's chat, where the user's answer lets the run go on.
+import { cp, readFile } from 'node:fs/promises'
+import path from 'node:path'
+import { afterEach, expect, it, vi } from 'vitest'
+import { ALREADY_ANSWERED, type HostEvent } from '@shared/agent-host'
+import type { BotRequest } from '@shared/bots'
+import type { RoutineRun } from '@shared/routines'
+import type { BotWorkRequestEntry, ThreadEntry, ToolEntry } from '@shared/thread'
+import {
+  startTestHost,
+  type TestHost,
+  type TestHostOptions,
+  type TestPort,
+} from '../testing/harness'
+import { tempFolder } from '../testing/temp'
+
+const hosts: TestHost[] = []
+
+afterEach(async () => {
+  for (const host of hosts.splice(0)) await host.stop()
+})
+
+type EventOf<T extends HostEvent['type']> = Extract<HostEvent, { type: T }>
+
+function last<T extends HostEvent['type']>(
+  window: TestPort,
+  type: T,
+  check: (event: EventOf<T>) => boolean = () => true,
+): EventOf<T> | undefined {
+  return window.events.findLast(
+    (event): event is EventOf<T> => event.type === type && check(event as EventOf<T>),
+  )
+}
+
+async function start(options: TestHostOptions = {}): Promise<{ host: TestHost; window: TestPort }> {
+  const host = await startTestHost({
+    agentEnv: { FAKE_AGENT_SCENARIO: 'permission' },
+    ...options,
+  })
+  hosts.push(host)
+  return { host, window: host.connect() }
+}
+
+interface Run {
+  window: TestPort
+  botId: string | null
+  routineId: string
+  run(): RoutineRun
+  /** The Bot's ledger row of the run. */
+  work(): BotRequest
+}
+
+/** Starts a routine that asks for a command its scope leaves to the user, and waits for the ask. */
+async function waitingRun(
+  window: TestPort,
+  options: { bot?: boolean; asks?: number; project?: string } = {},
+) {
+  const bot =
+    options.bot === false
+      ? null
+      : await window.request('bots.create', {
+          name: 'Issues',
+          handle: 'issues',
+          agentId: 'fake-agent',
+        })
+  expect(bot?.mainSessionId ?? null).toBeNull()
+  const routine = await window.request('routines.create', {
+    name: 'Triage',
+    prompt: 'Look at the new issues',
+    agentId: 'fake-agent',
+    projectPath: options.project ?? null,
+    botId: bot?.id ?? null,
+    options: [],
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'read', web: false },
+    timeLimitMinutes: 15,
+    keptRunSessions: 100,
+  })
+  const { id } = await window.request('routines.runNow', { routineId: routine.id })
+  const started: Run = {
+    window,
+    botId: bot?.id ?? null,
+    routineId: routine.id,
+    run: () => last(window, 'routine.run', (event) => event.run.id === id)!.run,
+    work: () => last(window, 'bot.request', (event) => event.request.botId === bot?.id)!.request,
+  }
+  await window.until(() => started.run().status === 'waiting')
+  if (bot) await window.until(() => last(window, 'bot.request') !== undefined)
+  const runSession = started.run().sessionId!
+  await window.until(() => window.summary(runSession)?.permissionCount === (options.asks ?? 1))
+  await window.open(runSession)
+  return { ...started, runSession }
+}
+
+const isCard = (entry: ThreadEntry): entry is BotWorkRequestEntry =>
+  entry.kind === 'bot_work_request'
+const asked = (entry: ThreadEntry): entry is ToolEntry =>
+  entry.kind === 'tool' && entry.permission !== null
+
+/** The Bot's chat, which the card opened, and the cards in it. */
+async function botChat(started: Run, cards = 1) {
+  const { window } = started
+  await window.until(() => started.work().status === 'waiting_user')
+  const chat = started.work().escalatedSessionId
+  if (!chat) throw new Error('No card was raised in the chat')
+  await window.open(chat)
+  await window.until(() => window.entries(chat).filter(isCard).length === cards)
+  const all = () => window.entries(chat).filter(isCard)
+  return {
+    chat,
+    cards: all,
+    closed: () => window.until(() => all().every((card) => card.permission === null)),
+  }
+}
+
+const attentions = (host: TestHost) =>
+  host.sent.filter((message) => message.type === 'host:attention' && message.kind === 'permission')
+const badge = (host: TestHost) => host.sent.findLast((message) => message.type === 'host:badge')
+const waiting = (host: TestHost) =>
+  host.sent.findLast((message) => message.type === 'host:waiting')?.sessions
+
+it("asks in the Bot's chat, though nobody opened it, and runs on once allowed there", async () => {
+  const { host, window } = await start()
+  const started = await waitingRun(window)
+  const { chat, cards, closed } = await botChat(started)
+  const [card] = cards()
+  expect(card).toMatchObject({
+    workSessionId: started.runSession,
+    toolTitle: 'Run pnpm test --filter login',
+    permissionResult: null,
+  })
+  expect(started.work()).toMatchObject({ escalatedEntryId: card!.id })
+
+  // Two places show it, but it is one request.
+  expect(attentions(host)).toHaveLength(1)
+  expect(badge(host)).toMatchObject({ count: 1 })
+  expect(Object.keys(waiting(host) ?? {})).toEqual([started.runSession])
+  expect(window.summary(chat)?.permissionCount).toBe(0)
+
+  await window.request('permissions.respond', {
+    sessionId: chat,
+    requestId: card!.permission!.requestId,
+    optionId: 'allow-once',
+  })
+  await window.until(() => started.run().status === 'succeeded')
+  await window.until(() => started.work().status === 'delivered')
+  await closed()
+  expect(cards()[0]).toMatchObject({ permissionResult: { optionId: 'allow-once' } })
+  expect(window.entries(started.runSession).filter(asked)).toEqual([])
+  expect(started.work()).toMatchObject({ escalatedEntryId: null, waitingTitle: null })
+  expect(badge(host)).toMatchObject({ count: 0 })
+})
+
+it("closes the card when the run's own session is answered, and takes one answer", async () => {
+  const { window } = await start()
+  const started = await waitingRun(window)
+  const { chat, cards, closed } = await botChat(started)
+  const { requestId } = cards()[0]!.permission!
+
+  const answers = await Promise.allSettled([
+    window.request('permissions.respond', {
+      sessionId: started.runSession,
+      requestId,
+      optionId: 'reject-once',
+    }),
+    window.request('permissions.respond', { sessionId: chat, requestId, optionId: 'allow-once' }),
+  ])
+  expect(answers.map((answer) => answer.status)).toEqual(['fulfilled', 'rejected'])
+  expect(answers[1]).toMatchObject({ reason: { data: { reason: ALREADY_ANSWERED } } })
+  await window.until(() => started.run().status === 'succeeded')
+  await closed()
+  expect(cards()[0]).toMatchObject({ permissionResult: { optionId: 'reject-once' } })
+})
+
+it("asks in the Bot's chat for a run in a project too", async () => {
+  const { host, window } = await start()
+  const started = await waitingRun(window, { project: host.project })
+  const { chat, cards } = await botChat(started)
+  await window.request('permissions.respond', {
+    sessionId: chat,
+    requestId: cards()[0]!.permission!.requestId,
+    optionId: 'allow-once',
+  })
+  await window.until(() => started.run().status === 'succeeded')
+})
+
+it('raises a card for each of the requests asked at once', async () => {
+  const { host, window } = await start({
+    agentEnv: { FAKE_AGENT_SCENARIO: 'parallel-permissions' },
+  })
+  const started = await waitingRun(window, { asks: 3 })
+  const { chat, cards, closed } = await botChat(started, 3)
+  expect(badge(host)).toMatchObject({ count: 3 })
+  for (const card of cards()) {
+    expect(started.run().status).toBe('waiting')
+    await window.request('permissions.respond', {
+      sessionId: chat,
+      requestId: card.permission!.requestId,
+      optionId: 'allow-once',
+    })
+  }
+  await window.until(() => started.run().status === 'succeeded')
+  await closed()
+})
+
+it('closes the card when the run is stopped', async () => {
+  const { window } = await start()
+  const started = await waitingRun(window)
+  const { cards, closed } = await botChat(started)
+  await window.request('routines.cancelRun', { runId: started.run().id })
+  await window.until(() => started.run().status === 'cancelled')
+  await window.until(() => started.work().status === 'cancelled')
+  await closed()
+  expect(cards()[0]).toMatchObject({ permissionResult: 'cancelled' })
+  expect(started.work()).toMatchObject({ escalatedEntryId: null, waitingTitle: null })
+})
+
+it('closes the card when the run is out of time', async () => {
+  const { window } = await start({ routineTimings: { minuteMs: 100 } })
+  const started = await waitingRun(window)
+  const { cards, closed } = await botChat(started)
+  await window.until(() => started.run().status === 'timed_out')
+  await window.until(() => started.work().status === 'failed')
+  await closed()
+  expect(cards()[0]).toMatchObject({ permissionResult: 'cancelled' })
+  expect(started.work()).toMatchObject({ escalatedEntryId: null, waitingTitle: null })
+})
+
+it.each(['quits', 'crashes'])(
+  'ends the work when the host %s, and asks again next run',
+  async (how) => {
+    let userDataPath = await tempFolder('kettu-bot-routine-')
+    const first = await start({ userDataPath })
+    const started = await waitingRun(first.window)
+    const { chat } = await botChat(started)
+    const workId = started.work().id
+    if (how === 'crashes') {
+      // What is on disk while the run waits is all that a crash leaves.
+      const saved = path.join(userDataPath, 'state', 'routines.json')
+      await vi.waitFor(
+        async () => expect(await readFile(saved, 'utf8')).toContain(started.routineId),
+        3_000,
+      )
+      const left = await tempFolder('kettu-bot-routine-crash-')
+      await cp(userDataPath, left, { recursive: true })
+      userDataPath = left
+    }
+    await first.host.stop()
+
+    const { window } = await start({ userDataPath })
+    const { requests } = await window.request('bots.list', undefined)
+    expect(requests.find((request) => request.id === workId)).toMatchObject({
+      status: 'failed',
+      escalatedEntryId: null,
+      escalatedSessionId: null,
+      waitingTitle: null,
+    })
+    await window.open(chat)
+    const open = () => window.entries(chat).filter((entry) => isCard(entry) && entry.permission)
+    expect(open()).toEqual([])
+
+    const { id } = await window.request('routines.runNow', { routineId: started.routineId })
+    await window.until(() => {
+      const request = last(window, 'bot.request')?.request
+      return request?.source.runId === id && request.status === 'waiting_user'
+    })
+    await window.until(() => open().length === 1)
+  },
+)
+
+it('asks only in the session of a run whose routine has no Bot', async () => {
+  const { host, window } = await start()
+  const started = await waitingRun(window, { bot: false })
+  const [request] = window.entries(started.runSession).filter(asked)
+  expect(attentions(host)).toHaveLength(1)
+  expect(badge(host)).toMatchObject({ count: 1 })
+  await window.request('permissions.respond', {
+    sessionId: started.runSession,
+    requestId: request!.permission!.requestId,
+    optionId: 'allow-once',
+  })
+  await window.until(() => started.run().status === 'succeeded')
+  expect(last(window, 'bot.request')).toBeUndefined()
+})
