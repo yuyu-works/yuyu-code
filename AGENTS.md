@@ -154,6 +154,13 @@ For isolated macOS tests and screenshots, run `YUYU_ISOLATED_USER_DATA="$(mktemp
 - **Git**: Conventional Commits 1.0.0 in English, with an imperative subject of at most 50 characters and a body that explains why. No tool-generated trailers or attribution lines. Branches are `<type>/<issue>-<slug>` in kebab-case, such as `fix/123-model-menu-close`. A pull request's title follows the same subject rules, because the squash merge makes it the commit on `dev`; its description is a sentence or two, `Closes #N` and how it was checked, with no headings. Branch from `dev` and target `dev`; `main` only receives releases from `dev`. Pull requests from outside are not accepted for now, while issues are welcome.
 - **Language**: everything written into the repository is English (code, comments, commits, pull requests), except Chinese product copy and `README.zh-CN.md`.
 
+## Lessons
+
+[LESSONS.md](./LESSONS.md) lists the mistakes this repository keeps making. Read it before you change code or review a change. Two rules hold for every change:
+
+- **Unknown is not empty.** A file that is missing or damaged, a state not read yet and a request that timed out say nothing about what the user has. Keep them apart from "empty", "off" and "unsupported" up to the code that acts on them, and never delete, reset, close or upload anything because of them (#55, #70, #76, #83).
+- **See the test fail.** When a fix has a test, take the fix out once, check that the test fails for the reason you fixed, and put the fix back. Name that test in the pull request.
+
 ## Gotchas
 
 - shadcn/ui here is built on Base UI, not Radix: components take a `render` prop instead of `asChild`. To make a link look like a button, put `buttonVariants()` on a plain `<a>` rather than `<Button render={<a />}>`.

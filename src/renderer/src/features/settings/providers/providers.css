@@ -583,6 +583,17 @@
   white-space: nowrap;
 }
 
+/* yuyu: partners under the list, with room for the whole description and the added mark */
+.kmp-table + .kmp-cat-grp {
+  margin-top: var(--space-4);
+}
+.kmp-table + .kmp-cat-grp .kmp-cat-ads {
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+}
+.kmp-cat-ad .kmp-cat-tile__m--ok {
+  margin-left: auto;
+}
+
 .kmp-cat-end {
   display: flex;
   flex-wrap: wrap;
