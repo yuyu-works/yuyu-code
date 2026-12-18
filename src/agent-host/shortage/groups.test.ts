@@ -163,8 +163,13 @@ describe('rows of the notice', () => {
 
   it('never offers to stop another copy of the app', () => {
     const exe = '/Users/me/Applications/Yuyu Code.app/Contents/MacOS/Yuyu Code'
-    const groups = group([row(92, 1, 'copy', { exe })])
+    const groups = group([
+      row(92, 1, 'copy', { exe }),
+      row(93, 92, '-zsh'),
+      row(94, 93, 'node server.js'),
+    ])
     expect(holding(groups, 92)).toMatchObject({ kind: 'self', stop: null })
+    expect(holding(groups, 94)).toMatchObject({ kind: 'command', stop: 'confirm' })
   })
 
   it('never offers to stop a shell at its prompt, or what holds the shells', () => {
