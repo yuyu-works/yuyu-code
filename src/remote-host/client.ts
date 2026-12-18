@@ -4063,6 +4063,8 @@ export class HostClient {
     const next = route === 'follow' ? undefined : route
     if (next === host.relayRoute) return true
     if (!this.options.hosts.update(id, { relayRoute: next })) return false
+    // Config sync counts this and the display name as here at once, so a crash must not lose them.
+    void this.options.hosts.flush()
     this.links.get(id)?.preferenceChanged()
     this.options.changed()
     return true
@@ -5765,6 +5767,7 @@ export class HostClient {
     const next = normalized && normalized !== host.name ? normalized : undefined
     if (next === host.displayName) return true
     if (!this.options.hosts.update(id, { displayName: next })) return false
+    void this.options.hosts.flush()
     this.options.changed()
     return true
   }

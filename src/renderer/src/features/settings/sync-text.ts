@@ -15,6 +15,7 @@ const ERROR_KEYS = [
   'invalid_checksum',
   'account_changed',
   'vault_generation_mismatch',
+  'write_failed',
 ] as const
 
 type ErrorKey = (typeof ERROR_KEYS)[number]

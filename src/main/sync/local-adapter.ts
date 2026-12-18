@@ -53,7 +53,8 @@ import type { ThemeStore } from '../themes'
 import { optionalDomainKeyOf, SyncGaps } from './availability'
 import { canCopyConflictValue } from './merge'
 import { hasPlaces, placeNameOf, SyncRanges } from './read-ranges'
-import { syncErrorKind } from './cloud-backend'
+import { SyncBackendError, syncErrorKind } from './cloud-backend'
+import { lossTimes, rememberFiles } from './synced-files'
 import type {
   LocalSyncAdapter,
   SyncApplyBatch,
@@ -96,13 +97,6 @@ import {
 
 const FILE_MODE = 0o600
 const SAFE_NAME_RE = /^[a-zA-Z0-9._-]+$/
-/** The synced files `quarantineFile` moves aside; their content then looks deleted. */
-const QUARANTINED_FILE_RE =
-  /^(?:settings|market-keys|ssh-secrets|ssh-servers)\.corrupt-(\d{10,16})\.json$/
-/** The same for the files the agent host keeps in `state`, named by its `corruptName`. */
-const QUARANTINED_STATE_FILE_RE =
-  /^(?:routines|providers|kettu-plugins)\.json\.corrupt-(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d{3})Z\.json$/
-
 /** 由 agent-host 托管的全部同步子域，未就绪时统一标记为暂不可用。 */
 const ALL_HOST_SYNC_SCOPES: readonly SyncUnavailableScope[] = [
   'plugins',
@@ -128,7 +122,7 @@ export interface DesktopLocalSyncAdapterDeps {
   /** 可选：本机市场/模型服务商/MCP/Bot/插件凭据存储（用于 `secrets` E2EE 凭据库域）。 */
   marketKeys?: Pick<MarketKeys, 'contentsForHost' | 'isReadOnly' | 'applySyncSecrets'>
   /** 可选：本机 SSH 凭据密钥库（用于 `secrets` E2EE 凭据库域）。 */
-  sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete'>
+  sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete' | 'flushWritten'>
   /** Legacy single self-hosted relay access key reader/writer (kept for older callers). */
   ownRelayKey?: {
     read(): Promise<string | null>
@@ -663,6 +657,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
 
     const botOwner = await this.resolveHostIdentity()
+    await this.settle()
+    await rememberFiles(this.deps.userDataPath).catch((error: unknown) => {
+      throw new SyncBackendError('write_failed', `sync/files.json: ${errorMessage(error)}`)
+    })
 
     return {
       settings: file,
@@ -710,21 +708,22 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
   }
 
-  /** When files this adapter reads were moved aside as corrupt, and a gone settings.json begun. */
-  async lossTimes(): Promise<number[]> {
-    const dir = this.deps.userDataPath
-    const [names, stateNames] = await Promise.all([
-      readdir(dir).catch(() => []),
-      readdir(join(dir, 'state')).catch(() => []),
-    ])
-    return [
-      this.deps.settings.createdAt ?? Number.NaN,
-      ...names.map((name) => Number(QUARANTINED_FILE_RE.exec(name)?.[1] ?? Number.NaN)),
-      ...stateNames.map((name) => {
-        const at = QUARANTINED_STATE_FILE_RE.exec(name)
-        return at ? Date.parse(`${at[1]}:${at[2]}:${at[3]}.${at[4]}Z`) : Number.NaN
-      }),
-    ].filter(Number.isFinite)
+  lossTimes(): Promise<number[]> {
+    return lossTimes(this.deps.userDataPath)
+  }
+
+  /** What sync read or wrote counts as here from now on, so a crash must not lose it. */
+  private async settle(): Promise<void> {
+    const { settings, sshVault, sshSecrets } = this.deps
+    for (const [name, store] of [
+      ['settings.json', settings],
+      ['ssh-servers.json', sshVault],
+      ['ssh-secrets.json', sshSecrets],
+    ] as const) {
+      if (store && !(await store.flushWritten())) {
+        throw new SyncBackendError('write_failed', `${name} could not be written`)
+      }
+    }
   }
 
   /** `originals`: what a snapshot being restored held, for the parts that never upload. */
@@ -2121,6 +2120,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
 
+    await this.settle()
     return {
       upserts: upsertOutcomes,
       ...(deleteOutcomes.length > 0 ? { deletes: deleteOutcomes } : {}),

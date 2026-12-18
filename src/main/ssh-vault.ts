@@ -211,6 +211,7 @@ export class SshVault {
   private servers: ManagedSshServer[]
   private credentials: SshCredentialMeta[]
   private writeQueue: Promise<void> = Promise.resolve()
+  private landed = true
   private readonly knownHostsFile: string
   private readonly sshConfigOptions?: SshConfigLocationOptions
 
@@ -1286,18 +1287,29 @@ export class SshVault {
     return this.credentials.filter((c) => !c.deletedAt).length
   }
 
-  private async persistAndEmit(): Promise<void> {
-    const fileData: VaultFile = {
-      version: 1,
-      enabled: this.enabled,
-      ...(this.configSignInMigrated ? { configSignInMigrated: true } : {}),
-      servers: this.servers,
-      credentials: this.credentials,
-    }
-    this.writeQueue = this.writeQueue.then(() =>
-      writeFileAtomic(this.file, `${JSON.stringify(fileData, null, 2)}\n`),
-    )
+  /** Resolves to whether the file holds all that memory does, after another try if it did not. */
+  async flushWritten(): Promise<boolean> {
     await this.writeQueue
+    if (!this.landed) await this.persistAndEmit().catch(() => {})
+    return this.landed
+  }
+
+  private async persistAndEmit(): Promise<void> {
+    const write = this.writeQueue.then(async () => {
+      const fileData: VaultFile = {
+        version: 1,
+        enabled: this.enabled,
+        ...(this.configSignInMigrated ? { configSignInMigrated: true } : {}),
+        servers: this.servers,
+        credentials: this.credentials,
+      }
+      this.landed = false
+      await writeFileAtomic(this.file, `${JSON.stringify(fileData, null, 2)}\n`)
+      this.landed = true
+    })
+    // A failed write must not stop the next one, which holds its change too.
+    this.writeQueue = write.catch(() => {})
+    await write
     this.onChanged(this.snapshot())
   }
 }

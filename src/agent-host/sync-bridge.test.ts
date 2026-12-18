@@ -1142,6 +1142,72 @@ describe('AgentHostSyncBridge', () => {
     }
   })
 
+  it('gives sync nothing that has not reached the disk', async () => {
+    const h = await createTestHarness()
+    try {
+      let written = true
+      const bridge = new AgentHostSyncBridge({
+        plugins: h.plugins,
+        marketSkills: h.marketSkills,
+        bots: h.bots,
+        routines: h.routines,
+        providers: h.providers,
+        listProjects: () => [],
+        flush: async () => written,
+      })
+      expect((await bridge.readSnapshot()).unavailableScopes).toEqual([])
+      written = false
+      await expect(bridge.readSnapshot()).rejects.toThrow('could not be written')
+      await expect(bridge.applyChanges({})).rejects.toThrow('could not be written')
+    } finally {
+      await h.dispose()
+    }
+  })
+
+  it('gives sync no provider that is only in memory, and writes it once it can', async () => {
+    const h = await createTestHarness()
+    try {
+      const bridge = new AgentHostSyncBridge({
+        plugins: h.plugins,
+        marketSkills: h.marketSkills,
+        bots: h.bots,
+        routines: h.routines,
+        providers: h.providers,
+        listProjects: () => [],
+        flush: () => h.providers.flushWritten(),
+      })
+      const file = path.join(h.userDataPath, 'state', 'providers.json')
+      await mkdir(file, { recursive: true })
+      await h.providers
+        .syncUpsertStructure({
+          kind: 'model_provider',
+          id: 'synced',
+          name: 'Synced',
+          icon: 'custom',
+          providerKind: 'custom',
+          presetId: null,
+          followPresetUpdates: false,
+          endpoints: { chat: 'https://api.example.com/v1' },
+          authKind: 'bearer',
+          headers: {},
+          currency: null,
+          budget: null,
+          models: [],
+          needsCredentials: true,
+        })
+        .catch(() => {})
+      expect(h.providers.list().map((provider) => provider.id)).toEqual(['synced'])
+      await expect(bridge.readSnapshot()).rejects.toThrow('could not be written')
+      await rm(file, { recursive: true })
+      expect((await bridge.readSnapshot()).modelProviders.map((provider) => provider.id)).toEqual([
+        'synced',
+      ])
+      expect(await readFile(file, 'utf8')).toContain('"id": "synced"')
+    } finally {
+      await h.dispose()
+    }
+  })
+
   it('单模块出错时优雅降级隔离，不拖垮其余 4 个同步域', async () => {
     const h = await createTestHarness()
     try {

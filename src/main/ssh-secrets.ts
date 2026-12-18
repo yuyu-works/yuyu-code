@@ -149,6 +149,7 @@ export class SshSecretsStore {
   private secrets: Record<string, SshCredentialSecret>
   private plainText: boolean
   private writeQueue: Promise<void> = Promise.resolve()
+  private landed = true
 
   private constructor(
     private readonly file: string,
@@ -302,8 +303,21 @@ export class SshSecretsStore {
     this.onChanged(this.pushPayload())
   }
 
+  /** Resolves to whether the file holds all that memory does, after another try if it did not. */
+  async flushWritten(): Promise<boolean> {
+    await this.writeQueue
+    if (!this.landed) {
+      await this.persist().then(
+        () => this.onChanged(this.pushPayload()),
+        () => {},
+      )
+    }
+    return this.landed
+  }
+
   private persist(): Promise<void> {
-    this.writeQueue = this.writeQueue.then(async () => {
+    const write = this.writeQueue.then(async () => {
+      this.landed = false
       const canEncrypt = this.cipher ? await this.cipher.available() : false
       this.plainText = !canEncrypt || (this.cipher?.plainText() ?? true)
       const data: SecretsFile =
@@ -321,7 +335,10 @@ export class SshSecretsStore {
               payload: this.secrets,
             }
       await writeFileAtomic(this.file, `${JSON.stringify(data, null, 2)}\n`, FILE_MODE)
+      this.landed = true
     })
-    return this.writeQueue
+    // A failed write must not stop the next one, which holds its change too.
+    this.writeQueue = write.catch(() => {})
+    return write
   }
 }
