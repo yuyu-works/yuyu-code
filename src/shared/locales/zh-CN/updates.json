@@ -408,7 +408,9 @@
     "reviewCount_other": "{{count}} 项待审核",
     "updateCount_other": "{{count}} 项可更新",
     "reviewAndUpdates": "{{review}} · {{updates}}",
-    "deferredOnly_other": "{{count}} 项更新将在断开连接后自动安装"
+    "deferredOnly_other": "{{count}} 项更新将在断开连接后自动安装",
+    "showAll": "显示全部",
+    "showFewer": "收起"
   },
   "browserExtension": {
     "name": "浏览器扩展",

@@ -33,7 +33,7 @@ export interface FleetProgramDetail {
   agentId: AgentId | null
   name: string
   version: string | null
-  /** Optional version transition label (e.g. `0.1.1 → 0.1.3`) for browser extension rows. */
+  /** Current and new versions, the current ones of every computer before the arrow. */
   versionsText?: string | null
   /** Optional browser package target for opening the extension update dialog. */
   extensionTarget?: BrowserExtensionDownloadTarget
@@ -150,12 +150,50 @@ function appendHost(hosts: string[], isSelf: boolean, name: string, t: TFunction
   else hosts.push(label)
 }
 
+/** One computer's move to a new version; `from` is null when its version is not known. */
+interface VersionMove {
+  from: string | null
+  to: string
+}
+
+function nodeMove(node: FleetNodeSnapshot): VersionMove | null {
+  if (node.phase === 'updated' && node.updatedFrom) {
+    return { from: node.updatedFrom, to: node.currentVersion }
+  }
+  return node.targetVersion ? { from: node.currentVersion || null, to: node.targetVersion } : null
+}
+
+/** As `fleetHarnessVersionsText` names it: Kettu's package when the versions are its own. */
+function harnessMove(item: FleetHarnessItem): VersionMove {
+  const pkg = item.offer?.package
+  return { from: item.from && pkg?.versions ? `${pkg.name} ${item.from}` : item.from, to: item.to }
+}
+
+/**
+ * Each new version after the versions computers move from, so computers on different versions
+ * still read as one line. A version that is not known is left out rather than guessed.
+ */
+function movesText(moves: readonly VersionMove[], sep: string): string | null {
+  const byTarget = new Map<string, string[]>()
+  for (const { from, to } of moves) {
+    if (!to) continue
+    const froms = byTarget.get(to) ?? []
+    if (from && from !== to && !froms.includes(from)) froms.push(from)
+    byTarget.set(to, froms)
+  }
+  const parts = [...byTarget].map(([to, froms]) =>
+    froms.length > 0 ? `${froms.join(sep)} → ${to}` : to,
+  )
+  return parts.length > 0 ? parts.join(sep) : null
+}
+
 function collectPrograms(
   fleet: FleetSidebarState,
   includeUpdated: boolean,
   t: TFunction<'updates'>,
 ): { programs: FleetProgramDetail[]; hostCount: number } {
   const { summary, harnesses } = fleet
+  const sep = t('fleet.hostSeparator')
   const involvedHosts = new Set<string>()
   const programs: FleetProgramDetail[] = []
 
@@ -168,10 +206,13 @@ function collectPrograms(
 
   if (kettuNodes.length > 0) {
     const hosts: string[] = []
+    const moves: VersionMove[] = []
     let version: string | null = null
     for (const node of kettuNodes) {
       involvedHosts.add(hostKeyOf(node.id))
       appendHost(hosts, node.isSelf, node.name, t)
+      const move = nodeMove(node)
+      if (move) moves.push(move)
       const candidate = node.targetVersion
       if (candidate && (!version || compareFleetVersions(candidate, version) > 0)) {
         version = candidate
@@ -182,11 +223,13 @@ function collectPrograms(
       agentId: null,
       name: appName(),
       version: version ?? summary.highestTargetVersion,
+      versionsText: movesText(moves, sep),
       hosts,
     })
   }
 
   const byHarness = new Map<HarnessId, FleetProgramDetail>()
+  const harnessMoves = new Map<HarnessId, VersionMove[]>()
   for (const item of harnesses.items) {
     if (item.skipped) continue
     if (!includeUpdated && item.phase === 'updated') continue
@@ -201,11 +244,16 @@ function collectPrograms(
         hosts: [],
       }
       byHarness.set(item.harnessId, entry)
+      harnessMoves.set(item.harnessId, [])
       programs.push(entry)
     } else if (compareFleetVersions(item.to, entry.version) > 0) {
       entry.version = item.to
     }
     appendHost(entry.hosts, item.isSelf, item.hostName, t)
+    harnessMoves.get(item.harnessId)!.push(harnessMove(item))
+  }
+  for (const [harnessId, moves] of harnessMoves) {
+    byHarness.get(harnessId)!.versionsText = movesText(moves, sep)
   }
 
   const extOffer = deriveBrowserExtensionUpdateOffer(fleet.browserExtension)
