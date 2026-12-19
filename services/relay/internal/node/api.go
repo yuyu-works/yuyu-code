@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/yuyu-works/yuyu-code/services/relay/internal/tokencheck"
 	"github.com/yuyu-works/yuyu-code/services/relay/relay"
 )
 
@@ -54,26 +55,28 @@ type joinAnswer struct {
 }
 
 type heartbeatRequest struct {
-	BootID    string `json:"bootId"`
-	Version   string `json:"version"`
-	BytesOut  uint64 `json:"bytesOut"`
-	BytesIn   uint64 `json:"bytesIn"`
-	Computers int    `json:"computers"`
-	Devices   int    `json:"devices"`
-	Uptime    int64  `json:"uptimeSeconds"`
+	RevocationNonce string `json:"revocationNonce"`
+	BootID          string `json:"bootId"`
+	Version         string `json:"version"`
+	BytesOut        uint64 `json:"bytesOut"`
+	BytesIn         uint64 `json:"bytesIn"`
+	Computers       int    `json:"computers"`
+	Devices         int    `json:"devices"`
+	Uptime          int64  `json:"uptimeSeconds"`
 }
 
 type heartbeatAnswer struct {
-	State      string            `json:"state"`
-	Yield      bool              `json:"yield"`
-	Used       int64             `json:"usedBytes"`
-	Limit      *int64            `json:"limitBytes"`
-	ResetsAt   int64             `json:"resetsAt"`
-	LimitMbps  int64             `json:"limitMbps"`
-	Operator   string            `json:"operator"`
-	TokenKeys  map[string]string `json:"tokenKeys"`
-	Latest     string            `json:"latestVersion"`
-	ServerTime int64             `json:"serverTime"`
+	Revocations *tokencheck.Revocations `json:"revocations"`
+	State       string                  `json:"state"`
+	Yield       bool                    `json:"yield"`
+	Used        int64                   `json:"usedBytes"`
+	Limit       *int64                  `json:"limitBytes"`
+	ResetsAt    int64                   `json:"resetsAt"`
+	LimitMbps   int64                   `json:"limitMbps"`
+	Operator    string                  `json:"operator"`
+	TokenKeys   map[string]string       `json:"tokenKeys"`
+	Latest      string                  `json:"latestVersion"`
+	ServerTime  int64                   `json:"serverTime"`
 }
 
 // refusal is an answer of the account service other than 200.
@@ -123,11 +126,15 @@ func (n *Node) post(ctx context.Context, path string, body []byte, header http.H
 		return err
 	}
 	defer res.Body.Close()
-	answer, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
+	limit := maxAnswer
+	if path == heartbeatPath {
+		limit = tokencheck.MaxRevocationResponse
+	}
+	answer, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
 	if err != nil {
 		return err
 	}
-	if len(answer) > maxAnswer {
+	if len(answer) > limit {
 		return errors.New("the account service's answer is too long")
 	}
 	if res.StatusCode != http.StatusOK {
