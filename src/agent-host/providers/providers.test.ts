@@ -199,6 +199,7 @@ describe('provider preset manifest signing and merging', () => {
 describe('ProviderLibrary security, persistence, local gateways, and sync', () => {
   describe("the key of a user's own relay", () => {
     const relay = { chat: 'https://relay.example/v1' }
+    const apiKey = 'sk-relay-key-1234'
     const official = {
       anthropic: 'https://api.deepseek.com/anthropic',
       chat: 'https://api.deepseek.com/v1',
@@ -223,19 +224,28 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
 
     async function open(userDataPath: string, bundledManifest = loadBundledProviderManifest()) {
       const asked: string[] = []
+      const authenticated: string[] = []
       const library = new ProviderLibrary({
         userDataPath,
         bundledManifest,
         saveSecretKey: async () => {},
-        fetch: async (input) => {
-          asked.push(new URL(String(input)).host)
+        fetch: async (input, init) => {
+          const url = new URL(String(input))
+          asked.push(url.host)
+          const headers = new Headers(init?.headers)
+          if (
+            headers.get('authorization') === `Bearer ${apiKey}` ||
+            headers.get('x-api-key') === apiKey
+          ) {
+            authenticated.push(url.pathname)
+          }
           return String(input).endsWith('/models')
             ? Response.json({ data: [{ id: 'deepseek-v4-pro' }] })
             : new Response('{}', { status: 404 })
         },
       })
       await library.load()
-      return { library, asked }
+      return { library, asked, authenticated }
     }
 
     it('stays with addresses that came from the cloud or from 0.2.0', async () => {
@@ -299,9 +309,35 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
       expect(next.library.get(id)?.endpoints).toEqual(kept)
     })
 
+    it.each(loadBundledProviderManifest().presets)(
+      'only contacts the relay for $id',
+      async (preset) => {
+        const { library, asked, authenticated } = await open(await makeTempDir())
+        const input = { presetId: preset.id, endpoints: relay }
+        const expectKeyedModelRequest = () => {
+          expect(authenticated).toContain('/v1/models')
+          authenticated.length = 0
+        }
+
+        expect((await library.test({ ...input, apiKey })).outcome).toBe('ok')
+        expectKeyedModelRequest()
+
+        const { id } = await library.create({ ...input, name: preset.id })
+        await library.setKey(id, apiKey)
+        await library.refreshBalance(id)
+        expect((await library.test({ providerId: id })).outcome).toBe('ok')
+        expectKeyedModelRequest()
+        await library.syncModels(id)
+        expectKeyedModelRequest()
+        await library.refreshModels({ providerIds: [id], force: true })
+        expectKeyedModelRequest()
+
+        expect(new Set(asked)).toEqual(new Set(['relay.example']))
+      },
+    )
+
     it("does not go to the vendor's balance address", async () => {
       const { library, asked } = await open(await makeTempDir())
-      const apiKey = 'sk-relay-key-1234'
       const preset = { name: 'DeepSeek', presetId: 'deepseek', apiKey }
       const own = await library.create({ ...preset, endpoints: relay })
       await library.refreshBalance(own.id)
