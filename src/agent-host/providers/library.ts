@@ -8,12 +8,8 @@ import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
 import { uniqueAtomicTempPath } from '../settings-file'
 import { corruptName } from '../storage'
 import type { HostSyncModelProviderItem, HostSyncSnapshot } from '@shared/config-sync-bridge'
-import {
-  isSensitiveFieldName,
-  keepUrlSecrets,
-  looksLikeSecretValue,
-  sanitizeUrlSecrets,
-} from '@shared/left-out-values'
+import { isSensitiveProviderHeader, LEFT_OUT, sanitizeProviderUrl } from '@shared/left-out-values'
+import { providerNameMask } from '@shared/yuyu/provider-secrets'
 import {
   PROVIDER_ID_RE,
   PROVIDER_MAX_BALANCE_SCALE,
@@ -58,10 +54,13 @@ import { hasSameDetails, modelsHere } from '@shared/yuyu/provider-choices'
 import { HostError } from '../errors'
 import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, readProviderBalance } from './balance'
+import { clientProvider, clientTestResult, resolveProviderUrl } from './client-view'
+import { maskProviderSecretsInLogs, providerErrorRedactor, resolveHeaders } from './headers'
 import type { ProviderLibraryService } from './index'
 import {
   holdCredentials,
   mayGoTo,
+  mayReadBalance,
   ownBalanceSpec,
   parseHeldCredentials,
   presetListsEndpoints,
@@ -96,9 +95,6 @@ export const LOCAL_MODELS_FRESH_MS = 5_000
 export const REMOTE_MODELS_FRESH_MS = 60_000
 const AUTO_ENABLE_MAX_ADDED = 20
 const AUTO_ENABLE_CURATED_MAX_UPSTREAM = 30
-
-const isSensitiveHeader = (name: string, value: string): boolean =>
-  isSensitiveFieldName(name) || looksLikeSecretValue(value)
 
 /** Persisted provider record; never contains API keys. */
 interface StoredProvider {
@@ -242,6 +238,24 @@ function cloneBalanceSpec(
     ...(spec.currency !== undefined ? { currency: spec.currency } : {}),
     ...(spec.scale !== undefined ? { scale: spec.scale } : {}),
   }
+}
+
+function resolveBalanceSpec(
+  input: ProviderBalanceSpec | null | undefined,
+  stored: ProviderBalanceSpec | null | undefined,
+): ProviderBalanceSpec | null {
+  const spec = cloneBalanceSpec(input === undefined ? stored : input)
+  if (input && spec?.url) spec.url = resolveProviderUrl(spec.url, stored?.url)
+  return spec
+}
+
+function resolveEndpoints(input: ProviderEndpoints, stored?: ProviderEndpoints): ProviderEndpoints {
+  const next = { ...input }
+  for (const protocol of PROVIDER_PROTOCOLS) {
+    const url = input[protocol]
+    if (url) next[protocol] = resolveProviderUrl(url, stored?.[protocol])
+  }
+  return next
 }
 
 function sameBalanceSpec(
@@ -459,6 +473,8 @@ export class ProviderLibrary implements ProviderLibraryService {
     string,
     { generation: number; promise: Promise<boolean> }
   >()
+  private readonly inFlightRemovals = new Map<string, Promise<void>>()
+  private readonly pendingRemovalNotify = new Set<string>()
   private secretKeysHydrated = false
   private readonly retestedTimeouts = new Set<string>()
   private keysPlainText = false
@@ -589,6 +605,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     this.configGeneration.clear()
     this.modelsCheckedAt.clear()
     this.inFlightModelRefresh.clear()
+    this.pendingRemovalNotify.clear()
     let dropped = listed === null
     for (const item of listed ?? []) {
       const sanitized = this.sanitizeStored(item)
@@ -667,6 +684,18 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
       : defaultStatus()
     const held = parseHeldCredentials(raw.held)
+    const balanceSpec = !local ? deserializeBalanceSpec(raw.balanceSpec) : null
+    const fields = { headers, endpoints, balanceSpec, status }
+    maskProviderSecretsInLogs(fields)
+    // Older versions could cache an upstream error that echoed a header or URL.
+    const redact = providerErrorRedactor(null, fields)
+    if (status.error) status.error = redact(status.error)
+    for (const result of Object.values(protocols ?? {})) {
+      if (result.error) result.error = redact(result.error)
+    }
+    if (isRecord(raw.balance) && typeof raw.balance.error === 'string') {
+      raw.balance.error = redact(raw.balance.error)
+    }
 
     return {
       id: raw.id,
@@ -689,7 +718,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       ...(held ? { held } : {}),
       ...(raw.vendorOrigins ? { vendorOrigins: textsOf(raw.vendorOrigins) } : {}),
       currency: typeof raw.currency === 'string' ? raw.currency : null,
-      balanceSpec: !local ? deserializeBalanceSpec(raw.balanceSpec) : null,
+      balanceSpec,
       balance: !local && isRecord(raw.balance) ? (raw.balance as unknown as ProviderBalance) : null,
       budget: isRecord(raw.budget) ? (raw.budget as unknown as ProviderBudget) : null,
       status,
@@ -722,6 +751,15 @@ export class ProviderLibrary implements ProviderLibraryService {
     const hadPreviousSecret = new Set(this.secretKeys.keys())
     const changed = nextPlainText !== this.keysPlainText || changedKeyIds.size > 0
 
+    for (const id of changedKeyIds) {
+      const entry = this.entries.get(id)
+      if (entry) {
+        entry.name = providerNameMask(
+          { apiKey: this.secretKeys.get(id) },
+          { apiKey: nextKeys.get(id) },
+        )(entry.name)
+      }
+    }
     for (const old of this.secretKeys.values()) removeLogSecret(old)
     this.secretKeys.clear()
     for (const [id, secret] of nextKeys) {
@@ -764,6 +802,10 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   private toPublicView(stored: StoredProvider): ModelProvider {
+    return clientProvider(this.toHostView(stored))
+  }
+
+  private toHostView(stored: StoredProvider): ModelProvider {
     const isLocal = isLocalEndpoints(stored.endpoints)
     const secret = this.usableKey(stored)
     const activeHeaders = new Set(Object.keys(stored.headers).map((name) => name.toLowerCase()))
@@ -772,7 +814,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     )
     return {
       id: stored.id,
-      name: stored.name,
+      name: providerNameMask(stored, { apiKey: this.secretKeys.get(stored.id) })(stored.name),
       icon: stored.icon,
       kind: isLocal && stored.kind !== 'plugin' ? 'local' : stored.kind,
       presetId: stored.presetId,
@@ -803,7 +845,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   /** The providers for sync; throws while the file on disk was not read. */
   async listForSync(): Promise<HostSyncSnapshot['modelProviders']> {
     if (this.fileProblem) throw new Error(`providers.json: ${this.fileProblem}`)
-    return this.list().map((provider) => {
+    return this.listForHost().map((provider) => {
       const preset = provider.presetId ? this.findPreset(provider.presetId) : null
       const { removedModels, vendorOrigins: others = [] } = this.entries.get(provider.id)!
       const snapshot = removedModels ? { ...provider, removedModels: [...removedModels] } : provider
@@ -811,6 +853,15 @@ export class ProviderLibrary implements ProviderLibraryService {
       const presetOrigins = [...new Set([...presetOriginsOf(preset), ...others])]
       return { ...snapshot, presetOrigins }
     })
+  }
+
+  listForHost(): ModelProvider[] {
+    return [...this.entries.values()].map((entry) => this.toHostView(entry))
+  }
+
+  getForHost(providerId: string): ModelProvider | null {
+    const entry = this.entries.get(providerId)
+    return entry ? this.toHostView(entry) : null
   }
 
   list(): ModelProvider[] {
@@ -970,7 +1021,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       if (!stored.followPresetUpdates || !stored.presetId) continue
       const preset = byId.get(stored.presetId)
       if (!preset) continue
-      const view = this.toPublicView(stored)
+      const view = this.toHostView(stored)
       const ownEndpoints = this.hasOwnEndpoints(stored, preset)
       const merged = mergePresetIntoProvider(view, preset, { endpointsModified: ownEndpoints })
       const nextIsLocal = isLocalEndpoints(merged.endpoints)
@@ -1032,10 +1083,17 @@ export class ProviderLibrary implements ProviderLibraryService {
       )
     }
     const preset = input.presetId ? this.findPreset(input.presetId) : null
-    const id = this.allocateId(input.id, preset?.id ?? input.presetId, input.name)
     const isLocal = isLocalEndpoints(input.endpoints)
     const now = this.now()
     const apiKey = input.apiKey?.trim() || null
+    const headers = resolveHeaders({ ...preset?.headers, ...input.headers }, {})
+    // IDs travel with every reference to this provider, even where no name is displayed.
+    const name = providerNameMask({ ...input, apiKey, headers })(input.name)
+    const id = this.allocateId(
+      input.id,
+      preset?.id ?? input.presetId,
+      name === input.name ? name : 'provider',
+    )
 
     if (apiKey) {
       addLogSecret(apiKey)
@@ -1055,7 +1113,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const stored: StoredProvider = {
       id,
-      name: input.name,
+      name,
       icon: input.icon ?? preset?.icon ?? (isLocal ? 'local' : 'custom'),
       kind: isLocal ? 'local' : preset ? 'preset' : 'custom',
       presetId: preset ? preset.id : (input.presetId ?? null),
@@ -1071,7 +1129,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       // 本机反代（如 Magpie / CLIProxy / OneAPI）可能要求 Bearer / x-api-key 鉴权，
       // 仅当未提供密钥且未显式指定 authKind 时才默认 none，避免强清本地反代令牌。
       authKind: input.authKind ?? preset?.authKind ?? (isLocal && !apiKey ? 'none' : 'bearer'),
-      headers: { ...(preset?.headers ?? {}), ...(input.headers ?? {}) },
+      headers,
       // A key of a provider that was here before is not for the addresses of this one.
       ...(!apiKey && this.secretKeys.has(id) ? { held: { keyOrigins: [] } } : {}),
       currency: input.currency !== undefined ? input.currency : (preset?.currency ?? null),
@@ -1093,7 +1151,9 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
 
     try {
+      maskProviderSecretsInLogs(stored)
       this.entries.set(id, stored)
+      this.pendingRemovalNotify.delete(id)
       this.bumpConfigGeneration(id)
       await this.persist()
     } catch (error) {
@@ -1110,120 +1170,150 @@ export class ProviderLibrary implements ProviderLibraryService {
     return this.toPublicView(stored)
   }
 
-  async update(providerId: string, patch: ProviderUpdatePatch): Promise<ModelProvider> {
-    const current = this.entries.get(providerId)
-    if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+  async update(
+    providerId: string,
+    patch: ProviderUpdatePatch,
+    source: 'desktop' | 'device' = 'desktop',
+  ): Promise<ModelProvider> {
+    const result = await this.runSerializedWrite(async () => {
+      const current = this.entries.get(providerId)
+      if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
 
-    const nextEndpoints = patch.endpoints ? { ...patch.endpoints } : current.endpoints
-    const isLocal = isLocalEndpoints(nextEndpoints)
-    const preset = current.presetId ? this.findPreset(current.presetId) : null
-    const inferredRoute = preset
-      ? inferPresetRoute(
-          preset,
-          nextEndpoints,
-          patch.routeId !== undefined ? patch.routeId : current.routeId,
-        )
-      : null
-    const nextRouteId =
-      patch.routeId !== undefined
-        ? patch.routeId
-        : patch.endpoints && preset
-          ? (inferredRoute?.id ?? null)
-          : (current.routeId ?? null)
-    const nextEndpointsModified =
-      patch.endpoints && preset && !isLocal
-        ? !this.isPresetStandardEndpoints(preset, nextEndpoints)
-        : (current.endpointsModified ?? false)
+      const nextEndpoints = patch.endpoints
+        ? resolveEndpoints(patch.endpoints, current.endpoints)
+        : current.endpoints
+      const isLocal = isLocalEndpoints(nextEndpoints)
+      const preset = current.presetId ? this.findPreset(current.presetId) : null
+      const inferredRoute = preset
+        ? inferPresetRoute(
+            preset,
+            nextEndpoints,
+            patch.routeId !== undefined ? patch.routeId : current.routeId,
+          )
+        : null
+      const nextRouteId =
+        patch.routeId !== undefined
+          ? patch.routeId
+          : patch.endpoints && preset
+            ? (inferredRoute?.id ?? null)
+            : (current.routeId ?? null)
+      const nextEndpointsModified =
+        patch.endpoints && preset && !isLocal
+          ? !this.isPresetStandardEndpoints(preset, nextEndpoints)
+          : (current.endpointsModified ?? false)
 
-    const nextStatus: ProviderStatus = structuredClone(current.status)
-    if (patch.endpoints && nextStatus.protocols) {
-      for (const proto of PROVIDER_PROTOCOLS) {
-        const prevUrl = current.endpoints[proto]?.trim() ?? ''
-        const nextUrl = nextEndpoints[proto]?.trim() ?? ''
-        if (prevUrl !== nextUrl) {
-          delete nextStatus.protocols[proto]
+      const nextStatus: ProviderStatus = structuredClone(current.status)
+      if (patch.endpoints && nextStatus.protocols) {
+        for (const proto of PROVIDER_PROTOCOLS) {
+          const prevUrl = current.endpoints[proto]?.trim() ?? ''
+          const nextUrl = nextEndpoints[proto]?.trim() ?? ''
+          if (prevUrl !== nextUrl) {
+            delete nextStatus.protocols[proto]
+          }
+        }
+        if (Object.keys(nextStatus.protocols).length === 0) {
+          delete nextStatus.protocols
         }
       }
-      if (Object.keys(nextStatus.protocols).length === 0) {
-        delete nextStatus.protocols
+      if (patch.endpoints && current.endpoints.responses !== nextEndpoints.responses) {
+        delete nextStatus.codexCatalog
       }
-    }
-    if (patch.endpoints && current.endpoints.responses !== nextEndpoints.responses) {
-      delete nextStatus.codexCatalog
-    }
 
-    const nextAuthKind = patch.authKind ?? current.authKind
-    // yuyu: whoever changes the addresses of a key in use gives it for the new ones, and headers
-    // held for these addresses come back.
-    const held: HeldCredentials = { ...current.held }
-    if (patch.endpoints && this.usableKey(current) !== null) delete held.keyOrigins
-    const back =
-      patch.endpoints &&
-      held.headers &&
-      mayGoTo(held.headers.origins, nextEndpoints, preset, current.vendorOrigins)
-        ? held.headers.values
-        : undefined
-    if (back) delete held.headers
-    const nextHeaders = { ...back, ...(patch.headers ?? current.headers) }
-    const endpointsChanged = !sameEndpoints(current.endpoints, nextEndpoints)
-    const authKindChanged = nextAuthKind !== current.authKind
-    const headersChanged = !sameHeaders(current.headers, nextHeaders)
-    const connectionConfigChanged = endpointsChanged || authKindChanged || headersChanged
-
-    const nextBalanceSpec = isLocal
-      ? null
-      : cloneBalanceSpec(
-          ownBalanceSpec(
-            patch.balanceSpec !== undefined ? patch.balanceSpec : current.balanceSpec,
-            nextEndpoints,
-            preset,
-          ),
+      const nextAuthKind = patch.authKind ?? current.authKind
+      let held = current.held
+      let nextHeaders = patch.headers
+        ? resolveHeaders(patch.headers, current.headers)
+        : current.headers
+      if (patch.endpoints && source === 'device') {
+        // A paired device can supply its own values, but cannot authorize moving saved ones.
+        const rows = Object.entries(nextHeaders)
+        const retained = ([name, value]: [string, string]) =>
+          current.headers[name] === value && isSensitiveProviderHeader(name, value)
+        const moved = holdCredentials(
+          { ...current, headers: Object.fromEntries(rows.filter(retained)) },
+          nextEndpoints,
+          preset,
+          current.vendorOrigins,
         )
-    const balanceSpecChanged = !sameBalanceSpec(current.balanceSpec, nextBalanceSpec)
+        held = moved.held
+        nextHeaders = {
+          ...moved.headers,
+          ...Object.fromEntries(rows.filter((row) => !retained(row))),
+        }
+      } else if (patch.endpoints) {
+        // The desktop user authorizes taking the active key to the new addresses.
+        held = { ...current.held }
+        if (this.usableKey(current) !== null) delete held.keyOrigins
+        if (
+          held.headers &&
+          mayGoTo(held.headers.origins, nextEndpoints, preset, current.vendorOrigins)
+        ) {
+          nextHeaders = { ...held.headers.values, ...nextHeaders }
+          delete held.headers
+        }
+        if (Object.keys(held).length === 0) held = undefined
+      }
+      const endpointsChanged = !sameEndpoints(current.endpoints, nextEndpoints)
+      const authKindChanged = nextAuthKind !== current.authKind
+      const headersChanged = !sameHeaders(current.headers, nextHeaders)
+      const connectionConfigChanged = endpointsChanged || authKindChanged || headersChanged
 
-    const updated: StoredProvider = {
-      ...cloneProvider(current),
-      ...(patch.name !== undefined ? { name: patch.name } : {}),
-      ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
-      routeId: nextRouteId,
-      endpointsModified: nextEndpointsModified,
-      ...(patch.endpoints
-        ? { presetEndpoints: preset !== null && presetListsEndpoints(preset, nextEndpoints) }
-        : {}),
-      ...(patch.followPresetUpdates !== undefined
-        ? { followPresetUpdates: patch.followPresetUpdates }
-        : {}),
-      endpoints: nextEndpoints,
-      status: nextStatus,
-      authKind: nextAuthKind,
-      headers: { ...nextHeaders },
-      held: Object.keys(held).length > 0 ? held : undefined,
-      ...(patch.currency !== undefined ? { currency: patch.currency } : {}),
-      ...(patch.budget !== undefined ? { budget: patch.budget ? { ...patch.budget } : null } : {}),
-      ...(patch.models !== undefined
-        ? {
-            models: structuredClone([...patch.models]),
-            removedModels: removedByUser(current, patch.models),
-          }
-        : {}),
-      kind:
-        isLocal && current.kind !== 'plugin'
-          ? 'local'
-          : current.kind === 'local' && !isLocal
-            ? 'custom'
-            : current.kind,
-      balanceSpec: nextBalanceSpec,
-      balance: isLocal || balanceSpecChanged || connectionConfigChanged ? null : current.balance,
-      updatedAt: this.now(),
-    }
+      const balanceSpec = resolveBalanceSpec(patch.balanceSpec, current.balanceSpec)
+      const nextBalanceSpec = isLocal ? null : ownBalanceSpec(balanceSpec, nextEndpoints, preset)
+      const balanceSpecChanged = !sameBalanceSpec(current.balanceSpec, nextBalanceSpec)
 
-    this.entries.set(providerId, updated)
-    if (connectionConfigChanged) {
-      this.invalidateConnectionCache(providerId)
-    }
-    await this.persist()
+      const updated: StoredProvider = {
+        ...cloneProvider(current),
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+        routeId: nextRouteId,
+        endpointsModified: nextEndpointsModified,
+        ...(patch.endpoints
+          ? { presetEndpoints: preset !== null && presetListsEndpoints(preset, nextEndpoints) }
+          : {}),
+        ...(patch.followPresetUpdates !== undefined
+          ? { followPresetUpdates: patch.followPresetUpdates }
+          : {}),
+        endpoints: nextEndpoints,
+        status: nextStatus,
+        authKind: nextAuthKind,
+        headers: { ...nextHeaders },
+        held,
+        ...(patch.currency !== undefined ? { currency: patch.currency } : {}),
+        ...(patch.budget !== undefined
+          ? { budget: patch.budget ? { ...patch.budget } : null }
+          : {}),
+        ...(patch.models !== undefined
+          ? {
+              models: structuredClone([...patch.models]),
+              removedModels: removedByUser(current, patch.models),
+            }
+          : {}),
+        kind:
+          isLocal && current.kind !== 'plugin'
+            ? 'local'
+            : current.kind === 'local' && !isLocal
+              ? 'custom'
+              : current.kind,
+        balanceSpec: nextBalanceSpec,
+        balance: isLocal || balanceSpecChanged || connectionConfigChanged ? null : current.balance,
+        updatedAt: this.now(),
+      }
+
+      updated.name = providerNameMask(current, updated, {
+        apiKey: this.secretKeys.get(providerId),
+      })(updated.name)
+      if (headersChanged || endpointsChanged || balanceSpecChanged)
+        maskProviderSecretsInLogs(updated)
+      await this.writeEntriesSnapshot(this.withEntry(providerId, updated))
+      this.entries.set(providerId, updated)
+      if (connectionConfigChanged) {
+        this.invalidateConnectionCache(providerId)
+      }
+      return updated
+    })
     this.notify()
-    return this.toPublicView(updated)
+    return this.toPublicView(result)
   }
 
   async setKey(providerId: string, apiKey: string): Promise<ModelProvider> {
@@ -1231,67 +1321,176 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
 
     const trimmed = apiKey.trim()
-    const prevBeforeSave = this.secretKeys.get(providerId)
+    const origins = keyOriginsOf(current.endpoints)
+    const preset = current.presetId ? this.findPreset(current.presetId) : null
+    const prevSecret = this.secretKeys.get(providerId)
+    const prevBalance = current.balance ? structuredClone(current.balance) : null
+    const prevUpdatedAt = current.updatedAt
     addLogSecret(trimmed)
     await this.deps.saveSecretKey(providerId, trimmed)
 
-    const latest = this.entries.get(providerId)
-    if (!latest) {
-      await this.deps.saveSecretKey(providerId, null).catch(() => {})
-      throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+    let updated: StoredProvider
+    try {
+      updated = await this.runSerializedWrite(async () => {
+        const latest = this.entries.get(providerId)
+        if (!latest) {
+          throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+        }
+        const nextEntry: StoredProvider = {
+          ...cloneProvider(latest),
+          name: providerNameMask(
+            { apiKey: prevSecret },
+            { apiKey: this.secretKeys.get(providerId) },
+            { apiKey: trimmed },
+          )(latest.name),
+          // A paired device may have moved the provider while the key store was writing.
+          held: mayGoTo(origins, latest.endpoints, preset, current.vendorOrigins)
+            ? keyGiven(latest)
+            : { ...latest.held, keyOrigins: origins },
+          // Auto-switch local proxies from `none` to `bearer` when a key is added later.
+          authKind: latest.authKind === 'none' ? 'bearer' : latest.authKind,
+          balance: null,
+          updatedAt: this.now(),
+        }
+        await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
+        const currentSecret = this.secretKeys.get(providerId)
+        if (prevSecret && prevSecret !== trimmed) removeLogSecret(prevSecret)
+        if (currentSecret && currentSecret !== trimmed && currentSecret !== prevSecret) {
+          removeLogSecret(currentSecret)
+        }
+        this.secretKeys.set(providerId, trimmed)
+        this.entries.set(providerId, nextEntry)
+        this.invalidateConnectionCache(providerId)
+        return nextEntry
+      })
+    } catch (error) {
+      const stillPresent = this.entries.has(providerId)
+      const rollbackKey = stillPresent ? (prevSecret ?? null) : null
+      await this.deps.saveSecretKey(providerId, rollbackKey).catch(() => {})
+      if (stillPresent) {
+        if (prevSecret !== undefined) {
+          addLogSecret(prevSecret)
+          this.secretKeys.set(providerId, prevSecret)
+        } else {
+          this.secretKeys.delete(providerId)
+        }
+        const latest = this.entries.get(providerId)
+        if (latest === current) {
+          latest.balance = prevBalance
+          latest.updatedAt = prevUpdatedAt
+        }
+      } else {
+        this.secretKeys.delete(providerId)
+        if (prevSecret) removeLogSecret(prevSecret)
+      }
+      throw error
     }
-    const prev = this.secretKeys.get(providerId)
-    if (prevBeforeSave && prevBeforeSave !== trimmed) removeLogSecret(prevBeforeSave)
-    if (prev && prev !== trimmed && prev !== prevBeforeSave) removeLogSecret(prev)
-    this.secretKeys.set(providerId, trimmed)
-    // Auto-switch local proxies from `none` to `bearer` when a key is added later.
-    if (latest.authKind === 'none') {
-      latest.authKind = 'bearer'
-    }
-    latest.held = keyGiven(latest)
 
-    latest.balance = null
-    latest.updatedAt = this.now()
-    this.invalidateConnectionCache(providerId)
-    await this.persist()
     this.notify()
-    return this.toPublicView(latest)
+    return this.toPublicView(updated)
   }
 
   async clearKey(providerId: string): Promise<ModelProvider> {
     const current = this.entries.get(providerId)
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
 
-    const prev = this.secretKeys.get(providerId)
-    this.secretKeys.delete(providerId)
-    if (prev) removeLogSecret(prev)
-    this.invalidateConnectionCache(providerId)
+    const prevSecret = this.secretKeys.get(providerId)
+    const prevBalance = current.balance ? structuredClone(current.balance) : null
+    const prevUpdatedAt = current.updatedAt
     await this.deps.saveSecretKey(providerId, null)
 
-    const latest = this.entries.get(providerId)
-    if (!latest) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
-    latest.held = keyGiven(latest)
-    latest.balance = null
-    latest.updatedAt = this.now()
-    this.invalidateConnectionCache(providerId)
-    await this.persist()
+    let updated: StoredProvider
+    try {
+      updated = await this.runSerializedWrite(async () => {
+        const latest = this.entries.get(providerId)
+        if (!latest) {
+          throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+        }
+        const nextEntry: StoredProvider = {
+          ...cloneProvider(latest),
+          name: providerNameMask(
+            { apiKey: prevSecret },
+            { apiKey: this.secretKeys.get(providerId) },
+          )(latest.name),
+          held: keyGiven(latest),
+          balance: null,
+          updatedAt: this.now(),
+        }
+        await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
+        const currentSecret = this.secretKeys.get(providerId)
+        this.secretKeys.delete(providerId)
+        if (prevSecret) removeLogSecret(prevSecret)
+        if (currentSecret && currentSecret !== prevSecret) removeLogSecret(currentSecret)
+        this.entries.set(providerId, nextEntry)
+        this.invalidateConnectionCache(providerId)
+        return nextEntry
+      })
+    } catch (error) {
+      const stillPresent = this.entries.has(providerId)
+      if (stillPresent) {
+        if (prevSecret !== undefined) {
+          await this.deps.saveSecretKey(providerId, prevSecret).catch(() => {})
+          addLogSecret(prevSecret)
+          this.secretKeys.set(providerId, prevSecret)
+        }
+        const latest = this.entries.get(providerId)
+        if (latest === current) {
+          latest.balance = prevBalance
+          latest.updatedAt = prevUpdatedAt
+        }
+      } else {
+        this.secretKeys.delete(providerId)
+        if (prevSecret) removeLogSecret(prevSecret)
+      }
+      throw error
+    }
+
     this.notify()
-    return this.toPublicView(latest)
+    return this.toPublicView(updated)
   }
 
   async remove(providerId: string): Promise<void> {
-    const existed = this.entries.delete(providerId)
-    const prevSecret = this.secretKeys.get(providerId)
-    this.secretKeys.delete(providerId)
-    this.modelsCheckedAt.delete(providerId)
-    this.inFlightModelRefresh.delete(providerId)
-    this.configGeneration.delete(providerId)
-    if (prevSecret) removeLogSecret(prevSecret)
+    const prev = this.inFlightRemovals.get(providerId)
+    const run = (prev ? prev.catch(() => {}) : Promise.resolve()).then(() =>
+      this.removeOnce(providerId),
+    )
+    this.inFlightRemovals.set(providerId, run)
+    try {
+      await run
+    } finally {
+      if (this.inFlightRemovals.get(providerId) === run) {
+        this.inFlightRemovals.delete(providerId)
+      }
+    }
+  }
+
+  private async removeOnce(providerId: string): Promise<void> {
+    const existing = this.entries.get(providerId)
+    if (existing) {
+      this.entries.delete(providerId)
+      try {
+        await this.persist()
+      } catch (error) {
+        if (!this.entries.has(providerId)) {
+          this.entries.set(providerId, existing)
+        }
+        throw error
+      }
+      this.modelsCheckedAt.delete(providerId)
+      this.inFlightModelRefresh.delete(providerId)
+      this.configGeneration.delete(providerId)
+      this.pendingRemovalNotify.add(providerId)
+    }
+
     // Always clear any stored secret even if metadata was already missing.
     await this.deps.saveSecretKey(providerId, null)
-    if (!existed) return
-    await this.persist()
-    this.notify()
+    const prevSecret = this.secretKeys.get(providerId)
+    this.secretKeys.delete(providerId)
+    if (prevSecret) removeLogSecret(prevSecret)
+
+    if (this.pendingRemovalNotify.delete(providerId)) {
+      this.notify()
+    }
   }
 
   /**
@@ -1314,116 +1513,185 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
     }
 
-    const current = this.entries.get(item.id)
-    const own = item.original ?? current
-    const endpoints: ProviderEndpoints = {}
-    for (const protocol of PROVIDER_PROTOCOLS) {
-      const raw = item.endpoints?.[protocol]
-      if (typeof raw === 'string' && raw.trim().length > 0) {
-        endpoints[protocol] = keepUrlSecrets(
-          sanitizeUrlSecrets(raw.trim()).url,
-          own?.endpoints[protocol],
-        )
+    const result = await this.runSerializedWrite<{
+      status: 'created' | 'updated' | 'skipped'
+      warning?: string
+    }>(async () => {
+      const current = this.entries.get(item.id)
+      const own = item.original ?? current
+      const name = providerNameMask(item, own, { apiKey: this.secretKeys.get(item.id) })(
+        item.name.trim(),
+      )
+      const endpoints: ProviderEndpoints = {}
+      for (const protocol of PROVIDER_PROTOCOLS) {
+        const raw = item.endpoints?.[protocol]
+        if (typeof raw === 'string' && raw.trim().length > 0) {
+          const clean = sanitizeProviderUrl(raw)
+          if (clean) endpoints[protocol] = resolveProviderUrl(clean.url, own?.endpoints[protocol])
+        }
       }
-    }
-    if (Object.keys(endpoints).length === 0) {
-      return {
-        status: 'skipped',
-        warning: `Skipped synced model provider "${item.id}" without valid endpoints`,
+      if (Object.keys(endpoints).length === 0) {
+        return {
+          status: 'skipped',
+          warning: `Skipped synced model provider "${item.id}" without valid endpoints`,
+        }
       }
-    }
 
-    const remoteSafeHeaders: Record<string, string> = {}
-    for (const [k, v] of Object.entries(item.headers ?? {})) {
-      if (typeof v !== 'string' || isSensitiveHeader(k, v)) continue
-      remoteSafeHeaders[k] = v
-    }
-    const presetId =
-      typeof item.presetId === 'string' && PROVIDER_ID_RE.test(item.presetId) ? item.presetId : null
-    const preset = presetId ? this.findPreset(presetId) : null
-    // Headers that hold keys never upload, so the ones here stay, though like the key only for
-    // the addresses they were given for.
-    const ownHeaders = Object.entries(own?.headers ?? {}).filter(([k, v]) =>
-      isSensitiveHeader(k, v),
-    )
-    const known = current?.presetId === presetId ? (current.vendorOrigins ?? []) : []
-    const vendorOrigins = [...new Set([...known, ...(item.presetOrigins ?? [])])]
-    const { headers: keptHeaders, held } = holdCredentials(
-      {
-        // Nothing here says where a key that outlived its provider may go.
-        endpoints: current?.endpoints ?? {},
-        headers: item.original ? {} : Object.fromEntries(ownHeaders),
-        held: current?.held,
-      },
-      endpoints,
-      preset,
-      vendorOrigins,
-    )
-    const headers = {
-      ...remoteSafeHeaders,
-      ...keptHeaders,
-      ...(item.original ? Object.fromEntries(ownHeaders) : {}),
-    }
+      const remoteSafeHeaders: Record<string, string> = {}
+      for (const [k, v] of Object.entries(item.headers ?? {})) {
+        if (typeof v !== 'string' || isSensitiveProviderHeader(k, v)) continue
+        remoteSafeHeaders[k] = v
+      }
+      const presetId =
+        typeof item.presetId === 'string' && PROVIDER_ID_RE.test(item.presetId)
+          ? item.presetId
+          : null
+      const preset = presetId ? this.findPreset(presetId) : null
+      // Headers that hold keys never upload, so the ones here stay, though like the key only for
+      // the addresses they were given for.
+      const ownHeaders = Object.entries(own?.headers ?? {}).filter(
+        ([k, v]) => v.trim() !== LEFT_OUT && isSensitiveProviderHeader(k, v),
+      )
+      const known = current?.presetId === presetId ? (current.vendorOrigins ?? []) : []
+      const vendorOrigins = [...new Set([...known, ...(item.presetOrigins ?? [])])]
+      const { headers: keptHeaders, held } = holdCredentials(
+        {
+          // Nothing here says where a key that outlived its provider may go.
+          endpoints: current?.endpoints ?? {},
+          headers: item.original ? {} : Object.fromEntries(ownHeaders),
+          held: current?.held,
+        },
+        endpoints,
+        preset,
+        vendorOrigins,
+      )
+      const headers = {
+        ...remoteSafeHeaders,
+        ...keptHeaders,
+        ...(item.original ? Object.fromEntries(ownHeaders) : {}),
+      }
+      const isLocal = isLocalEndpoints(endpoints)
+      const authKind: ProviderAuthKind = isProviderAuthKind(item.authKind)
+        ? item.authKind
+        : isLocal
+          ? 'none'
+          : 'bearer'
+      const icon =
+        typeof item.icon === 'string' && PROVIDER_ID_RE.test(item.icon) ? item.icon : 'custom'
+      const editedHere = current?.models.filter((model) => model.userModified) ?? []
+      const models: ProviderModel[] = Array.isArray(item.models)
+        ? item.models
+            .filter((m) => m && typeof m.id === 'string' && m.id.trim().length > 0)
+            .map((m) => ({
+              id: m.id,
+              ...(m.name !== undefined ? { name: m.name } : {}),
+              contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : null,
+              ...(m.maxOutputTokens !== undefined ? { maxOutputTokens: m.maxOutputTokens } : {}),
+              ...(m.reasoning !== undefined ? { reasoning: Boolean(m.reasoning) } : {}),
+              ...(m.reasoningLevels !== undefined
+                ? { reasoningLevels: [...m.reasoningLevels] }
+                : {}),
+              ...(m.protocols !== undefined ? { protocols: [...m.protocols] } : {}),
+              price: m.price ? structuredClone(m.price) : null,
+              enabled: Boolean(m.enabled),
+              ...(m.recommended !== undefined ? { recommended: Boolean(m.recommended) } : {}),
+              // yuyu: versions before 0.2.2 do not say what their user edited.
+              ...((
+                item.editedModels
+                  ? item.editedModels.includes(m.id)
+                  : editedHere.some((own) => own.id === m.id && hasSameDetails(own, m))
+              )
+                ? { userModified: true }
+                : {}),
+              source:
+                m.source === 'preset' || m.source === 'synced' || m.source === 'custom'
+                  ? m.source
+                  : 'custom',
+            }))
+        : []
+      // yuyu: what this computer found by itself never uploads, so the item says nothing about it.
+      if (!item.original) {
+        const listed = new Set(models.map(({ id }) => id))
+        const { found } = modelsHere(current?.models ?? [])
+        const own = current?.models.filter(({ id }) => found.has(id) && !listed.has(id)) ?? []
+        models.push(...structuredClone(own.slice(0, PROVIDER_MAX_MODELS - models.length)))
+      }
 
-    const isLocal = isLocalEndpoints(endpoints)
-    const authKind: ProviderAuthKind = isProviderAuthKind(item.authKind)
-      ? item.authKind
-      : isLocal
-        ? 'none'
-        : 'bearer'
-    const icon =
-      typeof item.icon === 'string' && PROVIDER_ID_RE.test(item.icon) ? item.icon : 'custom'
-    const editedHere = current?.models.filter((model) => model.userModified) ?? []
-    const models: ProviderModel[] = Array.isArray(item.models)
-      ? item.models
-          .filter((m) => m && typeof m.id === 'string' && m.id.trim().length > 0)
-          .map((m) => ({
-            id: m.id,
-            ...(m.name !== undefined ? { name: m.name } : {}),
-            contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : null,
-            ...(m.maxOutputTokens !== undefined ? { maxOutputTokens: m.maxOutputTokens } : {}),
-            ...(m.reasoning !== undefined ? { reasoning: Boolean(m.reasoning) } : {}),
-            ...(m.reasoningLevels !== undefined ? { reasoningLevels: [...m.reasoningLevels] } : {}),
-            ...(m.protocols !== undefined ? { protocols: [...m.protocols] } : {}),
-            price: m.price ? structuredClone(m.price) : null,
-            enabled: Boolean(m.enabled),
-            ...(m.recommended !== undefined ? { recommended: Boolean(m.recommended) } : {}),
-            // yuyu: versions before 0.2.2 do not say what their user edited.
-            ...((
-              item.editedModels
-                ? item.editedModels.includes(m.id)
-                : editedHere.some((own) => own.id === m.id && hasSameDetails(own, m))
-            )
-              ? { userModified: true }
-              : {}),
-            source:
-              m.source === 'preset' || m.source === 'synced' || m.source === 'custom'
-                ? m.source
-                : 'custom',
-          }))
-      : []
-    // yuyu: what this computer found by itself never uploads, so the item says nothing about it.
-    if (!item.original) {
-      const listed = new Set(models.map(({ id }) => id))
-      const { found } = modelsHere(current?.models ?? [])
-      const own = current?.models.filter(({ id }) => found.has(id) && !listed.has(id)) ?? []
-      models.push(...structuredClone(own.slice(0, PROVIDER_MAX_MODELS - models.length)))
-    }
+      const now = this.now()
+      // yuyu: the cloud does not say whose addresses these are, so new ones are compared. The same
+      // ones keep what is known here, such as that the user removed one of the preset's.
+      const origin =
+        current && current.presetId === presetId && sameEndpoints(current.endpoints, endpoints)
+          ? {}
+          : {
+              endpointsModified: false,
+              presetEndpoints: preset !== null && presetListsEndpoints(preset, endpoints),
+              // The route picked before would bring its addresses back at the next start.
+              routeId: preset ? (inferPresetRoute(preset, endpoints)?.id ?? null) : null,
+            }
+      if (current) {
+        const nextKind: ProviderKind =
+          isLocal && item.providerKind !== 'plugin'
+            ? 'local'
+            : item.providerKind === 'preset' ||
+                item.providerKind === 'custom' ||
+                item.providerKind === 'local' ||
+                item.providerKind === 'plugin'
+              ? item.providerKind
+              : current.kind
 
-    const now = this.now()
-    // yuyu: the cloud does not say whose addresses these are, so new ones are compared. The same
-    // ones keep what is known here, such as that the user removed one of the preset's.
-    const origin =
-      current && current.presetId === presetId && sameEndpoints(current.endpoints, endpoints)
-        ? {}
-        : {
-            endpointsModified: false,
-            presetEndpoints: preset !== null && presetListsEndpoints(preset, endpoints),
-            // The route picked before would bring its addresses back at the next start.
-            routeId: preset ? (inferPresetRoute(preset, endpoints)?.id ?? null) : null,
-          }
-    if (current) {
-      const nextKind: ProviderKind =
+        const connectionConfigChanged =
+          !sameEndpoints(current.endpoints, endpoints) ||
+          current.authKind !== authKind ||
+          !sameHeaders(current.headers, headers)
+
+        const updated: StoredProvider = {
+          ...cloneProvider(current),
+          name,
+          icon,
+          kind: nextKind,
+          presetId,
+          ...origin,
+          followPresetUpdates: Boolean(item.followPresetUpdates),
+          endpoints,
+          authKind,
+          headers,
+          held,
+          vendorOrigins,
+          currency: typeof item.currency === 'string' ? item.currency : null,
+          budget: item.budget ? { ...item.budget } : null,
+          models,
+          removedModels: undefined,
+          balanceSpec: isLocal
+            ? null
+            : ownBalanceSpec(
+                // yuyu: an address typed for the balance is for the relay that was here.
+                mayGoTo(keyOriginsOf(current.endpoints), endpoints, preset, vendorOrigins)
+                  ? current.balanceSpec
+                  : preset?.balance,
+                endpoints,
+                preset,
+              ),
+          balance: isLocal || connectionConfigChanged ? null : current.balance,
+          updatedAt: now,
+        }
+        maskProviderSecretsInLogs(updated)
+        await this.writeEntriesSnapshot(this.withEntry(item.id, updated))
+        this.entries.set(item.id, updated)
+        if (connectionConfigChanged) {
+          this.invalidateConnectionCache(item.id)
+        }
+        return { status: 'updated' }
+      }
+
+      if (this.entries.size >= PROVIDER_MAX_COUNT) {
+        return {
+          status: 'skipped',
+          warning: `Skipped synced model provider "${item.id}": provider limit reached`,
+        }
+      }
+
+      const kind: ProviderKind =
         isLocal && item.providerKind !== 'plugin'
           ? 'local'
           : item.providerKind === 'preset' ||
@@ -1431,18 +1699,15 @@ export class ProviderLibrary implements ProviderLibraryService {
               item.providerKind === 'local' ||
               item.providerKind === 'plugin'
             ? item.providerKind
-            : current.kind
+            : preset
+              ? 'preset'
+              : 'custom'
 
-      const connectionConfigChanged =
-        !sameEndpoints(current.endpoints, endpoints) ||
-        current.authKind !== authKind ||
-        !sameHeaders(current.headers, headers)
-
-      const updated: StoredProvider = {
-        ...cloneProvider(current),
-        name: item.name.trim(),
+      const created: StoredProvider = {
+        id: item.id,
+        name,
         icon,
-        kind: nextKind,
+        kind,
         presetId,
         ...origin,
         followPresetUpdates: Boolean(item.followPresetUpdates),
@@ -1451,80 +1716,26 @@ export class ProviderLibrary implements ProviderLibraryService {
         headers,
         held,
         vendorOrigins,
-        currency: typeof item.currency === 'string' ? item.currency : null,
-        budget: item.budget ? { ...item.budget } : null,
-        models,
-        removedModels: undefined,
+        currency: typeof item.currency === 'string' ? item.currency : (preset?.currency ?? null),
         balanceSpec: isLocal
           ? null
-          : ownBalanceSpec(
-              // yuyu: an address typed for the balance is for the relay that was here.
-              mayGoTo(keyOriginsOf(current.endpoints), endpoints, preset, vendorOrigins)
-                ? current.balanceSpec
-                : preset?.balance,
-              endpoints,
-              preset,
-            ),
-        balance: isLocal || connectionConfigChanged ? null : current.balance,
+          : cloneBalanceSpec(ownBalanceSpec(preset?.balance, endpoints, preset)),
+        balance: null,
+        budget: item.budget ? { ...item.budget } : null,
+        status: defaultStatus(),
+        models,
+        createdAt: now,
         updatedAt: now,
       }
-      this.entries.set(item.id, updated)
-      if (connectionConfigChanged) {
-        this.invalidateConnectionCache(item.id)
-      }
-      await this.persist()
-      this.notify()
-      return { status: 'updated' }
-    }
-
-    if (this.entries.size >= PROVIDER_MAX_COUNT) {
-      return {
-        status: 'skipped',
-        warning: `Skipped synced model provider "${item.id}": provider limit reached`,
-      }
-    }
-
-    const kind: ProviderKind =
-      isLocal && item.providerKind !== 'plugin'
-        ? 'local'
-        : item.providerKind === 'preset' ||
-            item.providerKind === 'custom' ||
-            item.providerKind === 'local' ||
-            item.providerKind === 'plugin'
-          ? item.providerKind
-          : preset
-            ? 'preset'
-            : 'custom'
-
-    const created: StoredProvider = {
-      id: item.id,
-      name: item.name.trim(),
-      icon,
-      kind,
-      presetId,
-      ...origin,
-      followPresetUpdates: Boolean(item.followPresetUpdates),
-      endpoints,
-      authKind,
-      headers,
-      held,
-      vendorOrigins,
-      currency: typeof item.currency === 'string' ? item.currency : (preset?.currency ?? null),
-      balanceSpec: isLocal
-        ? null
-        : cloneBalanceSpec(ownBalanceSpec(preset?.balance, endpoints, preset)),
-      balance: null,
-      budget: item.budget ? { ...item.budget } : null,
-      status: defaultStatus(),
-      models,
-      createdAt: now,
-      updatedAt: now,
-    }
-    this.entries.set(item.id, created)
-    this.bumpConfigGeneration(item.id)
-    await this.persist()
-    this.notify()
-    return { status: 'created' }
+      maskProviderSecretsInLogs(created)
+      await this.writeEntriesSnapshot(this.withEntry(item.id, created))
+      this.entries.set(item.id, created)
+      this.pendingRemovalNotify.delete(item.id)
+      this.bumpConfigGeneration(item.id)
+      return { status: 'created' }
+    })
+    if (result.status !== 'skipped') this.notify()
+    return result
   }
 
   /** yuyu: Sync stored a key that was given for the addresses the provider has here now. */
@@ -1539,9 +1750,23 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   /** 移除远端同步删除的模型服务商结构，并按安全规范清理对应孤儿密钥与广播刷新。 */
   async syncRemoveStructure(providerId: string): Promise<boolean> {
-    if (!this.entries.has(providerId)) return false
+    if (!this.entries.has(providerId) && !this.pendingRemovalNotify.has(providerId)) return false
     await this.remove(providerId)
     return true
+  }
+
+  // A test can probe several addresses with the same credentials. Only the stored preset
+  // can authorize another origin, never a preset selected by the caller for this test.
+  private canReuseTestCredentials(
+    stored: StoredProvider,
+    input: ProviderTestInput,
+    preset: ProviderPreset | null,
+  ): boolean {
+    const origins = keyOriginsOf(stored.endpoints)
+    const allowed = (targets: ProviderEndpoints) =>
+      mayGoTo(origins, targets, preset, stored.vendorOrigins)
+    if (input.endpoints && !allowed(input.endpoints)) return false
+    return !input.baseUrl || allowed({ chat: input.baseUrl })
   }
 
   async test(input: ProviderTestInput): Promise<ProviderTestResult> {
@@ -1551,35 +1776,48 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
     const startGeneration = existing ? this.getConfigGeneration(existing.id) : null
     const startBalanceSpec = existing ? cloneBalanceSpec(existing.balanceSpec) : null
-    const storedApiKey = existing ? this.usableKey(existing) : null
+    const presetId = existing ? existing.presetId : input.presetId
+    const preset = presetId ? this.findPreset(presetId) : null
+    const reusable =
+      existing && this.canReuseTestCredentials(existing, input, preset) ? existing : undefined
+    const storedApiKey = reusable ? this.usableKey(reusable) : null
     const endpoints = input.endpoints
-      ? { ...input.endpoints }
-      : existing
-        ? { ...existing.endpoints }
-        : {}
+      ? resolveEndpoints(input.endpoints, reusable?.endpoints)
+      : input.baseUrl
+        ? {}
+        : (existing?.endpoints ?? {})
+    const balanceSpec = resolveBalanceSpec(
+      input.balanceSpec,
+      existing ? reusable?.balanceSpec : preset?.balance,
+    )
     const isLocal = input.baseUrl ? isLoopbackUrl(input.baseUrl) : isLocalEndpoints(endpoints)
     const apiKey = input.apiKey !== undefined ? input.apiKey?.trim() || null : storedApiKey
     const authKind =
       input.authKind ?? existing?.authKind ?? (isLocal && !apiKey ? 'none' : 'bearer')
-    const headers = input.headers ? { ...input.headers } : existing ? { ...existing.headers } : {}
+    const headers = input.headers
+      ? resolveHeaders(input.headers, reusable?.headers ?? {})
+      : { ...reusable?.headers }
+    maskProviderSecretsInLogs({ headers, endpoints, baseUrl: input.baseUrl, balanceSpec })
     const overridesConnection = Boolean(
       existing &&
-      (input.baseUrl !== undefined ||
-        (input.endpoints !== undefined && !sameEndpoints(input.endpoints, existing.endpoints)) ||
+      (!reusable ||
+        input.baseUrl !== undefined ||
+        (input.endpoints !== undefined && !sameEndpoints(endpoints, existing.endpoints)) ||
         (input.authKind !== undefined && input.authKind !== existing.authKind) ||
-        (input.headers !== undefined && !sameHeaders(input.headers, existing.headers)) ||
+        (input.headers !== undefined && !sameHeaders(headers, existing.headers)) ||
         (input.apiKey !== undefined && apiKey !== storedApiKey)),
     )
     const overridesBalanceSpec = Boolean(
       existing &&
       input.balanceSpec !== undefined &&
-      !sameBalanceSpec(input.balanceSpec, existing.balanceSpec),
+      !sameBalanceSpec(balanceSpec, existing.balanceSpec),
     )
 
     if (apiKey) addLogSecret(apiKey)
     const result = await testProviderConnection({
       ...(input.baseUrl ? { baseUrl: input.baseUrl } : {}),
       endpoints,
+      balanceSpec,
       authKind,
       headers,
       apiKey,
@@ -1589,24 +1827,10 @@ export class ProviderLibrary implements ProviderLibraryService {
     })
 
     // Optionally read balance on a passing non-local connection test so Add dialog / Detail view show it immediately.
-    const preset = input.presetId
-      ? this.findPreset(input.presetId)
-      : existing?.presetId
-        ? this.findPreset(existing.presetId)
-        : null
     const balanceEndpoints: ProviderEndpoints =
       Object.keys(endpoints).length > 0
         ? endpoints
         : (result.detectedEndpoints ?? (input.baseUrl ? { chat: input.baseUrl } : {}))
-    const balanceSpec = ownBalanceSpec(
-      input.balanceSpec !== undefined
-        ? input.balanceSpec
-        : existing
-          ? existing.balanceSpec
-          : preset?.balance,
-      balanceEndpoints,
-      preset,
-    )
     const hasNonGeminiEndpoint = Boolean(
       endpoints.anthropic || endpoints.chat || endpoints.responses || input.baseUrl,
     )
@@ -1630,6 +1854,12 @@ export class ProviderLibrary implements ProviderLibraryService {
       (result.outcome === 'ok' || result.outcome === 'no_models_endpoint') &&
       !result.isLocal &&
       (balanceSpec || shouldAutoDetectBalance) &&
+      mayReadBalance(
+        balanceSpec,
+        reusable?.endpoints ?? balanceEndpoints,
+        preset,
+        reusable?.vendorOrigins,
+      ) &&
       (apiKey || authKind === 'none')
     ) {
       try {
@@ -1747,17 +1977,17 @@ export class ProviderLibrary implements ProviderLibraryService {
         this.notify()
       }
     }
-    return result
+    return clientTestResult(result)
   }
 
   async refreshBalance(providerId: string): Promise<ProviderBalance | null> {
     const current = this.entries.get(providerId)
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
-    const view = this.toPublicView(current)
+    const view = this.toHostView(current)
     const preset = current.presetId ? this.findPreset(current.presetId) : null
     if (view.isLocal || !view.balanceSpec) return null
-    // yuyu: what 0.2.0 stored may still name the vendor's address beside a relay's.
-    if (!ownBalanceSpec(view.balanceSpec, view.endpoints, preset)) return null
+    if (!mayReadBalance(view.balanceSpec, view.endpoints, preset, current.vendorOrigins))
+      return null
 
     const generation = this.getConfigGeneration(providerId)
     const balanceSpecSnapshot = cloneBalanceSpec(current.balanceSpec)
@@ -1808,6 +2038,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const apiKey = this.getSecretKey(providerId)
     const probe = await fetchProviderModels({
       endpoints: { ...current.endpoints },
+      balanceSpec: current.balanceSpec,
       authKind: current.authKind,
       headers: { ...current.headers },
       apiKey,
@@ -2009,6 +2240,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const probe = await fetchProviderModels({
       endpoints: endpointsSnapshot,
+      balanceSpec: snapshot.balanceSpec,
       authKind,
       headers,
       apiKey,
@@ -2108,19 +2340,48 @@ export class ProviderLibrary implements ProviderLibraryService {
     for (const listener of this.listeners) listener()
   }
 
-  private async persist(): Promise<void> {
-    if (this.fileProblem) return
+  private runSerializedWrite<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.writeQueue.then(task)
+    this.writeQueue = next.then(
+      () => {},
+      () => {},
+    )
+    return next
+  }
+
+  private withEntry(providerId: string, entry: StoredProvider): StoredProvider[] {
+    const providers: StoredProvider[] = []
+    let replaced = false
+    for (const [id, existing] of this.entries) {
+      if (id === providerId) {
+        providers.push(cloneProvider(entry))
+        replaced = true
+      } else {
+        providers.push(cloneProvider(existing))
+      }
+    }
+    if (!replaced) {
+      providers.push(cloneProvider(entry))
+    }
+    return providers
+  }
+
+  private async writeEntriesSnapshot(providers: StoredProvider[]): Promise<void> {
     const snapshot: StoredProvidersFile = {
       version: STORE_VERSION,
-      providers: [...this.entries.values()].map(cloneProvider),
+      providers,
     }
-    const next = this.writeQueue.then(async () => {
-      this.landed = false
-      await writeAtomicJson(this.providersFile, stamped(this.providersFile, snapshot))
-      this.landed = true
+    if (this.fileProblem) throw new Error(`providers.json: ${this.fileProblem}`)
+    this.landed = false
+    await writeAtomicJson(this.providersFile, stamped(this.providersFile, snapshot))
+    this.landed = true
+  }
+
+  private async persist(): Promise<void> {
+    if (this.fileProblem) return
+    await this.runSerializedWrite(async () => {
+      await this.writeEntriesSnapshot([...this.entries.values()].map(cloneProvider))
     })
-    this.writeQueue = next.catch(() => {})
-    await next
   }
 
   async flush(): Promise<void> {

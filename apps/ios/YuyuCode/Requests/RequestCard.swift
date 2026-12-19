@@ -515,7 +515,7 @@ struct LastAgentMessageBlock: View {
 
   private var formatted: AttributedString {
     let cleaned =
-      text
+      MarkdownHtmlComments.strip(text)
       .split(separator: "\n", omittingEmptySubsequences: false)
       .map { line in line.replacing(/^[#>\s]+(?=\S)/, with: "") }
       .joined(separator: "\n")

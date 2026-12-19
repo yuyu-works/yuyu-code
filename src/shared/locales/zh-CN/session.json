@@ -3137,7 +3137,7 @@
       "cardLabel": "SSH 访问申请",
       "title": "{{agent}} 请求 SSH 访问",
       "subtitle_other": "{{host}} 上的 {{count}} 台服务器",
-      "prodNotice": "包含生产环境服务器。所有生产命令仍需逐条弹窗审批（即使处于 Full Access 模式）。",
+      "prodNotice": "包含生产环境服务器。即使在完全访问模式下，每条生产命令也都需要你确认。",
       "durationLabel": "授权时长",
       "deny": "拒绝",
       "allowReadOnly": "仅允许只读",

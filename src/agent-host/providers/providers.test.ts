@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { LEFT_OUT } from '@shared/left-out-values'
 import { redactLogText } from '@shared/log/process-log'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import type { ProviderEndpoints, ProviderPresetManifest } from '@shared/providers'
@@ -14,6 +15,7 @@ import {
   parseProviderManifest,
   verifyProviderManifest,
 } from './manifest'
+import { createHostProviderLibraryPort } from './port'
 import { deriveProtocolEndpointsFromBaseUrl, fetchProviderModels } from './probe'
 import {
   validateProviderCreate,
@@ -196,6 +198,420 @@ describe('provider preset manifest signing and merging', () => {
   })
 })
 
+describe('provider URL credentials', () => {
+  const endpoint = 'https://alice:fake-pass@relay.example/v1?region=west&key=fake-key'
+  const balance = 'https://bob:fake-password@billing.example/usage?key=billing-key&region=east'
+  const visible = {
+    endpoints: { chat: 'https://relay.example/v1?region=west' },
+    balanceSpec: { reader: 'deepseek', url: 'https://billing.example/usage?region=east' },
+  }
+
+  async function setup(echo = false) {
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async () =>
+        echo
+          ? new Response('Rejected ' + endpoint, { status: 401 })
+          : Response.json({ data: [{ id: 'example' }] }),
+    })
+    await library.load()
+    const provider = await library.create({
+      name: 'Relay',
+      endpoints: { chat: endpoint },
+      balanceSpec: { reader: 'deepseek', url: balance },
+    })
+    return { library, provider }
+  }
+
+  it('masks credentials in provider names for clients, host messages and sync', async () => {
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+    })
+    await library.load()
+    const apiKey = 'opaque-key'
+    const headers = { Authorization: 'Bearer opaque-token', 'X-Team': 'blue', Accept: 'text/plain' }
+    const created = await library.create({
+      name: 'Relay opaque-key opaque-token blue alice fake-pass fake-key billing-key text/plain',
+      apiKey,
+      headers,
+      endpoints: { chat: endpoint },
+      balanceSpec: { reader: 'deepseek', url: balance },
+    })
+    const { id } = created
+    for (const view of [
+      created,
+      library.get(id),
+      ...library.list(),
+      library.getForHost(id),
+      ...(await library.listForSync()),
+    ]) {
+      expect(view?.name).toBe('Relay •••• •••• •••• •••• •••• •••• •••• text/plain')
+    }
+    expect(id).not.toMatch(/opaque|blue|fake|billing/)
+    expect(library.getForHost(id)).toMatchObject({ headers, endpoints: { chat: endpoint } })
+    expect(library.getSecretKey(id)).toBe(apiKey)
+
+    await library.update(id, { endpoints: { chat: 'https://other.example' } }, 'device')
+    const renamed = await library.update(id, { name: 'Moved opaque-key opaque-token blue' })
+    expect(renamed.key.held).toBe(true)
+    expect(renamed.name).toBe('Moved •••• •••• ••••')
+    await library.setKey(id, 'new-key')
+    expect(library.get(id)?.name).toBe(renamed.name)
+  })
+
+  it('hides userinfo and query keys in provider, protocol and test views', async () => {
+    const { library, provider } = await setup()
+    const tested = await library.test({ providerId: provider.id })
+    expect.soft(provider).toMatchObject(visible)
+    expect.soft(tested.protocols?.chat?.url).toBe(visible.endpoints.chat)
+    for (const view of [library.get(provider.id), ...library.list()]) {
+      expect.soft(view).toMatchObject(visible)
+      expect.soft(view?.status.protocols?.chat?.url).toBe(visible.endpoints.chat)
+    }
+    expect(library.getForHost(provider.id)?.status.protocols?.chat?.url).toBe(endpoint)
+  })
+
+  it('keeps stored URLs on a masked save without moving secrets or overriding replacements', async () => {
+    const { library, provider } = await setup()
+    const saved = await library.update(provider.id, visible)
+    expect(saved).toMatchObject(visible)
+    expect.soft(library.getForHost(provider.id)).toMatchObject({
+      endpoints: { chat: endpoint },
+      balanceSpec: { url: balance },
+    })
+    const changed = {
+      endpoints: { chat: 'https://relay.example:8443/v1' },
+      balanceSpec: { reader: 'deepseek', url: 'https://billing.example/usage?key=new-key' },
+    }
+    await library.update(provider.id, changed)
+    expect(library.getForHost(provider.id)).toMatchObject(changed)
+  })
+
+  it('strips credentials from detected endpoints and protocol URLs', async () => {
+    const { library } = await setup()
+    const result = await library.test({ baseUrl: endpoint })
+    expect(Object.keys(result.detectedEndpoints ?? {})).not.toHaveLength(0)
+    expect(JSON.stringify(result)).not.toMatch(/alice|fake-pass|fake-key/)
+  })
+
+  it('redacts URLs echoed by an upstream error', async () => {
+    const { library, provider } = await setup(true)
+    const result = await library.test({ providerId: provider.id })
+    expect(result.outcome).toBe('auth_error')
+    for (const error of [result.message, library.get(provider.id)?.status.error]) {
+      expect(error).not.toMatch(/alice|fake-pass|fake-key/)
+    }
+  })
+
+  it('removes additional query credentials and fragments without losing them on save', async () => {
+    const { library, provider } = await setup()
+    const chat =
+      'https://relay.example/v1?region=west&api-key=a&x-api-key=b&subscription-key=c&sig=d&Signature=e&code=f&client-token=g#key=h'
+    const saved = await library.update(provider.id, { endpoints: { chat } })
+    expect(saved.endpoints).toEqual(visible.endpoints)
+    await library.update(provider.id, { endpoints: saved.endpoints })
+    expect(library.getForHost(provider.id)?.endpoints.chat).toBe(chat)
+  })
+
+  it('redacts escaped and path-only credential echoes from probes, balances and logs', async () => {
+    const modelKey = 'fixture-model-credential'
+    const balanceKey = 'fixture-balance-credential'
+    const password = 'fixture-password'
+    const chat =
+      'https://fixture-user:' + password + '@relay.example/v1?region=west&key=' + modelKey
+    const url = 'https://relay.example/b?sig=' + balanceKey
+    const message = [
+      chat.replaceAll('/', '\\/').replace('&', '\\u0026'),
+      'GET /v1/models?key=' + modelKey,
+      'GET /b?sig=' + balanceKey,
+      'failure ' + password,
+    ].join(' ')
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        if (String(input) === url) throw new Error(message)
+        return new Response(message, { status: 401 })
+      },
+    })
+    await library.load()
+    const { id } = await library.create({
+      name: 'Relay',
+      endpoints: { chat },
+      authKind: 'none',
+      balanceSpec: { reader: 'custom', url, jsonPath: 'x' },
+    })
+    const log = redactLogText(message)
+    const result = await library.test({ providerId: id })
+    const balanceError = (await library.refreshBalance(id))?.error
+    for (const error of [result.message, balanceError, log]) {
+      expect(error).toContain('failure')
+      for (const secret of [modelKey, balanceKey, password, 'fixture-user']) {
+        expect.soft(error).not.toContain(secret)
+      }
+    }
+  })
+
+  it('masks both encoded and decoded URL secrets in probe errors', async () => {
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async () => new Response('GET /path?key=opaque%2Fvalue opaque/value', { status: 401 }),
+    })
+    await library.load()
+    const result = await library.test({ baseUrl: 'https://relay.example?key=opaque%2Fvalue' })
+    expect(result.message).toContain('GET')
+    expect(result.message).not.toContain('opaque')
+  })
+
+  it('redacts credentials from cached errors after the endpoint changes', async () => {
+    const userDataPath = await makeTempDir()
+    const deps = { userDataPath, saveSecretKey: async () => {} }
+    const library = new ProviderLibrary(deps)
+    await library.load()
+    const { id } = await library.create({ name: 'Relay', endpoints: visible.endpoints })
+    const file = path.join(userDataPath, 'state', 'providers.json')
+    const data = JSON.parse(await readFile(file, 'utf8'))
+    const error = 'GET /models?key=old-query-credential'
+    data.providers[0].status = {
+      state: 'error',
+      error,
+      protocols: {
+        chat: {
+          status: 'error',
+          error,
+          url: 'https://relay.example?key=old-query-credential',
+        },
+      },
+    }
+    await writeFile(file, JSON.stringify(data))
+    const reloaded = new ProviderLibrary(deps)
+    await reloaded.load()
+    const status = reloaded.get(id)?.status
+    expect(status?.error).toContain('GET')
+    expect(JSON.stringify(status)).not.toContain('old-query-credential')
+  })
+})
+
+describe('provider test credentials', () => {
+  const home = 'https://relay.example'
+  const foreign = 'https://other.example'
+  const masked = { 'X-Api-Key': LEFT_OUT }
+
+  async function setup(presetId?: string) {
+    const requests: { url: string; auth: string | null; custom: string | null }[] = []
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      bundledManifest: {
+        ...SAMPLE_MANIFEST,
+        presets: [
+          { ...SAMPLE_MANIFEST.presets[0]!, endpoints: { chat: home, responses: foreign } },
+        ],
+      },
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const headers = new Headers(init?.headers)
+        requests.push({
+          url: String(input),
+          auth: headers.get('Authorization'),
+          custom: headers.get('X-Api-Key'),
+        })
+        return Response.json({ data: [{ id: 'example' }], x: 5 })
+      },
+    })
+    await library.load()
+    const { id } = await library.create({
+      name: 'Relay',
+      presetId,
+      endpoints: { chat: home },
+      apiKey: 'stored-key',
+      headers: { 'X-Api-Key': 'stored-header' },
+    })
+    return { library, providerId: id, requests }
+  }
+
+  it.each([undefined, masked])(
+    'holds credentials after a device changes origin with headers %j',
+    async (headers) => {
+      const { library, providerId, requests } = await setup()
+      const moved = await library.update(
+        providerId,
+        { endpoints: { chat: foreign }, headers },
+        'device',
+      )
+      await library.test({ providerId })
+      expect(requests.length).toBeGreaterThan(0)
+      for (const request of requests) {
+        expect(request.auth).toBeNull()
+        expect(request.custom).toBeNull()
+      }
+      expect(moved.key).toMatchObject({ set: false, held: true, headersHeld: true })
+      expect(library.getSecretKey(providerId)).toBeNull()
+      await library.setKey(providerId, 'replacement-key')
+      requests.length = 0
+      await library.test({ providerId })
+      expect(requests[0]).toMatchObject({ auth: 'Bearer replacement-key', custom: null })
+    },
+  )
+
+  it('keeps the original origins across device edits and restores the headers only there', async () => {
+    const { library, providerId } = await setup()
+    await library.update(providerId, { headers: { ...masked, Accept: 'application/json' } })
+    for (const chat of [foreign, home + ':8443']) {
+      const moved = await library.update(providerId, { endpoints: { chat } }, 'device')
+      expect(moved.key.held).toBe(true)
+      expect(library.getForHost(providerId)?.headers).toEqual({ Accept: 'application/json' })
+    }
+    await library.update(providerId, { endpoints: { chat: home + '/v2' } }, 'device')
+    expect(library.getSecretKey(providerId)).toBe('stored-key')
+    expect(library.getForHost(providerId)?.headers['X-Api-Key']).toBe('stored-header')
+  })
+
+  it('holds a key when a device moves the provider during its save', async () => {
+    const saving = Promise.withResolvers<void>()
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: () => saving.promise,
+    })
+    await library.load()
+    const { id } = await library.create({ name: 'Relay', endpoints: { chat: home } })
+    const pending = library.setKey(id, 'key-for-home')
+    await library.update(id, { endpoints: { chat: foreign } }, 'device')
+    saving.resolve()
+    expect((await pending).key.held).toBe(true)
+    expect(library.getSecretKey(id)).toBeNull()
+    await library.update(id, { endpoints: { chat: home } }, 'device')
+    expect(library.getSecretKey(id)).toBe('key-for-home')
+  })
+
+  it.each(['desktop', 'device'] as const)('allows an authorized %s move', async (source) => {
+    const { library, providerId, requests } = await setup(
+      source === 'device' ? 'deepseek' : undefined,
+    )
+    await library.update(providerId, { endpoints: { chat: foreign }, headers: masked }, source)
+    await library.test({ providerId })
+    expect(requests[0]).toMatchObject({ auth: 'Bearer stored-key', custom: 'stored-header' })
+  })
+
+  it.each(['desktop', 'device'] as const)(
+    'skips a foreign balance saved by a %s on test and refresh',
+    async (source) => {
+      const { library, providerId, requests } = await setup()
+      const balanceSpec = { reader: 'custom', url: foreign + '/b', jsonPath: 'x' }
+      await library.update(providerId, { balanceSpec }, source)
+      await library.test({ providerId })
+      await library.refreshBalance(providerId)
+      expect(requests.length).toBeGreaterThan(0)
+      expect(requests.every((r) => new URL(r.url).origin === home)).toBe(true)
+      expect(requests[0]).toMatchObject({ auth: 'Bearer stored-key', custom: 'stored-header' })
+    },
+  )
+
+  it('does not grant a caller-selected preset authority over probes or balances', async () => {
+    const { library, providerId, requests } = await setup()
+    const presetId = 'deepseek'
+    await library.test({ providerId, presetId, endpoints: { chat: foreign } })
+    expect(requests[0]).toMatchObject({ auth: null, custom: null })
+    requests.length = 0
+    const balanceSpec = { reader: 'custom', url: foreign + '/b', jsonPath: 'x' }
+    await library.test({ providerId, presetId, balanceSpec })
+    expect(requests[0]).toMatchObject({ auth: 'Bearer stored-key', custom: 'stored-header' })
+    expect(requests.every((r) => new URL(r.url).origin === home)).toBe(true)
+    expect(library.get(providerId)?.status.state).toBe('connected')
+  })
+
+  it('uses a stored preset for trusted balance origins', async () => {
+    const { library, providerId, requests } = await setup('deepseek')
+    const balanceSpec = { reader: 'custom', url: foreign + '/b', jsonPath: 'x' }
+    await library.update(providerId, { balanceSpec }, 'device')
+    expect((await library.refreshBalance(providerId))?.total).toBe(5)
+    expect(requests[0]).toMatchObject({
+      url: balanceSpec.url,
+      auth: 'Bearer stored-key',
+      custom: 'stored-header',
+    })
+  })
+
+  it('restores same-origin URL credentials before comparing and testing a saved form', async () => {
+    const { library, providerId, requests } = await setup()
+    const chat = home + '/v1?key=fake-model-key'
+    const url = home + '/billing?key=fake-billing-key'
+    const { endpoints, balanceSpec } = await library.update(providerId, {
+      endpoints: { chat },
+      balanceSpec: { reader: 'custom', url, jsonPath: 'x' },
+    })
+    await library.test({ providerId, endpoints, balanceSpec, headers: masked })
+    expect(requests.some((r) => r.url.includes('fake-model-key'))).toBe(true)
+    expect(requests.some((r) => r.url === url)).toBe(true)
+    expect(library.get(providerId)?.status.state).toBe('connected')
+    expect(library.get(providerId)?.balance?.total).toBe(5)
+  })
+
+  it.each([
+    { endpoints: { chat: foreign } },
+    { baseUrl: foreign },
+    { endpoints: { chat: home, responses: foreign } },
+    { endpoints: { chat: 'http://relay.example' } },
+    { endpoints: { chat: 'https://relay.example:8443' } },
+  ])('withholds stored credentials for an untrusted destination %j', async (overrides) => {
+    const { library, providerId, requests } = await setup()
+    await library.test({ providerId, ...overrides })
+    expect(requests.length).toBeGreaterThan(0)
+    for (const request of requests) {
+      expect(request.auth).toBeNull()
+      expect(request.custom).toBeNull()
+    }
+  })
+
+  it('rejects a masked header for a different origin before sending requests', async () => {
+    const { library, providerId, requests } = await setup()
+    await expect(
+      library.test({ providerId, endpoints: { chat: foreign }, headers: masked }),
+    ).rejects.toThrow(/masked header/)
+    expect(requests).toEqual([])
+  })
+
+  it('does not send stored credentials to a supplied balance URL', async () => {
+    const { library, providerId, requests } = await setup()
+    await library.test({
+      providerId,
+      balanceSpec: { reader: 'deepseek', url: foreign + '/balance' },
+    })
+    expect(requests.length).toBeGreaterThan(0)
+    for (const request of requests.filter((r) => r.url.startsWith(foreign))) {
+      expect(request.auth).toBeNull()
+      expect(request.custom).toBeNull()
+    }
+  })
+
+  it('keeps stored credentials on the saved origin and accepts explicit replacements elsewhere', async () => {
+    const { library, providerId, requests } = await setup()
+    for (const overrides of [{}, { endpoints: { chat: home + '/v2' }, headers: masked }]) {
+      await library.test({ providerId, ...overrides })
+      expect(requests.length).toBeGreaterThan(0)
+      for (const request of requests) {
+        expect(request.auth).toBe('Bearer stored-key')
+        expect(request.custom).toBe('stored-header')
+      }
+      requests.length = 0
+    }
+    await library.test({
+      providerId,
+      endpoints: { chat: foreign },
+      apiKey: 'new-key',
+      headers: { 'X-Api-Key': 'new-header' },
+    })
+    expect(requests.length).toBeGreaterThan(0)
+    for (const request of requests) {
+      expect(new URL(request.url).origin).toBe(foreign)
+      expect(request.auth).toBe('Bearer new-key')
+      expect(request.custom).toBe('new-header')
+    }
+  })
+})
+
 describe('ProviderLibrary security, persistence, local gateways, and sync', () => {
   describe("the key of a user's own relay", () => {
     const relay = { chat: 'https://relay.example/v1' }
@@ -356,7 +772,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
       await library.refreshBalance(custom.id)
       expect(new Set(asked)).toEqual(new Set(['relay.example']))
 
-      // An address the user typed is asked, and so is the vendor's over its own addresses.
+      // A typed address alone cannot authorize another origin to receive stored credentials.
       const url = 'https://billing.example/balance'
       const typed = await library.create({
         ...preset,
@@ -364,7 +780,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
         balanceSpec: { reader: 'deepseek', url },
       })
       await library.refreshBalance(typed.id)
-      expect(asked.at(-1)).toBe('billing.example')
+      expect(asked).not.toContain('billing.example')
       const vendor = await library.create({ ...preset, endpoints: official })
       await library.refreshBalance(vendor.id)
       expect(asked.at(-1)).toBe('api.deepseek.com')
@@ -490,6 +906,206 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     })
   })
 
+  it('keeps short ordinary header values readable in errors and short credentials private', async () => {
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async () => new Response('Yuyu HTTP 401 rejected tiny abc shortkey', { status: 401 }),
+    })
+    await library.load()
+    const headers = {
+      'X-Channel': '1',
+      'X-Title': 'Yuyu',
+      'X-Api-Key': 'tiny',
+      'X-AuthToken': 'abc',
+      'X-Other': 'shortkey',
+    }
+    const provider = await library.create({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example' },
+      headers,
+    })
+    expect(Object.values(provider.headers)).toEqual(Object.values(headers).map(() => LEFT_OUT))
+    const { message } = await library.test({ providerId: provider.id })
+    expect(message).toContain('Yuyu HTTP 401')
+    expect(message).not.toMatch(/tiny|abc|shortkey/)
+  })
+
+  it('masks keys embedded in an otherwise public header', async () => {
+    const token = 'sk-proj-1234567890abcdefghijklmnop'
+    const embedded = 'gsk_fakecredential'
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async () => new Response('Denied ' + embedded, { status: 401 }),
+    })
+    await library.load()
+    const { id, headers } = await library.create({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example' },
+      headers: { 'User-Agent': 'app/1.0 ' + token, Accept: 'text/plain; token=' + embedded },
+    })
+    expect(headers).toEqual({ 'User-Agent': LEFT_OUT, Accept: LEFT_OUT })
+    expect((await library.test({ providerId: id })).message).not.toContain(embedded)
+    expect(redactLogText('Denied ' + embedded)).not.toContain(embedded)
+  })
+
+  it('keeps provider headers private by default in replies, logs and errors', async () => {
+    const names = [
+      'X-AuthToken',
+      'X-AccessToken',
+      'X-ApiToken',
+      'X-ApiSecret',
+      'X-SecretKey',
+      'XApiKey',
+      'Ocp-Apim-Subscription-Key',
+      'X-Key',
+      'X-App-Key',
+      'Authentication',
+      'X-Vercel-Protection-Bypass',
+      'X-Team',
+    ]
+    const privateHeaders = {
+      ...Object.fromEntries(names.map((name) => [name, 'opaque-' + name])),
+      'User-Agent': 'gsk_fakecredential',
+      'content-type': 'xai-fakecredential',
+      'Anthropic-Beta': 'hf_fakecredential',
+      'OpenAI-Beta': '01234567-89ab-cdef-0123-456789abcdef',
+      'anthropic-version': 'Bearer fake-credential',
+    }
+    const secrets = Object.values(privateHeaders)
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async () => new Response(secrets.join(' '), { status: 401 }),
+    })
+    await library.load()
+    const headers = { ...privateHeaders, aCcEpT: 'application/json' }
+    const { id } = await library.create({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example' },
+      headers,
+    })
+    const result = await library.test({ providerId: id })
+    expect(result.outcome).toBe('auth_error')
+    expect(library.getForHost(id)?.headers).toEqual(headers)
+    const view = library.get(id)!
+    expect(view.headers.aCcEpT).toBe('application/json')
+    const log = redactLogText(secrets.join(' '))
+    for (const [name, value] of Object.entries(privateHeaders)) {
+      expect(view.headers[name]).toBe(LEFT_OUT)
+      expect(JSON.stringify([view, result, log])).not.toContain(value)
+    }
+  })
+
+  it('rejects a masked header on create before saving credentials', async () => {
+    const saved: string[] = []
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async (id) => {
+        saved.push(id)
+      },
+    })
+    await library.load()
+    await expect(
+      library.create({
+        name: 'Relay',
+        endpoints: { chat: 'https://relay.example' },
+        apiKey: 'fake-key',
+        headers: { Accept: LEFT_OUT },
+      }),
+    ).rejects.toThrow(/masked header/)
+    expect(saved).toEqual([])
+    expect(library.list()).toEqual([])
+  })
+
+  it('keeps credentials in saved headers on the host across edits', async () => {
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+    })
+    await library.load()
+    const port = createHostProviderLibraryPort(library)
+    const headers = {
+      Authorization: 'opaque-authorization',
+      'x-API-key': 'opaque-header-key',
+      'X-Extra': 'Bearer fake-extra-token',
+      'User-Agent': 'test-client',
+    }
+    const created = await port.importProvider({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example.test' },
+      headers,
+    })
+    const updated = await library.update(created.id, {
+      headers: { ...created.headers, 'User-Agent': 'edited-client' },
+    })
+    for (const view of [created, updated, library.get(created.id), ...library.list()]) {
+      expect(view?.headers['User-Agent']).toBe(view === created ? 'test-client' : 'edited-client')
+      for (const secret of [headers.Authorization, headers['x-API-key'], headers['X-Extra']]) {
+        expect(JSON.stringify(view)).not.toContain(secret)
+      }
+    }
+    const expected = { ...headers, 'User-Agent': 'edited-client' }
+    expect((await port.getProvider(created.id))?.headers).toEqual(expected)
+    expect(port.getProviderSync?.(created.id)?.headers).toEqual(expected)
+    await library.update(created.id, { headers: { Authorization: 'replacement-credential' } })
+    expect((await port.getProvider(created.id))?.headers).toEqual({
+      Authorization: 'replacement-credential',
+    })
+  })
+
+  it('masks credentials from headers in logs and provider errors', async () => {
+    const secret = 'opaque-custom-credential'
+    const sent: (string | null)[] = []
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (_url, init) => {
+        const authorization = new Headers(init?.headers).get('Authorization')
+        sent.push(authorization)
+        return new Response(`Rejected ${authorization}`, { status: 401 })
+      },
+    })
+    await library.load()
+    const { id, headers } = await library.create({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example.test' },
+      authKind: 'none',
+      headers: { Authorization: secret },
+      balanceSpec: { reader: 'deepseek', url: 'https://relay.example.test/balance' },
+    })
+    expect.soft(redactLogText(`Rejected ${secret}`)).not.toContain(secret)
+    const result = await library.test({ providerId: id, headers })
+    expect(result.outcome).toBe('auth_error')
+    expect(sent).toContain(secret)
+    expect.soft(JSON.stringify(result)).not.toContain(secret)
+    expect.soft(JSON.stringify(library.get(id)?.status)).not.toContain(secret)
+    const provider = await createHostProviderLibraryPort(library).getProvider(id)
+    const balance = await readProviderBalance(provider!, null, async () => {
+      throw new Error(`Rejected ${secret}`)
+    })
+    expect(balance?.error).toContain('Rejected')
+    expect(balance?.error).not.toContain(secret)
+  })
+
+  it('masks repeated short header credentials without expanding the error', async () => {
+    const balance = await readProviderBalance(
+      {
+        isLocal: false,
+        currency: null,
+        authKind: 'none',
+        headers: { Authorization: 'e', 'X-Api-Key': 'e', 'X-Token': 'e' },
+        balanceSpec: { reader: 'deepseek', url: 'https://relay.example.test/balance' },
+      },
+      null,
+      async () => {
+        throw new Error('Invalid: e')
+      },
+    )
+    expect(balance?.error).toBe('Invalid: *')
+  })
+
   it('never writes secrets to providers.json or returns them in client payloads or errors', async () => {
     const dir = await makeTempDir()
     const secret = 'sk-live-very-secret-provider-key-7f3a'
@@ -542,6 +1158,320 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     expect(persistedKeys.has(created.id)).toBe(false)
     const afterRemove = await readFile(path.join(dir, 'state', 'providers.json'), 'utf8')
     expect(JSON.parse(afterRemove).providers).toEqual([])
+  })
+
+  it('retains state on remove() write failure and completes persistence on retry (#7005)', async () => {
+    const dir = await makeTempDir()
+    const secret = 'sk-remove-retry-secret-9e4b'
+    const persistedKeys = new Map<string, string>()
+    let failSecretDelete = false
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async (id, key) => {
+        if (key === null) {
+          if (failSecretDelete) throw new Error('keychain unavailable')
+          persistedKeys.delete(id)
+        } else {
+          persistedKeys.set(id, key)
+        }
+      },
+    })
+    await library.load()
+
+    const created = await library.create({
+      name: 'Retry Provider',
+      endpoints: { chat: 'https://api.example.com/v1' },
+      apiKey: secret,
+    })
+    const providersFile = path.join(dir, 'state', 'providers.json')
+    const originalJson = await readFile(providersFile, 'utf8')
+
+    let changeEvents = 0
+    library.onChange(() => {
+      changeEvents++
+    })
+
+    // 1. Disk write fails on first remove(): entry and secret stay intact; retry persists cleanly.
+    await rm(providersFile)
+    await mkdir(providersFile)
+    try {
+      await expect(library.remove(created.id)).rejects.toThrow()
+      expect(library.list().map((p) => p.id)).toEqual([created.id])
+      expect(library.getSecretKey(created.id)).toBe(secret)
+      expect(persistedKeys.get(created.id)).toBe(secret)
+      expect(changeEvents).toBe(0)
+    } finally {
+      await rm(providersFile, { recursive: true, force: true })
+      await writeFile(providersFile, originalJson, 'utf8')
+    }
+
+    await library.remove(created.id)
+    expect(library.list()).toEqual([])
+    expect(library.getSecretKey(created.id)).toBeNull()
+    expect(persistedKeys.has(created.id)).toBe(false)
+    expect(changeEvents).toBe(1)
+    expect(JSON.parse(await readFile(providersFile, 'utf8')).providers).toEqual([])
+
+    const restarted = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+    })
+    await restarted.load()
+    expect(restarted.list()).toEqual([])
+
+    // 2. Disk write succeeds but secret deletion fails: retry clears secret and notifies once.
+    const secondSecret = 'sk-remove-secret-fail-1a2c'
+    const second = await library.create({
+      name: 'Keychain Retry Provider',
+      endpoints: { chat: 'https://api2.example.com/v1' },
+      apiKey: secondSecret,
+    })
+    changeEvents = 0
+    failSecretDelete = true
+    await expect(library.remove(second.id)).rejects.toThrow(/keychain unavailable/)
+    expect(library.list()).toEqual([])
+    expect(library.getSecretKey(second.id)).toBe(secondSecret)
+    expect(persistedKeys.get(second.id)).toBe(secondSecret)
+    expect(redactLogText(`leak ${secondSecret}`)).not.toContain(secondSecret)
+    expect(changeEvents).toBe(0)
+    expect(JSON.parse(await readFile(providersFile, 'utf8')).providers).toEqual([])
+
+    failSecretDelete = false
+    await library.remove(second.id)
+    expect(library.getSecretKey(second.id)).toBeNull()
+    expect(persistedKeys.has(second.id)).toBe(false)
+    expect(changeEvents).toBe(1)
+  })
+
+  it('retains state on persist or secret-store failure in update(), setKey(), clearKey(), and syncUpsertStructure() (#7123)', async () => {
+    const dir = await makeTempDir()
+    const oldSecret = 'sk-provider-persist-old-7a1b'
+    const newSecret = 'sk-provider-persist-new-8c2d'
+    const localSecret = 'sk-local-proxy-secret-3e4f'
+    const persistedKeys = new Map<string, string>()
+    let failSecretSave = false
+    let failSecretDelete = false
+    let nowMs = 1_000_000
+
+    const fakeFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          is_available: true,
+          balance_infos: [{ currency: 'USD', total_balance: '12.50' }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      now: () => nowMs,
+      fetch: fakeFetch,
+      saveSecretKey: async (id, key) => {
+        if (key === null) {
+          if (failSecretDelete) throw new Error('keychain unavailable')
+          persistedKeys.delete(id)
+        } else {
+          if (failSecretSave) throw new Error('keychain unavailable')
+          persistedKeys.set(id, key)
+        }
+      },
+    })
+    await library.load()
+
+    const remote = await library.create({
+      name: 'Primary',
+      endpoints: { chat: 'https://api.example.com/v1' },
+      apiKey: oldSecret,
+      balanceSpec: { reader: 'deepseek', url: 'https://api.example.com/user/balance' },
+    })
+    await library.refreshBalance(remote.id)
+    const remoteBefore = library.get(remote.id)!
+    expect(remoteBefore.balance?.total).toBe(12.5)
+
+    const local = await library.create({
+      name: 'Local Proxy',
+      endpoints: { chat: 'http://127.0.0.1:4100/v1' },
+    })
+    expect(local.authKind).toBe('none')
+
+    const providersFile = path.join(dir, 'state', 'providers.json')
+    const originalJson = await readFile(providersFile, 'utf8')
+
+    let changeEvents = 0
+    library.onChange(() => {
+      changeEvents++
+    })
+
+    const makeSyncedItem = (overrides: {
+      id: string
+      name: string
+      endpoints: { chat: string }
+      authKind: 'bearer' | 'x-api-key'
+      headers?: Record<string, string>
+    }) => ({
+      kind: 'model_provider' as const,
+      id: overrides.id,
+      name: overrides.name,
+      icon: 'custom',
+      providerKind: 'custom' as const,
+      presetId: null,
+      followPresetUpdates: false,
+      endpoints: overrides.endpoints,
+      authKind: overrides.authKind,
+      headers: overrides.headers ?? {},
+      currency: null,
+      budget: null,
+      models: [],
+      needsCredentials: true,
+    })
+
+    // 1. Disk write failures leave entries, secrets, and log redaction unchanged across all 4 methods.
+    nowMs = 2_000_000
+    await rm(providersFile)
+    await mkdir(providersFile)
+    try {
+      await expect(
+        library.update(remote.id, {
+          name: 'Renamed',
+          endpoints: { chat: 'https://api2.example.com/v1' },
+          authKind: 'x-api-key',
+        }),
+      ).rejects.toThrow()
+      expect(library.get(remote.id)).toEqual(remoteBefore)
+      expect(changeEvents).toBe(0)
+
+      await expect(
+        library.syncUpsertStructure(
+          makeSyncedItem({
+            id: remote.id,
+            name: 'Synced Name',
+            endpoints: { chat: 'https://synced.example.com/v1' },
+            authKind: 'x-api-key',
+            headers: { 'X-Team': 'ops' },
+          }),
+        ),
+      ).rejects.toThrow()
+      expect(library.get(remote.id)).toEqual(remoteBefore)
+      expect(changeEvents).toBe(0)
+
+      await expect(
+        library.syncUpsertStructure(
+          makeSyncedItem({
+            id: 'synced-new',
+            name: 'Synced New',
+            endpoints: { chat: 'https://new.example.com/v1' },
+            authKind: 'bearer',
+          }),
+        ),
+      ).rejects.toThrow()
+      expect(library.get('synced-new')).toBeNull()
+      expect(library.list().map((p) => p.id)).toEqual([remote.id, local.id])
+      expect(changeEvents).toBe(0)
+
+      await expect(library.setKey(remote.id, newSecret)).rejects.toThrow()
+      expect(library.get(remote.id)).toEqual(remoteBefore)
+      expect(library.getSecretKey(remote.id)).toBe(oldSecret)
+      expect(persistedKeys.get(remote.id)).toBe(oldSecret)
+      expect(redactLogText(`leak ${oldSecret}`)).not.toContain(oldSecret)
+      expect(changeEvents).toBe(0)
+
+      await expect(library.setKey(local.id, localSecret)).rejects.toThrow()
+      expect(library.get(local.id)?.authKind).toBe('none')
+      expect(library.get(local.id)?.key).toEqual({ set: false, last4: null })
+      expect(library.getSecretKey(local.id)).toBeNull()
+      expect(persistedKeys.has(local.id)).toBe(false)
+      expect(changeEvents).toBe(0)
+
+      await expect(library.clearKey(remote.id)).rejects.toThrow()
+      expect(library.get(remote.id)).toEqual(remoteBefore)
+      expect(library.getSecretKey(remote.id)).toBe(oldSecret)
+      expect(persistedKeys.get(remote.id)).toBe(oldSecret)
+      expect(redactLogText(`leak ${oldSecret}`)).not.toContain(oldSecret)
+      expect(changeEvents).toBe(0)
+    } finally {
+      await rm(providersFile, { recursive: true, force: true })
+      await writeFile(providersFile, originalJson, 'utf8')
+    }
+
+    // 2. Secret-store failures keep in-memory keys, metadata, and log redaction intact.
+    failSecretDelete = true
+    await expect(library.clearKey(remote.id)).rejects.toThrow(/keychain unavailable/)
+    expect(library.get(remote.id)).toEqual(remoteBefore)
+    expect(library.getSecretKey(remote.id)).toBe(oldSecret)
+    expect(persistedKeys.get(remote.id)).toBe(oldSecret)
+    expect(redactLogText(`leak ${oldSecret}`)).not.toContain(oldSecret)
+    expect(changeEvents).toBe(0)
+    failSecretDelete = false
+
+    failSecretSave = true
+    await expect(library.setKey(local.id, localSecret)).rejects.toThrow(/keychain unavailable/)
+    expect(library.get(local.id)?.authKind).toBe('none')
+    expect(library.getSecretKey(local.id)).toBeNull()
+    expect(persistedKeys.has(local.id)).toBe(false)
+    expect(changeEvents).toBe(0)
+    failSecretSave = false
+
+    // 3. Retries after recovery persist and commit cleanly.
+    const renamed = await library.update(remote.id, { name: 'Renamed' })
+    expect(renamed.name).toBe('Renamed')
+    expect(changeEvents).toBe(1)
+
+    const syncedCreated = await library.syncUpsertStructure(
+      makeSyncedItem({
+        id: 'synced-new',
+        name: 'Synced New',
+        endpoints: { chat: 'https://new.example.com/v1' },
+        authKind: 'bearer',
+      }),
+    )
+    expect(syncedCreated).toEqual({ status: 'created' })
+    expect(library.get('synced-new')?.name).toBe('Synced New')
+    expect(changeEvents).toBe(2)
+
+    const syncedUpdated = await library.syncUpsertStructure(
+      makeSyncedItem({
+        id: remote.id,
+        name: 'Synced Primary',
+        endpoints: { chat: 'https://api.example.com/v1' },
+        authKind: 'bearer',
+        headers: { 'X-Team': 'ops' },
+      }),
+    )
+    expect(syncedUpdated).toEqual({ status: 'updated' })
+    expect(library.get(remote.id)?.name).toBe('Synced Primary')
+    expect(changeEvents).toBe(3)
+
+    const localWithKey = await library.setKey(local.id, localSecret)
+    expect(localWithKey.authKind).toBe('bearer')
+    expect(library.getSecretKey(local.id)).toBe(localSecret)
+    expect(persistedKeys.get(local.id)).toBe(localSecret)
+    expect(changeEvents).toBe(4)
+
+    const remoteWithNewKey = await library.setKey(remote.id, newSecret)
+    expect(remoteWithNewKey.balance).toBeNull()
+    expect(library.getSecretKey(remote.id)).toBe(newSecret)
+    expect(persistedKeys.get(remote.id)).toBe(newSecret)
+    expect(changeEvents).toBe(5)
+
+    const remoteCleared = await library.clearKey(remote.id)
+    expect(remoteCleared.key).toEqual({ set: false, last4: null })
+    expect(library.getSecretKey(remote.id)).toBeNull()
+    expect(persistedKeys.has(remote.id)).toBe(false)
+    expect(changeEvents).toBe(6)
+
+    const restarted = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+    })
+    await restarted.load()
+    expect(restarted.list().map((p) => ({ id: p.id, name: p.name, authKind: p.authKind }))).toEqual(
+      [
+        { id: remote.id, name: 'Synced Primary', authKind: 'bearer' },
+        { id: local.id, name: 'Local Proxy', authKind: 'bearer' },
+        { id: 'synced-new', name: 'Synced New', authKind: 'bearer' },
+      ],
+    )
   })
 
   it('treats loopback endpoints as local gateways (no key, no balance, unreachable state)', async () => {
@@ -3029,5 +3959,186 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     pendingModels[1]!(['stale-sync-model'])
     await expect(syncPromise).rejects.toThrow(/configuration changed/i)
     expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['key-b-model'])
+  })
+
+  it('treats HTTP 200 non-catalog JSON as unverified while keeping valid empty catalogs complete (#6975)', async () => {
+    const dir = await makeTempDir()
+    let chatBody: unknown = { data: [{ id: 'model-a', context_window: 128_000 }] }
+    let anthropicBody: unknown = {
+      data: [
+        { id: 'model-b', context_window: 200_000 },
+        { id: 'model-b-disabled', context_window: 200_000 },
+      ],
+    }
+
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input)
+      if (url === 'https://chat.example.com/v1/models') {
+        return new Response(JSON.stringify(chatBody), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url === 'https://messages.example.com/v1/models') {
+        return new Response(JSON.stringify(anthropicBody), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: fakeFetch,
+    })
+    await library.load()
+
+    const custom = await library.create({
+      name: 'Split Endpoints Non-Catalog',
+      endpoints: {
+        chat: 'https://chat.example.com/v1',
+        anthropic: 'https://messages.example.com',
+      },
+      apiKey: 'sk-split-non-catalog',
+      models: [
+        {
+          id: 'manual-only',
+          contextWindow: 64_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    // 1. Initial complete sync discovers model-a (chat) and model-b / model-b-disabled (anthropic).
+    await library.refreshModels({ providerIds: [custom.id], force: true })
+    const afterInitial = library.get(custom.id)!
+    await library.update(custom.id, {
+      models: [
+        ...afterInitial.models
+          .filter((m) => m.id !== 'manual-only')
+          .map((m) =>
+            m.id === 'model-b-disabled' ? { ...m, enabled: false, userModified: true } : m,
+          ),
+        {
+          id: 'manual-only',
+          contextWindow: 64_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    // 2. Endpoint B returns HTTP 200 JSON that is not a model catalog while Endpoint A succeeds:
+    //    catalog must be incomplete so model-b and its enabled state stay intact across refresh,
+    //    sync, and connection tests.
+    chatBody = {
+      data: [
+        { id: 'model-a', context_window: 256_000 },
+        { id: 'model-c', context_window: 128_000 },
+      ],
+    }
+    anthropicBody = { message: 'maintenance' }
+
+    const directProbe = await fetchProviderModels({
+      endpoints: {
+        chat: 'https://chat.example.com/v1',
+        anthropic: 'https://messages.example.com',
+      },
+      authKind: 'bearer',
+      apiKey: 'sk-split-non-catalog',
+      fetch: fakeFetch,
+    })
+    expect(directProbe.outcome).toBe('ok')
+    expect(directProbe.modelsComplete).toBe(false)
+    expect(directProbe.protocols?.anthropic?.status).toBe('error')
+    expect(directProbe.protocols?.anthropic?.errorKind).toBe('error')
+
+    const refreshed = await library.refreshModels({ providerIds: [custom.id], force: true })
+    expect(refreshed.updatedIds).toEqual([custom.id])
+    const afterRefresh = library.get(custom.id)!
+    expect(afterRefresh.models.find((m) => m.id === 'model-a')?.contextWindow).toBe(256_000)
+    expect(afterRefresh.models.find((m) => m.id === 'model-c')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+    })
+    expect(afterRefresh.models.find((m) => m.id === 'model-b')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+    })
+    expect(afterRefresh.models.find((m) => m.id === 'model-b-disabled')).toMatchObject({
+      source: 'synced',
+      enabled: false,
+      userModified: true,
+    })
+    expect(afterRefresh.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBeUndefined()
+
+    const synced = await library.syncModels(custom.id)
+    expect(synced.modelsComplete).toBe(false)
+    expect(synced.missing).toEqual([])
+    expect(library.get(custom.id)?.models.find((m) => m.id === 'model-b')?.missingUpstream).toBe(
+      undefined,
+    )
+
+    const tested = await library.test({ providerId: custom.id })
+    expect(tested.outcome).toBe('ok')
+    expect(tested.modelsComplete).toBe(false)
+    expect(library.get(custom.id)?.models.find((m) => m.id === 'model-b')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+    })
+
+    // 3. Unrecognized HTTP 200 JSON shapes on a single endpoint fail cleanly as an error rather
+    //    than an empty catalog or missing endpoint.
+    for (const badBody of [
+      { message: 'maintenance' },
+      {},
+      null,
+      'ok',
+      { data: null },
+      { models: {} },
+    ]) {
+      const singleProbe = await fetchProviderModels({
+        endpoints: { chat: 'https://bad-json.example.com/v1' },
+        authKind: 'bearer',
+        apiKey: 'sk-bad-json',
+        fetch: async () =>
+          new Response(JSON.stringify(badBody), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      })
+      expect(singleProbe.outcome).toBe('error')
+      expect(singleProbe.errorKind).toBe('error')
+    }
+
+    // 4. Valid empty catalogs (`{ data: [] }`, `{ models: [] }`, `[]`) still count as complete.
+    for (const validEmpty of [{ data: [] }, { models: [] }, []]) {
+      anthropicBody = validEmpty
+      const completeProbe = await fetchProviderModels({
+        endpoints: {
+          chat: 'https://chat.example.com/v1',
+          anthropic: 'https://messages.example.com',
+        },
+        authKind: 'bearer',
+        apiKey: 'sk-split-non-catalog',
+        fetch: fakeFetch,
+      })
+      expect(completeProbe.outcome).toBe('ok')
+      expect(completeProbe.modelsComplete).toBe(true)
+    }
+
+    anthropicBody = { data: [] }
+    await library.refreshModels({ providerIds: [custom.id], force: true })
+    const afterCompleteEmpty = library.get(custom.id)!
+    expect(afterCompleteEmpty.models.some((m) => m.id === 'model-b')).toBe(false)
+    expect(afterCompleteEmpty.models.some((m) => m.id === 'model-b-disabled')).toBe(false)
+    expect(afterCompleteEmpty.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(
+      true,
+    )
   })
 })

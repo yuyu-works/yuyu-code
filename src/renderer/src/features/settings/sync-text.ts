@@ -25,9 +25,11 @@ function errorKeyOf(code: string | null | undefined): ErrorKey | null {
 }
 
 /** Says a failed action; a message without a known code stays as it is. */
-export function useSyncActionError(): string | null {
+export function useSyncActionError(action?: string): string | null {
   const { t } = useTranslation('yuyu')
-  const error = useConfigSyncStore((s) => s.actionError)
+  const error = useConfigSyncStore((s) =>
+    !action || s.actionErrorFor === action ? s.actionError : null,
+  )
   if (!error) return null
   const key = errorKeyOf(syncErrorCodeOf(error))
   return key ? t(`sync.errors.${key}`) : error

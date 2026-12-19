@@ -39,7 +39,7 @@ struct BotPage: View {
   private var waitingTasksCount: Int {
     guard let bot else { return 0 }
     let reqWait = allRequests.count {
-      $0.status == .waitingUser || ($0.status == .delivered && $0.awaitsDeliveryAction)
+      $0.isAwaitingApproval || ($0.status == .delivered && $0.awaitsDeliveryAction)
     }
     return max(bot.needsYouCount, reqWait) + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
   }

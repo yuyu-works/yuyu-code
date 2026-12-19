@@ -169,11 +169,16 @@ fun BotTasksView(
                     } else {
                         YuyuStrings.tf("Dismissed %lld tasks", ids.size.toLong())
                     }
-                    app.showToast(
+                    app.showAsyncToast(
                         message = msg,
                         actionLabel = YuyuStrings.t("Undo"),
                         onAction = {
-                            scope.launch { host.unarchiveBotRequests(ids) }
+                            host.unarchiveBotRequests(ids)
+                                .onFailure { err ->
+                                    app.showToast(
+                                        err.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Undo failed"),
+                                    )
+                                }
                         },
                     )
                 }

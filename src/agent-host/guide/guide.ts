@@ -564,11 +564,11 @@ export function serviceInstructions(
           (flags.extensions && flags.market
             ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
               'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
-              'always ask); marketplace_* publishes only when asked.'
+              'ask outside Full access); marketplace_* publishes only when asked.'
             : flags.extensions
               ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
                 'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
-                'always ask).'
+                'ask outside Full access).'
               : "Marketplace: marketplace_* publishes the user's skills, workflows and MCP servers to the Kettu " +
                 'Marketplace only when asked, always waiting for a card.') +
             topicSuffix('marketplace'),
@@ -577,26 +577,26 @@ export function serviceInstructions(
     ...(isGuideGroupEnabled('settings', flags)
       ? [
           "Settings: find_settings, open_settings and change_settings inspect or change Kettu's settings " +
-            `only when asked (sensitive rows or Strict permissions ask in a card).${topicSuffix('settings')}`,
+            `only when asked (sensitive changes require confirmation even in Full access).${topicSuffix('settings')}`,
         ]
       : []),
     ...(isGuideGroupEnabled('routines', flags)
       ? [
           'Routines: list_routines lists scheduled Routines; create_routine, update_routine, ' +
-            `delete_routine and run_routine act only when asked (delete or Strict permissions asks).${topicSuffix('routines')}`,
+            `delete_routine and run_routine act only when asked (deletion always requires confirmation).${topicSuffix('routines')}`,
         ]
       : []),
     ...(isGuideGroupEnabled('mcp', flags)
       ? [
           "MCP servers: list_mcp_servers, read_mcp_server and check_mcp_server read Kettu's MCP library; " +
-            `add_mcp_server always asks and switch_mcp_servers acts only when asked.${topicSuffix('mcp')}`,
+            `add_mcp_server asks outside Full access and switch_mcp_servers acts only when asked.${topicSuffix('mcp')}`,
         ]
       : []),
     ...(isGuideGroupEnabled('bots', flags)
       ? [
           'Bots: list_bots, get_bot, read_bot_work, request_bot_target_access and handoff_to_bot coordinate ' +
             'cross-computer Bots; create_bot, update_bot and delete_bot act only when asked ' +
-            `(delete or Strict permissions asks in a card).${topicSuffix('bots')}`,
+            `(deletion always requires confirmation).${topicSuffix('bots')}`,
         ]
       : []),
     ...reach,

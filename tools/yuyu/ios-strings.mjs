@@ -196,6 +196,14 @@ const ADDRESSES = [
 // Kettu's.
 const OWN_TEXT = new Map([
   [
+    'Includes production servers. Production commands require approval outside Full access mode.',
+    'Includes production servers. Every production command requires approval, even in Full access.',
+  ],
+  [
+    '包含生产环境服务器。非完全访问模式下，所有生产命令都需要逐条弹窗审批。',
+    '包含生产环境服务器。即使在完全访问模式下，每条生产命令也都需要你确认。',
+  ],
+  [
     "Agents, model providers, SSH servers, cloud sync, memory, remote access and updates sit on %@'s page.",
     "Manage agents, model providers, SSH servers, memory, remote access and updates on %@'s page.",
   ],

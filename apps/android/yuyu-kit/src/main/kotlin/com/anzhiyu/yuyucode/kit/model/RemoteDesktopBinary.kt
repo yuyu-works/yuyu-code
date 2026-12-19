@@ -913,7 +913,9 @@ class RemoteDesktopBinarySession private constructor(
                 bypassP2pBackoff = params.bypassP2pBackoff,
                 onStage = { stage ->
                     when (stage) {
-                        ClientDataLane.DialStage.DIALING_DIRECT ->
+                        ClientDataLane.DialStage.DIALING_DIRECT,
+                        ClientDataLane.DialStage.DIALING_RELAY,
+                        ->
                             emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.CONNECTING, null))
                         ClientDataLane.DialStage.PUNCHING_P2P ->
                             emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.P2P, null))

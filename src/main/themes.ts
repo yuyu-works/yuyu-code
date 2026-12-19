@@ -2,6 +2,7 @@
 // before anything is written, installing from a file, zip, folder or the Marketplace, replacing and
 // removing them, per-theme sources, plugin themes, and sync reads/writes.
 
+import { FOLDER_STAMP } from './sync/synced-files'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
@@ -298,7 +299,12 @@ function inflateEntry(entry: JSZip.JSZipObject, budget: number): Promise<Buffer>
     })
     stream.on('error', () => reject(new Error('not-package')))
     stream.on('end', () => {
-      if (typeof expected !== 'number' || expected >>> 0 !== crc >>> 0) {
+      // JSZip omits `_data.crc32` for 0-byte entries because it replaces their CompressedObject.
+      const validCrc =
+        typeof expected === 'number'
+          ? expected >>> 0 === crc >>> 0
+          : expected === undefined && size === 0
+      if (!validCrc) {
         reject(new Error('not-package'))
       } else {
         resolve(Buffer.concat(chunks, size))
@@ -388,8 +394,15 @@ export async function checkThemeZipBytes(
     if (rawEntries.length >= THEME_PACKAGE_MAX_FILES) {
       return { ok: false, error: { code: 'too-large', file: clean, line: 1 } }
     }
-    const declared = (entry as unknown as DeclaredZipEntry)._data?.uncompressedSize ?? 0
-    if (declared < 0 || declaredBytes + declared > THEME_PACKAGE_MAX_BYTES) {
+    const rawDeclared = (entry as unknown as DeclaredZipEntry)._data?.uncompressedSize
+    if (
+      rawDeclared !== undefined &&
+      (typeof rawDeclared !== 'number' || !Number.isFinite(rawDeclared) || rawDeclared < 0)
+    ) {
+      return { ok: false, error: { code: 'not-package', file: clean, line: 1 } }
+    }
+    const declared = rawDeclared ?? 0
+    if (declaredBytes + declared > THEME_PACKAGE_MAX_BYTES) {
       return { ok: false, error: { code: 'too-large', file: clean, line: 1 } }
     }
     declaredBytes += declared
@@ -725,7 +738,12 @@ export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
     { kind: 'file' | 'package'; fullPath: string; label: string }
   >()
   for (const entry of entries) {
-    if (entry.name.startsWith(STAGING_PREFIX) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
+    if (
+      entry.name === FOLDER_STAMP ||
+      entry.name === `${FOLDER_STAMP}.tmp` ||
+      entry.name.startsWith(STAGING_PREFIX) ||
+      OS_JUNK_FILES.has(entry.name.toLowerCase())
+    ) {
       continue
     }
     if (entry.isSymbolicLink()) {
@@ -971,7 +989,12 @@ export async function readThemeTweaksFolder(
 
   const dirs: { id: string; fullPath: string }[] = []
   for (const entry of entries) {
-    if (entry.name.startsWith(STAGING_PREFIX) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
+    if (
+      entry.name === FOLDER_STAMP ||
+      entry.name === `${FOLDER_STAMP}.tmp` ||
+      entry.name.startsWith(STAGING_PREFIX) ||
+      OS_JUNK_FILES.has(entry.name.toLowerCase())
+    ) {
       continue
     }
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue

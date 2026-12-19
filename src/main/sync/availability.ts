@@ -77,9 +77,18 @@ export function optionalDomainKeyOf(
   return null
 }
 
+// Each stamped folder can be restored without forgetting other parts of the same domain.
+export function folderScope(name: string): SyncUnavailableScope | undefined {
+  if (name === 'bots') return 'optional.botPersonas'
+  if (name === 'themes' || name === 'theme-tweaks') return name
+  return undefined
+}
+
 /** The part of a domain that is read as one, or null for an item that is read on its own. */
 export function scopeOfItem(domain: CollectionDomain, itemId: string): SyncUnavailableScope | null {
   switch (domain) {
+    case 'themes':
+      return hasSyncPrefixToken(itemId, 'tweak:') ? 'theme-tweaks' : 'themes'
     case 'plugins':
       return 'plugins'
     case 'memory':

@@ -3060,7 +3060,7 @@ export interface HostContract {
     params: { taskId: string; stepId: string }
     result: TaskView
   }
-  'tasks.cancel': { params: { taskId: string }; result: TaskView }
+  'tasks.cancel': { params: { taskId: string; archive?: 'if-no-output' }; result: TaskView }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
   // A note for the running steps and every later one.
