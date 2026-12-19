@@ -12766,7 +12766,9 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       older: null,
       plan: null,
     }
-    const storedFile = sessionsFile(dir, log)
+    // The plan session can still save its own index while this fixture loads.
+    const dataDir = path.join(dir, 'stored-plan')
+    const storedFile = sessionsFile(dataDir, log)
     storedFile.save({
       version: 1,
       sessions: [
@@ -12790,6 +12792,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     const { sessions: storedSessions } = manager(
       {},
       {
+        dataDir,
         threads: {
           page: async () => storedPage,
           tail: async () => storedPage,
