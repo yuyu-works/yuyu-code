@@ -92,6 +92,7 @@ import {
   searchCatalogPresets,
   type BalanceSpecDraft,
 } from './helpers'
+import { balanceSpecAfterTest } from './balance-after-test'
 import { BalanceSpecFields } from './balance-fields'
 import { useUnknownPresetText } from './yuyu-sponsored' // yuyu: sponsored presets may be off
 import { ModelFamilyPicker } from './model-family-picker'
@@ -752,13 +753,7 @@ export function AddProviderDialog({
       const customHdrs = headersToRecord(headers)
       const finalBalanceSpec = isLocalTarget
         ? null
-        : balanceDraft.reader === 'auto'
-          ? testResult?.detectedBalanceSpec
-            ? testResult.detectedBalanceSpec
-            : testResult?.outcome === 'ok' || testResult?.outcome === 'no_models_endpoint'
-              ? null
-              : draftToBalanceSpec(balanceDraft)
-          : draftToBalanceSpec(balanceDraft)
+        : balanceSpecAfterTest(draftToBalanceSpec(balanceDraft), testResult)
       const input: ProviderCreateInput =
         screen.kind === 'preset'
           ? {

@@ -2834,21 +2834,64 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       },
     })
     await lib.load()
-    const relay = await lib.create({
-      name: 'Detect Relay',
+    // The add dialog tests a provider before saving it, and saves what the test settled.
+    const unsaved = {
       endpoints: { chat: 'https://detect.example.com/v1' },
       apiKey: 'sk-detect',
-      balanceSpec: { reader: 'auto' },
-    })
+      balanceSpec: { reader: 'auto' as const },
+    }
+    const unsavedTest = await lib.test(unsaved)
+    expect(unsavedTest.outcome).toBe('ok')
+    expect(unsavedTest.balanceDetectionFailed).toBe(true)
+    const relay = await lib.create({ name: 'Detect Relay', ...unsaved })
     expect((await lib.refreshBalance(relay.id))?.error).toBe('Balance request failed (HTTP 500).')
     // A connection test keeps looking for an endpoint it could not ask.
     expect((await lib.test({ providerId: relay.id })).outcome).toBe('ok')
     expect(lib.get(relay.id)?.balanceSpec).toEqual({ reader: 'auto' })
 
     down = false
+    expect((await lib.test(unsaved)).balanceDetectionFailed).toBeUndefined()
     expect((await lib.refreshBalance(relay.id))?.error).toBe(NO_BALANCE_ENDPOINT_ERROR)
     expect((await lib.test({ providerId: relay.id })).outcome).toBe('ok')
     expect(lib.get(relay.id)?.balanceSpec).toBeNull()
+  })
+
+  it('fails a balance detection when any endpoint that may exist errors', async () => {
+    const provider = {
+      isLocal: false,
+      endpoints: { chat: 'https://detect.example.com/v1' },
+      authKind: 'bearer' as const,
+      headers: {},
+      currency: null,
+    }
+    // Every path not given here has no route on the provider.
+    const serve =
+      (statusOf: Record<string, number>): typeof fetch =>
+      async (input) => {
+        const status = statusOf[new URL(String(input)).pathname] ?? 404
+        return new Response(status === 200 ? '{}' : 'error', { status })
+      }
+    const failed = { spec: null, error: 'Balance request failed (HTTP 500).' }
+
+    // New-API's token endpoint is asked last, after the billing endpoint said it has none.
+    expect(
+      await detectProviderBalance(provider, 'sk-detect', serve({ '/api/usage/token': 500 }), 2300),
+    ).toEqual(failed)
+    expect(
+      await detectProviderBalance(
+        provider,
+        'sk-detect',
+        serve({ '/v1/dashboard/billing/subscription': 500 }),
+        2301,
+      ),
+    ).toEqual(failed)
+    expect(
+      await detectProviderBalance(provider, 'sk-detect', serve({ '/v1/usage': 500 }), 2302),
+    ).toEqual(failed)
+    // An endpoint that answers without a balance is not one.
+    expect(
+      await detectProviderBalance(provider, 'sk-detect', serve({ '/api/usage/token': 200 }), 2303),
+    ).toBeNull()
   })
 
   it('takes only the unlimited mark of New-API billing as no limit', async () => {

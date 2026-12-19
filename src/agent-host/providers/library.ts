@@ -1763,6 +1763,8 @@ export class ProviderLibrary implements ProviderLibraryService {
         // Balance lookup is best-effort and must not fail a passing connection test.
         detectionFailed = true
       }
+      // A provider not saved yet keeps the spec its test settled, so say when nothing was.
+      if (shouldAutoDetectBalance && detectionFailed) result.balanceDetectionFailed = true
     }
 
     if (existing && !overridesConnection) {

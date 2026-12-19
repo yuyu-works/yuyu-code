@@ -371,6 +371,11 @@ export interface ProviderTestResult {
   balance?: ProviderBalance | null
   /** Populated when automatic balance probing detects a supported gateway reader (e.g. `sub2api`, `new-api`). */
   detectedBalanceSpec?: ProviderBalanceSpec | null
+  /**
+   * True when automatic balance probing could not ask the provider. Unlike a provider that answered
+   * without a balance endpoint, it is worth probing again.
+   */
+  balanceDetectionFailed?: boolean
   /** Whether it serves Codex its own model catalog, as the last listing found. */
   codexCatalog?: boolean
 }

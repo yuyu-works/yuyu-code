@@ -576,11 +576,13 @@ async function readNewApiBalance(
     if (parsed) return parsed
   }
 
+  // One endpoint being absent says nothing of the other: an endpoint that could not be asked wins.
+  const tokenError = tokenRes.ok ? 'Balance response format was not recognized.' : tokenRes.error
   return {
     total: null,
     currency,
     fetchedAt: now,
-    error: billing.error,
+    error: [billing.error, tokenError].find(failedInTransit) ?? billing.error,
   }
 }
 
