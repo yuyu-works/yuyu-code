@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/config"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/tokencheck"
@@ -173,11 +174,39 @@ func TestMainRelayRevocations(t *testing.T) {
 	srv := httptest.NewServer(rt.handler)
 	defer srv.Close()
 	kr1 := signRelayToken(t, key, tokencheck.RelayTokenPrefix, tokencheck.RelayTokenContext, "")
-	host, _ := dialTestHost(t, srv, kr1, nil)
+	host, hostID := dialTestHost(t, srv, kr1, nil)
 	cached, _ := dialTestHost(t, srv, "account-token", nil)
-	survivor, _ := dialTestHost(t, srv, "other-token", nil)
+	survivor, survivorID := dialTestHost(t, srv, "other-token", nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
+	join := func(host *websocket.Conn, id, token string) *websocket.Conn {
+		t.Helper()
+		dial := func(path string) *websocket.Conn {
+			t.Helper()
+			conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/hosts/"+id+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { conn.CloseNow() })
+			return conn
+		}
+		device := dial("/connect")
+		if err := wsjson.Write(ctx, device, map[string]string{"type": "connect", "token": token}); err != nil {
+			t.Fatal(err)
+		}
+		var incoming struct{ Token string }
+		if err := wsjson.Read(ctx, host, &incoming); err != nil {
+			t.Fatal(err)
+		}
+		dial("/accept/" + incoming.Token)
+		if _, got, err := device.Read(ctx); err != nil || string(got) != `{"type":"joined"}` {
+			t.Fatalf("device did not join: %q %v", got, err)
+		}
+		return device
+	}
+	peer := join(host, hostID, "other-token")
+	device := join(survivor, survivorID, "account-token")
+	both := join(host, hostID, "account-token")
 	hook, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/host?hostId=wh-0123456789abcdef", &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": {"Bearer account-token"}},
 	})
@@ -201,6 +230,15 @@ func TestMainRelayRevocations(t *testing.T) {
 		if _, _, err := c.Read(ctx); websocket.CloseStatus(err) != 4401 {
 			t.Fatalf("revoked socket: %v", err)
 		}
+	}
+	if _, _, err := peer.Read(ctx); websocket.CloseStatus(err) != relay.CloseOffline {
+		t.Errorf("only the host was revoked: got %v, want offline", err)
+	}
+	if _, _, err := device.Read(ctx); websocket.CloseStatus(err) != relay.CloseForbidden {
+		t.Errorf("only the device was revoked: got %v, want forbidden", err)
+	}
+	if _, _, err := both.Read(ctx); websocket.CloseStatus(err) != relay.CloseForbidden {
+		t.Errorf("both logins were revoked: got %v, want forbidden", err)
 	}
 	if rt.fetchRevocations(ctx) {
 		t.Fatal("accepted stale nonce")

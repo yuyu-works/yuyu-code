@@ -137,8 +137,8 @@ messages. A token that is not one waiting closes it with 4404.
 | 1011 | | The relay could not check a credential; try again. |
 | 4400 | `malformed` | A message that is malformed or out of turn. |
 | 4401 | `unauthorized` | A key that is not the id's, a bad signature, or a credential not taken, such as a wrong or reset access key. |
-| 4403 | `forbidden` | A device the relay's admission refuses, or one joined through a host whose credential was revoked. |
-| 4404 | `offline` | The host is not signed in, did not accept in time, or the accept token is not one. |
+| 4403 | `forbidden` | The relay refused the device, the device's own login was revoked, or the relay's access key was reset. |
+| 4404 | `offline` | The host is offline, only the host's login was revoked, the host did not accept in time, or the accept token is invalid. |
 | 4408 | `timeout` | No sign-in or connect within 10 seconds, or a joined pair the host's side did not answer in time. |
 | 4409 | `replaced` | Another sign-in for the same id took this one's place. |
 | 4429 | `too_many` | Too many connections from an address or to a host in a minute, more than 32 devices at once (or the relay's configured per-host cap), or a waiting device let go for a newer one. |
