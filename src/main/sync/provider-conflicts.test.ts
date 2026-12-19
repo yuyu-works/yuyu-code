@@ -553,6 +553,25 @@ describe('the addresses and the key of one provider', () => {
     ])
   })
 
+  it('keep a key from 0.2.1 for its computer where there never was one', async () => {
+    const { a, b } = await pair(['optional'])
+    await point(b, AT.b)
+    await point(a, AT.a)
+    await a.providers().setKey(ID, KEY.a)
+    a.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    await a.sync.sync()
+    b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    const beside = vi.spyOn(pairs, 'besideItem').mockReturnValue({})
+    await b.sync.sync()
+    beside.mockRestore()
+    const [conflict] = await b.sync.listConflicts()
+    await b.sync.resolveConflict(conflict!.id, 'local')
+    for (const computer of [b, a, b, a]) await computer.sync.sync()
+    expect(inUse(b)).toEqual([AT.b, null])
+    await point(a, AT.a)
+    expect(inUse(a)).toEqual([AT.a, KEY.a])
+  })
+
   it('keep a key from 0.2.1, which says no addresses, to those of its provider', async () => {
     const { a, b } = await pair()
     b.sync.updateDomainConfig(['optional'], OPTIONAL)
@@ -1166,13 +1185,20 @@ it('shows no key inside a text in a preview', () => {
     `SECRET_KEY=${token}`,
     `STRIPE_KEY: ${token}`,
     `https://me:p@ss${token}@relay.example/v1`,
+    `x-api-key ${token}`,
+    `(--token ${token})`,
+    `password: true-${token}`,
   ]) {
     expect(shown(text)).not.toContain(token)
   }
+  expect(shown('Authorization: QwErTyUiOpAsDfGhJkLz used here')).toBe(
+    'Authorization: •••• used here',
+  )
   for (const ordinary of [
     'A basic 3-step plan for bearer authentication; max tokens: 4000.',
     'Basic JavaScript, public-key cryptography and per-token pricing.',
     'const token = await next(); if (token === undefined) return',
+    'hf_hub_download and npm_config_registry',
   ]) {
     expect(shown(ordinary)).toBe(ordinary)
   }
