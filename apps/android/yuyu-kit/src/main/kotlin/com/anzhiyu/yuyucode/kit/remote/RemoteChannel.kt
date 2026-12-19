@@ -1593,6 +1593,8 @@ class RemoteChannel private constructor(
 
             val waitCheck = synchronized(lock) {
                 if (stopped) return
+                // A state observer can retry inline before this round starts waiting.
+                val waitGeneration = wakeGeneration
                 failures += 1
                 if (pairing != null) {
                     minOf(backoffMsLocked(), maxOf(pairingTimeLeftLocked(), 0L)) to wakeGeneration
@@ -1619,10 +1621,12 @@ class RemoteChannel private constructor(
                     if (wakeNow) {
                         failures = 0
                         0L to wakeGeneration
+                    } else if (wakeGeneration != waitGeneration) {
+                        0L to waitGeneration
                     } else {
                         val wait = backoffMsLocked()
                         emitMessage(ChannelMessage.Waiting(attempt = failures + 1, untilEpochMs = nowWallMs() + wait))
-                        wait to wakeGeneration
+                        wait to waitGeneration
                     }
                 }
             }
