@@ -1030,11 +1030,12 @@ export function AppShell({
             className="ui-as-user-menu"
             header={
               <span className="ui-as-account">
-                {showAvatar ? (
-                  <img src={user.avatar} alt="" width={30} height={30} />
-                ) : (
-                  <span className="ui-as-user__initials">{initials || <Icon icon={UserIcon} size={14} />}</span>
-                )}
+                {user.mark ??
+                  (showAvatar ? (
+                    <img src={user.avatar} alt="" width={30} height={30} />
+                  ) : (
+                    <span className="ui-as-user__initials">{initials || <Icon icon={UserIcon} size={14} />}</span>
+                  ))}
                 <span className="ui-as-account__text">
                   <b>{userName || "Account"}</b>
                   <small>{email}</small>
