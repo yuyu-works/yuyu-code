@@ -194,7 +194,9 @@ export class Account {
     reason: null,
     failure: null,
   }
+  private avatarSequence = 0
   private avatar: {
+    source: number
     id: string
     url: string
     picture: string | null
@@ -269,6 +271,7 @@ export class Account {
         email: stored.profile.email,
         name: stored.profile.name,
         avatar: current?.picture ?? null,
+        avatarSource: current?.source,
         avatarPending:
           !!stored.profile.avatarUrl &&
           this.options.cloud() &&
@@ -1466,6 +1469,7 @@ export class Account {
     const generation = this.generation
     const entry: NonNullable<typeof this.avatar> = {
       id: profile.id,
+      source: previous?.source ?? ++this.avatarSequence,
       url: profile.avatarUrl,
       picture: previous?.picture ?? null,
       loading: true,

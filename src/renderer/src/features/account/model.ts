@@ -1,4 +1,4 @@
-import type { AccountStatus } from '@shared/account'
+import type { AccountProfile, AccountStatus } from '@shared/account'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { AgentId, ConfigOption, HarnessId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
@@ -29,12 +29,12 @@ export interface Identity {
   email: string | null
   /** The letter on the avatar; null shows the person icon. */
   initial: string | null
-  avatar: string | null
+  account: AccountProfile | null
 }
 
 export function identityOf(status: AccountStatus | null): Identity {
   if (status?.state !== 'signed-in') {
-    return { signedIn: false, name: null, email: null, initial: null, avatar: null }
+    return { signedIn: false, name: null, email: null, initial: null, account: null }
   }
   const { account } = status
   const name = account.name?.trim() || account.email
@@ -43,7 +43,7 @@ export function identityOf(status: AccountStatus | null): Identity {
     name,
     email: account.email,
     initial: name.trim().charAt(0).toUpperCase() || null,
-    avatar: account.avatar,
+    account,
   }
 }
 

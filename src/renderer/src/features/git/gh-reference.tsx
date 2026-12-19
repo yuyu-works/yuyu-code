@@ -27,7 +27,8 @@ import {
   type ReferenceErrorKind,
   type StackUnavailableReason,
 } from '@shared/git'
-import { Avatar, AvatarFallback, AvatarImage } from '@renderer/components/ui/avatar'
+import { AvatarPicture } from '@renderer/components/avatar-picture'
+import { Avatar, AvatarFallback } from '@renderer/components/ui/avatar'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
@@ -42,12 +43,11 @@ import { longAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import {
-  avatarOf,
   ghStateOf,
   hostGitOf,
   HOVER_STALE_MS,
   isReferenceSettled,
-  loadAvatar,
+  usePullRequestAvatar,
   loadGitTools,
   loadReference,
   retryReference,
@@ -285,16 +285,16 @@ export function ReferenceText({
 
 function Author({ author, hostId }: { author: PullRequestAuthor; hostId: string | null }) {
   const { t } = useTranslation('git')
-  const picture = useGitStore((s) => avatarOf(s, hostId, author.login))
+  const picture = usePullRequestAvatar(author.login, hostId)
   const { name, login, initial } = authorLabel(author)
-  useEffect(() => loadAvatar(author.login, hostId), [author.login, hostId])
   return (
     <div className="flex min-w-0 items-center gap-2">
       <Avatar aria-hidden className="size-5 after:border-subtle">
-        {picture && <AvatarImage src={picture} alt="" />}
-        <AvatarFallback className="bg-subtle text-meta leading-none font-medium text-secondary">
-          {initial}
-        </AvatarFallback>
+        <AvatarPicture picture={picture}>
+          <AvatarFallback className="bg-subtle text-meta leading-none font-medium text-secondary">
+            {initial}
+          </AvatarFallback>
+        </AvatarPicture>
       </Avatar>
       {/* One run, so a long pair cuts the login before the name. */}
       <span className="min-w-0 truncate text-small">

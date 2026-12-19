@@ -8,9 +8,14 @@ interface AccountStore {
 
 export const useAccountStore = create<AccountStore>()(() => ({ status: null }))
 
+let revision = 0
+
 async function take(call: () => Promise<AccountStatus>, what: string): Promise<void> {
   try {
-    useAccountStore.setState({ status: await call() })
+    const read = ++revision
+    const status = await call()
+    // A picture or sign-in change may already have arrived while this reply was in transit.
+    if (read === revision) useAccountStore.setState({ status })
   } catch (error) {
     console.error(`Could not ${what}`, error)
   }
@@ -22,7 +27,10 @@ async function take(call: () => Promise<AccountStatus>, what: string): Promise<v
  * Called once at bootstrap.
  */
 export async function initAccount(): Promise<void> {
-  window.kettu.account.onChanged((status) => useAccountStore.setState({ status }))
+  window.kettu.account.onChanged((status) => {
+    revision++
+    useAccountStore.setState({ status })
+  })
   window.addEventListener('focus', () => void checkAccount())
   window.addEventListener('online', () => void checkAccount())
   await take(() => window.kettu.account.status(), 'read the account')
