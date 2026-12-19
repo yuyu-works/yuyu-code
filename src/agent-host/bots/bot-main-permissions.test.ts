@@ -616,7 +616,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
       expect(sessions.sshSessionMode(id)).toMatchObject({
         mode: 'ask',
-        unattended: sourceKind !== 'main',
+        unattended: true,
       })
       if (sourceKind !== 'routine') {
         const grantBotAccess = vi.fn(async () => {})
@@ -664,13 +664,8 @@ describe("A Bot main chat's permissions in its workspace", () => {
           { servers: ['logs'], level: 'read', reason: 'Inspect logs' },
           { sessionId: id, project: projectDir },
         )
-        if (sourceKind === 'main') {
-          expect(askBotAccess).toHaveBeenCalledTimes(1)
-          expect(result.structuredContent).toMatchObject({ status: 'denied' })
-        } else {
-          expect(askBotAccess).not.toHaveBeenCalled()
-          expect(result.isError).toBe(true)
-        }
+        expect(askBotAccess).not.toHaveBeenCalled()
+        expect(result.isError).toBe(true)
         expect(grantBotAccess).not.toHaveBeenCalled()
       }
       expect.soft(sessions.isSessionFullAccess(id)).toBe(false)
@@ -711,6 +706,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       level: 'commands',
     })
     expect(sessions.isOwnerDirectBotMain(ownerMain)).toBe(true)
+    expect(sessions.sshSessionMode(ownerMain).unattended).toBe(false)
     // Ask/default, Accept edits, Auto, and Full access all allow direct non-sensitive config writes.
     expect(sessions.directConfigAccess(ownerMain)).toBe(true)
 
@@ -778,6 +774,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       outside: true,
     })
     expect(sessions.isOwnerDirectBotMain(channelMain)).toBe(false)
+    expect(sessions.sshSessionMode(channelMain).unattended).toBe(true)
     expect(sessions.directConfigAccess(channelMain)).toBe(false)
     expect(sessions.isSessionFullAccess(channelMain)).toBe(false)
     expect(sessions.relaxedSurfaceAccess(ownerMain)).toBe(true)
@@ -2008,6 +2005,50 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(remoteRo.branch).toBeNull()
     expect(createDefault).not.toHaveBeenCalled()
     expect(h.newSessionCalls[1]?.fullAccess).not.toBe(true)
+
+    // Explicit plan/default modes also skip worktree allocation when passed with level: 'full' (#7424).
+    const localPlan = await h.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Plan architecture',
+      title: 'Plan-only audit',
+      level: 'full',
+      mode: 'plan',
+      worktree: true,
+      bot: {
+        botId: 'bot-ro',
+        role: 'work',
+        requestId: 'req-plan-local',
+        homeHostId: null,
+        botName: 'Auditor',
+        botHandle: 'auditor',
+        sourceKind: 'main',
+      },
+    })
+    expect(localPlan.branch).toBeNull()
+    expect(createDefault).not.toHaveBeenCalled()
+
+    const remoteDefault = await h.sessions.create({
+      agentId: 'codex',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Inspect in default mode' }],
+      title: 'Remote default mode',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'full-access',
+      options: { mode: 'default' },
+      bot: {
+        botId: 'bot-ro',
+        role: 'work',
+        requestId: 'req-default-remote',
+        homeHostId: null,
+        botName: 'Auditor',
+        botHandle: 'auditor',
+        sourceKind: 'main',
+      },
+    })
+    expect(remoteDefault.branch).toBeNull()
+    expect(createDefault).not.toHaveBeenCalled()
 
     // Writable Bot work without read-only mode still creates an isolated worktree.
     const writable = await h.sessions.createBotWorkSession({

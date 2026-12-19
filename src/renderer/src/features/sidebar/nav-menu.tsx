@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react'
+import { useState, type ReactElement, type ReactNode } from 'react'
 import {
   Download04Icon,
   SlidersHorizontalIcon,
@@ -21,20 +21,36 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { isWeb } from '@renderer/lib/platform'
 import { ImportLocalDialog } from './import-local'
 import { MarketplaceSignalMark } from './nav-ends'
 import { customizeSidebar, hidePage, OPEN_PAGE, PAGE_ICON } from './sidebar-pages'
 
-/** A row's menu: Hide from sidebar for a page, then Customize sidebar, which opens its settings. */
-export function NavMenu({ row, page }: { row: ReactElement; page?: SidebarPage }) {
+/** The desktop session row offers local import. Page rows can be hidden. */
+export function NavMenu({
+  row,
+  page,
+  tooltip,
+}: {
+  row: ReactElement
+  page?: SidebarPage
+  tooltip?: ReactNode
+}) {
   const { t } = useTranslation('sidebar')
   const [importing, setImporting] = useState(false)
   return (
     <>
       <ContextMenu>
-        <ContextMenuTrigger render={row} />
+        {tooltip ? (
+          <Tooltip>
+            <TooltipTrigger render={<ContextMenuTrigger render={row} />} delay={700} />
+            <TooltipContent side="right">{tooltip}</TooltipContent>
+          </Tooltip>
+        ) : (
+          <ContextMenuTrigger render={row} />
+        )}
         <ContextMenuContent>
           {!page && !isWeb && (
             <ContextMenuItem onClick={() => setImporting(true)}>

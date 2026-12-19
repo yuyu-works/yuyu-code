@@ -8,6 +8,8 @@ import {
   RefreshIcon,
   Shield01Icon,
 } from '@hugeicons/core-free-icons'
+import { isSyncMasterKeyExistsError, resolveSyncMasterStatusRowView } from '@shared/config-sync'
+import { Tooltip, TooltipTrigger, TooltipContent } from '@renderer/components/ui/tooltip'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -75,7 +77,8 @@ export function SyncMasterStatusRow() {
             ? t('sync.age.daysAgo', { count: bucket.count })
             : t('sync.status.neverSynced')
 
-  const isSyncing = state.status === 'syncing' || busy === 'sync-now'
+  const rowView = resolveSyncMasterStatusRowView(state, { busy })
+  const { isSyncing } = rowView
   const isError = state.status === 'error'
   const isWaiting = syncWaitsFor(state) !== null
   const [notice] = unreadPeerConflicts(state)
@@ -94,13 +97,28 @@ export function SyncMasterStatusRow() {
       ? own('sync.waiting.headline')
       : isSyncing
         ? t('sync.status.syncing')
-        : notice
-          ? own('sync.peerConflict', {
-              device: notice.deviceName || own('sync.anotherComputerSubject'),
-            })
-          : state.relayPushEnabled
-            ? t('sync.status.syncedWithRelay', { age: ageText })
-            : t('sync.status.syncedCloudOnly', { age: ageText })
+        : rowView.isPaused
+          ? t('sync.status.paused')
+          : notice
+            ? own('sync.peerConflict', {
+                device: notice.deviceName || own('sync.anotherComputerSubject'),
+              })
+            : state.relayPushEnabled
+              ? t('sync.status.syncedWithRelay', { age: ageText })
+              : t('sync.status.syncedCloudOnly', { age: ageText })
+
+  const syncNowButton = (
+    <SetButton
+      variant="secondary"
+      size="sm"
+      loading={rowView.isSyncing}
+      disabled={isWaiting || rowView.syncNowDisabled}
+      icon={<Icon icon={RefreshIcon} size={14} />}
+      onClick={() => void syncNow().catch(() => {})}
+    >
+      {t('sync.status.syncNow')}
+    </SetButton>
+  )
 
   return (
     <div className="ui-sg-row">
@@ -119,20 +137,21 @@ export function SyncMasterStatusRow() {
       <span className="ui-sg-control">
         <ControlError error={actionError} />
         <span className="ks-inline-actions">
-          <SetButton
-            variant="secondary"
-            size="sm"
-            loading={isSyncing}
-            disabled={isWaiting}
-            icon={<Icon icon={RefreshIcon} size={14} />}
-            onClick={() => void syncNow().catch(() => {})}
-          >
-            {t('sync.status.syncNow')}
-          </SetButton>
+          {rowView.syncNowDisabledReason === 'paused' ? (
+            <Tooltip>
+              {/* A disabled button receives no pointer events, so a wrapper holds the tooltip. */}
+              <TooltipTrigger render={<span className="inline-flex" />}>
+                {syncNowButton}
+              </TooltipTrigger>
+              <TooltipContent>{t('sync.status.syncNowPausedHint')}</TooltipContent>
+            </Tooltip>
+          ) : (
+            syncNowButton
+          )}
           <SettingSwitch
             label={t('sync.status.masterName')}
             checked={state.enabled}
-            disabled={busy === 'set-enabled'}
+            disabled={rowView.masterSwitchDisabled}
             onChange={(next) => void setEnabled(next).catch(() => {})}
           />
         </span>
@@ -579,7 +598,16 @@ export function SyncOnboardingHeroCard() {
               size="md"
               loading={busy === 'enable-fresh'}
               icon={<Icon icon={Key01Icon} size={14} />}
-              onClick={() => void withAccountConfirm(startFreshSync)}
+              onClick={() =>
+                void withAccountConfirm(async () => {
+                  try {
+                    await startFreshSync()
+                  } catch (error) {
+                    if (!isSyncMasterKeyExistsError(error)) throw error
+                    toast(t('sync.onboarding.masterKeyExistsToast'), undefined, { tone: 'info' })
+                  }
+                })
+              }
             >
               {t('sync.onboarding.startFresh')}
             </SetButton>
