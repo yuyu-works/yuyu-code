@@ -3,7 +3,8 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { routineRunPrompt, userText } from '../entries/user-text'
+import { botOpeningPrompt } from '@shared/bot-prompts'
+import { userText } from '../entries/user-text'
 import { getCachedOutline } from './outline-cache'
 
 /** Whether extracted prompt text contains non-whitespace content worth copying. */
@@ -15,8 +16,7 @@ export function hasCopyablePrompt(text: string): boolean {
 function copiedText(sessionId: string, entry: ThreadEntry, opening: boolean): string {
   if (entry.kind !== 'user') return ''
   const session = useSessionsStore.getState().byId[sessionId]
-  const run =
-    opening && session?.origin === 'routine' && session.bot ? routineRunPrompt(entry) : null
+  const run = opening ? botOpeningPrompt(entry, session) : null
   return userText(run?.content ?? entry.content)
 }
 
@@ -38,8 +38,12 @@ export async function resolvePromptText(sessionId: string, entryId: string): Pro
   const loaded = loadedPromptText(sessionId, entryId)
   if (loaded !== null) return loaded
   const entry = await host('sessions.entry', { sessionId, entryId })
-  // On a page not loaded yet, a run's opening prompt is the first message the outline lists.
-  return copiedText(sessionId, entry, getCachedOutline(sessionId)?.[0]?.entryId === entryId)
+  // The outline may omit messages. Only position zero can be the opening prompt.
+  return copiedText(
+    sessionId,
+    entry,
+    getCachedOutline(sessionId)?.some((row) => row.pos === 0 && row.entryId === entryId) ?? false,
+  )
 }
 
 function writeClipboard(text: string, copiedLabel: string): Promise<boolean> {

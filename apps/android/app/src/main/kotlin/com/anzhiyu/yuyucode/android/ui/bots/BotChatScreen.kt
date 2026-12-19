@@ -302,6 +302,7 @@ import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.UnsentMessage
+import com.anzhiyu.yuyucode.kit.model.botPrompt
 import com.anzhiyu.yuyucode.kit.model.activeSpeed
 import com.anzhiyu.yuyucode.kit.model.shownEffortLabel
 import com.anzhiyu.yuyucode.kit.model.switches
@@ -1407,6 +1408,8 @@ fun BotChatScreen(
                         val activeSid = mainSessionId
                         val botSessionStatus = sessionState.sessionView?.status ?: sessionState.summary?.status
                         val botSessionOrigin = sessionState.sessionView?.origin ?: sessionState.summary?.origin
+                        val sessionBot = sessionState.sessionView?.bot ?: sessionState.summary?.bot
+                        val firstEntryId = if (sessionState.hasOlder) null else sessionState.entries.firstOrNull()?.id
                         val botNoticeActionsById = remember(
                             sessionState.entries,
                             sessionState.hasOlder,
@@ -1568,6 +1571,9 @@ fun BotChatScreen(
                                             } else {
                                                 UserMessageBubble(
                                                     entry = entry.entry,
+                                                    botPrompt = remember(entry.entry, firstEntryId, botSessionOrigin, sessionBot) {
+                                                        entry.entry.botPrompt(firstEntryId, botSessionOrigin, sessionBot)
+                                                    },
                                                     sessionId = activeSid,
                                                     host = host,
                                                     highlightQuery = "",
