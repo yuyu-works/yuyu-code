@@ -1041,6 +1041,33 @@ describe('the addresses and the key of one provider', () => {
     gateway.fault = null
   }
 
+  it('reports a missing provider key once through repeated failures until the pair arrives', async () => {
+    const { gateway, a, b } = await pair()
+    await point(a, AT.a)
+    await a.providers().setKey(ID, KEY.a)
+    gateway.fault = (request) => (isPutOf(request, 'secrets') ? { status: 503 } : null)
+    for (let round = 0; round < 4; round++) {
+      expect((await a.sync.sync()).status).toBe('error')
+      expect((await b.sync.sync()).status).toBe('ok')
+      expect(inUse(b)).toEqual([AT.old, KEY.old])
+      const summary = await b.sync.getStatus()
+      expect(summary.unresolvedConflicts).toBe(0)
+      expect(summary.issues).toEqual([
+        expect.objectContaining({
+          domain: 'optional',
+          itemId: 'model-provider:deepseek',
+          reason: 'awaiting_provider_key',
+        }),
+      ])
+      expect(JSON.stringify(summary.issues)).not.toContain(KEY.old)
+    }
+    gateway.fault = null
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(inUse(b)).toEqual([AT.a, KEY.a])
+    expect((await b.sync.getStatus()).issues).toEqual([])
+  })
+
   it('keeps the working pair across a restart without delaying another provider', async () => {
     const { gateway, a, b } = await pair()
     // Let the preset fill in its other protocols before testing an unchanged restart.
@@ -1057,6 +1084,9 @@ describe('the addresses and the key of one provider', () => {
       enabledDomains: DOMAINS,
       optionalDomains: { ...OPTIONAL, sshBookmarks: false },
     })
+    expect((await again.getStatus()).issues).toContainEqual(
+      expect.objectContaining({ reason: 'awaiting_provider_key' }),
+    )
     expect(await again.sync()).toMatchObject({ status: 'ok', pushed: 0, conflicts: [] })
     expect(inUse(b)).toEqual([AT.old, KEY.old])
     expect(await uploadsOf(gateway, a)).toEqual(['secrets'])
@@ -1078,6 +1108,10 @@ describe('the addresses and the key of one provider', () => {
     await a.sync.sync()
     expect(between).toEqual([AT.old, KEY.old])
     await b.sync.sync()
+    // The peer cannot authorize this computer's existing key at the new host.
+    expect(inUse(b)).toEqual([AT.a, null])
+    expect((await b.sync.getStatus()).issues).toEqual([])
+    await b.providers().setKey(ID, KEY.old)
     expect(inUse(b)).toEqual([AT.a, KEY.old])
   })
 
@@ -1098,10 +1132,14 @@ describe('the addresses and the key of one provider', () => {
     await failKeyUpload(gateway, a)
     await b.sync.sync()
     expect(inUse(b)).toEqual([AT.old, KEY.old])
+    expect((await b.sync.getStatus()).issues).toContainEqual(
+      expect.objectContaining({ reason: 'awaiting_provider_key' }),
+    )
     await a.providers().clearKey(ID)
     await a.sync.sync()
     await b.sync.sync()
     expect(inUse(b)).toEqual([AT.a, null])
+    expect((await b.sync.getStatus()).issues).toEqual([])
   })
 
   // The previous release does not look at where a key may go, so the order matters to it.

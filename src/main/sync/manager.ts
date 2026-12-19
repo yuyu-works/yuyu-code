@@ -3402,6 +3402,7 @@ export class ConfigSyncManager {
       ) {
         address.entry.pendingApply = 'deferred'
         address.entry.pendingApplyReason = 'awaiting_provider_key'
+        this.addIssue(round, provider.domain, provider.itemId, 'awaiting_provider_key')
         held.add(address.id)
         continue
       }
@@ -4270,7 +4271,7 @@ export class ConfigSyncManager {
     reason: SyncIssueReason,
     title?: string,
   ): void {
-    const value = domain === 'secrets' ? undefined : this.state.items[itemKey(domain, itemId)]
+    const value = domain === 'secrets' ? undefined : round.state.items[itemKey(domain, itemId)]
     round.issues.set(itemKey(domain, itemId), {
       domain,
       itemId,
