@@ -227,7 +227,7 @@ interface SyncedSettingsGroupPayload {
   fields: ScalarFieldMap
 }
 
-interface SyncedCollectionItemPayload extends BesideItem {
+interface SyncedCollectionItemPayload {
   kind: 'collection_item'
   itemId: string
   value: unknown
@@ -235,6 +235,11 @@ interface SyncedCollectionItemPayload extends BesideItem {
   updatedAt: number
   deviceId: string
   baseChecksum: string | null
+  /** yuyu: Of a provider or its key, see `BesideItem`. */
+  keyFollows?: boolean
+  keyOrigins?: string[]
+  editedModels?: string[]
+  presetOrigins?: string[]
 }
 
 interface StagedExecutableEntry {
