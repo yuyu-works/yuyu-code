@@ -42116,6 +42116,7 @@ export class SessionManager {
     const agentName = this.deps.agents.name(record.agentId)
     const unattended =
       record.origin === 'routine' ||
+      record.origin === 'bot_work' ||
       live?.channelTurn === true ||
       isExternalBotSource(record.bot?.sourceKind)
     const harness = harnessOf(record.agentId)

@@ -616,7 +616,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
       expect(sessions.sshSessionMode(id)).toMatchObject({
         mode: 'ask',
-        unattended: sourceKind !== 'main',
+        unattended: true,
       })
       if (sourceKind !== 'routine') {
         const grantBotAccess = vi.fn(async () => {})
@@ -664,13 +664,8 @@ describe("A Bot main chat's permissions in its workspace", () => {
           { servers: ['logs'], level: 'read', reason: 'Inspect logs' },
           { sessionId: id, project: projectDir },
         )
-        if (sourceKind === 'main') {
-          expect(askBotAccess).toHaveBeenCalledTimes(1)
-          expect(result.structuredContent).toMatchObject({ status: 'denied' })
-        } else {
-          expect(askBotAccess).not.toHaveBeenCalled()
-          expect(result.isError).toBe(true)
-        }
+        expect(askBotAccess).not.toHaveBeenCalled()
+        expect(result.isError).toBe(true)
         expect(grantBotAccess).not.toHaveBeenCalled()
       }
       expect.soft(sessions.isSessionFullAccess(id)).toBe(false)
@@ -711,6 +706,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       level: 'commands',
     })
     expect(sessions.isOwnerDirectBotMain(ownerMain)).toBe(true)
+    expect(sessions.sshSessionMode(ownerMain).unattended).toBe(false)
     // Ask/default, Accept edits, Auto, and Full access all allow direct non-sensitive config writes.
     expect(sessions.directConfigAccess(ownerMain)).toBe(true)
 
@@ -778,6 +774,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       outside: true,
     })
     expect(sessions.isOwnerDirectBotMain(channelMain)).toBe(false)
+    expect(sessions.sshSessionMode(channelMain).unattended).toBe(true)
     expect(sessions.directConfigAccess(channelMain)).toBe(false)
     expect(sessions.isSessionFullAccess(channelMain)).toBe(false)
     expect(sessions.relaxedSurfaceAccess(ownerMain)).toBe(true)
