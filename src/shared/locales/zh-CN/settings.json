@@ -2808,6 +2808,7 @@
       "active": "双向连接",
       "both": "{{self}} 和 {{target}} 可以互相访问。",
       "request": "请求双向连接",
+      "ask": "申请互相访问",
       "start": "开启双向连接",
       "confirm": "要和 {{name}} 互相访问吗？",
       "allow": "允许",

@@ -2834,6 +2834,7 @@
       "active": "Two-way access",
       "both": "{{self}} and {{target}} can access each other.",
       "request": "Request two-way access",
+      "ask": "Ask for two-way access",
       "start": "Enable two-way access",
       "confirm": "Allow two-way access with {{name}}?",
       "allow": "Allow",

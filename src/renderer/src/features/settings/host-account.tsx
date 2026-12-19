@@ -773,7 +773,7 @@ export function AccountPairAllFlow({
             )}
           </>
         ) : (
-          <SetButton size="md" variant="primary" disabled={requesting} onClick={() => onDone(null)}>
+          <SetButton size="md" variant="primary" onClick={() => onDone(null)}>
             {t('hosts.add.done')}
           </SetButton>
         )}

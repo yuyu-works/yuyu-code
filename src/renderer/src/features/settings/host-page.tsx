@@ -30,6 +30,7 @@ import {
   type SshRoute,
 } from '@shared/remote/hosts'
 import type { DirectAddress } from '@shared/remote/protocol'
+import { twoWayHostSupport } from '@shared/remote/two-way'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
@@ -49,8 +50,10 @@ import {
   HostScopeContext,
   hostScope,
   subscribeHostInfo,
+  useHostScope,
 } from '@renderer/stores/host-scope'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
+import { useRemoteStore } from '@renderer/stores/remote'
 import { openSettingsItem } from '@renderer/stores/view'
 import { HostFileBrowserDialog } from '@renderer/features/files/host-file-browser'
 import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-desktop-entry'
@@ -121,6 +124,8 @@ import {
   SettingsDialogFooter,
   SettingsDialogHeader,
 } from './settings-dialog'
+import { HostAccessChoice } from './two-way-pairing'
+import { useComputerName, useHostAccess } from './use-two-way-pairing'
 
 const back = () => openSettingsItem('hosts', null)
 
@@ -372,6 +377,9 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
             >
               <DeviceNameField host={host} />
             </RowFrame>
+            {!isWeb && twoWayHostSupport(host) === 'supported' && (
+              <HostAccessRow key={host.id} host={host} />
+            )}
           </RowGroup>
         </section>
         {!isWeb && host.connection.state === 'online' && (
@@ -455,6 +463,75 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
           </RowGroup>
         </section>
       </div>
+    </>
+  )
+}
+
+function HostAccessRow({ host }: { host: HostStatus }) {
+  const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
+  const self = useComputerName()
+  const target = hostDisplayName(host)
+  const linked = useRemoteStore((s) => s.status?.devices.some((d) => d.twoWayHostId === host.id))
+  const [open, setOpen] = useState(false)
+  if (hostId !== null || linked === undefined) return null
+  return (
+    <RowFrame
+      text={
+        <RowText
+          name={t(linked ? 'hosts.twoWay.active' : 'hosts.twoWay.oneWay')}
+          description={
+            linked
+              ? t('hosts.twoWay.both', { self, target })
+              : t('hosts.twoWay.choiceHint', { self, target })
+          }
+        />
+      }
+    >
+      {!linked && <SetButton onClick={() => setOpen(true)}>{t('hosts.twoWay.ask')}</SetButton>}
+      <Dialog protected surface="sign-in" open={open} onOpenChange={setOpen}>
+        <SettingsDialogContent>
+          <HostAccessRequest host={host} linked={linked} />
+        </SettingsDialogContent>
+      </Dialog>
+    </RowFrame>
+  )
+}
+
+function HostAccessRequest({ host, linked }: { host: HostStatus; linked: boolean }) {
+  const { t } = useTranslation(['settings', 'common'])
+  const access = useHostAccess(host)
+  const name = hostDisplayName(host)
+  return (
+    <>
+      <SettingsDialogHeader title={t('hosts.twoWay.confirm', { name })}>
+        {t('hosts.twoWay.permissions')}
+      </SettingsDialogHeader>
+      <SettingsDialogBody>
+        {linked ? (
+          <p role="status" className="kettu-sd__text">
+            {t('hosts.twoWay.result.added', { name })}
+          </p>
+        ) : (
+          <HostAccessChoice access={access} disabled={false} />
+        )}
+      </SettingsDialogBody>
+      <SettingsDialogFooter>
+        <DialogClose
+          render={<SetButton variant={linked || access.requested ? 'primary' : 'ghost'} />}
+        >
+          {t(linked || access.requested ? 'hosts.add.done' : 'common:actions.cancel')}
+        </DialogClose>
+        {!linked && !access.requested && (
+          <SetButton
+            variant="primary"
+            disabled={!access.checked || !access.ready}
+            onClick={() => void access.send()}
+          >
+            {t('hosts.twoWay.request')}
+          </SetButton>
+        )}
+      </SettingsDialogFooter>
     </>
   )
 }
