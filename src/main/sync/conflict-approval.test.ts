@@ -1,0 +1,227 @@
+// A conflict choice does not grant permission to run the other computer's code.
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
+import type { MarketServer } from '@shared/marketplace'
+import { FakeSyncGateway } from './fake-gateway'
+import { device, manager, removeDevices, service, type TestDevice } from './test-devices'
+
+afterEach(removeDevices)
+
+const workflow = (of: TestDevice) => join(of.dir, 'workflows', 'note.yaml')
+const contents = async (of: TestDevice) => {
+  const dir = join(of.dir, 'workflows')
+  return (
+    await Promise.all((await readdir(dir)).map((name) => readFile(join(dir, name), 'utf8')))
+  ).sort()
+}
+
+function setCommand(of: TestDevice, command: string) {
+  const server: MarketServer = {
+    id: 'manual:1f0c6a52-3c1e-4d7a-9b52-0d7f6f0a4c11',
+    name: 'notes',
+    title: 'Notes',
+    source: 'manual',
+    version: null,
+    spec: { type: 'stdio', command, args: [], env: [] },
+    agents: 'all',
+    on: true,
+  }
+  of.settings.update({ marketplace: { mcp: [server] } })
+}
+
+async function clash(domain: 'mcp' | 'workflows', pendingPull = false) {
+  const gateway = new FakeSyncGateway()
+  let refreshes = 0
+  const a = await device({
+    agentHost: {
+      readSnapshot: async () => null,
+      applyChanges: async (request) => {
+        if (request.refreshWorkflows) refreshes++
+        return { appliedCustomSkills: [], warnings: [] }
+      },
+    },
+  })
+  const b = await device()
+  const edit = async (of: TestDevice, value: string) => {
+    if (domain === 'mcp') return setCommand(of, value)
+    await mkdir(join(of.dir, 'workflows'), { recursive: true })
+    await writeFile(workflow(of), value)
+  }
+  const start = async () => {
+    const sync = service(a, gateway, { id: 'acc' })
+    onTestFinished(() => sync.stop())
+    await sync.start()
+    return sync
+  }
+  const syncA = await start()
+  await syncA.setRequireExecutableGate(true)
+  await edit(a, 'first')
+  await syncA.enableFresh()
+  await b.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+  const syncB = manager(b, gateway, 'dev-b', { enabledDomains: [domain] })
+  await syncB.sync()
+  if (pendingPull) {
+    await edit(b, 'earlier')
+    await syncB.sync()
+    expect((await syncA.syncNow()).pendingApprovals).toHaveLength(1)
+  }
+  await edit(b, 'theirs')
+  await syncB.sync()
+  await edit(a, 'mine')
+  const { conflicts } = await syncA.syncNow()
+  expect(conflicts.map((item) => item.domain)).toEqual([domain])
+  const conflict = conflicts[0]!
+  return { gateway, a, b, syncA, syncB, start, conflict, refreshes: () => refreshes }
+}
+
+describe('approval of executable conflict choices', () => {
+  it.each(['remote', 'both'] as const)(
+    'waits for approval before writing or reloading a workflow (%s)',
+    async (strategy) => {
+      const { a, b, gateway, syncA, syncB, start, conflict, refreshes } = await clash('workflows')
+      const before = gateway.item('acc', 'note').etag
+      const state = await syncA.resolveConflict({ id: conflict.id, strategy })
+      expect(await contents(a)).toEqual(['mine'])
+      expect(refreshes()).toBe(0)
+      expect(state.pendingApprovals.map((item) => item.kind)).toEqual(['workflow'])
+      expect(state.conflicts).toEqual([])
+      syncA.stop()
+      const restarted = await start()
+      const held = await restarted.syncNow()
+      expect(held.pendingApprovals).toEqual(state.pendingApprovals)
+      expect(gateway.live('acc', 'workflows')).toHaveLength(1)
+      expect(gateway.item('acc', 'note').etag).toBe(before)
+      expect(await contents(a)).toEqual(['mine'])
+      expect(refreshes()).toBe(0)
+
+      const approved = await restarted.resolveGateItems({
+        approveIds: [state.pendingApprovals[0]!.id],
+        rejectIds: [],
+      })
+      expect(approved.pendingApprovals).toEqual([])
+      expect(approved.conflicts).toEqual([])
+      const expected = strategy === 'both' ? ['mine', 'theirs'] : ['theirs']
+      expect(await contents(a)).toEqual(expected)
+      expect(refreshes()).toBe(1)
+      await restarted.syncNow()
+      await syncB.sync()
+      expect(await contents(b)).toEqual(expected)
+      expect(await readFile(workflow(b), 'utf8')).toBe(strategy === 'both' ? 'mine' : 'theirs')
+    },
+  )
+
+  it('keeps the local stdio command until the remote one is approved', async () => {
+    const { a, syncA, conflict } = await clash('mcp')
+    const state = await syncA.resolveConflict({ id: conflict.id, strategy: 'remote' })
+    expect(a.settings.get().marketplace.mcp).toMatchObject([{ spec: { command: 'mine' } }])
+    expect(state.pendingApprovals).toMatchObject([{ kind: 'mcp_stdio', command: 'theirs' }])
+    await syncA.resolveGateItems({ approveIds: [state.pendingApprovals[0]!.id], rejectIds: [] })
+    expect(a.settings.get().marketplace.mcp).toMatchObject([{ spec: { command: 'theirs' } }])
+    expect((await syncA.syncNow()).conflicts).toEqual([])
+  })
+
+  it('refuses to keep a second stdio server and leaves the conflict open', async () => {
+    const { a, syncA, conflict } = await clash('mcp')
+    expect(conflict.canKeepBoth).toBe(false)
+    await expect(syncA.resolveConflict({ id: conflict.id, strategy: 'both' })).rejects.toThrow(
+      'cannot be kept twice',
+    )
+    expect(a.settings.get().marketplace.mcp).toMatchObject([{ spec: { command: 'mine' } }])
+    expect(await syncA.syncNow()).toMatchObject({ conflicts: [conflict], pendingApprovals: [] })
+  })
+
+  it('keeps both originals on rejection without writing or uploading a copy', async () => {
+    const { a, syncA, conflict, gateway, refreshes } = await clash('workflows')
+    const before = gateway.item('acc', 'note').etag
+    const { pendingApprovals } = await syncA.resolveConflict({ id: conflict.id, strategy: 'both' })
+    expect(pendingApprovals).toHaveLength(1)
+    await syncA.resolveGateItems({ approveIds: [], rejectIds: [pendingApprovals[0]!.id] })
+    expect(await syncA.syncNow()).toMatchObject({ conflicts: [conflict], pendingApprovals: [] })
+    expect(await contents(a)).toEqual(['mine'])
+    expect(refreshes()).toBe(0)
+    expect(gateway.live('acc', 'workflows')).toHaveLength(1)
+    expect(gateway.item('acc', 'note').etag).toBe(before)
+    const retry = await syncA.resolveConflict({ id: conflict.id, strategy: 'both' })
+    expect(retry.pendingApprovals).toMatchObject([{ kind: 'workflow' }])
+    expect(await contents(a)).toEqual(['mine'])
+  })
+
+  it.each(['edit', 'delete'])('invalidates a pending choice after a remote %s', async (change) => {
+    const { a, b, syncA, syncB, conflict, refreshes } = await clash('workflows')
+    const { pendingApprovals } = await syncA.resolveConflict({
+      id: conflict.id,
+      strategy: 'remote',
+    })
+    expect(pendingApprovals).toHaveLength(1)
+    if (change === 'edit') await writeFile(workflow(b), 'new')
+    else await rm(workflow(b))
+    await syncB.sync()
+    const updated = await syncA.syncNow()
+    expect(updated.pendingApprovals).toEqual([])
+    expect(updated.conflicts).toHaveLength(1)
+    if (change === 'edit') await syncA.resolveConflict({ id: conflict.id, strategy: 'remote' })
+    const stale = pendingApprovals[0]!.id
+    const after = await syncA.resolveGateItems({ approveIds: [stale], rejectIds: [stale] })
+    expect(after.pendingApprovals).toHaveLength(change === 'edit' ? 1 : 0)
+    expect(await contents(a)).toEqual(['mine'])
+    expect(refreshes()).toBe(0)
+  })
+
+  it('retires an earlier pull approval when a new version conflicts', async () => {
+    const { syncA, conflict } = await clash('mcp', true)
+    expect((await syncA.getState()).pendingApprovals).toEqual([])
+    const choice = await syncA.resolveConflict({ id: conflict.id, strategy: 'remote' })
+    expect(choice.pendingApprovals).toMatchObject([{ kind: 'mcp_stdio', command: 'theirs' }])
+  })
+
+  it('does not resurrect a workflow removed here while its copy awaited approval', async () => {
+    const { a, syncA, conflict, refreshes } = await clash('workflows')
+    const { pendingApprovals } = await syncA.resolveConflict({ id: conflict.id, strategy: 'both' })
+    expect(pendingApprovals).toHaveLength(1)
+    await rm(workflow(a))
+    await expect(
+      syncA.resolveGateItems({ approveIds: [pendingApprovals[0]!.id], rejectIds: [] }),
+    ).rejects.toThrow('cannot be kept twice')
+    expect(await contents(a)).toEqual([])
+    expect(refreshes()).toBe(0)
+    expect((await syncA.getState()).conflicts).toHaveLength(1)
+  })
+
+  it('leaves a failed copy retryable and another approval in the batch pending', async () => {
+    const { a, b, syncA, syncB, conflict, refreshes } = await clash('workflows')
+    const { pendingApprovals } = await syncA.resolveConflict({ id: conflict.id, strategy: 'both' })
+    expect(pendingApprovals).toHaveLength(1)
+    await writeFile(join(b.dir, 'workflows', 'extra.yaml'), 'extra')
+    await syncB.sync()
+    const held = await syncA.syncNow()
+    const copyId = pendingApprovals[0]!.id
+    const extra = held.pendingApprovals.find((item) => item.id !== copyId)!
+    const save = a.adapter.writeConflictBothCopy
+    a.adapter.writeConflictBothCopy = async () => {
+      throw new Error('disk full')
+    }
+    await expect(
+      syncA.resolveGateItems({ approveIds: [copyId, extra.id], rejectIds: [] }),
+    ).rejects.toThrow('disk full')
+    a.adapter.writeConflictBothCopy = save
+    expect(await contents(a)).toEqual(['mine'])
+    expect(refreshes()).toBe(0)
+    expect(await syncA.getState()).toMatchObject({
+      conflicts: [conflict],
+      pendingApprovals: [extra],
+    })
+    const retry = await syncA.resolveConflict({ id: conflict.id, strategy: 'both' })
+    expect(retry.pendingApprovals).toEqual([extra])
+    expect(await contents(a)).toEqual(['mine', 'theirs'])
+  })
+
+  it('honors the local opt-out when keeping both workflows', async () => {
+    const { a, syncA, conflict, refreshes } = await clash('workflows')
+    await syncA.setRequireExecutableGate(false)
+    const result = await syncA.resolveConflict({ id: conflict.id, strategy: 'both' })
+    expect(result.pendingApprovals).toEqual([])
+    expect(await contents(a)).toEqual(['mine', 'theirs'])
+    expect(refreshes()).toBe(1)
+  })
+})

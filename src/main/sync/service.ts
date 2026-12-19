@@ -70,7 +70,6 @@ import {
 import { ConfigSyncManager, type LocalSyncAdapter, type SyncRunOptions } from './manager'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { DesktopBotSyncContext } from './local-adapter'
-import { canCopyConflictValue } from './merge'
 import { syncItemTitle, type LocalBotOwnerIdentity } from './provider'
 import { conflictPreview, groupConflicts, providerPreview } from './provider-pairs'
 
@@ -273,12 +272,6 @@ export interface ConfigSyncServiceDeps {
   /** 本机工作区同步读写适配器。 */
   adapter: LocalSyncAdapter & {
     setBotSyncContext?: (context: DesktopBotSyncContext) => void
-    writeConflictBothCopy?: (params: {
-      domain: ConfigSyncDomain
-      itemId: string
-      remoteValue: unknown
-      remoteDeviceLabel: string
-    }) => Promise<void>
   }
   /**
    * Makes another backend, for tests and storage plugins. The token getter it receives serves
@@ -1239,6 +1232,7 @@ export class ConfigSyncService {
     const manager = await this.requireManager(acct)
     if (input.approveIds.length > 0) {
       await manager.approveExecutables(input.approveIds)
+      this.planAutoSync(AUTO_SYNC_AFTER_CONFLICT_MS)
     }
     if (input.rejectIds.length > 0) {
       await manager.rejectExecutables(input.rejectIds)
@@ -1250,31 +1244,9 @@ export class ConfigSyncService {
   async resolveConflict(input: ConfigSyncResolveConflictInput): Promise<ConfigSyncState> {
     const acct = await this.current()
     const manager = await this.requireManager(acct)
-    if (input.strategy === 'both') {
-      const conflicts = await manager.listConflicts()
-      const target = conflicts.find((item) => item.id === input.id)
-      if (!target) throw new Error(`Sync conflict not found: ${input.id}`)
-      if (!this.canKeepBoth(target)) throw new Error('This item cannot be kept twice')
-      await this.deps.adapter.writeConflictBothCopy!({
-        domain: target.domain,
-        itemId: target.itemId,
-        remoteValue: target.remoteValue,
-        remoteDeviceLabel: target.remoteDeviceId ?? 'remote',
-      })
-      await manager.resolveConflict(input.id, 'local')
-    } else {
-      await manager.resolveConflict(input.id, input.strategy)
-    }
+    await manager.resolveConflict(input.id, input.strategy)
     this.planAutoSync(AUTO_SYNC_AFTER_CONFLICT_MS)
     return this.emitChanged(acct)
-  }
-
-  private canKeepBoth(conflict: SyncConflictCopy): boolean {
-    return (
-      this.deps.adapter.writeConflictBothCopy !== undefined &&
-      canCopyConflictValue(conflict.domain, conflict.localValue) &&
-      canCopyConflictValue(conflict.domain, conflict.remoteValue)
-    )
   }
 
   /** 从指定的同步前本地自动快照一键回滚。 */
@@ -1839,7 +1811,7 @@ export class ConfigSyncService {
             ?.homeHostName ?? '',
         localPreview: preview('localValue'),
         remotePreview: preview('remoteValue'),
-        canKeepBoth: this.canKeepBoth(c),
+        canKeepBoth: manager?.canKeepBoth(c) ?? false,
         ...(halves?.key &&
         halves.key.remoteChecksum !== 'deleted' &&
         halves.key.localChecksum !== 'deleted'
