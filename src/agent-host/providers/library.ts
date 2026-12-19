@@ -54,7 +54,7 @@ import { HostError } from '../errors'
 import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import { clientProvider, clientTestResult, resolveProviderUrl } from './client-view'
-import { maskHeaderSecretsInLogs, providerErrorRedactor, resolveHeaders } from './headers'
+import { maskProviderSecretsInLogs, providerErrorRedactor, resolveHeaders } from './headers'
 import type { ProviderLibraryService } from './index'
 import {
   holdCredentials,
@@ -680,9 +680,11 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
       : defaultStatus()
     const held = parseHeldCredentials(raw.held)
-    maskHeaderSecretsInLogs(headers)
+    const balanceSpec = !local ? deserializeBalanceSpec(raw.balanceSpec) : null
+    const fields = { headers, endpoints, balanceSpec, status }
+    maskProviderSecretsInLogs(fields)
     // Older versions could cache an upstream error that echoed a header or URL.
-    const redact = providerErrorRedactor(null, headers)
+    const redact = providerErrorRedactor(null, fields)
     if (status.error) status.error = redact(status.error)
     for (const result of Object.values(protocols ?? {})) {
       if (result.error) result.error = redact(result.error)
@@ -712,7 +714,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       ...(held ? { held } : {}),
       ...(raw.vendorOrigins ? { vendorOrigins: textsOf(raw.vendorOrigins) } : {}),
       currency: typeof raw.currency === 'string' ? raw.currency : null,
-      balanceSpec: !local ? deserializeBalanceSpec(raw.balanceSpec) : null,
+      balanceSpec,
       balance: !local && isRecord(raw.balance) ? (raw.balance as unknown as ProviderBalance) : null,
       budget: isRecord(raw.budget) ? (raw.budget as unknown as ProviderBudget) : null,
       status,
@@ -1130,7 +1132,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
 
     try {
-      maskHeaderSecretsInLogs(stored.headers)
+      maskProviderSecretsInLogs(stored)
       this.entries.set(id, stored)
       this.bumpConfigGeneration(id)
       await this.persist()
@@ -1275,7 +1277,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       updatedAt: this.now(),
     }
 
-    if (headersChanged) maskHeaderSecretsInLogs(nextHeaders)
+    if (headersChanged || endpointsChanged || balanceSpecChanged) maskProviderSecretsInLogs(updated)
     this.entries.set(providerId, updated)
     if (connectionConfigChanged) {
       this.invalidateConnectionCache(providerId)
@@ -1426,8 +1428,6 @@ export class ProviderLibrary implements ProviderLibraryService {
       ...keptHeaders,
       ...(item.original ? Object.fromEntries(ownHeaders) : {}),
     }
-    maskHeaderSecretsInLogs(headers)
-
     const isLocal = isLocalEndpoints(endpoints)
     const authKind: ProviderAuthKind = isProviderAuthKind(item.authKind)
       ? item.authKind
@@ -1531,6 +1531,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         balance: isLocal || connectionConfigChanged ? null : current.balance,
         updatedAt: now,
       }
+      maskProviderSecretsInLogs(updated)
       this.entries.set(item.id, updated)
       if (connectionConfigChanged) {
         this.invalidateConnectionCache(item.id)
@@ -1583,6 +1584,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       createdAt: now,
       updatedAt: now,
     }
+    maskProviderSecretsInLogs(created)
     this.entries.set(item.id, created)
     this.bumpConfigGeneration(item.id)
     await this.persist()
@@ -1649,7 +1651,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const headers = input.headers
       ? resolveHeaders(input.headers, reusable?.headers ?? {})
       : { ...reusable?.headers }
-    maskHeaderSecretsInLogs(headers)
+    maskProviderSecretsInLogs({ headers, endpoints, baseUrl: input.baseUrl, balanceSpec })
     const overridesConnection = Boolean(
       existing &&
       (!reusable ||
@@ -1669,6 +1671,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const result = await testProviderConnection({
       ...(input.baseUrl ? { baseUrl: input.baseUrl } : {}),
       endpoints,
+      balanceSpec,
       authKind,
       headers,
       apiKey,
@@ -1889,6 +1892,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const apiKey = this.getSecretKey(providerId)
     const probe = await fetchProviderModels({
       endpoints: { ...current.endpoints },
+      balanceSpec: current.balanceSpec,
       authKind: current.authKind,
       headers: { ...current.headers },
       apiKey,
@@ -2090,6 +2094,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const probe = await fetchProviderModels({
       endpoints: endpointsSnapshot,
+      balanceSpec: snapshot.balanceSpec,
       authKind,
       headers,
       apiKey,

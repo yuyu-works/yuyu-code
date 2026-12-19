@@ -267,6 +267,95 @@ describe('provider URL credentials', () => {
       expect(error).not.toMatch(/alice|fake-pass|fake-key/)
     }
   })
+
+  it('removes additional query credentials and fragments without losing them on save', async () => {
+    const { library, provider } = await setup()
+    const chat =
+      'https://relay.example/v1?region=west&api-key=a&x-api-key=b&subscription-key=c&sig=d&Signature=e&code=f&client-token=g#key=h'
+    const saved = await library.update(provider.id, { endpoints: { chat } })
+    expect(saved.endpoints).toEqual(visible.endpoints)
+    await library.update(provider.id, { endpoints: saved.endpoints })
+    expect(library.getForHost(provider.id)?.endpoints.chat).toBe(chat)
+  })
+
+  it('redacts escaped and path-only credential echoes from probes, balances and logs', async () => {
+    const modelKey = 'fixture-model-credential'
+    const balanceKey = 'fixture-balance-credential'
+    const password = 'fixture-password'
+    const chat =
+      'https://fixture-user:' + password + '@relay.example/v1?region=west&key=' + modelKey
+    const url = 'https://relay.example/b?sig=' + balanceKey
+    const message = [
+      chat.replaceAll('/', '\\/').replace('&', '\\u0026'),
+      'GET /v1/models?key=' + modelKey,
+      'GET /b?sig=' + balanceKey,
+      'failure ' + password,
+    ].join(' ')
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        if (String(input) === url) throw new Error(message)
+        return new Response(message, { status: 401 })
+      },
+    })
+    await library.load()
+    const { id } = await library.create({
+      name: 'Relay',
+      endpoints: { chat },
+      authKind: 'none',
+      balanceSpec: { reader: 'custom', url, jsonPath: 'x' },
+    })
+    const log = redactLogText(message)
+    const result = await library.test({ providerId: id })
+    const balanceError = (await library.refreshBalance(id))?.error
+    for (const error of [result.message, balanceError, log]) {
+      expect(error).toContain('failure')
+      for (const secret of [modelKey, balanceKey, password, 'fixture-user']) {
+        expect.soft(error).not.toContain(secret)
+      }
+    }
+  })
+
+  it('masks both encoded and decoded URL secrets in probe errors', async () => {
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async () => new Response('GET /path?key=opaque%2Fvalue opaque/value', { status: 401 }),
+    })
+    await library.load()
+    const result = await library.test({ baseUrl: 'https://relay.example?key=opaque%2Fvalue' })
+    expect(result.message).toContain('GET')
+    expect(result.message).not.toContain('opaque')
+  })
+
+  it('redacts credentials from cached errors after the endpoint changes', async () => {
+    const userDataPath = await makeTempDir()
+    const deps = { userDataPath, saveSecretKey: async () => {} }
+    const library = new ProviderLibrary(deps)
+    await library.load()
+    const { id } = await library.create({ name: 'Relay', endpoints: visible.endpoints })
+    const file = path.join(userDataPath, 'state', 'providers.json')
+    const data = JSON.parse(await readFile(file, 'utf8'))
+    const error = 'GET /models?key=old-query-credential'
+    data.providers[0].status = {
+      state: 'error',
+      error,
+      protocols: {
+        chat: {
+          status: 'error',
+          error,
+          url: 'https://relay.example?key=old-query-credential',
+        },
+      },
+    }
+    await writeFile(file, JSON.stringify(data))
+    const reloaded = new ProviderLibrary(deps)
+    await reloaded.load()
+    const status = reloaded.get(id)?.status
+    expect(status?.error).toContain('GET')
+    expect(JSON.stringify(status)).not.toContain('old-query-credential')
+  })
 })
 
 describe('provider test credentials', () => {
@@ -778,6 +867,50 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
         expect(opened.get(id)?.routeId).toBe('route-1')
       }
     })
+  })
+
+  it('keeps short ordinary header values readable in errors and short credentials private', async () => {
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async () => new Response('Yuyu HTTP 401 rejected tiny abc shortkey', { status: 401 }),
+    })
+    await library.load()
+    const headers = {
+      'X-Channel': '1',
+      'X-Title': 'Yuyu',
+      'X-Api-Key': 'tiny',
+      'X-AuthToken': 'abc',
+      'X-Other': 'shortkey',
+    }
+    const provider = await library.create({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example' },
+      headers,
+    })
+    expect(Object.values(provider.headers)).toEqual(Object.values(headers).map(() => LEFT_OUT))
+    const { message } = await library.test({ providerId: provider.id })
+    expect(message).toContain('Yuyu HTTP 401')
+    expect(message).not.toMatch(/tiny|abc|shortkey/)
+  })
+
+  it('masks keys embedded in an otherwise public header', async () => {
+    const token = 'sk-proj-1234567890abcdefghijklmnop'
+    const embedded = 'gsk_fakecredential'
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async () => new Response('Denied ' + embedded, { status: 401 }),
+    })
+    await library.load()
+    const { id, headers } = await library.create({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example' },
+      headers: { 'User-Agent': 'app/1.0 ' + token, Accept: 'text/plain; token=' + embedded },
+    })
+    expect(headers).toEqual({ 'User-Agent': LEFT_OUT, Accept: LEFT_OUT })
+    expect((await library.test({ providerId: id })).message).not.toContain(embedded)
+    expect(redactLogText('Denied ' + embedded)).not.toContain(embedded)
   })
 
   it('keeps provider headers private by default in replies, logs and errors', async () => {

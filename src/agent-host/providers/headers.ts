@@ -1,6 +1,14 @@
-import { isSensitiveProviderHeader, LEFT_OUT, sanitizeProviderUrl } from '@shared/left-out-values'
+import {
+  isSensitiveFieldName,
+  isSensitiveProviderHeader,
+  LEFT_OUT,
+  providerHeaderTokens,
+  providerUrlSecrets,
+  sanitizeProviderUrl,
+} from '@shared/left-out-values'
 import { addLogSecret } from '@shared/log/process-log'
 import { createRedactor, REDACTED } from '@shared/log/redact'
+import type { ProviderStatus, ProviderTestInput } from '@shared/providers'
 import { HostError } from '../errors'
 
 type ProviderHeaders = Record<string, string>
@@ -27,26 +35,45 @@ export function resolveHeaders(input: ProviderHeaders, stored: ProviderHeaders):
   return headers
 }
 
-function headerSecrets(headers: ProviderHeaders): string[] {
-  const secrets: string[] = []
-  for (const [name, value] of Object.entries(headers)) {
+type ProviderFields = Pick<
+  ProviderTestInput,
+  'headers' | 'endpoints' | 'baseUrl' | 'balanceSpec'
+> & {
+  status?: ProviderStatus
+}
+
+function providerSecrets(provider: ProviderFields): Set<string> {
+  const secrets = new Set<string>()
+  for (const [name, value] of Object.entries(provider.headers ?? {})) {
     if (!isSensitiveProviderHeader(name, value)) continue
-    secrets.push(value)
-    const token = /^(?:Bearer|Basic)\s+(.+)$/i.exec(value)?.[1]
-    if (token) secrets.push(token)
+    // An ordinary short header like X-Channel: 1 would corrupt every HTTP 401 message.
+    const credential =
+      isSensitiveFieldName(name) ||
+      /(?:key|token|secret|authentication|protection-bypass)$/i.test(name)
+    if (value.length >= 8 || credential) secrets.add(value)
+    for (const token of providerHeaderTokens(value)) secrets.add(token)
   }
+  const urls = [
+    provider.baseUrl,
+    provider.balanceSpec?.url,
+    ...Object.values(provider.endpoints ?? {}),
+    ...Object.values(provider.status?.protocols ?? {}).map((result) => result.url),
+  ]
+  for (const url of urls) {
+    if (!url) continue
+    for (const secret of providerUrlSecrets(url)) secrets.add(secret)
+  }
+  secrets.delete('')
   return secrets
 }
 
-export function maskHeaderSecretsInLogs(headers: ProviderHeaders): void {
-  for (const secret of headerSecrets(headers)) addLogSecret(secret)
+export function maskProviderSecretsInLogs(provider: ProviderFields): void {
+  for (const secret of providerSecrets(provider)) addLogSecret(secret)
 }
 
-export function providerErrorRedactor(apiKey: string | null, headers: ProviderHeaders = {}) {
+export function providerErrorRedactor(apiKey: string | null, provider: ProviderFields) {
   // The process log ignores short secrets. An upstream error can echo even a short token.
-  const secrets = headerSecrets(headers)
-    .filter(Boolean)
-    .sort((a, b) => b.length - a.length)
+  const secrets = [...providerSecrets(provider)].sort((a, b) => b.length - a.length)
   const redact = createRedactor({ secrets: () => (apiKey ? [apiKey] : []) })
   return (text: string) => {
     text = text.replace(/https?:\/\/[^\s"']+/gi, (raw) =>
