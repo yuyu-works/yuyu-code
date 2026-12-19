@@ -687,6 +687,7 @@ export class ConfigSyncManager {
   private pendingCursorReset = false
   private cursorResetVersion = 0
   private runState: SyncStateKind = 'idle'
+  private resetRetryGeneration?: number
   private lastError: string | null = null
   private lastErrorCode: SyncBackendErrorCode | null = null
   private keyInitialized = false
@@ -1825,8 +1826,9 @@ export class ConfigSyncManager {
   /** A service reset discards the key and the entire local index. Never pair the new
    * generation with the old key on disk, even briefly. */
   async eraseVault(beforeErase: (generation: number) => Promise<void>): Promise<number> {
+    const target = this.takeResetGeneration()
     return this.runSerialized(async () => {
-      const result = await this.resetRemote(beforeErase)
+      const result = await this.resetRemote(target, beforeErase)
       this.abort()
       return result.vaultGeneration
     })
@@ -1843,14 +1845,29 @@ export class ConfigSyncManager {
     return status.vaultGeneration > generation ? 'erased' : 'unknown'
   }
 
-  private async resetRemote(beforeErase?: (generation: number) => Promise<void>) {
+  // Pin the target before queuing. Only a refused reset can offer a new target for
+  // the next confirmation. A background sync or peer notification cannot do that.
+  private takeResetGeneration(): number {
+    const retry = this.resetRetryGeneration
+    this.resetRetryGeneration = undefined
+    return this.runState === 'generation_mismatch' && retry ? retry : this.state.vaultGeneration
+  }
+
+  private async resetRemote(target: number, beforeErase?: (generation: number) => Promise<void>) {
     this.checkLive()
     await this.ensureLoaded()
-    const vaultGeneration = await this.generationToReset()
+    const vaultGeneration =
+      target ||
+      this.state.vaultGeneration ||
+      Math.max(1, (await this.backend.status()).vaultGeneration)
     if (beforeErase) await beforeErase(vaultGeneration)
     this.checkLive()
     return this.backend.reset({ vaultGeneration }).catch((error: unknown) => {
       if (error instanceof SyncBackendError && error.code === 'vault_generation_mismatch') {
+        const next = error.serverGeneration
+        if (error.status === 409 && next && Number.isSafeInteger(next) && next > 0) {
+          this.resetRetryGeneration = next
+        }
         this.runState = 'generation_mismatch'
         this.lastError = error.message
       }
@@ -1864,8 +1881,9 @@ export class ConfigSyncManager {
     usedBytes: number
     recoveryCode?: string
   }> {
+    const target = this.takeResetGeneration()
     return this.runSerialized(async () => {
-      const result = await this.resetRemote()
+      const result = await this.resetRemote(target)
       this.state = {
         ...emptyPersistedState(),
         vaultGeneration: result.vaultGeneration,
@@ -1887,15 +1905,6 @@ export class ConfigSyncManager {
         ...(recoveryCode ? { recoveryCode } : {}),
       }
     })
-  }
-
-  /**
-   * The vault the user saw when choosing to reset: the one this computer syncs with, unless it was
-   * told that another one took its place or never synced at all.
-   */
-  private async generationToReset(): Promise<number> {
-    if (this.state.vaultGeneration > 0 && !this.waitsForUser) return this.state.vaultGeneration
-    return Math.max(1, (await this.backend.status()).vaultGeneration)
   }
 
   private resetLocalMetadataForGeneration(state: PersistedSyncState, newGeneration: number): void {

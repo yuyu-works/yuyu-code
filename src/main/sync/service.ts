@@ -335,6 +335,8 @@ type VaultReset =
   | { phase: 'erased' }
   | { phase: 'unknown' }
 
+type ResetTask = Promise<'unchanged' | void>
+
 async function readReset(dir: string): Promise<VaultReset | null> {
   const read = await readJsonFile(join(dir, 'reset.json'))
   if (read.kind === 'missing') return null
@@ -357,7 +359,7 @@ interface AccountSync {
   readonly dir: string
   config: PersistedSyncConfig
   reset: VaultReset | null
-  resetTask?: Promise<void>
+  resetTask?: ResetTask
   keyEpoch: number
   /** The user turned sync on while the content here belongs to another account. */
   confirmRequested: boolean
@@ -445,6 +447,8 @@ function conflictTitleOf(conflict: SyncConflictCopy): string {
 export type ConfigSyncServiceErrorCode =
   | 'reset_cleanup_pending'
   | 'reset_unconfirmed'
+  | 'reset_not_applied'
+  | 'reset_record_failed'
   | 'master_key_exists'
   | 'account_confirm'
   | 'account_changed'
@@ -1372,11 +1376,16 @@ export class ConfigSyncService {
   /** 清空云端密文库并刷新加密代次（绝不删除本机现有配置文件）。 */
   async resetCloudVault(): Promise<ConfigSyncState> {
     const acct = await this.current()
-    if (acct.resetTask) {
-      await acct.resetTask
-    } else if (acct.reset) {
-      await this.resumeReset(acct)
+    if (acct.resetTask || acct.reset) {
+      const result = await (acct.resetTask ?? this.resumeReset(acct))
       this.requireNoReset(acct)
+      if (result === 'unchanged') {
+        await this.emitChanged(acct)
+        throw new ConfigSyncServiceError(
+          'reset_not_applied',
+          'The cloud reset did not run. Sync is off. Confirm the reset again to erase the cloud copy.',
+        )
+      }
     } else {
       const manager = await this.requireManager(acct)
       this.requireNoReset(acct)
@@ -1394,7 +1403,7 @@ export class ConfigSyncService {
     if (acct.reset || acct.resetTask) throw resetError(acct)
   }
 
-  private runReset(acct: AccountSync, run: () => Promise<void>): Promise<void> {
+  private runReset(acct: AccountSync, run: () => ResetTask): ResetTask {
     if (acct.resetTask) return acct.resetTask
     acct.keyEpoch++
     acct.handoff = null
@@ -1422,7 +1431,10 @@ export class ConfigSyncService {
         try {
           await this.writeSyncFile(join(acct.dir, 'reset.json'), marker)
         } catch {
-          throw new ConfigSyncServiceError('write_failed', 'Could not record the cloud reset')
+          throw new ConfigSyncServiceError(
+            'reset_record_failed',
+            'Could not save the reset request on this computer. The cloud copy was not erased. Free up disk space or check the data folder permissions, then confirm the reset again.',
+          )
         }
         acct.reset = marker
         this.requireCurrent(acct)
@@ -1444,9 +1456,9 @@ export class ConfigSyncService {
   }
 
   /** Retry local work only. A crash between the request and its receipt needs a read-only check. */
-  private async resumeReset(acct: AccountSync): Promise<void> {
+  private async resumeReset(acct: AccountSync): ResetTask {
     if (!acct.reset && !acct.resetTask) return
-    await this.runReset(acct, async () => {
+    return this.runReset(acct, async () => {
       const marker = acct.reset
       if (!marker || marker.phase === 'unknown') return
       if (marker.phase === 'requested') {
@@ -1461,7 +1473,7 @@ export class ConfigSyncService {
           acct.config.enabled = false
           await this.saveConfig(acct)
           await this.clearReset(acct)
-          return
+          return result
         }
       }
       await this.finishReset(acct)

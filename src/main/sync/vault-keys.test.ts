@@ -3,11 +3,11 @@
 
 import { access, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SyncPeerChangeNotification, SyncPeerNotifier } from '@shared/config-sync'
 import { encodeRecoveryCode, generateMasterKey } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
-import { device, manager, pair, removeDevices, service } from './test-devices'
+import { device, gatewayBackend, manager, pair, removeDevices, service } from './test-devices'
 
 afterEach(removeDevices)
 
@@ -201,11 +201,35 @@ describe('an interrupted cloud reset', () => {
     const before = gateway.snapshot('acc')
     gateway.requests.length = 0
     await mkdir(join(computer.dir, 'sync', 'acc', 'reset.json.tmp'))
-    await expect(sync.resetCloudVault()).rejects.toMatchObject({ code: 'write_failed' })
+    await expect(sync.resetCloudVault()).rejects.toMatchObject({ code: 'reset_record_failed' })
     expect(gateway.requests.map(({ step }) => step)).toEqual([])
     expect(gateway.snapshot('acc')).toEqual(before)
     expect(await computer.keys.hasKey('acc')).toBe(true)
     expect((await sync.getState()).enabled).toBe(true)
+    sync.stop()
+  })
+
+  it('reports that an offline reset did not run when the generation is unchanged', async () => {
+    const gateway = new FakeSyncGateway()
+    const computer = await device()
+    await computer.write('kept', 'local')
+    const sync = service(computer, gateway, { id: 'acc' })
+    await sync.enableFresh()
+    const before = gateway.snapshot('acc')
+    gateway.offline = true
+    await expect(sync.resetCloudVault()).rejects.toMatchObject({ code: 'reset_unconfirmed' })
+
+    gateway.offline = false
+    gateway.requests.length = 0
+    const retries = await Promise.allSettled([sync.resetCloudVault(), sync.resetCloudVault()])
+    for (const retry of retries) {
+      expect(retry).toMatchObject({ status: 'rejected', reason: { code: 'reset_not_applied' } })
+    }
+    expect(gateway.requests.map(({ step }) => step)).toEqual(['status'])
+    expect(gateway.snapshot('acc')).toEqual(before)
+    expect(await sync.getState()).toMatchObject({ enabled: false, keyInitialized: true })
+    await sync.resetCloudVault()
+    expect(gateway.writes('acc')).toEqual(['RESET'])
     sync.stop()
   })
 
@@ -416,6 +440,88 @@ describe('an interrupted cloud reset', () => {
 })
 
 describe('a vault that was replaced', () => {
+  async function twoDevices() {
+    const gateway = new FakeSyncGateway()
+    const a = await device()
+    const b = await device()
+    const account = { id: 'acc' }
+    const sync = service(a, gateway, account)
+    await a.write('original', 'local')
+    const { recovery } = await sync.enableFresh()
+    const other = service(b, gateway, account, {
+      getDeviceId: () => 'dev-b',
+      createBackend: (_id, accountId, token) => gatewayBackend(gateway, accountId, 'dev-b', token),
+      sendPeerNotification: (wire) => {
+        sync.handleIncomingPeerNotification(wire)
+        return true
+      },
+    })
+    await other.restoreWithRecoveryCode(recovery.recoveryCode)
+    const original = gateway.vault('acc').generation
+    async function replace() {
+      await other.resetCloudVault()
+      await b.write('replacement', 'new vault')
+      await other.enableFresh()
+      other.stop()
+      expect(gateway.vault('acc').generation).toBeGreaterThan(original)
+      expect(gateway.item('acc', 'replacement').deleted).toBe(false)
+      gateway.requests.length = 0
+      return gateway.snapshot('acc')
+    }
+    return { sync, gateway, replace, original }
+  }
+
+  it('never retargets a queued reset when a background sync finds a replacement', async () => {
+    const { sync, gateway, replace, original } = await twoDevices()
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    gateway.before = async ({ step }) => {
+      if (step !== 'status') return
+      gateway.before = null
+      entered.resolve()
+      await resume.promise
+    }
+    const checking = sync.syncNow()
+    await entered.promise
+    expect((await sync.getState()).vaultGeneration).toBe(original)
+    const reset = sync.resetCloudVault().catch((error: unknown) => error)
+    await vi.waitFor(async () => expect((await sync.getState()).enabled).toBe(false))
+    const replacement = await replace()
+    resume.resolve()
+    await checking
+    const result = await reset
+    expect(
+      gateway.requests
+        .filter((r) => r.step === 'reset')
+        .map((r) => Number(r.headers['x-sync-vault-generation'])),
+    ).not.toContain(replacement.generation)
+    expect(gateway.snapshot('acc')).toEqual(replacement)
+    expect(result).toMatchObject({ code: 'vault_generation_mismatch' })
+    sync.stop()
+  })
+
+  it('never retargets a reset after a peer notification reveals a replacement', async () => {
+    const { sync, gateway, replace } = await twoDevices()
+    const notified = Promise.withResolvers<void>()
+    sync.onChange((state) => {
+      if (state.status === 'generation_mismatch') notified.resolve()
+    })
+    const replacement = await replace()
+    await notified.promise
+    await expect(sync.resetCloudVault()).rejects.toMatchObject({
+      code: 'vault_generation_mismatch',
+    })
+    expect(gateway.snapshot('acc')).toEqual(replacement)
+    // Even a second confirmation cannot authorize a third generation.
+    const third = gateway.renew('acc')
+    await expect(sync.resetCloudVault()).rejects.toMatchObject({
+      code: 'vault_generation_mismatch',
+    })
+    expect(gateway.vault('acc').generation).toBe(third)
+    expect((await sync.resetCloudVault()).vaultGeneration).toBeGreaterThan(third)
+    sync.stop()
+  })
+
   it('resets only the vault the user saw', async () => {
     const gateway = new FakeSyncGateway()
     const { a, syncA } = await pair(gateway)
