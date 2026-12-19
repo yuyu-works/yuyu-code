@@ -115,6 +115,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/app/host-sessions.test.ts',
   'src/renderer/src/boot/boot-exits.test.ts',
   'src/renderer/src/boot/boot.test.ts',
+  'src/renderer/src/features/account/plan-ring.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/features/settings/agents-section.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',

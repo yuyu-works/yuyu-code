@@ -42,11 +42,15 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/agent-host/vendor-usage/stored-sign-in.test.ts',
 ])
 
-// The agent list regression checks account and quota signals with a static render.
-const AGENT_LIST_REGRESSION = 'src/renderer/src/features/settings/agents-section.test.ts'
-// Only the agent list needs React DOM. Restart waits exercise request counts and click targets.
+// The agent list and the plan ring regressions check account and quota signals with a static
+// render.
+const STATIC_RENDER_REGRESSIONS = new Set([
+  'src/renderer/src/features/account/plan-ring.test.ts',
+  'src/renderer/src/features/settings/agents-section.test.ts',
+])
+// Only those need React DOM. Restart waits exercise request counts and click targets.
 const FEATURE_REGRESSIONS = new Set([
-  AGENT_LIST_REGRESSION,
+  ...STATIC_RENDER_REGRESSIONS,
   'src/renderer/src/features/updates/restart-wait-note.test.ts',
 ])
 
@@ -153,7 +157,7 @@ for (const rel of files) {
   const text = readFileSync(join(ROOT, rel), 'utf8')
 
   // 4. Disallow React DOM rendering tests and renderer locale copy assertions.
-  if (REACT_DOM_IMPORT_RE.test(text) && rel !== AGENT_LIST_REGRESSION) {
+  if (REACT_DOM_IMPORT_RE.test(text) && !STATIC_RENDER_REGRESSIONS.has(rel)) {
     errors.push(`${rel}: React DOM rendering tests are disallowed by AGENTS.md`)
   }
   if (rel.startsWith('src/renderer/') && RENDERER_LOCALE_IMPORT_RE.test(text)) {

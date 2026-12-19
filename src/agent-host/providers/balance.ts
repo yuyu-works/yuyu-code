@@ -189,14 +189,51 @@ function parseMoonshotBalance(body: unknown, now: number): ProviderBalance | nul
   }
 }
 
-function windowRemaining(value: unknown): number | null {
+/**
+ * An API key's quota: what is left and, when the gateway names it, the cap it is left of, both in
+ * currency units once divided.
+ */
+function keyQuota(
+  remaining: number,
+  cap: number | null,
+  currency: string,
+  now: number,
+  divisor = 1,
+): ProviderBalance {
+  const total = roundAmount(remaining / divisor)
+  const limit = cap === null ? null : roundAmount(cap / divisor)
+  return {
+    total,
+    // A cap below what is left would read as more than all of it used.
+    ...(limit !== null && limit > 0 && limit >= total ? { limit } : {}),
+    currency,
+    scope: 'key',
+    parts: [{ kind: 'remaining', amount: total, currency }],
+    fetchedAt: now,
+    error: null,
+  }
+}
+
+interface QuotaLeft {
+  remaining: number
+  cap: number | null
+}
+
+/** What a quota record leaves, with its cap only when that record names one. */
+function windowRemaining(value: unknown): QuotaLeft | null {
   if (!isRecord(value)) return null
+  const cap = toNumber(value.limit) ?? toNumber(value.total)
   const direct = toNumber(value.remaining)
-  if (direct !== null) return direct
-  const limit = toNumber(value.limit) ?? toNumber(value.total)
+  if (direct !== null) return { remaining: direct, cap }
   const used = toNumber(value.used)
-  if (limit !== null && used !== null) return Math.max(0, roundAmount(limit - used))
+  if (cap !== null && used !== null) return { remaining: Math.max(0, roundAmount(cap - used)), cap }
   return null
+}
+
+/** A field read on its own: a balance, or what is left with no record of its cap beside it. */
+function leftOf(value: unknown, cap: unknown = null): QuotaLeft | null {
+  const remaining = toNumber(value)
+  return remaining === null ? null : { remaining, cap: toNumber(cap) }
 }
 
 function parseSub2ApiBalance(
@@ -245,39 +282,27 @@ function parseSub2ApiBalance(
     }
   }
 
-  let amount =
-    toNumber(root.remaining) ??
-    toNumber(quota?.remaining) ??
-    toNumber(root.balance) ??
-    toNumber(subscription?.remaining) ??
-    toNumber(data?.remaining) ??
-    toNumber(data?.balance)
-
-  if (amount === null && quota) {
-    amount = windowRemaining(quota)
-  }
-  if (amount === null && subscription) {
-    amount = windowRemaining(subscription)
-  }
-  if (amount === null && windows) {
-    amount =
-      windowRemaining(windows.daily) ??
-      windowRemaining(windows.weekly) ??
-      windowRemaining(windows.monthly)
-  }
-  if (amount === null) return null
+  // The cap goes with the record the amount came from: another record's may be another window's,
+  // and a balance has none.
+  const left =
+    leftOf(root.remaining, root.limit) ??
+    (toNumber(quota?.remaining) !== null ? windowRemaining(quota) : null) ??
+    leftOf(root.balance) ??
+    (toNumber(subscription?.remaining) !== null ? windowRemaining(subscription) : null) ??
+    leftOf(data?.remaining, data?.limit) ??
+    leftOf(data?.balance) ??
+    windowRemaining(quota) ??
+    windowRemaining(subscription) ??
+    (windows
+      ? (windowRemaining(windows.daily) ??
+        windowRemaining(windows.weekly) ??
+        windowRemaining(windows.monthly))
+      : null)
+  if (left === null) return null
 
   const divisor =
     spec.scale !== undefined && Number.isFinite(spec.scale) && spec.scale > 0 ? spec.scale : 1
-  const total = roundAmount(amount / divisor)
-  return {
-    total,
-    currency,
-    scope: 'key',
-    parts: [{ kind: 'remaining', amount: total, currency }],
-    fetchedAt: now,
-    error: null,
-  }
+  return keyQuota(left.remaining, left.cap, currency, now, divisor)
 }
 
 function parseNewApiTokenUsage(
@@ -303,32 +328,13 @@ function parseNewApiTokenUsage(
     spec.scale !== undefined && Number.isFinite(spec.scale) && spec.scale > 0
       ? spec.scale
       : NEW_API_DEFAULT_QUOTA_PER_UNIT
-  const available = toNumber(d.total_available)
-  if (available !== null) {
-    const total = roundAmount(available / divisor)
-    return {
-      total,
-      currency,
-      scope: 'key',
-      parts: [{ kind: 'remaining', amount: total, currency }],
-      fetchedAt: now,
-      error: null,
-    }
-  }
+  // New-API grants a token what it has left plus what it used.
   const granted = toNumber(d.total_granted)
+  const available = toNumber(d.total_available)
+  if (available !== null) return keyQuota(available, granted, currency, now, divisor)
   const used = toNumber(d.total_used)
-  if (granted !== null && used !== null) {
-    const total = Math.max(0, roundAmount((granted - used) / divisor))
-    return {
-      total,
-      currency,
-      scope: 'key',
-      parts: [{ kind: 'remaining', amount: total, currency }],
-      fetchedAt: now,
-      error: null,
-    }
-  }
-  return null
+  if (granted === null || used === null) return null
+  return keyQuota(Math.max(0, granted - used), granted, currency, now, divisor)
 }
 
 function parseOpenAiBillingSubscription(
@@ -407,17 +413,7 @@ async function fetchOpenAiBillingBalance(
     return { ok: false, error: 'Balance response format was not recognized.' }
   }
   const remaining = Math.max(0, roundAmount(sub.hardLimit - totalUsageCents / 100))
-  return {
-    ok: true,
-    balance: {
-      total: remaining,
-      currency,
-      scope: 'key',
-      parts: [{ kind: 'remaining', amount: remaining, currency }],
-      fetchedAt: now,
-      error: null,
-    },
-  }
+  return { ok: true, balance: keyQuota(remaining, sub.hardLimit, currency, now) }
 }
 
 async function readNewApiBalance(
@@ -458,14 +454,7 @@ async function readNewApiBalance(
         const totalUsageCents = isRecord(usageRes.body) ? toNumber(usageRes.body.total_usage) : null
         if (totalUsageCents !== null) {
           const remaining = Math.max(0, roundAmount(sub.hardLimit - totalUsageCents / 100))
-          return {
-            total: remaining,
-            currency,
-            scope: 'key',
-            parts: [{ kind: 'remaining', amount: remaining, currency }],
-            fetchedAt: now,
-            error: null,
-          }
+          return keyQuota(remaining, sub.hardLimit, currency, now)
         }
       }
     }

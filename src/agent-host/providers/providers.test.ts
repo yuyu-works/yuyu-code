@@ -1671,6 +1671,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       1001,
     )
     expect(sub2Window?.total).toBe(80)
+    expect(sub2Window?.limit).toBe(100)
     expect(sub2Window?.currency).toBe('USD')
 
     // 3. New-API / One-API OpenAI billing pair (subscription hard_limit_usd - usage cents / 100).
@@ -1698,6 +1699,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     )
     expect(newApiBilling).toEqual({
       total: 37.66,
+      limit: 50,
       currency: 'USD',
       scope: 'key',
       parts: [{ kind: 'remaining', amount: 37.66, currency: 'USD' }],
@@ -1735,6 +1737,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       1003,
     )
     expect(newApiTokenFallback?.total).toBe(7.5)
+    expect(newApiTokenFallback?.limit).toBe(10)
     expect(newApiTokenFallback?.currency).toBe('USD')
 
     const newApiUnlimited = await readProviderBalance(

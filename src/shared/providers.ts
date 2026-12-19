@@ -113,6 +113,8 @@ export type ProviderBalanceScope = 'account' | 'key'
 
 export interface ProviderBalance {
   total: number | null
+  /** The cap of an API key's quota that `total` is left of, when the gateway reports one. */
+  limit?: number
   currency: string
   /** True when the upstream reports unlimited quota for this API key. */
   unlimited?: boolean
