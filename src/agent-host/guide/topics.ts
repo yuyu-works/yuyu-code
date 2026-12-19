@@ -415,7 +415,7 @@ Kettu's browser tools (\`browser_*\`) drive whichever browser engine the session
 ## Targets and profiles
 
 - Call \`browser_targets\` (read-only) to inspect this session's effective browser engine, currently bound target, whether it is an isolated Bot work session restricted to the built-in browser, and all connected external browser profiles (with their stable IDs, profile names, browser types, connection modes, extension versions, online status, default external flag, and active tab counts).
-- Call \`browser_select_target\` to switch this session's bound browser target by target ID, connected profile name or display name (for example \`"test2"\` or \`"Google Chrome · test2"\`), \`"builtin"\` (Kettu built-in browser), \`"default"\` (global default external target), or \`"autoconnect"\` (Chrome direct). The first switch to another external browser profile in a session asks the user to confirm in an approval card unless the session is in Full access; isolated Bot work sessions are always refused from switching to external targets.
+- Call \`browser_select_target\` to switch this session's bound browser target by target ID, connected profile name or display name (for example \`"test2"\` or \`"Google Chrome · test2"\`), \`"builtin"\` (Kettu built-in browser), \`"default"\` (global default external target), or \`"autoconnect"\` (Chrome direct). The first switch to another external browser profile in a session asks for confirmation unless direct access is allowed. Isolated Bot work sessions are always refused from switching to external targets.
 
 If the user asks whether you can control their Chrome or Edge browser, yes: use these \`browser_*\` tools directly (do not use Computer use for desktop browsers). Call \`browser_targets\` when you need to check which browser engine or connected profiles are available, \`browser_select_target\` to bind a specific profile, and \`browser_tabs\` or \`browser_navigate\` to work in it—if not connected yet, the tool error tells you what the user needs to enable or switch.
 
@@ -428,7 +428,7 @@ A page you use already lays out at desktop width (at least 1280 px wide) and aut
 ## Reading and acting
 
 - \`browser_snapshot\` gives the page as an outline with a ref on each element you can act on. Act by ref with \`browser_click\`, \`browser_type\`, \`browser_select_option\`, \`browser_press_key\` and \`browser_scroll\`; they return the page with a fresh snapshot.
-- \`browser_upload_file\` attaches one or more local files on this computer to an \`<input type="file">\` element (located by snapshot \`ref\` or CSS \`selector\`, including hidden inputs) in Kettu's built-in browser or Chrome direct (\`autoconnect\`). Every upload asks the user to confirm in an approval card showing the target site and local file list (never bypassed even in Full access). Desktop extension mode and cross-host browser sessions do not support direct file upload—call \`browser_ask_user\` there or switch targets with \`browser_select_target\`.
+- \`browser_upload_file\` attaches one or more local files on this computer to an \`<input type="file">\` element (located by snapshot \`ref\` or CSS \`selector\`, including hidden inputs) in Kettu's built-in browser or Chrome direct (\`autoconnect\`). Uploads proceed directly only in Full access in the user’s own top-level session or direct Bot chat. Otherwise each upload asks the user to confirm in an approval card showing the target site and local file list. Desktop extension mode and cross-host browser sessions do not support direct file upload—call \`browser_ask_user\` there or switch targets with \`browser_select_target\`.
 - \`browser_take_screenshot\` shows how the page looks: use it to check layout, colors and images, not to find elements.
 - \`browser_wait_for\` waits for text to show or to go.
 - \`browser_console_messages\` and \`browser_network_requests\` show errors and failed requests; \`since_navigation\` keeps those of the current page.
@@ -592,13 +592,14 @@ Call \`install_extension\` or \`switch_extension\` ONLY when the user explicitly
 
 - Give \`kind\` (\`plugin\` | \`skill\` | \`theme\`) and either \`id\` (a Marketplace listing id or built-in skill catalog id) or \`source\` (a GitHub URL or host folder path, for \`plugin\` or \`skill\` only). Themes also accept \`activate\` (default \`true\`); skills accept \`agents\`.
 - **Direct with Undo** (when **Strict permissions** is off in an interactive user or owner-direct Bot main session outside read-only/plan mode): Marketplace themes, trusted skills (built-in skill repositories or Kettu Marketplace reviewed listings), Tier 1 content-only Marketplace plugins, and official Tier 2 sandbox plugins whose script permissions are all \`normal\` risk.
-- **Always asks in a card** (in every mode): any plugin containing an MCP server, any Tier 2 script plugin with \`caution\`/\`high\` permissions or any community script plugin, any Tier 3 native binary plugin, any external GitHub URL or local folder source, and every install when **Strict permissions** is on or in read-only/plan/delegated/background/external sessions.
+- **Full access** skips confirmation only in top-level sessions the user started and direct Bot chats. Bot work sessions cannot install or change extensions.
+- **Otherwise requires a card**: any plugin containing an MCP server, any Tier 2 script plugin with \`caution\`/\`high\` permissions or any community script plugin, any Tier 3 native binary plugin, any external GitHub URL or local folder source, and every install when **Strict permissions** is on or in read-only/plan/delegated/background/external sessions.
 - Plugins are pre-inspected with zero side effects before confirmation; if declined or expired, the staged package is discarded. Never ask the user to paste secrets into chat: when a plugin has missing required settings, tell the user which keys are missing and point them to the plugin's page in Marketplace${toolOn(flags, 'settings', 'open_settings') ? ' (or `open_settings`)' : ''}.
 
 ## Switching and toggling (\`switch_extension\`, atomic batch 1–20)
 
 - Pass \`changes\`: for \`plugin\` or \`skill\`, set \`enabled\` and/or \`agents\` (\`"all"\` or agent ids${toolOn(flags, 'sessions', 'list_agents') ? ' from `list_agents`' : ''}); for \`theme\`, pass \`use: true\`. Already-matching changes are skipped.
-- Applies directly with inline Undo in interactive sessions when **Strict permissions** is off, or asks in a card otherwise.
+- Bot work sessions cannot switch extensions. In the user's own top-level sessions and direct Bot chats, Full access or relaxed permissions allow direct changes with inline Undo outside read-only and plan modes. Other eligible sessions ask in a card.
 - Enabling a plugin with \`hasHeldUpdate: true\` only enables the currently approved version and never applies the pending permission update.
 - Uninstalling extensions is not available to agents: disable an extension with \`switch_extension\` or direct the user to Marketplace to uninstall it.`)
   }
@@ -641,8 +642,8 @@ The settings tools find the rows of Kettu's Settings page, take the user to one,
 ## Changing rows
 
 1. Say what you will change, from what to what, before you change it.
-2. \`change_settings\` with the rows and their new values as find_settings lists them: true or false for a switch, a choice's value, a whole number or a text. One call changes all of its rows or none, in one card.
-3. Ordinary settings apply at once in interactive user sessions outside read-only or plan mode, and the thread shows a line the user can undo. In read-only/plan mode or delegated, background, or external sessions, the user answers a card in this session (up to 10 minutes). High-risk security boundary rows always ask in a card in every mode: remote access, direct connections, plain HTTP direct web, account device discovery, official/custom relay toggles, computer use, agents typing passwords, external desktop browser engine and tab isolation, an agent's default start mode, Pi permission modes, and the update download source.
+2. \`change_settings\` with the rows and their new values as find_settings lists them: true or false for a switch, a choice's value, a whole number or a text. One call changes all of its rows or none.
+3. Only the user’s own top-level sessions and direct Bot chats can apply ordinary settings directly with Undo, in Full access or when direct changes are allowed. Otherwise, the user has up to 10 minutes to answer a card. High-risk changes require confirmation for the entire batch, even in Full access. Bot work sessions must refer all settings changes to the main chat. High-risk changes include remote access, direct connections, plain HTTP direct web, account device discovery, official/custom relay toggles, computer use, agents typing passwords, external desktop browser engine and tab isolation, an agent's default start mode, Pi permission modes, and the update download source.
 4. The call returns within a minute. When it says the user has not answered yet, call it again with the same changes: it shows no second card and returns what became of this one.
 5. When the user chooses Don't change or does not answer, nothing changed: do not change those rows again unless they ask.
 
@@ -683,7 +684,7 @@ Each takes the Routine's id from list_routines as \`routine\`.
 
 ## The card
 
-Every create, change, delete and run waits for the user's answer in a card in this session, in every mode, Full access too, since a Routine later runs on its own and spends the user's plan. Nothing happens until they approve. The call returns within a minute: when it says the user has not answered yet, call it again with the same arguments, which shows no second card and creates no second Routine, and returns what became of this one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do. The card has only approve and decline; to change what you proposed, the user edits the Routine on its page afterwards, or tells you and you call again.
+Deleting a Routine always requires confirmation, even in Full access. Only the user’s own top-level sessions and direct Bot chats can create, change or run a Routine without a card, in Full access or when direct changes are allowed. Otherwise the user answers a card. The call returns within a minute: when it says the user has not answered yet, call it again with the same arguments, which shows no second card and creates no second Routine, and returns what became of this one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do. The card has only approve and decline; to change what you proposed, the user edits the Routine on its page afterwards, or tells you and you call again.
 
 ## What a Routine is not
 
@@ -718,7 +719,7 @@ These never ask:
 
 ## Confirmation
 
-Adding a server (\`add_mcp_server\`) always waits for the user's answer in a card in every mode, since a new server runs with the user's own permissions and every agent may get it. Switching existing servers or tools (\`switch_mcp_servers\`) applies directly with inline Undo in interactive user sessions outside read-only or plan mode, and asks in a card otherwise. When a card waits, nothing happens until the user approves: the call returns within a minute, and calling it again with the same arguments keeps waiting on the same card without showing a second one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do.
+Full access applies both additions and switches directly only in the user’s own top-level sessions and direct Bot chats. Otherwise, adding a server (\`add_mcp_server\`) requires confirmation. Switching existing servers or tools (\`switch_mcp_servers\`) also applies directly when direct changes are allowed. All other switches require a card. When a card waits, nothing happens until the user approves: the call returns within a minute, and calling it again with the same arguments keeps waiting on the same card without showing a second one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do.
 
 ## What these tools do not do
 
@@ -895,13 +896,15 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '- A Bot touches only what it is granted: projects, folders or whole computers at ' +
       'read-only, read-write files, read-write + commands or full access, and Kettu-held SSH ' +
       'servers at read-only or exec. A session runs at the lower of its grant and who asked. ' +
-      'When a target is not granted, `start_session` or `request_bot_target_access` asks the ' +
+      'In direct Bot chats, Full access or eligible relaxed permissions can grant one-time access ' +
+      'through `request_bot_target_access` without saving a grant. Otherwise, when a target ' +
+      'is not granted, `start_session` or `request_bot_target_access` asks the ' +
       'user with a card (Deny, Just this once, Add to grants, or Add as project & allow for an ' +
       'unregistered local folder). To propose registering a newly created or cloned local folder ' +
       'as a sidebar project, call `register_project`. To propose removing one or more registered ' +
       'local projects from the sidebar (`path` or `paths`, without deleting local disk files or ' +
-      'existing session history), call `unregister_project`, which ALWAYS waits for an explicit ' +
-      'interactive confirmation card (even in Full access mode or with Strict permissions off) ' +
+      'existing session history), call `unregister_project`, which applies directly in owner-direct Full access ' +
+      'mode and otherwise waits for an interactive confirmation card ' +
       'where the user can check or uncheck individual projects.\n' +
       '- A Bot work session with write access in a registered project automatically isolates in a ' +
       'git worktree (overriding `worktree: false` with a note in the `start_session` result; to ' +
@@ -924,8 +927,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '- Creating a Bot (`create_bot`): propose a Bot ONLY when the user explicitly asks for one, ' +
       'for a recurring role. Run one-off work in a work session (`start_session`) instead of ' +
       'creating a Bot. `create_bot` works only in a turn started by the user’s own message in a ' +
-      "Bot's main chat or a top-level user session; routines, webhooks, external messages, " +
-      'handed-off work and work sessions cannot call it. New Bots start with every entry off.\n' +
+      "Bot's main chat or a user session (including sub-sessions and derived conversations, " +
+      'which always show a confirmation card); routines, webhooks, external messages, handed-off ' +
+      'work and work sessions cannot call it. New Bots start with every entry off.\n' +
       '- Splitting into a sibling chat (`open_bot_chat`): during a user-initiated turn in a ' +
       'personal Bot chat, call `open_bot_chat` with `title`, `brief`, and optional `start_turn` ' +
       '(default `false` pre-seeds the brief without spending a turn; `true` starts the opening ' +
@@ -944,17 +948,13 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '- Self-management (`get_bot`, `create_bot`, `update_bot`, `delete_bot`) & Kettu settings: ' +
       'call `get_bot` before `update_bot` when changing `grants` or `roleMarkdown` so existing ' +
       'entries are preserved; ONLY call mutating tools when the user explicitly asks. In an ' +
-      'owner-direct Bot main chat outside read-only/plan ' +
+      'owner-direct Bot main chat with relaxed permissions outside read-only/plan ' +
       'mode, ordinary Kettu settings (`change_settings`) and existing MCP switches ' +
-      '(`switch_mcp_servers`) apply directly with inline Undo; in Full access mode, ' +
-      'non-privilege self-updates via `update_bot` (`name`, `handle`, `description`, `avatar`, ' +
-      '`roleMarkdown`, `model`, `effort`, tightening limits, `showWorkInProjects`) also apply ' +
-      'directly with an inline receipt. High-risk security boundary settings, adding MCP ' +
-      'servers, changing `grants`, loosening limits, switching `agent`, updating another Bot, ' +
-      '`create_bot`, `delete_bot`, or calling from restricted/external sessions ALWAYS shows an ' +
-      'interactive confirmation card. Bot work sessions cannot call `change_settings` directly ' +
-      'and should report setting changes back to the Bot main chat. Deleting a Bot keeps ' +
-      'historical sessions as normal sessions by default.',
+      '(`switch_mcp_servers`) apply directly with inline Undo. Full access also allows direct ' +
+      'Bot and Routine updates, extension changes and MCP server additions. High-risk settings, ' +
+      '`delete_bot` and `delete_routine` always need confirmation, even in Full access. Bot work ' +
+      'sessions must refer all settings and extension changes to the main chat. ' +
+      'Deleting a Bot keeps historical sessions as normal sessions by default.',
   },
   {
     name: 'kettu-genui',
@@ -1085,15 +1085,16 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '## Workflow\n' +
       '1. Call `ssh_list_servers` first to discover server aliases, groups (`group:<name>`), ' +
       'environment tiers (`standard` vs `production`), and whether host fingerprints are verified.\n' +
-      '2. Every new session starts with zero SSH access. Call `ssh_request_access` with the exact ' +
+      '2. Unattended sessions cannot use managed SSH connections. Attended Full access sessions ' +
+      'can obtain leases directly. To request access, call `ssh_request_access` with the exact ' +
       'target aliases or `group:<name>`, level (`read` or `exec`), and a concise reason. If it ' +
       'returns `status: "pending"`, call it again with the exact same arguments to continue ' +
       'waiting without opening a second card.\n' +
       '3. Prefer `ssh_read_file` (SFTP read-only with `tailLines`) for inspecting remote logs and ' +
       'configs.\n' +
       '4. Call `ssh_exec` only for non-interactive commands. Production servers, high-risk ' +
-      'commands, and batches over 3 servers always ask for confirmation (even in Full access) and ' +
-      'default to canary-first execution with automatic circuit breaking on error. If it returns ' +
+      'commands and batches over 3 servers always require confirmation, even in Full access. ' +
+      'Larger batches default to a canary run on one server first. If the call returns ' +
       '`status: "pending"`, the command has NOT run yet: call `ssh_exec` again with the exact same ' +
       'arguments to keep waiting without opening a second card, or end the turn and Kettu will ' +
       'keep the card open and report the outcome once the user answers.\n' +

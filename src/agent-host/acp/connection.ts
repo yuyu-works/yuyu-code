@@ -48,6 +48,7 @@ import {
 } from '@shared/thread'
 import {
   AgentRequestError,
+  isOwnerDirectTarget,
   optionAnswer,
   type AgentConnection,
   type AgentInit,
@@ -332,6 +333,7 @@ import {
   isCodebuddyModelDependentOption,
   parseCodebuddyContextBreakdown,
   type CodebuddyInitialModel,
+  type CodebuddyModelSyncResult,
 } from './codebuddy-tools'
 import {
   CURSOR_PARAMETERIZED_MODEL_PICKER_META,
@@ -1223,13 +1225,13 @@ export class AcpConnection implements AgentConnection {
           const rootId = this.agyRootOf(ctx.params.sessionId)
           const access = this.agyAccess.get(rootId)
           const cwd = this.agyOpened.get(rootId)?.cwd ?? null
-          // 用户已切到完全访问（含回合运行中挂起或后台重启切换中）时，自动放行工具权限请求，
-          // 避免本轮或子代理结束前仍反复弹窗（仍遵守下方 PLUG-7 插件预检）。
-          const fullAccess =
+          // A root's pending or active mode cannot authorize a different target.
+          const requestedFullAccess =
             access?.full === true ||
             access?.pending === FULL_ACCESS ||
             access?.switching === FULL_ACCESS
-          const autoMode = !fullAccess && this.agyMode(ctx.params.sessionId) === AUTO_MODE
+          const fullAccess = requestedFullAccess && isOwnerDirectTarget(target)
+          const autoMode = !requestedFullAccess && this.agyMode(ctx.params.sessionId) === AUTO_MODE
           agyGrants = this.agyGrantsOf(rootId)
           const userAskRules = autoMode
             ? await this.agyUserAskRules.read(this.hooks.home)
@@ -1326,7 +1328,7 @@ export class AcpConnection implements AgentConnection {
             access !== undefined &&
             !access.nativeMode &&
             (access.mode === GROK_FULL_ACCESS_MODE || access.switchingTo === GROK_FULL_ACCESS_MODE)
-          if (grokFullAccess) {
+          if (grokFullAccess && isOwnerDirectTarget(target)) {
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
               const context = this.withPlatform(target.context())
               const toolCall = askedCall(ctx.params.toolCall, this.naming, context)
@@ -1356,8 +1358,12 @@ export class AcpConnection implements AgentConnection {
         if (this.omp) {
           ompState = this.ompAccess.get(ctx.params.sessionId)
           if (ompState && !ompState.nativeMode) {
+            const mode = ompState.switchingTo ?? ompState.mode
             ompDecision = evaluateOmpPermission(ctx.params.toolCall, {
-              mode: ompState.switchingTo ?? ompState.mode,
+              mode:
+                mode === OMP_FULL_ACCESS_MODE && !isOwnerDirectTarget(target)
+                  ? OMP_DEFAULT_MODE
+                  : mode,
               cwd: ompState.cwd,
               enforced: ompState.enforced,
               grants: ompState.grants,
@@ -4516,6 +4522,9 @@ export class AcpConnection implements AgentConnection {
       const observedAt = Date.now()
       const parsed = parseAntigravityAcpUsage(capturedUsageText, observedAt)
       if (parsed) {
+        if (parsed.usage.balances.length > 0) {
+          this.hooks.balances?.(parsed.usage.balances)
+        }
         if (parsed.usage.limits.length > 0) {
           this.hooks.limitsObserved?.(parsed.usage.limits, observedAt)
         }
@@ -5391,7 +5400,11 @@ export class AcpConnection implements AgentConnection {
           const now = Date.now()
           const parsed = parseAntigravityAcpUsage(text, now, existingLimits)
           if (!parsed) return null
+          if (parsed.usage.balances.length > 0) {
+            this.hooks.balances?.(parsed.usage.balances)
+          }
           if (parsed.usage.limits.length === 0) {
+            if (parsed.usage.balances.length > 0) return []
             return parsed.hasQuotaSection ? null : []
           }
           return parsed.usage.limits
@@ -5854,44 +5867,96 @@ export class AcpConnection implements AgentConnection {
     this.codebuddyUnsyncedModels.delete(sessionId)
   }
 
-  private async syncCodebuddyModel(sessionId: string): Promise<ConfigOption[] | null> {
-    if (!this.codebuddy || this.isClosed) return null
+  private async syncCodebuddyModel(sessionId: string): Promise<CodebuddyModelSyncResult> {
+    if (!this.codebuddy || this.isClosed) return { status: 'synced', config: null }
     const pending = this.codebuddyUnsyncedModels.get(sessionId)
-    if (!pending) return null
+    if (!pending) return { status: 'synced', config: null }
     try {
-      return await this.requestConfig(sessionId, pending.optionId, pending.value)
+      const updated = await this.requestConfig(sessionId, pending.optionId, pending.value)
+      return { status: 'synced', config: updated }
     } catch (error) {
-      if (this.isClosed) return null
+      if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
+        return { status: 'synced', config: null }
+      }
       if (error instanceof AgentRequestError && error.code === -32601) {
         this.markCodebuddyModelSynced(sessionId)
+        this.hooks.log(
+          'warn',
+          `CodeBuddy session ${sessionId} does not support syncing initial model ${pending.value}: ${error.message}`,
+        )
+        return { status: 'unsupported' }
       }
       this.hooks.log(
         'warn',
         `CodeBuddy session ${sessionId} failed to sync initial model ${pending.value}: ${(error as Error).message}`,
       )
-      return null
+      return { status: 'failed', model: pending.value, error }
     }
+  }
+
+  private codebuddySyncError(model: string, error: unknown): AgentRequestError {
+    if (
+      error instanceof AgentRequestError &&
+      (error.kind === 'closed' || error.kind === 'auth_required')
+    ) {
+      return error
+    }
+    const detail = error instanceof Error ? error.message : String(error)
+    return new AgentRequestError(
+      'agent_error',
+      t('codebuddy.model.syncFailed', {
+        agent: this.hooks.name ?? 'Codebuddy Code',
+        model,
+        error: detail,
+      }),
+      error instanceof AgentRequestError ? error.code : null,
+      error instanceof AgentRequestError ? error.data : undefined,
+    )
   }
 
   private async ensureCodebuddyModelBeforePrompt(sessionId: string): Promise<boolean> {
     if (!this.codebuddy || !this.codebuddyUnsyncedModels.has(sessionId)) return true
-    // Queue the initial model sync on the per-session config tail so prompt cancellation interrupts
-    // waiting via `waitForPendingConfig` and concurrent config calls stay strictly ordered.
-    void this.serializeConfig(sessionId, async () => {
-      const updated = await this.syncCodebuddyModel(sessionId)
-      if (!updated || updated.length === 0 || this.isClosed) return
-      const target = this.targets.get(sessionId)
-      if (!target) return
-      const current = target.context().thread.session.config
-      const merged = mergeConfig(current, updated)
-      if (JSON.stringify(current) !== JSON.stringify(merged)) {
-        target.apply({
-          patches: [{ op: 'session.update', changes: { config: merged } }],
-          effects: [],
-        })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!this.codebuddyUnsyncedModels.has(sessionId)) return true
+      const box: { result: CodebuddyModelSyncResult | null } = { result: null }
+      // Queue each attempt on the per-session config tail so prompt cancellation interrupts
+      // waiting via `waitForPendingConfig` and concurrent config calls stay strictly ordered.
+      void this.serializeConfig(sessionId, async () => {
+        const outcome = await this.syncCodebuddyModel(sessionId)
+        box.result = outcome
+        if (
+          outcome.status !== 'synced' ||
+          !outcome.config ||
+          outcome.config.length === 0 ||
+          this.isClosed
+        ) {
+          return
+        }
+        const target = this.targets.get(sessionId)
+        if (!target) return
+        const current = target.context().thread.session.config
+        const merged = mergeConfig(current, outcome.config)
+        if (JSON.stringify(current) !== JSON.stringify(merged)) {
+          target.apply({
+            patches: [{ op: 'session.update', changes: { config: merged } }],
+            effects: [],
+          })
+        }
+      })
+      if (!(await this.waitForPendingConfig(sessionId))) return false
+      if (this.isClosed) return true
+      if (!this.codebuddyUnsyncedModels.has(sessionId)) return true
+      const settled = box.result
+      if (!settled || settled.status === 'synced' || settled.status === 'unsupported') return true
+      if (
+        attempt === 0 &&
+        !(settled.error instanceof AgentRequestError && settled.error.kind === 'auth_required')
+      ) {
+        continue
       }
-    })
-    return this.waitForPendingConfig(sessionId)
+      throw this.codebuddySyncError(settled.model, settled.error)
+    }
+    return true
   }
 
   /**

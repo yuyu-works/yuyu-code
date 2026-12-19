@@ -25,7 +25,7 @@ struct RoutineWhereRows: View {
         Picker("Project", selection: Binding(get: { projectPath }, set: { setProject($0) })) {
           ForEach(host?.projects ?? []) { project in
             switch project.icon {
-            case nil:
+            case nil, .image:
               Label {
                 Text(verbatim: project.name)
               } icon: {

@@ -354,6 +354,13 @@ export function UpdateRow({
       action = whatsNew(status.current, 'about', null)
       break
   }
+  // The running version and the one on offer, as Settings > Updates shows every other update.
+  const versions =
+    (state.kind === 'available' || state.kind === 'downloading' || state.kind === 'ready') &&
+    status.current &&
+    status.current !== state.version
+      ? `${status.current} → ${state.version}`
+      : null
   // What the updater is doing is the row's name, as it is the news; the group says it is updates.
   return (
     <>
@@ -361,6 +368,7 @@ export function UpdateRow({
         <span className="ui-sg-label">
           <b className="k-row-title">
             {title}
+            {versions && <span className="k-fleet-ver">{versions}</span>}
             {showBeta && isLocalBeta && <BetaChannelPill />}
           </b>
           {detail && <small>{detail}</small>}

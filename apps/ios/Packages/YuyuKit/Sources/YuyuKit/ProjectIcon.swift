@@ -78,6 +78,8 @@ public enum ProjectIcon: Hashable, Sendable {
   case icon(ProjectIconName, color: ProjectIconColor? = nil)
   /// Single trimmed emoji grapheme cluster.
   case emoji(String)
+  /// Preserve the host cache reference on project edits without storing the inline preview.
+  case image(String)
 
   /// Maximum UTF-16 code-unit length for a single emoji grapheme cluster (ZWJ/skin-tone sequences).
   public static let emojiMaxUTF16Length = 32
@@ -91,6 +93,8 @@ public enum ProjectIcon: Hashable, Sendable {
       return .object(object)
     case .emoji(let value):
       return .object(["kind": .string("emoji"), "value": .string(value)])
+    case .image(let file):
+      return .object(["kind": .string("image"), "value": .string(file)])
     }
   }
 
@@ -135,8 +139,14 @@ public enum ProjectIcon: Hashable, Sendable {
         return .invalid("icon.value must be a single valid emoji")
       }
       return .valid(.emoji(emoji))
+    case "image":
+      guard object["color"] == nil || object["color"] == .null,
+        let file = object["value"]?.stringValue,
+        file.wholeMatch(of: /[0-9a-f]{16,64}\.(?:png|webp|svg)/) != nil
+      else { return .invalid("Expected a cached project image filename without a color") }
+      return .valid(.image(file))
     default:
-      return .invalid("icon.kind must be \"icon\" or \"emoji\"")
+      return .invalid("Expected an icon, emoji or image")
     }
   }
 
@@ -156,6 +166,9 @@ public enum ProjectIcon: Hashable, Sendable {
         return nil
       }
       return .emoji(emoji)
+    case "image":
+      guard case .valid(let image) = validate(value) else { return nil }
+      return image
     default:
       return nil
     }
@@ -185,6 +198,9 @@ extension ProjectIcon: Codable {
     case .emoji(let value):
       try container.encode("emoji", forKey: .kind)
       try container.encode(value, forKey: .value)
+    case .image(let file):
+      try container.encode("image", forKey: .kind)
+      try container.encode(file, forKey: .value)
     }
   }
 }

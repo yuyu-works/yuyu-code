@@ -21,6 +21,7 @@ import { type ArtifactTypeInfo, isArtifactTypeName } from '@shared/artifact-type
 import type { SessionOutputs } from '@shared/agent-host'
 import type { ArtifactBrief } from '@shared/host-control'
 import { githubReferenceFromLink, schemelessGitHubLinks } from '@shared/git'
+import { LEGACY_BOT_CONTEXT } from '@shared/bot-prompts'
 import { OUTLINE_TEXT } from '@shared/outline'
 import { isRoutineRun, type RoutineRun } from '@shared/routines'
 import {
@@ -114,6 +115,15 @@ export const SCHEMA_VERSION = 17
  */
 export const COMPRESS_ENTRY_MIN_CHARS = 4 * 1024
 const ENTRY_GZIP_PREFIX = 'KTGZ:'
+
+function parseStoredSessionJson(raw: unknown): StoredSession | null {
+  if (raw === null || raw === undefined) return null
+  try {
+    return parseStoredSession(JSON.parse(String(raw)))
+  } catch {
+    return null
+  }
+}
 
 function isRefWithStoredBlob(ref: Record<string, unknown>): boolean {
   if (typeof ref.blob === 'string' && ref.blob !== '') return true
@@ -875,12 +885,12 @@ function prepareAll(db: DatabaseSync) {
     turnFrom: sql(
       'SELECT turn FROM entries WHERE session_id = ? AND pos >= ? ORDER BY pos LIMIT 1',
     ),
-    // A message's text as `outlineText` reads it, in two parts: the length, then the session.
+    // A message's text as `outlineText` reads it, with the legacy prefix, length and session as parameters.
     // Legacy Bot prompts that start with `<kettu-bot-context>` are read uncut here so JS can strip
     // a preamble longer than `OUTLINE_TEXT` before slicing the actual user message.
     userMessages: sql(`
       SELECT e.pos, e.entry_id, t.title, json_extract(e.json, '$.at') AS at,
-        CASE WHEN instr(e.json, '<kettu-bot-context>') > 0
+        CASE WHEN instr(e.json, ?) > 0
           THEN (SELECT group_concat(json_extract(part.value, '$.text'), char(10))
             FROM json_each(e.json, '$.content') AS part
             WHERE json_extract(part.value, '$.type') = 'text')
@@ -1523,12 +1533,7 @@ export class ThreadDb {
   ): (ThreadHead & { session: StoredSession; updatedAt: number }) | null {
     const row = sql.thread.get(sessionId)
     if (!row) return null
-    let session: StoredSession | null = null
-    try {
-      session = parseStoredSession(JSON.parse(String(row.session_json)))
-    } catch {
-      // Reported below with the session.
-    }
+    const session = parseStoredSessionJson(row.session_json)
     if (!session) {
       this.log('error', `The stored session view of ${sessionId} does not parse`)
       return null
@@ -1884,20 +1889,22 @@ export class ThreadDb {
     return this.guard((sql) => {
       const head = this.headOf(sql, sessionId)
       if (!head) return null
-      const entries: OutlineRow[] = sql.userMessages.all(OUTLINE_TEXT, sessionId).map((row) => {
-        const rawText = optionalText(row.text)
-        const text = rawText !== null ? stripLegacyBotContext(rawText).slice(0, OUTLINE_TEXT) : ''
-        const rawTitle = optionalText(row.title)
-        const title = rawTitle === null ? null : titleWithoutAhead(rawTitle).trim() || null
-        const at = typeof row.at === 'number' && Number.isFinite(row.at) ? row.at : undefined
-        return {
-          pos: Number(row.pos),
-          entryId: String(row.entry_id),
-          text: text || (optionalText(row.names) ?? ''),
-          title,
-          ...(at !== undefined && { at }),
-        }
-      })
+      const entries: OutlineRow[] = sql.userMessages
+        .all(LEGACY_BOT_CONTEXT, OUTLINE_TEXT, sessionId)
+        .map((row) => {
+          const rawText = optionalText(row.text)
+          const text = rawText !== null ? stripLegacyBotContext(rawText).slice(0, OUTLINE_TEXT) : ''
+          const rawTitle = optionalText(row.title)
+          const title = rawTitle === null ? null : titleWithoutAhead(rawTitle).trim() || null
+          const at = typeof row.at === 'number' && Number.isFinite(row.at) ? row.at : undefined
+          return {
+            pos: Number(row.pos),
+            entryId: String(row.entry_id),
+            text: text || (optionalText(row.names) ?? ''),
+            title,
+            ...(at !== undefined && { at }),
+          }
+        })
       const { session, ...rest } = head
       return { head: rest, session, entries }
     }, null)
@@ -2421,9 +2428,7 @@ export class ThreadDb {
     const kept = storedBlobs(next.map(({ entry }) => entry))
     const storedRow = sql.thread.get(sessionId)
     if (storedRow?.session_json) {
-      for (const hash of sideChatBlobs(
-        parseStoredSession(String(storedRow.session_json))?.sideChat,
-      )) {
+      for (const hash of sideChatBlobs(parseStoredSessionJson(storedRow.session_json)?.sideChat)) {
         kept.add(hash)
       }
     }
@@ -2502,7 +2507,7 @@ export class ThreadDb {
             change.session !== undefined
               ? change.session.sideChat
               : prior?.session_json
-                ? (parseStoredSession(String(prior.session_json))?.sideChat ?? null)
+                ? (parseStoredSessionJson(prior.session_json)?.sideChat ?? null)
                 : null
           for (const hash of sideChatBlobs(sideChat)) hashes.add(hash)
           for (const hash of change.keepBlobs ?? []) hashes.add(hash)

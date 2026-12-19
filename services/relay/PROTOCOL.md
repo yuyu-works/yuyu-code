@@ -137,8 +137,8 @@ messages. A token that is not one waiting closes it with 4404.
 | 1011 | | The relay could not check a credential; try again. |
 | 4400 | `malformed` | A message that is malformed or out of turn. |
 | 4401 | `unauthorized` | A key that is not the id's, a bad signature, or a credential not taken, such as a wrong or reset access key. |
-| 4403 | `forbidden` | A device the relay's admission refuses, or one joined through a host whose credential was revoked. |
-| 4404 | `offline` | The host is not signed in, did not accept in time, or the accept token is not one. |
+| 4403 | `forbidden` | The relay refused the device, the device's own login was revoked, or the relay's access key was reset. |
+| 4404 | `offline` | The host is offline, only the host's login was revoked, the host did not accept in time, or the accept token is invalid. |
 | 4408 | `timeout` | No sign-in or connect within 10 seconds, or a joined pair the host's side did not answer in time. |
 | 4409 | `replaced` | Another sign-in for the same id took this one's place. |
 | 4429 | `too_many` | Too many connections from an address or to a host in a minute, more than 32 devices at once (or the relay's configured per-host cap), or a waiting device let go for a newer one. |
@@ -254,7 +254,10 @@ clients store and pull end-to-end encrypted workspace sync blobs without any Ket
   - `GET /v1/sync/items/<domain>/<itemId>`
   - `PUT /v1/sync/items/<domain>/<itemId>` (`X-Sync-Schema-Version`, `X-Sync-Vault-Generation`, optional `If-Match` / `If-None-Match` / `X-Sync-Device-Id`, 2 MiB max blob)
   - `DELETE /v1/sync/items/<domain>/<itemId>` (90-day tombstone, deletes ciphertext blob immediately)
-  - `POST /v1/sync/reset` (deletes all blobs, bumps `vaultGeneration`, resets revision cursor)
+  - `POST /v1/sync/reset` requires the current `X-Sync-Vault-Generation`. A missing or invalid
+    generation returns 400 `invalid_request`. A mismatch returns 409 `vault_generation_mismatch`
+    with the current `vaultGeneration` and leaves the vault intact. A successful reset deletes
+    all blobs, increments `vaultGeneration` and resets the revision cursor.
 - **Item ids**: 1–128 runes (at most 240 UTF-8 bytes) of any characters except `/` and `\`,
   with no control characters; an id may not be `.` or `..` or contain `..`, since it is used
   verbatim as a blob path segment.

@@ -1,9 +1,5 @@
-// The settings tools of Kettu's MCP service: an agent finds Kettu's settings with their values,
-// takes the user to a row, and changes rows for them. Interactive user sessions (outside read-only
-// or plan mode) apply ordinary settings at once and leave a line with Undo in the thread; read-only
-// or plan sessions, delegated/background/external sessions, and high-risk security boundary rows
-// always wait for the user's answer in a card. Secrets, paths and actions never change through
-// them, and a secret's value never leaves the host.
+// High-risk changes require confirmation for the whole batch, even in Full access.
+// Bot work sessions cannot show settings cards. Secrets, paths and actions stay off limits.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { CONTROL_WAIT_MS } from '@shared/control'
@@ -106,12 +102,12 @@ export const SETTINGS_TOOLS: Tool[] = [
     title: "Change Kettu's settings",
     description:
       "Changes one or several rows of Kettu's settings, all of them or none, only when the user " +
-      'asked for it. Ordinary settings apply at once in interactive user sessions (outside ' +
-      'read-only or plan mode) and the thread shows a line the user can undo; read-only/plan ' +
-      'sessions, delegated/background/external sessions, and high-risk security boundary rows ' +
-      '(remote access, computer use, passwords, external browser access, default start mode, ' +
-      'update download source) wait for the user to answer a card in this session (up to 10 ' +
-      'minutes). This call returns within a minute: if it says the user has not answered yet, ' +
+      'asked for it. Only a top-level session the user started or a direct chat with their Bot ' +
+      'can apply ordinary settings without a card, in Full access or when direct changes are allowed. ' +
+      'High-risk changes always require confirmation, even in Full access. Bot work sessions ' +
+      'cannot change settings and must refer the request to the main chat. ' +
+      'When a card appears, the user has up to 10 minutes to respond. This call returns within ' +
+      'a minute. If it says the user has not answered yet, ' +
       'call it again with the same changes, which shows no second card and returns what became of ' +
       'this one. A value the row does not take is an error that lists the values it does. Secrets, ' +
       'paths and actions never change here: use open_settings so the user does them.',
@@ -193,6 +189,8 @@ export interface SettingsToolsDeps {
    * user session or personal Bot main chat not in read-only or plan mode.
    */
   directAccess(sessionId: string): boolean
+  /** Whether Full access lets this caller skip a confirmation card. */
+  fullAccess?(sessionId: string): boolean
   /** True when the caller is a Bot work session (which cannot present settings confirmation cards). */
   isBotWork?(sessionId: string): boolean
   /** Adds the card to the thread; null for a session Kettu holds no thread for. */
@@ -578,7 +576,7 @@ export class SettingsTools {
       if (entry.access === 'raise') {
         return {
           may: 'yes',
-          how: 'you may change it when the user asks; raising it always asks the user in a card, and lowering it applies directly with inline Undo in interactive sessions outside read-only/plan mode',
+          how: 'Raising it always requires confirmation. Lowering it follows the ordinary change_settings rules.',
         }
       }
       return entry.access === 'ask'
@@ -588,7 +586,7 @@ export class SettingsTools {
           }
         : {
             may: 'yes',
-            how: 'you may change it when the user asks; it applies directly with inline Undo in interactive sessions outside read-only/plan mode (otherwise it asks in a card)',
+            how: 'Use change_settings when the user asks. A direct change includes inline Undo. Otherwise the user must confirm.',
           }
     }
     switch (entry.kind) {
@@ -823,7 +821,10 @@ export class SettingsTools {
     }
     const already = unchanged.length > 0 ? ` ${unchanged.join(', ')} already had that value.` : ''
     const askAlways = items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
-    if (this.deps.directAccess(caller.sessionId) && !askAlways) {
+    if (
+      !askAlways &&
+      (this.deps.fullAccess?.(caller.sessionId) || this.deps.directAccess(caller.sessionId))
+    ) {
       try {
         await this.applyItems(items, snapshot)
       } catch (error) {

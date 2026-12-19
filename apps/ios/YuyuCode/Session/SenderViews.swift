@@ -13,13 +13,15 @@ struct QuotedMessage: View {
   var heading: String?
   /// The agent whose mark heads it, when no sender names one.
   var markAgent: String?
+  var botPrompt: BotOpeningPrompt?
   @Environment(\.sessionUserBubbleLeadingInset) private var bubbleLeadingInset
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-    let text = entry.content.plainText
+    let text = botPrompt?.text ?? entry.content.plainText
     let card = VStack(alignment: .leading, spacing: 6) {
-      QuotedMessageHead(entry: entry, host: model.host, heading: heading, markAgent: markAgent)
+      QuotedMessageHead(
+        entry: entry, host: model.host, heading: heading, markAgent: markAgent, botTitle: botPrompt?.title)
       MarkdownText(markdown: text, font: .system(size: 15.5), projectPath: model.folder, selectsText: false)
         .foregroundStyle(Palette.prose)
         .fixedSize(horizontal: false, vertical: true)
@@ -60,6 +62,7 @@ private struct QuotedMessageHead: View {
   let host: HostModel
   let heading: String?
   let markAgent: String?
+  let botTitle: String?
   @Environment(AppModel.self) private var app
 
   private var sender: SessionSummary? { entry.from.flatMap { host.summary($0.sessionId) } }
@@ -100,6 +103,7 @@ private struct QuotedMessageHead: View {
   }
 
   private var title: String {
+    if let botTitle { return botTitle }
     if let heading { return heading }
     if let bot = entry.from?.bot, !bot.name.isEmpty {
       if let hostName = entry.from?.hostName, !hostName.isEmpty {
@@ -243,7 +247,7 @@ struct YuyuEventLine: View {
       let clean = label.trimmingCharacters(in: .whitespacesAndNewlines)
       switch ask {
       case "permission":
-        return clean.isEmpty ? String(localized: "asks for approval") : String(localized: "asks to approve: \(clean)")
+        return clean.isEmpty ? String(localized: "asks for approval") : String(localized: "asks to approve: \(YuyuBrand.toolTitle(clean))")
       case "question":
         return clean.isEmpty ? String(localized: "has a question") : String(localized: "asks: \(clean)")
       case "plan":

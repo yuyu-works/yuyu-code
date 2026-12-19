@@ -2,6 +2,7 @@
 // 支持按能力组整组开关与展开后单工具精细开关（主机全局），提供快捷预设、上下文 token 估算
 // 以及与内置 kettu-* 技能的联动状态展示，同时保留按智能体整服总开关。
 
+import { builtinToolName } from '@shared/yuyu/tool-labels'
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import {
   ArrowDown01Icon,
@@ -32,6 +33,7 @@ import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
 import {
   BUILTIN_GROUP_SKILL,
   BUILTIN_SKILL_GROUP,
+  builtinSkillName,
   isBuiltinToolDisabled,
   matchBuiltinPreset,
   type BuiltinMcpPresetId,
@@ -294,7 +296,7 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
     if (filter === 'off' && onCount === rows.length) return false
     if (!needle) return true
     const groupTitle = t(`builtin.groups.${id}`).toLowerCase()
-    const skillName = id !== 'plugins' ? (BUILTIN_GROUP_SKILL[id] ?? '') : ''
+    const skillName = id !== 'plugins' ? builtinSkillName(BUILTIN_GROUP_SKILL[id] ?? '') : ''
     if (groupTitle.includes(needle) || id.includes(needle) || skillName.includes(needle)) {
       return true
     }
@@ -458,7 +460,7 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
               <p className="k-pub-infra-note">
                 {t('builtin.infraNote', {
                   count: lockedTools.length,
-                  tools: lockedTools.map((item) => item.name).join(', '),
+                  tools: lockedTools.map((item) => builtinToolName(item.name)).join(', '),
                 })}
               </p>
             )}
@@ -499,6 +501,7 @@ function BuiltinSkillsSection({
       </h3>
       <div className="mx-list">
         {builtInSkills.map((skill: BuiltinSkill) => {
+          const name = builtinSkillName(skill.name)
           const group = skill.group ?? BUILTIN_SKILL_GROUP[skill.name]
           const disabledByGroup =
             skill.disabledByGroup === true ||
@@ -515,15 +518,15 @@ function BuiltinSkillsSection({
             >
               <button type="button" className="mx-row__btn" onClick={open}>
                 <span className="mx-row__text">
-                  <b>{displayTitle(skill.name)}</b>
+                  <b>{displayTitle(name)}</b>
                   <small>
-                    {disabledByGroup ? t('skills.disabledByMcp') : skill.description || skill.name}
+                    {disabledByGroup ? t('skills.disabledByMcp') : skill.description || name}
                   </small>
                 </span>
               </button>
               <div className="mx-row__end">
                 <SettingSwitch
-                  label={t('listing.switch', { name: displayTitle(skill.name) })}
+                  label={t('listing.switch', { name: displayTitle(name) })}
                   checked={enabled}
                   disabled={disabledByGroup}
                   onChange={(on) => void setBuiltinSkillOn(scope, skill.name, on)}
@@ -531,7 +534,7 @@ function BuiltinSkillsSection({
                 <button
                   type="button"
                   className="mx-row__chev-btn"
-                  aria-label={t('mcp.openNamed', { name: displayTitle(skill.name) })}
+                  aria-label={t('mcp.openNamed', { name: displayTitle(name) })}
                   onClick={open}
                 >
                   <Icon icon={ArrowRight01Icon} size={15} />
@@ -631,9 +634,10 @@ function BuiltinGroupCard({
   const groupState = onCount === 0 ? 'off' : onCount === totalCount ? 'on' : 'partial'
   const totalBytes = rows.reduce((sum, row) => sum + row.bytes, 0)
   const onBytes = rows.reduce((sum, row) => sum + (row.off ? 0 : row.bytes), 0)
-  const linkedSkill = isPlugins ? undefined : BUILTIN_GROUP_SKILL[id]
+  const linkedId = isPlugins ? undefined : BUILTIN_GROUP_SKILL[id]
+  const linkedSkill = linkedId && builtinSkillName(linkedId)
   const skillOffSolo =
-    linkedSkill !== undefined && onCount > 0 && disabledBuiltinSkills.includes(linkedSkill)
+    linkedId !== undefined && onCount > 0 && disabledBuiltinSkills.includes(linkedId)
 
   const shownRows = rows.filter(({ tool, off }) => {
     if (filter === 'on' && off) return false
@@ -716,13 +720,13 @@ function BuiltinGroupCard({
           {(runtimeNote || linkedSkill) && (
             <div className="k-pub-group__drawer-meta">
               <span>{runtimeNote ?? t('builtin.groupDrawerHint')}</span>
-              {linkedSkill && (
+              {linkedId && (
                 <Button
                   size="sm"
                   variant="ghost"
                   onClick={() =>
                     openMarketplace({
-                      item: builtinSkillItemKey(linkedSkill),
+                      item: builtinSkillItemKey(linkedId),
                       tab: 'installed',
                       subtab: 'skills',
                     })
@@ -743,7 +747,7 @@ function BuiltinGroupCard({
                 <div key={tool.name} className="k-pub-tool-row" data-off={off ? '' : undefined}>
                   {!isPlugins ? (
                     <SettingSwitch
-                      label={t('mcp.page.toolSwitch', { name: tool.name })}
+                      label={t('mcp.page.toolSwitch', { name: builtinToolName(tool.name) })}
                       checked={!off}
                       onChange={(checked) =>
                         void setBuiltinMcpToolOn(scope, id, toolNames, tool.name, checked)
@@ -754,7 +758,7 @@ function BuiltinGroupCard({
                   )}
                   <span className="k-pub-tool-row__main">
                     <code className="k-mkt-mono" data-selectable="">
-                      {tool.name}
+                      {builtinToolName(tool.name)}
                     </code>
                     {desc && <small>{desc}</small>}
                   </span>

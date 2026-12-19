@@ -274,7 +274,7 @@ struct SessionListView: View {
         Text("All projects").tag(String?.none)
         ForEach(projects, id: \.path) { project in
           switch project.icon {
-          case nil:
+          case nil, .image:
             Text(verbatim: project.name).tag(Optional(project.path))
           case .icon(let builtIn, _):
             Label {

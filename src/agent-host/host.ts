@@ -1404,6 +1404,7 @@ export class AgentHost {
   })
   private lastProcesses = '[]'
   private sentFolders: string | null = null
+  private foldersPending = false
   private activityTimer: NodeJS.Timeout | null = null
   private lastActivityJson = ''
   private liveActivityEnabled: boolean
@@ -1641,6 +1642,7 @@ export class AgentHost {
       },
       local: () => this.settingsLocal(),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
       ask: (sessionId, ask) => this.sessions.settingsAsked(sessionId, ask, SETTINGS_WAIT_MS),
       recorded: (sessionId, items) => this.sessions.settingsRecorded(sessionId, items),
@@ -1777,6 +1779,7 @@ export class AgentHost {
       settle: (sessionId, entryId, outcome) =>
         this.sessions.routineSettled(sessionId, entryId, outcome),
       directApply: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       recordApplied: (sessionId, ask, outcome) =>
         this.sessions.routineApplied(sessionId, ask, outcome),
     })
@@ -1816,6 +1819,7 @@ export class AgentHost {
         })
       },
       directSwitch: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       recorded: (sessionId, ask, restore) => this.sessions.mcpRecorded(sessionId, ask, restore),
       ask: (sessionId, ask) => this.sessions.mcpAsked(sessionId, ask, MCP_WAIT_MS),
       settle: (sessionId, entryId, outcome, restore) =>
@@ -1910,6 +1914,7 @@ export class AgentHost {
       },
       agents: () => this.agents.statuses(),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
       recorded: (sessionId, ask, outcome, restore) =>
         this.sessions.extensionRecorded(sessionId, ask, outcome, restore),
@@ -1951,6 +1956,7 @@ export class AgentHost {
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
       canCreateBot: (sessionId) =>
         this.sessions.isUserMessageTurn(sessionId) && !this.bots.isHandoffMainTurn(sessionId),
+      mustConfirmCreateBot: (sessionId) => this.sessions.isSubOrDerivedSession(sessionId),
       canOpenBotChat: (sessionId) =>
         this.sessions.isUserBotMainTurn(sessionId) && this.bots.canOpenSiblingChat(sessionId),
       openBotChat: (params) => this.bots.openSiblingChat(params),
@@ -1969,6 +1975,7 @@ export class AgentHost {
       ask: (sessionId, ask, waitMs) => this.sessions.botAsked(sessionId, ask, waitMs),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.botSettled(sessionId, entryId, outcome),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       canAutoApplyBotChange: (sessionId) => this.sessions.directConfigAccess(sessionId),
       canAutoApplySelfUpdate: (sessionId) =>
         this.settings.strictPermissions !== true &&
@@ -2360,7 +2367,9 @@ export class AgentHost {
           driver: new ComputerDriver({ path: computer.driverPath, log, platform }),
           self: { pids: [computer.selfPid, process.pid], ids: computer.selfIds },
           settings: () => this.settings.computerUse,
-          allowAppsDirectly: (sessionId) => this.sessions.relaxedSurfaceAccess(sessionId),
+          allowAppsDirectly: (sessionId) =>
+            this.sessions.isSessionFullAccess(sessionId) ||
+            this.sessions.relaxedSurfaceAccess(sessionId),
           turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
           sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Untitled',
           asked: (sessionId, requestId, app) =>
@@ -2594,9 +2603,13 @@ export class AgentHost {
           this.bots.botIdOfMainSession(caller.sessionId) ??
           this.bots.botIdOfChat(caller.sessionId) ??
           this.sessions.botIdOfSession(caller.sessionId),
-        requiresConfirmation: (caller) => this.sessions.isExternalBotSession(caller.sessionId),
+        requiresConfirmation: (caller) =>
+          !this.sessions.isSessionFullAccess(caller.sessionId) &&
+          this.sessions.isExternalBotSession(caller.sessionId),
         directGlobal: (caller) =>
-          !caller.external && this.sessions.directConfigAccess(caller.sessionId),
+          !caller.external &&
+          (this.sessions.isSessionFullAccess(caller.sessionId) ||
+            this.sessions.directConfigAccess(caller.sessionId)),
         written: (sessionId, write) => this.sessions.memoryWritten(sessionId, write),
         proposed: (sessionId, proposal) =>
           this.sessions.memoryProposed(sessionId, proposal, (entryId) => {
@@ -2614,8 +2627,10 @@ export class AgentHost {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId)
             ? false
-            : this.sessions.surfaceAccessOf(sessionId).fullAccess ||
+            : this.sessions.isSessionFullAccess(sessionId) ||
               this.sessions.relaxedSurfaceAccess(sessionId),
+        isFullAccess: (sessionId) =>
+          !isExternalStarter(sessionId) && this.sessions.isSessionFullAccess(sessionId),
         ask: (sessionId, tab) =>
           this.sessions.surfaceAccessAsked(
             sessionId,
@@ -2661,8 +2676,10 @@ export class AgentHost {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId)
             ? false
-            : this.sessions.surfaceAccessOf(sessionId).fullAccess ||
+            : this.sessions.isSessionFullAccess(sessionId) ||
               this.sessions.relaxedSurfaceAccess(sessionId),
+        isFullAccess: (sessionId) =>
+          !isExternalStarter(sessionId) && this.sessions.isSessionFullAccess(sessionId),
         used: (sessionId, name) => this.sessions.surfaceUsed(sessionId, 'device', name),
         shared: (sessionId, deviceId) => sharedWith(this.sharedDevices, deviceId, sessionId),
         allowAlways: (deviceId) => this.deviceAccess.add(deviceId),
@@ -2676,11 +2693,14 @@ export class AgentHost {
             : this.sessions.sessionAgent(sessionId),
         accessOf: (sessionId) => {
           if (isExternalStarter(sessionId)) return { planning: false, fullAccess: false }
-          const access = this.sessions.surfaceAccessOf(sessionId)
-          if (!access.planning && this.sessions.relaxedSurfaceAccess(sessionId)) {
-            return { planning: false, fullAccess: true }
+          const { planning } = this.sessions.surfaceAccessOf(sessionId)
+          return {
+            planning,
+            fullAccess:
+              !planning &&
+              (this.sessions.isSessionFullAccess(sessionId) ||
+                this.sessions.relaxedSurfaceAccess(sessionId)),
           }
-          return access
         },
         ask: (sessionId, terminal, ask) =>
           this.sessions.surfaceAccessAsked(
@@ -3757,7 +3777,14 @@ export class AgentHost {
             return
           }
           this.hub.broadcast(event)
-          if (summary.scratch || summary.worktree) this.sendFolders()
+          // A batch of scratch imports only needs one full folder snapshot.
+          if ((summary.scratch || summary.worktree) && !this.foldersPending) {
+            this.foldersPending = true
+            queueMicrotask(() => {
+              this.foldersPending = false
+              this.sendFolders()
+            })
+          }
           this.scheduleActivity()
           void this.bots.onLocalSessionUpdate({
             sessionId: summary.id,
@@ -7659,6 +7686,9 @@ export class AgentHost {
 
   /** A removed plugin takes what it kept: its secrets, storage, and active memory routing. */
   private async pluginRemoved(pluginId: string): Promise<void> {
+    // Wait for the script unload queued by `syncPluginsChanged()` so the runtime is stopped before
+    // `PluginsService` deletes the plugin's folder on disk.
+    await this.pluginScripts.whenReady()
     this.pluginStorage.forget(pluginId)
     this.pluginChannels.forget(pluginId)
     this.pluginWebSockets.closeAll(pluginId)
@@ -8726,9 +8756,11 @@ export class AgentHost {
       this.browserAskAnsweredPending.delete(page)
     }
     const strictOrigins =
-      this.settings.strictPermissions === true ||
-      isExternalStarter(page) ||
-      this.sessions.requiresStrictBrowserOrigins(page)
+      !isExternalStarter(page) && this.sessions.isSessionFullAccess(page)
+        ? false
+        : this.settings.strictPermissions === true ||
+          isExternalStarter(page) ||
+          this.sessions.requiresStrictBrowserOrigins(page)
     const enrichedRequest: BrowserCallRequest = { ...request, strictOrigins }
     if (asking) {
       this.browserAsksInFlight.set(page, (this.browserAsksInFlight.get(page) ?? 0) + 1)
@@ -9457,11 +9489,12 @@ export class AgentHost {
       this.shortage.stop() // yuyu: ours
       this.usage.stop()
       this.artifacts.stop()
-      this.execRunner.killAll()
+      const stopExec = this.execRunner.killAll()
       this.mcpDiscovery.stop()
       this.fileWatches.stop()
       for (const unsubscribe of this.gitUnsubscribe) unsubscribe()
       await Promise.all([
+        stopExec.catch(() => {}),
         this.agents.stopAll(),
         this.protocolBridge.stop(),
         // Before the trees close, so the reaps of what its servers left are waited for.
@@ -10279,6 +10312,12 @@ export class AgentHost {
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
       'sessions.import': (params) => sessions.importSession(params),
+      'sessions.importLocal': (params, { device, portId }) => {
+        if (device) throw new HostError('forbidden', t('hostError.fileAccessHere'))
+        return sessions.importLocal(params, portId, (done) =>
+          this.hub.send([portId], { type: 'sessions.importProgress', id: params.id, done }),
+        )
+      },
       'sessions.open': async ({ sessionId }, { device }) => {
         const wantsDigest = !device || device.toolDigests
         return digestsFor(device, await sessions.open(sessionId, imagesFor(device), wantsDigest))

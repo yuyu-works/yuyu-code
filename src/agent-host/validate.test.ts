@@ -39,6 +39,14 @@ describe('createValidators', () => {
     expect(posix['agents.check']({ agentId: 'codex' })).toEqual({ agentId: 'codex' })
   })
 
+  it('only accepts local import actions and never takes paths or session ids from the caller', () => {
+    const validate = posix['sessions.importLocal']
+    const params = { action: 'scan', id: 'job' }
+    expect(validate({ ...params, path: '/other', items: ['secret'] })).toEqual(params)
+    rejects(() => validate({ ...params, id: '' }))
+    rejects(() => validate({ ...params, action: 'restore' }))
+  })
+
   it('checks types, required fields and lengths', () => {
     rejects(() => posix['sessions.open']({}))
     rejects(() => posix['sessions.open']({ sessionId: 1 }))

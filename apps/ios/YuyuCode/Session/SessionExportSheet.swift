@@ -208,7 +208,7 @@ struct SessionExportSheet: View {
         lines.append(body)
 
       case .tool(let tool):
-        let title = tool.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = tool.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { continue }
         lines.append("")
         lines.append("> Tool: `\(title)`")

@@ -39,17 +39,15 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/stores/store-sync.test.ts',
   'src/renderer/src/stores/web-previews.test.ts',
   'src/agent-host/harnesses/sign-in-refresh.test.ts',
+  'src/agent-host/model-requests/pages.test.ts',
   'src/agent-host/vendor-usage/stored-sign-in.test.ts',
 ])
 
-// The agent list and the plan ring regressions check account and quota signals with a static
-// render.
 const STATIC_RENDER_REGRESSIONS = new Set([
   'src/renderer/src/features/account/plan-ring.test.ts',
+  'src/renderer/src/features/session/new-session/workflow-blueprint.test.ts',
   'src/renderer/src/features/settings/agents-section.test.ts',
 ])
-// Only those need React DOM. Restart waits exercise request counts and click targets. A provider
-// added while its balance could not be asked keeps asking.
 const FEATURE_REGRESSIONS = new Set([
   ...STATIC_RENDER_REGRESSIONS,
   'src/renderer/src/features/settings/providers/balance-after-test.test.ts',

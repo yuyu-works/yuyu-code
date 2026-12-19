@@ -1,9 +1,10 @@
 // A permission request of Claude Code's as the options Kettu shows, and the answer as Claude
 // Code takes it. The option ids are the ACP adapter's, so answers stored with a thread still read.
 
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import type { PendingPermission, PendingQuestion, QuestionAnswer } from '@shared/thread'
 import { unsafeCommand, unsafeCommandPrefix } from '../command-safety'
-import { t } from '../i18n'
+import { currentLocale, t } from '../i18n'
 import { answerWords } from '../question-answers'
 import { modeDescription, modeName } from './config'
 import type { AskedQuestion } from './tools'
@@ -91,7 +92,8 @@ function code(text: string): string | null {
 /** A rule as the option shows it: a command as typed, another tool as Claude Code writes it. */
 function ruleText(rule: PermissionRule): string | null {
   if (SHELL_TOOLS.has(rule.toolName) && rule.ruleContent) return code(ruleCommand(rule.ruleContent))
-  return code(rule.ruleContent ? `${rule.toolName}(${rule.ruleContent})` : rule.toolName)
+  const name = displayToolTitle(rule.toolName, currentLocale())
+  return code(rule.ruleContent ? `${name}(${rule.ruleContent})` : name)
 }
 
 function place(destination: RuleDestination): string {

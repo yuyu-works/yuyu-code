@@ -21,6 +21,11 @@ import {
 import { useTranslation } from 'react-i18next'
 import { isProviderKeyQuota } from '@shared/agent-providers'
 import {
+  isProviderBindError,
+  providerBindErrorMessageKey,
+  type PendingCreatedProvider,
+} from '@shared/provider-agent-bind'
+import {
   isYuyuDeepLink,
   parseProviderImportLink,
   resolveProviderImportTarget,
@@ -111,6 +116,8 @@ export interface AddProviderFromAgentOfficialOption {
 
 export interface AddProviderCreateOptions {
   disableOfficial?: boolean
+  /** Reused when retrying binding after global provider creation already succeeded. */
+  createdProvider?: { provider: ModelProvider; bound: boolean }
 }
 
 type ScreenState =
@@ -318,6 +325,8 @@ export function AddProviderDialog({
   )
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [pendingBind, setPendingBind] = useState<PendingCreatedProvider | null>(null)
+  const creationLocked = Boolean(pendingBind)
   const canOfferDisableOfficial = Boolean(fromAgentId && fromAgentOfficialOption)
   const [disableOfficial, setDisableOfficial] = useState(() =>
     Boolean(fromAgentId && fromAgentOfficialOption?.defaultChecked),
@@ -362,6 +371,7 @@ export function AddProviderDialog({
     setTestResult(null)
     setModels(next.kind === 'preset' ? buildInitialModelsFromPreset(next.preset) : [])
     setSaveError(null)
+    setPendingBind(null)
     setDisableOfficial(Boolean(fromAgentId && fromAgentOfficialOption?.defaultChecked))
   }
 
@@ -380,6 +390,7 @@ export function AddProviderDialog({
     setTesting(false)
     setTestResult(null)
     setSaveError(null)
+    setPendingBind(null)
 
     if (resolved.kind === 'preset') {
       const initialRoute = resolved.route ?? resolved.preset.routes?.[0] ?? null
@@ -480,6 +491,7 @@ export function AddProviderDialog({
   )
   if (seenOpenKey !== openKey) {
     setSeenOpenKey(openKey)
+    setPendingBind(null)
     if (open) {
       setQuery('')
       setLinkBarOpen(false)
@@ -565,7 +577,7 @@ export function AddProviderDialog({
   // yuyu: sends the key, so only a click on Test may call it: a key is often pasted before the
   // address of the relay it is for.
   const runTest = async () => {
-    if (screen.kind === 'pick') return
+    if (screen.kind === 'pick' || pendingBind) return
     const keyVal = apiKey.trim()
     const customHdrs = headersToRecord(headers)
 
@@ -717,7 +729,9 @@ export function AddProviderDialog({
   const balanceValid = isLocalTarget || isBalanceSpecDraftValid(balanceDraft)
 
   const canSubmit = (() => {
-    if (saving || testing || screen.kind === 'pick' || !balanceValid) return false
+    if (saving || testing || screen.kind === 'pick') return false
+    if (pendingBind) return true
+    if (!balanceValid) return false
     if (screen.kind === 'preset') {
       if (providerProtocols({ endpoints: effectiveEndpoints }).length === 0) return false
       if (isLocalTarget) {
@@ -781,15 +795,39 @@ export function AddProviderDialog({
               models,
             }
       const shouldDisableOfficial =
-        canOfferDisableOfficial && (testPassed || canSubmit) && disableOfficial
-      if (canOfferDisableOfficial) {
-        await onCreate(input, { disableOfficial: shouldDisableOfficial })
+        canOfferDisableOfficial &&
+        (Boolean(pendingBind) || testPassed || canSubmit) &&
+        disableOfficial
+      const createOptions: AddProviderCreateOptions = {
+        ...(canOfferDisableOfficial ? { disableOfficial: shouldDisableOfficial } : {}),
+        ...(pendingBind
+          ? { createdProvider: { provider: pendingBind.provider, bound: pendingBind.bound } }
+          : {}),
+      }
+      if (Object.keys(createOptions).length > 0) {
+        await onCreate(input, createOptions)
       } else {
         await onCreate(input)
       }
+      setPendingBind(null)
       onOpenChange(false)
     } catch (e) {
-      setSaveError(errorMessage(e))
+      if (isProviderBindError(e)) {
+        setPendingBind({ provider: e.provider, bound: e.bound, phase: e.phase })
+        const key = providerBindErrorMessageKey(
+          e.phase,
+          Boolean(fromAgentOfficialOption?.isNativeProviders),
+        )
+        setSaveError(
+          t(key, {
+            provider: e.provider.name,
+            agent: fromAgentId ? agentName(fromAgentId, hostId) : '',
+            error: errorMessage(e.cause),
+          }),
+        )
+      } else {
+        setSaveError(errorMessage(e))
+      }
     } finally {
       setSaving(false)
     }
@@ -916,9 +954,18 @@ export function AddProviderDialog({
   const allModelsSelected = models.length > 0 && selectedModelCount === models.length
 
   const toggleAllModels = () => {
+    if (creationLocked) return
     const nextEnabled = !allModelsSelected
     setModels((prev) => prev.map((m) => ({ ...m, enabled: nextEnabled })))
   }
+
+  const primarySubmitLabel = pendingBind
+    ? pendingBind.phase === 'bind'
+      ? t('providers.add.retryBind')
+      : canOfferDisableOfficial && disableOfficial
+        ? t('common:actions.retry')
+        : t('common:actions.done')
+    : t('providers.add.submitNamed', { name: resolvedName })
 
   return (
     <Dialog protected surface="secret-entry" open={open} onOpenChange={onOpenChange}>
@@ -1178,6 +1225,7 @@ export function AddProviderDialog({
                 <button
                   type="button"
                   className="kmp-link"
+                  disabled={saving || creationLocked}
                   onClick={() => resetForScreen({ kind: 'pick' })}
                 >
                   {t('providers.add.changeProvider')}
@@ -1237,6 +1285,7 @@ export function AddProviderDialog({
                     spellCheck={false}
                     className={DIALOG_MONO_FIELD}
                     value={presetAddress}
+                    disabled={creationLocked}
                     placeholder={presetBaseAddress(screen.preset.endpoints)}
                     onChange={(e) => {
                       const val = e.target.value
@@ -1264,6 +1313,7 @@ export function AddProviderDialog({
                       type="text"
                       className={DIALOG_FIELD}
                       value={customName}
+                      disabled={creationLocked}
                       placeholder={t('providers.add.customNamePlaceholder')}
                       onChange={(e) => setCustomName(e.target.value)}
                     />
@@ -1279,6 +1329,7 @@ export function AddProviderDialog({
                       spellCheck={false}
                       className={DIALOG_MONO_FIELD}
                       value={customAddress}
+                      disabled={creationLocked}
                       placeholder={t('providers.add.addressPlaceholder')}
                       onChange={(e) => {
                         setCustomAddress(e.target.value)
@@ -1312,7 +1363,7 @@ export function AddProviderDialog({
                             type="button"
                             className="kmp-routes__btn"
                             aria-pressed={active}
-                            disabled={testing || saving}
+                            disabled={testing || saving || creationLocked}
                             onClick={() => {
                               setSelectedRouteId(route.id)
                               setOverrideEndpoints({ ...route.endpoints })
@@ -1359,6 +1410,7 @@ export function AddProviderDialog({
                       spellCheck={false}
                       className={apiKey ? 'k-mono' : undefined}
                       value={apiKey}
+                      disabled={creationLocked}
                       aria-invalid={keyState === 'error' ? true : undefined}
                       placeholder={
                         screen.kind === 'preset'
@@ -1372,7 +1424,7 @@ export function AddProviderDialog({
                         if (testResult) setTestResult(null)
                       }}
                     />
-                    {keyState === 'empty' && !apiKey && (
+                    {keyState === 'empty' && !apiKey && !creationLocked && (
                       <button
                         type="button"
                         className="kmp-m5-key__btn"
@@ -1399,6 +1451,7 @@ export function AddProviderDialog({
                     loading={testing}
                     disabled={
                       testing ||
+                      creationLocked ||
                       (screen.kind === 'preset' &&
                         (providerProtocols({ endpoints: effectiveEndpoints }).length === 0 ||
                           (!isLocalTarget && !apiKey.trim()))) ||
@@ -1473,7 +1526,12 @@ export function AddProviderDialog({
                         })}
                       </small>
                     </h3>
-                    <button type="button" className="kmp-link" onClick={toggleAllModels}>
+                    <button
+                      type="button"
+                      className="kmp-link"
+                      disabled={creationLocked}
+                      onClick={toggleAllModels}
+                    >
                       {allModelsSelected
                         ? t('providers.models.deselectAll')
                         : t('providers.models.selectAll')}
@@ -1490,10 +1548,12 @@ export function AddProviderDialog({
                         screen.kind === 'preset' ? screen.preset.icon || screen.preset.id : null
                       }
                       compact
-                      onToggleModel={(id, enabled) =>
+                      onToggleModel={(id, enabled) => {
+                        if (creationLocked) return
                         setModels((prev) => prev.map((m) => (m.id === id ? { ...m, enabled } : m)))
-                      }
+                      }}
                       onBatchSetEnabled={(ids, enabled) => {
+                        if (creationLocked) return
                         const set = new Set(ids)
                         setModels((prev) =>
                           prev.map((m) => (set.has(m.id) ? { ...m, enabled } : m)),
@@ -1526,6 +1586,7 @@ export function AddProviderDialog({
                           spellCheck={false}
                           className={DIALOG_MONO_FIELD}
                           value={overrideEndpoints[proto] ?? ''}
+                          disabled={creationLocked}
                           placeholder={
                             screen.kind === 'preset'
                               ? (screen.preset.endpoints[proto] ?? '—')
@@ -1546,6 +1607,7 @@ export function AddProviderDialog({
                           label={t('providers.add.authModeLabel')}
                           value={authKind}
                           fullWidth
+                          disabled={creationLocked}
                           options={[
                             { value: 'bearer', label: t('providers.add.authBearer') },
                             { value: 'x-api-key', label: t('providers.add.authXApiKey') },
@@ -1561,6 +1623,7 @@ export function AddProviderDialog({
                         <button
                           type="button"
                           className="kmp-add"
+                          disabled={creationLocked}
                           onClick={() => {
                             setHeaders((prev) => [...prev, { name: '', value: '' }])
                             if (testResult) setTestResult(null)
@@ -1579,6 +1642,7 @@ export function AddProviderDialog({
                             <input
                               className={DIALOG_MONO_FIELD}
                               value={h.name}
+                              disabled={creationLocked}
                               placeholder={t('providers.add.headerNamePlaceholder')}
                               onChange={(e) => {
                                 setHeaders((prev) =>
@@ -1592,6 +1656,7 @@ export function AddProviderDialog({
                             <input
                               className={DIALOG_MONO_FIELD}
                               value={h.value}
+                              disabled={creationLocked}
                               placeholder={t('providers.add.headerValuePlaceholder')}
                               onChange={(e) => {
                                 setHeaders((prev) =>
@@ -1605,6 +1670,7 @@ export function AddProviderDialog({
                             <button
                               type="button"
                               className="ui-as-icon-btn"
+                              disabled={creationLocked}
                               aria-label={t('providers.add.removeEndpoint')}
                               onClick={() => {
                                 setHeaders((prev) => prev.filter((_, i) => i !== idx))
@@ -1627,6 +1693,7 @@ export function AddProviderDialog({
                           screen.kind === 'preset' ? (screen.preset.balance?.reader ?? null) : null
                         }
                         onChange={(next) => {
+                          if (creationLocked) return
                           setBalanceDraft(next)
                           if (testResult) setTestResult(null)
                         }}
@@ -1659,10 +1726,11 @@ export function AddProviderDialog({
               {canOfferDisableOfficial &&
                 fromAgentId &&
                 fromAgentOfficialOption &&
-                (testPassed || canSubmit) && (
+                (creationLocked || testPassed || canSubmit) && (
                   <label className="kmp-m5-off">
                     <Checkbox
                       checked={disableOfficial}
+                      disabled={saving}
                       onCheckedChange={(checked) => setDisableOfficial(checked === true)}
                     />
                     <span className="kmp-m5-off__body">
@@ -1720,7 +1788,7 @@ export function AddProviderDialog({
           }
         >
           <SetButton onClick={() => onOpenChange(false)} disabled={saving}>
-            {t('common:actions.cancel')}
+            {pendingBind ? t('common:actions.close') : t('common:actions.cancel')}
           </SetButton>
           {screen.kind !== 'pick' && (
             <SetButton
@@ -1729,7 +1797,7 @@ export function AddProviderDialog({
               disabled={!canSubmit}
               onClick={() => void handleSave()}
             >
-              {t('providers.add.submitNamed', { name: resolvedName })}
+              {primarySubmitLabel}
             </SetButton>
           )}
         </SettingsDialogFooter>

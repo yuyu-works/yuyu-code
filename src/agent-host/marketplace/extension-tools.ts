@@ -39,6 +39,7 @@ import type {
   ExtensionTrust,
 } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import { builtinSkillName } from '@shared/yuyu-builtin'
 import type { Caller } from '../artifacts/tools'
 import { githubSource } from './tarball'
 
@@ -142,10 +143,9 @@ export const EXTENSION_TOOLS: Tool[] = [
       `${PROMPT_INJECTION_GUARD} ` +
       'Low-risk Marketplace items (themes, trusted catalog/Marketplace skills, content-only Tier 1 ' +
       'plugins, and official normal-permission Tier 2 sandbox plugins) install directly with inline ' +
-      'Undo in interactive sessions when Strict permissions is off. Plugins containing MCP servers, ' +
-      'caution/high permissions, community scripts, Tier 3 native binaries, external GitHub/local ' +
-      'sources, or calls under Strict permissions / read-only / plan / delegated sessions always ' +
-      `wait for a confirmation card. Never passes secrets. ${WAITS}`,
+      'Undo when direct changes are allowed. Other installs need confirmation unless the user ' +
+      'is in Full access in their own top-level session or direct Bot chat. Bot work sessions ' +
+      `cannot install extensions. Never passes secrets. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -167,8 +167,7 @@ export const EXTENSION_TOOLS: Tool[] = [
           minLength: 1,
           maxLength: SOURCE_CHARS,
           description:
-            'External GitHub URL or local folder path on this host (plugin or skill only; always ' +
-            'requires user confirmation). Mutually exclusive with id.',
+            'External GitHub URL or local folder path on this host (plugin or skill only). Mutually exclusive with id.',
         },
         activate: {
           type: 'boolean',
@@ -195,8 +194,9 @@ export const EXTENSION_TOOLS: Tool[] = [
       'Atomically turns installed plugins or skills on/off, changes their target agents, or ' +
       'switches the active Kettu color theme (1 to 20 changes per call). ' +
       `${PROMPT_INJECTION_GUARD} ` +
-      'Applies directly with inline Undo in interactive sessions when Strict permissions is off; ' +
-      'otherwise waits for a confirmation card. Enabling a plugin never applies a held permission ' +
+      'Direct changes with inline Undo are limited to the user’s own top-level sessions and ' +
+      'direct Bot chats in Full access or with direct changes enabled. Bot work sessions cannot ' +
+      'change extensions. Enabling a plugin never applies a held permission ' +
       `update. Does not uninstall extensions. ${WAITS}`,
     inputSchema: {
       type: 'object',
@@ -327,6 +327,8 @@ export interface ExtensionToolsDeps {
   agents(): readonly AgentStatus[]
   /** Whether the session may apply low-risk installs/switches directly with inline Undo. */
   directAccess(sessionId: string): boolean
+  /** Whether Full access lets this caller skip a confirmation card. */
+  fullAccess?(sessionId: string): boolean
   /** True when the caller is a Bot work session (write tools are refused). */
   isBotWork?(sessionId: string): boolean
   /** Records a directly applied extension change in the thread with Undo snapshot. */
@@ -727,7 +729,7 @@ export class ExtensionTools {
           const currentEnabled = !disabledBuiltin.has(item.skillName)
           if (currentEnabled !== item.to) {
             throw new ExtensionStaleUndo(
-              `${item.skillName} was changed again since, so nothing was undone.`,
+              `${builtinSkillName(item.skillName)} was changed again since, so nothing was undone.`,
             )
           }
           break
@@ -1153,13 +1155,13 @@ export class ExtensionTools {
       : []
     const builtinSkills = wantSkills
       ? this.deps.builtinSkills().map((b) => ({
-          id: b.name,
-          name: b.name,
+          id: builtinSkillName(b.name),
+          name: builtinSkillName(b.name),
           description: b.description,
           enabled: b.enabled,
           builtin: true,
           source: 'builtin' as const,
-          origin: 'kettu',
+          origin: 'yuyu',
           agents: 'all' as const,
           ...(b.disabledByGroup ? { disabledByGroup: true } : {}),
         }))
@@ -1347,12 +1349,12 @@ export class ExtensionTools {
     const hasElevatedPerm = permissions.some((p) => p.risk !== 'normal')
     const isExternal = pluginSource.kind !== 'kettu'
 
-    // Tiered security boundary:
-    // - External GitHub/local, Tier 3 native, any MCP server, Tier 2 w/ caution/high or community script -> ALWAYS confirm.
-    // - Marketplace Tier 1 content-only, or Official Tier 2 with ALL normal permissions -> direct + Undo when directAccess is true.
+    // Outside owner-direct Full access, only low-risk installs qualify for inline Undo.
     const alwaysAsk =
       isExternal || isNative || hasMcp || (hasScript && (!listingOfficial || hasElevatedPerm))
-    const canDirect = !alwaysAsk && this.deps.directAccess(sessionId)
+    const canDirect =
+      this.deps.fullAccess?.(sessionId) === true ||
+      (!alwaysAsk && this.deps.directAccess(sessionId))
 
     const trust: ExtensionTrust = isExternal
       ? 'external'
@@ -1625,7 +1627,9 @@ export class ExtensionTools {
       }
     }
 
-    const canDirect = !alwaysAsk && this.deps.directAccess(sessionId)
+    const canDirect =
+      this.deps.fullAccess?.(sessionId) === true ||
+      (!alwaysAsk && this.deps.directAccess(sessionId))
     return {
       ask: { action: 'install', install: preview, items: [] },
       what: `install skill "${preview.title}"`,
@@ -1728,7 +1732,8 @@ export class ExtensionTools {
       risk: 'low',
       activate,
     }
-    const canDirect = this.deps.directAccess(sessionId)
+    const canDirect =
+      this.deps.fullAccess?.(sessionId) === true || this.deps.directAccess(sessionId)
 
     return {
       ask: { action: 'install', install: preview, items: [] },
@@ -1888,10 +1893,11 @@ export class ExtensionTools {
           throw new Refusal('enabled must be true or false.')
         }
         const listingId = extractListingId(id)
+        const builtin = builtinList.find((b) => b.name === id || builtinSkillName(b.name) === id)
         const managed =
           managedSkills.find((s) => s.id === id) ??
           (listingId ? managedSkills.find((s) => s.id === kettuId(listingId)) : undefined) ??
-          managedSkills.find((s) => s.name === id)
+          (builtin ? undefined : managedSkills.find((s) => s.name === id))
 
         if (managed) {
           if (change.enabled !== undefined) {
@@ -1930,20 +1936,20 @@ export class ExtensionTools {
           continue
         }
 
-        const builtin = builtinList.find((b) => b.name === id)
         if (builtin) {
+          const name = builtinSkillName(builtin.name)
           if (change.agents !== undefined) {
             throw new Refusal(
-              `Built-in skill "${builtin.name}" applies to all agents; only enabled can be changed.`,
+              `Built-in skill "${name}" applies to all agents; only enabled can be changed.`,
             )
           }
           if (builtin.disabledByGroup) {
             throw new Refusal(
-              `Built-in skill "${builtin.name}" is disabled because its ${PRODUCT_NAME} built-in MCP group is turned off.`,
+              `Built-in skill "${name}" is disabled because its ${PRODUCT_NAME} built-in MCP group is turned off.`,
             )
           }
           const dedup = `builtin_skill:${builtin.name}:enabled`
-          if (seen.has(dedup)) throw new Refusal(`Duplicate enabled change for skill "${id}".`)
+          if (seen.has(dedup)) throw new Refusal(`Duplicate enabled change for skill "${name}".`)
           seen.add(dedup)
           const currentEnabled = !disabledBuiltin.has(builtin.name)
           if (currentEnabled !== change.enabled!) {
@@ -1951,7 +1957,7 @@ export class ExtensionTools {
             items.push({
               kind: 'skill',
               id: builtin.name,
-              title: builtin.name,
+              title: name,
               field: 'enabled',
               from: currentEnabled,
               to: change.enabled!,
@@ -2007,7 +2013,8 @@ export class ExtensionTools {
       }
     }
 
-    const canDirect = this.deps.directAccess(sessionId)
+    const canDirect =
+      this.deps.fullAccess?.(sessionId) === true || this.deps.directAccess(sessionId)
     return {
       ask: { action: 'switch', install: null, items },
       what:
@@ -2273,17 +2280,16 @@ export class ExtensionTools {
                 from: currentEnabled,
                 to: op.to,
               })
+              const name = builtinSkillName(op.skill.name)
               appliedItems.push({
                 kind: 'skill',
-                id: op.skill.name,
-                title: op.skill.name,
+                id: name,
+                title: name,
                 field: 'enabled',
                 from: currentEnabled,
                 to: op.to,
               })
-              builtinSummaries.push(
-                `${op.to ? 'enabled' : 'disabled'} built-in skill "${op.skill.name}"`,
-              )
+              builtinSummaries.push(`${op.to ? 'enabled' : 'disabled'} built-in skill "${name}"`)
             }
             if (builtinRestores.length > 0) {
               await this.deps.setDisabledBuiltinSkills([...nextDisabledBuiltin].sort())

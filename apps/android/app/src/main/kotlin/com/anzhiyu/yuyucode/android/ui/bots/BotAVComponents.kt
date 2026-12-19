@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -466,7 +467,7 @@ fun BotAVSegmentPreview(
                                 BotAVPreviewRow(
                                     icon = YuyuIcon.TaskDaily,
                                     iconTint = colors.att,
-                                    title = req.waitingTitle?.takeIf { it.isNotBlank() }
+                                    title = req.waitingTitle?.let { McpCall.displayTitle(it) }?.takeIf { it.isNotBlank() }
                                         ?: req.title.ifBlank { req.projectName.ifBlank { YuyuStrings.t("Task") } },
                                     subtitle = listOfNotNull(
                                         req.projectName.takeIf { it.isNotBlank() },

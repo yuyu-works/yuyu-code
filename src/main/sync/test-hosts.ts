@@ -112,6 +112,7 @@ export async function host(
     marketSkills: { exportCustomSkillsForSync: async () => [] },
     bots: {
       exportPersonasForSync: async () => bots,
+      restoreSyncedBots: async () => {},
       hasSyncableBot: async (id: string) => bots.some(({ bot }) => bot.id === id),
     },
     routines: {
@@ -125,6 +126,7 @@ export async function host(
         providers.syncUpsertStructure(item),
       syncRemoveStructure: (id: string) => providers.syncRemoveStructure(id),
       syncKeyGiven: (id: string) => providers.syncKeyGiven(id),
+      syncHoldKey: (id: string, waiting: boolean) => providers.syncHoldKey(id, waiting),
     },
     get memory() {
       return memory

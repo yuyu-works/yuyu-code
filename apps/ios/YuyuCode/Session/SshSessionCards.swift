@@ -416,7 +416,7 @@ struct SshAccessCard: View {
       if entry.hasProduction {
         Banner(tone: .bad, icon: .shield) {
           Text(
-            "Includes production servers. Every production command will still ask for approval, even in Full Access mode."
+            "Includes production servers. Production commands require approval outside Full access mode."
           )
           .font(Typography.scaled(12.5, relativeTo: .caption))
           .fixedSize(horizontal: false, vertical: true)
@@ -1362,7 +1362,7 @@ struct SshAccessDock<Trail: View>: View {
           if entry.hasProduction {
             Banner(tone: .bad, icon: .shield) {
               Text(
-                "Includes production servers. Every production command will still ask for approval, even in Full Access mode."
+                "Includes production servers. Production commands require approval outside Full access mode."
               )
               .font(Typography.scaled(12, relativeTo: .caption))
               .fixedSize(horizontal: false, vertical: true)
