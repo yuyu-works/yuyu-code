@@ -4948,6 +4948,7 @@
       "localInline": "Local",
       "statusConnected": "Connected",
       "statusAuthError": "Invalid key",
+      "statusKeyHeld": "Key needed",
       "statusLocalDown": "Not running",
       "statusUnreachable": "Unreachable",
       "statusError": "Error",
@@ -4994,6 +4995,8 @@
       "noResults": "No matching providers or models. Enter a custom address below."
     },
     "errors": {
+      "keyHeldTitle": "Enter the key again",
+      "keyHeldDetail": "The address was changed on another computer or by restoring a backup. The key stored here was for the old address and is not sent to the new one.",
       "authInvalidTitle": "API key invalid",
       "authInvalidDetail": "Returned 401 Unauthorized. Check that the full key was pasted and has not been revoked in {{console}}.",
       "authForbiddenTitle": "No permission",

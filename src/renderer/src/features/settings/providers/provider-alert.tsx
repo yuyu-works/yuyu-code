@@ -179,6 +179,25 @@ export function ProviderErrorAlert({
   )
 }
 
+/** yuyu: Says why the key stored here is not in use, and where to enter it. */
+export function ProviderKeyHeldAlert({ onSetKey }: { onSetKey: () => void }) {
+  const { t } = useTranslation('settings')
+  return (
+    <div className="k-alert kmp-alert" data-tone="amber" role="status">
+      <Icon icon={Alert02Icon} size={18} />
+      <span className="k-alert__body">
+        <b>{t('providers.errors.keyHeldTitle')}</b>
+        <small>{t('providers.errors.keyHeldDetail')}</small>
+      </span>
+      <span className="kmp-alert__act">
+        <SetButton size="sm" onClick={onSetKey}>
+          {t('providers.detail.connection.setKey')}
+        </SetButton>
+      </span>
+    </div>
+  )
+}
+
 export interface ConvertedProtocolStatusProps {
   upstream: ProviderProtocol
   latencyMs: number | null

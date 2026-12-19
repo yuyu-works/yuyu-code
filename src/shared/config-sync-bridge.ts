@@ -203,6 +203,8 @@ export interface HostSyncModelProviderItem {
   original?: { endpoints: ProviderEndpoints; headers: Record<string, string> }
   /** yuyu: The models their user edited, on whichever computer. Unset by versions before 0.2.2. */
   editedModels?: string[]
+  /** yuyu: Where the preset on the computer that sent it has the vendor. */
+  presetOrigins?: string[]
 }
 
 /** 跨机可移植记忆条目（Global / Project / Bot 三层，项目层以仓库或目录名索引，不含本机绝对路径）。 */
@@ -274,7 +276,8 @@ export interface HostSyncSnapshot {
   customSkills: HostSyncCustomSkillInput[]
   botPersonas: HostSyncBotPersonaSnapshot[]
   routines: Routine[]
-  modelProviders: ModelProvider[]
+  /** yuyu: each with the origins that its preset here lists. */
+  modelProviders: Array<ModelProvider & { presetOrigins?: string[] }>
   memories?: HostSyncMemoryEntry[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`) synced under `settings`. */
   memoryProviders?: MemoryProvidersConfig

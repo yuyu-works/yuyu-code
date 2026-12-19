@@ -27,6 +27,15 @@ describe('where a key may go', () => {
     expect(mayGoTo(at(RELAY), HOME, PRESET)).toBe(false)
     expect(mayGoTo([], HOME, PRESET)).toBe(false)
   })
+
+  it('is also where a newer preset on another computer has the vendor', () => {
+    const MOVED = { chat: 'https://api.moved.example/v1' }
+    expect(mayGoTo(at(HOME), MOVED, PRESET)).toBe(false)
+    expect(mayGoTo(at(HOME), MOVED, PRESET, at(MOVED))).toBe(true)
+    expect(mayGoTo(at(RELAY), MOVED, PRESET, at(MOVED))).toBe(false)
+    expect(mayGoTo(at(HOME), RELAY, PRESET, at(MOVED))).toBe(false)
+    expect(mayGoTo(at(HOME), MOVED, null, at(MOVED))).toBe(false)
+  })
 })
 
 describe('credentials whose addresses changed without their user', () => {

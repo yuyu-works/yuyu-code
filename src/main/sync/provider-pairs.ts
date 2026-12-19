@@ -45,16 +45,19 @@ export interface BesideItem {
   keyOrigins?: string[]
   /** The models of a provider that its user edited. */
   editedModels?: string[]
+  /** Where the sender's preset has the vendor, which an older preset here may not know yet. */
+  presetOrigins?: string[]
 }
 
 /** What stands beside an item from the cloud. */
 export function besideItem(payload: object): BesideItem {
-  const { keyOrigins, editedModels } = payload as Record<string, unknown>
+  const { keyOrigins, editedModels, presetOrigins } = payload as Record<string, unknown>
   const texts = (value: unknown): string[] | undefined =>
     Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : undefined
   return {
     ...(keyOrigins === undefined ? {} : { keyOrigins: texts(keyOrigins) ?? [] }),
     ...(texts(editedModels) ? { editedModels: texts(editedModels) } : {}),
+    ...(texts(presetOrigins) ? { presetOrigins: texts(presetOrigins) } : {}),
   }
 }
 

@@ -494,14 +494,19 @@ describe('the addresses and the key of one provider', () => {
   it.each([
     [
       'its provider was lost',
-      async (of: TestHost) => {
+      async (of: TestHost): Promise<void> => {
         await of.providers().flushWritten()
         await rm(join(of.device.dir, 'state', 'providers.json'))
         await of.restart()
       },
     ],
-    ['its provider was removed', async (of: TestHost) => void (await of.providers().remove(ID))],
-    ['its key is gone', async (of: TestHost) => void (await of.providers().clearKey(ID))],
+    ['its provider was removed', (of: TestHost): Promise<void> => of.providers().remove(ID)],
+    [
+      'its key is gone',
+      async (of: TestHost): Promise<void> => {
+        await of.providers().clearKey(ID)
+      },
+    ],
   ] as const)('stay on the other computer when %s here', async (_name, lose) => {
     const { a, b } = await conflictPair()
     await lose(b)

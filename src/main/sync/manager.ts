@@ -229,6 +229,7 @@ interface SyncedCollectionItemPayload {
   /** yuyu: Of a provider or its key, see `BesideItem`. */
   keyOrigins?: string[]
   editedModels?: string[]
+  presetOrigins?: string[]
 }
 
 interface StagedExecutableEntry {
@@ -378,6 +379,7 @@ interface LocalProvider {
   models: ModelsHere
   /** Whether the key here was given for other addresses, which keeps it from use and upload. */
   isKeyHeld: boolean
+  presetOrigins: string[] | undefined
 }
 
 interface IncomingChanges {
@@ -2100,14 +2102,17 @@ export class ConfigSyncManager {
       knownPrefs,
       originals: localOriginals(raw),
       providers: new Map(
-        (raw.optional?.modelProviders ?? []).map(({ id, endpoints, models, key }) => [
-          `model-provider:${id}`,
-          {
-            endpoints,
-            models: modelsHere(models),
-            isKeyHeld: key?.held === true,
-          },
-        ]),
+        (raw.optional?.modelProviders ?? []).map(
+          ({ id, endpoints, models, key, presetOrigins }) => [
+            `model-provider:${id}`,
+            {
+              endpoints,
+              models: modelsHere(models),
+              isKeyHeld: key?.held === true,
+              presetOrigins,
+            },
+          ],
+        ),
       ),
       gaps,
       ranges: new SyncRanges(exported.readRanges),
@@ -3305,8 +3310,9 @@ export class ConfigSyncManager {
 
   /** A provider as the agent host takes it, with what stands beside it. */
   private withBeside(item: SyncUpsert, beside: BesideItem | undefined): SyncUpsert {
-    const { editedModels } = item.domain === 'optional' ? (beside ?? {}) : {}
-    return editedModels ? { ...item, value: { ...(item.value as object), editedModels } } : item
+    const { editedModels, presetOrigins } = item.domain === 'optional' ? (beside ?? {}) : {}
+    if (!editedModels && !presetOrigins) return item
+    return { ...item, value: { ...(item.value as object), editedModels, presetOrigins } }
   }
 
   private isKeyHeld(local: LocalRead, domain: CollectionDomain, itemId: string): boolean {
@@ -3427,6 +3433,7 @@ export class ConfigSyncManager {
       ...withoutPending(entry),
       keyOrigins: undefined,
       editedModels: undefined,
+      presetOrigins: undefined,
       conflictHold: true,
       record: mine,
     }
@@ -4088,7 +4095,7 @@ export class ConfigSyncManager {
       const { domain, itemId } = entry.record
       if (domain === 'secrets' && entry.record.value === null) continue
       if (this.isKeyAhead(round, local, entry)) continue
-      const editedModels = local.providers.get(itemId)?.models.edited
+      const { models, presetOrigins } = local.providers.get(itemId) ?? {}
       this.checkLive()
       const stopped = await this.upload(round, limits, {
         domain,
@@ -4103,7 +4110,8 @@ export class ConfigSyncManager {
           deviceId: this.options.deviceId,
           baseChecksum: entry.record.baseChecksum,
           ...(entry.keyOrigins ? { keyOrigins: entry.keyOrigins } : {}),
-          ...(editedModels ? { editedModels: [...editedModels] } : {}),
+          ...(models ? { editedModels: [...models.edited] } : {}),
+          ...(presetOrigins ? { presetOrigins } : {}),
         }),
         isSame: (remote) =>
           computeSyncChecksum((remote as SyncedCollectionItemPayload).value) ===

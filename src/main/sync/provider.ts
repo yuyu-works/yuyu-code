@@ -18,6 +18,7 @@ import {
   type HostSyncMemoryEntry,
   type HostSyncProjectMetaItem,
   type HostSyncReadRanges,
+  type HostSyncSnapshot,
   type SyncUnavailableItem,
   type SyncUnavailableReason,
   type SyncUnavailableScope,
@@ -739,7 +740,7 @@ export interface LocalSyncInput {
     routines?: Routine[]
     sshBookmarks?: ManagedSshServer[]
     sshCredentials?: SshCredentialMeta[]
-    modelProviders?: ModelProvider[]
+    modelProviders?: HostSyncSnapshot['modelProviders']
   }
   /** 结构化全量记忆输入（Global / Project / Bot），导出至 `memory` 域。 */
   memories?: HostSyncMemoryEntry[]

@@ -7,7 +7,7 @@ import { noteStamp, stamped } from '@shared/file-stamp'
 import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
 import { uniqueAtomicTempPath } from '../settings-file'
 import { corruptName } from '../storage'
-import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
+import type { HostSyncModelProviderItem, HostSyncSnapshot } from '@shared/config-sync-bridge'
 import {
   isSensitiveFieldName,
   keepUrlSecrets,
@@ -65,6 +65,7 @@ import {
   ownBalanceSpec,
   parseHeldCredentials,
   presetListsEndpoints,
+  presetOriginsOf,
   type HeldCredentials,
 } from './key-hosts'
 import {
@@ -776,9 +777,12 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   /** The providers for sync; throws while the file on disk was not read. */
-  async listForSync(): Promise<ModelProvider[]> {
+  async listForSync(): Promise<HostSyncSnapshot['modelProviders']> {
     if (this.fileProblem) throw new Error(`providers.json: ${this.fileProblem}`)
-    return this.list()
+    return this.list().map((provider) => {
+      const preset = provider.presetId ? this.findPreset(provider.presetId) : null
+      return preset ? { ...provider, presetOrigins: presetOriginsOf(preset) } : provider
+    })
   }
 
   list(): ModelProvider[] {
@@ -1315,6 +1319,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       },
       endpoints,
       preset,
+      item.presetOrigins,
     )
     const headers = {
       ...remoteSafeHeaders,
@@ -1414,7 +1419,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           ? null
           : ownBalanceSpec(
               // yuyu: an address typed for the balance is for the relay that was here.
-              mayGoTo(keyOriginsOf(current.endpoints), endpoints, preset)
+              mayGoTo(keyOriginsOf(current.endpoints), endpoints, preset, item.presetOrigins)
                 ? current.balanceSpec
                 : preset?.balance,
               endpoints,
