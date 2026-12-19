@@ -36,6 +36,23 @@ import com.anzhiyu.yuyucode.kit.model.PluginViewResult
 class HostClientMarketMcpTest {
 
     @Test
+    fun `built-in skill switches round trip the host settings key`() = runTest {
+        val channel = FixtureChannel()
+            .respondJson("settings.get", """{"marketplace":{"disabledBuiltinSkills":["kettu-browser"]}}""")
+            .handle("settings.update") { params ->
+                val patch = params.getValue("patch").jsonObject
+                assertEquals(setOf("disabledBuiltinSkills"), patch.getValue("marketplace").jsonObject.keys)
+                patch
+            }
+        val client = HostClient(channel)
+        val off = client.marketplace().builtInSkillsOff.orEmpty()
+        assertEquals(listOf("kettu-browser"), off)
+        val next = off + "kettu-sessions"
+        assertEquals(next, client.setBuiltInSkillsOff(next).builtInSkillsOff)
+        assertEquals(emptyList<String>(), client.setBuiltInSkillsOff(emptyList()).builtInSkillsOff)
+    }
+
+    @Test
     fun `MCP 发现、导入、预览、洞察、日志与工具变更 RPC 契约正确`() = runTest {
         val channel = FixtureChannel()
             .respondJson(

@@ -62,7 +62,7 @@ fun MarketBuiltinScreen(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
-    var settings by remember(host.id) { mutableStateOf(MarketSettings()) }
+    var settings by remember(host.id) { mutableStateOf<MarketSettings?>(null) }
     var mcpStatus by remember(host.id) { mutableStateOf<McpStatus?>(null) }
     var skills by remember(host.id) { mutableStateOf<List<BuiltInSkill>>(emptyList()) }
     var loading by remember(host.id) { mutableStateOf(true) }
@@ -73,7 +73,9 @@ fun MarketBuiltinScreen(
         loading = true
         error = null
         runCatching {
-            settings = runCatching { host.client.marketplace() }.getOrDefault(settings)
+            settings = runCatching { host.client.marketplace() }
+                .onFailure { error = it.message ?: YuyuStrings.t("Could not load built-in capabilities") }
+                .getOrNull()
             mcpStatus = runCatching { host.client.mcpStatus() }.getOrNull()
             val direct = runCatching { host.client.builtinSkills().skills }.getOrNull()
             skills = if (!direct.isNullOrEmpty()) {
@@ -96,7 +98,7 @@ fun MarketBuiltinScreen(
     LaunchedEffect(host.id) { reload() }
 
     val builtinServer = mcpStatus?.servers?.firstOrNull { it.builtIn }
-    val offSet = settings.builtInSkillsOff.orEmpty().toSet()
+    val offSet = settings?.builtInSkillsOff.orEmpty().toSet()
 
     Column(
         modifier = Modifier
@@ -192,7 +194,8 @@ fun MarketBuiltinScreen(
                         MarketGroupedCard {
                             skills.forEachIndexed { idx, sk ->
                                 if (idx > 0) MarketCardDivider()
-                                val isOn = sk.name !in offSet && sk.isEnabled
+                                val isOn = sk.disabledByGroup != true &&
+                                    (if (settings == null) sk.isEnabled else sk.name !in offSet)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -230,7 +233,7 @@ fun MarketBuiltinScreen(
                                     }
                                     YuyuSwitch(
                                         checked = isOn,
-                                        enabled = !busy && sk.disabledByGroup != true,
+                                        enabled = settings != null && !loading && !busy && sk.disabledByGroup != true,
                                         onCheckedChange = { on ->
                                             scope.launch {
                                                 busy = true
