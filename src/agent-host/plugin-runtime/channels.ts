@@ -6,6 +6,8 @@
 // permission request asks for, with the session's title, and only a request told this way can be
 // answered from it: nobody should allow what they were not shown.
 
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '../i18n'
 import type { HostToMain } from '@shared/host-control'
 import {
   noticeKindOf,
@@ -99,7 +101,7 @@ export class PluginChannels {
       if (asked && relays) {
         notice.request = {
           id: asked.id,
-          tool: asked.facts.tool,
+          tool: displayToolTitle(asked.facts.tool, currentLocale()),
           kind: asked.facts.kind,
           command: asked.facts.command,
           paths: asked.facts.paths,

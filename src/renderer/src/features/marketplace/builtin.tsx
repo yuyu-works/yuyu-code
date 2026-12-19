@@ -2,6 +2,7 @@
 // 支持按能力组整组开关与展开后单工具精细开关（主机全局），提供快捷预设、上下文 token 估算
 // 以及与内置 kettu-* 技能的联动状态展示，同时保留按智能体整服总开关。
 
+import { builtinToolName } from '@shared/yuyu/tool-labels'
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import {
   ArrowDown01Icon,
@@ -458,7 +459,7 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
               <p className="k-pub-infra-note">
                 {t('builtin.infraNote', {
                   count: lockedTools.length,
-                  tools: lockedTools.map((item) => item.name).join(', '),
+                  tools: lockedTools.map((item) => builtinToolName(item.name)).join(', '),
                 })}
               </p>
             )}
@@ -743,7 +744,7 @@ function BuiltinGroupCard({
                 <div key={tool.name} className="k-pub-tool-row" data-off={off ? '' : undefined}>
                   {!isPlugins ? (
                     <SettingSwitch
-                      label={t('mcp.page.toolSwitch', { name: tool.name })}
+                      label={t('mcp.page.toolSwitch', { name: builtinToolName(tool.name) })}
                       checked={!off}
                       onChange={(checked) =>
                         void setBuiltinMcpToolOn(scope, id, toolNames, tool.name, checked)
@@ -754,7 +755,7 @@ function BuiltinGroupCard({
                   )}
                   <span className="k-pub-tool-row__main">
                     <code className="k-mkt-mono" data-selectable="">
-                      {tool.name}
+                      {builtinToolName(tool.name)}
                     </code>
                     {desc && <small>{desc}</small>}
                   </span>

@@ -20,6 +20,17 @@ describe('alwaysAllowName', () => {
     setLocale('en')
   })
 
+  it('shows the built-in tool in Chinese without rewriting the saved allow rule', () => {
+    setLocale('zh-CN')
+    const toolName = 'mcp__kettu__read_kettu_guide'
+    const suggestions: PermissionUpdate[] = [
+      { type: 'addRules', destination: 'userSettings', behavior: 'allow', rules: [{ toolName }] },
+    ]
+    expect(alwaysAllowName(suggestions)).toContain('鱼鱼 Code：read_guide')
+    const result = permissionResult(OPTION.allowAlways, {}, { suggestions, toolUseID: 'u1' })
+    expect(result).toMatchObject({ updatedPermissions: [{ rules: [{ toolName }] }] })
+  })
+
   const changes: PermissionUpdate[] = [
     {
       type: 'addRules',

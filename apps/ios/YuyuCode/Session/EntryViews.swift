@@ -1913,7 +1913,7 @@ extension ToolEntry {
     case .execute: String(localized: "Run")
     case .fetch: String(localized: "Fetch")
     case .think: String(localized: "Think")
-    case .switchMode, .other: label ?? title
+    case .switchMode, .other: label.map(YuyuBrand.toolTitle) ?? displayTitle
     }
   }
 
