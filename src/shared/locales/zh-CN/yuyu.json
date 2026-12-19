@@ -267,6 +267,10 @@
       "agree": "设为公开"
     }
   },
+  "steps": {
+    "approval": "等你授权",
+    "question": "等你回答"
+  },
   "transfers": {
     "reconnecting": "连接断了，正在重连…",
     "verifying": "正在核对文件…",
@@ -281,5 +285,63 @@
       "corrupt": "收到的内容和原文件对不上。",
       "failed": "没有传完。"
     }
+  },
+  "shortage": {
+    "title": {
+      "memory": "内存快不够了",
+      "disk": "硬盘快满了",
+      "both": "内存和硬盘都快不够了"
+    },
+    "titleOn": {
+      "memory": "“{{host}}”的内存快不够了",
+      "disk": "“{{host}}”的硬盘快满了",
+      "both": "“{{host}}”的内存和硬盘都快不够了"
+    },
+    "left": "还剩 {{left}}，共 {{total}}",
+    "leftBoth": "内存还剩 {{memory}}，硬盘还剩 {{disk}}",
+    "largest": "{{name}} 占了 {{size}}",
+    "show": "看看谁在占",
+    "hide": "收起",
+    "clean": "清理空间",
+    "dismiss": "这次不再提醒",
+    "dismissNote": "这次不再提醒，等缓解以后又不够了才会再出现",
+    "loading": "正在看是谁占的…",
+    "unlisted": "没能读出是哪些程序在占用。",
+    "noneLarge": "没有哪个程序占得特别多。",
+    "noneWriting": "没有程序在大量写硬盘，清理空间更管用。",
+    "untitled": "未命名",
+    "session": "会话“{{title}}”",
+    "sessions_other": "会话“{{title}}”和另外 {{count}} 个",
+    "agentBusy": "停掉会打断它手上的事，对话还在",
+    "agentIdle": "现在空闲，停掉不影响对话，下次发消息会自动启动",
+    "command": "停掉后这条命令就结束",
+    "commandElsewhere": "别处可能还在用",
+    "processes_other": "{{count}} 个进程",
+    "writing": "写入 {{rate}}",
+    "kept": {
+      "self": "正在用，不能停",
+      "system": "系统进程，不能停",
+      "shell": "终端窗口，不能停",
+      "holds": "鱼鱼 Code 靠它运行，不能停",
+      "elsewhere": "这里停不了，请到它运行的地方退出"
+    },
+    "stop": "停止",
+    "quit": "退出",
+    "stopping": "正在停…",
+    "quitAsk": "让 {{name}} 退出？",
+    "quitNote": "和平时退出它一样，没保存的内容它可能会先问你。",
+    "quitTerminals": "里面开着的终端会一起关掉，先确认没有还在跑的东西。",
+    "stopAsk": "停掉 {{name}}？",
+    "stopNote": "它不一定会问你要不要保存，先确认没有别的事在用它。",
+    "outcome": {
+      "stopped": "已停止",
+      "quit": "已退出",
+      "gone": "它已经结束了",
+      "asked": "已请它退出，还没关，去看看它是不是在等你",
+      "refused": "现在不能停它了",
+      "failed": "没能停掉"
+    },
+    "simulator": "模拟器 {{name}}",
+    "simulatorNote": "相当于把它关机，装在里面的应用和数据都还在。"
   }
 }

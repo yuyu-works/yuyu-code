@@ -82,6 +82,15 @@ describe('FolderConnections on a model provider', () => {
     expect(held.prompt).not.toHaveBeenCalled()
   })
 
+  // yuyu: the shortage notice ends only that session with the process
+  it('knows the one session each process runs', async () => {
+    const { folders, held, own } = setup()
+    expect(folders.sessionOn(held.connection)).toBe('')
+    const { sessionId } = await folders.newSession('/work', onProvider)
+    await folders.loadSession('other', '/work', onProvider)
+    expect(own.map(({ fake }) => folders.sessionOn(fake.connection))).toEqual([sessionId, 'other'])
+  })
+
   it('stops that process once the host lets the session go without closing it', async () => {
     const { folders, held, own } = setup()
     const { sessionId } = await folders.newSession('/work', onProvider)

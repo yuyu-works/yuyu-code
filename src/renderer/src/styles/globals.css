@@ -11,6 +11,7 @@
 @import './tokens.css';
 @import './affect.css';
 @import './session.css';
+@import './plan-steps.css'; /* yuyu */
 @import './control.css';
 @import './composer-tray.css';
 @import './providers.css';
