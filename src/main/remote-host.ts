@@ -516,11 +516,17 @@ export class RemoteHost {
   /** Tells every device why and stops for good, as when Kettu quits. */
   stop(): Promise<void> {
     this.quitting = true
-    this.changes = this.changes.then(async () => {
-      await this.end('stopping')
-      await this.releaseDevices()
-    })
-    return this.changes
+    const run = this.changes
+      .catch(() => {})
+      .then(async () => {
+        try {
+          await this.end('stopping')
+        } finally {
+          await this.releaseDevices()
+        }
+      })
+    this.changes = run.catch(() => {})
+    return run
   }
 
   /** Pairs a device; false while the host does not serve devices. */
@@ -674,6 +680,27 @@ export class RemoteHost {
     if (answer?.type !== 'remote-host:client-ports-result') return []
     if (!answer.ok) throw new Error(answer.error || 'Could not discover remote ports')
     return answer.ports ?? []
+  }
+
+  /** Probes whether a remote transfer target is a file or directory before choosing a save path. */
+  async probeFileTransferTarget(params: {
+    hostId: string
+    path: string
+    projectPath?: string
+  }): Promise<'file' | 'directory' | 'unknown'> {
+    if (!this.host) return 'unknown'
+    const answer = await this.request(
+      (requestId) => ({
+        type: 'remote-host:file-transfer-probe',
+        requestId,
+        hostId: params.hostId,
+        path: params.path,
+        ...(params.projectPath ? { projectPath: params.projectPath } : {}),
+      }),
+      15_000,
+    )
+    if (answer?.type !== 'remote-host:file-transfer-probe-result') return 'unknown'
+    return answer.kind
   }
 
   /** 启动一条内置文件/目录流式传输任务（结果与进度通过 `fileTransferEvent` 推送）。 */
@@ -964,7 +991,7 @@ export class RemoteHost {
       return parseDiscoveredHosts(answer.result) ?? { state: 'unavailable' }
     } finally {
       this.discovering--
-      void this.reconcile()
+      this.scheduleReconcile()
     }
   }
 
@@ -1097,7 +1124,7 @@ export class RemoteHost {
       }
     } finally {
       this.measuring--
-      void this.reconcile()
+      this.scheduleReconcile()
     }
   }
 
@@ -1244,12 +1271,15 @@ export class RemoteHost {
         [port1],
       )
     ) {
-      port1.close()
-      port2.postMessage({
+      port1.postMessage({
         type: 'error',
         error: { code: 'unavailable', message: 'Remote host service is not running' },
       })
-      port2.close()
+      try {
+        webContents.postMessage('remote-desktop:viewer-port', sessionId, [port2])
+      } finally {
+        port1.close()
+      }
       return
     }
     webContents.postMessage('remote-desktop:viewer-port', sessionId, [port2])
@@ -1386,7 +1416,7 @@ export class RemoteHost {
     this.reapprovals.get(pairId)?.answer(false)
     this.daemonPairs.delete(pairId)
     this.host?.post({ type: 'remote-host:pair-host-close', pairId })
-    void this.reconcile()
+    this.scheduleReconcile()
   }
 
   answerReapproval(pairId: number, approvalId: string, approve: boolean): boolean {
@@ -1565,8 +1595,15 @@ export class RemoteHost {
   }
 
   private reconcile(): Promise<void> {
-    this.changes = this.changes.then(() => this.apply())
-    return this.changes
+    const run = this.changes.then(() => this.apply())
+    this.changes = run.catch(() => {})
+    return run
+  }
+
+  private scheduleReconcile(): void {
+    void this.reconcile().catch((error: unknown) => {
+      log.error('Could not reconcile the remote host', error)
+    })
   }
 
   /** Runs the process while anything needs it, serving devices while the setting is on. */
@@ -1940,7 +1977,7 @@ export class RemoteHost {
       this.hostPairings.delete(pairId)
       this.reapprovals.get(pairId)?.answer(false)
       this.daemonPairs.delete(pairId)
-      void this.reconcile()
+      this.scheduleReconcile()
     }
     listener(pairId, pairing)
   }
@@ -2299,7 +2336,7 @@ export class RemoteHost {
         const forgotten = this.known && !known
         this.known = known
         this.deps.hostsChanged?.()
-        if (forgotten) void this.reconcile()
+        if (forgotten) this.scheduleReconcile()
         break
       }
       case 'remote-host:host-pairing': {
@@ -2392,6 +2429,7 @@ export class RemoteHost {
       case 'remote-host:client-tunnel-result':
       case 'remote-host:client-tunnels-list':
       case 'remote-host:client-ports-result':
+      case 'remote-host:file-transfer-probe-result':
       case 'remote-host:sync-handoff-result':
       case 'remote-host:hosts-written':
       case 'remote-host:plugin-remote-result':

@@ -1812,6 +1812,80 @@ class RelayRegionService(
         )
     }
 
+    /**
+     * Lightweight, non-network check for whether cloud relays may be permitted for a Data Lane
+     * under [policy] once a relay token is fetched or refreshed.
+     */
+    suspend fun mayHaveCloudDataLaneRelays(
+        hostId: String,
+        hostRelay: HostRelay,
+        includeOfficial: Boolean,
+        policy: DataLaneRelayPolicy,
+    ): Boolean {
+        if (!includeOfficial || policy == DataLaneRelayPolicy.NO_OFFICIAL) return false
+        if (!proRelay && policy == DataLaneRelayPolicy.NO_COMMUNITY) return false
+        val isOfficial: (String) -> Boolean = { isOfficialOrigin(it) }
+        val live = hostOwnSnapshot[hostId]
+        val activeGroups = live?.groups ?: hostRelay.groups
+        val hasCloudConfigured = if (activeGroups != null) {
+            activeGroups.isNotEmpty()
+        } else {
+            !hostRelay.isOwn(main, isOfficial)
+        }
+        if (!hasCloudConfigured) return false
+        if (policy == DataLaneRelayPolicy.NO_COMMUNITY &&
+            activeGroups != null &&
+            RelayGroup.OFFICIAL !in activeGroups
+        ) {
+            return false
+        }
+        val (hasFreshToken, tokenGroups) = mutex.withLock {
+            val current = relay
+            val fresh = current != null && (current.expiresAtMs - nowMs()) > timing.renewMs
+            fresh to current?.relayGroups
+        }
+        if (hasFreshToken &&
+            policy == DataLaneRelayPolicy.NO_COMMUNITY &&
+            tokenGroups != null &&
+            RelayGroup.OFFICIAL !in tokenGroups
+        ) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Lightweight, non-network check for whether [hostId] has any self-hosted or potentially
+     * permitted cloud relays under [policy]. Used before Stage 1 direct dialing so direct probe
+     * timeout capping does not block on a cloud token exchange.
+     */
+    suspend fun hasPotentialDataLaneRelays(
+        hostId: String,
+        hostRelay: HostRelay,
+        includeOfficial: Boolean,
+        policy: DataLaneRelayPolicy,
+        routePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
+    ): Boolean {
+        val isOfficial: (String) -> Boolean = { isOfficialOrigin(it) }
+        if (resolvedOwnEndpointsSync(hostId, hostRelay, isOfficial).isNotEmpty()) {
+            return true
+        }
+        if (!mayHaveCloudDataLaneRelays(hostId, hostRelay, includeOfficial, policy)) {
+            return false
+        }
+        val hasValidToken = mutex.withLock { hasRelayTokenLocked() }
+        if (!hasValidToken) {
+            return true
+        }
+        return rankedDataLaneEndpoints(
+            hostId = hostId,
+            hostRelay = hostRelay,
+            includeOfficial = includeOfficial,
+            policy = policy,
+            routePreference = routePreference,
+        ).endpoints.isNotEmpty()
+    }
+
     private suspend fun orderEndpointsLocked(
         hostId: String,
         candidates: List<RelayEndpoint>,

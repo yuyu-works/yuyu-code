@@ -27,11 +27,13 @@ function errorKeyOf(code: string | null | undefined): ErrorKey | null {
 }
 
 /** Says a failed action; a message without a known code stays as it is. */
-export function useSyncActionError(): string | null {
+export function useSyncActionError(action?: string): string | null {
   const { t } = useTranslation('yuyu')
-  const error = useConfigSyncStore((s) => s.actionError)
+  const error = useConfigSyncStore((s) =>
+    !action || s.actionErrorFor === action ? s.actionError : null,
+  )
   // The restart can leave sync off on the setup page, with no action in this renderer.
-  const pending = useConfigSyncStore((s) => s.state?.errorCode)
+  const pending = useConfigSyncStore((s) => (action ? null : s.state?.errorCode))
   if (pending === 'reset_cleanup_pending' || pending === 'reset_unconfirmed') {
     return t(`sync.errors.${pending}`)
   }

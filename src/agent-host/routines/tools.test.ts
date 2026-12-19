@@ -399,4 +399,44 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
     expect(store.get(createdId)?.agentId).toBe('claude-code')
     expect(store.get(createdId)?.inheritBotAgent).toBeUndefined()
   })
+
+  it('requires confirmation to delete a Routine in Full access', async () => {
+    const existing = makeRoutine({ id: 'r-0123456789cd', name: 'Cleanup Job' })
+    const deleted: string[] = []
+    const ask = vi.fn(() => ({
+      entryId: 'delete-approval',
+      answer: Promise.resolve<RoutineAnswer>({ decision: 'decline' }),
+    }))
+    const recordApplied = vi.fn(() => 'rec-delete-1')
+    const tools = new RoutineTools({
+      list: async () => ({ routines: [existing], problem: null }),
+      create: async () => existing,
+      update: async () => existing,
+      delete: async (id) => {
+        deleted.push(id)
+      },
+      runNow: async () => ({ id: 'run-1' }) as unknown as RoutineRun,
+      agents: () => [makeAgent('claude-code')],
+      agentOptions: () => null,
+      optionsStale: async () => false,
+      readOptions: async () => {},
+      sessionAgent: () => 'claude-code',
+      sessionProject: () => '/repo/app',
+      project: async (p) => p,
+      ask,
+      settle: () => {},
+      directApply: () => true,
+      fullAccess: () => true,
+      recordApplied,
+    })
+
+    const res = await tools.call({ sessionId: 'full-1', project: '/repo/app' }, DELETE_ROUTINE, {
+      routine: 'r-0123456789cd',
+    })
+    expect(res.isError).toBeUndefined()
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(res.structuredContent).toMatchObject({ done: false })
+    expect(deleted).toEqual([])
+    expect(recordApplied).not.toHaveBeenCalled()
+  })
 })

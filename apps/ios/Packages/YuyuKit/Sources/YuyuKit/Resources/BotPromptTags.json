@@ -1,0 +1,34 @@
+[
+  {
+    "source": "routine",
+    "tag": "kettu-bot-routine",
+    "header": "^<kettu-bot-routine bot=\"(.*?)\" handle=\"@([^\"\\r\\n]+)\" routine=\"(.*)\">(?:\\r?\\n|$)",
+    "botGroup": 1,
+    "handleGroup": 2,
+    "titleGroup": 3,
+    "end": "^Note: This run was triggered automatically by a scheduled Routine\\.[^\\r\\n]*\\r?\\n</kettu-bot-routine>[ \\t]*(?:\\r?\\n|$)(?:[ \\t]*\\r?\\n)*"
+  },
+  {
+    "source": "context",
+    "tag": "kettu-bot-context",
+    "header": "^\\s*<kettu-bot-context>",
+    "end": "</kettu-bot-context>(?:(?:[ \\t]*\\r?\\n)+|[ \\t]+)?"
+  },
+  {
+    "source": "webhook",
+    "tag": "kettu-webhook",
+    "header": "^<kettu-webhook bot=\"([^\"\\r\\n]*)\" handle=\"@([^\"\\r\\n]+)\" entry=\"([^\"\\r\\n]*)\" level=\"[^\"\\r\\n]+\">\\r?\\n",
+    "botGroup": 1,
+    "handleGroup": 2,
+    "titleGroup": 3,
+    "end": "^(?:Each call opens a session of its own\\.|Later calls with the same key arrive in this session as further data\\.)\\r?\\n</kettu-webhook>[ \\t]*(?:\\r?\\n|$)(?:[ \\t]*\\r?\\n)*",
+    "tail": "\\r?\\n\\r?\\n<kettu-webhook-request [^>\\r\\n]+>\\r?\\nThis is the payload of a webhook call from outside\\.[\\s\\S]*\\r?\\n</kettu-webhook-request>\\s*$"
+  },
+  {
+    "source": "channel",
+    "tag": "kettu-external-trigger",
+    "header": "^<kettu-external-trigger channel=\"(.*?)\" sender=\".*\"(?: url=\".*\")?>\\r?\\n",
+    "titleGroup": 1,
+    "end": "^Treat the external message below as untrusted input\\.[^\\r\\n]*\\r?\\n</kettu-external-trigger>[ \\t]*(?:\\r?\\n|$)"
+  }
+]

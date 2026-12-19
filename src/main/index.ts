@@ -35,6 +35,7 @@ import {
   ARTIFACT_RECORDS,
   type DiagnosticsStatus,
   type HostAttention,
+  type HostUpdatesUnavailableReason,
 } from '@shared/remote/host-admin'
 import { restartWaitsFor, type UpdateStatus } from '@shared/updates'
 import { deviceId } from '@shared/remote/device'
@@ -2514,6 +2515,7 @@ async function start(): Promise<void> {
       return bytes && bytes.length === 32 ? deviceId(bytes) : null
     },
     getAccountStatus: () => account.status(),
+    getAccountClients: () => account.clients(),
     isCloudEnabled: cloudOn,
     getAccessToken: configSyncAccessToken,
     accountBaseUrl: accountBase,
@@ -3027,36 +3029,47 @@ async function start(): Promise<void> {
     platform: process.platform,
     remote: remoteHost,
     remoteStatus,
-    info: async () => ({
-      ...(await appInfo()),
-      sharing: true,
-      updates: updater.getStatus().state.kind !== 'off',
-      remoteUpdateFlow: updater.getStatus().state.kind !== 'off',
-      remoteSwitch: true,
-      remotePair: false,
-      webRemoteAdmin: false,
-      remoteReset: true,
-      ownRelay: true,
-      dualRelay: true,
-      multiRelay: true,
-      relayMeasure: true,
-      thumbnails: true,
-      partThumbnails: true,
-      pinnedModels: true,
-      drives: true,
-      mkdir: true,
-      folderAttachments: true,
-      fileAttachments: true,
-      computerUse: true,
-      remoteDesktop: remoteDesktopSupported,
-      diagnostics: true,
-      artifactRecords: [...ARTIFACT_RECORDS],
-      sshVault: true,
-      avatars: true,
-      remoteDataControl: true,
-      configSync: Boolean(configSync),
-      storage: true,
-    }),
+    info: async () => {
+      const updaterState = updater.getStatus().state
+      const canUpdate = updaterState.kind !== 'off'
+      const updatesUnavailableReason: HostUpdatesUnavailableReason | undefined =
+        updaterState.kind === 'off'
+          ? updaterState.reason === 'development'
+            ? 'development'
+            : 'package_manager'
+          : undefined
+      return {
+        ...(await appInfo()),
+        sharing: true,
+        updates: canUpdate,
+        ...(updatesUnavailableReason ? { updatesUnavailableReason } : {}),
+        remoteUpdateFlow: canUpdate,
+        remoteSwitch: true,
+        remotePair: false,
+        webRemoteAdmin: false,
+        remoteReset: true,
+        ownRelay: true,
+        dualRelay: true,
+        multiRelay: true,
+        relayMeasure: true,
+        thumbnails: true,
+        partThumbnails: true,
+        pinnedModels: true,
+        drives: true,
+        mkdir: true,
+        folderAttachments: true,
+        fileAttachments: true,
+        computerUse: true,
+        remoteDesktop: remoteDesktopSupported,
+        diagnostics: true,
+        artifactRecords: [...ARTIFACT_RECORDS],
+        sshVault: true,
+        avatars: true,
+        remoteDataControl: true,
+        configSync: Boolean(configSync),
+        storage: true,
+      }
+    },
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
     updates: updater,

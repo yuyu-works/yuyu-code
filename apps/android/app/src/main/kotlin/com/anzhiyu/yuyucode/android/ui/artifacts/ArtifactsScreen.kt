@@ -1591,14 +1591,21 @@ fun ArtifactsTabScreen(
                                 runCatching { item.host.client.deleteArtifact(item.artifact.id, permanently = false) }
                                     .onSuccess {
                                         loadHost(item.host)
-                                        app.showToast(
+                                        app.showAsyncToast(
                                             message = YuyuStrings.tf("Moved “%@” to Recently deleted", item.artifact.title),
                                             actionLabel = YuyuStrings.t("Undo"),
                                             onAction = {
-                                                scope.launch {
-                                                    runCatching { item.host.client.undeleteArtifact(item.artifact.id) }
-                                                    loadHost(item.host)
-                                                }
+                                                runCatching { item.host.client.undeleteArtifact(item.artifact.id) }
+                                                    .onSuccess {
+                                                        scope.launch { loadHost(item.host) }
+                                                    }
+                                                    .onFailure { err ->
+                                                        if (err is kotlinx.coroutines.CancellationException) throw err
+                                                        app.showToast(
+                                                            err.message?.takeIf { it.isNotBlank() }
+                                                                ?: YuyuStrings.t("Undo failed"),
+                                                        )
+                                                    }
                                             },
                                         )
                                     }
@@ -1669,15 +1676,25 @@ fun ArtifactsTabScreen(
                                         "Moved ${deleted.size} artifacts to Recently deleted"
                                     }
                                 }
-                                app.showToast(
+                                app.showAsyncToast(
                                     message = toastMsg,
                                     actionLabel = YuyuStrings.t("Undo"),
                                     onAction = {
+                                        var firstError: Throwable? = null
+                                        deleted.forEach { d ->
+                                            runCatching { d.host.client.undeleteArtifact(d.artifact.id) }
+                                                .onFailure { err ->
+                                                    if (err is kotlinx.coroutines.CancellationException) throw err
+                                                    if (firstError == null) firstError = err
+                                                }
+                                        }
                                         scope.launch {
-                                            deleted.forEach { d ->
-                                                runCatching { d.host.client.undeleteArtifact(d.artifact.id) }
-                                            }
                                             deleted.map { it.host }.distinctBy { it.id }.forEach { loadHost(it) }
+                                        }
+                                        firstError?.let { err ->
+                                            app.showToast(
+                                                err.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Undo failed"),
+                                            )
                                         }
                                     },
                                 )

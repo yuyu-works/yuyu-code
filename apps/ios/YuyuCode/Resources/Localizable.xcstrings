@@ -9708,16 +9708,6 @@
         }
       }
     },
-    "A publisher name can't be only digits and hyphens.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "发布者名不能只有数字和连字符。"
-          }
-        }
-      }
-    },
     "A publisher name is 1 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit.": {
       "localizations": {
         "zh-Hans": {
@@ -33954,12 +33944,18 @@
         }
       }
     },
-    "Includes production servers. Every production command will still ask for approval, even in Full Access mode.": {
+    "Includes production servers. Production commands require approval outside Full access mode.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Includes production servers. Every production command requires approval, even in Full access."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "包含生产环境服务器。所有生产命令仍需逐条弹窗审批（即使处于 Full Access 模式）。"
+            "value": "包含生产环境服务器。即使在完全访问模式下，每条生产命令也都需要你确认。"
           }
         }
       }
@@ -68514,16 +68510,6 @@
         }
       }
     },
-    "The name, line and about are reviewed, so they can’t be edited here. Change your files and publish them with “New version…”. The new text replaces this once approved.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "名字、一句话描述和介绍都要审核，不能直接改。先改文件，再点「新版本…」发布，审核通过后一起换上。"
-          }
-        }
-      }
-    },
     "The next message reads about %@ tokens again at full price.": {
       "localizations": {
         "zh-Hans": {
@@ -90000,6 +89986,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "请修复 %1$@ 的这些发布检查问题。%2$@"
+          }
+        }
+      }
+    },
+    "A publisher name can't be only digits and hyphens.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发布者名不能只有数字和连字符。"
+          }
+        }
+      }
+    },
+    "The name, line and about are reviewed, so they can’t be edited here. Change your files and publish them with “New version…”. The new text replaces this once approved.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名字、一句话描述和介绍都要审核，不能直接改。先改文件，再点「新版本…」发布，审核通过后一起换上。"
           }
         }
       }

@@ -374,6 +374,28 @@ describe('an interrupted cloud reset', () => {
     restarted.stop()
   })
 
+  it('refuses a startup key handoff while a reset is pending on disk', async () => {
+    const { computer, gateway, account } = await loseResetResponse()
+    const answer = Promise.withResolvers<boolean>()
+    const restarted = service(computer, gateway, account, {
+      answerRemoteKeyHandoffConfirm: (_id, approved) => answer.resolve(approved),
+    })
+    restarted.handleIncomingKeyHandoffConfirm({
+      confirmId: 1,
+      accountId: account.id,
+      targetDeviceId: 'dev-a',
+      requestingDeviceId: 'dev-b',
+      requestingDeviceName: 'Peer B',
+      via: 'direct',
+      sasCode: '123 456',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    })
+    expect(await answer.promise).toBe(false)
+    expect(gateway.requests).toEqual([])
+    restarted.stop()
+  })
+
   it('keeps the key and vault when the server refuses the reset', async () => {
     const gateway = new FakeSyncGateway()
     const computer = await device()
