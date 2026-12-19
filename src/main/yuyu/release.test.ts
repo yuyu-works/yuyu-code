@@ -444,6 +444,42 @@ describe("the highlight's pictures", () => {
     }
   })
 
+  it("are main's in each job that takes its tools, also the ones it deleted", () => {
+    const { jobs } = parse(
+      readFileSync(path.join(ROOT, '.github/workflows/sign-release.yml'), 'utf8'),
+    ) as { jobs: Record<string, { steps: { name?: string; run?: string }[] }> }
+    const scripts = Object.values(jobs).flatMap(({ steps }) =>
+      steps.filter(({ name }) => name === "Take this run's tools").map(({ run }) => run!),
+    )
+    expect(scripts).toHaveLength(4)
+    expect(new Set(scripts).size).toBe(1)
+
+    const root = withPictures(HIGHLIGHTS)
+    const git = (...args: string[]): string =>
+      execFileSync('git', ['-c', 'user.name=a', '-c', 'user.email=a@example.com', ...args], {
+        cwd: root,
+        encoding: 'utf8',
+      }).trim()
+    mkdirSync(path.join(root, 'tools/workflow'))
+    for (const tool of ['yuyu', 'workflow']) writeFileSync(path.join(root, 'tools', tool, 'a'), '')
+    git('init', '-q')
+    git('remote', 'add', 'origin', root)
+    git('add', '.')
+    git('commit', '-qm', 'built')
+    const built = git('rev-parse', 'HEAD')
+    git('rm', '-rq', 'tools/yuyu/highlights')
+    git('commit', '-qm', 'main')
+    const main = git('rev-parse', 'HEAD')
+    git('checkout', '-q', built)
+    expect(existsSync(highlightsFolder(VERSION, root))).toBe(true)
+    execFileSync('bash', ['-ec', scripts[0]!], {
+      cwd: root,
+      env: { ...process.env, GITHUB_SHA: main },
+    })
+    expect(existsSync(highlightsFolder(VERSION, root))).toBe(false)
+    expect(existsSync(path.join(root, 'tools/yuyu/a'))).toBe(true)
+  })
+
   it('are drafted with the release, which still has nothing else', async () => {
     const folder = tempDir()
     const release = path.join(folder, 'release')

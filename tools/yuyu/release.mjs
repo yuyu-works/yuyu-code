@@ -81,14 +81,10 @@ import {
   checkVersion,
   dmgName,
   FEEDS,
-  filesOf,
   hashOf,
-  HIGHLIGHTS,
-  highlightsFolder,
   highlightsOf,
   RECORD,
   SUMS,
-  sumsOf,
   versionsOf,
 } from './release-files.mjs'
 import {
@@ -614,7 +610,12 @@ export async function makeRelease({ run: id, folder, pem, notes, identity, nodeP
   }
   const publicKey = checkKeys(pem, await readJson(KEYS))
   if (!notes.trim()) throw new Error('the release needs its notes')
-  if (await git('status', '--porcelain', '--untracked-files=no')) {
+  const changes = ['status', '--porcelain']
+  if (
+    (await git(...changes, '--untracked-files=no')) ||
+    // Pictures are taken from here, so one that was never committed would be released.
+    (await git(...changes, '--untracked-files=all', '--', 'tools/yuyu/highlights'))
+  ) {
     throw new Error('this checkout has changes: release from the commit as it was built')
   }
   const commit = await git('rev-parse', 'HEAD')
@@ -649,15 +650,6 @@ export async function makeRelease({ run: id, folder, pem, notes, identity, nodeP
     await rename(partial, done)
   } else if ((await readFile(path.join(folder, 'notes.md'), 'utf8')) !== notes) {
     throw new Error(`the notes changed since ${done} was signed: delete that folder to redo it`)
-  } else {
-    const names = await filesOf(done, versionsOf(source.version, ROOT))
-    const signed = names.filter((name) => HIGHLIGHTS.includes(name))
-    const now = await sumsOf(highlightsFolder(source.version), pictures)
-    if ((await sumsOf(done, signed)) !== now) {
-      throw new Error(
-        `the pictures changed since ${done} was signed: delete that folder to redo it`,
-      )
-    }
   }
   const files = await checkRelease(folder, source.version)
   const site = await layOutSite(folder, source.version, nodePem)
