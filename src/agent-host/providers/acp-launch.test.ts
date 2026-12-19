@@ -460,7 +460,7 @@ describe('codebuddy', () => {
 
     expect(mirror.source).toBe('/data/codebuddy')
     expect(mirror.at).toBe('home')
-    expect(mirror.keepOut).toEqual(['local_storage'])
+    expect(mirror.keepOut).toEqual(['local_storage', 'shell-snapshots'])
     expect(Object.keys(mirror.overlay)).toEqual(['models.json'])
     expect(built.env).toMatchObject({
       CODEBUDDY_DISABLE_LOCAL_STORAGE: '1',

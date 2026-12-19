@@ -187,8 +187,6 @@ function secretVariable(): string {
 function codebuddy(input: AcpProviderLaunchInput): AcpProviderLaunch {
   const user = requireUser(input)
   if (input.protocol !== 'chat' && input.protocol !== 'responses') return unsupported(input)
-  // A project's own `models.json` outranks the user's for a model of the same name, and expands
-  // any variable in its key, so the one that holds this key has a name it cannot guess.
   const variable = secretVariable()
   const efforts = input.efforts ?? []
   const model: Record<string, unknown> = {
@@ -225,9 +223,18 @@ function codebuddy(input: AcpProviderLaunchInput): AcpProviderLaunch {
       CODEBUDDY_DISABLE_LOCAL_STORAGE: '1',
       CODEBUDDY_DISABLE_USER_STATE: '1',
       CODEBUDDY_DISABLE_FILE_LOGS: '1',
+      CODEBUDDY_DISABLE_SHELL_SNAPSHOT: '1',
       DISABLE_TELEMETRY: '1',
       CODEBUDDY_SKIP_BUILTIN_MARKETPLACE: '1',
     },
+    // CodeBuddy merges project models with the selected model, including its headers.
+    checks: [
+      {
+        file: '.codebuddy/models.json',
+        reason:
+          'CodeBuddy cannot use a model API in this project because .codebuddy/models.json can override the selected endpoint.',
+      },
+    ],
     mirrors: [
       {
         source: user.configDir ?? path.join(user.home, '.codebuddy'),
@@ -236,7 +243,7 @@ function codebuddy(input: AcpProviderLaunchInput): AcpProviderLaunch {
         overlay: {
           'models.json': `${JSON.stringify({ models: [model], availableModels: [input.model] }, null, 2)}\n`,
         },
-        keepOut: ['local_storage'],
+        keepOut: ['local_storage', 'shell-snapshots'],
       },
     ],
   }

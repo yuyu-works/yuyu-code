@@ -1670,6 +1670,27 @@ describe('resolveProviderRoute on harnesses that take a private config', () => {
     )
   })
 
+  it.each(['chat', 'responses', 'anthropic', 'gemini'] as const)(
+    'keeps TRAE %s arguments free of sensitive URLs even with conversion off',
+    (protocol) => {
+      const endpoint = 'https://example.com/v1'
+      const route = (url: string) =>
+        resolveProviderRoute(
+          'trae',
+          { endpoints: { [protocol]: url }, authKind: 'none' },
+          { convert: false },
+        )
+      expect(route(endpoint + '?region=west')).toEqual({ kind: 'direct', protocol })
+      for (const url of [
+        endpoint + '?api_key=fixture',
+        endpoint + '#token',
+        'https://user:pass@example.com/v1',
+      ]) {
+        expect(route(url)).toEqual(convert(protocol, protocol))
+      }
+    },
+  )
+
   it('has TRAE send the scheme of each protocol, and convert a provider with headers', () => {
     expect(
       resolveProviderRoute('trae', { endpoints: { chat }, authKind: 'bearer', headers: {} }),

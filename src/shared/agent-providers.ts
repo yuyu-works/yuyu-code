@@ -3,6 +3,7 @@
 
 import { harnessOf } from './agents'
 import { carriedEffort } from './effort'
+import { sanitizeProviderUrl } from './left-out-values'
 import {
   modelProtocols,
   PROVIDER_PROTOCOLS,
@@ -165,6 +166,11 @@ const BEARER: readonly ProviderAuthKind[] = ['bearer', 'none']
 const X_API_KEY: readonly ProviderAuthKind[] = ['x-api-key', 'none']
 const ANY_AUTH: readonly ProviderAuthKind[] = ['bearer', 'x-api-key', 'none']
 
+/** An endpoint passed as an argument is visible to other processes. */
+function publicEndpoint(url: string): boolean {
+  return sanitizeProviderUrl(url)?.stripped === false
+}
+
 /** Goose reads its headers from one `Name=Value,Name=Value` variable, so a comma ends a header. */
 function noCommas(headers: Readonly<Record<string, string>>): boolean {
   return Object.entries(headers).every(
@@ -304,14 +310,14 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
     gemini: { auth: ANY_AUTH, headers: noKimchiExpansion },
   },
   // Muse Code speaks Responses only, with a bearer key.
-  muse: { responses: { auth: BEARER, headers: lineHeaders } },
+  muse: { responses: { auth: BEARER, headers: lineHeaders, endpoint: publicEndpoint } },
   // Each of TRAE's model blocks sends its protocol's own auth scheme, and has no setting for
   // headers that keeps their values out of the arguments.
   trae: {
-    chat: { auth: BEARER, headers: false },
-    responses: { auth: BEARER, headers: false },
-    anthropic: { auth: X_API_KEY, headers: false },
-    gemini: { auth: ANY_AUTH, headers: false },
+    chat: { auth: BEARER, headers: false, endpoint: publicEndpoint },
+    responses: { auth: BEARER, headers: false, endpoint: publicEndpoint },
+    anthropic: { auth: X_API_KEY, headers: false, endpoint: publicEndpoint },
+    gemini: { auth: ANY_AUTH, headers: false, endpoint: publicEndpoint },
   },
   // crow-cli's OpenAI client sends a bearer key and has no setting for headers.
   'crow-cli': { chat: { auth: BEARER, headers: false } },

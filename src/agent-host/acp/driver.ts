@@ -223,6 +223,7 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
             )
           }
           run = await createPrivateRun(context.providerRuns, {
+            cwd,
             files: launch.files ?? {},
             ...(launch.mirrors ? { mirrors: launch.mirrors } : {}),
             ...(launch.checks ? { checks: launch.checks } : {}),

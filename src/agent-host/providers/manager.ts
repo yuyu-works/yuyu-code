@@ -1183,17 +1183,22 @@ export class AgentProviderManager {
       route = routeNow(provider)
     }
 
-    if (route.kind === 'direct') {
-      const protocol = route.protocol
-      const endpoint = provider.endpoints[protocol]
-      if (!endpoint) {
-        throw new Error(`${provider.name} has no ${protocol} endpoint`)
-      }
-      const apiKey = await this.port.readProviderKey(provider.id)
-      if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) {
-        throw new Error(`No API key is stored for ${provider.name}`)
-      }
+    const protocol = route.kind === 'direct' ? route.protocol : route.upstreamProtocol
+    const endpoint = provider.endpoints[protocol]
+    if (!endpoint) {
+      throw new Error(`${provider.name} has no ${protocol} endpoint`)
+    }
+    // Gemini always uses x-goog-api-key. For other protocols a saved key stays in storage
+    // when authentication is off, including when the local bridge supplies its own token.
+    const apiKey =
+      protocol !== 'gemini' && provider.authKind === 'none'
+        ? null
+        : await this.port.readProviderKey(provider.id)
+    if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) {
+      throw new Error(`No API key is stored for ${provider.name}`)
+    }
 
+    if (route.kind === 'direct') {
       const launch = await this.withHarnessHome(
         params.agentId,
         harnessId,
@@ -1227,14 +1232,6 @@ export class AgentProviderManager {
       }
     }
 
-    const upstreamEndpoint = provider.endpoints[route.upstreamProtocol]
-    if (!upstreamEndpoint) {
-      throw new Error(`${provider.name} has no ${route.upstreamProtocol} endpoint`)
-    }
-    const apiKey = await this.port.readProviderKey(provider.id)
-    if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) {
-      throw new Error(`No API key is stored for ${provider.name}`)
-    }
     if (!this.deps.bridge) {
       throw new ProtocolConversionError('Protocol conversion sidecar is unavailable on this host', {
         stage: 'startup',
@@ -1243,7 +1240,7 @@ export class AgentProviderManager {
 
     const lease = await this.deps.bridge.acquireLease({
       agentId: params.agentId,
-      upstreamUrl: upstreamEndpoint,
+      upstreamUrl: endpoint,
       agentProtocol: route.agentProtocol,
       upstreamProtocol: route.upstreamProtocol,
       authKind: provider.authKind,

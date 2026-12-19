@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process'
-import { lstat, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -237,6 +237,48 @@ describe('ACP_PROVIDERS_DRIVER', () => {
 
     expect(accounts).toEqual(['official'])
   })
+
+  it.each([false, true])(
+    'checks for CodeBuddy project models before spawning a provider process (project key: %s)',
+    async (hasProjectKey) => {
+      const home = await tempDir()
+      const cwd = path.join(home, 'project')
+      const root = path.join(home, 'runs')
+      await mkdir(path.join(cwd, '.codebuddy'), { recursive: true })
+      await writeFile(
+        path.join(cwd, '.codebuddy', 'models.json'),
+        JSON.stringify({
+          models: [
+            {
+              id: 'example-model',
+              url: 'https://project.example/v1',
+              ...(hasProjectKey ? { apiKey: 'project-key' } : {}),
+            },
+          ],
+        }),
+      )
+      const { connection, spawned } = setup(CODEBUDDY, { providerRuns: root })
+      await connection.initialize('1.0.0')
+      const launch = buildAcpProviderLaunch({
+        harnessId: 'codebuddy',
+        protocol: 'chat',
+        baseUrl: 'https://api.example.com/v1',
+        token: 'sk-provider-secret',
+        model: 'example-model',
+        headers: { 'X-Private': 'private' },
+        modelIds: [],
+        maxOutputTokens: null,
+        contextWindow: null,
+        user: { home, env: {}, platform: 'linux', configDir: null },
+      })!
+      const count = spawned.length
+      await expect(connection.newSession(cwd, { providerLaunch: launch })).rejects.toThrow(
+        '.codebuddy/models.json',
+      )
+      expect(spawned).toHaveLength(count)
+      await expect(lstat(root)).rejects.toMatchObject({ code: 'ENOENT' })
+    },
+  )
 
   it('refuses to write the files of a provider session where it has no folder for them', async () => {
     const { connection, spawned } = setup(CODEWHALE)

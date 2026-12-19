@@ -25,11 +25,14 @@ export interface PrivateRunMirror extends Pick<MirrorOptions, 'overlay' | 'keepO
  * as a sign-in that outranks the endpoint it is given. The start is refused over it.
  */
 export interface PrivateRunCheck {
+  /** Absolute, or relative to the session's working directory. */
   file: string
   reason: string
 }
 
 export interface PrivateRunInput {
+  /** Required for checks relative to the project. */
+  cwd?: string
   /** File contents by path relative to the run's folder. */
   files: Readonly<Record<string, string>>
   /** Looked at before anything is made. */
@@ -98,9 +101,14 @@ async function removeRunFolder(folder: string): Promise<void> {
 /** Writes `input.files` into a new folder under `root` and resolves the launch's paths to it. */
 export async function createPrivateRun(root: string, input: PrivateRunInput): Promise<PrivateRun> {
   for (const check of input.checks ?? []) {
+    let file = check.file
+    if (!path.isAbsolute(file)) {
+      if (!input.cwd) throw new Error('Missing project folder for model API checks')
+      file = path.resolve(input.cwd, file)
+    }
     // A provider launch never needs to read another account's credentials.
     try {
-      await lstat(check.file)
+      await lstat(file)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
       throw error
