@@ -90,17 +90,16 @@ node tools/yuyu/sync-upstream.mjs merge
 - `merge` creates a `sync/<date>` branch from `origin/main` or resumes the current `sync/` branch.
   It reads that branch's file and visits the sources in table order. For each source, it merges
   only the latest stable release if it is newer than the recorded base. Missing commits, no
-  stable tags, a diverged release or an unexpected merge base stop the sync. Check the tag
-  source and fetch the complete public release history before retrying.
+  stable tags or a diverged release stop the sync. Check the tag source and fetch the complete
+  public release history before retrying.
 - For each update, `rename-upstream.mjs` maps both public commits with the same rules in
-  [`rename/`](./rename/) and places each tree at its destination. If the previous snapshot is
-  absent or its tree differs, a history-only merge attaches the reconstructed base without
-  changing the checkout. A normal three-way merge then applies the release and stages the
-  updated commit ID. This also works after squashing a sync. No mirror branches or setup
-  commits are required.
+  [`rename/`](./rename/) and places each tree at its destination. A three-way merge then applies
+  what changed between the two as one commit and stages the updated commit ID. The public commits
+  themselves stay out of this repository's history: PR Guard refuses a pull request that brings
+  them in. No mirror branches or setup commits are required.
 - On exit 3, resolve the reported conflicts, stage the resolutions, check the staged base file,
-  run `git commit --no-edit` and repeat `merge`. To cancel the in-progress merge use
-  `git merge --abort`. Earlier completed releases remain on the branch.
+  run `git commit --no-edit` and repeat `merge`. To cancel the release in progress use
+  `git reset --hard`. Earlier completed releases remain on the branch.
 - Our names are shorter than Kettu's, so a renamed line may fit where upstream wrapped it. When
   `pnpm format:check` lists files the sync changed, run `pnpm exec prettier --write` on them and
   commit the result on the sync branch.
