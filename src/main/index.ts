@@ -1786,7 +1786,7 @@ async function start(): Promise<void> {
       // A window's focus alone leaves the app behind the browser on macOS.
       if (process.platform === 'darwin') app.focus({ steal: true })
     },
-    avatar: (url) => accountAvatars.load(url),
+    avatar: (url, accountId) => accountAvatars.load(url, { accountId }),
     resetAvatarRetry: () => accountAvatars.resetRetryState(),
     failureText: () => t('account.browserFailed'),
     cloud: cloudOn,
