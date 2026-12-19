@@ -7,9 +7,11 @@ import com.anzhiyu.yuyucode.kit.core.arr
 import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -23,8 +25,12 @@ import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 /** A token as the account service makes one for node [id], its signature aside. */
 internal fun nodeToken(id: String): String = "kr2.${Base64Url.encode("""{"n":"$id"}""".toByteArray())}.sig"
@@ -56,6 +62,7 @@ class YuyuNodesTest {
         val exchanges = AtomicInteger()
         val requests = CopyOnWriteArrayList<Pair<String, Map<String, String>>>()
         val clock = AtomicLong(1_797_500_100_000L)
+        private val onClock = AtomicReference<(() -> Unit)?>()
         val service = RelayRegionService(
             main = main,
             keys = keys,
@@ -79,8 +86,22 @@ class YuyuNodesTest {
                 }
             },
             pinger = { 50 },
-            nowMs = { clock.get() },
+            nowMs = {
+                onClock.getAndSet(null)?.invoke()
+                clock.get()
+            },
         )
+
+        /** Keeps the service busy, as a slow write of its statistics does, until [until] opens. */
+        fun keepBusy(until: CountDownLatch) {
+            val busy = CountDownLatch(1)
+            onClock.set {
+                busy.countDown()
+                until.await(5, TimeUnit.SECONDS)
+            }
+            thread(isDaemon = true) { runBlocking { service.failed("https://elsewhere.example.com") } }
+            assertTrue(busy.await(5, TimeUnit.SECONDS))
+        }
 
         suspend fun start() {
             service.setActive(true)
@@ -292,6 +313,60 @@ class YuyuNodesTest {
             val started = System.nanoTime()
             assertTrue(joined(refuses = true) != picked.origin)
             assertTrue(System.nanoTime() - started < 2_000_000_000L)
+        }
+    }
+
+    @Test
+    fun `a node that joined is closed when the channel stops while its region is read`() = withCloud { cloud ->
+        val host = KnownHost(
+            name = "Mac",
+            publicKey = NoiseKeyPair.generate().publicKey,
+            relay = HostRelay(id = "a".repeat(26), urls = listOf(main)),
+        )
+        cloud.service.hostRegions(host.id, message("relay.regions", response, listOf("main", "jp-1")))
+        val node = cloud.service.snapshot().regions.first { it.id == "jp-1" }
+        cloud.service.setPreference(RelayPreference.Official(node.id))
+        val deviceKey = NoiseKeyPair.generate()
+        val joined = CompletableDeferred<Unit>()
+        val closed = CompletableDeferred<Unit>()
+        val regionRead = CountDownLatch(1)
+        val channel = RemoteChannel(
+            host = host,
+            client = ClientInfo(version = "0.0.8", platform = "android"),
+            deviceKey = { deviceKey },
+            relay = RemoteChannel.RelayAccess(
+                main = main,
+                token = { "kr1.account" },
+                regions = cloud.service,
+                open = { url, _ ->
+                    if (!url.startsWith("wss" + node.origin.removePrefix("https"))) {
+                        RefusingSocket(4404, CopyOnWriteArrayList())
+                    } else {
+                        object : RelaySocket by JoiningSocket(0) {
+                            override suspend fun receive(): RelaySocketMessage {
+                                cloud.keepBusy(until = regionRead)
+                                joined.complete(Unit)
+                                return RelaySocketMessage.Text("""{"type":"joined"}""")
+                            }
+                            override fun close() {
+                                closed.complete(Unit)
+                            }
+                        }
+                    }
+                },
+            ),
+        )
+        try {
+            channel.start()
+            assertNotNull(withTimeoutOrNull(5_000) { joined.await() }, "the node was not asked")
+            // Long enough for the channel to take the node over and wait for its region.
+            delay(200)
+            assertFalse(closed.isCompleted)
+            channel.stop()
+            assertNotNull(withTimeoutOrNull(2_000) { closed.await() }, "the joined node was left open")
+        } finally {
+            channel.stop()
+            regionRead.countDown()
         }
     }
 
