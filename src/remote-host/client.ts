@@ -2333,11 +2333,8 @@ class HostLink {
       // Counted from the first drop, which a promotion or a move after it does not put off.
       if (!this.keptTimer) {
         const resumeMs = this.client.options.resumeMs ?? RESUME_MS
-        this.keptUntil = Date.now() + resumeMs
-        this.keptTimer = setTimeout(() => {
-          this.keptTimer = null
-          this.expireKept()
-        }, resumeMs)
+        this.keptUntil = performance.now() + resumeMs
+        this.scheduleKeptExpiry(resumeMs)
       }
       // The connection a move left, or the standby, takes the session over at once.
       const aside = this.aside?.open ? this.aside : this.standby?.standby ? this.standby : null
@@ -2527,10 +2524,19 @@ class HostLink {
     this.client.options.hostPortClosed?.(this.id)
   }
 
+  private scheduleKeptExpiry(delay: number): void {
+    // A failed dial can check the deadline while the original timer is still pending.
+    this.keptTimer ??= setTimeout(() => {
+      this.keptTimer = null
+      this.expireKept()
+    }, Math.ceil(delay))
+  }
+
   /** Gives up the session the host kept once it would keep it no longer. */
   private expireKept(): void {
     if (this.resumeToken === null || this.session) return
-    if (Date.now() < this.keptUntil) return
+    const remaining = this.keptUntil - performance.now()
+    if (remaining > 0) return this.scheduleKeptExpiry(remaining)
     const wasTrying = this.trying !== null
     this.lose()
     if (wasTrying) {
