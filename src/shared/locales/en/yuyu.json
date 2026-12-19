@@ -193,6 +193,7 @@
         "too_large_workflow": "over 256 KB",
         "too_large_skill": "a file over 128 KB, or over 512 KB in total",
         "read_failed": "this file cannot be read; check its permissions",
+        "folder_restored": "An older backup was restored. Sync will resume automatically when recovery finishes.",
         "folder_failed": "the folder cannot be read; check its permissions",
         "write_failed": "this computer cannot save it; free some disk space or check the data folder's permissions",
         "invalid": "its content cannot be synced",

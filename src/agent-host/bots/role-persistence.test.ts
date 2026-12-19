@@ -1,13 +1,13 @@
 // 验证 Bot 的 bot.json 与 ROLE.md 解耦落盘、磁盘新鲜度刷新及外部编辑冲突保护（#4639）。
 
-import { mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import { DEFAULT_BOT_LIMITS, type BotChangeOutcome } from '@shared/bots'
-import type { HostSyncBotPersonaItem } from '@shared/config-sync-bridge'
+import type { HostSyncBotPersonaItem, SyncUnavailableItem } from '@shared/config-sync-bridge'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { HostError } from '../errors'
 import { BotManager, type BotSessionBridge } from './manager'
@@ -113,6 +113,10 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     events = []
     warnings = []
     dirtySessions = []
+    await startManager()
+  })
+
+  async function startManager(): Promise<void> {
     let seq = 1
     const sessions: BotSessionBridge = {
       createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
@@ -147,11 +151,104 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
       },
     })
     await manager.load()
-  })
+  }
 
   afterEach(async () => {
     await manager.dispose()
     await rm(dir, { recursive: true, force: true })
+  })
+
+  it('protects a role edited after a partial restore across restart and remote replay', async () => {
+    const bot = await manager.create({
+      name: 'Helper',
+      handle: 'helper',
+      agentId: 'claude-code',
+      roleMarkdown: 'original role',
+    })
+    const config = botJsonOf(bot.id)
+    const role = roleFileOf(bot.id)
+    await rm(path.dirname(config), { recursive: true })
+    await mkdir(`${config}.tmp`, { recursive: true })
+    await expect(manager.restoreSyncedBots()).rejects.toThrow()
+    expect(await readFile(role, 'utf8')).toBe('original role')
+    await manager.dispose()
+    await rm(`${config}.tmp`, { recursive: true })
+    await writeFile(role, 'edited locally before replay')
+    await startManager()
+    const unavailable: SyncUnavailableItem[] = []
+    await manager.exportPersonasForSync(unavailable)
+    const remote: HostSyncBotPersonaItem = {
+      kind: 'bot_persona',
+      id: bot.id,
+      name: bot.name,
+      handle: bot.handle,
+      description: '',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      roleMarkdown: 'original role',
+      limits: { ...DEFAULT_BOT_LIMITS },
+    }
+    const replay = await manager.syncUpsertPersona(remote)
+    expect(await readFile(role, 'utf8')).toBe('edited locally before replay')
+    expect(replay.status).toBe('skipped')
+    await expect(stat(config)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(unavailable).toMatchObject([
+      { domain: 'optional', itemId: `bot-persona:${bot.id}`, reason: 'read_failed' },
+    ])
+
+    const before = await stat(role, { bigint: true })
+    const matching = await manager.syncUpsertPersona({
+      ...remote,
+      roleMarkdown: 'edited locally before replay',
+    })
+    expect(matching.status).toBe('created')
+    expect((await stat(role, { bigint: true })).ino).toBe(before.ino)
+    expect((await manager.get(bot.id)).roleMarkdown).toBe('edited locally before replay')
+
+    await manager.delete(bot.id)
+    const afterDelete: SyncUnavailableItem[] = []
+    await manager.exportPersonasForSync(afterDelete)
+    expect(afterDelete).toEqual([])
+  })
+
+  it('restores a missing live Bot without dropping its role or restarting its session', async () => {
+    const bot = await manager.create({
+      name: 'Helper',
+      handle: 'helper',
+      agentId: 'claude-code',
+      roleMarkdown: 'keep this role',
+    })
+    const session = await manager.ensureMainSession(bot.id)
+    const older = await manager.create({
+      name: 'Other',
+      handle: 'other',
+      agentId: 'claude-code',
+      roleMarkdown: 'other role',
+    })
+    const oldConfig = await readFile(botJsonOf(older.id))
+    const otherSession = await manager.ensureMainSession(older.id)
+    await writeFile(botJsonOf(older.id), oldConfig)
+    await rm(path.dirname(botJsonOf(bot.id)), { recursive: true })
+    const exported = await manager.exportPersonasForSync()
+    expect(exported.find((entry) => entry.bot.id === bot.id)?.roleMarkdown).toBe('keep this role')
+    await manager.restoreSyncedBots()
+    expect(await readFile(roleFileOf(bot.id), 'utf8')).toBe('keep this role')
+    expect(JSON.parse(await readFile(botJsonOf(bot.id), 'utf8')).mainSessionId).toBe(session)
+    expect(await manager.ensureMainSession(bot.id)).toBe(session)
+    expect(JSON.parse(await readFile(botJsonOf(older.id), 'utf8')).mainSessionId).toBe(otherSession)
+    // Interrupt the restore between saving the role and saving the config.
+    await rm(path.dirname(botJsonOf(bot.id)), { recursive: true })
+    const blocked = `${botJsonOf(bot.id)}.tmp`
+    await mkdir(blocked, { recursive: true })
+    await expect(manager.restoreSyncedBots()).rejects.toThrow()
+    expect(await readFile(roleFileOf(bot.id), 'utf8')).toBe('keep this role')
+    await rm(blocked, { recursive: true })
+    await writeFile(roleFileOf(bot.id), 'role edited between attempts')
+    await manager.restoreSyncedBots()
+    expect(JSON.parse(await readFile(botJsonOf(bot.id), 'utf8')).mainSessionId).toBe(session)
+    expect(await readFile(roleFileOf(bot.id), 'utf8')).toBe('role edited between attempts')
   })
 
   it('仅修改 description、notify、paused 等非角色字段时绝不触碰或重写 ROLE.md', async () => {

@@ -10,6 +10,7 @@ import {
 } from '@shared/config-sync'
 
 const issueMessage: Record<SyncIssueReason, string> = {
+  folder_restored: 'waiting for a restored folder to reload',
   awaiting_provider_key: 'the other computer hasn’t uploaded the new key yet',
   legacy_provider_headers:
     'custom request headers are holding back changes, including renames. On the computer that uploaded them, sync with the latest version, remove those headers, then sync again',
