@@ -64,6 +64,8 @@ export function hasSameHosts(a: unknown, b: unknown): boolean {
  * would take it for a change.
  */
 export interface BesideItem {
+  /** The sender is uploading this provider's key after its addresses. */
+  keyFollows?: boolean
   /** Where a key may go, from everyone who gave it. */
   keyOrigins?: string[]
   /** The models of a provider that its user edited. */
@@ -74,10 +76,11 @@ export interface BesideItem {
 
 /** What stands beside an item from the cloud. */
 export function besideItem(payload: object): BesideItem {
-  const { keyOrigins, editedModels, presetOrigins } = payload as Record<string, unknown>
+  const { keyFollows, keyOrigins, editedModels, presetOrigins } = payload as Record<string, unknown>
   const texts = (value: unknown): string[] | undefined =>
     Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : undefined
   return {
+    ...(keyFollows === true ? { keyFollows } : {}),
     ...(keyOrigins === undefined ? {} : { keyOrigins: texts(keyOrigins) ?? [] }),
     ...(texts(editedModels) ? { editedModels: texts(editedModels) } : {}),
     ...(texts(presetOrigins) ? { presetOrigins: texts(presetOrigins) } : {}),

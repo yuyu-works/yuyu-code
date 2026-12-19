@@ -227,7 +227,7 @@ interface SyncedSettingsGroupPayload {
   fields: ScalarFieldMap
 }
 
-interface SyncedCollectionItemPayload {
+interface SyncedCollectionItemPayload extends BesideItem {
   kind: 'collection_item'
   itemId: string
   value: unknown
@@ -235,10 +235,6 @@ interface SyncedCollectionItemPayload {
   updatedAt: number
   deviceId: string
   baseChecksum: string | null
-  /** yuyu: Of a provider or its key, see `BesideItem`. */
-  keyOrigins?: string[]
-  editedModels?: string[]
-  presetOrigins?: string[]
 }
 
 interface StagedExecutableEntry {
@@ -519,6 +515,7 @@ function isAheadOf(state: PersistedSyncState, cursor: number): boolean {
 
 /** For a version of an item that says nothing beside it, unlike the one it takes the place of. */
 const NOTHING_BESIDE = {
+  keyFollows: undefined,
   keyOrigins: undefined,
   editedModels: undefined,
   presetOrigins: undefined,
@@ -3342,6 +3339,24 @@ export class ConfigSyncManager {
         continue
       }
       if (!this.isItemEnabled('optional', provider.itemId)) continue
+      // Revisions increase across the whole vault. An older key predates this
+      // address upload, even when the key itself is unchanged and only its
+      // allowed hosts are in flight. A later key still has to pass matchKeys.
+      const knownKey = state.items[itemKey(key.domain, key.itemId)]
+      if (
+        address?.side === 'cloud' &&
+        address.entry.keyFollows &&
+        !address.entry.record.deleted &&
+        (!secret || secret.side === 'cloud') &&
+        knownKey &&
+        knownKey.revision < address.entry.revision &&
+        !local.gaps.has(key.domain, key.itemId)
+      ) {
+        address.entry.pendingApply = 'deferred'
+        address.entry.pendingApplyReason = 'awaiting_provider_key'
+        held.add(address.id)
+        continue
+      }
       if (!address || !secret || address.side === secret.side) continue
       const isInUse =
         exportedItem(local.exported, 'secrets', key.itemId) !== undefined &&
@@ -4243,6 +4258,15 @@ export class ConfigSyncManager {
         if (stopped) return stopped
       }
     }
+    // Address-only edits must still travel when key sync is off or the key is held.
+    const providersWithKeys = new Set<string>()
+    for (const { record } of uploads) {
+      if (record.domain !== 'secrets' || record.value === null) continue
+      const pair = providerPairOf(record.domain, record.itemId)
+      if (pair && !this.isKeyHeld(local, record.domain, record.itemId)) {
+        providersWithKeys.add(pair.provider.itemId)
+      }
+    }
     for (const entry of uploads) {
       const { domain, itemId } = entry.record
       // 0.2.1 replaces the entire header map, even on a rename. Keep a genuine edit
@@ -4270,6 +4294,7 @@ export class ConfigSyncManager {
           updatedAt: entry.record.updatedAt,
           deviceId: this.options.deviceId,
           baseChecksum: entry.record.baseChecksum,
+          ...(domain === 'optional' && providersWithKeys.has(itemId) ? { keyFollows: true } : {}),
           ...(entry.keyOrigins ? { keyOrigins: entry.keyOrigins } : {}),
           ...(models ? { editedModels: [...models.edited] } : {}),
           ...(presetOrigins ? { presetOrigins } : {}),

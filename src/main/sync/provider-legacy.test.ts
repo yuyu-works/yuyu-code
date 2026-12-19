@@ -53,7 +53,12 @@ async function sendLegacy(of: TestHost, withHeaders = false) {
   const upload = sender.upload
   const spy = vi.spyOn(sender, 'upload').mockImplementation((round, limits, options) => {
     const payload = () => {
-      const old = { ...options.payload(), keyOrigins: undefined, editedModels: undefined }
+      const old = {
+        ...options.payload(),
+        keyFollows: undefined,
+        keyOrigins: undefined,
+        editedModels: undefined,
+      }
       if (withHeaders && old.value.kind === 'model_provider') {
         old.value = { ...old.value, headers: { ...old.value.headers, ...LEGACY_HEADERS } }
       }

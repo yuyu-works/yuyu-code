@@ -495,15 +495,15 @@ describe('the addresses and the key of one provider', () => {
     expect(inUse(a)).toEqual([AT.b, KEY.a])
   })
 
-  /** Moves `a` with a key that does not arrive, so the key on `b` is out of use. */
+  /** B takes only the address while key sync is off, leaving its old key out of use. */
   async function heldPair() {
     const { gateway, a, b } = await pair()
     await point(a, AT.a)
     await a.providers().setKey(ID, KEY.a)
-    gateway.fault = (request) => (isPutOf(request, 'secrets') ? { status: 500 } : null)
+    b.sync.updateDomainConfig(['optional'], OPTIONAL)
     await a.sync.sync()
     await b.sync.sync()
-    gateway.fault = null
+    b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
     expect(inUse(b)).toEqual([AT.a, null])
     return { gateway, a, b }
   }
@@ -1011,21 +1011,94 @@ describe('the addresses and the key of one provider', () => {
   it.each([
     ['the key', 'secrets'],
     ['the address', 'optional'],
-  ] as const)('reach the other computer together though %s was refused', async (_what, domain) => {
+  ] as const)('keep the working pair when the upload of %s fails', async (_what, domain) => {
     const { gateway, a, b } = await pair()
     await point(a, AT.a)
     await a.providers().setKey(ID, KEY.a)
-    gateway.fault = (request) => (isPutOf(request, domain) ? { status: 500 } : null)
-    await a.sync.sync()
+    gateway.fault = (request) => (isPutOf(request, domain) ? { status: 503 } : null)
+    const before = gateway.vault('acc').revision
+    const failed = await a.sync.sync()
     gateway.fault = null
+    expect(failed.status).toBe('error')
+    expect(gateway.vault('acc').revision - before).toBe(domain === 'secrets' ? 1 : 0)
     for (let round = 0; round < 3; round++) {
-      await b.sync.sync()
-      expect(inUse(b)).not.toContain(KEY.a)
-      expect(inUse(b)).not.toEqual([AT.a, KEY.old])
+      expect(await b.sync.sync()).toMatchObject({ status: 'ok', pushed: 0, conflicts: [] })
+      expect(inUse(b)).toEqual([AT.old, KEY.old])
     }
     await a.sync.sync()
     await b.sync.sync()
     expect(inUse(b)).toEqual([AT.a, KEY.a])
+  })
+
+  async function failKeyUpload(gateway: FakeSyncGateway, a: TestHost) {
+    await point(a, AT.a)
+    await a.providers().setKey(ID, KEY.a)
+    gateway.fault = (request) => (isPutOf(request, 'secrets') ? { status: 503 } : null)
+    expect((await a.sync.sync()).status).toBe('error')
+    gateway.fault = null
+  }
+
+  it('keeps the working pair across a restart without delaying another provider', async () => {
+    const { gateway, a, b } = await pair()
+    // Let the preset fill in its other protocols before testing an unchanged restart.
+    await b.restart()
+    await b.sync.sync()
+    await a.sync.sync()
+    await a.providers().create({ id: 'second', name: 'Second', endpoints: { chat: AT.b } })
+    await failKeyUpload(gateway, a)
+    await b.sync.sync()
+    expect(b.providers().get('second')?.name).toBe('Second')
+    await b.providers().flushWritten()
+    await b.restart()
+    const again = manager({ ...b.device, adapter: b.adapter }, gateway, 'dev-b', {
+      enabledDomains: DOMAINS,
+      optionalDomains: { ...OPTIONAL, sshBookmarks: false },
+    })
+    expect(await again.sync()).toMatchObject({ status: 'ok', pushed: 0, conflicts: [] })
+    expect(inUse(b)).toEqual([AT.old, KEY.old])
+    expect(await uploadsOf(gateway, a)).toEqual(['secrets'])
+    expect((await again.sync()).conflicts).toEqual([])
+    expect(inUse(b)).toEqual([AT.a, KEY.a])
+    expect((await again.sync()).pushed).toBe(0)
+  })
+
+  it('keeps the working pair while authorization for a new host is still uploading', async () => {
+    const { gateway, a, b } = await pair()
+    await point(a, AT.a)
+    let between: ReturnType<typeof inUse> | undefined
+    gateway.before = async (request) => {
+      if (!isPutOf(request, 'secrets')) return
+      gateway.before = null
+      await b.sync.sync()
+      between = inUse(b)
+    }
+    await a.sync.sync()
+    expect(between).toEqual([AT.old, KEY.old])
+    await b.sync.sync()
+    expect(inUse(b)).toEqual([AT.a, KEY.old])
+  })
+
+  it('does not install the new address with a stale key on a computer joining mid-upload', async () => {
+    const { gateway, a } = await pair()
+    await failKeyUpload(gateway, a)
+    const c = await host(gateway, 'dev-c', a, DOMAINS)
+    await c.sync.sync()
+    expect(c.providers().get(ID)).toBeNull()
+    expect(c.providers().getSecretKey(ID)).toBeNull()
+    await a.sync.sync()
+    await c.sync.sync()
+    expect(inUse(c)).toEqual([AT.a, KEY.a])
+  })
+
+  it('stops waiting for the new key when its owner clears it', async () => {
+    const { gateway, a, b } = await pair()
+    await failKeyUpload(gateway, a)
+    await b.sync.sync()
+    expect(inUse(b)).toEqual([AT.old, KEY.old])
+    await a.providers().clearKey(ID)
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(inUse(b)).toEqual([AT.a, null])
   })
 
   // The previous release does not look at where a key may go, so the order matters to it.
