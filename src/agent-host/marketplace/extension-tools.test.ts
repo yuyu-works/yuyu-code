@@ -882,6 +882,7 @@ describe('ExtensionTools: install_extension security matrix', () => {
     })
     await hNative.tools.call(CALLER, INSTALL_EXTENSION, { kind: 'plugin', id: PLUGIN_ID })
     expect(hNative.asked).toHaveLength(1)
+    expect(hNative.asked[0]!.ask.install).toMatchObject({ version: '1.0.0' })
     expect(hNative.discarded).toContain('tok-t3')
 
     const hExt = createHarness({
@@ -927,6 +928,7 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(res.isError).toBeUndefined()
     expect(h.asked).toHaveLength(1)
     expect(h.recorded).toHaveLength(0)
+    expect(h.asked[0]!.ask.install).toMatchObject({ version: '1.0.0' })
     expect(h.asked[0]!.settled?.outcome).toEqual({ kind: 'done' })
   })
 

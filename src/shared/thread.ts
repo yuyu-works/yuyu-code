@@ -2227,6 +2227,8 @@ export type ExtensionRiskLevel = 'low' | 'caution' | 'high'
 
 /** Preview of a plugin, skill, or theme an agent asks to install or just installed. */
 export interface ExtensionInstallPreview {
+  /** Package, listing or catalog version when known at preview time. */
+  version?: string
   kind: ExtensionKind
   /** Installed id once installed (pluginId, skill id, or theme id); null before confirmation. */
   installedId: string | null
@@ -4988,6 +4990,7 @@ function isExtensionInstallPreview(value: unknown): value is ExtensionInstallPre
   ) {
     return false
   }
+  if (value.version !== undefined && typeof value.version !== 'string') return false
   if (value.activate !== undefined && typeof value.activate !== 'boolean') return false
   if (value.agents !== undefined && !isExtensionAgents(value.agents)) return false
   if (
