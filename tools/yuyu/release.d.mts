@@ -38,6 +38,7 @@ export function checkSigned(
   outside: Outside,
 ): Promise<void>
 export function publishRelease(folder: string, outside: Outside): Promise<void>
+export function promoteRelease(folder: string, outside: Outside): Promise<void>
 export function treeHash(folder: string): Promise<string>
 export function signPrograms(folder: string, identity: Identity): Promise<void>
 export function checkKeys(pem: string, keys: Record<string, Record<string, string>>): string
