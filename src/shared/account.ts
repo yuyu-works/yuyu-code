@@ -39,6 +39,10 @@ export interface AccountProfile {
   name: string | null
   /** The picture main read, as a data: URL; null when there is none or it has not loaded. */
   avatar: string | null
+  /** Desktop has a source but no result yet. Hosted web supplies the source directly. */
+  avatarPending?: boolean
+  /** Local desktop source identity, stable across new bytes from the same URL. */
+  avatarSource?: number
 }
 
 /** The account's plan, with the limits the service checks. */

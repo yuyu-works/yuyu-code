@@ -6,7 +6,7 @@ import { DAEMON_GRANT_TIMEOUT_MS, type DaemonTarget } from '@shared/host-control
 import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
 import { beginDaemonPairing } from '../daemon-retry'
-import { Account, NotSignedIn } from './index'
+import { Account, AVATAR_RETRY_COOLDOWN_MS, NotSignedIn } from './index'
 import { AccountApi, type AccountFetch } from './service'
 import {
   accountFile,
@@ -126,6 +126,100 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     vi.useRealTimers()
     for (const account of accounts) account.stop()
     await rm(dir, { recursive: true, force: true })
+  })
+
+  const avatarUrl = 'https://www.gravatar.com/avatar/' + 'a'.repeat(64)
+
+  async function changeProfile(id: string, url: string | null, token: string): Promise<void> {
+    await writeAccount(file, {
+      profile: { id, email: 'me@example.com', name: null, avatarUrl: url },
+      subscription: 'active',
+      token,
+      encrypted: false,
+      plainText: true,
+    })
+  }
+
+  it('distinguishes a pending account picture from no source and reports a failed read', async () => {
+    const first = deferred<string | null>()
+    const avatar = vi.fn(() => first.promise)
+    const account = await loadAccount(async () => json({}), { avatar })
+    expect(account.status()).toMatchObject({ account: { avatar: null } })
+    await changeProfile('acct-1', avatarUrl, 'refresh-2')
+    await account.reload()
+    expect(statuses.at(-1)).toMatchObject({ account: { avatar: null, avatarPending: true } })
+    first.resolve(null)
+    await first.promise
+    expect(statuses.at(-1)).toMatchObject({ account: { avatar: null, avatarPending: false } })
+    await changeProfile('acct-1', null, 'refresh-3')
+    await account.reload()
+    expect(account.status()).toMatchObject({ account: { avatar: null, avatarPending: false } })
+    expect(avatar).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a transient account avatar failure once without another status read', async () => {
+    vi.useFakeTimers()
+    const avatar = vi
+      .fn<() => Promise<string | null>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue('picture')
+    const account = await loadAccount(async () => json({}), { avatar })
+    await changeProfile('acct-1', avatarUrl, 'refresh-2')
+    await account.reload()
+    now += AVATAR_RETRY_COOLDOWN_MS
+    await vi.advanceTimersByTimeAsync(AVATAR_RETRY_COOLDOWN_MS)
+    expect(statuses.at(-1)).toMatchObject({ account: { avatar: 'picture' } })
+    await vi.advanceTimersByTimeAsync(10 * AVATAR_RETRY_COOLDOWN_MS)
+    expect(avatar).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the same source while a background account picture is being replaced', async () => {
+    const refresh = deferred<string | null>()
+    const avatar = vi
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce('first')
+      .mockReturnValueOnce(refresh.promise)
+      .mockResolvedValueOnce('third')
+    const account = await loadAccount(async () => json({}), { avatar })
+    await changeProfile('acct-1', avatarUrl, 'refresh-2')
+    await account.reload()
+    const initial = account.status()
+    if (initial.state !== 'signed-in') throw new Error('Expected a stored account')
+    const source = initial.account.avatarSource
+    expect(source).toEqual(expect.any(Number))
+    account.retryAvatar()
+    expect(account.status()).toMatchObject({ account: { avatar: 'first', avatarSource: source } })
+    refresh.resolve('second')
+    await refresh.promise
+    expect(account.status()).toMatchObject({ account: { avatar: 'second', avatarSource: source } })
+    await changeProfile('acct-1', avatarUrl + '?v=2', 'refresh-2')
+    await account.reload()
+    expect(account.status()).toMatchObject({
+      account: { avatar: 'third', avatarSource: expect.any(Number) },
+    })
+    expect(account.status()).not.toMatchObject({ account: { avatarSource: source } })
+  })
+
+  it('isolates a reused avatar URL across sign-ins and drops late answers', async () => {
+    const late = deferred<string | null>()
+    const avatar = vi
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce('first')
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce('third')
+    const account = await loadAccount(async () => json({}), { avatar })
+    await changeProfile('acct-1', avatarUrl, 'refresh-2')
+    await account.reload()
+    expect(account.status()).toMatchObject({ account: { avatar: 'first' } })
+    await changeProfile('acct-2', avatarUrl, 'refresh-3')
+    await account.reload()
+    expect(account.status()).toMatchObject({ account: { id: 'acct-2', avatar: null } })
+    await changeProfile('acct-2', avatarUrl + '?v=2', 'refresh-4')
+    await account.reload()
+    late.resolve('second')
+    await late.promise
+    expect(account.status()).toMatchObject({ account: { avatar: 'third' } })
+    expect(avatar).toHaveBeenCalledTimes(3)
   })
 
   const upload = {

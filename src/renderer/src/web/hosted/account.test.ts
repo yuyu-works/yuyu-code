@@ -175,6 +175,27 @@ describe('HostedAccount sign-in', () => {
 })
 
 describe('HostedAccount refresh', () => {
+  it('ignores a late profile that would replace a newer avatar source', async () => {
+    const shared: Shared = { record: structuredClone(SIGNED_IN), held: Promise.resolve() }
+    const first = Promise.withResolvers<Me>()
+    const started = Promise.withResolvers<void>()
+    const me = vi
+      .fn(async () => ME)
+      .mockImplementationOnce(() => {
+        started.resolve()
+        return first.promise
+      })
+    const { account } = tab(shared, api({ me }), '/')
+    await account.load()
+    const slow = account.check()
+    await started.promise
+    await account.check()
+    first.resolve({ ...ME, account: { ...ME.account, avatarUrl: null } })
+    await slow
+    expect(account.status()).toMatchObject({ account: { avatar: SITE + ME.account.avatarUrl } })
+    expect(shared.record).toMatchObject({ profile: { avatarUrl: SITE + ME.account.avatarUrl } })
+  })
+
   it('lets two tabs refresh in turn, never with the same refresh token twice', async () => {
     const shared: Shared = { record: structuredClone(SIGNED_IN), held: Promise.resolve() }
     const used = new Set<string>()
