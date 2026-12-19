@@ -1249,3 +1249,29 @@ export function parseManifest(text: string, appVersion: string): PluginManifest 
     warnings,
   }
 }
+
+/**
+ * What a manifest may hold, for the check that compares it with the published contract in
+ * `packages/plugin-api/contract.json`.
+ */
+export const MANIFEST_SURFACE = {
+  schemas: Object.keys(SCHEMAS),
+  fields: {
+    plugin: TOP_LEVEL,
+    'sh.kettu': KETTU_FIELDS,
+    settings: SETTING_FIELDS,
+    views: VIEW_FIELDS,
+    actions: ACTION_FIELDS,
+    mentions: MENTION_FIELDS,
+    links: LINK_FIELDS,
+    channels: CHANNEL_FIELDS,
+    botChannels: BOT_CHANNEL_FIELDS,
+    'botChannels.connection': BOT_CONNECTION_FIELDS,
+    syncBackend: SYNC_BACKEND_FIELDS,
+    memoryBackend: MEMORY_BACKEND_FIELDS,
+    'memoryBackend.capabilities': MEMORY_CAPABILITY_FIELDS,
+  },
+  settingTypes: SETTING_TYPES,
+  toolArgumentTypes: TOOL_ARGUMENT_TYPES,
+  limits: { textChars: MAX_TEXT, aboutChars: MAX_ABOUT, listEntries: MAX_LIST },
+} as const

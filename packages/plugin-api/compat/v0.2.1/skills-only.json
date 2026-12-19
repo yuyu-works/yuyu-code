@@ -1,0 +1,12 @@
+{
+  "reads": {
+    "title": "skills-only",
+    "kettu": ">=0.1.80",
+    "category": "productivity",
+    "skills": [{ "name": "release-notes" }],
+    "commands": [{ "name": "notes", "description": "Drafts the release notes." }],
+    "script": null,
+    "warnings": []
+  },
+  "steps": []
+}
