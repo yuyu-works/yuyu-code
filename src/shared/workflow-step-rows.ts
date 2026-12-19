@@ -119,3 +119,16 @@ export function allTaskStepSessionIds(task: TaskSummary): string[] {
   }
   return [...ids]
 }
+
+/** The latest unarchived task started from this session. */
+export function taskFrom(
+  summaries: Record<string, TaskSummary>,
+  sessionId: string,
+): TaskSummary | undefined {
+  let found: TaskSummary | undefined
+  for (const task of Object.values(summaries)) {
+    if (task.archivedAt != null || task.from?.sessionId !== sessionId) continue
+    if (!found || task.createdAt > found.createdAt) found = task
+  }
+  return found
+}

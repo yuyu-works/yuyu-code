@@ -11,6 +11,7 @@ import {
   splitGeminiEndpoint,
   type ModelReasoningLevel,
   type ProviderAuthKind,
+  type ProviderBalanceSpec,
   type ProviderDiscoveredModel,
   type ProviderEndpoints,
   type ProviderErrorKind,
@@ -147,7 +148,7 @@ function hasHeader(headers: Record<string, string>, target: string): boolean {
 }
 
 function sanitizeErrorText(text: string, options: ProbeProviderOptions): string {
-  return providerErrorRedactor(options.apiKey, options.headers)(text).slice(0, 500)
+  return providerErrorRedactor(options.apiKey, options)(text).slice(0, 500)
 }
 
 function parsePositiveInt(value: unknown): number | null {
@@ -417,6 +418,8 @@ function pickProbeTarget(
 export interface ProbeProviderOptions {
   baseUrl?: string
   endpoints?: ProviderEndpoints
+  /** Used only to redact credentials echoed in errors. */
+  balanceSpec?: ProviderBalanceSpec | null
   authKind: ProviderAuthKind
   headers?: Record<string, string>
   apiKey: string | null

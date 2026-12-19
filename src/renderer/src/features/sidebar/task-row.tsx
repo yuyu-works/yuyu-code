@@ -585,7 +585,12 @@ export const TaskRow = memo(function TaskRow({
           </AnimatePresence>
         </ul>
       )}
-      <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
+      <CancelTaskDialog
+        task={task}
+        archive="if-no-output"
+        open={cancelling}
+        onOpenChange={setCancelling}
+      />
       <DeleteTaskDialog task={task} open={deleting} onOpenChange={setDeleting} />
     </motion.li>
   )

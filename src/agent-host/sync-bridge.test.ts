@@ -1077,6 +1077,8 @@ describe('AgentHostSyncBridge', () => {
         authKind: 'bearer',
         headers: {
           'X-Workspace': 'synced-ws',
+          Accept: LEFT_OUT,
+          'User-Agent': 'synced-client',
           'X-API-Key': 'should-be-filtered',
         },
         currency: 'USD',
@@ -1126,7 +1128,9 @@ describe('AgentHostSyncBridge', () => {
       expect(existingAfter?.key.set).toBe(true)
       expect(h.providerKeys[existing.id]).toBe('sk-local-provider-secret-999999')
       expect(h.providers.getSecretKey(existing.id)).toBe(h.providerKeys[existing.id])
-      expect(existingAfter?.headers['X-Workspace']).toBe('synced-ws')
+      expect(existingAfter?.headers['X-Workspace']).toBe('local-ws')
+      expect(existingAfter?.headers['User-Agent']).toBe('synced-client')
+      expect(existingAfter?.headers.Accept).toBeUndefined()
       expect(existingAfter?.headers.Authorization).toBe('Bearer sk-local-secret-header-123456')
       expect(existingAfter?.headers['X-API-Key']).toBeUndefined()
       expect(h.providers.get(existing.id)?.headers.Authorization).toBe(LEFT_OUT)
@@ -1140,7 +1144,7 @@ describe('AgentHostSyncBridge', () => {
       const createdAfter = h.providers.getForHost('prov-synced-deepseek')
       expect(createdAfter?.name).toBe('DeepSeek 云同步')
       expect(createdAfter?.key.set).toBe(false)
-      expect(createdAfter?.headers['X-Client']).toBe('kettu')
+      expect(createdAfter?.headers['X-Client']).toBeUndefined()
       expect(createdAfter?.headers.Authorization).toBeUndefined()
 
       // 删除同步移除服务商结构

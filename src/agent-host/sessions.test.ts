@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
+import { botSessionTitle } from '@shared/bots'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { needsYou } from '@shared/session-groups'
@@ -2926,6 +2927,108 @@ describe('agent-given session titles', () => {
   }
 
   const titleSettings = { sessionTitles: true, lightModel: { mode: 'small' as const } }
+
+  const routinePrompt = [
+    '<kettu-bot-routine bot="Issues" handle="@issues" routine="Review "open" issues">',
+    'Role instructions: triage issues.',
+    '</kettu-bot-routine>',
+    '',
+    'Check new reports.',
+  ].join('\n')
+  const routineLabel = 'Issues · Review "open" issues'
+  const routine = {
+    routineId: 'r-1',
+    runId: 'run-1',
+    trigger: 'schedule' as const,
+    scheduledFor: 1,
+  }
+  const bot = {
+    botId: 'bot-1',
+    role: 'work' as const,
+    requestId: 'req-1',
+    homeHostId: null,
+    botName: 'Issues',
+    botHandle: 'issues',
+    sourceKind: 'routine' as const,
+  }
+
+  it('labels Bot routine sessions and entries without changing their prompts', async () => {
+    const agent = titleAgent({ ownTitles: null })
+    const { sessions } = manager({}, { agents: agent.agents })
+    await sessions.load()
+    const run = await sessions.createRun({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      options: {},
+      prompt: routinePrompt,
+      routine,
+      bot,
+      scope: { level: 'read', web: false },
+      mode: null,
+      worktree: false,
+    })
+    await vi.waitFor(() => expect(agent.prompt).toHaveBeenCalled())
+    expect(agent.prompt.mock.calls[0]).toContainEqual([{ type: 'text', text: routinePrompt }])
+    expect.soft(run.title).toBe(routineLabel)
+    expect.soft(botSessionTitle(run.bot, run.title ?? '')).toBe(routineLabel)
+    expect((await sessions.snapshot(run.id)).entries[0]).toMatchObject({
+      kind: 'user',
+      content: [{ type: 'text', text: routinePrompt }],
+    })
+  })
+
+  it('recovers truncated Bot routine titles before opening without rewriting entries', async () => {
+    const head = { agentId: 'claude-code' as const, acpSessionId: 'acp-run' }
+    const file = sessionsFile(dir, log)
+    file.save({
+      version: 1,
+      sessions: [
+        {
+          ...head,
+          id: 'old-run',
+          projectPath: '/repo',
+          origin: 'routine',
+          routine,
+          bot,
+          title: routinePrompt.slice(0, 60),
+          createdAt: 1,
+          updatedAt: 2,
+          lastViewedAt: null,
+          parentId: null,
+          description: null,
+          branch: null,
+        },
+      ],
+    })
+    await file.flush()
+    const entry: ThreadEntry = {
+      kind: 'user',
+      id: 'e:1',
+      content: [{ type: 'text', text: routinePrompt }],
+    }
+    const { sessions } = manager(
+      {},
+      {
+        threads: {
+          entry: async (_, id) => (id === entry.id ? { head, entry } : null),
+          page: async () => ({
+            head,
+            session: EMPTY_SESSION,
+            entries: [entry],
+            from: 0,
+            older: null,
+            plan: null,
+          }),
+        },
+      },
+    )
+    await sessions.load()
+    expect.soft(sessions.summary('old-run').title).toBe(routineLabel)
+    expect((await sessions.snapshot('old-run')).entries[0]).toMatchObject({
+      content: [{ type: 'text', text: routinePrompt }],
+    })
+    expect(entry.content[0]).toEqual({ type: 'text', text: routinePrompt })
+  })
 
   it('keeps an explicit start_session title against agent title updates and allows user rename', async () => {
     const agent = titleAgent({

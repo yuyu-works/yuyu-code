@@ -2203,17 +2203,56 @@ export interface BotSessionRef {
   visibility?: BotWorkVisibility
 }
 
+const BOT_ROUTINE_HEADER =
+  /^<kettu-bot-routine bot="(.*?)" handle="@([^"]+)" routine="(.*)">(?:\r?\n|$)/
+// Kettu's note is always the block's last line, so the end tag right after it is the block's own,
+// whatever the Bot's role instructions above it quote.
+const BOT_ROUTINE_END =
+  /^Note: This run was triggered automatically by a scheduled Routine\.[^\r\n]*\r?\n<\/kettu-bot-routine>[ \t]*(?:\r?\n|$)/m
+// Control and bidirectional formatting characters would act on a title instead of showing in it.
+const UNSHOWN_IN_TITLE = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu
+
+/** The display label for a scheduled Bot prompt. Names in the header are not XML-escaped. */
+export function botRoutineTitle(text: string): string | null {
+  const header = BOT_ROUTINE_HEADER.exec(text)
+  if (!header) return null
+  const name = header[1]!.trim() || `@${header[2]}`
+  const routine = header[3]!.trim()
+  return routine ? botSessionTitle({ botName: name }, routine) : null
+}
+
+/**
+ * A scheduled Bot prompt as the thread shows it: the routine's name from the header, and the
+ * routine's own prompt after Kettu's block. Null for any other text, a block that never ends, or a
+ * routine with no name left to show.
+ */
+export function splitBotRoutinePrompt(text: string): { routine: string; prompt: string } | null {
+  const header = BOT_ROUTINE_HEADER.exec(text)
+  if (!header) return null
+  const routine = header[3]!.replace(UNSHOWN_IN_TITLE, '').trim()
+  const rest = text.slice(header[0].length)
+  const end = BOT_ROUTINE_END.exec(rest)
+  if (!routine || !end) return null
+  return {
+    routine,
+    prompt: rest.slice(end.index + end[0].length).replace(/^(?:[ \t]*\r?\n)+/, ''),
+  }
+}
+
 /**
  * A Bot's session as it reads outside the Bot's own page, "Dev · title"; `name` is the Bot's
  * current name when known, since the one the session keeps is from when it started.
  */
 export function botSessionTitle(
-  bot: Pick<BotSessionRef, 'botName'> | null | undefined,
+  bot: Pick<BotSessionRef, 'botName' | 'sourceKind'> | null | undefined,
   title: string,
   name?: string,
 ): string {
   const label = name || bot?.botName
   if (!bot || !label) return title
+  if (bot.sourceKind === 'routine' && bot.botName && title.startsWith(`${bot.botName} · `)) {
+    return label + title.slice(bot.botName.length)
+  }
   return title ? `${label} · ${title}` : label
 }
 

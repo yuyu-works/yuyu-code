@@ -198,18 +198,7 @@ export function pinnedTasks(summaries: Record<string, TaskSummary>): TaskSummary
     .sort((a, b) => (a.pinnedAt ?? 0) - (b.pinnedAt ?? 0))
 }
 
-/** The latest task a suggestion card in the session started, if any. */
-export function taskFrom(
-  summaries: Record<string, TaskSummary>,
-  sessionId: string,
-): TaskSummary | undefined {
-  let found: TaskSummary | undefined
-  for (const task of Object.values(summaries)) {
-    if (task.from?.sessionId !== sessionId) continue
-    if (!found || task.createdAt > found.createdAt) found = task
-  }
-  return found
-}
+export { taskFrom } from '@shared/workflow-step-rows'
 
 /** The tasks that wait for the person or are stuck, the latest first. */
 export function needingTasks(summaries: Record<string, TaskSummary>): TaskSummary[] {

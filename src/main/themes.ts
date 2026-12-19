@@ -2,6 +2,7 @@
 // before anything is written, installing from a file, zip, folder or the Marketplace, replacing and
 // removing them, per-theme sources, plugin themes, and sync reads/writes.
 
+import { FOLDER_STAMP } from './sync/synced-files'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
@@ -737,7 +738,12 @@ export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
     { kind: 'file' | 'package'; fullPath: string; label: string }
   >()
   for (const entry of entries) {
-    if (entry.name.startsWith(STAGING_PREFIX) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
+    if (
+      entry.name === FOLDER_STAMP ||
+      entry.name === `${FOLDER_STAMP}.tmp` ||
+      entry.name.startsWith(STAGING_PREFIX) ||
+      OS_JUNK_FILES.has(entry.name.toLowerCase())
+    ) {
       continue
     }
     if (entry.isSymbolicLink()) {
@@ -983,7 +989,12 @@ export async function readThemeTweaksFolder(
 
   const dirs: { id: string; fullPath: string }[] = []
   for (const entry of entries) {
-    if (entry.name.startsWith(STAGING_PREFIX) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
+    if (
+      entry.name === FOLDER_STAMP ||
+      entry.name === `${FOLDER_STAMP}.tmp` ||
+      entry.name.startsWith(STAGING_PREFIX) ||
+      OS_JUNK_FILES.has(entry.name.toLowerCase())
+    ) {
       continue
     }
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue

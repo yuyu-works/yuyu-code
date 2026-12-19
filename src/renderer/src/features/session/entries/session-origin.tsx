@@ -114,11 +114,14 @@ export function FromSessionCard({
 export function FromBotCard({
   bot,
   from,
+  title,
   sessionId,
   children,
 }: {
   bot: FromBot
   from?: FromSession
+  /** What the work came from when no chat sent it, such as a scheduled run's routine. */
+  title?: string
   sessionId?: string
   children: ReactNode
 }) {
@@ -177,7 +180,7 @@ export function FromBotCard({
   const chat = known && chatSessionId ? botChatOfSession(known, chatSessionId) : null
   const rawChatTitle = chat
     ? chat.title?.trim() || senderRawTitle || from?.title?.trim() || null
-    : senderRawTitle || from?.title?.trim() || null
+    : senderRawTitle || from?.title?.trim() || title?.trim() || null
   const trimmedName = name.trim()
   const chatTitle =
     rawChatTitle && rawChatTitle.toLowerCase() !== trimmedName.toLowerCase() ? rawChatTitle : null
