@@ -2,6 +2,8 @@ package com.anzhiyu.yuyucode.kit.remote
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -9,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -37,10 +40,12 @@ import java.net.SocketAddress
 import java.net.SocketException
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 
 /**
  * 针对 KettuAI/Kettu#2667 的回归测试：
@@ -559,6 +564,87 @@ class TcpTransportCancellationTest {
         listener2.onOpen(ws2, resp2)
         withTimeout(15_000L) { openJob.join() }
         assertTrue(closedCancelled.get() >= 1, "已关闭后再回调 onOpen 必须立即 cancel WebSocket")
+    }
+
+    @Test
+    fun `a relay that joined is closed when the dial is given up before it hears of it`() {
+        // Runs the dial one step at a time, to give it up between the relay's answer and its reading.
+        val steps = ConcurrentLinkedQueue<Runnable>()
+        val byHand = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                steps.add(block)
+            }
+        }
+        val (client, _) = MemoryTransport.pair()
+        var joined = false
+        val dialing = CoroutineScope(byHand).launch {
+            RelayDial.dial(
+                relays = listOf(RelayEndpoint(origin = Relay.MAIN)),
+                id = Relay.hostId(ByteArray(32) { 0x77 }),
+                token = "tok",
+                timeoutMs = 60_000L,
+                open = { _, _ -> InstantJoinedRelaySocket(client) },
+                attempted = { _, attempt -> joined = attempt == RelayAttempt.JOINED },
+            )
+        }
+        while (!joined) steps.remove().run()
+        assertFalse(client.isClosed)
+
+        dialing.cancel()
+        while (true) (steps.poll() ?: break).run()
+
+        assertTrue(dialing.isCompleted)
+        assertTrue(client.isClosed, "the joined relay was left open")
+    }
+
+    @Test
+    fun `a connection the host welcomes just as the channel stops is closed`() = runBlocking {
+        val dir = Files.createTempDirectory("kettu-stop-at-welcome").toFile()
+        try {
+            val hostKey = NoiseKeyPair.generate()
+            val deviceKey = NoiseKeyPair.generate()
+            val secret = ByteArray(32) { (it + 3).toByte() }
+            val (client, hostEnd) = MemoryTransport.pair()
+            val hostRelay = HostRelay(id = Relay.hostId(ByteArray(32) { 0x78 }), urls = listOf(Relay.MAIN))
+            val serving = launch(Dispatchers.Default) { serveMockHost(hostEnd, hostKey, secret, hostRelay) }
+
+            lateinit var channel: RemoteChannel
+            val welcomed = AtomicBoolean(false)
+            val stopsAtWelcome = object : Transport by client {
+                private var frames = 0
+
+                override suspend fun receive(): ByteArray {
+                    val frame = client.receive()
+                    frames += 1
+                    // The first frame ends the handshake; the second is the welcome.
+                    if (frames == 2) {
+                        channel.stop()
+                        welcomed.set(true)
+                    }
+                    return frame
+                }
+            }
+            channel = RemoteChannel(
+                pairingCode = PairingCode.create(
+                    hostKey = hostKey.publicKey,
+                    secret = secret,
+                    addresses = listOf(DirectAddress("127.0.0.1", 47821)),
+                ),
+                device = PairingDevice("Pixel", "Android"),
+                client = ClientInfo(version = "0.0.8", platform = "android"),
+                deviceKey = { deviceKey },
+                store = KnownHostStore(File(dir, "known-hosts.json")),
+            ) { _ -> stopsAtWelcome }
+
+            assertTrue(withTimeout(15_000L) { runCatching { channel.pair() } }.isFailure)
+            withTimeoutOrNull(5_000L) { while (!welcomed.get()) delay(10L) }
+            assertTrue(welcomed.get(), "the channel was never welcomed")
+            withTimeoutOrNull(5_000L) { while (!client.isClosed) delay(10L) }
+            assertTrue(client.isClosed, "the welcomed connection was left open")
+            serving.cancel()
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     private class InstantJoinedRelaySocket(
