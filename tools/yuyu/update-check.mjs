@@ -323,20 +323,29 @@ function launch(port) {
   const rules = ['github.com', 'api.github.com', DOWNLOAD_HOST].map(
     (host) => `MAP ${host} 127.0.0.1:${port}`,
   )
-  const child = spawn(
-    program,
-    [
-      `--user-data-dir=${data}`,
-      '--remote-debugging-port=0',
-      `--host-resolver-rules=${rules.join(', ')}`,
-      '--ignore-certificate-errors',
-    ],
-    {
-      detached: true,
-      stdio: 'ignore',
-      env: { ...process.env, KETTU_FAKE_AGENT: path.resolve(/** @type {string} */ (args.agent)) },
-    },
-  )
+  const options = [
+    `--user-data-dir=${data}`,
+    '--remote-debugging-port=0',
+    `--host-resolver-rules=${rules.join(', ')}`,
+    '--ignore-certificate-errors',
+  ]
+  const agent = path.resolve(/** @type {string} */ (args.agent))
+  // On macOS through Launch Services, as from the Dock: a copy the runner started as its child
+  // never quit for Squirrel.Mac's update, which then waited.
+  const child =
+    platform === 'darwin'
+      ? spawn(
+          'open',
+          ['-n', '-g', '--env', `KETTU_FAKE_AGENT=${agent}`, installed, '--args', ...options],
+          {
+            stdio: 'ignore',
+          },
+        )
+      : spawn(program, options, {
+          detached: true,
+          stdio: 'ignore',
+          env: { ...process.env, KETTU_FAKE_AGENT: agent },
+        })
   child.on('error', (error) => say('could not start the app:', error.message))
   child.unref()
 }
