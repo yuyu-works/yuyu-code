@@ -2014,8 +2014,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       },
       2000,
     )
-    expect(detectedNewApi?.spec).toEqual({ reader: 'new-api' })
-    expect(detectedNewApi?.balance.total).toBe(20)
+    expect(detectedNewApi).toMatchObject({ spec: { reader: 'new-api' }, balance: { total: 20 } })
     expect(seenAuth[0]).toBe('Bearer sk-auto-newapi')
 
     // 2. Auto-detects Sub2API during library.test() and persists detectedBalanceSpec onto existing providers.
