@@ -21,6 +21,7 @@ import {
   botRequestChatSession,
   type BotAvatar as BotAvatarSpec,
 } from '@shared/bots'
+import { cleanBotLabel } from '@shared/bot-prompts'
 import type {
   FromBot,
   FromYuyuEvent,
@@ -120,7 +121,7 @@ export function FromBotCard({
 }: {
   bot: FromBot
   from?: FromSession
-  /** What the work came from when no chat sent it, such as a scheduled run's routine. */
+  /** The routine or external trigger that started this work. */
   title?: string
   sessionId?: string
   children: ReactNode
@@ -174,13 +175,15 @@ export function FromBotCard({
   const resolvedHostLabel = useResolvedHostLabel(remoteHostId, explicitHostName)
   const hostLabel = explicitHostName || remoteHostId ? resolvedHostLabel || null : null
 
-  const name = known?.name ?? bot.name
+  const name = title ? cleanBotLabel(known?.name ?? bot.name) : (known?.name ?? bot.name)
   const avatar: BotAvatarSpec = known?.avatar ??
     bot.avatar ?? { kind: 'monogram', text: [...(name.trim() || 'B')][0]!, palette: 'slate' }
   const chat = known && chatSessionId ? botChatOfSession(known, chatSessionId) : null
-  const rawChatTitle = chat
-    ? chat.title?.trim() || senderRawTitle || from?.title?.trim() || null
-    : senderRawTitle || from?.title?.trim() || title?.trim() || null
+  const rawChatTitle =
+    title?.trim() ||
+    (chat
+      ? chat.title?.trim() || senderRawTitle || from?.title?.trim() || null
+      : senderRawTitle || from?.title?.trim() || null)
   const trimmedName = name.trim()
   const chatTitle =
     rawChatTitle && rawChatTitle.toLowerCase() !== trimmedName.toLowerCase() ? rawChatTitle : null

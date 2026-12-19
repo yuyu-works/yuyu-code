@@ -18,6 +18,10 @@ dependencies {
     testRuntimeOnly(libs.junit5.platform.launcher)
 }
 
+tasks.processResources {
+    from(rootProject.file("../ios/Packages/YuyuKit/Sources/YuyuKit/Resources/BotPromptTags.json"))
+}
+
 tasks.test {
     useJUnitPlatform()
 }
