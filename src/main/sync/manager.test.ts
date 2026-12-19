@@ -3372,6 +3372,61 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     adapterA.unavailableScopes = []
   })
 
+  it('keeps both devices’ settings across a restart after a 412 exhausts retries', async () => {
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    let clock = 1_704_000_000_000
+    const shared = {
+      accountId: 'acc-settings-retry',
+      backend: vault,
+      enabledDomains: ['settings' as const],
+      now: () => (clock += 100),
+    }
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.settings = { appearance: { theme: 'dark', zoom: 1 } }
+    const managerA = new ConfigSyncManager({
+      ...shared,
+      deviceId: 'dev_a',
+      dataDir: await makeTempDir('kettu-sync-retry-a-'),
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterA,
+    })
+    const adapterB = new InMemoryHostAdapter()
+    const optionsB = {
+      ...shared,
+      deviceId: 'dev_b',
+      dataDir: await makeTempDir('kettu-sync-retry-b-'),
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterB,
+      maxRounds: 1,
+    }
+    const managerB = new ConfigSyncManager(optionsB)
+    await managerA.initializeNewKey()
+    await managerB.acceptKeyHandoff(await managerA.createKeyHandoff('dev_b'))
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    const lastSyncAt = (await managerB.getStatus()).lastSyncAt
+
+    // Simulate A winning the race between B listing and writing the same settings group.
+    adapterA.settings.appearance = { theme: 'system', zoom: 1 }
+    expect((await managerA.sync()).status).toBe('ok')
+    vi.spyOn(vault, 'list').mockImplementationOnce(async (params) => ({
+      vaultGeneration: vault.vaultGeneration,
+      nextCursor: params?.since ?? 0,
+      items: [],
+    }))
+    adapterB.settings.appearance = { theme: 'dark', zoom: 1.25 }
+    expect((await managerB.sync()).status).toBe('error')
+    expect((await managerB.getStatus()).lastSyncAt).toBe(lastSyncAt)
+    await managerB.dispose()
+
+    const restarted = new ConfigSyncManager(optionsB)
+    expect((await restarted.sync()).status).toBe('ok')
+    expect((await managerA.sync()).status).toBe('ok')
+    for (const adapter of [adapterA, adapterB]) {
+      expect(adapter.settings.appearance).toMatchObject({ theme: 'system', zoom: 1.25 })
+    }
+  })
+
   it('returns retryable error and preserves baseline on collection item etag_mismatch retry exhaustion (#7465)', async () => {
     const dir = await makeTempDir('kettu-sync-7465-item-exhaust-')
     const vault = new FakeSyncVaultServer('kettu-cloud')
