@@ -293,36 +293,150 @@ function isAbortiveErrorKind(kind: ProviderErrorKind | null | undefined): boolea
   return kind === 'auth_invalid' || kind === 'insufficient_balance'
 }
 
-const NON_CHAT_MODEL_RE =
-  /(?:^|[/:_-])(?:text-embedding|embedding|embed|rerank|whisper|tts|dall-e|moderation|omni-moderation|sora|suno|midjourney|flux|bge-|m3e-|jina-embeddings)/i
+export const NON_CHAT_MODEL_RE =
+  /(?:^|[/:_.-])(?:text-embedding|embedding|embed|rerank|whisper|tts|transcribe|realtime|gpt-audio|audio-preview|gpt-3\.5-turbo-instruct|dall-e|gpt-image|chatgpt-image|imagine-image|imagine-video|image-gen|imagen|veo(?=$|[/:_.-]|\d)|moderation|omni-moderation|sora|suno|midjourney|flux|ideogram|recraft|kling(?=$|[/:_.-]|\d)|stable-diffusion|sdxl|seedream|seedance|bge-|m3e-|jina-embeddings|(?:image|video)(?=$|[/:_.-]))/i
+
+const MAX_PROBE_MODEL_ATTEMPTS = 3
+
+const MODEL_SPECIFIC_PROBE_ERROR_RE =
+  /(?:\bmodel\b[^\n]{0,120}\b(?:is\s+only\s+supported\s+on|only\s+supports?|does\s+not\s+support|doesn't\s+support|(?:is\s+)?not\s+supported(?:\s+(?:on|for|by|in))?|cannot\s+be\s+used\s+(?:with|on|for)|not\s+found|does\s+not\s+exist|unavailable|not\s+allowed|unauthorized|forbidden)\b|\bnot\s+a\s+chat\s+model\b|\bmodel_not_found\b|\b(?:only\s+supported\s+on|use)\s+\/(?:v\d+\/)?(?:images|audio|embeddings|moderations|videos|realtime|completions)\b|\b(?:no\s+available\s+channel|unknown\s+provider)\s+for\s+model\b|(?:该令牌无权使用模型|无权使用模型|不支持(?:该|此)?模型|模型[^\n。！？；;]{0,32}(?:不存在|不可用|不支持|仅支持|未开放)))/i
+
+function looksModelSpecificProbeError(bodyText: string): boolean {
+  return MODEL_SPECIFIC_PROBE_ERROR_RE.test(bodyText)
+}
+
+export interface ProbePreferredModel {
+  id: string
+  enabled?: boolean
+  protocols?: readonly ProviderProtocol[]
+  missingUpstream?: boolean
+}
+
+function matchesProtocolAffinity(protocol: ProviderProtocol, modelId: string): boolean {
+  if (protocol === 'anthropic') return /claude/i.test(modelId)
+  if (protocol === 'responses') return /(?:^|\/)(?:gpt-|o[1-9](?:[-.]|$)|codex)/i.test(modelId)
+  if (protocol === 'gemini') return /gemini/i.test(modelId)
+  return !/claude/i.test(modelId)
+}
+
+/**
+ * Builds an ordered list of candidate model ids suited to the target protocol for zero-token
+ * inference probing. Non-chat models (embeddings, audio/realtime, image/video generators) are
+ * excluded whenever any generative chat model exists; enabled configured models are preferred
+ * over arbitrary `/v1/models` order while keeping protocol affinity.
+ */
+export function pickProbeModelsForProtocol(
+  protocol: ProviderProtocol,
+  models: readonly ProviderDiscoveredModel[],
+  options?: Pick<ProbeProviderOptions, 'modelId' | 'preferredModels'>,
+): string[] {
+  const preferredOrder: ProbePreferredModel[] = []
+  const preferredById = new Map<string, ProbePreferredModel>()
+  const addPreferred = (entry: ProbePreferredModel): void => {
+    const id = entry.id.trim()
+    if (!id || preferredById.has(id)) return
+    const normalized: ProbePreferredModel = { ...entry, id }
+    preferredById.set(id, normalized)
+    preferredOrder.push(normalized)
+  }
+
+  const explicitModelId = options?.modelId?.trim() || ''
+  if (explicitModelId) addPreferred({ id: explicitModelId })
+  for (const model of options?.preferredModels ?? []) {
+    if (model.enabled === false || model.missingUpstream) continue
+    addPreferred(model)
+  }
+
+  const source: readonly { id: string; protocols?: readonly ProviderProtocol[] }[] =
+    models.length > 0 ? models : preferredOrder
+  if (source.length === 0) return []
+
+  const generative = source.filter((m) => !NON_CHAT_MODEL_RE.test(m.id) && isChatModelId(m.id))
+  const pool = orderByPopularity(generative.length > 0 ? generative : source, (m) => [m.id])
+
+  const effectiveProtocols = (entry: {
+    id: string
+    protocols?: readonly ProviderProtocol[]
+  }): readonly ProviderProtocol[] | undefined => {
+    if (entry.protocols && entry.protocols.length > 0) return entry.protocols
+    const pref = preferredById.get(entry.id)
+    if (pref?.protocols && pref.protocols.length > 0) return pref.protocols
+    return undefined
+  }
+
+  const excludesProtocol = (entry: {
+    id: string
+    protocols?: readonly ProviderProtocol[]
+  }): boolean => {
+    const protos = effectiveProtocols(entry)
+    return Boolean(protos && !protos.includes(protocol))
+  }
+
+  const includesProtocolExplicitly = (entry: {
+    id: string
+    protocols?: readonly ProviderProtocol[]
+  }): boolean => {
+    const protos = effectiveProtocols(entry)
+    return Boolean(protos?.includes(protocol))
+  }
+
+  const out: string[] = []
+  const seen = new Set<string>()
+  const push = (id: string): void => {
+    if (!seen.has(id)) {
+      seen.add(id)
+      out.push(id)
+    }
+  }
+
+  const poolById = new Map(pool.map((entry) => [entry.id, entry]))
+  const preferredInPool: { id: string; protocols?: readonly ProviderProtocol[] }[] = []
+  for (const pref of preferredOrder) {
+    const entry = poolById.get(pref.id)
+    if (entry) preferredInPool.push(entry)
+  }
+
+  if (explicitModelId && !NON_CHAT_MODEL_RE.test(explicitModelId)) {
+    const hintEntry = poolById.get(explicitModelId) ?? { id: explicitModelId }
+    if (!excludesProtocol(hintEntry)) push(explicitModelId)
+  }
+
+  for (const m of preferredInPool) {
+    if (includesProtocolExplicitly(m)) push(m.id)
+  }
+  for (const m of pool) {
+    if (includesProtocolExplicitly(m)) push(m.id)
+  }
+  for (const m of preferredInPool) {
+    if (!excludesProtocol(m) && matchesProtocolAffinity(protocol, m.id)) push(m.id)
+  }
+  for (const m of pool) {
+    if (!excludesProtocol(m) && matchesProtocolAffinity(protocol, m.id)) push(m.id)
+  }
+  for (const m of preferredInPool) {
+    if (!excludesProtocol(m)) push(m.id)
+  }
+  for (const m of pool) {
+    if (!excludesProtocol(m)) push(m.id)
+  }
+  for (const m of pool) {
+    push(m.id)
+  }
+
+  return out
+}
 
 /**
  * Picks a discovered model id suited to the target protocol for zero-token inference probing.
  * Sending `{ model }` (still missing `messages`/`input`) avoids 403/503 rejections from relays
  * whose token/group middleware validates the requested model before schema validation.
  */
-function pickProbeModelForProtocol(
+export function pickProbeModelForProtocol(
   protocol: ProviderProtocol,
   models: readonly ProviderDiscoveredModel[],
+  options?: Pick<ProbeProviderOptions, 'modelId' | 'preferredModels'>,
 ): string | undefined {
-  if (models.length === 0) return undefined
-  const explicit = models.find((m) => m.protocols?.includes(protocol))
-  if (explicit) return explicit.id
-  const generative = models.filter((m) => !NON_CHAT_MODEL_RE.test(m.id) && isChatModelId(m.id))
-  // Newest first: a relay lists by name, where retired models and a harness's own come first.
-  const pool = orderByPopularity(generative.length > 0 ? generative : models, (m) => [m.id])
-  if (protocol === 'anthropic') {
-    return pool.find((m) => /claude/i.test(m.id))?.id ?? pool[0]!.id
-  }
-  if (protocol === 'responses') {
-    return (
-      pool.find((m) => /(?:^|\/)(?:gpt-|o[1-9](?:[-.]|$)|codex)/i.test(m.id))?.id ?? pool[0]!.id
-    )
-  }
-  if (protocol === 'gemini') {
-    return pool.find((m) => /gemini/i.test(m.id))?.id ?? pool[0]!.id
-  }
-  return pool.find((m) => !/claude/i.test(m.id))?.id ?? pool[0]!.id
+  return pickProbeModelsForProtocol(protocol, models, options)[0]
 }
 
 const UNSUPPORTED_ENDPOINT_EN_RE =
@@ -424,6 +538,7 @@ export interface ProbeProviderOptions {
   headers?: Record<string, string>
   apiKey: string | null
   modelId?: string
+  preferredModels?: readonly ProbePreferredModel[]
   probeMode?: ProviderProbeMode
   timeoutMs?: number
   fetch?: Fetch
@@ -553,6 +668,7 @@ interface SingleProbeOutcome {
   models: ProviderDiscoveredModel[]
   networkFailed?: boolean
   noModelsEndpoint?: boolean
+  modelRejected?: boolean
 }
 
 type ModelsUrlProbeState = 'ok' | 'no_models_endpoint' | 'failed' | 'skipped'
@@ -635,6 +751,12 @@ async function requestInferenceRoute(
       const classified = classifyHttpError(response.status, bodyText)
       return {
         models: [],
+        ...(response.status === 403 &&
+        classified.errorKind === 'auth_forbidden' &&
+        probeModelId &&
+        looksModelSpecificProbeError(bodyText)
+          ? { modelRejected: true }
+          : {}),
         result: {
           protocol,
           status: 'error',
@@ -649,6 +771,9 @@ async function requestInferenceRoute(
     if (response.status === 404 || response.status === 405 || response.status === 501) {
       return {
         models: [],
+        ...(response.status === 404 && probeModelId && looksModelSpecificProbeError(bodyText)
+          ? { modelRejected: true }
+          : {}),
         result: {
           protocol,
           status: 'unsupported',
@@ -692,6 +817,9 @@ async function requestInferenceRoute(
         const error = sanitizeErrorText(bodyText, options)
         return {
           models: [],
+          ...(probeModelId && looksModelSpecificProbeError(bodyText)
+            ? { modelRejected: true }
+            : {}),
           result: {
             protocol,
             status: 'unsupported',
@@ -717,6 +845,7 @@ async function requestInferenceRoute(
     const classified = classifyHttpError(response.status, bodyText)
     return {
       models: [],
+      ...(probeModelId && looksModelSpecificProbeError(bodyText) ? { modelRejected: true } : {}),
       result: {
         protocol,
         status: 'error',
@@ -743,6 +872,29 @@ async function requestInferenceRoute(
       },
     }
   }
+}
+
+async function probeInferenceRouteWithCandidates(
+  protocol: ProviderProtocol,
+  baseUrl: string,
+  options: ProbeProviderOptions,
+  isLocal: boolean,
+  models: readonly ProviderDiscoveredModel[],
+): Promise<SingleProbeOutcome> {
+  const candidates = pickProbeModelsForProtocol(protocol, models, options)
+  if (candidates.length === 0) {
+    return probeInferenceRoute(protocol, baseUrl, options, isLocal, undefined)
+  }
+  const limit = Math.min(candidates.length, MAX_PROBE_MODEL_ATTEMPTS)
+  let lastOutcome!: SingleProbeOutcome
+  for (let i = 0; i < limit; i++) {
+    const outcome = await probeInferenceRoute(protocol, baseUrl, options, isLocal, candidates[i])
+    lastOutcome = outcome
+    if (!outcome.modelRejected) {
+      return outcome
+    }
+  }
+  return lastOutcome
 }
 
 function probeModelsRoute(
@@ -934,7 +1086,11 @@ function startConfiguredProbes(
           rawUrl,
           options,
           isLocal,
-          pickProbeModelForProtocol(proto, mergeDiscoveredModels([...models], outcome.models)),
+          pickProbeModelForProtocol(
+            proto,
+            mergeDiscoveredModels([...models], outcome.models),
+            options,
+          ),
         ),
       )
     }
@@ -1133,8 +1289,13 @@ async function probeSingleBaseUrl(requested: ProbeProviderOptions): Promise<Prov
       }
       continue
     }
-    const probeModelId = pickProbeModelForProtocol(proto, models)
-    const probe = await probeInferenceRoute(proto, derived[proto], options, isLocal, probeModelId)
+    const probe = await probeInferenceRouteWithCandidates(
+      proto,
+      derived[proto],
+      options,
+      isLocal,
+      models,
+    )
     protocols[proto] = probe.result
     if (probe.result.status === 'ok') {
       anyOk = true
@@ -1160,7 +1321,7 @@ async function probeSingleBaseUrl(requested: ProbeProviderOptions): Promise<Prov
     }
     if (!abortive) {
       for (const next of DETECTED_PROTOCOLS) {
-        const nextModelId = pickProbeModelForProtocol(next, models)
+        const nextModelId = pickProbeModelForProtocol(next, models, options)
         void probeInferenceRoute(next, derived[next], options, isLocal, nextModelId)
       }
     }
@@ -1313,13 +1474,7 @@ export async function testProviderConnection(
     if (proto === 'responses' && probedModelsUrls.has(modelsUrl)) {
       // When `responses` shares the exact same base URL as `chat` (e.g. OpenAI `/v1`),
       // probe `/responses` directly so we verify Responses support separately without double-listing models.
-      probe = await probeInferenceRoute(
-        'responses',
-        rawUrl,
-        options,
-        isLocal,
-        pickProbeModelForProtocol('responses', models),
-      )
+      probe = await probeInferenceRouteWithCandidates('responses', rawUrl, options, isLocal, models)
     } else {
       probe = await probeModelsRoute(proto, rawUrl, options, isLocal)
       probedModelsUrls.set(modelsUrl, probe)
@@ -1335,12 +1490,12 @@ export async function testProviderConnection(
       if (probe.noModelsEndpoint || probe.result.errorKind === 'auth_forbidden') {
         // Endpoints may omit `/v1/models` (returning 404/405/501/HTML or 403) while inference works,
         // or omit both `/v1/models` and the inference route (`unsupported`).
-        const fallback = await probeInferenceRoute(
+        const fallback = await probeInferenceRouteWithCandidates(
           proto,
           rawUrl,
           options,
           isLocal,
-          pickProbeModelForProtocol(proto, models),
+          models,
         )
         if (
           fallback.result.status === 'ok' ||

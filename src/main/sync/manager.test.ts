@@ -3371,4 +3371,150 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     adapterA.memories.set(botId, savedBot)
     adapterA.unavailableScopes = []
   })
+
+  it('keeps both devices’ settings across a restart after a 412 exhausts retries', async () => {
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    let clock = 1_704_000_000_000
+    const shared = {
+      accountId: 'acc-settings-retry',
+      backend: vault,
+      enabledDomains: ['settings' as const],
+      now: () => (clock += 100),
+    }
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.settings = { appearance: { theme: 'dark', zoom: 1 } }
+    const managerA = new ConfigSyncManager({
+      ...shared,
+      deviceId: 'dev_a',
+      dataDir: await makeTempDir('kettu-sync-retry-a-'),
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterA,
+    })
+    const adapterB = new InMemoryHostAdapter()
+    const optionsB = {
+      ...shared,
+      deviceId: 'dev_b',
+      dataDir: await makeTempDir('kettu-sync-retry-b-'),
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterB,
+      maxRounds: 1,
+    }
+    const managerB = new ConfigSyncManager(optionsB)
+    await managerA.initializeNewKey()
+    await managerB.acceptKeyHandoff(await managerA.createKeyHandoff('dev_b'))
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    const lastSyncAt = (await managerB.getStatus()).lastSyncAt
+
+    // Simulate A winning the race between B listing and writing the same settings group.
+    adapterA.settings.appearance = { theme: 'system', zoom: 1 }
+    expect((await managerA.sync()).status).toBe('ok')
+    vi.spyOn(vault, 'list').mockImplementationOnce(async (params) => ({
+      vaultGeneration: vault.vaultGeneration,
+      nextCursor: params?.since ?? 0,
+      items: [],
+    }))
+    adapterB.settings.appearance = { theme: 'dark', zoom: 1.25 }
+    expect((await managerB.sync()).status).toBe('error')
+    expect((await managerB.getStatus()).lastSyncAt).toBe(lastSyncAt)
+    await managerB.dispose()
+
+    const restarted = new ConfigSyncManager(optionsB)
+    expect((await restarted.sync()).status).toBe('ok')
+    expect((await managerA.sync()).status).toBe('ok')
+    for (const adapter of [adapterA, adapterB]) {
+      expect(adapter.settings.appearance).toMatchObject({ theme: 'system', zoom: 1.25 })
+    }
+  })
+
+  it('returns retryable error and preserves baseline on collection item etag_mismatch retry exhaustion (#7465)', async () => {
+    const dir = await makeTempDir('kettu-sync-7465-item-exhaust-')
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    const keyStore = new InMemorySyncKeyStore()
+    const adapter = new InMemoryHostAdapter()
+    adapter.commandsRoles.set('command:ship', {
+      id: 'ship',
+      kind: 'command',
+      name: 'ship',
+      content: 'v1',
+    })
+    let clock = 1_704_000_000_000
+
+    let remainingForced412 = 0
+    const interceptedBackend: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: (params) => vault.list(params),
+      get: (domain, itemId) => vault.get(domain, itemId),
+      put: async (params) => {
+        if (params.domain === 'commands-roles' && remainingForced412 > 0) {
+          remainingForced412 -= 1
+          const existing = vault.store.get(`commands-roles\0${params.itemId}`)
+          return {
+            ok: false,
+            reason: 'etag_mismatch',
+            currentEtag: existing?.etag ?? null,
+          }
+        }
+        return vault.put(params)
+      },
+      delete: (params) => vault.delete(params),
+      reset: () => vault.reset(),
+    }
+
+    const manager = new ConfigSyncManager({
+      accountId: 'acc-7465-item',
+      deviceId: 'dev-local',
+      dataDir: dir,
+      keyStore,
+      backend: interceptedBackend,
+      adapter,
+      enabledDomains: ['commands-roles'],
+      now: () => (clock += 100),
+    })
+    await manager.initializeNewKey()
+    expect((await manager.sync()).status).toBe('ok')
+
+    const initialState = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8')) as {
+      items: Record<string, { etag: string | null; record: { baseChecksum: string | null } }>
+    }
+    const initialEtag = initialState.items['commands-roles\0command:ship']?.etag
+    const initialBaseChecksum =
+      initialState.items['commands-roles\0command:ship']?.record.baseChecksum
+
+    adapter.commandsRoles.set('command:ship', {
+      id: 'ship',
+      kind: 'command',
+      name: 'ship',
+      content: 'v2-local',
+    })
+    remainingForced412 = 6
+
+    const lastSyncAt = (await manager.getStatus()).lastSyncAt
+    const exhaustedRes = await manager.sync()
+    expect((await manager.getStatus()).lastSyncAt).toBe(lastSyncAt)
+    expect(remainingForced412).toBe(0)
+    expect(exhaustedRes.status).toBe('error')
+    expect(exhaustedRes.pushed).toBe(0)
+
+    const stateAfterExhaust = JSON.parse(await readFile(join(dir, 'state.json'), 'utf8')) as {
+      items: Record<
+        string,
+        {
+          etag: string | null
+          pendingUpload?: boolean
+          record: { baseChecksum: string | null }
+        }
+      >
+    }
+    const persistedItem = stateAfterExhaust.items['commands-roles\0command:ship']
+    expect(persistedItem?.etag).toBe(initialEtag)
+    expect(persistedItem?.pendingUpload).toBe(true)
+    expect(persistedItem?.record.baseChecksum).toBe(initialBaseChecksum)
+
+    // Next sync succeeds cleanly and pushes v2-local.
+    const retryRes = await manager.sync()
+    expect(retryRes.status).toBe('ok')
+    expect(retryRes.pushed).toBe(1)
+  })
 })

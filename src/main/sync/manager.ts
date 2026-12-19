@@ -421,8 +421,8 @@ interface SyncRound {
   conflicts: SyncConflictCopy[]
   backup: SyncBackupSnapshot | null
   issues: Map<string, SyncIssue>
-  /** A write found the cloud changed: run again at once. */
-  rerun: boolean
+  /** A failed write needs a retry. A restored folder can wait for the next scheduled sync. */
+  rerun: false | 'write' | 'folder'
   /** The cursor may not move past this revision, since something above it did not land. */
   holdBelow: number | null
   peerChanges: SyncPeerChangeEntry[]
@@ -1963,7 +1963,13 @@ export class ConfigSyncManager {
             backupCreated: total.backupCreated ?? result.backupCreated,
           }
         : result
-      if (!rerun || result.status !== 'ok' || count >= this.maxRounds) return total
+      if (!rerun || result.status !== 'ok') return total
+      if (count >= this.maxRounds) {
+        if (rerun === 'folder') return total
+        this.runState = 'error'
+        this.lastError = 'Remote content kept changing during sync. Try syncing again.'
+        return { ...total, status: 'error', error: this.lastError }
+      }
     }
   }
 
@@ -1975,7 +1981,7 @@ export class ConfigSyncManager {
 
   private async syncRound(
     options: SyncRunOptions,
-  ): Promise<{ result: SyncRunResult; rerun: boolean }> {
+  ): Promise<{ result: SyncRunResult; rerun: SyncRound['rerun'] }> {
     if (this.isStopped()) return { result: this.disabledSyncResult(), rerun: false }
     await this.ensureLoaded()
     if (this.isStopped()) return { result: this.disabledSyncResult(), rerun: false }
@@ -2075,7 +2081,7 @@ export class ConfigSyncManager {
       }
 
       this.pruneConfirmedTombstones(this.state)
-      this.state.lastSyncAt = this.now()
+      if (round.rerun !== 'write') this.state.lastSyncAt = this.now()
       this.runState = 'idle'
       await this.saveState(masterKey)
       // A server that still waits for the user needs the keys kept for it.
@@ -2088,7 +2094,7 @@ export class ConfigSyncManager {
         await this.options.onFolderRestore?.()
         this.checkLive()
         if (await this.options.adapter.resumeRestoredFolders?.(latest.folderIssues))
-          round.rerun = true
+          round.rerun ||= 'folder'
       }
       return { result: this.roundResult('ok', round), rerun: round.rerun }
     } catch (error) {
@@ -3936,34 +3942,37 @@ export class ConfigSyncManager {
     const { state, now } = round
     const { includeUnknown } = options
     this.releaseHeld(state, local)
-    const heldPrefs = this.conflictedPreferences(state)
-    for (const fieldKey of Object.keys(local.exported.settings)) {
-      if (heldPrefs?.has(fieldKey)) continue
-      const value = this.ownSetting(state, local, fieldKey)
-      if (value === undefined) continue
-      const groupId = settingsGroupOf(fieldKey)
-      const existing = state.settingsGroups[groupId]?.fields[fieldKey]
-      if (!existing && !includeUnknown) continue
-      if (
-        existing &&
-        !existing.deleted &&
-        computeSyncChecksum(existing.value) === computeSyncChecksum(value)
-      ) {
-        continue
+    if (this.enabledDomains.has('settings')) {
+      const heldPrefs = this.conflictedPreferences(state)
+      for (const fieldKey of Object.keys(local.exported.settings)) {
+        if (heldPrefs?.has(fieldKey)) continue
+        const value = this.ownSetting(state, local, fieldKey)
+        if (value === undefined) continue
+        const groupId = settingsGroupOf(fieldKey)
+        const existing = state.settingsGroups[groupId]?.fields[fieldKey]
+        if (!existing && !includeUnknown) continue
+        if (
+          existing &&
+          !existing.deleted &&
+          computeSyncChecksum(existing.value) === computeSyncChecksum(value)
+        ) {
+          continue
+        }
+        const group = (state.settingsGroups[groupId] ??= { etag: null, revision: 0, fields: {} })
+        state.lamport += 1
+        group.fields[fieldKey] = {
+          value: structuredClone(value),
+          lamport: state.lamport,
+          updatedAt: now,
+          deviceId: this.options.deviceId,
+        }
+        group.pendingUpload = true
       }
-      const group = (state.settingsGroups[groupId] ??= { etag: null, revision: 0, fields: {} })
-      state.lamport += 1
-      group.fields[fieldKey] = {
-        value: structuredClone(value),
-        lamport: state.lamport,
-        updatedAt: now,
-        deviceId: this.options.deviceId,
-      }
-      group.pendingUpload = true
-    }
-    if (includeUnknown) {
-      for (const group of Object.values(state.settingsGroups)) {
-        if (group.etag === null && Object.keys(group.fields).length > 0) group.pendingUpload = true
+      if (includeUnknown) {
+        for (const group of Object.values(state.settingsGroups)) {
+          if (group.etag === null && Object.keys(group.fields).length > 0)
+            group.pendingUpload = true
+        }
       }
     }
 
@@ -4754,7 +4763,7 @@ export class ConfigSyncManager {
 
   /** The write lost to a newer one: the next round, right after this, takes that one first. */
   private rerunFrom(round: SyncRound, revision: number): void {
-    round.rerun = true
+    round.rerun = 'write'
     round.state.cursor = Math.min(round.state.cursor, Math.max(0, revision - 1))
   }
 
@@ -4914,6 +4923,7 @@ export class ConfigSyncManager {
           if (!(await this.settleUploadMismatch(round, item, wireItemId, result.currentEtag))) {
             return null
           }
+          if (attempt === 1) round.rerun = 'write'
       }
     }
     return null

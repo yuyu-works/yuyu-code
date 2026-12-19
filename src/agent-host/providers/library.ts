@@ -1852,6 +1852,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       headers,
       apiKey,
       modelId: input.modelId,
+      ...(!overridesConnection && reusable ? { preferredModels: reusable.models } : {}),
       probeMode: input.probeMode,
       fetch: this.fetchFn,
     })
