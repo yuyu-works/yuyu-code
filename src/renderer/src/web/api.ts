@@ -798,7 +798,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       discover: () => unsupported('connect to other hosts'),
       pairDiscovered: () => unsupported('connect to other hosts'),
       matchPairing: () => unsupported('connect to other hosts'),
-      requestTwoWay: async () => 'unsupported',
+      requestTwoWay: () => unsupported('connect to other hosts'),
       answerTwoWay: () => unsupported('connect to other hosts'),
       onTwoWay: never,
       rename: () => unsupported('connect to other hosts'),

@@ -2850,6 +2850,8 @@
         "unsupported": "Kettu on {{name}} is too old for two-way access. Access stays one-way.",
         "disabled": "Remote access is unavailable on one of the computers. Access with {{name}} stays one-way.",
         "failed": "Could not turn on two-way access with {{name}}. Access stays one-way.",
+        "pending": "A request from this computer is still waiting for the other computer to confirm.",
+        "cooldown": "{{name}} didn’t approve the last request. You can ask again 10 minutes after it ended.",
         "busy": "Can’t ask {{name}} right now. Try again later."
       }
     },

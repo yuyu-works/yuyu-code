@@ -54,7 +54,8 @@ interface Exchange {
   promptId: string | null
   expiresAt: number
   timer: ReturnType<typeof setTimeout>
-  resolve(result: TwoWayResult): void
+  /** Only locally initiated requests have a caller awaiting the result. */
+  resolve?(result: TwoWayResult): void
   phase: 'prompt' | 'accept' | 'commit' | 'return' | 'done' | 'saving' | 'committing'
   returnSession?: object
   provisional?: PairedDevice
@@ -104,7 +105,10 @@ export class TwoWayPairing {
   constructor(private readonly options: Options) {}
 
   async request(target: TwoWayTarget): Promise<TwoWayResult> {
-    if (this.pending) return 'busy'
+    if (this.pending) {
+      const { resolve, phase } = this.pending
+      return resolve && (phase === 'accept' || phase === 'commit') ? 'pending' : 'busy'
+    }
     const peer =
       target.kind === 'host'
         ? this.options.client()?.twoWayPeer(target.id)
@@ -147,13 +151,14 @@ export class TwoWayPairing {
         if (until <= now) this.cooldowns.delete(key)
       }
       if (this.cooldowns.has(peer.target.id)) {
-        peer.send({ type: 'two-way', id, step: 'end', result: 'busy' })
+        // Older v1 peers ignore unknown results and would wait until timeout.
+        peer.send({ type: 'two-way', id, step: 'end', result: 'busy', cooldown: true })
         return
       }
       const grant = fromHost ? parseReverseGrant(raw.grant) : null
       const name = normalizeDeviceName(peer.name)
       if (!name || (fromHost && !grant)) return
-      const incoming = this.begin(peer, id, () => {})
+      const incoming = this.begin(peer, id)
       if (grant) incoming.grant = grant
       // The local approval id is never chosen by, or sent to, the peer.
       incoming.promptId = randomUUID()
@@ -179,8 +184,14 @@ export class TwoWayPairing {
       }
       return
     }
-    if (step === 'end' && isTwoWayResult(raw.result) && raw.result !== 'added') {
-      return this.finish(x, raw.result, false)
+    if (
+      step === 'end' &&
+      isTwoWayResult(raw.result) &&
+      raw.result !== 'added' &&
+      raw.result !== 'pending'
+    ) {
+      const result = raw.result === 'busy' && raw.cooldown === true ? 'cooldown' : raw.result
+      return this.finish(x, result, false)
     }
     if (fromHost && step === 'accept' && x.phase === 'accept') {
       const grant = parseReverseGrant(raw.grant)
@@ -204,7 +215,7 @@ export class TwoWayPairing {
     if (this.pending) this.finish(this.pending, 'offline')
   }
 
-  private begin(peer: TwoWayPeer, id: string, resolve: Exchange['resolve']): Exchange {
+  private begin(peer: TwoWayPeer, id: string, resolve?: Exchange['resolve']): Exchange {
     const ms = this.options.timeoutMs ?? 60_000
     const x: Exchange = {
       peer,
@@ -254,7 +265,7 @@ export class TwoWayPairing {
       x.abort.abort()
       const settled = (reason: TwoWayResult) => {
         if (notify && x.peer.current()) this.send(x, 'end', { result: reason })
-        x.resolve(reason)
+        x.resolve?.(reason)
       }
       if (x.rollback) {
         void x.rollback().then(
@@ -262,7 +273,7 @@ export class TwoWayPairing {
           () => settled('failed'),
         )
       } else settled(result)
-    } else x.resolve(result)
+    } else x.resolve?.(result)
   }
 
   private accept(x: Exchange, step: 'ask' | 'accept'): void {
