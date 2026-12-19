@@ -246,7 +246,11 @@ it.each(['quits', 'crashes'])(
         3_000,
       )
       const left = await tempFolder('kettu-bot-routine-crash-')
-      await cp(userDataPath, left, { recursive: true })
+      await cp(userDataPath, left, {
+        recursive: true,
+        // The live host can rename a pending write between directory listing and copy.
+        filter: (src) => !src.endsWith('.tmp'),
+      })
       userDataPath = left
     }
     await first.host.stop()
