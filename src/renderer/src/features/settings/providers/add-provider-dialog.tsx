@@ -553,6 +553,14 @@ export function AddProviderDialog({
       : (customAddress.trim() !== '' && isLoopbackUrl(customAddress.trim())) ||
         isLocalEndpoints(overrideEndpoints)
 
+  // yuyu: an answer counts only for what was tested. Its addresses would otherwise get a key typed
+  // for others while it was on its way.
+  const form = JSON.stringify([screen, apiKey, customAddress, overrideEndpoints, authKind, headers])
+  const currentForm = useRef(form)
+  useEffect(() => {
+    currentForm.current = form
+  }, [form])
+
   // yuyu: sends the key, so only a click on Test may call it: a key is often pasted before the
   // address of the relay it is for.
   const runTest = async () => {
@@ -614,6 +622,7 @@ export function AddProviderDialog({
         }
       }
       const res = await onTest(input)
+      if (currentForm.current !== form) return
       setTestResult(res)
       if (res.detectedBalanceSpec) {
         setBalanceDraft(balanceSpecToDraft(res.detectedBalanceSpec))
@@ -630,6 +639,7 @@ export function AddProviderDialog({
         })
       }
     } catch (e) {
+      if (currentForm.current !== form) return
       setTestResult({
         outcome: 'error',
         errorKind: 'error',
