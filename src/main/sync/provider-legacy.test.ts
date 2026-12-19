@@ -159,6 +159,7 @@ async function upgrade(
   const state = JSON.parse(await readFile(path, 'utf8'))
   const address = state.items['optional\0model-provider:relay']
   const secret = state.items['secrets\0provider-key:relay']
+  delete state.localProviderKeys
   if (secret) delete secret.keyOrigins
   delete address.editedModels
   if (change === 'moved') address.record.deviceId = 'dev-b'
@@ -365,7 +366,7 @@ it('does not infer a binding from two local writers even without a recorded conf
   expect((await sync.sync()).pushed).toBe(0)
 })
 
-it('recovers a matching cloud binding lost by the older reader without re-entry', async () => {
+it('requires local confirmation even when the cloud vouches for the migrated key', async () => {
   const { a, b, gateway } = await setup()
   await a.sync.sync()
   await b.sync.sync()
@@ -373,7 +374,124 @@ it('recovers a matching cloud binding lost by the older reader without re-entry'
   expect(b.providers().getSecretKey(ID)).toBeNull()
   const sync = reopen(b, gateway, 'dev-b')
   expect((await sync.sync()).pushed).toBe(0)
+  expect(b.providers().getSecretKey(ID)).toBeNull()
+  await b.restart()
+  expect(b.providers().getSecretKey(ID)).toBeNull()
+  await b.providers().setKey(ID, KEY)
   expect(b.providers().getSecretKey(ID)).toBe(KEY)
+})
+
+it('does not restore a held key when a peer claims it for a new host', async () => {
+  const { a, b } = await setup()
+  await a.sync.sync()
+  await b.sync.sync()
+  b.sync.updateDomainConfig(['optional'], {
+    modelProviders: true,
+    botPersonas: true,
+    routines: true,
+    sshBookmarks: false,
+  })
+  await a.providers().update(ID, { endpoints: { chat: OTHER } })
+  await a.sync.sync()
+  await b.sync.sync()
+  expect(b.providers().getSecretKey(ID)).toBeNull()
+  b.sync.updateDomainConfig(DOMAINS, {
+    modelProviders: true,
+    botPersonas: true,
+    routines: true,
+    sshBookmarks: false,
+  })
+  await b.sync.sync()
+  await testWithoutKey(b)
+  await a.providers().update(ID, { endpoints: { chat: HERE } })
+  await a.sync.sync()
+  await b.sync.sync()
+  expect(b.providers().getSecretKey(ID)).toBe(KEY)
+})
+
+it('keeps the same unbound key pending even if it is resent with origins', async () => {
+  const { a, b } = await setup()
+  await sendLegacy(a)
+  await b.sync.sync()
+  const sender = a.sync as unknown as {
+    state: { items: Record<string, { pendingUpload: boolean }> }
+  }
+  sender.state.items['secrets\0provider-key:relay']!.pendingUpload = true
+  await a.sync.sync()
+  await b.sync.sync()
+  expect(b.providers().getSecretKey(ID)).toBeNull()
+  expect(b.providers().get(ID)?.key.held).toBe(true)
+})
+
+/** 0.2.1 stored the custom rows in both its local provider and its sync baseline. */
+async function upgradeHeaderWriter(firstUploadFailed = false) {
+  const { a, b, gateway } = await setup()
+  await a.providers().update(ID, { headers: LEGACY_HEADERS })
+  if (firstUploadFailed) gateway.quotaBytes = 1
+  await sendLegacy(a, true)
+  gateway.quotaBytes = 1024 ** 3
+  if (!firstUploadFailed) await b.sync.sync()
+  const path = join(a.device.dir, 'sync', 'acc', 'state.json')
+  const state = JSON.parse(await readFile(path, 'utf8'))
+  const item = state.items['optional\0model-provider:relay']
+  expect(item.etag === null).toBe(firstUploadFailed)
+  item.record.value.headers = LEGACY_HEADERS
+  item.record.checksum = computeSyncChecksum(item.record.value)
+  if (!firstUploadFailed) item.record.baseChecksum = item.record.checksum
+  await writeFile(path, JSON.stringify(state))
+  await upgrade(a, 'dev-a', 'none')
+  return { a, b, gateway, sync: reopen(a, gateway, 'dev-a') }
+}
+
+it('releases a rename after the upgraded writer removes the old headers', async () => {
+  const { a, b, sync, gateway } = await upgradeHeaderWriter()
+  await sync.sync()
+  await a.providers().update(ID, { headers: {}, name: 'After upgrade' })
+  expect((await sync.sync()).pushed).toBe(1)
+  await b.sync.sync()
+  expect(b.providers().get(ID)?.name).toBe('After upgrade')
+  expect((await reopen(a, gateway, 'dev-a').sync()).pushed).toBe(0)
+})
+
+it('releases a peer edit after the upgraded writer removes just the old headers', async () => {
+  const { a, b, sync } = await upgradeHeaderWriter()
+  await sync.sync()
+  await b.providers().update(ID, { name: 'Queued' })
+  expect((await b.sync.sync()).pushed).toBe(0)
+  await a.providers().update(ID, { headers: {} })
+  expect((await sync.sync()).pushed).toBe(1)
+  expect((await b.sync.sync()).pushed).toBe(1)
+  await sync.sync()
+  expect(a.providers().get(ID)?.name).toBe('Queued')
+})
+
+it('clears a key while legacy headers block a pending rename', async () => {
+  const { a, sync, gateway } = await upgradeHeaderWriter()
+  await sync.sync()
+  await a.providers().update(ID, { name: 'Queued' })
+  expect((await sync.sync()).pushed).toBe(0)
+  await a.providers().clearKey(ID)
+  await sync.sync()
+  expect(gateway.live('acc', 'secrets')).toHaveLength(0)
+})
+
+it('uploads a clean provider after an old first upload failed for lack of quota', async () => {
+  const { sync, gateway } = await upgradeHeaderWriter(true)
+  expect(gateway.live('acc', 'optional')).toHaveLength(0)
+  expect((await sync.sync()).pushed).toBe(1)
+  expect(gateway.live('acc', 'optional')).toHaveLength(1)
+})
+
+it('recreates a provider after an acknowledged deletion with legacy headers', async () => {
+  const { a, b, gateway } = await setup(['optional'])
+  await sendLegacy(a, true)
+  await b.sync.sync()
+  await b.providers().remove(ID)
+  expect((await b.sync.sync()).deleted).toBe(1)
+  await b.sync.sync()
+  await b.providers().create({ id: ID, name: 'New', endpoints: { chat: HERE } })
+  await b.sync.sync()
+  expect(gateway.live('acc', 'optional')).toHaveLength(1)
 })
 
 it.each([true, false])(

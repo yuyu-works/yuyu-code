@@ -40,7 +40,7 @@ export function renameWithLegacyListing(
 }
 
 /** Strip private rows from a freshly decoded provider before comparing or saving it. */
-export function omitLegacyHeaders(value: unknown): boolean {
+export function omitLegacyHeaders(value: unknown, names?: string[]): boolean {
   const provider = value as {
     kind?: unknown
     name?: unknown
@@ -57,7 +57,10 @@ export function omitLegacyHeaders(value: unknown): boolean {
   )
   if (!omitted.length) return false
   if (typeof provider.name === 'string') provider.name = providerNameMask(provider)(provider.name)
-  for (const [key] of omitted) delete provider.headers[key]
+  for (const [key] of omitted) {
+    names?.push(key.toLowerCase())
+    delete provider.headers[key]
+  }
   return true
 }
 
