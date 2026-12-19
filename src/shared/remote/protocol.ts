@@ -367,6 +367,8 @@ export type ClosingReason =
   | 'invalid'
   /** The device was removed from the host. */
   | 'removed'
+  /** Only this direction of a desktop pairing expired during automatic cleanup. */
+  | 'expired'
   /** The owner did not add the device that paired with the code; the code is void. */
   | 'rejected'
   /** The owner turned remote access off. */
@@ -488,6 +490,7 @@ const CLOSING_REASONS: readonly string[] = [
   'update_host',
   'invalid',
   'removed',
+  'expired',
   'rejected',
   'remote_off',
   'stopping',

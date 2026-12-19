@@ -146,6 +146,8 @@ export interface KnownHost {
   systemName?: string
   /** Optional local display name (alias) shown for this host in this computer's UI. */
   displayName?: string
+  /** Name retained locally for permission prompts, independent of host renames. */
+  pairingName?: string
   platform: Platform
   /** Kettu's version on the host. */
   version: string
@@ -505,7 +507,13 @@ export type HostPairingState =
    * may, or why not, `unsupported` for a host without a client of its own, as a daemon.
    * `updated` is true when the pairing link updated an already-paired host in place.
    */
-  | { state: 'added'; host: HostStatus; reverse?: ReverseOutcome; updated?: true }
+  | {
+      state: 'added'
+      host: HostStatus
+      reverse?: ReverseOutcome
+      updated?: true
+      discoveredAccount?: string
+    }
   /** `detail`: output to show beside the reason, as the end of a failed install's. */
   | {
       state: 'failed'
@@ -785,6 +793,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
     name: v.name,
     ...(v.systemName !== undefined ? { systemName: v.systemName } : {}),
     ...(v.displayName !== undefined ? { displayName: v.displayName } : {}),
+    ...(isDeviceName(v.pairingName) ? { pairingName: v.pairingName } : {}),
     platform: v.platform as Platform,
     version: v.version,
     addresses: addresses as DirectAddress[],
@@ -1037,10 +1046,11 @@ export function parseHostPairingState(value: unknown): HostPairingState | null {
   if (state === 'added') {
     const parsed = parseHostStatus(host)
     if (!parsed) return null
-    const { reverse, updated } = fields
+    const { reverse, updated, discoveredAccount } = fields
     return {
       state,
       host: parsed,
+      ...(isAccountId(discoveredAccount) ? { discoveredAccount } : {}),
       ...(typeof reverse === 'string' && REVERSE_OUTCOMES.includes(reverse)
         ? { reverse: reverse as ReverseOutcome }
         : {}),

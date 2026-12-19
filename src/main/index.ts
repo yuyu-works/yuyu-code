@@ -2334,6 +2334,7 @@ async function start(): Promise<void> {
       hostAdmin?.discoveryChanged(event)
       notifyDiscovery(event, settings.get(), () => void showMainWindow())
     },
+    twoWayPrompt: (prompt) => broadcast('hosts:two-way-prompt', prompt),
     deviceJoined: (device, via) => {
       hostAdmin?.deviceJoined(device, via)
       notifyJoined(device, hostName(), settings.get(), () => {

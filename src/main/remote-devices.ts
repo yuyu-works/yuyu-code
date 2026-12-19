@@ -2,7 +2,7 @@
 // remote host's device and activity files itself, so Settings lists, renames and removes devices
 // with remote access off.
 
-import type { DeviceActivity } from '@shared/remote/activity'
+import type { ActivityActor, DeviceActivity } from '@shared/remote/activity'
 import { normalizeDeviceName, type PairedDevice } from '@shared/remote/device'
 import type { LogFn } from '../agent-host/storage'
 import { ActivityLog } from '../remote-host/activity'
@@ -11,7 +11,7 @@ import { DeviceStore } from '../remote-host/devices'
 export interface StoredDevices {
   list(): PairedDevice[]
   /** False when there is no such device or nothing of the name is left once cleaned up. */
-  rename(id: string, name: string): Promise<boolean>
+  rename(id: string, name: string, by?: ActivityActor): Promise<boolean>
   remove(id: string): Promise<boolean>
   /** Newest first. */
   activity(id: string): DeviceActivity[]
@@ -26,13 +26,13 @@ export async function loadStoredDevices(userDataPath: string, log: LogFn): Promi
   ])
   return {
     list: () => devices.list(),
-    async rename(id, name) {
+    async rename(id, name, by = 'owner') {
       const kept = normalizeDeviceName(name)
       const before = devices.get(id)
       if (!kept || !before) return false
       if (kept === before.name) return true
-      if (!(await devices.rename(id, kept))) return false
-      activity.record(id, { kind: 'renamed', from: before.name, to: kept, by: 'owner' })
+      if (!(await devices.rename(id, kept, by))) return false
+      activity.record(id, { kind: 'renamed', from: before.name, to: kept, by })
       await activity.flush()
       return true
     },

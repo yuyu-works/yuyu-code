@@ -6,6 +6,8 @@
 // sessions to the host's parent. From protocol version 2 a session outlives its connection for a
 // while, what it sends waiting in its outbox, and the device's next connection may take it over.
 
+import { TWO_WAY_FEATURE, canPairTwoWay } from '@shared/remote/two-way'
+import type { ReturnApproval, TwoWayPairing, TwoWayPeer } from './two-way'
 import { addLogSecret, logLevel, writeLog } from '@shared/log/process-log'
 import { randomBytes } from 'node:crypto'
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
@@ -225,6 +227,7 @@ export interface ServerRegions {
 }
 
 export interface RemoteServerOptions {
+  twoWay?: TwoWayPairing
   staticKey: KeyPair
   devices: DeviceStore
   activity: ActivityLog
@@ -338,6 +341,8 @@ export function isRemoteDesktopBlockedVia(via: AcceptVia): boolean {
 
 /** The host's side of every device connection. */
 export class RemoteServer {
+  /** Inbound links whose revocation state could not be established at startup. */
+  readonly suspendedLinks = new Set<string>()
   /** Connections that have no session yet: in their handshake, hello or pairing. */
   private readonly connections = new Set<DeviceConnection>()
   private readonly sessions = new Set<DeviceSession>()
@@ -496,11 +501,25 @@ export class RemoteServer {
     }
   }
 
+  twoWayPeer(id: string): TwoWayPeer | 'offline' | 'unsupported' {
+    const device = this.options.devices.get(id)
+    if (!device || !canPairTwoWay(device)) return 'unsupported'
+    let online = false
+    for (const session of this.sessions) {
+      if (session.device.id !== id || !session.connected) continue
+      online = true
+      const peer = session.twoWayPeer()
+      if (peer) return peer
+    }
+    return online ? 'unsupported' : 'offline'
+  }
+
   /** The ids of the devices connected to a session now. */
   online(): string[] {
     const ids = new Set<string>()
     for (const session of this.sessions) {
-      if (session.connected) ids.add(session.device.id)
+      if (session.connected && !this.options.devices.isProvisional(session.device.id))
+        ids.add(session.device.id)
     }
     return [...ids]
   }
@@ -540,11 +559,23 @@ export class RemoteServer {
   }
 
   /** Forgets a device and ends its sessions at once. */
-  async removeDevice(id: string, by: 'owner' | 'unseen' | 'reset' = 'owner'): Promise<boolean> {
+  async removeDevice(
+    id: string,
+    by: 'owner' | 'unseen' | 'reset' = 'owner',
+    linked = true,
+  ): Promise<boolean> {
+    const device = this.options.devices.get(id)
+    const provisional = this.options.devices.isProvisional(id)
+    if (device && linked && !provisional && by === 'owner')
+      this.options.twoWay?.cancelDevice(device)
     // The store forgets the device before its write, so a handshake meanwhile finds it removed.
-    const removing = this.options.devices.remove(id)
+    const expired = by !== 'owner' && !!device?.twoWayHostId
+    const removing = this.options.devices.remove(id, expired)
     // Stop serving the old sessions immediately, but only acknowledge a durable removal.
-    const reason = removing.then<ClosingReason>((written) => (written ? 'removed' : 'unavailable'))
+    const reason = removing.then<ClosingReason>((written) => {
+      if (!written || provisional) return 'unavailable'
+      return expired ? 'expired' : 'removed'
+    })
     const closing = [
       ...[...this.connections]
         .filter((connection) => connection.device?.id === id)
@@ -559,9 +590,12 @@ export class RemoteServer {
     const removed = await removing
     await Promise.all(closing)
     if (removed && !this.options.devices.get(id)) {
+      this.suspendedLinks.delete(id)
+      if (by === 'owner' && linked && !provisional && device?.twoWayHostId)
+        await this.options.twoWay?.forgetLinkedHost(device.twoWayHostId)
       this.focusedByDevice.delete(id)
       this.options.notifications?.()?.forget(id)
-      this.options.activity.record(id, { kind: 'removed', by })
+      if (!provisional) this.options.activity.record(id, { kind: 'removed', by })
       this.options.changed()
     }
     return removed
@@ -576,7 +610,7 @@ export class RemoteServer {
     const before = this.options.devices.get(id)
     if (!kept || !before) return null
     if (kept === before.name) return before
-    const renamed = await this.options.devices.rename(id, kept)
+    const renamed = await this.options.devices.rename(id, kept, by)
     if (!renamed) return null
     this.options.activity.record(id, { kind: 'renamed', from: before.name, to: kept, by })
     for (const session of this.sessions) {
@@ -652,6 +686,9 @@ export class RemoteServer {
 
   /** Removes every device, forgets the removed ones and voids the code, for a new identity. */
   async reset(): Promise<void> {
+    // Staged return devices are intentionally absent from list(). Cancel them
+    // before the first await so a late done cannot grant access to the next identity.
+    this.options.twoWay?.cancel()
     this.options.pairing.stop()
     this.options.discovery?.stop()
     for (const device of this.options.devices.list()) await this.removeDevice(device.id, 'reset')
@@ -729,7 +766,8 @@ export class RemoteServer {
     this.connections.delete(connection)
     this.sessions.add(session)
     this.options.devices.connected(session.device.id)
-    this.options.activity.opened(session.device.id)
+    if (!this.options.devices.isProvisional(session.device.id))
+      this.options.activity.opened(session.device.id)
     this.options.changed()
   }
 
@@ -835,6 +873,8 @@ interface Discovery {
 class DeviceConnection {
   private pairingOwner?: symbol
   device: PairedDevice | null = null
+  private returnApproval: ReturnApproval | null = null
+  twoWay = false
   /** Whether the device's hello said it reads `relay.regions`. */
   readsRegions = false
   /** Whether it said it reads `relay.sponsors` too. */
@@ -1070,8 +1110,10 @@ class DeviceConnection {
         accept: (publicKey) => {
           named = true
           this.device = options.devices.withKey(publicKey)
-          this.removed = this.device ? null : options.devices.removedWithKey(publicKey)
-          return this.device !== null || this.removed !== null
+          if (!this.device) this.returnApproval = options.twoWay?.returnApproval(publicKey) ?? null
+          this.removed =
+            this.device || this.returnApproval ? null : options.devices.removedWithKey(publicKey)
+          return this.device !== null || this.removed !== null || this.returnApproval !== null
         },
       })
       await responder.readMessage(message)
@@ -1079,6 +1121,7 @@ class DeviceConnection {
     } catch {
       this.device = null
       this.removed = null
+      this.returnApproval = null
       // An IK handshake from a key the host does not know is no attempt at the code: only a message
       // that did not decrypt as IK may be pairing.
       if (named) this.mayPair = false
@@ -1139,13 +1182,18 @@ class DeviceConnection {
     const hello = parseHello(value)
     if (!hello) return this.failPairing('invalid')
     clearTimeout(this.timer)
+    this.twoWay =
+      !!this.server.options.twoWay &&
+      this.acceptVia !== 'ssh' &&
+      canPairTwoWay(hello.client) &&
+      hello.features?.includes(TWO_WAY_FEATURE) === true
     this.readsRegions = hello.features?.includes(REGIONS_CHANNEL_FEATURE) === true
     this.readsSponsors = hello.features?.includes(SPONSORS_CHANNEL_FEATURE) === true
     this.responseStream = hello.features?.includes(RESPONSE_STREAM_FEATURE) === true
     this.deviceListWatch = hello.features?.includes(DEVICE_LIST_WATCH_FEATURE) === true
     const version = negotiate(hello.protocol)
     if (typeof version !== 'number') return this.failPairing(version)
-    const joining = this.pairing !== null || this.discovery !== null
+    const joining = this.pairing !== null || this.discovery !== null || this.returnApproval !== null
     // 仅允许已配对设备建立独立数据面连接，禁止在配对/发现确认前声明 data 角色。
     if (hello.role === 'data' && joining) return this.failPairing('invalid')
     // An already authorized handshake cannot inherit a replacement approval.
@@ -1165,11 +1213,16 @@ class DeviceConnection {
       )
       return void this.close('other_account')
     }
-    const device = this.discovery
-      ? await this.confirmDiscovery(hello)
-      : this.pairing
-        ? await this.confirm(hello)
-        : known && this.server.options.devices.get(known.id)
+    let device: PairedDevice | null
+    if (this.returnApproval) {
+      if (!this.twoWay || hello.resume) return this.close('invalid')
+      this.state = 'confirming'
+      const approve = this.returnApproval
+      this.returnApproval = null
+      device = await approve(account, this)
+    } else if (this.discovery) device = await this.confirmDiscovery(hello)
+    else if (this.pairing) device = await this.confirm(hello)
+    else device = known && !devices.isProvisional(known.id) ? devices.get(known.id) : null
     if (this.state !== 'hello' && this.state !== 'confirming') return
     if (!device) {
       if (joining) return this.close('invalid')
@@ -1179,11 +1232,15 @@ class DeviceConnection {
         .then<ClosingReason>((written) => {
           if (!written) return 'unavailable'
           this.server.options.log('info', `Told device ${known.id} that it was removed`)
-          return 'removed'
+          return this.removed?.expired ? 'expired' : 'removed'
         })
       return this.sayClosing(reason)
     }
-    if (!this.server.options.devices.isCurrent(device)) return this.close('unavailable')
+    if (
+      !devices.isCurrent(device) ||
+      (device.twoWayHostId && this.server.suspendedLinks.has(device.id))
+    )
+      return this.close('unavailable')
     this.device = device
     if (!joining) {
       this.server.options.devices.noteAccount(device.id, account)
@@ -1637,13 +1694,22 @@ class DeviceSession {
       send: (value) => this.send(value),
       log: server.options.log,
     })
-    port.onMessage((data) => {
+    port.onClose(() => void this.close('unavailable'))
+    if (!this.server.options.devices.isProvisional(this.device.id)) this.startAgentMessages()
+  }
+
+  private startAgentMessages(): void {
+    // PortChannel queues broadcasts until a listener is installed. Closing an
+    // uncommitted session discards them without ever exposing owner traffic.
+    if (!this.live || !this.port) return
+    this.port.onMessage((data) => {
+      // Only the pairing coordinator can request or acknowledge mutual access.
+      if ((data as { type?: unknown } | null)?.type === 'two-way') return
       if (this.answered(data)) return
       this.forwards.observe(data)
       this.fromHost(data)
       this.toDevice(data)
     })
-    port.onClose(() => void this.close('unavailable'))
     this.welcomed()
   }
 
@@ -1823,6 +1889,7 @@ class DeviceSession {
     }
     if (connection !== this.connection) return
     const wasForeground = this.foreground
+    this.server.options.twoWay?.disconnected(connection)
     this.connection = null
     this.outbox.detach()
     if (this.state !== 'open') return
@@ -1850,6 +1917,7 @@ class DeviceSession {
       return this.closing ?? Promise.resolve()
     }
     const wasForeground = this.foreground
+    if (this.connection) this.server.options.twoWay?.disconnected(this.connection)
     this.state = 'closing'
     if (wasForeground && !this.foreground) {
       this.server.options.notifications?.()?.deviceChanged()
@@ -1871,6 +1939,7 @@ class DeviceSession {
   end(): void {
     if (this.state === 'closed') return
     const wasForeground = this.foreground
+    if (this.connection) this.server.options.twoWay?.disconnected(this.connection)
     this.state = 'closed'
     this.finishPairing()
     if (wasForeground && !this.foreground) {
@@ -1931,6 +2000,22 @@ class DeviceSession {
     if (!allowed) this.terminal?.close(notAllowed())
   }
 
+  twoWayPeer(): TwoWayPeer | null {
+    const connection = this.connection
+    const { devices } = this.server.options
+    const device = devices.get(this.device.id)
+    if (!connection?.twoWay || !device || !canPairTwoWay(device)) return null
+    return {
+      session: connection,
+      target: { kind: 'device', id: device.id },
+      name: device.pairingName ?? device.name,
+      addedAt: device.addedAt,
+      current: () => this.connected && this.connection === connection && devices.isCurrent(device),
+      send: (value) => this.send(value),
+      committed: () => this.startAgentMessages(),
+    }
+  }
+
   /** Something of the host its owner hears, beside the agent host's events. */
   adminEvent(event: HostAdminEvent): void {
     if (this.live && this.role === 'owner') this.send({ type: 'event', event })
@@ -1976,9 +2061,18 @@ class DeviceSession {
     }
     if (connection !== this.connection || this.state !== 'open') return
     if (message.kind === 'bytes') {
+      if (this.server.options.devices.isProvisional(this.device.id)) return
       if (this.forwards.bytes(message.stream, message.data)) return
       return this.uploads.bytes(message.stream, message.data)
     }
+    const raw = message.value as Record<string, unknown> | null
+    if (raw?.type === 'two-way') {
+      const peer = this.twoWayPeer()
+      if (peer) this.server.options.twoWay?.receive(peer, raw)
+      return
+    }
+    // The return channel only carries consent until the host has been saved.
+    if (this.server.options.devices.isProvisional(this.device.id)) return
     this.fromDevice(message.value)
   }
 
@@ -2020,6 +2114,7 @@ class DeviceSession {
         ...(sponsorsOffered ? [SPONSORS_CHANNEL_FEATURE] : []),
         ...(this.standbys ? [STANDBY_FEATURE] : []),
         ...(this.offersP2p ? [P2P_FEATURE, P2P_DATA_FEATURE] : []),
+        ...(connection.twoWay && canPairTwoWay(this.device) ? [TWO_WAY_FEATURE] : []),
         ...(this.server.options.reverseHosts?.() ? [REVERSE_HOST_FEATURE] : []),
         ...(daemon ? [ACCOUNT_ATTACH_FEATURE] : []),
       ],
@@ -2952,7 +3047,8 @@ class DeviceSession {
   }
 
   private send(value: unknown): void {
-    if (!this.live) return
+    // The welcome is sent directly. Keep the rest of the owner stream private until commit.
+    if (!this.live || this.server.options.devices.isProvisional(this.device.id)) return
     const trace = this.traceFor(value)
     this.outbox.push({ kind: 'json', value }, trace).catch((error: unknown) => {
       if (!this.live) return
