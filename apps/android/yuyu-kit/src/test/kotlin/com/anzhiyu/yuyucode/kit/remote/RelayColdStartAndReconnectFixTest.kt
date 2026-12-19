@@ -3,7 +3,6 @@ package com.anzhiyu.yuyucode.kit.remote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -567,8 +566,7 @@ class RelayColdStartAndReconnectFixTest {
                     maxBackoffMs = 80L,
                 ),
             )
-            // Messages are not replayed: this listens before the channel starts, or it may miss a state.
-            val collector = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+            val collector = launch(Dispatchers.Default) {
                 channelA.messages.collect { if (it is ChannelMessage.State) seenStates.add(it.state) }
             }
             try {

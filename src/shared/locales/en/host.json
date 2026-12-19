@@ -910,6 +910,11 @@
     "unknownTool": "Unknown tool content",
     "toolCall": "Tool call"
   },
+  "codebuddy": {
+    "model": {
+      "syncFailed": "Could not sync the selected model ({{model}}) with {{agent}} before sending ({{error}}). Try sending again."
+    }
+  },
   "antigravity": {
     "model": {
       "invalid": "Invalid model \"{{model}}\" for Google Antigravity: empty or unresolved placeholder model IDs cannot be used.",
@@ -1901,6 +1906,11 @@
   },
   "plugins": {
     "invalid": "This plugin can’t be installed: {{reason}}",
+    "invalidUpdate": "This plugin can’t be installed: {{reason}} Updating the app may help.",
+    "value": "its plugin.json uses “{{value}}” for {{field}}, which this app doesn’t know.",
+    "appVersion": "it needs Yuyu Code {{range}}, and this is {{version}}.",
+    "apiStopped": "Not running: its script needs version {{version}} of the plugin API, which this app no longer has. Its author has to update it.",
+    "apiTooNew": "Not running: its script needs version {{version}} of the plugin API, which this app doesn’t have yet. Update the app.",
     "noManifest": "it has no plugin.json at its top.",
     "notJson": "its plugin.json isn’t a JSON object Kettu can read.",
     "schema": "its plugin.json targets a version of the plugin format Kettu doesn’t read ({{schema}}).",
@@ -1948,6 +1958,7 @@
     "warn": {
       "unknownField": "plugin.json has a field the plugin format doesn’t define, {{field}}. It’s ignored.",
       "extensions": "plugin.json’s extensions isn’t an object. It’s ignored.",
+      "yuyuField": "The com.anzhiyu.yuyucode entry has a field this app doesn’t know, {{field}}. It’s ignored.",
       "kettuField": "The sh.kettu entry has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "event": "The sh.kettu entry names an event this Kettu doesn’t know, {{event}}. It’s ignored.",
       "eventPermission": "The event {{event}} is left out: it needs the permission {{permission}}, which the plugin doesn’t ask for.",

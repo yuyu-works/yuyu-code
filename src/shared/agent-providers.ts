@@ -240,15 +240,23 @@ function upstreamsForModel(
  * When `protocol` did not probe `ok` directly, picks the preferred `ok` upstream protocol that
  * Kettu's local protocol bridge will convert through, carrying that upstream's measured latency.
  * Returns null when `protocol` is already directly `ok` or no other protocol probed `ok`.
+ * yuyu: also when its own address in `endpoints` was not tested: a listing asks each address for
+ * one protocol only, and routing uses the others directly until a test fails.
  */
 export function resolveConvertedProtocolProbe(
   protocol: ProviderProtocol,
   results: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>> | null | undefined,
+  endpoints?: ProviderEndpoints | null,
 ): { upstream: ProviderProtocol; latencyMs: number | null } | null {
   if (!results) return null
-  if (results[protocol]?.status === 'ok') return null
+  const status = results[protocol]?.status
+  if (status === 'ok') return null
+  if (endpoints?.[protocol]?.trim() && (!status || status === 'skipped')) return null
   for (const upstream of PROTOCOL_CONVERSION_PREFERENCE[protocol]) {
     const candidate = results[upstream]
+    // Routing tries a configured but untested address before a lower-priority probe.
+    // No conversion has been verified through that address yet.
+    if (endpoints?.[upstream]?.trim() && (!candidate || candidate.status === 'skipped')) return null
     if (candidate?.status === 'ok') {
       return { upstream, latencyMs: candidate.latencyMs }
     }

@@ -40,6 +40,7 @@ import {
   BetaChannelPill,
   BetaVerificationWell,
 } from '@renderer/features/updates/beta-verification-well'
+import { RestartWaitNote } from '@renderer/features/updates/restart-wait-note'
 import { AboutCrossHostBanner } from '@renderer/features/updates/fleet-update-card'
 import { toast } from '@renderer/components/ui/toast'
 import { refreshWebCache } from '@renderer/web/cache-refresh'
@@ -269,17 +270,19 @@ export function UpdateRow({
       const confirming = status.phase === 'awaiting_confirmation'
       const restarting = status.phase === 'restarting'
       title = t('about.updates.ready', { version: state.version })
-      detail = hostConfirming
-        ? t('about.updates.awaitingHostConfirmation')
-        : restarting
-          ? t('about.updates.restarting')
-          : confirming
-            ? t('about.updates.awaitingConfirmation')
-            : waiting === null
-              ? t('about.updates.readyDetail')
-              : waiting > 0
-                ? t('about.updates.readyWaiting', { count: waiting })
-                : t('about.updates.readyWaitingSoon')
+      detail = hostConfirming ? (
+        t('about.updates.awaitingHostConfirmation')
+      ) : restarting ? (
+        t('about.updates.restarting')
+      ) : confirming ? (
+        t('about.updates.awaitingConfirmation')
+      ) : waiting === null ? (
+        t('about.updates.readyDetail')
+      ) : waiting > 0 ? (
+        <RestartWaitNote>{t('about.updates.readyWaiting', { count: waiting })}</RestartWaitNote>
+      ) : (
+        t('about.updates.readyWaitingSoon')
+      )
       action = (
         <>
           {check}

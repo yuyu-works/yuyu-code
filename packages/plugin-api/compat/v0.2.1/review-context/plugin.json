@@ -1,0 +1,36 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "review-context",
+  "version": "1.0.0",
+  "description": "Follows sessions, adds context to messages, refuses a command and draws tickets.",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "sessions.summary",
+        "sessions.content",
+        "prompt.attach",
+        "requests.check",
+        "network:tickets.example.com"
+      ],
+      "events": [
+        "session.started",
+        "session.beforeSend",
+        "session.permissionRequested",
+        "session.toolFinished",
+        "session.turnEnded",
+        "session.needsUser"
+      ],
+      "mentions": [{ "id": "tickets", "title": "Tickets", "icon": "tag" }],
+      "links": [
+        {
+          "id": "ticket",
+          "patterns": ["https://tickets.example.com/{project}/issues/{id}"],
+          "icon": "tag"
+        }
+      ]
+    }
+  }
+}

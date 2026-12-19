@@ -24,6 +24,11 @@ const SENSITIVE_QUERY_KEYS = new Set([
   'auth',
   'authorization',
   'bearer',
+  'subscription-key',
+  'subscription_key',
+  'sig',
+  'signature',
+  'code',
 ])
 
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
@@ -52,14 +57,92 @@ export function looksLikeSecretValue(value: string): boolean {
   return trimmed.length > 0 && SECRET_VALUE_PATTERNS.some((re) => re.test(trimmed))
 }
 
-const isSensitiveParam = (name: string, value: string): boolean =>
-  SENSITIVE_QUERY_KEYS.has(name.toLowerCase()) || looksLikeSecretValue(value)
+const PUBLIC_PROVIDER_HEADERS = new Set([
+  'content-type',
+  'accept',
+  'user-agent',
+  'anthropic-version',
+  'anthropic-beta',
+  'openai-beta',
+])
 
-/** The URL without its user, password and the parameters that hold keys. */
+/** A public header can contain a credential after a product name or another parameter. */
+export function providerHeaderTokens(value: string): string[] {
+  const tokens = value
+    .split(/[^\w.-]+/)
+    .filter(
+      (part) =>
+        looksLikeSecretValue(part) ||
+        /^(?:gsk_|xai-|hf_|sk-(?:proj|ant|live|test)-)/i.test(part) ||
+        /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(part),
+    )
+  for (const match of value.matchAll(/\b(?:basic|bearer)\s+([^\s,;]+)/gi)) tokens.push(match[1]!)
+  return tokens
+}
+
+/** Provider headers stay on the host unless both the name and the value can be shared. */
+export function isSensitiveProviderHeader(name: string, value: string): boolean {
+  return (
+    !PUBLIC_PROVIDER_HEADERS.has(name.toLowerCase()) ||
+    value.trim() === LEFT_OUT ||
+    looksLikeSecretValue(value) ||
+    providerHeaderTokens(value).length > 0
+  )
+}
+
+const isSensitiveParam = (name: string, value: string): boolean =>
+  SENSITIVE_QUERY_KEYS.has(name.toLowerCase()) ||
+  isSensitiveFieldName(name) ||
+  looksLikeSecretValue(value)
+
+/** Collect both wire and decoded forms: an error can echo just a path or an escaped URL. */
+export function providerUrlSecrets(raw: string, includeUsername = false): string[] {
+  const parsed = URL.parse(raw)
+  if (!parsed) return []
+  const secrets = new Set<string>()
+  if (parsed.username) {
+    secrets.add(parsed.password ? parsed.username + ':' + parsed.password : parsed.username)
+  }
+  for (const part of [parsed.password, includeUsername ? parsed.username : '']) {
+    if (!part) continue
+    secrets.add(part)
+    try {
+      secrets.add(decodeURIComponent(part))
+    } catch {
+      // A literal percent sign is valid in URL userinfo.
+    }
+  }
+  for (const field of [parsed.search, parsed.hash]) {
+    for (const pair of field.slice(1).split('&')) {
+      const separator = pair.indexOf('=')
+      if (separator < 0) continue
+      new URLSearchParams(pair).forEach((value, name) => {
+        if (!value || !isSensitiveParam(name, value)) return
+        secrets.add(value)
+        secrets.add(pair.slice(separator + 1))
+      })
+    }
+  }
+  return [...secrets]
+}
+
+/** The URL without userinfo, the fragment or parameters that hold keys. */
 export function sanitizeUrlSecrets(rawUrl: string): { url: string; stripped: boolean } {
   const parsed = URL.parse(rawUrl)
   if (!parsed) return { url: rawUrl, stripped: false }
-  let stripped = false
+  return stripUrlSecrets(parsed)
+}
+
+/** Imported provider addresses may be malformed. Never share an unparseable address verbatim. */
+export function sanitizeProviderUrl(raw: string): { url: string; stripped: boolean } | null {
+  const parsed = URL.parse(raw)
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return null
+  return stripUrlSecrets(parsed)
+}
+
+function stripUrlSecrets(parsed: URL): { url: string; stripped: boolean } {
+  let stripped = parsed.href.includes('#')
+  if (stripped) parsed.hash = ''
   if (parsed.username || parsed.password) {
     parsed.username = ''
     parsed.password = ''
@@ -90,6 +173,7 @@ export function keepUrlSecrets(incoming: string, local: string | undefined): str
   if (own.protocol === 'https:' && next.protocol !== 'https:') return incoming
   next.username = own.username
   next.password = own.password
+  if (!next.hash && next.origin === own.origin) next.hash = own.hash
   own.searchParams.forEach((value, name) => {
     if (isSensitiveParam(name, value)) next.searchParams.append(name, value)
   })

@@ -1,6 +1,7 @@
+import { AccountPicture } from '@renderer/components/avatar-picture'
 import { Settings01Icon, UserCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { Avatar, AvatarFallback, AvatarImage } from '@renderer/components/ui/avatar'
+import { Avatar, AvatarFallback } from '@renderer/components/ui/avatar'
 import { Masked } from '@renderer/features/settings/controls'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
@@ -12,20 +13,21 @@ export function AccountAvatar({ identity, size }: { identity: Identity; size: 24
   const hidden = useSettingsStore((s) => s.settings.privacy.hideAccount)
   return (
     <Avatar aria-hidden size={size === 24 ? 'sm' : 'default'} className="after:border-0">
-      {identity.avatar && !hidden && <AvatarImage src={identity.avatar} alt="" draggable={false} />}
-      {/* A face or a letter tells who it is, so hiding accounts hides them too. */}
-      <AvatarFallback
-        className={cn(
-          'bg-linear-135 from-(--avatar-from) to-(--avatar-to) font-semibold text-(--on-fill)',
-          size === 24 ? 'text-[11px]' : 'text-control',
-        )}
-      >
-        {identity.initial && !hidden ? (
-          identity.initial
-        ) : (
-          <Glyph icon={UserCircleIcon} size={size === 24 ? 14 : 18} />
-        )}
-      </AvatarFallback>
+      <AccountPicture account={hidden ? null : identity.account}>
+        {/* A face or a letter tells who it is, so hiding accounts hides them too. */}
+        <AvatarFallback
+          className={cn(
+            'bg-linear-135 from-(--avatar-from) to-(--avatar-to) font-semibold text-(--on-fill)',
+            size === 24 ? 'text-[11px]' : 'text-control',
+          )}
+        >
+          {identity.initial && !hidden ? (
+            identity.initial
+          ) : (
+            <Glyph icon={UserCircleIcon} size={size === 24 ? 14 : 18} />
+          )}
+        </AvatarFallback>
+      </AccountPicture>
     </Avatar>
   )
 }

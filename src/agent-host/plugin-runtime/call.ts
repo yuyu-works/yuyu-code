@@ -1,6 +1,6 @@
 // What a plugin's script may call on the agent host, and the one check every call goes through.
 
-import { networkDomain } from '@shared/plugins'
+import { hasPermission, networkDomain } from '@shared/plugins'
 
 /**
  * The permission a call needs: null for none, `network` for any `network:<domain>` permission
@@ -27,11 +27,12 @@ export function missingPermission(
 ): string | null {
   if (permission === null) return null
   if (permission === 'network') {
-    return granted.some((item) => item === 'network.custom' || networkDomain(item) !== null)
+    return hasPermission(granted, 'network.custom') ||
+      granted.some((item) => networkDomain(item) !== null)
       ? null
       : 'network:<domain>'
   }
-  return granted.includes(permission) ? null : permission
+  return hasPermission(granted, permission) ? null : permission
 }
 
 /** The domains the plugin's network permissions name, as written. */

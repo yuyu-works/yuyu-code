@@ -1,7 +1,7 @@
 name: PR Guard
 
-# Checks a pull request's target branch, title and description. It reads them from the API, so a
-# re-run or an overlapping run judges the current ones; no pull request code is checked out.
+# Checks a pull request's target branch, title, description and commits. It reads them from the API,
+# so a re-run or an overlapping run judges the current ones; no pull request code is checked out.
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
@@ -64,8 +64,35 @@ jobs:
               }
             }
 
+            // A commit without a parent is the start of another project's history. GitHub lists at
+            // most 250 commits of a pull request, so more than that may hide one.
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              ...context.repo,
+              pull_number: pr.number,
+              per_page: 100
+            })
+            if (commits.length >= 250 || commits.some((commit) => commit.parents.length === 0)) {
+              errors.push(
+                'This pull request brings in the history of another project. Import an upstream release with `tools/yuyu/sync-upstream.mjs` as it is on `dev`, which adds it as one commit.'
+              )
+            }
+
+            // GitHub credits every author and co-author of a commit as a contributor, and a squash
+            // adds a co-author line for each author other than the one who opened the pull request.
+            const authors = new Set([pr.user?.login, 'github-actions[bot]'])
+            const credited = commits.filter(
+              ({ author, commit }) =>
+                !authors.has(author?.login) || /^co-authored-by:/im.test(commit.message)
+            )
+            if (credited.length > 0) {
+              const list = credited.map(({ sha }) => sha.slice(0, 9)).join(', ')
+              errors.push(
+                `Commits must be by the author of this pull request and carry no Co-authored-by line: ${list}. Run \`git commit --amend --reset-author\` on each.`
+              )
+            }
+
             if (errors.length > 0) {
               for (const msg of errors) core.setFailed(msg)
             } else {
-              core.info('PR target branch, title and linked issue checks passed.')
+              core.info('PR target branch, title, linked issue and commit checks passed.')
             }

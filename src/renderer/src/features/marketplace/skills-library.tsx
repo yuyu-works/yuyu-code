@@ -14,7 +14,7 @@ import {
   Upload04Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { BUILTIN_SKILL_GROUP, type YuyuBuiltinGroup } from '@shared/yuyu-builtin'
+import { BUILTIN_SKILL_GROUP, builtinSkillName, type YuyuBuiltinGroup } from '@shared/yuyu-builtin'
 import {
   displayTitle,
   type AgentOwnSkill,
@@ -210,6 +210,7 @@ const EMPTY_DISABLED_BUILTIN_SKILLS: readonly string[] = []
 const EMPTY_DISABLED_MCP_GROUPS: readonly YuyuBuiltinGroup[] = []
 
 function BuiltinSkillRow({ skill }: { skill: BuiltinSkill }) {
+  const name = builtinSkillName(skill.name)
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const disabled = scope.useSettingsStore(
@@ -228,10 +229,10 @@ function BuiltinSkillRow({ skill }: { skill: BuiltinSkill }) {
   const open = () => openMarketplace({ item: builtinSkillItemKey(skill.name), tab: 'installed' })
   return (
     <div className="k-v2-mgmt-row" data-dim={!enabled ? '' : undefined}>
-      <ItemTile subject={skillSubject(skill.name)} />
+      <ItemTile subject={skillSubject(name)} />
       <button type="button" className="k-v2-mgmt-row__main" onClick={open}>
         <span className="k-v2-mgmt-row__top">
-          <span className="k-v2-mgmt-row__title">{displayTitle(skill.name)}</span>
+          <span className="k-v2-mgmt-row__title">{displayTitle(name)}</span>
           <span className="k-v2-tag" data-tone="accent">
             {t('kettu.builtIn')}
           </span>
@@ -244,7 +245,7 @@ function BuiltinSkillRow({ skill }: { skill: BuiltinSkill }) {
         </span>
         <span className="k-v2-mgmt-row__facts">
           <span>{t('builtin.facts.builtInto')}</span>
-          <code className="k-mkt-mono">{skill.name}</code>
+          <code className="k-mkt-mono">{name}</code>
           {group && <span>{t(`builtin.groups.${group}`)}</span>}
           {!enabled && !disabledByGroup && <span>{t('installed.off')}</span>}
         </span>
@@ -270,7 +271,7 @@ function BuiltinSkillRow({ skill }: { skill: BuiltinSkill }) {
           title={disabledByGroup ? t('skills.disabledByMcpHint') : undefined}
         >
           <SettingSwitch
-            label={t('listing.switch', { name: skill.name })}
+            label={t('listing.switch', { name })}
             checked={enabled}
             disabled={disabledByGroup}
             onChange={(on) => void setBuiltinSkillOn(scope, skill.name, on)}
@@ -280,7 +281,7 @@ function BuiltinSkillRow({ skill }: { skill: BuiltinSkill }) {
           <Button
             size="sm"
             variant="ghost"
-            aria-label={t('mcp.openNamed', { name: skill.name })}
+            aria-label={t('mcp.openNamed', { name })}
             onClick={open}
           >
             <Icon icon={ArrowRight01Icon} size={15} />
@@ -420,9 +421,10 @@ export function SkillsLibrary({
 
   const filteredBuiltIn = useMemo(
     () =>
-      (skillsData?.builtIn ?? []).filter((skill) =>
-        matchesText([skill.name, displayTitle(skill.name), skill.description], query),
-      ),
+      (skillsData?.builtIn ?? []).filter((skill) => {
+        const name = builtinSkillName(skill.name)
+        return matchesText([name, displayTitle(name), skill.description], query)
+      }),
     [skillsData, query],
   )
 

@@ -6,14 +6,16 @@
 //
 //   node tools/yuyu/release-files.mjs pack <part> <version> <new folder> <folder>...
 //   node tools/yuyu/release-files.mjs join <version> <commit> <folder of parts> <new file>
+//   node tools/yuyu/release-files.mjs highlights <version>
 //
 // `pack` copies a part's files, found by name in the folders given, into the new folder with their
 // SHA256SUMS. `join` checks every part and writes one record of the whole build, which names each
-// file's size and SHA-256 and is what release.mjs checks its downloads against. No dependencies, so
-// a job can run it before or without pnpm install.
+// file's size and SHA-256 and is what release.mjs checks its downloads against. `highlights` checks
+// the pictures a version has for its notes, if any. No dependencies, so a job can run it before or
+// without pnpm install.
 
 import { createHash } from 'node:crypto'
-import { createReadStream, readFileSync, realpathSync } from 'node:fs'
+import { createReadStream, existsSync, readFileSync, realpathSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,6 +32,16 @@ export const DAEMON_SUMS = 'yuyu-daemon-sha256sums.txt'
 export const WEB = 'yuyu-web-relay.tar.gz'
 export const WEB_SUMS = 'yuyu-web-sha256sums.txt'
 export const PLUGINS = 'native-plugins-manifest.json'
+/**
+ * The pictures of the notes' highlight, one for each language and theme. No build makes them: a
+ * release that has them finds them in `highlightsFolder`. The app asks for these names first and
+ * takes no larger file, as src/main/release-notes-highlight.ts has it.
+ */
+export const HIGHLIGHTS = ['en', 'zh'].flatMap((lang) =>
+  ['dark', 'light'].map((theme) => `highlight-${lang}-${theme}.png`),
+)
+const HIGHLIGHT_MAX_BYTES = 2 * 1024 * 1024
+const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex')
 /** The workflow's artifact of a part, and of the record `join` writes. @param {string} part */
 export const artifactName = (part) => `release-${part}`
 export const RECORD = 'build.json'
@@ -130,7 +142,8 @@ export const signedFiles = (version) => [...Object.keys(FEEDS(version)), 'instal
 
 /**
  * Everything in the release, which GitHub and the download service hold alike under
- * download/v<version>/, but for SHA256SUMS, which lists all of these.
+ * download/v<version>/, but for the highlight's pictures, which not every release has, and for
+ * SHA256SUMS, which lists all of these and the pictures.
  * @param {Versions} versions
  * @returns {string[]}
  */
@@ -174,6 +187,45 @@ export async function checkNames(folder, names) {
   const extra = found.filter((name) => !names.includes(name))
   if (missing.length > 0) throw new Error(`${folder} has no ${missing.join(', ')}`)
   if (extra.length > 0) throw new Error(`${folder} also has ${extra.join(', ')}`)
+}
+
+/** Where a version's pictures are. @param {string} version @param {string} [root] */
+export const highlightsFolder = (version, root = ROOT) =>
+  path.join(root, 'tools/yuyu/highlights', version)
+
+/**
+ * The pictures a version has: all of them, each as the app takes it, or none without the folder.
+ * @param {string} version
+ * @param {string} [root]
+ */
+export async function highlightsOf(version, root = ROOT) {
+  checkVersion(version)
+  const folder = highlightsFolder(version, root)
+  if (!existsSync(folder)) return []
+  await checkNames(folder, HIGHLIGHTS)
+  for (const name of HIGHLIGHTS) {
+    const picture = await readFile(path.join(folder, name))
+    if (!picture.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+      throw new Error(`${name} of ${version} is not a PNG`)
+    }
+    if (picture.length > HIGHLIGHT_MAX_BYTES) {
+      throw new Error(
+        `${name} of ${version} has ${picture.length} bytes: the app takes up to ${HIGHLIGHT_MAX_BYTES}`,
+      )
+    }
+  }
+  return HIGHLIGHTS
+}
+
+/**
+ * What a release's folder must hold but for SHA256SUMS: all four pictures once it has one.
+ * @param {string} folder
+ * @param {Versions} versions
+ */
+export async function filesOf(folder, versions) {
+  const found = await readdir(folder)
+  const pictures = HIGHLIGHTS.some((name) => found.includes(name)) ? HIGHLIGHTS : []
+  return [...releaseFiles(versions), ...pictures].sort()
 }
 
 /** @param {string} part @param {string} version @param {string} out @param {string[]} folders */
@@ -234,8 +286,15 @@ async function main() {
     const record = await joinParts(version, commit, folder)
     await writeFile(out, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' })
     for (const [name, { sha256 }] of Object.entries(record.files)) console.log(`${sha256}  ${name}`)
+  } else if (command === 'highlights' && args.length === 1) {
+    const [version] = args
+    const { length } = await highlightsOf(version)
+    const folder = path.relative(ROOT, highlightsFolder(version))
+    console.log(`Pictures for the highlight of ${version}: ${length || `none, without ${folder}`}`)
   } else {
-    throw new Error('usage: release-files.mjs pack <part> ... | join <version> ...')
+    throw new Error(
+      'usage: release-files.mjs pack <part> ... | join <version> ... | highlights <version>',
+    )
   }
 }
 

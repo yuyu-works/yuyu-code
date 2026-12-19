@@ -3,6 +3,7 @@
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
+import { cleanBotLabel } from './bot-prompts'
 import type { BotDelivery } from './bot-delivery'
 import type { MediaFile, MediaGrant } from './media'
 import {
@@ -2080,6 +2081,10 @@ export function resolveBotWorkPermissionDisplay(params: {
       ? { mode: 'inline', respondSessionId: workSessionId }
       : { mode: 'bot_handling' }
   }
+  // Once the routine run ends, the session owns any follow-up requests.
+  if (workRequest.source.kind === 'routine' && BOT_TERMINAL_STATUSES.has(workRequest.status)) {
+    return { mode: 'inline', respondSessionId: workSessionId }
+  }
   if (isBotRequestAwaitingApproval(workRequest)) {
     const escalatedSessionId = workRequest.escalatedSessionId ?? null
     const crossHostEscalation =
@@ -2199,17 +2204,25 @@ export interface BotSessionRef {
   visibility?: BotWorkVisibility
 }
 
+export { botRoutineTitle, splitBotRoutinePrompt } from './bot-prompts'
+
 /**
  * A Bot's session as it reads outside the Bot's own page, "Dev · title"; `name` is the Bot's
  * current name when known, since the one the session keeps is from when it started.
  */
 export function botSessionTitle(
-  bot: Pick<BotSessionRef, 'botName'> | null | undefined,
+  bot: Pick<BotSessionRef, 'botName' | 'sourceKind'> | null | undefined,
   title: string,
   name?: string,
 ): string {
-  const label = name || bot?.botName
+  const routine = bot?.sourceKind === 'routine'
+  const label = routine ? cleanBotLabel(name || bot.botName || '') : name || bot?.botName
   if (!bot || !label) return title
+  if (routine && bot.botName) {
+    const original = cleanBotLabel(bot.botName)
+    const cleaned = cleanBotLabel(title)
+    if (cleaned.startsWith(original + ' · ')) return label + cleaned.slice(original.length)
+  }
   return title ? `${label} · ${title}` : label
 }
 

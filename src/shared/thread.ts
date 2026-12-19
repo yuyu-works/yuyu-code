@@ -1,6 +1,7 @@
 // Kettu's own session and thread model, shared by the agent host and the renderer.
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
+import { stripLegacyBotContext } from './bot-prompts'
 import { isAgentId, type AgentId } from './agents'
 import type { PublishThemeCheckSummary } from './market-inspect'
 import { AGENT_INBOX_LIMITS, isAgentInboxKind, type AgentInboxKind } from './agent-inbox'
@@ -5351,26 +5352,7 @@ export function coalescePatches(patches: readonly Patch[]): Patch[] {
 
 const ARTIFACT_ACTIONS = new Set<string>(['create', 'update', 'restore', 'delete'])
 
-const LEGACY_BOT_CONTEXT_BLOCK_RE =
-  /^\s*<kettu-bot-context>[\s\S]*?<\/kettu-bot-context>(?:(?:[ \t]*\r?\n)+|[ \t]+)?/
-
-/**
- * Strips one or more leading legacy `<kettu-bot-context>...</kettu-bot-context>` system preambles
- * (with optional leading whitespace and trailing blank lines) that earlier builds prepended
- * directly into a Bot main conversation's user message text, without altering body text or inline
- * mentions.
- */
-export function stripLegacyBotContext(text: string): string {
-  if (!text.includes('<kettu-bot-context>')) return text
-  let rest = text
-  for (;;) {
-    const next = rest.replace(LEGACY_BOT_CONTEXT_BLOCK_RE, '')
-    if (next === rest) break
-    rest = next
-  }
-  if (rest !== text && rest.trim() === '') return ''
-  return rest
-}
+export { stripLegacyBotContext }
 
 /**
  * Returns user content with leading legacy `<kettu-bot-context>` preambles removed from text parts

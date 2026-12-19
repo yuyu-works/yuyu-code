@@ -169,6 +169,7 @@ export class HostedAccount {
     failure: null,
   }
   private signingIn = false
+  private checkSequence = 0
   private readonly listeners = new Set<(status: AccountStatus) => void>()
 
   constructor(private readonly options: HostedAccountOptions) {
@@ -252,15 +253,17 @@ export class HostedAccount {
 
   /** Reads the account again; a sign-in the service ended comes back signed out, saying why. */
   async check(): Promise<AccountStatus> {
+    const check = ++this.checkSequence
     let refused: string | null = null
     for (let tries = 0; tries < 2; tries++) {
       const token = await this.ensureAccessToken(refused)
       if (!token || !this.stored) return this.status()
       try {
         const me = await this.api.me(token)
-        if (this.stored) await this.updateProfile(me)
+        if (this.stored) await this.updateProfile(me, check)
         return this.status()
       } catch (error) {
+        if (check !== this.checkSequence) return this.status()
         // An access token the service no longer takes, as once the client was signed out from the
         // account page: a refresh then says why, or gets a new one.
         if (error instanceof AccountServiceError && error.status === 401 && tries === 0) {
@@ -441,10 +444,16 @@ export class HostedAccount {
   }
 
   /** Persists fresh `/api/v1/me` profile fields while preserving any refresh token rotated by another tab. */
-  private async updateProfile(me: Me): Promise<void> {
+  private async updateProfile(me: Me, check: number): Promise<void> {
     await this.env.lock(async () => {
       const kept = await this.read()
-      if (!kept || !this.stored || kept.profile.id !== me.account.id) return
+      if (
+        check !== this.checkSequence ||
+        !kept ||
+        !this.stored ||
+        kept.profile.id !== me.account.id
+      )
+        return
       await this.keep(kept.refreshToken, me, kept.relayGroups)
     })
   }

@@ -4,6 +4,7 @@ import {
   allTaskStepSessionIds,
   buildWorkflowStepRows,
   collectStepRoundSessions,
+  taskFrom,
 } from './workflow-step-rows'
 
 function makeStep(overrides: Partial<TaskStepSummary> = {}): TaskStepSummary {
@@ -116,4 +117,11 @@ describe('workflow step round session preservation (#4923)', () => {
     expect(reused).toHaveLength(1)
     expect(reused[0]).toMatchObject({ roundId: 'r2', n: 2, sessionId: 'sess-shared' })
   })
+})
+
+it('skips archived tasks when linking a conversation to its latest task', () => {
+  const first = { ...makeTask([]), from: { sessionId: 'chat' } }
+  const last = { ...first, id: 'latest', createdAt: 1000, archivedAt: 1100 }
+  expect(taskFrom({ first, last }, 'chat')).toBe(first)
+  expect(taskFrom({ last }, 'chat')).toBeUndefined()
 })

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "chat-bridge",
+  "version": "1.0.0",
+  "description": "Connects Bots to a chat service and takes notices there.",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "category": "bots",
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["bots.bridge", "requests.answer", "network:*.chat.example.com"],
+      "channels": [{ "id": "ops", "title": "Operations room" }],
+      "botChannels": [
+        {
+          "id": "chat",
+          "title": { "en": "Example chat", "zh-CN": "示例聊天" },
+          "shortLabel": "EX",
+          "howToAsk": "@{{handle}} hello",
+          "capabilities": {
+            "direct": true,
+            "group": true,
+            "pairing": true,
+            "replyModes": ["review_first", "auto", "kettu_only"]
+          },
+          "connection": {
+            "noun": "bot",
+            "help": "Make a bot in the service's settings.",
+            "ownerIdentity": "platform",
+            "fields": [{ "key": "token", "type": "secret", "title": "Token", "required": true }]
+          }
+        }
+      ]
+    }
+  }
+}

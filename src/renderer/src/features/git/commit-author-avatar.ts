@@ -1,7 +1,8 @@
 // Pure author avatar URL resolution, initials extraction, semantic palette selection,
 // and deduplicated, bounded client-side avatar loading for the Git branch graph.
 
-import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import { useCallback } from 'react'
+import { authors, loadAuthorImage, useAvatar, type Picture } from '@renderer/lib/use-avatar'
 import { sha256 } from '@noble/hashes/sha2.js'
 
 export type CommitAuthorAvatarKind = 'github-id' | 'github-username' | 'gravatar' | 'none'
@@ -55,10 +56,6 @@ const LEADING_NON_ALNUM_RE = /^[^\p{L}\p{N}]+/u
 const BOT_SUFFIX_RE = /\[bot\]$/i
 
 const MAX_RESOLVED_CACHE = 500
-const MAX_IMAGE_CACHE = 400
-const MAX_CONCURRENT_LOADS = 6
-const FAILURE_RETRY_MS = 60_000
-
 const textEncoder = new TextEncoder()
 const resolvedSourceCache = new Map<string, CommitAuthorAvatarSource>()
 
@@ -201,139 +198,8 @@ export function pickAuthorPalette(
   return AUTHOR_PALETTES[fnv1a32(key) % AUTHOR_PALETTES.length]!
 }
 
-type AvatarEntry = { status: 'loaded'; dataUrl: string } | { status: 'failed'; at: number }
-
-const imageCache = new Map<string, AvatarEntry>()
-const listenersByUrl = new Map<string, Set<() => void>>()
-const inFlightUrls = new Set<string>()
-const pendingQueue: string[] = []
-const queuedUrls = new Set<string>()
-let activeLoads = 0
-
-function notifyUrl(url: string): void {
-  const listeners = listenersByUrl.get(url)
-  if (!listeners) return
-  for (const listener of [...listeners]) listener()
-}
-
-function setImageEntry(url: string, entry: AvatarEntry): void {
-  imageCache.delete(url)
-  imageCache.set(url, entry)
-  while (imageCache.size > MAX_IMAGE_CACHE) {
-    const oldest = imageCache.keys().next().value
-    if (oldest === undefined) break
-    imageCache.delete(oldest)
-  }
-  notifyUrl(url)
-}
-
-function readAvatarBridge(): ((url: string) => Promise<string | null>) | null {
-  if (typeof window === 'undefined') return null
-  const load = (
-    window as { kettu?: { avatars?: { load?: (url: string) => Promise<string | null> } } }
-  ).kettu?.avatars?.load
-  return typeof load === 'function' ? load : null
-}
-
-function pumpLoadQueue(): void {
-  while (activeLoads < MAX_CONCURRENT_LOADS && pendingQueue.length > 0) {
-    const url = pendingQueue.shift()!
-    queuedUrls.delete(url)
-    const load = readAvatarBridge()
-    if (!load) {
-      setImageEntry(url, { status: 'failed', at: Date.now() })
-      continue
-    }
-    inFlightUrls.add(url)
-    activeLoads++
-    void load(url)
-      .then(
-        (dataUrl) => {
-          if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
-            setImageEntry(url, { status: 'loaded', dataUrl })
-          } else {
-            setImageEntry(url, { status: 'failed', at: Date.now() })
-          }
-        },
-        () => {
-          setImageEntry(url, { status: 'failed', at: Date.now() })
-        },
-      )
-      .finally(() => {
-        inFlightUrls.delete(url)
-        activeLoads--
-        pumpLoadQueue()
-      })
-  }
-}
-
-function requestAvatarLoad(url: string): void {
-  if (inFlightUrls.has(url) || queuedUrls.has(url)) return
-  const existing = imageCache.get(url)
-  if (existing?.status === 'loaded') return
-  if (existing?.status === 'failed' && Date.now() - existing.at < FAILURE_RETRY_MS) return
-  if (!readAvatarBridge()) return
-  queuedUrls.add(url)
-  pendingQueue.push(url)
-  pumpLoadQueue()
-}
-
-function subscribeUrl(url: string | null, listener: () => void): () => void {
-  if (!url) return () => {}
-  let set = listenersByUrl.get(url)
-  if (!set) {
-    set = new Set()
-    listenersByUrl.set(url, set)
-  }
-  set.add(listener)
-  return () => {
-    const current = listenersByUrl.get(url)
-    if (!current) return
-    current.delete(listener)
-    if (current.size === 0) listenersByUrl.delete(url)
-  }
-}
-
-function snapshotUrl(url: string | null): string | null {
-  if (!url) return null
-  const entry = imageCache.get(url)
-  return entry?.status === 'loaded' ? entry.dataUrl : null
-}
-
-/** Marks a loaded avatar URL as failed (for example after an img onError event). */
-export function markCommitAuthorAvatarFailed(url: string | null): void {
-  if (!url) return
-  setImageEntry(url, { status: 'failed', at: Date.now() })
-}
-
-const getServerAvatarSnapshot = (): null => null
-
-/**
- * Subscribes to the cached data: URL for a commit author email and kicks off a single
- * deduplicated main-process fetch via window.kettu.avatars.load when needed.
- */
-export function useCommitAuthorAvatar(email: string | null | undefined): {
-  url: string | null
-  imageSrc: string | null
-} {
+export function useCommitAuthorAvatar(email: string | null | undefined): Picture {
   const { url } = resolveCommitAuthorAvatar(email)
-  const subscribe = useCallback((listener: () => void) => subscribeUrl(url, listener), [url])
-  const getSnapshot = useCallback(() => snapshotUrl(url), [url])
-  const imageSrc = useSyncExternalStore(subscribe, getSnapshot, getServerAvatarSnapshot)
-
-  useEffect(() => {
-    if (url) requestAvatarLoad(url)
-  }, [url])
-
-  return { url, imageSrc }
-}
-
-/** Clears all client-side commit author avatar caches (intended for tests). */
-export function clearCommitAuthorAvatarCache(): void {
-  resolvedSourceCache.clear()
-  imageCache.clear()
-  inFlightUrls.clear()
-  pendingQueue.length = 0
-  queuedUrls.clear()
-  activeLoads = 0
+  const load = useCallback(async () => (url ? loadAuthorImage(url) : null), [url])
+  return useAvatar(authors, url, load)
 }

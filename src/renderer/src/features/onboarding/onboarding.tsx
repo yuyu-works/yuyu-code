@@ -1,6 +1,7 @@
 // The first run on a fresh install: Welcome, the choice between a Kettu account and self-hosted,
 // signing in for the account, and the agents found on this computer. Loaded only while it shows.
 
+import { AccountPicture } from '@renderer/components/avatar-picture'
 import './onboarding.css'
 import { useState, type ReactNode } from 'react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
@@ -422,13 +423,11 @@ function SignIn({
         <p className="kob-lead">{t('signIn.doneLead')}</p>
         <div className="kob-panel kob-account">
           <div className="kob-account__top">
-            {account.avatar ? (
-              <img className="kob-avatar" src={account.avatar} alt="" />
-            ) : (
-              <span className="kob-avatar" aria-hidden>
+            <span className="kob-avatar" aria-hidden>
+              <AccountPicture account={account}>
                 {(account.name ?? account.email).slice(0, 1).toUpperCase()}
-              </span>
-            )}
+              </AccountPicture>
+            </span>
             <span className="kob-account__who">
               <b>
                 {account.name ?? account.email}

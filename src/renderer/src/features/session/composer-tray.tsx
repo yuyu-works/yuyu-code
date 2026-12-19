@@ -22,10 +22,11 @@ import { StashTraySection } from './composer/prompt-stash-tray'
 import { InterSessionQueueStack } from './inter-session-queue'
 import { QueueStack } from './queue-stack'
 import { SessionLiveDock } from './session-live-dock'
+import { ShortageBar } from './shortage-bar' // yuyu: ours
 import { SshForwardsBar } from './ssh-forwards-bar'
 import { TrayStateContext } from './tray-state-context'
 
-type TrayKind = 'state' | 'live' | 'ssh-forwards' | 'inter-session' | 'stash' | 'queue'
+type TrayKind = 'state' | 'shortage' | 'live' | 'ssh-forwards' | 'inter-session' | 'stash' | 'queue'
 
 export interface ComposerTrayStashProps {
   items: readonly StashedPrompt[]
@@ -112,6 +113,11 @@ export function ComposerTray(props: TrayProps) {
   const onLiveOpen = useCallback((next: boolean) => (next ? show('live') : close()), [show, close])
   const onSshForwardsOpen = useCallback(
     (next: boolean) => (next ? show('ssh-forwards') : close()),
+    [show, close],
+  )
+  // yuyu: the notice that memory or disk space runs short
+  const onShortageOpen = useCallback(
+    (next: boolean) => (next ? show('shortage') : close()),
     [show, close],
   )
   const onInterSessionOpen = useCallback(
@@ -249,6 +255,13 @@ export function ComposerTray(props: TrayProps) {
     >
       <div ref={stack} className="ks-tray__stack">
         {state && <TrayStateContext value={stateTray}>{state}</TrayStateContext>}
+        {!props.alone && (
+          <ShortageBar
+            hostId={props.hostId}
+            open={open === 'shortage'}
+            onOpenChange={onShortageOpen}
+          />
+        )}
         {forwardsSessionId && (
           <SshForwardsBar
             sessionId={forwardsSessionId}

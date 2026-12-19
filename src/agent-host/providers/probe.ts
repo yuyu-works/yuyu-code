@@ -11,6 +11,7 @@ import {
   splitGeminiEndpoint,
   type ModelReasoningLevel,
   type ProviderAuthKind,
+  type ProviderBalanceSpec,
   type ProviderDiscoveredModel,
   type ProviderEndpoints,
   type ProviderErrorKind,
@@ -20,11 +21,11 @@ import {
   type ProviderTestOutcome,
   type ProviderTestResult,
 } from '@shared/providers'
-import { createRedactor } from '@shared/log/redact'
 import { isDeepSeekThinkingModel, knownContextWindow } from '@shared/yuyu/model-contexts'
 import { isChatModelId, orderByPopularity } from '@shared/yuyu/model-order'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
+import { providerErrorRedactor } from './headers'
 
 const PROBE_TIMEOUT_MS = 15_000
 /** A request without its content is refused at once; a remote route that has not by then is stuck. */
@@ -146,11 +147,8 @@ function hasHeader(headers: Record<string, string>, target: string): boolean {
   return Object.keys(headers).some((key) => key.toLowerCase() === lower)
 }
 
-function sanitizeErrorText(text: string, apiKey: string | null): string {
-  const redact = createRedactor({
-    secrets: () => (apiKey ? [apiKey] : []),
-  })
-  return redact(text).slice(0, 500)
+function sanitizeErrorText(text: string, options: ProbeProviderOptions): string {
+  return providerErrorRedactor(options.apiKey, options)(text).slice(0, 500)
 }
 
 function parsePositiveInt(value: unknown): number | null {
@@ -158,14 +156,15 @@ function parsePositiveInt(value: unknown): number | null {
   return null
 }
 
-function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] {
-  let list: unknown[] = []
+function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] | null {
+  let list: unknown[] | null = null
   if (Array.isArray(body)) {
     list = body
   } else if (isRecord(body)) {
     if (Array.isArray(body.data)) list = body.data
     else if (Array.isArray(body.models)) list = body.models
   }
+  if (!list) return null
   const seen = new Set<string>()
   const out: ProviderDiscoveredModel[] = []
   for (const item of list) {
@@ -419,6 +418,8 @@ function pickProbeTarget(
 export interface ProbeProviderOptions {
   baseUrl?: string
   endpoints?: ProviderEndpoints
+  /** Used only to redact credentials echoed in errors. */
+  balanceSpec?: ProviderBalanceSpec | null
   authKind: ProviderAuthKind
   headers?: Record<string, string>
   apiKey: string | null
@@ -493,7 +494,7 @@ async function runMinimalProbe(
         latencyMs,
         models: [],
         httpStatus: response.status,
-        message: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options.apiKey),
+        message: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options),
       }
     }
     if (
@@ -531,7 +532,7 @@ async function runMinimalProbe(
       latencyMs,
       models: [],
       httpStatus: response.status,
-      message: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options.apiKey),
+      message: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options),
     }
   } catch (error) {
     const net = classifyNetworkFailure(error, isLocal)
@@ -542,7 +543,7 @@ async function runMinimalProbe(
       latencyMs: Date.now() - started,
       models: [],
       httpStatus: null,
-      message: isLocal ? net.message : sanitizeErrorText(net.message, options.apiKey),
+      message: isLocal ? net.message : sanitizeErrorText(net.message, options),
     }
   }
 }
@@ -640,7 +641,7 @@ async function requestInferenceRoute(
           url: baseUrl,
           latencyMs,
           httpStatus: response.status,
-          error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options.apiKey),
+          error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options),
           errorKind: classified.errorKind,
         },
       }
@@ -668,7 +669,7 @@ async function requestInferenceRoute(
             url: baseUrl,
             latencyMs,
             httpStatus: response.status,
-            error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options.apiKey),
+            error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options),
             errorKind: 'auth_invalid',
           },
         }
@@ -682,13 +683,13 @@ async function requestInferenceRoute(
             url: baseUrl,
             latencyMs,
             httpStatus: response.status,
-            error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options.apiKey),
+            error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options),
             errorKind: 'insufficient_balance',
           },
         }
       }
       if (!response.ok && looksUnsupportedBody(bodyText)) {
-        const error = sanitizeErrorText(bodyText, options.apiKey)
+        const error = sanitizeErrorText(bodyText, options)
         return {
           models: [],
           result: {
@@ -722,7 +723,7 @@ async function requestInferenceRoute(
         url: baseUrl,
         latencyMs,
         httpStatus: response.status,
-        error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options.apiKey),
+        error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options),
         errorKind: classified.errorKind,
       },
     }
@@ -737,7 +738,7 @@ async function requestInferenceRoute(
         url: baseUrl,
         latencyMs: Date.now() - started,
         httpStatus: null,
-        error: isLocal ? net.message : sanitizeErrorText(net.message, options.apiKey),
+        error: isLocal ? net.message : sanitizeErrorText(net.message, options),
         errorKind: net.errorKind,
       },
     }
@@ -793,7 +794,7 @@ async function requestModelsRoute(
           url: baseUrl,
           latencyMs,
           httpStatus: response.status,
-          error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options.apiKey),
+          error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options),
           errorKind: classified.errorKind,
         },
       }
@@ -825,7 +826,7 @@ async function requestModelsRoute(
           url: baseUrl,
           latencyMs,
           httpStatus: response.status,
-          error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options.apiKey),
+          error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options),
           errorKind: classified.errorKind,
         },
       }
@@ -863,8 +864,23 @@ async function requestModelsRoute(
         },
       }
     }
+    const models = extractDiscoveredModels(parsed)
+    if (models === null) {
+      return {
+        models: [],
+        result: {
+          protocol,
+          status: 'error',
+          url: baseUrl,
+          latencyMs,
+          httpStatus: response.status,
+          error: 'Model listing endpoint returned an unrecognized response.',
+          errorKind: 'error',
+        },
+      }
+    }
     return {
-      models: extractDiscoveredModels(parsed),
+      models,
       result: {
         protocol,
         status: 'ok',
@@ -884,7 +900,7 @@ async function requestModelsRoute(
         url: baseUrl,
         latencyMs: Date.now() - started,
         httpStatus: null,
-        error: isLocal ? net.message : sanitizeErrorText(net.message, options.apiKey),
+        error: isLocal ? net.message : sanitizeErrorText(net.message, options),
         errorKind: net.errorKind,
       },
     }

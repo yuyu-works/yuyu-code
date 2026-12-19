@@ -901,6 +901,11 @@
     "unknownTool": "未知工具内容",
     "toolCall": "工具调用"
   },
+  "codebuddy": {
+    "model": {
+      "syncFailed": "发送前未能将所选模型（{{model}}）同步到 {{agent}}（{{error}}）。请重试发送。"
+    }
+  },
   "antigravity": {
     "model": {
       "invalid": "Google Antigravity 模型参数无效（\"{{model}}\"）：不允许传入空字符串或未解析的占位模型 ID。",
@@ -1888,6 +1893,11 @@
   },
   "plugins": {
     "invalid": "这个插件装不了：{{reason}}",
+    "invalidUpdate": "这个插件装不了：{{reason}}更新应用后再试。",
+    "value": "它的 plugin.json 里 {{field}} 用了“{{value}}”，这个应用不认识。",
+    "appVersion": "它需要鱼鱼 Code {{range}}，现在是 {{version}}。",
+    "apiStopped": "没在运行：它的脚本要插件 API 的第 {{version}} 版，这个应用已经不带了，要等作者更新。",
+    "apiTooNew": "没在运行：它的脚本要插件 API 的第 {{version}} 版，这个应用还没有，更新应用后就能用。",
     "noManifest": "它的顶层没有 plugin.json。",
     "notJson": "它的 plugin.json 不是 Kettu 能读的 JSON 对象。",
     "schema": "它的 plugin.json 用的插件格式版本 Kettu 读不了（{{schema}}）。",
@@ -1935,6 +1945,7 @@
     "warn": {
       "unknownField": "plugin.json 里有插件格式没有定义的字段 {{field}}，已忽略。",
       "extensions": "plugin.json 的 extensions 不是对象，已忽略。",
+      "yuyuField": "com.anzhiyu.yuyucode 这一项里有这个应用不认识的字段 {{field}}，已忽略。",
       "kettuField": "sh.kettu 这一项里有这个 Kettu 不认识的字段 {{field}}，已忽略。",
       "event": "sh.kettu 这一项里有这个 Kettu 不认识的事件 {{event}}，已忽略。",
       "eventPermission": "没有带上事件 {{event}}：它需要权限 {{permission}}，而插件没有申请。",

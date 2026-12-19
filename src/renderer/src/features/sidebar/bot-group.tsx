@@ -38,6 +38,7 @@ import {
   botRequestChatSession,
   isBotDefaultChat,
   isBotPrivate,
+  isBotRequestAwaitingApproval,
   type BotChannelView,
   type BotChat,
   type BotRequest,
@@ -615,6 +616,15 @@ const BotRow = memo(function BotRow({
     }
     return status
   }, [headerRunning.hasUnshownRunning, headerRunning.suppressRunningIndicator, status])
+  // The hover tools cover the status mark, so the row's tooltip names the mark that needs a reason.
+  const statusNote = useMemo(() => {
+    const shown = !away && status.waiting > 0 ? status : headerIndicatorStatus
+    if (shown.waiting > 0) return t('sidebar:indicator.waiting', { count: shown.waiting })
+    if (shown.failed) return t('sidebar:indicator.error')
+    if (shown.running) return null
+    if (shown.interrupted) return t('sidebar:indicator.interrupted')
+    return null
+  }, [away, status, headerIndicatorStatus, t])
   // 展开子对话时选中高亮落在当前打开的子对话上，与项目会话行一致。
   const chatSelected = viewing && visibleChats.some((chat) => chat.id === activeChatId)
   const avatarSize = DENSITY_AVATAR_SIZE[density]
@@ -638,7 +648,7 @@ const BotRow = memo(function BotRow({
       type="button"
       data-sidebar-row=""
       tabIndex={-1}
-      title={bot.name}
+      title={statusNote ? `${bot.name} · ${statusNote}` : bot.name}
       aria-current={current && !chatSelected ? 'page' : undefined}
       onClick={(event) => {
         // 拖拽结束在行上时会触发一次带 defaultPrevented 的点击，交由 SortableList 判定。
@@ -667,6 +677,7 @@ const BotRow = memo(function BotRow({
           botId={bot.id}
           size={avatarSize}
           status={liveState.effectiveStatus}
+          unread={status.unread}
           surface="sidebar"
           className={cn(
             'kettu-bot-card__avatar',
@@ -1100,11 +1111,11 @@ function BotSubChats({
     const working = new Set<string>()
     for (const reply of bot.channelReplies ?? []) waiting.add(reply.chatId)
     for (const req of requests) {
-      if (req.archivedAt !== null) continue
+      if (req.archivedAt !== null || req.supersededBy) continue
       const sid = botRequestChatSession(bot, req)
       const matched = openChats.find((c) => c.sessionId !== null && c.sessionId === sid)
       if (!matched) continue
-      if (req.status === 'waiting_user') waiting.add(matched.id)
+      if (isBotRequestAwaitingApproval(req)) waiting.add(matched.id)
       else if (BOT_WORKING_STATUSES.has(req.status)) working.add(matched.id)
     }
     return { waiting, working }

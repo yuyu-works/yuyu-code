@@ -112,6 +112,7 @@ function makeAgent(id: 'claude-code' | 'codex' | 'pi', name: string): AgentStatu
 function createHarness(
   options: {
     directAccess?: boolean
+    fullAccess?: boolean
     isBotWork?: boolean
     plugins?: InstalledYuyuPlugin[]
     skills?: MarketSkill[]
@@ -334,6 +335,7 @@ function createHarness(
     agents: () =>
       options.agents ?? [makeAgent('claude-code', 'Claude Code'), makeAgent('codex', 'Codex')],
     directAccess: () => options.directAccess ?? true,
+    fullAccess: () => options.fullAccess ?? false,
     isBotWork: () => options.isBotWork ?? false,
     recorded: (_sid, ask, outcome, restore) => {
       recorded.push({ ask, outcome, restore })
@@ -522,8 +524,40 @@ describe('ExtensionTools: search_marketplace & list_extensions', () => {
     })
     expect(JSON.stringify(res)).not.toContain('secret-value')
     expect(sc.skills).toHaveLength(2)
+    expect(sc.skills[1]).toMatchObject({ id: 'yuyu-marketplace', name: 'yuyu-marketplace' })
+    expect(JSON.stringify(res)).not.toContain('kettu-marketplace')
     expect(sc.themes).toHaveLength(1)
   })
+
+  it.each(['yuyu-sessions', 'kettu-sessions'])(
+    'switches %s and undoes by stored id',
+    async (id) => {
+      const h = createHarness({
+        builtinSkills: [
+          {
+            name: 'kettu-sessions',
+            description: 'Sessions',
+            enabled: true,
+            skillMd: '',
+            files: [],
+          },
+        ],
+        disabledBuiltin: ['kettu-browser'],
+      })
+      const res = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+        changes: [{ kind: 'skill', id, enabled: false }],
+      })
+      expect(res.isError).toBeUndefined()
+      expect(JSON.stringify(res)).not.toContain('kettu-sessions')
+      expect(h.recorded[0]!.ask.items[0]).toMatchObject({
+        id: 'kettu-sessions',
+        title: 'yuyu-sessions',
+      })
+      expect(h.getDisabledBuiltin()).toEqual(['kettu-browser', 'kettu-sessions'])
+      await h.tools.undo(h.recorded[0]!.restore)
+      expect(h.getDisabledBuiltin()).toEqual(['kettu-browser'])
+    },
+  )
 })
 
 describe('ExtensionTools: install_extension security matrix', () => {
@@ -1479,4 +1513,19 @@ describe('ExtensionTools: switch_extension & Undo staleness', () => {
       })
     }
   })
+
+  it.each([false, true])(
+    'checks Bot work before a Full access install (bot work: %s)',
+    async (isBotWork) => {
+      const h = createHarness({ directAccess: false, fullAccess: true, isBotWork })
+      const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+        kind: 'skill',
+        source: 'https://github.com/acme/skills/tree/main/my-skill',
+      })
+      expect(res.isError).toBe(isBotWork ? true : undefined)
+      expect(h.asked).toHaveLength(0)
+      expect(h.recorded).toHaveLength(isBotWork ? 0 : 1)
+      expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(!isBotWork)
+    },
+  )
 })

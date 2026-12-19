@@ -42,9 +42,9 @@ jobs:
             echo "::error::A release is built from main, not $GITHUB_REF"
             exit 1
           fi
-          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$ ]] ||
             [ "$VERSION" = 0.0.0 ]; then
-            echo "::error::Version $VERSION is not X.Y.Z"
+            echo "::error::Version $VERSION is not X.Y.Z with a minor and patch below 100"
             exit 1
           fi
           # 2 means no such tag; anything else is a tag already there or a failed lookup.
@@ -53,21 +53,6 @@ jobs:
             "refs/tags/v$VERSION" > /dev/null || status=$?
           if [ "$status" != 2 ]; then
             echo "::error::v$VERSION is already tagged, or the tags could not be read"
-            exit 1
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      # The Android app has its version in its own build file. Signing is the first to read it from
-      # the app, after everything else was built.
-      - name: Check the Android app's version
-        run: |
-          file=apps/android/app/build.gradle.kts
-          IFS=. read -r major minor patch <<< "$VERSION"
-          code=$((major * 10000 + minor * 100 + patch))
-          if ! grep -qxE " *versionName = \"${VERSION//./\\.}\"" "$file" ||
-            ! grep -qxE " *versionCode = $code" "$file"; then
-            echo "::error file=$file::Set versionName to $VERSION and versionCode to $code"
             exit 1
           fi
 
@@ -373,10 +358,19 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node tools/yuyu/check-leaks.mjs
+      - run: node tools/yuyu/check-bridge-version.mjs
       - run: pnpm typecheck
         env:
           NODE_OPTIONS: --max-old-space-size=8192
       - run: pnpm test
+
+  # Installs the published release before this version on macOS, Windows and Linux, gives it
+  # sessions, projects and settings, puts this build over it and checks they are all still there.
+  # A failure fails the run, which Sign release refuses.
+  update:
+    name: Update check
+    needs: desktop
+    uses: ./.github/workflows/update-check.yml
 
   # Passes only when every part is there, whole, and no more. Its record names each file's SHA-256,
   # which release.mjs checks its own downloads against.

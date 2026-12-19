@@ -11,6 +11,9 @@ import { ProviderLibrary } from '../../agent-host/providers/library'
 import { RoutinesManager, type RoutinesDeps } from '../../agent-host/routines/manager'
 import { routinesFile } from '../../agent-host/storage'
 import { AgentHostSyncBridge, type AgentHostSyncBridgeDeps } from '../../agent-host/sync-bridge'
+import { MarketKeys, marketKeysFile } from '../market-keys'
+import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
+import { createLogger } from '../log'
 import type { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import type { ConfigSyncManager } from './manager'
@@ -28,6 +31,7 @@ export interface TestHost {
   sync: ConfigSyncManager
   adapter: DesktopLocalSyncAdapter
   readonly memory: MemoryService
+  keys: MarketKeys
   projects: TestProject[]
   bots: HostSyncBotPersonaSnapshot[]
   routines: () => RoutinesManager
@@ -86,11 +90,20 @@ export async function host(
   const loadProviders = async (): Promise<ProviderLibrary> => {
     const providers = new ProviderLibrary({
       userDataPath: root,
-      saveSecretKey: async () => {},
+      saveSecretKey: (id, key) => keys.setProviderKey(id, key),
     } as ConstructorParameters<typeof ProviderLibrary>[0])
     await providers.load()
+    providers.setSecretKeys(keys.contentsForHost().providerKeys ?? {})
     return providers
   }
+  const keys = await MarketKeys.load({
+    file: marketKeysFile(root),
+    cipher: NO_SYSTEM_ENCRYPTION,
+    plainTextAllowed: true,
+    servers: () => computer.settings.get().marketplace.mcp,
+    changed: ({ providerKeys }) => providers.setSecretKeys(providerKeys ?? {}),
+    log: createLogger('test-hosts'),
+  })
   let routines = await loadRoutines()
   let providers = await loadProviders()
 
@@ -99,6 +112,7 @@ export async function host(
     marketSkills: { exportCustomSkillsForSync: async () => [] },
     bots: {
       exportPersonasForSync: async () => bots,
+      restoreSyncedBots: async () => {},
       hasSyncableBot: async (id: string) => bots.some(({ bot }) => bot.id === id),
     },
     routines: {
@@ -111,6 +125,8 @@ export async function host(
       syncUpsertStructure: (item: Parameters<ProviderLibrary['syncUpsertStructure']>[0]) =>
         providers.syncUpsertStructure(item),
       syncRemoveStructure: (id: string) => providers.syncRemoveStructure(id),
+      syncKeyGiven: (id: string) => providers.syncKeyGiven(id),
+      syncHoldKey: (id: string, waiting: boolean) => providers.syncHoldKey(id, waiting),
     },
     get memory() {
       return memory
@@ -125,6 +141,7 @@ export async function host(
     userDataPath: root,
     settings: computer.settings,
     agentHost: bridge,
+    marketKeys: keys,
   })
   if (shareKeyWith) {
     const key = await shareKeyWith.device.keys.loadKey('acc')
@@ -143,6 +160,7 @@ export async function host(
     get memory() {
       return memory
     },
+    keys,
     projects,
     bots,
     routines: () => routines,

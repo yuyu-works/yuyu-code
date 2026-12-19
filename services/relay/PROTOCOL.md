@@ -137,8 +137,8 @@ messages. A token that is not one waiting closes it with 4404.
 | 1011 | | The relay could not check a credential; try again. |
 | 4400 | `malformed` | A message that is malformed or out of turn. |
 | 4401 | `unauthorized` | A key that is not the id's, a bad signature, or a credential not taken, such as a wrong or reset access key. |
-| 4403 | `forbidden` | A device the relay's admission refuses, or one joined through a host whose credential was revoked. |
-| 4404 | `offline` | The host is not signed in, did not accept in time, or the accept token is not one. |
+| 4403 | `forbidden` | The relay refused the device, the device's own login was revoked, or the relay's access key was reset. |
+| 4404 | `offline` | The host is offline, only the host's login was revoked, the host did not accept in time, or the accept token is invalid. |
 | 4408 | `timeout` | No sign-in or connect within 10 seconds, or a joined pair the host's side did not answer in time. |
 | 4409 | `replaced` | Another sign-in for the same id took this one's place. |
 | 4429 | `too_many` | Too many connections from an address or to a host in a minute, more than 32 devices at once (or the relay's configured per-host cap), or a waiting device let go for a newer one. |
@@ -459,6 +459,32 @@ by sending `GET <KETTU_RELAY_VERIFY_URL>` with `Authorization: Bearer <token>` (
   - `/api/v1/me`-compatible format: `{"account":{"id":"<id>"},"clientId":"<optional-family-id>","expiresAt":<optional-unix-ms-or-rfc3339>}`
 - `401` / `403`: token rejected (cached briefly for 1 minute).
 - Any other status or redirect: treated as transient verification failure (`503` on HTTP, `1011` on WebSocket).
+
+### Revoking relay logins
+
+At startup and once a minute, a main relay with token keys and a verify secret sends a GET to the
+same verify URL with the secret and `X-Relay-Revocations: <nonce>`, without a bearer token. A listed
+node includes `revocationNonce` in its signed heartbeat instead. Each nonce is 32 fresh random bytes
+in unpadded base64url. Older nodes omit it and keep their existing response and expiry behavior.
+The main relay logs a failure once and retries after one, two, four and then five minutes at most.
+A successful fetch logs recovery and restores the one-minute interval.
+
+The optional response field `revocations` contains `key` (token key ID), `families` (a JSON array of
+up to 16,384 unique login family IDs), and `signature` (unpadded base64url Ed25519). Sign the UTF-8
+bytes of `yuyu-relay-revocations/1\n<region>\n<nonce>\n<families>` with the token signing key. Use
+`main` or the node's region ID and compact JSON for the array, in the order sent. The relay checks
+the signature with a configured key on the main relay. Nodes apply the token keys from the
+authenticated heartbeat before checking its snapshot, including on the first response after a key
+rotation. The full response is limited to 1 MiB. Missing, invalid or oversized responses leave the
+last valid snapshot in effect for up to 65 minutes from receipt.
+
+Each response covers the issued token lifetime plus clock grace (one hour plus five minutes).
+Account deletion and explicit removals take priority over replacements and routine expiry.
+Within each priority the newest entries win. Any omitted login still expires with its token.
+IDs match the verified `f` or `familyId`, including the per-node aliases on sponsored nodes.
+Removing an account revokes all its login families. A match closes existing sockets and prevents
+reuse of the credential. A missed update or restart needs no cursor. The next valid snapshot
+covers the same window.
 
 ## Changing the protocol
 

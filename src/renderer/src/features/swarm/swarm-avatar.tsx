@@ -1,3 +1,4 @@
+import { AccountPicture } from '@renderer/components/avatar-picture'
 import type { CSSProperties } from 'react'
 import { UserIcon } from '@hugeicons/core-free-icons'
 import type { SwarmMemberColorKey } from '@shared/swarm'
@@ -39,19 +40,11 @@ export function SwarmYouAvatar() {
   const hideAccount = useSettingsStore((s) => s.settings.privacy.hideAccount)
   const identity = identityOf(status)
 
-  if (!hideAccount && identity.avatar) {
-    return <img className="ksw-you-img" src={identity.avatar} alt="" draggable={false} />
-  }
-  if (!hideAccount && identity.initial) {
-    return (
-      <span className="ksw-you" aria-hidden>
-        {identity.initial}
-      </span>
-    )
-  }
   return (
-    <span className="ksw-you" aria-hidden>
-      <Glyph icon={UserIcon} size={10} />
-    </span>
+    <AccountPicture account={hideAccount ? null : identity.account} className="ksw-you-img">
+      <span className="ksw-you" aria-hidden>
+        {(!hideAccount && identity.initial) || <Glyph icon={UserIcon} size={10} />}
+      </span>
+    </AccountPicture>
   )
 }

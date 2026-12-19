@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What narrows the figures besides the range: the computer, with each one's tokens today; the
 /// agent, with each one's amount in the range; where the figures come from; and what they count.
@@ -125,6 +125,12 @@ struct UsageFilterSheet: View {
     guard let page = model.displayPage(for: hosts) else { return "—" }
     let facts = page.calendar.figures(
       page.days(agent: agent), range: page.range, metric: model.metric, scope: model.scope)
+    if kind == .cost {
+      let amounts = facts.parts.pricedCurrencies.compactMap { entry in
+        entry.parts.cost.map { UsageFormat.cost($0, entry.currency) }
+      }
+      return amounts.isEmpty ? "—" : amounts.joined(separator: " · ")
+    }
     return facts.total > 0 ? UsageFormat.value(facts.total, kind) : "—"
   }
 

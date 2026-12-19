@@ -1,6 +1,6 @@
 import Charts
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The trend, stacked by agent in the host's agent order, over a scale of three lines. Tapping or
 /// dragging picks a bar; the header then shows that period's numbers and each agent's share, which
@@ -11,6 +11,8 @@ struct TrendCard: View {
   let days: [DayTotal]
   let names: UsageNames
   var scopeId = ""
+  let currencies: [String]
+  let currency: String
   private var order: [String] { names.order }
   @State private var hidden: Set<String> = []
 
@@ -36,6 +38,14 @@ struct TrendCard: View {
     VStack(alignment: .leading, spacing: 0) {
       UsageCardHeader(
         title: Text("Trend"), note: Text("\(unitName(unit)) · \(UsageNaming.long(model.range, page: page))"))
+      if kind == .cost && currencies.count > 1 {
+        Picker("Cost", selection: Binding(get: { currency }, set: { model.currency = $0 })) {
+          ForEach(currencies, id: \.self) { code in
+            Text(verbatim: code).tag(code)
+          }
+        }
+        .pickerStyle(.menu)
+      }
       if let picked, bars.indices.contains(picked) {
         pickedLine(bars[picked], unit: unit, series: shown, totals: totals)
           .padding(.top, 8)
@@ -74,7 +84,7 @@ struct TrendCard: View {
             } label: {
               UsageLegendRow(
                 color: Palette.series(id, order: order), name: names.agentName(id),
-                value: UsageFormat.value(bars.reduce(0) { $0 + ($1.byAgent[id] ?? 0) }, kind)
+                value: UsageFormat.value(bars.reduce(0) { $0 + ($1.byAgent[id] ?? 0) }, kind, currency: currency)
               )
               .opacity(off ? 0.4 : 1)
               .contentShape(Rectangle())
@@ -109,7 +119,13 @@ struct TrendCard: View {
         UsageFlow(spacing: 10, lineSpacing: 4) {
           Text(label(bar, unit)).fontWeight(.semibold).foregroundStyle(Palette.ink)
           Text("\(tokens) tokens")
-          if let cost = parts.cost { Text(UsageFormat.usd(cost)) }
+          if kind == .cost {
+            if let cost = parts.cost { Text(UsageFormat.cost(cost, currency)) }
+          } else {
+            ForEach(parts.pricedCurrencies, id: \.currency) { entry in
+              if let cost = entry.parts.cost { Text(UsageFormat.cost(cost, entry.currency)) }
+            }
+          }
           Text(turns ? "\(requests) turns" : "\(requests) requests")
           ForEach(used, id: \.self) { id in
             HStack(spacing: 4) {
@@ -176,7 +192,7 @@ struct TrendCard: View {
     }
     .chartXScale(domain: layout.xDomain)
     .chartYScale(domain: layout.yDomain)
-    .chartYAxis { UsageScale.axis(top: top, kind: kind, line: lineColor, ink: inkColor) }
+    .chartYAxis { UsageScale.axis(top: top, kind: kind, currency: currency, line: lineColor, ink: inkColor) }
     .modifier(TrendXAxisModifier(labels: labels, ink: inkColor))
     .chartLegend(.hidden)
     .modifier(
@@ -242,6 +258,7 @@ struct TimeOfDayCard: View {
   let model: UsagePageModel
   let page: UsagePage
   var scopeId = ""
+  let currency: String
 
   var body: some View {
     let kind = model.metric.kind(model.scope)
@@ -283,7 +300,7 @@ struct TimeOfDayCard: View {
     }
     .chartXScale(domain: -0.5...23.5)
     .chartYScale(domain: 0...top)
-    .chartYAxis { UsageScale.axis(top: top, kind: kind, line: lineColor, ink: inkColor) }
+    .chartYAxis { UsageScale.axis(top: top, kind: kind, currency: currency, line: lineColor, ink: inkColor) }
     .chartXAxis { TrendAxes.x(hourLabels, ink: inkColor) }
     .chartOverlay { proxy in
       // The busiest nine hours, as a faint band under the baseline.
@@ -315,7 +332,7 @@ struct TimeOfDayCard: View {
     let hours = Text("\(UsageFormat.axisHour(busiest.from)) to \(UsageFormat.axisHour(busiest.from + 9))")
       .fontWeight(.medium).foregroundStyle(Palette.ink)
     let share = Text(UsageFormat.share(busiest.share)).fontWeight(.medium).foregroundStyle(Palette.ink)
-    let whole = UsageFormat.value(total, kind)
+    let whole = UsageFormat.value(total, kind, currency: currency)
     let text: Text =
       switch kind {
       case .tokens: Text("The busiest 9 hours run from \(hours), \(share) of \(whole) tokens.")
@@ -341,12 +358,12 @@ nonisolated enum UsageScale {
     UsageChartSafety.scaleTop(most)
   }
 
-  static func axis(top: Double, kind: UsageMetric.Kind, line: Color, ink: Color) -> some AxisContent {
+  static func axis(top: Double, kind: UsageMetric.Kind, currency: String, line: Color, ink: Color) -> some AxisContent {
     AxisMarks(position: .leading, values: UsageChartSafety.yTicks(top: top)) { value in
       AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(line)
       AxisValueLabel(horizontalSpacing: 6) {
         if let amount = value.as(Double.self) {
-          Text(tickLabel(amount, kind: kind))
+          Text(tickLabel(amount, kind: kind, currency: currency))
             .font(.system(size: 11))
             .foregroundStyle(ink)
         }
@@ -354,14 +371,14 @@ nonisolated enum UsageScale {
     }
   }
 
-  private static func tickLabel(_ amount: Double, kind: UsageMetric.Kind) -> String {
+  private static func tickLabel(_ amount: Double, kind: UsageMetric.Kind, currency: String) -> String {
     if amount == 0 { return "0" }
     if kind == .cost {
       let safe = GeometrySafety.finite(amount)
       if safe >= 1, safe.rounded(.towardZero) == safe {
-        return safe.formatted(.currency(code: "USD").precision(.fractionLength(0)))
+        return safe.formatted(.currency(code: currency).precision(.fractionLength(0)))
       }
-      return UsageFormat.usd(safe)
+      return UsageFormat.cost(safe, currency)
     }
     return UsageFormat.value(amount, kind)
   }

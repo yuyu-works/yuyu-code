@@ -5,6 +5,46 @@ import Testing
 @testable import YuyuKit
 
 @Suite struct BotTypesTests {
+  @Test func countsOpenRoutineApprovalAfterTimeoutOnce() {
+    var request = BotRequest(
+      id: "run", botId: "bot", title: "Triage", source: .init(kind: .routine),
+      status: .approvalTimeout, escalatedEntryId: "card")
+
+    func count(_ chatCount: Int = 0) -> Int {
+      BotRequest.waitingWorkCount(for: "bot", requests: [request], chatCount: chatCount)
+    }
+
+    #expect(count() == 1)
+    #expect(count(1) == 2)
+    #expect(count(2) == 3)
+    request.escalatedEntryId = nil
+    #expect(count() == 0)
+    request.escalatedEntryId = ""
+    #expect(count() == 0)
+    request.status = .waitingUser
+    #expect(count() == 1)
+    request.supersededBy = "retry"
+    #expect(count() == 0)
+    request.supersededBy = nil
+    request.archivedAt = 1
+    #expect(count() == 0)
+  }
+
+  @Test func countsRoutineApprovalsSeparatelyFromChatCards() {
+    let routine = BotRequest(
+      id: "run", botId: "bot", title: "Triage", source: .init(kind: .routine),
+      status: .approvalTimeout, escalatedEntryId: "run-card")
+    let work = BotRequest(
+      id: "work", botId: "bot", title: "Review", source: .init(kind: .main),
+      status: .approvalTimeout, escalatedEntryId: "chat-card")
+    let requests = [routine, work]
+
+    #expect(BotRequest.waitingWorkCount(for: "bot", requests: requests, chatCount: 0) == 2)
+    #expect(BotRequest.waitingWorkCount(for: "bot", requests: requests, chatCount: 1) == 2)
+    #expect(BotRequest.waitingWorkCount(for: "bot", requests: requests, chatCount: 2) == 3)
+    #expect(BotRequest.waitingWorkCount(for: "other", requests: requests, chatCount: 1) == 1)
+  }
+
   // MARK: - JSON decoding
 
   @Test func decodesBotListWithPluginChannelsBindingsAndRequests() throws {

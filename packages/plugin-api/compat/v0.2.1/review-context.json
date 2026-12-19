@@ -1,0 +1,87 @@
+{
+  "reads": {
+    "events": [
+      "session.started",
+      "session.beforeSend",
+      "session.permissionRequested",
+      "session.toolFinished",
+      "session.turnEnded",
+      "session.needsUser"
+    ],
+    "mentions": [{ "id": "tickets" }],
+    "links": [{ "id": "ticket" }],
+    "warnings": []
+  },
+  "steps": [
+    { "tell": "session.started", "payload": { "session": { "id": "s1" } } },
+    {
+      "tell": "session.toolFinished",
+      "payload": { "session": { "id": "s1" }, "kind": "edit", "status": "completed" }
+    },
+    {
+      "tell": "session.turnEnded",
+      "payload": { "session": { "id": "s1" }, "outcome": "end_turn", "durationMs": 5 }
+    },
+    {
+      "tell": "session.needsUser",
+      "payload": { "session": { "id": "s1" }, "reason": "permission" }
+    },
+    {
+      "ask": "session.beforeSend",
+      "payload": { "sessionId": "s1", "text": "hi" },
+      "gives": [
+        {
+          "attach": [
+            {
+              "title": "Context",
+              "text": "1 other, 2 typed, started s1,edit completed,end_turn in 5,needs permission"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "ask": "session.permissionRequested",
+      "payload": {
+        "sessionId": "s1",
+        "request": {
+          "tool": "Shell",
+          "kind": "execute",
+          "command": "git push --force",
+          "paths": []
+        }
+      },
+      "gives": [{ "deny": "Force pushes are off here." }]
+    },
+    {
+      "ask": "session.permissionRequested",
+      "payload": {
+        "sessionId": "s1",
+        "request": { "tool": "Shell", "kind": "execute", "command": "ls", "paths": [] }
+      },
+      "gives": [null]
+    },
+    {
+      "mention": "tickets",
+      "query": "login",
+      "gives": [{ "id": "7", "title": "Ticket 7 login", "end": "open", "word": "T-7" }]
+    },
+    {
+      "mention": "tickets",
+      "item": "7",
+      "gives": { "title": "Ticket 7", "text": "GET https://tickets.example.com/api/7" }
+    },
+    {
+      "link": "ticket",
+      "url": "https://tickets.example.com/web/issues/7",
+      "gives": {
+        "template": "reference",
+        "label": "#7",
+        "title": "GET https://tickets.example.com/api/7",
+        "badges": [{ "text": "Open", "tone": "success" }],
+        "fields": [{ "label": "Project", "value": "web" }],
+        "footer": { "text": "Tickets", "tag": "example" }
+      }
+    }
+  ]
+}

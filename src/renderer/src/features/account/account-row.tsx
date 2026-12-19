@@ -1,3 +1,5 @@
+import { useAccountPicture } from '@renderer/lib/use-avatar'
+import { AvatarPicture } from '@renderer/components/avatar-picture'
 import { useEffect } from 'react'
 import { Settings01Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -50,17 +52,19 @@ export function useAccountShell(): Pick<
           ? MASK
           : identity.name
   const person = plain || cloudOff || !identity.name || hidden
+  const picture = useAccountPicture(person ? null : identity.account)
   const settingsShortcut = useFormattedShortcut('settings')
 
   return {
     user: {
       name,
-      avatar: !person && identity.avatar ? identity.avatar : undefined,
       mark: person ? (
         <span className="ui-as-user__initials">
           <Icon icon={UserIcon} size={12} />
         </span>
-      ) : undefined,
+      ) : picture === null ? undefined : (
+        <AvatarPicture picture={picture} className="ui-as-user__initials" />
+      ),
     },
     userMenu: (close) => <AccountMenu identity={identity} close={close} />,
     userAction: {

@@ -6,6 +6,7 @@
       "keywords": "sponsored sponsor partner partners promoted ad ads hide preset catalog yuyu",
       "linkHidden": "Sponsored providers are turned off in Settings › Model providers. Turn on “Show sponsored providers” to add this one."
     },
+    "keyGoesTo": "Sent to {{hosts}} only when you test or add",
     "signInOptional": "Running on your model API. Signing in is optional",
     "readyFor": "Added. {{agents}} can use it now."
   },
@@ -192,9 +193,12 @@
         "too_large_workflow": "over 256 KB",
         "too_large_skill": "a file over 128 KB, or over 512 KB in total",
         "read_failed": "this file cannot be read; check its permissions",
+        "folder_restored": "An older backup was restored. Sync will resume automatically when recovery finishes.",
         "folder_failed": "the folder cannot be read; check its permissions",
         "write_failed": "this computer cannot save it; free some disk space or check the data folder's permissions",
         "invalid": "its content cannot be synced",
+        "awaiting_provider_key": "the other computer hasn’t uploaded the new key yet",
+        "legacy_provider_headers": "Changes to this provider, including renames, are on hold to avoid overwriting custom request headers. On the computer that uploaded them, sync with the latest version of Yuyu Code, remove those headers, then sync again.",
         "quota": "not uploaded, because the cloud storage is full",
         "item_limit": "the cloud holds as many items as it can",
         "store_full": "the cloud cannot take it right now; it will be tried again",
@@ -218,6 +222,13 @@
       "optional": "Extra content",
       "role": "Role"
     },
+    "anotherComputer": "another computer",
+    "noticeTitle": "Sync conflict notice",
+    "anotherComputerSubject": "Another computer",
+    "peerConflict": "{{device}} has a sync conflict. Choose which copy to keep on that computer.",
+    "peerConflictTitle": "{{device}} has a sync conflict.",
+    "peerConflictAction": "Choose which copy to keep on that computer.",
+    "dismissNotice": "Got it",
     "conflictBadge": "{{domain}} conflict",
     "quotaFull": "Cloud storage is full: {{size}} is available to sync. On an account, shared pages use the same space. New content waits until you delete some synced content, reset it, or unpublish pages.",
     "errors": {
@@ -266,6 +277,10 @@
       "agree": "Make public"
     }
   },
+  "steps": {
+    "approval": "Needs approval",
+    "question": "Needs an answer"
+  },
   "transfers": {
     "reconnecting": "Connection lost. Reconnecting…",
     "verifying": "Checking the file…",
@@ -280,5 +295,65 @@
       "corrupt": "What arrived does not match the original file.",
       "failed": "The transfer did not finish."
     }
+  },
+  "shortage": {
+    "title": {
+      "memory": "Memory is low",
+      "disk": "The disk is almost full",
+      "both": "Memory and disk are low"
+    },
+    "titleOn": {
+      "memory": "Memory is low on “{{host}}”",
+      "disk": "The disk of “{{host}}” is almost full",
+      "both": "Memory and disk are low on “{{host}}”"
+    },
+    "left": "{{left}} of {{total}} left",
+    "leftBoth": "{{memory}} of memory, {{disk}} of disk left",
+    "largest": "{{name}} uses {{size}}",
+    "show": "What uses it",
+    "hide": "Collapse",
+    "clean": "Free up space",
+    "dismiss": "Dismiss for now",
+    "dismissNote": "Dismiss. It comes back only if it runs low again after there was room.",
+    "loading": "Checking what uses it…",
+    "unlisted": "Could not read which programs use it.",
+    "noneLarge": "No program uses much more than the others.",
+    "noneWriting": "No program is writing much to the disk. Freeing up space helps more.",
+    "untitled": "Untitled",
+    "session": "Session “{{title}}”",
+    "sessions_one": "Session “{{title}}” and {{count}} more",
+    "sessions_other": "Session “{{title}}” and {{count}} more",
+    "agentBusy": "Stopping interrupts its work and keeps the conversation",
+    "agentIdle": "Idle. Stopping keeps the conversation",
+    "command": "Stopping ends this command",
+    "commandElsewhere": "Something else may be using it",
+    "processes_one": "{{count}} process",
+    "processes_other": "{{count}} processes",
+    "writing": "Writes {{rate}}",
+    "kept": {
+      "self": "In use, cannot be stopped",
+      "system": "Part of the system, cannot be stopped",
+      "shell": "A terminal’s shell, cannot be stopped",
+      "holds": "Yuyu Code runs inside it, cannot be stopped",
+      "elsewhere": "Not from here. Quit it where it runs"
+    },
+    "stop": "Stop",
+    "quit": "Quit",
+    "stopping": "Stopping…",
+    "quitAsk": "Quit {{name}}?",
+    "quitNote": "It quits as it would from its own menu, so it may first ask about unsaved work.",
+    "quitTerminals": "Its open terminals close with it. Make sure nothing there still runs.",
+    "stopAsk": "Stop {{name}}?",
+    "stopNote": "It may not ask about unsaved work. Make sure nothing else needs it.",
+    "outcome": {
+      "stopped": "Stopped",
+      "quit": "Quit",
+      "gone": "It has already ended",
+      "asked": "Asked to quit, still open. It may be waiting for you",
+      "refused": "It cannot be stopped now",
+      "failed": "Could not stop it"
+    },
+    "simulator": "{{name}} simulator",
+    "simulatorNote": "This shuts it down. Its apps and data stay."
   }
 }

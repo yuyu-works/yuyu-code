@@ -41,6 +41,7 @@ import {
   isWindowBlurred,
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
+import { reconnectAvatars } from '@renderer/lib/use-avatar'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { initConfigSync } from '@renderer/stores/config-sync'
@@ -136,6 +137,11 @@ import {
   receiveAutoFixWatch,
 } from '@renderer/stores/autofix'
 import { hostLoadClosed, hostLoadOpened, receiveLoad } from '@renderer/stores/host-load'
+import {
+  hostShortageClosed,
+  hostShortageOpened,
+  receiveShortage,
+} from '@renderer/stores/host-shortage' // yuyu: ours
 import { useWorkflowsStore } from '@renderer/stores/workflows'
 import {
   forgetInboxSession,
@@ -420,6 +426,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'host.load':
       receiveLoad(hostId, event.load)
       return
+    case 'host.shortage': // yuyu: ours
+      receiveShortage(hostId, event)
+      return
     case 'ssh.leases':
       receiveSshLeases(hostId, event.leases)
       return
@@ -569,6 +578,7 @@ function scheduleMarketplaceWarmup(): void {
 export async function loadHostState(): Promise<void> {
   useIdleReleaseStore.getState().reload(null)
   hostLoadOpened(null)
+  hostShortageOpened(null) // yuyu: ours
   refreshLocalArtifacts()
   await Promise.allSettled([
     loadSessionState(),
@@ -979,6 +989,7 @@ export function bootstrap(): Promise<unknown> {
         hostRequestsOpened(hostId)
         hostRestarted(hostId)
         hostLoadOpened(hostId)
+        hostShortageOpened(hostId) // yuyu: ours
         refreshHostPlugins(hostId, { loadSurfaces: true })
         void loadPendingPluginProjectAdds(hostId)
         rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
@@ -1000,6 +1011,7 @@ export function bootstrap(): Promise<unknown> {
         tasksHostClosed(hostId)
         agentInboxHostClosed(hostId)
         hostLoadClosed(hostId)
+        hostShortageClosed(hostId) // yuyu: ours
         fleetHostClosed(hostId)
         gitHostClosed(hostId)
         receiveSshForwards(hostId, [])
@@ -1099,6 +1111,7 @@ export function bootstrap(): Promise<unknown> {
       : undefined,
   )
   window.addEventListener('online', () => {
+    reconnectAvatars()
     refreshOpenCodeLimits({ force: true, onlyWhenNeedsRecovery: true, includeRemote: true })
   })
   window.addEventListener('focus', () => {

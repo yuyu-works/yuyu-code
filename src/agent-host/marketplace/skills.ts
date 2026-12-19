@@ -713,7 +713,7 @@ export class MarketSkillsService {
 
   /** Where Kettu's own skills are kept. */
   private get kettuRoot(): string {
-    return path.join(this.root, 'kettu-skills')
+    return path.join(this.root, 'yuyu-skills')
   }
 
   private get specs(): readonly SkillRepositorySpec[] {
@@ -744,7 +744,7 @@ export class MarketSkillsService {
     const flags = this.deps.ownSkills?.()
     const disabled = new Set(flags?.disabledSkills ?? [])
     const builtIn = flags
-      ? allYuyuSkills(flags).map(({ name, description }) => {
+      ? allYuyuSkills(flags).map(({ id: name, description }) => {
           const group = BUILTIN_SKILL_GROUP[name]
           const disabledByGroup = isSkillDisabledByGroup(name, flags)
           return {
@@ -765,12 +765,12 @@ export class MarketSkillsService {
     if (!flags) return { skills: [] }
     const disabled = new Set(flags.disabledSkills ?? [])
     const skills: BuiltinSkillInfo[] = allYuyuSkills(flags).map((skill) => {
-      const group = BUILTIN_SKILL_GROUP[skill.name]
-      const disabledByGroup = isSkillDisabledByGroup(skill.name, flags)
+      const group = BUILTIN_SKILL_GROUP[skill.id]
+      const disabledByGroup = isSkillDisabledByGroup(skill.id, flags)
       return {
-        name: skill.name,
+        name: skill.id,
         description: skill.description,
-        enabled: !disabledByGroup && !disabled.has(skill.name),
+        enabled: !disabledByGroup && !disabled.has(skill.id),
         ...(group ? { group } : {}),
         ...(disabledByGroup ? { disabledByGroup: true } : {}),
         skillMd: skill.text,
@@ -798,7 +798,9 @@ export class MarketSkillsService {
     // 1. 内置技能优先匹配
     const flags = this.deps.ownSkills?.()
     if (params.kind === 'builtin' || (!params.kind && flags)) {
-      const builtin = flags ? allYuyuSkills(flags).find((item) => item.name === params.id) : null
+      const builtin = flags
+        ? allYuyuSkills(flags).find((item) => item.id === params.id || item.name === params.id)
+        : null
       if (builtin) {
         return {
           name: builtin.name,
@@ -1426,7 +1428,7 @@ export class MarketSkillsService {
 
   /**
    * The agent's two plugins: one of the Marketplace's skills it gets, and one with Kettu's own
-   * skills first, for a session that reaches Kettu's server. Both are named `kettu`.
+   * skills first, for a session that reaches Kettu's server. Both are named `yuyu`.
    */
   private async writeClaudePlugins(agentId: AgentId): Promise<void> {
     const market: [string, string][] = []
@@ -1442,7 +1444,7 @@ export class MarketSkillsService {
     await this.writeClaudePlugin(
       this.kettuPlugins,
       agentId,
-      `${folder}-kettu`,
+      `${folder}-yuyu`,
       linkNames(first, market),
     )
     this.written.add(agentId)
@@ -1464,7 +1466,7 @@ export class MarketSkillsService {
       return
     }
     await mkdir(path.join(folder, '.claude-plugin'), { recursive: true })
-    const manifest = `${JSON.stringify({ name: 'kettu', description: `${PRODUCT_NAME}'s skills`, version: '1.0.0' }, null, 2)}\n` // yuyu: ours
+    const manifest = `${JSON.stringify({ name: 'yuyu', description: `${PRODUCT_NAME}'s skills`, version: '1.0.0' }, null, 2)}\n` // yuyu: ours
     await writeFile(path.join(folder, '.claude-plugin', 'plugin.json'), manifest)
     const links = path.join(folder, 'skills')
     await mkdir(links, { recursive: true })

@@ -199,7 +199,10 @@ describe('remoteCalls 权限映射与参数校验', () => {
     // 目标拒绝时抛出带 code 与 message 的错误
     await expect(
       calls['remote.forward.open']!.run(ctx, [{ hostId: 'h1', remotePort: 4000 }]),
-    ).rejects.toThrow(/forbidden: Port forwarding is disabled/)
+    ).rejects.toMatchObject({
+      code: 'unavailable',
+      message: expect.stringContaining('forbidden: Port forwarding is disabled'),
+    })
 
     // 参数校验失败不触发桥接
     bridged.mockClear()

@@ -9,8 +9,11 @@ import {
   isPluginScript,
   pluginCallWaitMs,
   PluginRequestError,
+  PluginCallError,
+  pluginCallErrorCode,
   type AgentToPluginHost,
   type MainToPluginHost,
+  type PluginCallFailure,
   type PluginError,
   type PluginHostToAgent,
   type PluginHostToMain,
@@ -43,7 +46,10 @@ function asError(error: unknown): PluginError {
 function servePort(
   port: PortChannel<PluginHostToAgent>,
   manager: PluginManager,
-  answerFunction: (callId: number, answer: { result: unknown } | { error: PluginError }) => void,
+  answerFunction: (
+    callId: number,
+    answer: { result: unknown } | { error: PluginCallFailure },
+  ) => void,
 ): void {
   const answer = (requestId: number, run: () => unknown): void => {
     Promise.resolve()
@@ -68,7 +74,12 @@ function servePort(
       answerFunction(
         message.callId,
         'error' in message
-          ? { error: { code: 'failed', message: String(message.error?.message ?? 'It failed') } }
+          ? {
+              error: {
+                code: pluginCallErrorCode(message.error?.code),
+                message: String(message.error?.message ?? 'It failed'),
+              },
+            }
           : { result: message.result },
       )
       return
@@ -146,6 +157,8 @@ export interface PluginService {
   stop(): void
 }
 
+const unreachable = () => new PluginCallError('unavailable', 'The host function cannot be reached')
+
 /** The plugins and the one port they are reached through. */
 export function createPluginService(options: PluginServiceOptions): PluginService {
   let port: PortChannel<PluginHostToAgent> | null = null
@@ -156,7 +169,7 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
     for (const [callId, call] of forwarded) {
       forwarded.delete(callId)
       clearTimeout(call.timer)
-      call.reject(new Error('The host function cannot be reached'))
+      call.reject(unreachable())
     }
   }
 
@@ -182,7 +195,7 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
     functions: HOST_FUNCTIONS,
     forward: (pluginId, name, args) => {
       const to = port
-      if (!to) return Promise.reject(new Error('The host function cannot be reached'))
+      if (!to) return Promise.reject(unreachable())
       return new Promise((resolve, reject) => {
         const callId = nextForward++
         const timeoutMs = pluginCallWaitMs(name, args)
@@ -190,7 +203,7 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
           forwarded.delete(callId)
           const msg = `Host call "${name}" timed out after ${timeoutMs}ms`
           emitLog(pluginId, 'error', msg, 'host')
-          reject(new Error(`"${name}" did not answer`))
+          reject(new PluginCallError('timeout', `"${name}" did not answer`))
         }, timeoutMs)
         forwarded.set(callId, { resolve, reject, timer })
         to.send({ type: 'function-call', callId, pluginId, name, args })
@@ -220,7 +233,8 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
         if (!call) return
         forwarded.delete(callId)
         clearTimeout(call.timer)
-        if ('error' in answer) call.reject(new Error(answer.error.message))
+        if ('error' in answer)
+          call.reject(new PluginCallError(answer.error.code, answer.error.message))
         else call.resolve(answer.result)
       })
     },

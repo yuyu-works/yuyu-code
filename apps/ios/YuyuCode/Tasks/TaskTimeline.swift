@@ -440,9 +440,10 @@ private struct TaskEndedSummary: View {
 /// Inline Markdown as a short summary shows it.
 enum TaskText {
   static func inline(_ markdown: String) -> AttributedString {
+    let stripped = MarkdownHtmlComments.strip(markdown)
     let options = AttributedString.MarkdownParsingOptions(
       interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
-    return (try? AttributedString(markdown: markdown, options: options)) ?? AttributedString(markdown)
+    return (try? AttributedString(markdown: stripped, options: options)) ?? AttributedString(stripped)
   }
 }
 

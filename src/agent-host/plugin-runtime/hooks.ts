@@ -6,7 +6,7 @@
 import type { SessionSummary } from '@shared/agent-host'
 import { PLUGIN_BEFORE_SEND_DEADLINE_MS } from '@shared/plugin-host'
 import { PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
-import { PLUGIN_HOOK_EVENTS, type PluginHookEvent } from '@shared/plugins'
+import { hasPermission, PLUGIN_HOOK_EVENTS, type PluginHookEvent } from '@shared/plugins'
 import { PLUGIN_VIEW_LIMITS } from '@shared/plugin-views'
 import type { PermissionOption, ToolEntry, ToolKind } from '@shared/thread'
 import type { PluginRefs } from './refs'
@@ -143,7 +143,7 @@ export class PluginHooks {
       this.enqueue(id, event, {
         ...info,
         ...payload,
-        ...(permissions.includes(CONTENT) ? content : {}),
+        ...(hasPermission(permissions, CONTENT) ? content : {}),
       })
     }
   }
@@ -157,8 +157,8 @@ export class PluginHooks {
     if (session.origin !== 'user') return []
     const asked = await this.ask('session.beforeSend', (permissions) => ({
       sessionId: session.id,
-      ...(permissions.includes('sessions.summary') ? { session: sessionInfo(session) } : {}),
-      ...(permissions.includes(CONTENT) ? { text: text.slice(0, HOOK_TEXT_CHARS) } : {}),
+      ...(hasPermission(permissions, 'sessions.summary') ? { session: sessionInfo(session) } : {}),
+      ...(hasPermission(permissions, CONTENT) ? { text: text.slice(0, HOOK_TEXT_CHARS) } : {}),
     }))
     const out: PluginAttachment[] = []
     for (const { id, answers } of asked) {
@@ -228,7 +228,7 @@ export class PluginHooks {
     if (session.origin !== 'user') return null
     const asked = await this.ask('session.permissionRequested', (permissions) => ({
       sessionId: session.id,
-      ...(permissions.includes('sessions.summary') ? { session: sessionInfo(session) } : {}),
+      ...(hasPermission(permissions, 'sessions.summary') ? { session: sessionInfo(session) } : {}),
       request: facts,
     }))
     for (const { id, answers } of asked) {

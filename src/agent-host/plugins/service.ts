@@ -14,10 +14,13 @@ import type { HostSyncInstalledPlugin, HostSyncPluginItem } from '@shared/config
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import { keepOwnAgents } from '@shared/left-out-values'
+import { PluginCallError } from '@shared/plugin-host'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import {
   checkSetting,
   effectiveSetting,
+  hasPermission,
+  PLUGIN_API_VERSIONS,
   pluginItemId,
   pluginStatusText,
   pluginText,
@@ -80,7 +83,7 @@ import {
 } from '../marketplace/tarball'
 import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
-import { packagePath, refusal } from './manifest'
+import { packagePath, refusal, type PluginAppVersion } from './manifest'
 import { serverSpec, type PortableServer } from './mcp'
 import {
   MANIFEST_FILE,
@@ -92,6 +95,8 @@ import {
 } from './package'
 import {
   emptyPluginsFile,
+  parsePendingRemoval,
+  sanitizePendingRemovals,
   type PluginAccessDigests,
   type PluginRecord,
   type PluginsFile,
@@ -109,6 +114,8 @@ const FIRST_CHECK_MS = 60_000
 export const UPDATE_CHECK_MS = 6 * 60 * 60_000
 const PARTIAL = '.partial-'
 const RM_DIR = { recursive: true, force: true, maxRetries: 4, retryDelay: 50 } as const
+const PENDING_REMOVAL_RETRY_MS = 5_000
+const PENDING_REMOVAL_MAX_ATTEMPTS = 6
 /** 触发 S6 安全门禁识别的原生二进制文件扩展名集合。 */
 const NATIVE_BINARY_EXTENSIONS = new Set([
   '.exe',
@@ -186,7 +193,7 @@ export interface PluginsDeps {
   file: Pick<JsonFile<PluginsFile>, 'load' | 'save' | 'flush'> &
     Partial<Pick<JsonFile<PluginsFile>, 'flushWritten' | 'status'>>
   log: LogFn
-  appVersion: string
+  appVersion: PluginAppVersion
   /** The lists as their owner holds them now. */
   settings(): Promise<PluginSettings>
   /** Edits the lists where their owner holds them; removes apply first. */
@@ -225,6 +232,8 @@ export interface PluginsDeps {
   fetch?: typeof fetch
   now?: () => number
   platform?: Platform
+  /** Removes a plugin directory recursively; defaults to `fs/promises` `rm` with retries. */
+  removeDir?(dir: string): Promise<void>
 }
 
 /** A channel of a plugin that is on, with the notice kinds the user sends to it. */
@@ -454,11 +463,38 @@ export function addedAccess(
 
   return {
     script: before.script === null && after.script !== null,
-    permissions: after.permissions.filter((item) => !before.permissions.includes(item)),
+    permissions: after.permissions.filter((item) => !hasPermission(before.permissions, item)),
     servers,
     native,
     ...(native && afterNativeDigest ? { nativeDigest: afterNativeDigest } : {}),
   }
+}
+
+function apiRuns(script: { api: number }): boolean {
+  return PLUGIN_API_VERSIONS.includes(script.api)
+}
+
+/** The plugin's status line: why its script cannot run here, or else what the script last set. */
+function statusOf(record: PluginRecord): string | null {
+  const { script } = record.contents
+  if (!script || apiRuns(script)) return record.status
+  return t(
+    script.api > Math.max(...PLUGIN_API_VERSIONS) ? 'plugins.apiTooNew' : 'plugins.apiStopped',
+    {
+      version: script.api,
+    },
+  )
+}
+
+/**
+ * Whether the plugin's script may run: the plugin is on, and this app has the API version the script
+ * was written for. An update of the app may drop an old one, which leaves the plugin and its data.
+ */
+function runs(
+  record: PluginRecord,
+): record is PluginRecord & { contents: { script: NonNullable<PluginContents['script']> } } {
+  const { script } = record.contents
+  return record.enabled && script !== null && apiRuns(script)
 }
 
 function sourceKey(source: PluginSource, platform: Platform): string {
@@ -487,6 +523,9 @@ export class PluginsService {
   /** Changes run one at a time. */
   private queue: Promise<unknown> = Promise.resolve()
   private timers: ReturnType<typeof setTimeout>[] = []
+  private pendingRemovalTimer: ReturnType<typeof setTimeout> | null = null
+  private pendingRemovalAttempts = 0
+  private stopped = false
   private readonly now: () => number
   private readonly platform: Platform
 
@@ -517,7 +556,9 @@ export class PluginsService {
 
   /** Checks for updates a minute after the host starts, then every six hours. */
   start(): void {
+    this.stopped = false
     const check = (): void => {
+      void this.cleanupPendingRemovals()
       void this.checkUpdates().catch((error: unknown) => {
         this.deps.log('warn', `Could not check the plugins for updates: ${logText(error)}`)
       })
@@ -527,11 +568,17 @@ export class PluginsService {
     first.unref()
     every.unref()
     this.timers = [first, every]
+    void this.cleanupPendingRemovals()
   }
 
   stop(): void {
+    this.stopped = true
     for (const timer of this.timers) clearTimeout(timer)
     this.timers = []
+    if (this.pendingRemovalTimer) {
+      clearTimeout(this.pendingRemovalTimer)
+      this.pendingRemovalTimer = null
+    }
   }
 
   flush(): Promise<void> {
@@ -579,13 +626,13 @@ export class PluginsService {
   /** The views of a plugin that is on and has a script; none otherwise. */
   views(id: string): PluginViewDecl[] {
     const record = this.data?.plugins[id]
-    return record?.enabled && record.contents.script ? [...record.contents.views] : []
+    return record && runs(record) ? [...record.contents.views] : []
   }
 
   /** The Search actions of a plugin that is on and has a script; none otherwise. */
   actions(id: string): PluginActionDecl[] {
     const record = this.data?.plugins[id]
-    return record?.enabled && record.contents.script ? [...(record.contents.actions ?? [])] : []
+    return record && runs(record) ? [...(record.contents.actions ?? [])] : []
   }
 
   /**
@@ -595,14 +642,13 @@ export class PluginsService {
    */
   refSources(): PluginRefSource[] {
     const toolsOf = (record: PluginRecord): string[] =>
-      record.contents.permissions.includes('tools')
+      hasPermission(record.contents.permissions, 'tools')
         ? record.contents.tools.map((tool) => pluginToolName(record.contents.name, tool.name))
         : []
     return Object.values(this.data?.plugins ?? {})
       .filter(
         (record) =>
-          record.enabled &&
-          record.contents.script !== null &&
+          runs(record) &&
           (record.contents.mentions.length > 0 ||
             record.contents.links.length > 0 ||
             toolsOf(record).length > 0),
@@ -628,7 +674,7 @@ export class PluginsService {
    */
   scripts(): InstalledScript[] {
     return Object.values(this.data?.plugins ?? {}).flatMap((record) =>
-      record.enabled && record.contents.script
+      runs(record)
         ? [
             {
               id: record.id,
@@ -641,12 +687,12 @@ export class PluginsService {
                 ...record.contents.views.map((view) => viewTrigger(view.id)),
                 ...record.contents.mentions.map((source) => mentionTrigger(source.id)),
                 ...record.contents.links.map((link) => linkTrigger(link.id)),
-                ...(record.contents.permissions.includes('tools')
+                ...(hasPermission(record.contents.permissions, 'tools')
                   ? record.contents.tools.map((tool) => toolTrigger(tool.name))
                   : []),
                 ...(record.contents.actions ?? []).map((action) => actionTrigger(action.id)),
                 ...(record.contents.channels ?? []).map((channel) => channelTrigger(channel.id)),
-                ...(record.contents.permissions.includes('bots.bridge')
+                ...(hasPermission(record.contents.permissions, 'bots.bridge')
                   ? (record.contents.botChannels ?? []).map((channel) =>
                       botChannelTrigger(channel.id),
                     )
@@ -657,7 +703,7 @@ export class PluginsService {
                 ...(record.contents.memoryBackend
                   ? [memoryBackendTrigger(record.contents.memoryBackend.id)]
                   : []),
-                ...(record.contents.permissions.includes('remote.stream')
+                ...(hasPermission(record.contents.permissions, 'remote.stream')
                   ? [PLUGIN_REMOTE_MESSAGE_EVENT]
                   : []),
               ],
@@ -677,12 +723,7 @@ export class PluginsService {
    */
   tools(): InstalledTool[] {
     return Object.values(this.data?.plugins ?? {})
-      .filter(
-        (record) =>
-          record.enabled &&
-          record.contents.script !== null &&
-          record.contents.permissions.includes('tools'),
-      )
+      .filter((record) => runs(record) && hasPermission(record.contents.permissions, 'tools'))
       .sort((a, b) => a.installedAt - b.installedAt || a.id.localeCompare(b.id))
       .flatMap((record) =>
         record.contents.tools.map((tool) => ({
@@ -726,9 +767,8 @@ export class PluginsService {
     return Object.values(this.data?.plugins ?? {})
       .filter(
         (record) =>
-          record.enabled &&
-          record.contents.script !== null &&
-          record.contents.permissions.includes('bots.bridge') &&
+          runs(record) &&
+          hasPermission(record.contents.permissions, 'bots.bridge') &&
           (record.contents.botChannels?.length ?? 0) > 0,
       )
       .sort((a, b) => a.installedAt - b.installedAt || a.id.localeCompare(b.id))
@@ -761,8 +801,7 @@ export class PluginsService {
     return Object.values(this.data?.plugins ?? {})
       .filter(
         (record) =>
-          record.enabled &&
-          record.contents.script !== null &&
+          runs(record) &&
           record.contents.syncBackend !== null &&
           record.contents.syncBackend !== undefined,
       )
@@ -784,13 +823,14 @@ export class PluginsService {
   /** 返回指定已启用插件声明的云同步存储后端；未安装、未启用、无脚本或未声明时返回 null。 */
   syncBackendOf(id: string): PluginSyncBackendDecl | null {
     const record = this.data?.plugins[id]
-    if (!record?.enabled || !record.contents.script) return null
+    if (!record || !runs(record)) return null
     return record.contents.syncBackend ?? null
   }
 
   /** Evaluates the live readiness state of an installed memory backend plugin. */
   private memoryBackendState(record: PluginRecord): PluginMemoryBackendState {
     if (!record.enabled) return 'disabled'
+    if (!runs(record)) return 'error'
     if ((this.deps.scriptState?.(record.id) ?? 'idle') === 'disabled') return 'error'
     const secrets = new Set(this.deps.secretsSet?.(record.id) ?? [])
     const missingRequired = record.contents.settings.some((setting) => {
@@ -826,7 +866,7 @@ export class PluginsService {
           layers: [...decl.layers],
           capabilities: { ...decl.capabilities },
           state: this.memoryBackendState(record),
-          statusText: record.status,
+          statusText: statusOf(record),
         }
       })
   }
@@ -839,7 +879,7 @@ export class PluginsService {
       pluginId: record.id,
       decl: record.contents.memoryBackend,
       state: this.memoryBackendState(record),
-      statusText: record.status,
+      statusText: statusOf(record),
     }
   }
 
@@ -854,7 +894,7 @@ export class PluginsService {
     const permissions: Record<string, string[]> = {}
     const titles: Record<string, string> = {}
     for (const record of Object.values(this.data?.plugins ?? {})) {
-      if (!record.enabled || !record.contents.script) continue
+      if (!runs(record)) continue
       permissions[record.id] = [...record.contents.permissions]
       titles[record.id] = record.contents.title
     }
@@ -889,7 +929,7 @@ export class PluginsService {
    */
   channelRoutes(): ChannelRoute[] {
     return Object.values(this.data?.plugins ?? {}).flatMap((record) =>
-      record.enabled && record.contents.script
+      runs(record)
         ? (record.contents.channels ?? []).flatMap((channel) => {
             const kinds = record.channelKinds[channel.id] ?? []
             return kinds.length === 0
@@ -929,12 +969,20 @@ export class PluginsService {
     })
   }
 
+  /** The API version the script of an installed plugin was written for; null without one. */
+  scriptApi(id: string): number | null {
+    return this.data?.plugins[id]?.contents.script?.api ?? null
+  }
+
   /** What a setting of the plugin holds now, for its script; a secret is kept elsewhere. */
   settingValue(id: string, key: string): PluginSettingValue {
     const record = this.data?.plugins[id]
     const setting = record?.contents.settings.find((item) => item.key === key)
     if (!record || !setting || setting.type === 'secret') {
-      throw new Error(`The plugin declares no setting "${key.slice(0, 100)}" besides its secrets`)
+      throw new PluginCallError(
+        'invalid_params',
+        `The plugin declares no setting "${key.slice(0, 100)}" besides its secrets`,
+      )
     }
     return effectiveSetting(setting, record.values[key])!
   }
@@ -1059,19 +1107,153 @@ export class PluginsService {
     return this.queued(() => this.uninstallLocked(id))
   }
 
-  /** 在串行队列锁内执行插件卸载，供 `uninstall` 与云同步删除复用，避免队列重入死锁。 */
+  /** Runs uninstall under the serial queue lock for both direct uninstall and sync removal. */
   private async uninstallLocked(id: string): Promise<void> {
     const record = await this.record(id)
+    const file = await this.load()
     await this.deps.editSettings({
       skills: { remove: record.kept.skills },
       servers: { remove: record.kept.servers },
     })
     await this.deps.workflows.remove(id)
-    await rm(this.folderOf(id), RM_DIR)
-    const file = await this.load()
+    // Remove the persisted record and stop/clean up the runtime before touching the folder on
+    // disk so a file lock (such as EBUSY/EPERM on Windows) never leaves the plugin half-uninstalled.
     delete file.plugins[id]
     this.save()
     await this.deps.removed?.(id)
+    await this.removePluginFolderLocked(id, file)
+  }
+
+  /** Retries removing plugin or stale version folders whose deletion failed earlier. */
+  cleanupPendingRemovals(): Promise<void> {
+    return this.queued(async () => {
+      const file = await this.load()
+      const pending = file.pendingRemovals
+      if (!pending || pending.length === 0) {
+        this.pendingRemovalAttempts = 0
+        return
+      }
+      const remaining: string[] = []
+      for (const entry of pending) {
+        const target = parsePendingRemoval(entry)
+        if (!target) continue
+        if (target.kind === 'plugin') {
+          if (file.plugins[target.id]) continue
+          try {
+            await this.removeDir(this.folderOf(target.id))
+          } catch (error) {
+            this.deps.log(
+              'warn',
+              `Retry removing folder for uninstalled plugin ${target.id} failed: ${logText(error)}`,
+            )
+            remaining.push(entry)
+          }
+          continue
+        }
+        const record = file.plugins[target.id]
+        if (record && (record.dir === target.dir || record.previous?.dir === target.dir)) {
+          continue
+        }
+        try {
+          await this.removeDir(this.packageDir({ id: target.id, dir: target.dir }))
+        } catch (error) {
+          this.deps.log(
+            'warn',
+            `Retry removing old version folder ${target.dir} for plugin ${target.id} failed: ${logText(error)}`,
+          )
+          remaining.push(entry)
+        }
+      }
+      this.setPendingRemovals(file, remaining)
+      if (remaining.length === 0) {
+        this.clearPendingRemovalTimer()
+      } else {
+        this.schedulePendingRemovalRetry()
+      }
+    })
+  }
+
+  private removeDir(dir: string): Promise<void> {
+    return this.deps.removeDir ? this.deps.removeDir(dir) : rm(dir, RM_DIR)
+  }
+
+  private clearPendingRemovalTimer(): void {
+    this.pendingRemovalAttempts = 0
+    if (this.pendingRemovalTimer) {
+      clearTimeout(this.pendingRemovalTimer)
+      this.pendingRemovalTimer = null
+    }
+  }
+
+  private setPendingRemovals(file: PluginsFile, entries: readonly string[]): boolean {
+    const next = sanitizePendingRemovals(entries, file.plugins)
+    const prev = file.pendingRemovals ?? []
+    if (next.length === prev.length && next.every((item, index) => item === prev[index])) {
+      return false
+    }
+    if (next.length === 0) {
+      delete file.pendingRemovals
+      this.clearPendingRemovalTimer()
+    } else {
+      file.pendingRemovals = next
+    }
+    this.deps.file.save(file)
+    return true
+  }
+
+  private async removePluginFolderLocked(id: string, file: PluginsFile): Promise<void> {
+    try {
+      await this.removeDir(this.folderOf(id))
+      const matchesPlugin = (item: string): boolean => item === id || item.startsWith(`${id}/`)
+      if (file.pendingRemovals?.some(matchesPlugin)) {
+        this.setPendingRemovals(
+          file,
+          file.pendingRemovals.filter((item) => !matchesPlugin(item)),
+        )
+      }
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not remove folder for uninstalled plugin ${id}; will retry later: ${logText(error)}`,
+      )
+      this.setPendingRemovals(file, [...(file.pendingRemovals ?? []), id])
+      this.pendingRemovalAttempts = 0
+      this.schedulePendingRemovalRetry()
+    }
+  }
+
+  private async removePackageDirLocked(id: string, dir: string, file: PluginsFile): Promise<void> {
+    const entry = `${id}/${dir}`
+    try {
+      await this.removeDir(this.packageDir({ id, dir }))
+      if (file.pendingRemovals?.includes(entry)) {
+        this.setPendingRemovals(
+          file,
+          file.pendingRemovals.filter((item) => item !== entry),
+        )
+      }
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not remove old version folder ${dir} for plugin ${id}; will retry later: ${logText(error)}`,
+      )
+      this.setPendingRemovals(file, [...(file.pendingRemovals ?? []), entry])
+      this.pendingRemovalAttempts = 0
+      this.schedulePendingRemovalRetry()
+    }
+  }
+
+  private schedulePendingRemovalRetry(): void {
+    if (this.stopped || this.pendingRemovalTimer) return
+    if (this.pendingRemovalAttempts >= PENDING_REMOVAL_MAX_ATTEMPTS) return
+    const delay = Math.min(PENDING_REMOVAL_RETRY_MS * 2 ** this.pendingRemovalAttempts, 60_000)
+    this.pendingRemovalAttempts++
+    this.pendingRemovalTimer = setTimeout(() => {
+      this.pendingRemovalTimer = null
+      if (this.stopped) return
+      void this.cleanupPendingRemovals()
+    }, delay)
+    this.pendingRemovalTimer.unref?.()
   }
 
   /**
@@ -1374,6 +1556,7 @@ export class PluginsService {
   /** Goes back to the version before the last update, which no check then installs again. */
   rollBack(id: string): Promise<InstalledYuyuPlugin> {
     return this.queued(async () => {
+      const file = await this.load()
       const record = await this.record(id)
       const { previous } = record
       if (!previous) throw new HostError('conflict', t('plugins.noPrevious'))
@@ -1388,7 +1571,7 @@ export class PluginsService {
       record.availableUpdate = null
       this.touch(record)
       this.save()
-      await rm(this.packageDir({ id, dir: left.dir }), RM_DIR)
+      await this.removePackageDirLocked(id, left.dir, file)
       return this.installed(record)
     })
   }
@@ -1522,9 +1705,23 @@ export class PluginsService {
     keep: boolean,
   ): Promise<PluginRecord> {
     const was = before ? await this.snapshot(before) : null
+    const file = await this.load()
+    if (!before && file.pendingRemovals?.includes(id)) {
+      try {
+        await this.removeDir(this.folderOf(id))
+        this.setPendingRemovals(
+          file,
+          file.pendingRemovals.filter((item) => item !== id),
+        )
+      } catch (error) {
+        this.deps.log(
+          'warn',
+          `Could not clear previous folder before reinstalling plugin ${id}: ${logText(error)}`,
+        )
+      }
+    }
     const dir = `v-${randomBytes(6).toString('hex')}`
     await this.writePackage(this.packageDir({ id, dir }), fetched.pkg.files)
-    const file = await this.load()
     const record: PluginRecord = before ?? {
       id,
       source,
@@ -1553,7 +1750,14 @@ export class PluginsService {
       await this.apply(record, fetched.pkg, dir)
     } catch (error) {
       await this.undo(record, was)
-      await rm(this.packageDir({ id, dir }), RM_DIR)
+      try {
+        await this.removeDir(this.packageDir({ id, dir }))
+      } catch (cleanupError) {
+        this.deps.log(
+          'warn',
+          `Could not remove failed version folder ${dir} for plugin ${id}: ${logText(cleanupError)}`,
+        )
+      }
       throw error
     }
     const old = was
@@ -1569,10 +1773,19 @@ export class PluginsService {
     if (before) this.touch(record)
     else record.updatedAt = this.now()
     file.plugins[id] = record
+    if (file.pendingRemovals) {
+      const nextPending = sanitizePendingRemovals(file.pendingRemovals, file.plugins)
+      if (nextPending.length === 0) {
+        delete file.pendingRemovals
+        this.clearPendingRemovalTimer()
+      } else {
+        file.pendingRemovals = nextPending
+      }
+    }
     this.save()
     for (const gone of [stale, record.previous ? undefined : old?.dir]) {
       if (gone && gone !== dir) {
-        await rm(this.packageDir({ id, dir: gone }), RM_DIR)
+        await this.removePackageDirLocked(id, gone, file)
       }
     }
     return record
@@ -1824,7 +2037,14 @@ export class PluginsService {
       }
       await renameWithRetry(partial, dir)
     } catch (error) {
-      await rm(partial, RM_DIR)
+      try {
+        await this.removeDir(partial)
+      } catch (cleanupError) {
+        this.deps.log(
+          'warn',
+          `Could not remove partial plugin folder ${path.basename(partial)}: ${logText(cleanupError)}`,
+        )
+      }
       throw error
     }
   }
@@ -1861,11 +2081,8 @@ export class PluginsService {
       channelKinds: Object.fromEntries(
         Object.entries(record.channelKinds).map(([channel, kinds]) => [channel, [...kinds]]),
       ),
-      scriptState:
-        record.enabled && record.contents.script
-          ? (this.deps.scriptState?.(record.id) ?? 'idle')
-          : null,
-      status: record.status,
+      scriptState: runs(record) ? (this.deps.scriptState?.(record.id) ?? 'idle') : null,
+      status: statusOf(record),
       toolAgents: record.toolAgents === 'all' ? 'all' : [...record.toolAgents],
       secretsSet: (this.deps.secretsSet?.(record.id) ?? []).filter((key) =>
         record.contents.settings.some((item) => item.key === key && item.type === 'secret'),
