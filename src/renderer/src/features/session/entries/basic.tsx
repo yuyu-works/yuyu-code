@@ -16,7 +16,6 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import { splitBotRoutinePrompt } from '@shared/bots'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
 import { parseReplyRunNotice } from '@shared/terminal-agent'
@@ -85,6 +84,7 @@ import { turnEndTagText } from './turn-end'
 import { TurnEndTag } from './turn-end-tag'
 import { ThoughtSummaryView } from './thought-translation'
 import { RefChip, SentAttachments, UserContentView } from './user-content'
+import { routineRunPrompt } from './user-text'
 
 export interface EntryProps {
   sessionId: string
@@ -128,9 +128,6 @@ export const UserEntry = memo(function UserEntry({
       return { id: botId, name: botName ?? botHandle ?? botId }
     }),
   )
-  const routineName = useRoutinesStore((s) =>
-    routine ? s.byId[routine.routineId]?.name : undefined,
-  )
   // The prompt of a routine's run is the thread's very first entry, once its first page is here.
   const first = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
@@ -144,11 +141,8 @@ export const UserEntry = memo(function UserEntry({
   const only = rest.length === 1 ? rest[0] : undefined
   const command = rest.flatMap((c) => (c.type === 'text' && c.command ? [c.command] : []))[0]
   const runNotice = only?.type === 'text' ? parseReplyRunNotice(only.text) : null
-  // A Bot's scheduled run opens with Kettu's block for the Bot before the routine's prompt.
-  const routinePrompt =
-    routineBot && !entry.from && !entry.kettu && only?.type === 'text'
-      ? splitBotRoutinePrompt(only.text)
-      : null
+  // Only a Bot run's opening prompt carries Kettu's block; a later one shows as it was sent.
+  const routinePrompt = first && routineBot ? routineRunPrompt(entry) : null
   const genuiNotice = !runNotice && only?.type === 'text' ? parseGenUiActionNotice(only.text) : null
   // Kettu's report of a turn another session ended is an event, not a message.
   const report = sessionReportFrom(entry)
@@ -213,10 +207,14 @@ export const UserEntry = memo(function UserEntry({
         ) : routinePrompt && routineBot ? (
           <FromBotCard
             bot={{ ...routineBot, level: 'commands' }}
-            title={routineName || routinePrompt.routine}
+            title={routinePrompt.routine}
             sessionId={sessionId}
           >
-            <UserContentView content={rest} sessionId={sessionId} entryId={entryId} />
+            <UserContentView
+              content={routinePrompt.content}
+              sessionId={sessionId}
+              entryId={entryId}
+            />
           </FromBotCard>
         ) : entry.kettu ? (
           <YuyuCard>
@@ -245,7 +243,7 @@ export const UserEntry = memo(function UserEntry({
       <UserActions
         sessionId={sessionId}
         entryId={entryId}
-        content={entry.content}
+        content={routinePrompt?.content ?? entry.content}
         at={entry.at}
         device={entry.device}
         steered={entry.steered}
