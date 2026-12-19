@@ -1830,6 +1830,11 @@ export class ConfigSyncService {
         localPreview: preview('localValue'),
         remotePreview: preview('remoteValue'),
         canKeepBoth: this.canKeepBoth(c),
+        ...(halves?.key &&
+        halves.key.remoteChecksum !== 'deleted' &&
+        halves.key.localChecksum !== 'deleted'
+          ? { mayUseRemoteKey: true }
+          : {}),
         // Without its key a provider is still there.
         ...(c.localChecksum === 'deleted' && !isKeyAlone ? { localDeleted: true } : {}),
         ...(c.remoteChecksum === 'deleted' && !isKeyAlone ? { remoteDeleted: true } : {}),

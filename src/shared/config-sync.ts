@@ -646,6 +646,8 @@ export interface ConfigSyncConflictItem {
   remotePreview: string
   /** Whether both versions can stay, the other one under a new name. Hosts before it leave it out. */
   canKeepBoth?: boolean
+  /** A local choice may take the remote key if the user cleared the local one. */
+  mayUseRemoteKey?: boolean
   /** Whether a side is a deletion, whose preview is empty. Hosts before it leave them out. */
   localDeleted?: boolean
   remoteDeleted?: boolean

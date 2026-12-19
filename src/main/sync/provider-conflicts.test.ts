@@ -4,7 +4,7 @@ import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigSyncConflictItem, ConfigSyncDomain } from '@shared/config-sync'
-import type { ProviderModel } from '@shared/providers'
+import { needsHeldKey, type ProviderModel } from '@shared/providers'
 import { mergeUpstreamModels } from '../../agent-host/providers/library'
 import * as probe from '../../agent-host/providers/probe'
 import { FakeSyncGateway, type GatewayRequest } from './fake-gateway'
@@ -780,6 +780,117 @@ describe('the addresses and the key of one provider', () => {
     })
   })
 
+  it('does not infer consent for a legacy address change from the same device', async () => {
+    const { a, b } = await pair(['optional'])
+    a.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    await a.sync.sync()
+    const old = vi.spyOn(pairs, 'besideItem').mockReturnValue({})
+    try {
+      await b.sync.sync()
+      expect(b.providers().getSecretKey(ID) === KEY.old).toBe(true)
+      a.sync.updateDomainConfig(['optional'], OPTIONAL)
+      await point(a, AT.a)
+      await a.sync.sync()
+      await b.sync.sync()
+      expect(b.providers().getSecretKey(ID)).toBeNull()
+    } finally {
+      old.mockRestore()
+    }
+  })
+
+  it('keeps a legacy address change separate from a waiting key during a conflict', async () => {
+    const { a, b } = await pair(['optional'])
+    await point(b, AT.b)
+    await point(a, AT.a)
+    await a.providers().setKey(ID, KEY.a)
+    a.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    await a.sync.sync()
+    b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    const old = vi.spyOn(pairs, 'besideItem').mockReturnValue({})
+    try {
+      await b.sync.sync()
+      const [conflict] = await b.sync.listConflicts()
+      expect(conflict?.domain).toBe('optional')
+      a.sync.updateDomainConfig(['optional'], OPTIONAL)
+      await point(a, AT.old)
+      await a.sync.sync()
+      await b.sync.sync()
+      await b.sync.resolveConflict(conflict!.id, 'remote')
+      await b.sync.sync()
+      expect(b.providers().get(ID)?.endpoints.chat).toBe(AT.old)
+      expect(b.providers().getSecretKey(ID) === null).toBe(true)
+    } finally {
+      old.mockRestore()
+    }
+  })
+
+  it('keeps an unbound key out of use when a legacy provider returns', async () => {
+    const { a, b } = await pair(['optional'])
+    a.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    await a.sync.sync()
+    a.sync.updateDomainConfig(['optional'], OPTIONAL)
+    await a.providers().remove(ID)
+    await a.sync.sync()
+    b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    const old = vi.spyOn(pairs, 'besideItem').mockReturnValue({})
+    try {
+      await b.sync.sync()
+      expect(b.keys.contentsForHost().providerKeys?.[ID] === undefined).toBe(true)
+      await addProvider(a)
+      await a.sync.sync()
+      await b.sync.sync()
+      expect(b.providers().getSecretKey(ID) === null).toBe(true)
+      await b.providers().setKey(ID, KEY.b)
+      await b.sync.sync()
+      expect(b.providers().getSecretKey(ID) === KEY.b).toBe(true)
+    } finally {
+      old.mockRestore()
+    }
+  })
+
+  it('waits outside the key store until the provider returns at an authorized address', async () => {
+    const { a, b } = await pair(['optional'])
+    a.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    await a.sync.sync()
+    a.sync.updateDomainConfig(['optional'], OPTIONAL)
+    await a.providers().remove(ID)
+    await a.sync.sync()
+    b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    await b.sync.sync()
+    await b.sync.sync()
+    expect(b.providers().get(ID)).toBeNull()
+    expect(b.keys.contentsForHost().providerKeys?.[ID] === undefined).toBe(true)
+    await addProvider(a)
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(b.providers().getSecretKey(ID) === KEY.old).toBe(true)
+  })
+
+  it('keeps a waiting key when a provider returns after a separate removal', async () => {
+    const { a, b } = await pair()
+    b.sync.updateDomainConfig(DOMAINS, { ...OPTIONAL, modelProviders: false })
+    await point(a, AT.a)
+    await a.providers().setKey(ID, KEY.a)
+    await a.sync.sync()
+    await b.sync.sync()
+    a.sync.updateDomainConfig(['optional'], OPTIONAL)
+    await a.providers().remove(ID)
+    await a.sync.sync()
+    b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    await b.sync.sync()
+    await b.sync.sync()
+    expect(b.keys.contentsForHost().providerKeys?.[ID] === undefined).toBe(true)
+    await addProvider(a)
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(b.providers().getSecretKey(ID) === null).toBe(true)
+    await point(a, AT.a)
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(b.providers().getSecretKey(ID) === KEY.a).toBe(true)
+  })
+
   it('do not give others a key that has no provider here', async () => {
     const gateway = new FakeSyncGateway()
     const a = await host(gateway, 'dev-a', undefined, DOMAINS)
@@ -1225,23 +1336,99 @@ describe('the addresses and the key of one provider', () => {
     expect(inUse(a)).toEqual([AT.old, KEY.old])
   })
 
+  async function keyConflict() {
+    const { gateway, a, b } = await pair()
+    await a.providers().setKey(ID, KEY.a)
+    await b.providers().setKey(ID, KEY.b)
+    await a.sync.sync()
+    await b.sync.sync()
+    const conflicts = await b.sync.listConflicts()
+    expect(conflicts.map((c) => c.domain)).toEqual(['secrets'])
+    return { gateway, a, b, id: conflicts[0]!.id }
+  }
+
+  it('leaves no orphan from a key conflict after removing the provider', async () => {
+    const { a, b, id } = await keyConflict()
+    a.sync.updateDomainConfig(['optional'], OPTIONAL)
+    await b.providers().remove(ID)
+    await b.sync.resolveConflict(id, 'local')
+    for (const computer of [b, a, b]) await computer.sync.sync()
+    expect(b.providers().get(ID)).toBeNull()
+    expect(b.keys.contentsForHost().providerKeys?.[ID] === undefined).toBe(true)
+  })
+
+  it('keeps a removed provider without a key after a cursor reset', async () => {
+    const { a, b, id } = await keyConflict()
+    a.sync.updateDomainConfig(['optional'], OPTIONAL)
+    await b.providers().remove(ID)
+    await b.sync.resolveConflict(id, 'local')
+    await b.sync.sync()
+    await a.sync.sync()
+    b.sync.updateDomainConfig([...DOMAINS, 'memory'], OPTIONAL)
+    await b.sync.sync()
+    expect(b.keys.contentsForHost().providerKeys?.[ID] === undefined).toBe(true)
+  })
+
+  it('explains the key conflict after clearing the local key', async () => {
+    const { gateway, b, id } = await keyConflict()
+    await b.providers().clearKey(ID)
+    const sync = service({ ...b.device, adapter: b.adapter }, gateway, { id: 'acc' })
+    try {
+      const { conflicts } = await sync.getState()
+      expect(conflicts[0]?.mayUseRemoteKey).toBe(true)
+    } finally {
+      sync.stop()
+    }
+    await b.sync.resolveConflict(id, 'local')
+    expect(b.providers().getSecretKey(ID) === KEY.a).toBe(true)
+  })
+
+  async function restartAfterLockedSave(b: TestHost, gateway: FakeSyncGateway) {
+    const locked = vi.spyOn(b.device.keys, 'loadKey').mockRejectedValue(new Error('locked'))
+    // Enabling another domain to trigger a save would also reset the cursor.
+    const store = b.sync as unknown as { saveState(): Promise<void> }
+    await store.saveState()
+    const state = await readFile(join(b.device.dir, 'sync', 'acc', 'state.json'), 'utf8')
+    expect(state.includes('encryptedValues')).toBe(false)
+    locked.mockRestore()
+    return manager({ ...b.device, adapter: b.adapter }, gateway, 'dev-b', {
+      enabledDomains: DOMAINS,
+      optionalDomains: { ...OPTIONAL, sshBookmarks: false },
+    })
+  }
+
+  it('reads the key again after a locked save and a local clear', async () => {
+    const { gateway, b, id } = await keyConflict()
+    const again = await restartAfterLockedSave(b, gateway)
+    await b.providers().clearKey(ID)
+    await again.resolveConflict(id, 'local')
+    await again.sync()
+    expect(b.providers().getSecretKey(ID) === KEY.a).toBe(true)
+    expect(await again.listConflicts()).toHaveLength(0)
+  })
+
+  it('recovers the remote environment after a locked save and local removal', async () => {
+    const { gateway, a, b } = await pair()
+    await a.keys.setAgentEnv('test', 'EXAMPLE', KEY.a)
+    await b.keys.setAgentEnv('test', 'EXAMPLE', KEY.b)
+    await a.sync.sync()
+    await b.sync.sync()
+    const [conflict] = await b.sync.listConflicts()
+    expect(conflict?.itemId).toBe('agent-env:test')
+    const again = await restartAfterLockedSave(b, gateway)
+    await b.keys.setAgentEnv('test', 'EXAMPLE', null)
+    await again.sync()
+    await again.resolveConflict(conflict!.id, 'remote')
+    expect(b.keys.contentsForHost().agentEnv.test?.EXAMPLE === KEY.a).toBe(true)
+  })
+
   it('do not lose the key to a conflict that was saved while the keychain was locked', async () => {
     const { gateway, a, b } = await pair()
     await a.providers().setKey(ID, KEY.a)
     await b.providers().setKey(ID, KEY.b)
     await a.sync.sync()
     await b.sync.sync()
-    const locked = vi.spyOn(b.device.keys, 'loadKey').mockRejectedValue(new Error('locked'))
-    b.sync.updateDomainConfig([...DOMAINS, 'memory'], OPTIONAL)
-    await vi.waitFor(async () => {
-      const state = await readFile(join(b.device.dir, 'sync', 'acc', 'state.json'), 'utf8')
-      expect(state).not.toContain('encryptedValues')
-    })
-    locked.mockRestore()
-    const again = manager({ ...b.device, adapter: b.adapter }, gateway, 'dev-b', {
-      enabledDomains: DOMAINS,
-      optionalDomains: OPTIONAL,
-    })
+    const again = await restartAfterLockedSave(b, gateway)
     const [conflict] = await again.listConflicts()
     await expect(again.resolveConflict(conflict!.id, 'remote')).rejects.toThrow('cannot be read')
     expect(inUse(b)).toEqual([AT.old, KEY.b])
@@ -1263,6 +1450,36 @@ describe('the addresses and the key of one provider', () => {
     const [backup] = await b.sync.listBackups()
     await b.sync.rollback(backup!.id)
     expect(inUse(b)).toEqual([AT.old, null])
+  })
+
+  it('distinguishes unused credentials from keys needed by a local server', async () => {
+    const { a, b } = await pair()
+    await a.providers().update(ID, {
+      endpoints: { chat: 'http://127.0.0.1:1234/v1' },
+      authKind: 'none',
+    })
+    a.sync.updateDomainConfig(['optional'], OPTIONAL)
+    await a.sync.sync()
+    await b.sync.sync()
+    const local = b.providers().get(ID)!
+    expect(local.key.held).toBe(true)
+    expect(needsHeldKey(local)).toBe(false)
+    expect(needsHeldKey({ ...local, authKind: 'bearer' })).toBe(true)
+  })
+
+  it('reports unused credentials in headers without sharing their values', async () => {
+    const { a, b } = await pair(['optional'])
+    await b.providers().update(ID, { headers: { 'X-Api-Key': KEY.b } })
+    await point(a, AT.a)
+    await a.sync.sync()
+    await b.sync.sync()
+    await b.restart()
+    const provider = b.providers().get(ID)!
+    expect(provider.key.headersHeld).toBe(true)
+    expect(provider.key.held).toBeUndefined()
+    expect(JSON.stringify(provider).includes(KEY.b)).toBe(false)
+    await b.providers().update(ID, { headers: { 'x-api-key': KEY.a } })
+    expect(b.providers().get(ID)?.key.headersHeld).toBeUndefined()
   })
 
   it('leave a key in a header behind as well', async () => {
@@ -1378,9 +1595,7 @@ it('shows no key inside a text in a preview', () => {
   ]) {
     expect(shown(text)).not.toContain(token)
   }
-  expect(shown('Authorization: QwErTyUiOpAsDfGhJkLz used here')).toBe(
-    'Authorization: •••• used here',
-  )
+  expect(shown('Authorization: QwErTyUiOpAsDfGhJkLz used here')).toBe('Authorization: •••• here')
   for (const ordinary of [
     'A basic 3-step plan for bearer authentication; max tokens: 4000.',
     'Basic JavaScript, public-key cryptography and per-token pricing.',
@@ -1389,6 +1604,21 @@ it('shows no key inside a text in a preview', () => {
   ]) {
     expect(shown(ordinary)).toBe(ordinary)
   }
+})
+
+it.each(['LongAuthScheme ', 'Bearer\n', 'Bearer\r\n  ', 'Custom-Auth.v2 '])(
+  'hides the value after a long authorization scheme or line break (%s)',
+  (scheme) => {
+    const token = 'example1234567890'
+    const content = 'Authorization: ' + scheme + token
+    expect(conflictPreview('optional', { content }).includes(token)).toBe(false)
+  },
+)
+
+it.each(['LongAuthScheme', 'SAML', 'Bearer'])('masks short credentials with %s', (scheme) => {
+  const value = 'fake'
+  const content = 'Authorization: ' + scheme + ' ' + value
+  expect(conflictPreview('optional', { content }).includes(value)).toBe(false)
 })
 
 it('masks a long text of blanks without a wait', () => {

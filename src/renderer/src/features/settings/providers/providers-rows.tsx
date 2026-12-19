@@ -4,7 +4,12 @@
 import { Add01Icon, ArrowRight01Icon, File01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { isProviderKeyQuota } from '@shared/agent-providers'
-import type { DiscoveredConfigProvider, ModelProvider, ProviderPreset } from '@shared/providers'
+import {
+  needsHeldKey,
+  type DiscoveredConfigProvider,
+  type ModelProvider,
+  type ProviderPreset,
+} from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { agentName } from '@renderer/stores/agents'
@@ -25,11 +30,12 @@ export function ProviderStatusDot({ provider }: { provider: ModelProvider }) {
   const { t } = useTranslation('settings')
   const st = provider.status.state
 
-  if (provider.key.held) {
+  const needsKey = needsHeldKey(provider)
+  if (needsKey || provider.key.headersHeld) {
     return (
       <span className="kmp-st" data-tone="warn">
         <i />
-        {t('providers.list.statusKeyHeld')}
+        {needsKey ? t('providers.list.statusKeyHeld') : t('providers.list.statusHeadersHeld')}
       </span>
     )
   }
