@@ -41,13 +41,18 @@ async function pair(id: string, endpoints: ProviderEndpoints, domains: ConfigSyn
 }
 
 /** Gives a computer a newer list of presets, as an update or a refresh does. */
-async function updatePreset(of: TestHost, id: string, endpoints: ProviderEndpoints): Promise<void> {
+async function updatePreset(
+  of: TestHost,
+  id: string,
+  endpoints: ProviderEndpoints,
+  sequence = 1,
+): Promise<void> {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')
   const bundled = loadBundledProviderManifest()
   const presets = bundled.presets.map((preset) =>
     preset.id === id ? { ...preset, endpoints } : preset,
   )
-  const manifest = { ...bundled, sequence: bundled.sequence + 1, presets }
+  const manifest = { ...bundled, sequence: bundled.sequence + sequence, presets }
   const payload = Buffer.from(JSON.stringify(manifest))
   const signed = {
     payload: payload.toString('base64url'),
@@ -106,6 +111,40 @@ describe.each([
       for (const of of [second, first]) await of.sync.sync()
       for (const of of [a, b]) expect(inUse(of, 'deepseek')).toEqual([moved, KEY])
     }
+  })
+
+  it('when a computer without the update passes the new addresses on, or goes back', async () => {
+    const id = 'deepseek'
+    const old = presetOf(id).endpoints
+    const moved = {
+      chat: 'https://api.moved.example/v1',
+      anthropic: 'https://claude.moved.example',
+    }
+    const again = { chat: 'https://api.again.example/v1', anthropic: 'https://api.again.example' }
+    const { gateway, a, b } = await pair(id, old, [...domains])
+    const c = await host(gateway, 'dev-c', a, [...domains])
+    await c.sync.sync()
+    await c.providers().setKey(id, KEY)
+
+    await updatePreset(a, id, moved)
+    for (const of of [a, b]) await of.sync.sync()
+    await b.providers().update(id, { name: 'Renamed' })
+    for (const of of [b, c]) await of.sync.sync()
+    expect(c.providers().get(id)?.name).toBe('Renamed')
+    expect(inUse(c, id)).toEqual([moved, KEY])
+
+    await c.providers().update(id, { endpoints: old })
+    for (const of of [c, b, a]) await of.sync.sync()
+    for (const of of [a, b, c]) expect(inUse(of, id)).toEqual([trimmed(old), KEY])
+
+    await updatePreset(a, id, again, 2)
+    await a.providers().update(id, { endpoints: again })
+    for (const of of [a, b, c]) await of.sync.sync()
+    for (const of of [a, b, c]) expect(inUse(of, id)).toEqual([again, KEY])
+    await b.restart()
+    const [backup] = await b.sync.listBackups()
+    await b.sync.rollback(backup!.id)
+    expect(inUse(b, id)).toEqual([trimmed(old), KEY])
   })
 
   it('when the protocols of a provider change places among its hosts', async () => {

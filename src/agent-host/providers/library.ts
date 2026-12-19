@@ -66,6 +66,7 @@ import {
   parseHeldCredentials,
   presetListsEndpoints,
   presetOriginsOf,
+  textsOf,
   type HeldCredentials,
 } from './key-hosts'
 import {
@@ -116,6 +117,8 @@ interface StoredProvider {
   headers: Record<string, string>
   /** yuyu: The key and headers here that were given for other addresses than these. */
   held?: HeldCredentials
+  /** yuyu: Where newer presets on other computers have the vendor. */
+  vendorOrigins?: string[]
   currency: string | null
   balanceSpec: ProviderBalanceSpec | null
   balance: ProviderBalance | null
@@ -670,6 +673,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       authKind,
       headers,
       ...(held ? { held } : {}),
+      ...(raw.vendorOrigins ? { vendorOrigins: textsOf(raw.vendorOrigins) } : {}),
       currency: typeof raw.currency === 'string' ? raw.currency : null,
       balanceSpec: !local ? deserializeBalanceSpec(raw.balanceSpec) : null,
       balance: !local && isRecord(raw.balance) ? (raw.balance as unknown as ProviderBalance) : null,
@@ -781,7 +785,10 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (this.fileProblem) throw new Error(`providers.json: ${this.fileProblem}`)
     return this.list().map((provider) => {
       const preset = provider.presetId ? this.findPreset(provider.presetId) : null
-      return preset ? { ...provider, presetOrigins: presetOriginsOf(preset) } : provider
+      if (!preset) return provider
+      const others = this.entries.get(provider.id)?.vendorOrigins ?? []
+      const presetOrigins = [...new Set([...presetOriginsOf(preset), ...others])]
+      return { ...provider, presetOrigins }
     })
   }
 
@@ -1310,6 +1317,8 @@ export class ProviderLibrary implements ProviderLibraryService {
     const ownHeaders = Object.entries(own?.headers ?? {}).filter(([k, v]) =>
       isSensitiveHeader(k, v),
     )
+    const known = current?.presetId === presetId ? (current.vendorOrigins ?? []) : []
+    const vendorOrigins = [...new Set([...known, ...(item.presetOrigins ?? [])])]
     const { headers: keptHeaders, held } = holdCredentials(
       {
         // Nothing here says where a key that outlived its provider may go.
@@ -1319,7 +1328,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       },
       endpoints,
       preset,
-      item.presetOrigins,
+      vendorOrigins,
     )
     const headers = {
       ...remoteSafeHeaders,
@@ -1412,6 +1421,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         authKind,
         headers,
         held,
+        vendorOrigins,
         currency: typeof item.currency === 'string' ? item.currency : null,
         budget: item.budget ? { ...item.budget } : null,
         models,
@@ -1419,7 +1429,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           ? null
           : ownBalanceSpec(
               // yuyu: an address typed for the balance is for the relay that was here.
-              mayGoTo(keyOriginsOf(current.endpoints), endpoints, preset, item.presetOrigins)
+              mayGoTo(keyOriginsOf(current.endpoints), endpoints, preset, vendorOrigins)
                 ? current.balanceSpec
                 : preset?.balance,
               endpoints,
@@ -1468,6 +1478,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       authKind,
       headers,
       held,
+      vendorOrigins,
       currency: typeof item.currency === 'string' ? item.currency : (preset?.currency ?? null),
       balanceSpec: isLocal
         ? null
