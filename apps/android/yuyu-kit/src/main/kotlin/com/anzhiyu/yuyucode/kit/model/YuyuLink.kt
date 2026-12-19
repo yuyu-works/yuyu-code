@@ -235,7 +235,7 @@ sealed class YuyuLink {
         }
 
         private fun isOAuthCallback(host: String, path: String, rawQuery: String?): Boolean {
-            if (host == "callback" || path.lowercase(Locale.ROOT).contains("callback")) return true
+            if (host == "callback" || (host != "artifact" && path.contains("callback", ignoreCase = true))) return true
             if (rawQuery.isNullOrEmpty()) return false
             return rawQuery.split('&').any { param ->
                 val eq = param.indexOf('=')

@@ -1787,7 +1787,7 @@ class AppModel(val context: Context) {
         val str = if (ownScheme) "kettu:" + uri.toString().substringAfter(':') else uri.toString()
         if (scheme == YuyuBrand.APPLICATION_ID || scheme == YuyuBrand.IOS_BUNDLE_ID || scheme == "kettu") {
             val isCallback = uri.host.equals("callback", ignoreCase = true) ||
-                uri.path?.contains("callback", ignoreCase = true) == true ||
+                (!uri.host.equals("artifact", ignoreCase = true) && uri.path?.contains("callback", ignoreCase = true) == true) ||
                 // yuyu: an opaque link such as yuyu:x has no query, and asking it for one throws
                 (uri.isHierarchical && uri.getQueryParameter("code") != null)
             if (isCallback) {
@@ -1820,7 +1820,8 @@ class AppModel(val context: Context) {
         incomingLinkJob?.cancel()
         incomingLinkJob = scope.launch {
             // On cold start from an external link, wait briefly for paired hosts to finish connecting.
-            if (hostModels.isNotEmpty() && hostModels.values.none { it.isOnline }) {
+            val scopedArtifact = preferredHostId != null && parsed is YuyuLink.Artifact
+            if (!scopedArtifact && hostModels.isNotEmpty() && hostModels.values.none { it.isOnline }) {
                 val deadlineMs = SystemClock.elapsedRealtime() + COLD_START_LINK_WAIT_MS
                 while (hostModels.values.none { it.isOnline } && SystemClock.elapsedRealtime() < deadlineMs) {
                     delay(100L)

@@ -184,6 +184,7 @@ internal fun OverviewContextBottomSheet(
     initialArtifactId: String?,
     sessionOutputs: SessionOutputs?,
     cachedTaskView: TaskView?,
+    onOpenLink: (String) -> Unit,
     onDismiss: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
@@ -330,6 +331,7 @@ internal fun OverviewContextBottomSheet(
                     activeArtifact = activeArtifact,
                     content = artifactContent,
                     previewMarkdown = artifactPreviewMarkdown,
+                    onOpenLink = onOpenLink,
                     loading = artifactLoading,
                     onSelectArtifact = { selectedArtifactId = it },
                     onOpenFull = { artId ->
@@ -339,6 +341,7 @@ internal fun OverviewContextBottomSheet(
                 )
                 OverviewContextTab.Thread -> ContextThreadTabBody(
                     subject = subject,
+                    onOpenLink = onOpenLink,
                     sessionOutputs = sessionOutputs,
                     taskView = loadedTaskView,
                     recentMessages = recentMessages,
@@ -505,6 +508,7 @@ private fun ContextArtifactTabBody(
     activeArtifact: AgentInboxArtifact?,
     content: ArtifactContent?,
     previewMarkdown: String?,
+    onOpenLink: (String) -> Unit,
     loading: Boolean,
     onSelectArtifact: (String) -> Unit,
     onOpenFull: (String) -> Unit,
@@ -602,7 +606,7 @@ private fun ContextArtifactTabBody(
                             .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
                             .padding(12.dp),
                     ) {
-                        YuyuMarkdown(markdown = previewText.take(4000))
+                        YuyuMarkdown(markdown = previewText.take(4000), onLinkClick = onOpenLink)
                     }
                 } else {
                     val meta = buildList {
@@ -626,6 +630,7 @@ private fun ContextArtifactTabBody(
 @Composable
 private fun ContextThreadTabBody(
     subject: OverviewContextSubject,
+    onOpenLink: (String) -> Unit,
     sessionOutputs: SessionOutputs?,
     taskView: TaskView?,
     recentMessages: List<OverviewRecentMessage>,
@@ -698,7 +703,7 @@ private fun ContextThreadTabBody(
                         color = colors.ink3,
                     )
                     Text(
-                        text = goal,
+                        text = overviewMessageText(goal, onOpenLink),
                         style = YuyuType.body,
                         color = colors.ink,
                     )
@@ -785,7 +790,7 @@ private fun ContextThreadTabBody(
                     }
                 }
                 Text(
-                    text = msg.text,
+                    text = overviewMessageText(msg.text, onOpenLink),
                     style = YuyuType.body.copy(fontSize = 13.sp),
                     color = colors.ink,
                     maxLines = 8,
