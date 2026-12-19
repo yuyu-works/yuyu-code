@@ -621,7 +621,7 @@ function ProviderDetailBody({
             const nativeUrlLabel = shortEndpointUrl(url)
             const converted = isTesting
               ? null
-              : resolveConvertedProtocolProbe(proto, effectiveProtocolResults)
+              : resolveConvertedProtocolProbe(proto, effectiveProtocolResults, provider.endpoints)
 
             let resNode: React.ReactNode
             if (isTesting) {
