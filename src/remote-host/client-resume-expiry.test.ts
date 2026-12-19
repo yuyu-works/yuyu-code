@@ -28,6 +28,22 @@ function tempDir(prefix: string): string {
 
 describe('HostClient kept-session expiry during stalled reconnect', () => {
   it('closes the kept host port and aborts the stale-resume dial when resumeMs elapses while trying', async () => {
+    await checkExpiry()
+  })
+
+  it('expires the kept session when the clock moves back during the stalled dial', async () => {
+    await checkExpiry(() => {
+      const now = Date.now
+      const until = now() + 180
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => {
+        const time = now()
+        return time < until ? time - 60 : time
+      })
+      cleanups.push(() => clock.mockRestore())
+    })
+  })
+
+  async function checkExpiry(onStall?: () => void): Promise<void> {
     const hostDir = tempDir('kettu-resume-host-')
     const clientDir = tempDir('kettu-resume-client-')
     const hostKey = await generateKeyPair()
@@ -101,6 +117,7 @@ describe('HostClient kept-session expiry during stalled reconnect', () => {
         attempt++
         if (attempt === 2) {
           // Simulate a stalled dial carrying the soon-to-expire resume token.
+          onStall?.()
           return await new Promise<Transport>((_resolve, reject) => {
             signal.addEventListener(
               'abort',
@@ -168,5 +185,5 @@ describe('HostClient kept-session expiry during stalled reconnect', () => {
       },
       { timeout: 3_000 },
     )
-  })
+  }
 })
