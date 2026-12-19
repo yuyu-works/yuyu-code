@@ -379,6 +379,14 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=8192
       - run: pnpm test
 
+  # Installs the published release before this version on macOS, Windows and Linux, gives it
+  # sessions, projects and settings, puts this build over it and checks they are all still there.
+  # A failure fails the run, which Sign release refuses.
+  update:
+    name: Update check
+    needs: desktop
+    uses: ./.github/workflows/update-check.yml
+
   # Passes only when every part is there, whole, and no more. Its record names each file's SHA-256,
   # which release.mjs checks its own downloads against.
   record:
