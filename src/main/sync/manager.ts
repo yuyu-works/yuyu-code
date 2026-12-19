@@ -102,6 +102,7 @@ import {
 import {
   besideItem,
   hasSameHosts,
+  omitLegacyHeaders,
   providerPairOf,
   type BesideItem,
   type ProviderPair,
@@ -169,6 +170,7 @@ const HOST_SCOPES: Partial<
 export interface SyncApplyBatch {
   settings: Record<string, unknown>
   upserts: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string; value: unknown }>
+  providerKeyHolds?: Array<{ id: string; waiting: boolean }>
   deletes: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }>
 }
 
@@ -319,6 +321,8 @@ interface PersistedSyncState {
   quotaBytes: number | null
   settingsGroups: Record<string, PersistedSettingsGroupState>
   items: Record<string, PersistedItemState>
+  /** The cloud still holds headers 0.2.1 would delete on any replacement. Never retain their values. */
+  legacyProviderHeaders?: Record<string, true>
   conflicts: PersistedConflictCopy[]
   stagedExecutables: Record<string, StagedExecutableEntry>
   /** What the last round could not sync from here. */
@@ -771,6 +775,14 @@ export class ConfigSyncManager {
           ...parsed,
         }
         for (const entry of Object.values(this.state.items)) {
+          const { record } = entry
+          if (record.domain === 'optional' && omitLegacyHeaders(record.value)) {
+            const wasClean = record.baseChecksum === record.checksum
+            record.checksum = computeSyncChecksum(record.value)
+            if (wasClean) record.baseChecksum = record.checksum
+            ;(this.state.legacyProviderHeaders ??= {})[record.itemId] = true
+            needsScrubSave = true
+          }
           if (entry.record.domain !== 'secrets') continue
           // A key that could not be written was marked like one nobody can see, so each start tries
           // these once more.
@@ -792,6 +804,18 @@ export class ConfigSyncManager {
           }
         }
         for (const conflict of this.state.conflicts) {
+          if (conflict.domain === 'optional') {
+            if (omitLegacyHeaders(conflict.localValue)) {
+              conflict.localChecksum = computeSyncChecksum(conflict.localValue)
+              needsScrubSave = true
+            }
+            if (omitLegacyHeaders(conflict.remoteValue)) {
+              conflict.remoteChecksum = computeSyncChecksum(conflict.remoteValue)
+              if (!conflict.resolved)
+                (this.state.legacyProviderHeaders ??= {})[conflict.itemId] = true
+              needsScrubSave = true
+            }
+          }
           if (conflict.domain !== 'secrets') continue
           const hasPlaintext =
             (conflict.localValue !== null && conflict.localValue !== undefined) ||
@@ -1659,12 +1683,7 @@ export class ConfigSyncManager {
                 value: structuredClone(chosenValue),
               })
             }
-            const theirs = conflicts.find(({ domain }) => domain === 'optional')?.remoteValue
             nextItemState = {
-              // Versions before 0.2.2 do not say where a key may go, but their addresses do.
-              ...(isKeyOfProvider && choice === 'remote' && theirs
-                ? { keyOrigins: keyOriginsOf((theirs as { endpoints?: unknown }).endpoints) }
-                : {}),
               ...(choice === 'remote' ? conflict.beside : {}),
               ...(isKeyOfProvider && choice === 'local'
                 ? {
@@ -1698,7 +1717,7 @@ export class ConfigSyncManager {
       }
       if (pair && local) this.matchKeys({ ...this.state, items }, local, batch)
       const applyResult =
-        batch.upserts.length > 0 || batch.deletes.length > 0
+        batch.upserts.length > 0 || batch.deletes.length > 0 || batch.providerKeyHolds?.length
           ? await this.applyLocally({
               ...batch,
               upserts: batch.upserts.map((item) =>
@@ -2505,6 +2524,10 @@ export class ConfigSyncManager {
     }
 
     // Validate what came in, and adapt what this computer cannot hold as it is.
+    if (domain === 'optional' && itemId.startsWith('model-provider:')) {
+      if (omitLegacyHeaders(decrypted.value)) (state.legacyProviderHeaders ??= {})[itemId] = true
+      else delete state.legacyProviderHeaders?.[itemId]
+    }
     let value: unknown
     try {
       value = this.sanitizeIncomingItem(domain, decrypted.value, decrypted.deviceId)
@@ -2532,6 +2555,9 @@ export class ConfigSyncManager {
       remoteItemId: meta.itemId,
     }
     const beside = besideItem(decrypted)
+    // This revision has been checked. If the user later supplies even the same value, the
+    // first authorized origins are a real change and must reach the other computers.
+    if (this.isKeyHeld(local, domain, itemId)) beside.keyOrigins ??= []
 
     if (existing?.conflictHold || this.hasUnresolvedConflict(domain, itemId, state)) {
       // Keep existing unresolved conflict intact while tracking latest remote revision and ETag.
@@ -2739,6 +2765,7 @@ export class ConfigSyncManager {
     const key = itemKey(domain, itemId)
     const existing = state.items[key]
     const localValue = exportedItem(local.exported, domain, itemId)
+    if (domain === 'optional') delete state.legacyProviderHeaders?.[itemId]
     if (SINGLETON_ITEM_IDS.has(itemId)) {
       // Every computer has one, so a deletion means nothing; it is uploaded again as a new item.
       delete state.items[key]
@@ -2808,6 +2835,10 @@ export class ConfigSyncManager {
       (this.isKeyHeld(local, domain, itemId) &&
         existing?.record.checksum !== checksumOf(localValue))
     if (isOthersKey) {
+      const pair = providerPairOf(domain, itemId)
+      if (pair && this.isKeyHeld(local, domain, itemId) && localValue === undefined) {
+        ;(incoming.batch.providerKeyHolds ??= []).push({ id: pair.id, waiting: false })
+      }
       delete state.items[key]
       return 'merged'
     }
@@ -2895,7 +2926,10 @@ export class ConfigSyncManager {
     await this.holdProviderPairs(round, first, incoming, retries)
     this.matchKeys(state, first, batch, retries)
     const changes = (): number =>
-      Object.keys(batch.settings).length + batch.upserts.length + batch.deletes.length
+      Object.keys(batch.settings).length +
+      batch.upserts.length +
+      batch.deletes.length +
+      (batch.providerKeyHolds?.length ?? 0)
     if (changes() + retries.length === 0) return first
 
     const before = await this.readLocal(state, first.knownPrefs)
@@ -3313,9 +3347,7 @@ export class ConfigSyncManager {
         exportedItem(local.exported, 'secrets', key.itemId) !== undefined &&
         !this.isKeyHeld(local, 'secrets', key.itemId)
       // Without a key in use here there is none to choose: the other one waits for its addresses.
-      if (secret.side === 'cloud' && !isInUse) {
-        if (secret.entry.record.deleted || secret.entry.keyOrigins) continue
-      }
+      if (secret.side === 'cloud' && !isInUse) continue
       // Without a key on one side, none can go to the wrong host. A provider that may come back
       // needs its key all the same.
       if (address.side !== 'conflict' && secret.side !== 'conflict' && secret.entry.record.deleted)
@@ -3330,11 +3362,6 @@ export class ConfigSyncManager {
           ? this.latestUnresolvedConflict('optional', provider.itemId, state)?.remoteValue
           : (address.side === 'here' ? cloud! : address.entry).record.value
       if (hasSameHosts(here, theirs)) continue
-      if (secret.side === 'cloud' && !isInUse) {
-        // From a version before 0.2.2, which does not say so: it is for the addresses beside it.
-        secret.entry.keyOrigins = keyOriginsOf((theirs as { endpoints?: unknown })?.endpoints)
-        continue
-      }
 
       for (const { side, id, entry } of [address, secret]) {
         if (side === 'here') {
@@ -3436,12 +3463,24 @@ export class ConfigSyncManager {
       if (removed || missing) {
         // A legacy key with no provider says nothing about a future provider of that name.
         entry.keyOrigins ??= []
+      } else if (entry.keyOrigins === undefined) {
+        // 0.2.1 chose the two halves independently. An address beside a key is no binding.
+        entry.keyOrigins = []
       } else if (
-        !entry.keyOrigins ||
         endpoints === undefined ||
-        isGivenFor(entry.keyOrigins, endpoints)
+        (entry.keyOrigins.length > 0 && isGivenFor(entry.keyOrigins, endpoints))
       ) {
         return false
+      }
+      // Keep the value in encrypted pending state. Never put it in an active slot, even
+      // briefly while the address is changing or the host is restarting.
+      if (
+        !removed &&
+        endpoints !== undefined &&
+        !this.isKeyHeld(local, 'secrets', item.itemId) &&
+        exportedItem(local.exported, 'secrets', item.itemId) === undefined
+      ) {
+        ;(batch.providerKeyHolds ??= []).push({ id: pair.id, waiting: true })
       }
       entry.pendingApply = 'deferred'
       entry.pendingApplyReason = OTHER_ADDRESSES
@@ -3462,7 +3501,7 @@ export class ConfigSyncManager {
       const entry = state.items[itemKey('secrets', pair.key.itemId)]
       const key = exportedItem(local.exported, 'secrets', pair.key.itemId)
       if (key === undefined || valueOf(pair.key) !== undefined) continue
-      if (!entry?.keyOrigins || entry.conflictHold || entry.pendingApply) continue
+      if (!entry?.keyOrigins?.length || entry.conflictHold || entry.pendingApply) continue
       if (entry.record.checksum !== checksumOf(key)) continue
       if (!isGivenFor(entry.keyOrigins, endpointsOf(pair))) continue
       batch.upserts.push({ ...pair.key, value: structuredClone(key) })
@@ -3487,6 +3526,9 @@ export class ConfigSyncManager {
     )
     if (!payload) return null
     const { value, lamport, updatedAt, deviceId, baseChecksum } = payload
+    if (domain === 'optional' && omitLegacyHeaders(value)) {
+      ;(round.state.legacyProviderHeaders ??= {})[itemId] = true
+    }
     return {
       ...besideItem(payload),
       etag: fetched.etag,
@@ -3898,8 +3940,9 @@ export class ConfigSyncManager {
       const known = state.items[key]
       const isOther = known?.pendingUpload || known?.record.checksum !== checksumOf(value)
       const isSettled = known && !known.record.deleted && !known.pendingApply && !known.conflictHold
-      if (!includeUnknown && isSettled && isOther) {
-        // A change that did not upload while it was in use: the cloud's key counts again.
+      if (!includeUnknown && isSettled && (isOther || known.keyOrigins === undefined)) {
+        // Look again if a local change never uploaded or a 0.2.1 reader dropped the binding
+        // of a newer writer. Revisit the same revision even when the value did not change.
         if (known.etag !== null) {
           state.cursor = Math.min(state.cursor, Math.max(0, known.revision - 1))
         }
@@ -4202,6 +4245,15 @@ export class ConfigSyncManager {
     }
     for (const entry of uploads) {
       const { domain, itemId } = entry.record
+      // 0.2.1 replaces the entire header map, even on a rename. Keep a genuine edit
+      // pending until a clean revision arrives rather than copy a secret or delete a row.
+      if (
+        domain === 'optional' &&
+        (state.legacyProviderHeaders?.[itemId] || omitLegacyHeaders(entry.record.value))
+      ) {
+        this.addIssue(round, domain, itemId, 'invalid')
+        continue
+      }
       if (domain === 'secrets' && entry.record.value === null) continue
       if (this.isKeyAhead(round, local, entry)) continue
       const { models, presetOrigins } = local.providers.get(itemId) ?? {}

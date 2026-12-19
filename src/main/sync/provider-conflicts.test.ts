@@ -338,7 +338,7 @@ describe('the addresses and the key of one provider', () => {
   const AT = { old: OFFICIAL.chat, a: 'https://a.example/v1', b: 'https://b.example/v1' }
 
   /** Two computers that have the official service in common. */
-  async function pair(domains = DOMAINS) {
+  async function pair(domains = DOMAINS, expectedKey: string | null = KEY.old) {
     const gateway = new FakeSyncGateway()
     const a = await host(gateway, 'dev-a', undefined, domains)
     const b = await host(gateway, 'dev-b', a, domains)
@@ -346,7 +346,7 @@ describe('the addresses and the key of one provider', () => {
     await a.providers().setKey(ID, KEY.old)
     await a.sync.sync()
     await b.sync.sync()
-    if (domains === DOMAINS) expect(inUse(b)).toEqual([AT.old, KEY.old])
+    if (domains === DOMAINS) expect(inUse(b)).toEqual([AT.old, expectedKey])
     return { gateway, a, b }
   }
 
@@ -696,7 +696,7 @@ describe('the addresses and the key of one provider', () => {
     const beside = vi
       .spyOn(pairs, 'besideItem')
       .mockImplementation((payload) => (isOld && 'kind' in payload ? {} : real(payload)))
-    const { a, b } = await pair()
+    const { a, b } = await pair(DOMAINS, null)
     a.sync.updateDomainConfig(['optional'], OPTIONAL)
     await point(a, AT.a)
     await a.sync.sync()
@@ -788,7 +788,9 @@ describe('the addresses and the key of one provider', () => {
     const old = vi.spyOn(pairs, 'besideItem').mockReturnValue({})
     try {
       await b.sync.sync()
-      expect(b.providers().getSecretKey(ID) === KEY.old).toBe(true)
+      expect(b.providers().getSecretKey(ID)).toBeNull()
+      expect(b.providers().get(ID)?.key.held).toBe(true)
+      await b.providers().setKey(ID, KEY.old)
       a.sync.updateDomainConfig(['optional'], OPTIONAL)
       await point(a, AT.a)
       await a.sync.sync()

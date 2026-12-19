@@ -1,0 +1,273 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { ConfigSyncDomain } from '@shared/config-sync'
+import { FakeSyncGateway } from './fake-gateway'
+import { computeSyncChecksum } from './merge'
+import { manager, removeDevices } from './test-devices'
+import { host, type TestHost } from './test-hosts'
+
+afterEach(removeDevices)
+
+const ID = 'relay'
+const HERE = 'https://here.example/v1'
+const OTHER = 'https://other.example/v1'
+const KEY = 'fake-key-here'
+const DOMAINS: ConfigSyncDomain[] = ['optional', 'secrets']
+const LEGACY_HEADERS = { 'X-Channel': 'private-channel', 'X-Region': 'private-region' }
+
+function reopen(
+  of: TestHost,
+  gateway: FakeSyncGateway,
+  deviceId: string,
+  enabledDomains = DOMAINS,
+) {
+  return manager({ ...of.device, adapter: of.adapter }, gateway, deviceId, {
+    enabledDomains,
+    optionalDomains: { modelProviders: true, botPersonas: true, routines: true },
+  })
+}
+
+async function setup(domains = DOMAINS) {
+  const gateway = new FakeSyncGateway()
+  const a = await host(gateway, 'dev-a', undefined, domains)
+  const b = await host(gateway, 'dev-b', a, domains)
+  await a.providers().create({
+    id: ID,
+    name: 'Relay',
+    endpoints: { chat: HERE },
+    apiKey: KEY,
+    headers: { Accept: 'application/json' },
+  })
+  return { gateway, a, b }
+}
+
+/** Send the shape of a 0.2.1 write through the real encryption and merge paths. */
+async function sendLegacy(of: TestHost, withHeaders = false) {
+  type Upload = (
+    round: object,
+    limits: object,
+    options: { payload: () => { value: { kind: string; headers?: object } } },
+  ) => unknown
+  const sender = of.sync as unknown as { upload: Upload }
+  const upload = sender.upload
+  const spy = vi.spyOn(sender, 'upload').mockImplementation((round, limits, options) => {
+    const payload = () => {
+      const old = { ...options.payload(), keyOrigins: undefined, editedModels: undefined }
+      if (withHeaders && old.value.kind === 'model_provider') {
+        old.value = { ...old.value, headers: { ...old.value.headers, ...LEGACY_HEADERS } }
+      }
+      return old
+    }
+    return upload.call(sender, round, limits, { ...options, payload })
+  })
+  try {
+    expect((await of.sync.sync()).status).toBe('ok')
+  } finally {
+    spy.mockRestore()
+  }
+}
+
+it('never uses a split legacy key at the address chosen by the other computer', async () => {
+  const { a, b } = await setup()
+  await a.sync.sync()
+  await b.sync.sync()
+  await a.providers().setKey(ID, 'fake-key-for-another-address')
+  await sendLegacy(a)
+  await b.sync.sync()
+  expect(b.providers().getSecretKey(ID)).toBe(KEY)
+  await b.restart()
+  await b.sync.sync()
+  expect(b.providers().getSecretKey(ID)).toBe(KEY)
+})
+
+it('holds a legacy key without origins until the user supplies it here', async () => {
+  const { a, b } = await setup()
+  await sendLegacy(a)
+  await b.sync.sync()
+  expect(b.providers().getSecretKey(ID)).toBeNull()
+  expect(b.providers().get(ID)?.key.held).toBe(true)
+  expect(b.keys.contentsForHost().providerKeys?.[ID]).toBeUndefined()
+  await b.restart()
+  expect(b.providers().getSecretKey(ID)).toBeNull()
+  expect(b.providers().get(ID)?.key.held).toBe(true)
+  await b.providers().setKey(ID, KEY)
+  expect((await b.sync.sync()).pushed).toBe(1)
+  expect(b.providers().getSecretKey(ID)).toBe(KEY)
+})
+
+it.each(['removed', 'bound'] as const)(
+  'clears the waiting status when a legacy key is %s',
+  async (next) => {
+    const { a, b, gateway } = await setup()
+    await sendLegacy(a)
+    await b.sync.sync()
+    expect(b.providers().get(ID)?.key.held).toBe(true)
+    if (next === 'removed') await a.providers().clearKey(ID)
+    else await a.providers().setKey(ID, 'confirmed-key')
+    await a.sync.sync()
+    const sync = reopen(b, gateway, 'dev-b')
+    await sync.sync()
+    expect(b.providers().get(ID)?.key.held).toBeUndefined()
+    expect(b.providers().getSecretKey(ID)).toBe(next === 'removed' ? null : 'confirmed-key')
+  },
+)
+
+it('does not infer a binding when settling both halves from a legacy computer', async () => {
+  const { a, b } = await setup()
+  await a.sync.sync()
+  await b.sync.sync()
+  await a.providers().update(ID, { endpoints: { chat: OTHER } })
+  await a.providers().setKey(ID, 'fake-key-elsewhere')
+  await b.providers().update(ID, { endpoints: { chat: 'https://third.example/v1' } })
+  await b.providers().setKey(ID, 'fake-key-local')
+  await sendLegacy(a)
+  await b.sync.sync()
+  const [conflict] = await b.sync.listConflicts()
+  await b.sync.resolveConflict(conflict!.id, 'remote')
+  await b.sync.sync()
+  expect(b.providers().get(ID)?.endpoints.chat).toBe(OTHER)
+  expect(b.providers().getSecretKey(ID)).toBeNull()
+})
+
+/** Open the same data directory with no 0.2.2 metadata, before the first sync or request. */
+async function upgrade(
+  of: TestHost,
+  deviceId: string,
+  change: 'split' | 'moved' | 'address-only' | 'none',
+) {
+  const root = of.device.dir
+  await mkdir(join(root, 'remote'), { recursive: true })
+  await writeFile(join(root, 'remote', 'device-id.json'), JSON.stringify({ version: 1, deviceId }))
+  const providers = join(root, 'state', 'providers.json')
+  const file = JSON.parse(await readFile(providers, 'utf8'))
+  delete file.checkedProviderKeys
+  await writeFile(providers, JSON.stringify(file))
+  const path = join(root, 'sync', 'acc', 'state.json')
+  const state = JSON.parse(await readFile(path, 'utf8'))
+  const address = state.items['optional\0model-provider:relay']
+  const secret = state.items['secrets\0provider-key:relay']
+  delete secret.keyOrigins
+  delete address.editedModels
+  if (change === 'moved') address.record.deviceId = 'dev-b'
+  if (change === 'split' || change === 'address-only') {
+    // Choosing opposite sides in 0.2.1 labels both records as written on this device.
+    state.conflicts = [
+      {
+        resolved: true,
+        domain: 'optional',
+        detectedAt: secret.record.updatedAt + 1,
+        itemId: address.record.itemId,
+        localValue: { ...address.record.value, endpoints: { chat: OTHER } },
+        remoteValue: address.record.value,
+      },
+      {
+        resolved: true,
+        domain: 'secrets',
+        itemId: secret.record.itemId,
+        localChecksum: secret.record.checksum,
+        remoteChecksum: 'another-checksum',
+      },
+    ]
+    if (change === 'address-only') state.conflicts.pop()
+  }
+  await writeFile(path, JSON.stringify(state))
+  await of.restart()
+}
+
+it.each(['split', 'moved', 'address-only'] as const)(
+  'holds the legacy pair before the first request and never vouches for it (%s)',
+  async (change) => {
+    const { a, gateway } = await setup()
+    await sendLegacy(a)
+    await upgrade(a, 'dev-a', change)
+    expect(a.providers().getSecretKey(ID)).toBeNull()
+    expect(a.providers().get(ID)?.key.held).toBe(true)
+    const sync = reopen(a, gateway, 'dev-a')
+    expect((await sync.sync()).pushed).toBe(0)
+    expect(a.providers().getSecretKey(ID)).toBeNull()
+    await a.restart()
+    expect(a.providers().getSecretKey(ID)).toBeNull()
+    await a.providers().setKey(ID, KEY)
+    expect((await sync.sync()).pushed).toBe(1)
+  },
+)
+
+it('keeps an original local pair on upgrade and publishes its binding once', async () => {
+  const { a, gateway } = await setup()
+  await sendLegacy(a)
+  await upgrade(a, 'dev-a', 'none')
+  expect(a.providers().getSecretKey(ID)).toBe(KEY)
+  const sync = reopen(a, gateway, 'dev-a')
+  expect((await sync.sync()).pushed).toBe(1)
+  expect((await sync.sync()).pushed).toBe(0)
+})
+
+it('recovers a matching cloud binding lost by the older reader without re-entry', async () => {
+  const { a, b, gateway } = await setup()
+  await a.sync.sync()
+  await b.sync.sync()
+  await upgrade(b, 'dev-b', 'none')
+  expect(b.providers().getSecretKey(ID)).toBeNull()
+  const sync = reopen(b, gateway, 'dev-b')
+  expect((await sync.sync()).pushed).toBe(0)
+  expect(b.providers().getSecretKey(ID)).toBe(KEY)
+})
+
+it.each([true, false])(
+  'preserves legacy headers without sending them back (key sync %s)',
+  async (keys) => {
+    const domains: ConfigSyncDomain[] = keys ? DOMAINS : ['optional']
+    const { a, b, gateway } = await setup(domains)
+    await sendLegacy(a, true)
+    const from = gateway.requests.length
+    expect((await b.sync.sync()).pushed).toBe(0)
+    expect(b.providers().getForHost(ID)?.headers).toEqual({ Accept: 'application/json' })
+    expect((await b.sync.sync()).pushed).toBe(0)
+    const sync = reopen(b, gateway, 'dev-b', domains)
+    await b.providers().update(ID, { name: 'Renamed' })
+    expect((await sync.sync()).pushed).toBe(0)
+    expect(gateway.requests.slice(from).some(({ step }) => step === 'put')).toBe(false)
+    expect((await sync.getStatus()).issues).toContainEqual(
+      expect.objectContaining({ itemId: 'model-provider:relay' }),
+    )
+    const state = await readFile(join(b.device.dir, 'sync', 'acc', 'state.json'), 'utf8')
+    expect(state).not.toMatch(/private-channel|private-region/)
+
+    // A clean revision from the older computer releases the pending edit.
+    const sender = a.sync as unknown as {
+      state: { items: Record<string, { pendingUpload: boolean }> }
+    }
+    sender.state.items['optional\0model-provider:relay']!.pendingUpload = true
+    expect((await a.sync.sync()).pushed).toBe(1)
+    expect((await sync.sync()).pushed).toBe(1)
+    await a.sync.sync()
+    expect(a.providers().get(ID)?.name).toBe('Renamed')
+  },
+)
+
+it('does not overwrite legacy headers already present in the upgrade baseline', async () => {
+  const { a, gateway } = await setup(['optional'])
+  await sendLegacy(a, true)
+  const path = join(a.device.dir, 'sync', 'acc', 'state.json')
+  const state = JSON.parse(await readFile(path, 'utf8'))
+  const { record } = state.items['optional\0model-provider:relay']
+  Object.assign(record.value.headers, LEGACY_HEADERS)
+  record.checksum = record.baseChecksum = computeSyncChecksum(record.value)
+  await writeFile(path, JSON.stringify(state))
+  const sync = reopen(a, gateway, 'dev-a', ['optional'])
+  expect((await sync.sync()).pushed).toBe(0)
+  expect(await readFile(path, 'utf8')).not.toMatch(/private-channel|private-region/)
+})
+
+it('keeps legacy headers added on a second computer to a provider created here', async () => {
+  const { a, b } = await setup()
+  await a.sync.sync()
+  await b.sync.sync()
+  await b.providers().update(ID, { name: 'From 0.2.1' })
+  await sendLegacy(b, true)
+  expect((await a.sync.sync()).pushed).toBe(0)
+  expect(a.providers().get(ID)?.name).toBe('From 0.2.1')
+  expect(a.providers().getForHost(ID)?.headers).toEqual({ Accept: 'application/json' })
+  expect((await a.sync.sync()).pushed).toBe(0)
+})

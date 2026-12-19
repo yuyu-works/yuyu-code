@@ -316,6 +316,8 @@ export interface HostSyncApplyRequest {
   providerDeletes?: string[]
   /** yuyu: Providers whose stored key was given for their present addresses. */
   providerKeysGiven?: string[]
+  /** Show a waiting key without sending its value to the host or the key store. */
+  providerKeyHolds?: Array<{ id: string; waiting: boolean }>
   memoryUpserts?: HostSyncMemoryEntry[]
   memoryDeletes?: Array<{
     layer: 'global' | 'project' | 'bot'

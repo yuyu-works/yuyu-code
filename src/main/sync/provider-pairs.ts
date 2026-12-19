@@ -3,12 +3,34 @@
 // the two are held, shown and settled as one, and no key is shown in full.
 
 import type { ConfigSyncDomain, SyncConflictCopy } from '@shared/config-sync'
-import { isSensitiveFieldName, LEFT_OUT } from '@shared/left-out-values'
+import { isSensitiveFieldName, isSensitiveProviderHeader, LEFT_OUT } from '@shared/left-out-values'
 import { keyOriginsOf } from '@shared/yuyu/key-origins'
-import { maskedSecret, withoutKeys } from '@shared/yuyu/provider-secrets'
+import { maskedSecret, providerNameMask, withoutKeys } from '@shared/yuyu/provider-secrets'
 
 const PROVIDER_PREFIX = 'model-provider:'
 const KEY_PREFIX = 'provider-key:'
+
+/** Strip private rows from a freshly decoded provider before comparing or saving it. */
+export function omitLegacyHeaders(value: unknown): boolean {
+  const provider = value as {
+    kind?: unknown
+    name?: unknown
+    headers?: Record<string, unknown>
+  } | null
+  if (
+    provider?.kind !== 'model_provider' ||
+    !provider.headers ||
+    typeof provider.headers !== 'object'
+  )
+    return false
+  const omitted = Object.entries(provider.headers).filter(
+    ([key, row]) => typeof row !== 'string' || isSensitiveProviderHeader(key, row),
+  )
+  if (!omitted.length) return false
+  if (typeof provider.name === 'string') provider.name = providerNameMask(provider)(provider.name)
+  for (const [key] of omitted) delete provider.headers[key]
+  return true
+}
 
 export interface ProviderPair {
   id: string
