@@ -143,11 +143,9 @@ export class AvatarCache {
 const accounts = new AvatarCache(8)
 export const authors = new AvatarCache(400)
 
-if (typeof window !== 'undefined') {
-  window.addEventListener('online', () => {
-    accounts.reconnect()
-    authors.reconnect()
-  })
+export function reconnectAvatars(): void {
+  accounts.reconnect()
+  authors.reconnect()
 }
 
 export function useAvatar(
