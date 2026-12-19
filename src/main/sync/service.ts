@@ -80,6 +80,7 @@ const OFFICIAL_BACKEND_ID = OFFICIAL_SYNC_BACKEND_ID
 const FREE_DEFAULT_QUOTA_BYTES = 1 * 1024 * 1024 * 1024
 const PRO_DEFAULT_QUOTA_BYTES = 20 * 1024 * 1024 * 1024
 const HANDOFF_TTL_MS = 60_000
+const DEVICE_NAMES_TTL_MS = 5 * 60_000
 const AUTO_SYNC_FIRST_MS = 60_000
 /** Leaves time to resolve the next conflict before the answers go out. */
 const AUTO_SYNC_AFTER_CONFLICT_MS = 3_000
@@ -339,6 +340,8 @@ interface AccountSync {
   lastVaultGeneration: number
   syncing: boolean
   deviceNames?: Map<string, string>
+  deviceNamesExpireAt?: number
+  deviceNameLookup?: Promise<void>
   handoff: ConfigSyncKeyHandoffRequest | null
 }
 
@@ -1792,6 +1795,33 @@ export class ConfigSyncService {
     }
   }
 
+  private async refreshDeviceNames(acct: AccountSync): Promise<void> {
+    const list = this.deps.getAccountClients
+    if (!list || (acct.deviceNamesExpireAt ?? 0) > this.now()) return
+    if (acct.deviceNameLookup) return acct.deviceNameLookup
+    acct.deviceNameLookup = list()
+      .then((clients) => {
+        if (this.activeAccountId() !== acct.accountId) return
+        const names = new Map<string, string>()
+        // The account lists the newest sign-in first. Its ID differs from the installation ID.
+        for (const { deviceId, name, kind } of clients) {
+          if (!deviceId || names.has(deviceId) || (kind !== 'desktop' && kind !== 'daemon'))
+            continue
+          names.set(deviceId, normalizeClientName(name) ?? '')
+        }
+        acct.deviceNames = names
+        acct.deviceNamesExpireAt = this.now() + DEVICE_NAMES_TTL_MS
+      })
+      .catch(() => {
+        // Keep the last good list offline, and avoid retrying on every status read.
+        acct.deviceNamesExpireAt = this.now() + 60_000
+      })
+      .finally(() => {
+        delete acct.deviceNameLookup
+      })
+    return acct.deviceNameLookup
+  }
+
   private async buildState(acct: AccountSync): Promise<ConfigSyncState> {
     // Look names up before taking the snapshot: a conflict can be settled during the request.
     // Keep the last names during the 'syncing' broadcast so a lookup never delays a round.
@@ -1804,15 +1834,8 @@ export class ConfigSyncService {
       this.maySync(acct) &&
       this.activeAccountId() === acct.accountId
     ) {
-      const clients = await this.deps.getAccountClients().catch(() => [])
+      await this.refreshDeviceNames(acct)
       if (this.storageAccountId() !== acct.accountId) return this.getState()
-      const names = new Map<string, string>()
-      // The account lists the newest sign-in first. Its ID is distinct from the installation ID.
-      for (const { deviceId, name, kind } of clients) {
-        if (!deviceId || names.has(deviceId) || (kind !== 'desktop' && kind !== 'daemon')) continue
-        names.set(deviceId, normalizeClientName(name) ?? '')
-      }
-      acct.deviceNames = names
     }
     const accountStatus = this.deps.getAccountStatus()
     const cloudEnabled = this.deps.isCloudEnabled()
@@ -1831,10 +1854,10 @@ export class ConfigSyncService {
     const remoteBotBackups = manager ? await manager.listRemoteBotBackups() : []
     const notices = manager ? await manager.listPeerConflictNotices() : []
     const localDeviceName = this.deps.getDeviceName()
-    const names = acct.deviceNames ?? new Map<string, string>()
-    if (!this.deps.getAccountClients || acct.accountId === LOCAL_ACCOUNT_FALLBACK) {
-      for (const bot of remoteBotBackups) {
-        if (bot.homeDeviceId && bot.homeHostName) names.set(bot.homeDeviceId, bot.homeHostName)
+    const names = new Map(acct.deviceNames)
+    for (const { homeDeviceId, homeHostName } of remoteBotBackups) {
+      if (homeDeviceId && homeHostName && !names.get(homeDeviceId)) {
+        names.set(homeDeviceId, normalizeClientName(homeHostName) ?? '')
       }
     }
 

@@ -1,9 +1,10 @@
 // A conflict stays on the computer that found it. Only a notice goes to the other writer.
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AccountClient } from '@shared/account-api'
-import { decryptSyncJson } from './crypto'
+import { decryptSyncJson, encryptSyncJson } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
+import { ConfigSyncManager } from './manager'
 import { mergeScalarFields, type ScalarFieldMap } from './merge'
 import { device, gatewayBackend, manager, pair, removeDevices, service } from './test-devices'
 
@@ -30,11 +31,11 @@ const clients: AccountClient[] = [
   },
 ]
 
-async function computers(list = async () => clients) {
+async function computers(list = async () => clients, now = Date.now) {
   const gateway = new FakeSyncGateway()
   const a = await device()
   const b = await device()
-  const syncA = service(a, gateway, { id: 'acc' }, { getAccountClients: list })
+  const syncA = service(a, gateway, { id: 'acc' }, { getAccountClients: list, now })
   const syncB = service(
     b,
     gateway,
@@ -42,6 +43,7 @@ async function computers(list = async () => clients) {
     {
       getDeviceId: () => 'dev-b',
       getAccountClients: list,
+      now,
       createBackend: (_backend, account, token) => gatewayBackend(gateway, account, 'dev-b', token),
     },
   )
@@ -65,6 +67,45 @@ async function computers(list = async () => clients) {
       syncB.stop()
     },
   }
+}
+
+async function writers() {
+  const gateway = new FakeSyncGateway()
+  const { a, b, syncA, syncB } = await pair(gateway)
+  await a.write('note', 'first')
+  await syncA.sync()
+  await b.write('note', 'second')
+  return { gateway, a, b, syncA, syncB }
+}
+
+async function rewriteNotice(
+  gateway: FakeSyncGateway,
+  masterKey: Uint8Array,
+  fields: ScalarFieldMap,
+) {
+  const { itemId, schemaVersion, etag } = gateway.item('acc', 'conflict-notice-')
+  const vault = gateway.vault('acc')
+  const params = {
+    itemId,
+    schemaVersion,
+    domain: 'settings' as const,
+    vaultGeneration: vault.generation,
+  }
+  const { ciphertext } = encryptSyncJson({
+    ...params,
+    masterKey,
+    accountId: 'acc',
+    payload: { kind: 'settings_group', groupId: itemId, fields },
+  })
+  const put = await gatewayBackend(gateway, 'acc', 'old').put({
+    ...params,
+    ifMatch: etag,
+    deviceId: 'old',
+    keyId: vault.keyId!,
+    ciphertext,
+  })
+  expect(put.ok).toBe(true)
+  return gateway.item('acc', itemId).etag
 }
 
 describe('peer conflict notices', () => {
@@ -115,17 +156,78 @@ describe('peer conflict notices', () => {
     expect(await syncA.listPeerConflictNotices()).toEqual([])
   })
 
+  it('shares one device lookup, retains names offline and respects a later removal', async () => {
+    let now = Date.now()
+    const list = vi.fn(async () => clients)
+    const { syncA, syncB, stop } = await computers(list, () => now)
+    try {
+      expect(list).not.toHaveBeenCalled()
+      await syncB.syncNow()
+      await syncA.syncNow()
+      await Promise.all([syncA.getState(), syncA.getState(), syncB.getState()])
+      expect.soft(list).toHaveBeenCalledTimes(2)
+      now += 6 * 60_000
+      list.mockRejectedValueOnce(new Error('offline'))
+      const [a, b] = await Promise.all([syncA.getState(), syncA.getState()])
+      expect.soft(a.peerConflictNotices).toMatchObject([{ deviceName: 'Laptop' }])
+      expect(b.peerConflictNotices).toEqual(a.peerConflictNotices)
+      await syncA.getState()
+      expect(list).toHaveBeenCalledTimes(3)
+      now += 6 * 60_000
+      list.mockResolvedValueOnce([])
+      expect((await syncA.getState()).peerConflictNotices).toMatchObject([{ deviceName: '' }])
+      expect(list).toHaveBeenCalledTimes(4)
+    } finally {
+      stop()
+    }
+  })
+
+  it('uses a sanitized Bot host name only when the account has no name', async () => {
+    const { syncA, syncB, stop } = await computers(async () => [clients[1]!])
+    const backups = vi.spyOn(ConfigSyncManager.prototype, 'listRemoteBotBackups')
+    const bot = {
+      id: 'bot',
+      name: 'Bot',
+      handle: 'bot',
+      description: '',
+      updatedAt: 1,
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      syncMode: 'single_host',
+      homeHostId: null,
+      homeHostName: 'Home\n\u001b Mac',
+      homeDeviceId: 'dev-a',
+    } as const
+    backups.mockResolvedValue([bot, { ...bot, homeDeviceId: 'dev-b' }])
+    try {
+      expect((await syncB.syncNow()).conflicts).toMatchObject([{ remoteDeviceName: 'Home Mac' }])
+      expect((await syncA.syncNow()).peerConflictNotices).toMatchObject([{ deviceName: 'Laptop' }])
+      backups.mockResolvedValue([])
+      expect((await syncB.getState()).conflicts).toMatchObject([{ remoteDeviceName: '' }])
+    } finally {
+      backups.mockRestore()
+      stop()
+    }
+  })
+
   it('does not bring back a resolved conflict when the device list arrives late', async () => {
+    let now = Date.now()
     let delay = false
     const started = Promise.withResolvers<void>()
     const finish = Promise.withResolvers<AccountClient[]>()
-    const { syncB, stop } = await computers(async () => {
-      if (!delay) return clients
-      started.resolve()
-      return finish.promise
-    })
+    const { syncB, stop } = await computers(
+      async () => {
+        if (!delay) return clients
+        started.resolve()
+        return finish.promise
+      },
+      () => now,
+    )
     try {
       const found = await syncB.syncNow()
+      now += 6 * 60_000
       delay = true
       const pending = syncB.getState()
       await started.promise
@@ -186,11 +288,7 @@ describe('peer conflict notices', () => {
   })
 
   it('sends an empty settings group that legacy clients can merge without changing any field', async () => {
-    const gateway = new FakeSyncGateway()
-    const { a, b, syncA, syncB } = await pair(gateway)
-    await a.write('note', 'first')
-    await syncA.sync()
-    await b.write('note', 'second')
+    const { gateway, a, syncB } = await writers()
     await syncB.sync()
     await syncB.sync()
     expect(gateway.writes('acc', 'settings')).toHaveLength(1)
@@ -221,11 +319,7 @@ describe('peer conflict notices', () => {
   })
 
   it('reports a blocked notice and replaces it in the same slot on the next conflict', async () => {
-    const gateway = new FakeSyncGateway()
-    const { a, b, syncA, syncB } = await pair(gateway)
-    await a.write('note', 'first')
-    await syncA.sync()
-    await b.write('note', 'second')
+    const { gateway, a, b, syncA, syncB } = await writers()
     gateway.maxItems = 1
     await syncB.sync()
     expect((await syncB.getStatus()).issues).toMatchObject([{ reason: 'item_limit' }])
@@ -250,16 +344,10 @@ describe('peer conflict notices', () => {
     expect(await b.read('note')).toBe('newer')
   })
 
-  it('retries a failed notice after restart even when the conflict was already settled', async () => {
-    const gateway = new FakeSyncGateway()
-    const { a, b, syncA, syncB } = await pair(gateway)
-    await a.write('note', 'first')
-    await syncA.sync()
-    await b.write('note', 'second')
+  it('retries a failed notice after restart while the conflict is open', async () => {
+    const { gateway, a, b, syncA, syncB } = await writers()
     gateway.fault = (r) => (r.step === 'put' ? { status: 503 } : null)
     expect((await syncB.sync()).status).toBe('error')
-    const [conflict] = await syncB.listConflicts()
-    await syncB.resolveConflict(conflict!.id, 'remote')
     gateway.fault = null
     const restarted = manager(b, gateway, 'dev-b')
     await restarted.sync()
@@ -268,7 +356,183 @@ describe('peer conflict notices', () => {
     expect(notices).toMatchObject([{ sourceDeviceId: 'dev-b' }])
     expect(await manager(a, gateway, 'dev-a').listPeerConflictNotices()).toEqual(notices)
     expect(await a.read('note')).toBe('first')
-    expect(await b.read('note')).toBe('first')
-    expect(await restarted.listConflicts()).toEqual([])
+    expect(await b.read('note')).toBe('second')
+    expect(await restarted.listConflicts()).toHaveLength(1)
+  })
+
+  it.each(['item_limit', 'quota'])(
+    'cancels a blocked notice and its %s issue on resolution',
+    async (reason) => {
+      const { gateway, b, syncA, syncB } = await writers()
+      if (reason === 'quota') gateway.quotaBytes = 1
+      else gateway.maxItems = 1
+      await syncB.sync()
+      expect((await syncB.getStatus()).issues).toMatchObject([{ reason }])
+      const [conflict] = await syncB.listConflicts()
+      await syncB.resolveConflict(conflict!.id, 'remote')
+      expect((await syncB.getStatus()).issues).toEqual([])
+      gateway.maxItems = 10
+      gateway.quotaBytes = 1024 ** 3
+      gateway.requests.length = 0
+      await manager(b, gateway, 'dev-b').sync()
+      expect(gateway.writes('acc', 'settings')).toEqual([])
+      await syncA.sync()
+      expect(await syncA.listPeerConflictNotices()).toEqual([])
+      expect(await b.read('note')).toBe('first')
+    },
+  )
+
+  it('withdraws a delivered notice only after the last conflict with that writer is settled', async () => {
+    const gateway = new FakeSyncGateway()
+    const { a, b, syncA, syncB } = await pair(gateway)
+    for (const name of ['one', 'two']) {
+      await a.write(name, 'first')
+      await b.write(name, 'second')
+    }
+    await syncA.sync()
+    const { conflicts } = await syncB.sync()
+    expect(conflicts).toHaveLength(2)
+    await syncA.sync()
+    const first = await syncA.listPeerConflictNotices()
+    expect(first).toHaveLength(1)
+    await syncB.resolveConflict(conflicts[1]!.id, 'remote')
+    await syncB.sync()
+    await syncA.sync()
+    expect(await syncA.listPeerConflictNotices()).toEqual(first)
+    await syncB.resolveConflict(conflicts[0]!.id, 'remote')
+    await manager(b, gateway, 'dev-b').sync()
+    await syncA.sync()
+    expect(await syncA.listPeerConflictNotices()).toEqual([])
+    expect(await syncA.needsPeerNames()).toBe(false)
+    expect(await manager(a, gateway, 'dev-a').listPeerConflictNotices()).toEqual([])
+  })
+
+  it('withdraws a notice whose upload landed but lost its reply', async () => {
+    const { gateway, b, syncA, syncB } = await writers()
+    gateway.fault = (r) => (r.step === 'put' ? { status: 503, afterApplying: true } : null)
+    expect((await syncB.sync()).status).toBe('error')
+    gateway.fault = null
+    await syncA.sync()
+    expect(await syncA.listPeerConflictNotices()).toHaveLength(1)
+    const [conflict] = await syncB.listConflicts()
+    await syncB.resolveConflict(conflict!.id, 'remote')
+    await manager(b, gateway, 'dev-b').sync()
+    await syncA.sync()
+    expect(await syncA.listPeerConflictNotices()).toEqual([])
+  })
+
+  it('sends an outstanding notice after accepting a new vault generation', async () => {
+    const { gateway, a, b, syncA, syncB } = await writers()
+    gateway.maxItems = 1
+    await syncB.sync()
+    expect((await syncB.getStatus()).issues).toMatchObject([{ reason: 'item_limit' }])
+    gateway.renew('acc')
+    gateway.maxItems = 10
+    await syncB.sync({ acceptGenerationReset: true })
+    await syncA.sync({ acceptGenerationReset: true })
+    expect(await syncA.listPeerConflictNotices()).toMatchObject([{ sourceDeviceId: 'dev-b' }])
+    expect(await syncB.listConflicts()).toHaveLength(1)
+    expect(await a.read('note')).toBe('first')
+    expect(await b.read('note')).toBe('second')
+  })
+
+  it('repairs a legacy empty notice with its new ETag in one round without blaming other computers', async () => {
+    const { gateway, a, b, syncA, syncB } = await writers()
+    await syncB.sync()
+    // Another conflict needs a fresh notice even though the earlier one is still open.
+    await a.write('other', 'left')
+    await syncA.sync()
+    await b.write('other', 'right')
+    const c = await device()
+    const { masterKey } = (await a.keys.loadKey('acc'))!
+    await c.keys.saveKey('acc', masterKey)
+    const third = manager(c, gateway, 'dev-c')
+    // A v0.2.x client restoring a missing blob serializes just its empty field map.
+    const legacyEtag = await rewriteNotice(gateway, masterKey, {})
+    for (const reader of [syncA, third]) {
+      await reader.sync()
+      expect.soft((await reader.getStatus()).issues).toEqual([])
+    }
+    gateway.requests.length = 0
+    await syncB.sync()
+    expect.soft((await syncB.getStatus()).issues).toEqual([])
+    expect(gateway.requests.filter((r) => r.step === 'list')).toHaveLength(1)
+    const writes = gateway.requests.filter((r) => r.step === 'put')
+    expect(writes).toHaveLength(1)
+    expect(writes[0]!.headers['if-match']).toContain(legacyEtag)
+    await syncA.sync()
+    await third.sync()
+    expect(await syncA.listPeerConflictNotices()).toMatchObject([{ sourceDeviceId: 'dev-b' }])
+    expect(await third.listPeerConflictNotices()).toEqual([])
+    expect(await syncB.listConflicts()).toHaveLength(2)
+    expect(await a.read('note')).toBe('first')
+    expect(await b.read('note')).toBe('second')
+  })
+
+  it('never applies, overwrites or withdraws settings stored in a malformed notice', async () => {
+    const { gateway, a, syncA, syncB } = await writers()
+    await syncB.sync()
+    const { masterKey } = (await a.keys.loadKey('acc'))!
+    const original = a.settings.get().appearance.theme
+    const etag = await rewriteNotice(gateway, masterKey, {
+      appearance: { value: { theme: 'dark' }, deviceId: 'old', lamport: 10, updatedAt: 123 },
+    })
+    gateway.requests.length = 0
+    await syncA.sync()
+    expect(a.settings.get().appearance.theme).toBe(original)
+    expect((await syncA.getStatus()).issues).toEqual([])
+    await syncB.sync()
+    const [conflict] = await syncB.listConflicts()
+    await syncB.resolveConflict(conflict!.id, 'remote')
+    await syncB.sync()
+    expect(gateway.writes('acc', 'settings')).toEqual([])
+    expect(gateway.item('acc', 'conflict-notice-').etag).toBe(etag)
+  })
+
+  it('alerts the new writer of an open conflict even if their previous notice was dismissed', async () => {
+    const { gateway, a, b, syncA, syncB } = await writers()
+    await syncB.sync()
+    const c = await device()
+    await c.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+    const third = manager(c, gateway, 'dev-c')
+    await third.sync()
+    await c.write('other', 'left')
+    await third.sync()
+    await b.write('other', 'right')
+    const { conflicts } = await syncB.sync()
+    await third.sync()
+    const [prior] = await third.listPeerConflictNotices()
+    expect(prior).toBeDefined()
+    await syncB.resolveConflict(conflicts[0]!.id, 'remote')
+    await syncB.sync()
+    await third.sync()
+    expect(await third.listPeerConflictNotices()).toEqual([])
+    await c.write('note', 'third')
+    await third.sync()
+    await syncB.sync()
+    await syncA.sync()
+    await third.sync()
+    expect(await syncA.listPeerConflictNotices()).toEqual([])
+    const notices = await third.listPeerConflictNotices()
+    expect(notices).toHaveLength(1)
+    expect(notices[0]!.id).not.toBe(prior!.id)
+    expect(await b.read('note')).toBe('second')
+  })
+
+  it('ignores a missing notice blob on the recipient and unrelated computers', async () => {
+    const { gateway, a, syncA, syncB } = await writers()
+    await syncB.sync()
+    const c = await device()
+    await c.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+    gateway.fault = (r) =>
+      r.step === 'get' && r.path.includes('conflict-notice-')
+        ? { status: 404, error: 'blob_missing' }
+        : null
+    for (const reader of [syncA, manager(c, gateway, 'dev-c')]) {
+      await reader.sync()
+      expect((await reader.getStatus()).issues).toEqual([])
+      expect(await reader.listPeerConflictNotices()).toEqual([])
+    }
+    expect(gateway.writes('acc', 'settings')).toHaveLength(1)
   })
 })
