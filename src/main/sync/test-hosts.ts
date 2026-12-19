@@ -3,6 +3,7 @@
 
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { ConfigSyncDomain } from '@shared/config-sync'
 import type { HostSyncBotPersonaSnapshot, HostSyncRoutineItem } from '@shared/config-sync-bridge'
 import type { MemoryScope } from '@shared/memory'
 import { MemoryService } from '../../agent-host/memory/service'
@@ -13,6 +14,7 @@ import { AgentHostSyncBridge, type AgentHostSyncBridgeDeps } from '../../agent-h
 import type { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import type { ConfigSyncManager } from './manager'
+import { noteLostFiles } from './synced-files'
 import { device, manager, type TestDevice } from './test-devices'
 
 export interface TestProject {
@@ -25,7 +27,7 @@ export interface TestHost {
   device: TestDevice
   sync: ConfigSyncManager
   adapter: DesktopLocalSyncAdapter
-  memory: MemoryService
+  readonly memory: MemoryService
   projects: TestProject[]
   bots: HostSyncBotPersonaSnapshot[]
   routines: () => RoutinesManager
@@ -49,18 +51,23 @@ export async function host(
   gateway: FakeSyncGateway,
   deviceId: string,
   shareKeyWith?: TestHost,
+  enabledDomains: ConfigSyncDomain[] = ['memory', 'optional', 'tasks-board'],
 ): Promise<TestHost> {
   const computer = await device()
   const root = computer.dir
   const projects: TestProject[] = []
   const bots: HostSyncBotPersonaSnapshot[] = []
-  const memory = new MemoryService({
-    root: join(root, 'memory'),
-    log,
-    projects: () => projects,
-    claudeAgents: () => [],
-  })
-  await memory.load()
+  const loadMemory = async (): Promise<MemoryService> => {
+    const memory = new MemoryService({
+      root: join(root, 'memory'),
+      log,
+      projects: () => projects,
+      claudeAgents: () => [],
+    })
+    await memory.load()
+    return memory
+  }
+  let memory = await loadMemory()
 
   const loadRoutines = async (): Promise<RoutinesManager> => {
     const routines = new RoutinesManager({
@@ -105,8 +112,14 @@ export async function host(
         providers.syncUpsertStructure(item),
       syncRemoveStructure: (id: string) => providers.syncRemoveStructure(id),
     },
-    memory,
+    get memory() {
+      return memory
+    },
     listProjects: () => projects,
+    flush: async () =>
+      (await Promise.all([routines, providers, memory].map((store) => store.flushWritten()))).every(
+        Boolean,
+      ),
   } as unknown as AgentHostSyncBridgeDeps)
   const adapter = new DesktopLocalSyncAdapter({
     userDataPath: root,
@@ -118,7 +131,7 @@ export async function host(
     await computer.keys.saveKey('acc', key!.masterKey)
   }
   const sync = manager({ ...computer, adapter }, gateway, deviceId, {
-    enabledDomains: ['memory', 'optional', 'tasks-board'],
+    enabledDomains,
     optionalDomains: { routines: true, modelProviders: true, botPersonas: true },
   })
   if (!shareKeyWith) await sync.initializeNewKey()
@@ -127,7 +140,9 @@ export async function host(
     device: computer,
     sync,
     adapter,
-    memory,
+    get memory() {
+      return memory
+    },
     projects,
     bots,
     routines: () => routines,
@@ -143,6 +158,8 @@ export async function host(
       return project
     },
     restart: async () => {
+      await noteLostFiles(root)
+      memory = await loadMemory()
       routines = await loadRoutines()
       providers = await loadProviders()
     },

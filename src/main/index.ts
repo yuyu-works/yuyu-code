@@ -2345,8 +2345,11 @@ async function start(): Promise<void> {
     devicePlatform: devicePlatformForRun,
     hostsKnown: async () => {
       const read = await readJsonFile(join(userDataPath, ...HOSTS_FILE))
+      if (read.kind === 'missing') return false
       const hosts = read.kind === 'ok' ? (read.value as { hosts?: unknown } | null)?.hosts : null
-      return Array.isArray(hosts) && hosts.length > 0
+      // A file that cannot be read says nothing about which hosts there are.
+      if (!Array.isArray(hosts)) throw new Error('remote/hosts.json cannot be read')
+      return hosts.length > 0
     },
     hostName,
     devices: () => loadStoredDevices(userDataPath, (level, message) => remoteLog[level](message)),
@@ -2557,6 +2560,7 @@ async function start(): Promise<void> {
         },
       },
       hostAliases: {
+        flushWritten: () => remoteHost.hostsWritten(),
         list: () => {
           if (remoteHost.hosts === null) return null
           return remoteHost.knownHosts

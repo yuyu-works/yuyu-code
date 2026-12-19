@@ -1,7 +1,4 @@
 {
-  "about": {
-    "basedOn": "Modified from <kettu>Kettu</kettu> since December 15, 2026 · <license>AGPL-3.0</license>"
-  },
   "providers": {
     "sponsored": {
       "name": "Show sponsored providers",
@@ -196,6 +193,7 @@
         "too_large_skill": "a file over 128 KB, or over 512 KB in total",
         "read_failed": "this file cannot be read; check its permissions",
         "folder_failed": "the folder cannot be read; check its permissions",
+        "write_failed": "this computer cannot save it; free some disk space or check the data folder's permissions",
         "invalid": "its content cannot be synced",
         "quota": "not uploaded, because the cloud storage is full",
         "item_limit": "the cloud holds as many items as it can",

@@ -566,5 +566,6 @@ export function pluginsFile(userDataPath: string, log: LogFn): JsonFile<PluginsF
     parse: parsePluginsFile,
     empty: emptyPluginsFile,
     log,
+    stamp: true,
   })
 }

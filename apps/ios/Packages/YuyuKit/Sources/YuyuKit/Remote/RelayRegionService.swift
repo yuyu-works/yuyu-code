@@ -1360,18 +1360,14 @@ public actor RelayRegionService {
         var tagged = endpoint
         tagged.tier = slot
         tagged.coolingDown = health > 0
+        tagged.isPicked = endpoint.sendsToken && endpoint.origin == preferredOfficialOrigin
         return (tagged, slot, health, endpoint.sendsToken && endpoint.origin == normalizedMain, idx)
       }
       let sorted = annotated.sorted { lhs, rhs in
         if lhs.health != rhs.health { return lhs.health < rhs.health }
         if lhs.slotTier != rhs.slotTier { return lhs.slotTier < rhs.slotTier }
-        if let preferredOfficialOrigin, lhs.endpoint.sendsToken, rhs.endpoint.sendsToken {
-          if lhs.endpoint.origin == preferredOfficialOrigin && rhs.endpoint.origin != preferredOfficialOrigin {
-            return true
-          }
-          if rhs.endpoint.origin == preferredOfficialOrigin && lhs.endpoint.origin != preferredOfficialOrigin {
-            return false
-          }
+        if lhs.endpoint.sendsToken, rhs.endpoint.sendsToken, lhs.endpoint.isPicked != rhs.endpoint.isPicked {
+          return lhs.endpoint.isPicked
         }
         if lhs.endpoint.sendsToken && rhs.endpoint.sendsToken && lhs.isMain != rhs.isMain {
           return !lhs.isMain
