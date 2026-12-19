@@ -179,6 +179,8 @@ function makeFakeSessionBridge() {
   const reports: { sessionId: string; text: string; from: FromSession }[] = []
   const stopped: string[] = []
   const cancelledContinues: string[] = []
+  const dismissedInterruptions: string[] = []
+  const interruptedWork: string[] = []
 
   const shownReports: { sessionId: string; text: string; from: FromSession }[] = []
   const bridge: BotSessionBridge = {
@@ -194,6 +196,10 @@ function makeFakeSessionBridge() {
     cancelContinue: vi.fn((sessionId) => {
       cancelledContinues.push(sessionId)
     }),
+    dismissInterrupted: vi.fn((sessionId) => {
+      dismissedInterruptions.push(sessionId)
+    }),
+    interruptedWorkSessions: () => [...interruptedWork],
     createMainSession: vi.fn(async ({ bot, title }) => {
       const sessionId = `main-${seq++}`
       mainSessions.set(sessionId, { botId: bot.id, nonEmpty: false })
@@ -346,6 +352,8 @@ function makeFakeSessionBridge() {
     shownReports,
     stopped,
     cancelledContinues,
+    dismissedInterruptions,
+    interruptedWork,
   }
 }
 
@@ -5758,6 +5766,111 @@ describe('Bot topics and grouped retries (#3696)', () => {
     expect(manager.isWorkSessionSuperseded(sessionId)).toBe(true)
     expect(manager.isWorkSessionSuperseded(next.sessionId!)).toBe(false)
     expect(sessions.cancelledContinues).toContain(sessionId)
+  })
+
+  // Like the host, clearing a restart mark sends the session's update back to the manager.
+  function echoDismissals() {
+    const echoes: Promise<void>[] = []
+    sessions.bridge.dismissInterrupted = vi.fn((sessionId: string) => {
+      sessions.dismissedInterruptions.push(sessionId)
+      echoes.push(
+        manager.onLocalSessionUpdate({
+          sessionId,
+          status: 'ready',
+          permissionCount: 0,
+          interrupted: null,
+          lastTurnEndedAt: Date.now(),
+        }),
+      )
+    })
+    return async () => {
+      await Promise.all(echoes)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    }
+  }
+
+  it('clears the restart mark of a work session a retry replaced', async () => {
+    const settled = echoDismissals()
+    const bot = await makeBot()
+    const req = await manager.dispatch({ botId: bot.id, ...work('Run checks') })
+    const sessionId = req.sessionId!
+    sessions.bridge.botRefOf = () => ({ botId: bot.id, role: 'work', requestId: req.id })
+    await manager.onLocalSessionUpdate({ sessionId, status: 'failed', permissionCount: 0 })
+    expect(sessions.dismissedInterruptions).toEqual([])
+
+    const next = await manager.retryPending(req.id)
+    await settled()
+    expect(next.sessionId).not.toBe(sessionId)
+    expect(sessions.dismissedInterruptions).toEqual([sessionId])
+    // No request reads the old session's updates, so the echo leaves the retry alone.
+    const after = (await manager.workOf(bot.id)).find((r) => r.id === req.id)
+    expect(after).toMatchObject({ sessionId: next.sessionId, status: next.status })
+    expect(sessions.sent.filter((s) => s.sessionId === sessionId)).toEqual([])
+  })
+
+  it('keeps the restart mark of an attempt a later attempt superseded', async () => {
+    // The superseded request still reads that session's updates: without the mark it could
+    // resume the old session or settle as delivered.
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Ship release' })
+    const r1 = await manager.dispatch({ botId: bot.id, ...work('Ship release') })
+    const r2 = await manager.dispatch({ botId: bot.id, ...work('Ship release retry', r1.id) })
+    expect(r2.sessionId).not.toBe(r1.sessionId)
+    expect(sessions.dismissedInterruptions).toEqual([])
+  })
+
+  it('clears restart marks left on replaced work sessions when it starts', async () => {
+    const settled = echoDismissals()
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Run checks' })
+    const refs = new Map<string, string>()
+    sessions.bridge.botRefOf = (sid) => {
+      const requestId = refs.get(sid)
+      return requestId ? { botId: bot.id, role: 'work', requestId } : null
+    }
+    const req = await manager.dispatch({ botId: bot.id, ...work('Run checks') })
+    const replaced = req.sessionId!
+    refs.set(replaced, req.id)
+    await manager.onLocalSessionUpdate({
+      sessionId: replaced,
+      status: 'failed',
+      permissionCount: 0,
+    })
+    const current = (await manager.retryPending(req.id)).sessionId!
+    refs.set(current, req.id)
+    const r1 = await manager.dispatch({ botId: bot.id, ...work('Ship release') })
+    const r2 = await manager.dispatch({ botId: bot.id, ...work('Ship release retry', r1.id) })
+    refs.set(r1.sessionId!, r1.id)
+    refs.set(r2.sessionId!, r2.id)
+    await settled()
+    const before = (await manager.workOf(bot.id)).find((r) => r.id === r1.id)
+
+    // An earlier version left these marks; only the replaced session's one asks for nothing.
+    sessions.dismissedInterruptions.length = 0
+    sessions.sent.length = 0
+    sessions.interruptedWork.push(replaced, current, r1.sessionId!)
+    await manager.dispose()
+    manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 5,
+    })
+    await manager.load()
+    await settled()
+    expect(sessions.dismissedInterruptions).toEqual([replaced])
+    const after = (await manager.workOf(bot.id)).find((r) => r.id === r1.id)
+    expect(after?.status).toBe(before?.status)
+    expect(
+      sessions.sent.filter((s) => s.sessionId === replaced || s.sessionId === r1.sessionId),
+    ).toEqual([])
   })
 
   it('groups retries under one task and marks the earlier attempts superseded', async () => {
