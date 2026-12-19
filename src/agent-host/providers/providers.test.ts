@@ -8,6 +8,7 @@ import { resolveProviderRoute } from '@shared/agent-providers'
 import { redactLogText } from '@shared/log/process-log'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import {
+  NO_BALANCE_ENDPOINT_ERROR,
   testSavedProvider,
   type ProviderEndpoints,
   type ProviderPresetManifest,
@@ -2648,6 +2649,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       1001,
     )
     expect(sub2Window?.total).toBe(80)
+    expect(sub2Window?.limit).toBe(100)
     expect(sub2Window?.currency).toBe('USD')
 
     // 3. New-API / One-API OpenAI billing pair (subscription hard_limit_usd - usage cents / 100).
@@ -2675,6 +2677,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     )
     expect(newApiBilling).toEqual({
       total: 37.66,
+      limit: 50,
       currency: 'USD',
       scope: 'key',
       parts: [{ kind: 'remaining', amount: 37.66, currency: 'USD' }],
@@ -2712,6 +2715,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       1003,
     )
     expect(newApiTokenFallback?.total).toBe(7.5)
+    expect(newApiTokenFallback?.limit).toBe(10)
     expect(newApiTokenFallback?.currency).toBe('USD')
 
     const newApiUnlimited = await readProviderBalance(
@@ -3039,8 +3043,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       },
       2000,
     )
-    expect(detectedNewApi?.spec).toEqual({ reader: 'new-api' })
-    expect(detectedNewApi?.balance.total).toBe(20)
+    expect(detectedNewApi).toMatchObject({ spec: { reader: 'new-api' }, balance: { total: 20 } })
     expect(seenAuth[0]).toBe('Bearer sk-auto-newapi')
 
     // 2. Auto-detects Sub2API during library.test() and persists detectedBalanceSpec onto existing providers.
@@ -3100,6 +3103,240 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(retested.detectedBalanceSpec).toEqual({ reader: 'sub2api' })
     expect(lib.get(legacy.id)?.balanceSpec).toEqual({ reader: 'sub2api' })
     expect(lib.get(legacy.id)?.balance?.total).toBe(31.25)
+  })
+
+  it('reads Sub2API usage in each mode its gateway reports', async () => {
+    const read = (body: unknown) =>
+      readProviderBalance(
+        {
+          isLocal: false,
+          endpoints: { chat: 'https://sub2-modes.example.com/v1' },
+          authKind: 'bearer',
+          headers: {},
+          currency: null,
+          balanceSpec: { reader: 'sub2api' },
+        },
+        'sk-sub2-modes',
+        async () => new Response(JSON.stringify(body), { status: 200 }),
+        2100,
+      )
+
+    // A key with a quota of its own: the top level repeats what the quota has left.
+    const quota = await read({
+      mode: 'quota_limited',
+      isValid: true,
+      status: 'active',
+      quota: { limit: 100, used: 20, remaining: 80, unit: 'USD' },
+      remaining: 80,
+      unit: 'USD',
+    })
+    expect(quota).toMatchObject({ total: 80, limit: 100, currency: 'USD', scope: 'key' })
+
+    // Less left than the quota, the least of several limits, has no cap of its own.
+    const team = await read({
+      mode: 'quota_limited',
+      quota: { limit: 100, used: 20, remaining: 80, unit: 'USD' },
+      remaining: 30,
+      unit: 'USD',
+    })
+    expect(team).toMatchObject({ total: 30, scope: 'key' })
+    expect(team?.limit).toBeUndefined()
+
+    // A key with only rate limits: the gateway names no amount, or the least that they leave.
+    const rateLimited = {
+      mode: 'quota_limited',
+      unit: 'USD',
+      rate_limits: [
+        { window: '5h', limit: 5, used: 1, remaining: 4 },
+        { window: '1d', limit: 20, used: 18, remaining: 2 },
+      ],
+    }
+    expect(await read(rateLimited)).toMatchObject({ total: 2, limit: 20, scope: 'key' })
+    expect(await read({ ...rateLimited, remaining: 2 })).toMatchObject({ total: 2, limit: 20 })
+
+    // A key without limits spends the account's wallet.
+    const wallet = await read({
+      mode: 'unrestricted',
+      isValid: true,
+      planName: 'Wallet',
+      remaining: 12.5,
+      unit: 'USD',
+      balance: 12.5,
+    })
+    expect(wallet).toMatchObject({ total: 12.5, scope: 'account' })
+    expect(wallet?.limit).toBeUndefined()
+
+    // A subscription without any limit reports -1 left.
+    const unlimited = await read({
+      mode: 'unrestricted',
+      isValid: true,
+      planName: 'Team plan',
+      unit: 'USD',
+      remaining: -1,
+      subscription: {
+        daily_usage_usd: 3,
+        weekly_usage_usd: 9,
+        monthly_usage_usd: 20,
+        daily_limit_usd: null,
+        weekly_limit_usd: null,
+        monthly_limit_usd: null,
+      },
+    })
+    expect(unlimited).toMatchObject({ total: null, unlimited: true, scope: 'key' })
+
+    // A subscription with limits has what its tightest one leaves, of that one's cap.
+    const plan = await read({
+      mode: 'unrestricted',
+      isValid: true,
+      planName: 'Team plan',
+      unit: 'USD',
+      remaining: 7,
+      subscription: {
+        daily_usage_usd: 3,
+        weekly_usage_usd: 9,
+        monthly_usage_usd: 50,
+        daily_limit_usd: 10,
+        weekly_limit_usd: null,
+        monthly_limit_usd: 100,
+      },
+    })
+    expect(plan).toMatchObject({ total: 7, limit: 10, scope: 'key' })
+  })
+
+  it('keeps a failed balance detection apart from a provider without a balance endpoint', async () => {
+    const provider = {
+      isLocal: false,
+      endpoints: { chat: 'https://detect.example.com/v1' },
+      authKind: 'bearer' as const,
+      headers: {},
+      currency: null,
+    }
+    const busy: typeof fetch = async () => new Response('busy', { status: 500 })
+    const missing: typeof fetch = async () => new Response('not found', { status: 404 })
+
+    expect(await detectProviderBalance(provider, 'sk-detect', busy, 2200)).toEqual({
+      spec: null,
+      error: 'Balance request failed (HTTP 500).',
+    })
+    expect(await detectProviderBalance(provider, 'sk-detect', missing, 2201)).toBeNull()
+
+    const auto = { ...provider, balanceSpec: { reader: 'auto' as const } }
+    expect((await readProviderBalance(auto, 'sk-detect', busy, 2202))?.error).toBe(
+      'Balance request failed (HTTP 500).',
+    )
+    expect((await readProviderBalance(auto, 'sk-detect', missing, 2203))?.error).toBe(
+      NO_BALANCE_ENDPOINT_ERROR,
+    )
+
+    const dir = await makeTempDir()
+    let down = true
+    const lib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const url = String(input)
+        if (url.endsWith('/models')) {
+          return new Response(JSON.stringify({ data: [{ id: 'detect-model' }] }), { status: 200 })
+        }
+        if (url.endsWith('/chat/completions')) {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        const balanceUrl = /\/v1\/usage$|\/dashboard\/billing\/|\/api\/usage\/token$/.test(url)
+        return down && balanceUrl ? busy(input, init) : missing(input, init)
+      },
+    })
+    await lib.load()
+    // The add dialog tests a provider before saving it, and saves what the test settled.
+    const unsaved = {
+      endpoints: { chat: 'https://detect.example.com/v1' },
+      apiKey: 'sk-detect',
+      balanceSpec: { reader: 'auto' as const },
+    }
+    const unsavedTest = await lib.test(unsaved)
+    expect(unsavedTest.outcome).toBe('ok')
+    expect(unsavedTest.balanceDetectionFailed).toBe(true)
+    const relay = await lib.create({ name: 'Detect Relay', ...unsaved })
+    expect((await lib.refreshBalance(relay.id))?.error).toBe('Balance request failed (HTTP 500).')
+    // A connection test keeps looking for an endpoint it could not ask.
+    expect((await lib.test({ providerId: relay.id })).outcome).toBe('ok')
+    expect(lib.get(relay.id)?.balanceSpec).toEqual({ reader: 'auto' })
+
+    down = false
+    expect((await lib.test(unsaved)).balanceDetectionFailed).toBeUndefined()
+    expect((await lib.refreshBalance(relay.id))?.error).toBe(NO_BALANCE_ENDPOINT_ERROR)
+    expect((await lib.test({ providerId: relay.id })).outcome).toBe('ok')
+    expect(lib.get(relay.id)?.balanceSpec).toBeNull()
+  })
+
+  it('fails a balance detection when any endpoint that may exist errors', async () => {
+    const provider = {
+      isLocal: false,
+      endpoints: { chat: 'https://detect.example.com/v1' },
+      authKind: 'bearer' as const,
+      headers: {},
+      currency: null,
+    }
+    // Every path not given here has no route on the provider.
+    const serve =
+      (statusOf: Record<string, number>): typeof fetch =>
+      async (input) => {
+        const status = statusOf[new URL(String(input)).pathname] ?? 404
+        return new Response(status === 200 ? '{}' : 'error', { status })
+      }
+    const failed = { spec: null, error: 'Balance request failed (HTTP 500).' }
+
+    // New-API's token endpoint is asked last, after the billing endpoint said it has none.
+    expect(
+      await detectProviderBalance(provider, 'sk-detect', serve({ '/api/usage/token': 500 }), 2300),
+    ).toEqual(failed)
+    expect(
+      await detectProviderBalance(
+        provider,
+        'sk-detect',
+        serve({ '/v1/dashboard/billing/subscription': 500 }),
+        2301,
+      ),
+    ).toEqual(failed)
+    expect(
+      await detectProviderBalance(provider, 'sk-detect', serve({ '/v1/usage': 500 }), 2302),
+    ).toEqual(failed)
+    // An endpoint that answers without a balance is not one.
+    expect(
+      await detectProviderBalance(provider, 'sk-detect', serve({ '/api/usage/token': 200 }), 2303),
+    ).toBeNull()
+  })
+
+  it('takes only the unlimited mark of New-API billing as no limit', async () => {
+    const read = (hardLimit: number) =>
+      readProviderBalance(
+        {
+          isLocal: false,
+          endpoints: { chat: 'https://billing.example.com/v1' },
+          authKind: 'bearer',
+          headers: {},
+          currency: 'USD',
+          balanceSpec: { reader: 'new-api' },
+        },
+        'sk-billing',
+        async (input) => {
+          const url = String(input)
+          if (url.endsWith('/v1/dashboard/billing/subscription')) {
+            return new Response(JSON.stringify({ hard_limit_usd: hardLimit }), { status: 200 })
+          }
+          if (url.includes('/v1/dashboard/billing/usage?')) {
+            return new Response(JSON.stringify({ total_usage: 100 }), { status: 200 })
+          }
+          return new Response('not found', { status: 404 })
+        },
+        2300,
+      )
+
+    expect(await read(100_000_000)).toMatchObject({ total: null, unlimited: true })
+    const raw = await read(120_000_000)
+    expect(raw?.unlimited).toBeUndefined()
+    expect(raw).toMatchObject({ total: 119_999_999, limit: 120_000_000 })
   })
 
   it('does not mark inference ok when /v1/models succeeds but all inference probes fail or time out', async () => {
