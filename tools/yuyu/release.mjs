@@ -82,6 +82,7 @@ import {
   dmgName,
   FEEDS,
   hashOf,
+  highlightsOf,
   RECORD,
   SUMS,
   versionsOf,
@@ -609,7 +610,12 @@ export async function makeRelease({ run: id, folder, pem, notes, identity, nodeP
   }
   const publicKey = checkKeys(pem, await readJson(KEYS))
   if (!notes.trim()) throw new Error('the release needs its notes')
-  if (await git('status', '--porcelain', '--untracked-files=no')) {
+  const changes = ['status', '--porcelain']
+  if (
+    (await git(...changes, '--untracked-files=no')) ||
+    // Pictures are taken from here, so one that was never committed would be released.
+    (await git(...changes, '--untracked-files=all', '--', 'tools/yuyu/highlights'))
+  ) {
     throw new Error('this checkout has changes: release from the commit as it was built')
   }
   const commit = await git('rev-parse', 'HEAD')
@@ -617,8 +623,10 @@ export async function makeRelease({ run: id, folder, pem, notes, identity, nodeP
   if ((await findRelease(source.version, outside.api))?.draft === false) {
     throw new Error(`v${source.version} is already published`)
   }
+  const pictures = await highlightsOf(source.version)
   await claimFolder(folder, source)
   console.log(`Releasing ${source.version} from run ${id} at ${commit}`)
+  console.log(`Pictures for its highlight: ${pictures.length || 'none'}`)
   const build = await takeBuild(folder, source, outside.api)
 
   const { mac, programs } = await makeMac(folder, build, source, publicKey, identity, outside)

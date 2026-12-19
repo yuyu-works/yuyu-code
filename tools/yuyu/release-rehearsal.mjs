@@ -25,10 +25,14 @@ import { RELEASE_WORKFLOW, REPO, requiredParts } from './mac-sign.mjs'
 import {
   artifactName,
   buildParts,
+  checkNames,
   FEEDS,
   hashOf,
+  HIGHLIGHTS,
+  highlightsFolder,
   joinParts,
   RECORD,
+  releaseFiles,
   SUMS,
   sumsOf,
   versionsOf,
@@ -78,8 +82,9 @@ export function throwawayKeys() {
  * @param {string} folder
  * @param {object} keys
  * @param {string} nodePem
+ * @param {string} version
  */
-async function makeCheckout(folder, keys, nodePem) {
+async function makeCheckout(folder, keys, nodePem, version) {
   const checkout = path.join(folder, 'checkout')
   await mkdir(checkout)
   for (const name of [
@@ -101,6 +106,10 @@ async function makeCheckout(folder, keys, nodePem) {
     path.join(checkout, path.relative(ROOT, INSTALL_NODE)),
     withKey(readFileSync(INSTALL_NODE, 'utf8'), nodePem),
   )
+  for (const name of HIGHLIGHTS) {
+    const picture = Buffer.from(`\x89PNG\r\n\x1a\n${name}`, 'latin1')
+    await write(path.join(highlightsFolder(version, checkout), name), picture)
+  }
   const git = (/** @type {string[]} */ ...args) =>
     `${quiet('git', '-C', checkout, '-c', 'user.name=Rehearsal', '-c', 'user.email=rehearsal@example.com', '-c', 'commit.gpgsign=false', ...args)}`.trim()
   git('init', '-q')
@@ -329,7 +338,7 @@ export function makeStandIns({ commit, version, zips }) {
 /** Everything a release is made from, in `folder`. @param {string} folder @param {string} version */
 async function prepare(folder, version) {
   const { pem, nodePem, keys } = throwawayKeys()
-  const { checkout, commit } = await makeCheckout(folder, keys, nodePem)
+  const { checkout, commit } = await makeCheckout(folder, keys, nodePem, version)
   const programs = await makePrograms(path.join(folder, 'programs'))
   const publicKey = keys.release.current
   const { parts, record } = await makeBuild(folder, { version, commit, publicKey, programs })
@@ -341,6 +350,18 @@ async function prepare(folder, version) {
     quiet('ditto', '-c', '-k', path.join(parts, name), zips[name])
   }
   return { checkout, commit, parts, pem, nodePem, ...makeStandIns({ commit, version, zips }) }
+}
+
+/**
+ * Checks what a signed release has for GitHub and for the download service.
+ * @param {string} folder
+ * @param {string} version
+ * @param {string[]} pictures
+ */
+async function checkFiles(folder, version, pictures) {
+  const wanted = [...releaseFiles(versionsOf(version)), ...pictures, SUMS]
+  await checkNames(path.join(folder, 'release'), wanted)
+  await checkNames(path.join(folder, 'site/download', `v${version}`), wanted)
 }
 
 /**
@@ -426,6 +447,13 @@ async function rehearseJobs(
   if (releaseNotes !== notes || !releaseDate || mac.files.length !== 4) {
     throw new Error("the workflow's latest-mac.yml does not read back")
   }
+  await checkFiles(signed, version, HIGHLIGHTS)
+  // The same release without pictures.
+  await rm(path.dirname(highlightsFolder(version, bare)), { recursive: true })
+  await rm(path.join(signed, 'release'), { recursive: true })
+  sign()
+  await checkFiles(signed, version, [])
+  await checkRelease(signed, version)
 }
 
 async function rehearse() {
@@ -451,6 +479,18 @@ async function rehearse() {
       notes: `${'# Rehearsal'}\n\nNothing of this is released.\n`,
       identity: { name: '-' },
     }
+    console.log('\n== With a picture that is not committed ==')
+    const stray = path.join(highlightsFolder('0.1.1', checkout), HIGHLIGHTS[0])
+    await write(stray, 'stray')
+    const unclean = await makeRelease(request, outside).then(
+      () => null,
+      (error) => error,
+    )
+    if (!unclean?.message.includes('this checkout has changes')) {
+      throw unclean ?? new Error('a release was made with a picture that is not committed')
+    }
+    console.log(`Stopped: ${unclean.message}`)
+    await rm(path.dirname(stray), { recursive: true })
     console.log('\n== The first run, whose upload breaks off ==')
     state.uploads = 5
     const broken = await makeRelease(request, outside).then(
@@ -466,6 +506,7 @@ async function rehearse() {
       throw new Error(`Apple was sent ${state.submissions.length} zips over the two runs, not 3`)
     }
     if (state.tags.length > 0) throw new Error('a draft was published')
+    await checkFiles(request.folder, version, HIGHLIGHTS)
     // As install-node.sh checks it.
     const latest = path.join(request.folder, 'site/relay/latest/download', SUMS)
     const nodeKey = path.join(folder, 'node-key.pem')

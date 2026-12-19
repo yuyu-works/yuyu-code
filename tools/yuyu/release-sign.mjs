@@ -38,7 +38,10 @@ import {
   dmgName,
   extensionNames,
   FEEDS,
+  filesOf,
   hashOf,
+  highlightsFolder,
+  highlightsOf,
   joinParts,
   macZipName,
   RECORD,
@@ -250,7 +253,9 @@ export async function gather(
   const take = (/** @type {string} */ from, /** @type {string} */ name) =>
     clone(path.join(from, name), path.join(folder, name))
 
-  const wanted = releaseFiles(versions)
+  const pictures = await highlightsOf(version)
+  for (const name of pictures) await take(highlightsFolder(version), name)
+  const wanted = [...releaseFiles(versions), ...pictures].sort()
   for (const arch of ['x64', 'arm64']) {
     const zip = macZipName(version, arch)
     for (const name of [zip, `${zip}.blockmap`, dmgName(version, arch)]) await take(mac[arch], name)
@@ -328,7 +333,7 @@ export async function layOutSite(folder, version, nodePem) {
     for (const name of names) await clone(path.join(from, name), path.join(site, to, name))
   }
   const release = path.join(folder, 'release')
-  await put(release, [...releaseFiles(versions), SUMS], `download/v${version}`)
+  await put(release, [...(await filesOf(release, versions)), SUMS], `download/v${version}`)
   await put(release, [...relayNames(version), SUMS], `relay/download/v${version}`)
   await put(release, [SUMS], 'relay/latest/download')
   if (nodePem) {
