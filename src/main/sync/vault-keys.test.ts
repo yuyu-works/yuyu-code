@@ -378,7 +378,10 @@ describe('an interrupted cloud reset', () => {
     const { computer, gateway, account } = await loseResetResponse()
     const answer = Promise.withResolvers<boolean>()
     const restarted = service(computer, gateway, account, {
-      answerRemoteKeyHandoffConfirm: (_id, approved) => answer.resolve(approved),
+      answerRemoteKeyHandoffConfirm: (_id, approved) => {
+        answer.resolve(approved)
+        return true
+      },
     })
     restarted.handleIncomingKeyHandoffConfirm({
       confirmId: 1,
