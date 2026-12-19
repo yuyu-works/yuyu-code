@@ -17,7 +17,7 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { BUILTIN_SKILL_GROUP, type YuyuBuiltinGroup } from '@shared/yuyu-builtin'
+import { BUILTIN_SKILL_GROUP, builtinSkillName, type YuyuBuiltinGroup } from '@shared/yuyu-builtin'
 import type {
   BuiltinSkill,
   CatalogSkill,
@@ -270,7 +270,8 @@ const EMPTY_DISABLED_MCP_GROUPS: readonly YuyuBuiltinGroup[] = []
 const EMPTY_BUILTIN_SKILLS: readonly BuiltinSkill[] = []
 
 /** 内置 kettu-* 技能专属详情页：可浏览 SKILL.md 与文件树，并可独立开关（#3002）及与内置 MCP 能力组联动。 */
-function BuiltinSkillListing({ name, back }: { name: string; back: () => void }) {
+function BuiltinSkillListing({ id, back }: { id: string; back: () => void }) {
+  const name = builtinSkillName(id)
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const disabledList = scope.useSettingsStore(
@@ -280,11 +281,11 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
     (s) => s.settings.mcp.kettu.disabledGroups ?? EMPTY_DISABLED_MCP_GROUPS,
   )
   const builtIns = scope.useMarketplaceStore((s) => s.skills?.builtIn ?? EMPTY_BUILTIN_SKILLS)
-  const item = builtIns.find((s) => s.name === name) ?? null
-  const group = item?.group ?? BUILTIN_SKILL_GROUP[name]
+  const item = builtIns.find((s) => s.name === id) ?? null
+  const group = item?.group ?? BUILTIN_SKILL_GROUP[id]
   const disabledByGroup =
     item?.disabledByGroup === true || (group !== undefined && disabledGroups.includes(group))
-  const enabled = !disabledByGroup && !disabledList.includes(name)
+  const enabled = !disabledByGroup && !disabledList.includes(id)
   const allAgents = useChoosableAgents()
 
   return (
@@ -319,7 +320,7 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
             label={t('listing.switch', { name })}
             checked={enabled}
             disabled={disabledByGroup}
-            onChange={(on) => void setBuiltinSkillOn(scope, name, on)}
+            onChange={(on) => void setBuiltinSkillOn(scope, id, on)}
           />
         </span>
       </header>
@@ -358,7 +359,7 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
         </div>
       </div>
 
-      <SkillFilesPreview id={name} kind="builtin" />
+      <SkillFilesPreview id={id} kind="builtin" />
     </ListingFrame>
   )
 }
@@ -374,7 +375,7 @@ export function SkillListing({
   back: () => void
 }) {
   if (id.startsWith(BUILTIN_SKILL_PREFIX)) {
-    return <BuiltinSkillListing name={id.slice(BUILTIN_SKILL_PREFIX.length)} back={back} />
+    return <BuiltinSkillListing id={id.slice(BUILTIN_SKILL_PREFIX.length)} back={back} />
   }
   return <ManagedSkillListing id={id} tab={tab} back={back} />
 }

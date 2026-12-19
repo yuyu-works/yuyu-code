@@ -39,6 +39,7 @@ import type {
   ExtensionTrust,
 } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import { builtinSkillName } from '@shared/yuyu-builtin'
 import type { Caller } from '../artifacts/tools'
 import { githubSource } from './tarball'
 
@@ -727,7 +728,7 @@ export class ExtensionTools {
           const currentEnabled = !disabledBuiltin.has(item.skillName)
           if (currentEnabled !== item.to) {
             throw new ExtensionStaleUndo(
-              `${item.skillName} was changed again since, so nothing was undone.`,
+              `${builtinSkillName(item.skillName)} was changed again since, so nothing was undone.`,
             )
           }
           break
@@ -1153,13 +1154,13 @@ export class ExtensionTools {
       : []
     const builtinSkills = wantSkills
       ? this.deps.builtinSkills().map((b) => ({
-          id: b.name,
-          name: b.name,
+          id: builtinSkillName(b.name),
+          name: builtinSkillName(b.name),
           description: b.description,
           enabled: b.enabled,
           builtin: true,
           source: 'builtin' as const,
-          origin: 'kettu',
+          origin: 'yuyu',
           agents: 'all' as const,
           ...(b.disabledByGroup ? { disabledByGroup: true } : {}),
         }))
@@ -1888,10 +1889,11 @@ export class ExtensionTools {
           throw new Refusal('enabled must be true or false.')
         }
         const listingId = extractListingId(id)
+        const builtin = builtinList.find((b) => b.name === id || builtinSkillName(b.name) === id)
         const managed =
           managedSkills.find((s) => s.id === id) ??
           (listingId ? managedSkills.find((s) => s.id === kettuId(listingId)) : undefined) ??
-          managedSkills.find((s) => s.name === id)
+          (builtin ? undefined : managedSkills.find((s) => s.name === id))
 
         if (managed) {
           if (change.enabled !== undefined) {
@@ -1930,20 +1932,20 @@ export class ExtensionTools {
           continue
         }
 
-        const builtin = builtinList.find((b) => b.name === id)
         if (builtin) {
+          const name = builtinSkillName(builtin.name)
           if (change.agents !== undefined) {
             throw new Refusal(
-              `Built-in skill "${builtin.name}" applies to all agents; only enabled can be changed.`,
+              `Built-in skill "${name}" applies to all agents; only enabled can be changed.`,
             )
           }
           if (builtin.disabledByGroup) {
             throw new Refusal(
-              `Built-in skill "${builtin.name}" is disabled because its ${PRODUCT_NAME} built-in MCP group is turned off.`,
+              `Built-in skill "${name}" is disabled because its ${PRODUCT_NAME} built-in MCP group is turned off.`,
             )
           }
           const dedup = `builtin_skill:${builtin.name}:enabled`
-          if (seen.has(dedup)) throw new Refusal(`Duplicate enabled change for skill "${id}".`)
+          if (seen.has(dedup)) throw new Refusal(`Duplicate enabled change for skill "${name}".`)
           seen.add(dedup)
           const currentEnabled = !disabledBuiltin.has(builtin.name)
           if (currentEnabled !== change.enabled!) {
@@ -1951,7 +1953,7 @@ export class ExtensionTools {
             items.push({
               kind: 'skill',
               id: builtin.name,
-              title: builtin.name,
+              title: name,
               field: 'enabled',
               from: currentEnabled,
               to: change.enabled!,
@@ -2273,17 +2275,16 @@ export class ExtensionTools {
                 from: currentEnabled,
                 to: op.to,
               })
+              const name = builtinSkillName(op.skill.name)
               appliedItems.push({
                 kind: 'skill',
-                id: op.skill.name,
-                title: op.skill.name,
+                id: name,
+                title: name,
                 field: 'enabled',
                 from: currentEnabled,
                 to: op.to,
               })
-              builtinSummaries.push(
-                `${op.to ? 'enabled' : 'disabled'} built-in skill "${op.skill.name}"`,
-              )
+              builtinSummaries.push(`${op.to ? 'enabled' : 'disabled'} built-in skill "${name}"`)
             }
             if (builtinRestores.length > 0) {
               await this.deps.setDisabledBuiltinSkills([...nextDisabledBuiltin].sort())

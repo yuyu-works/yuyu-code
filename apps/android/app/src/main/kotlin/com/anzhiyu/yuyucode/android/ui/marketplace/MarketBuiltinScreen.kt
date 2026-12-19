@@ -45,6 +45,8 @@ import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.McpStatus
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 
+private val builtinSkillPrefix = Regex("^kettu-")
+
 // ============================================================================
 // MarketBuiltinScreen: "Built into Kettu" management page (built-in MCP status
 // & retry + built-in kettu-* skills toggles)
@@ -208,7 +210,7 @@ fun MarketBuiltinScreen(
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
                                         Text(
-                                            text = sk.name,
+                                            text = sk.name.replaceFirst(builtinSkillPrefix, "yuyu-"),
                                             style = YuyuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
                                             color = colors.ink,
                                             maxLines = 1,

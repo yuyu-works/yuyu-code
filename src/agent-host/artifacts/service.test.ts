@@ -350,7 +350,7 @@ describe('what an agent reads before it searches its tools', () => {
     const guideServerPrompt = guideServer?.type === 'http' ? guideServer.prompt : undefined
     expect(guideServerPrompt).toBe(service.guidePrompt(false, 'all', false, true, 's2'))
     expect(guideServerPrompt).toContain(GUIDE_TOOL)
-    expect(guideServerPrompt).not.toContain('kettu-* skills')
+    expect(guideServerPrompt).not.toContain('yuyu-* skills')
   })
 
   // set_plan 的描述不再携带规则，所以每种列法、每种引导写法都必须带上它们。
@@ -448,7 +448,7 @@ describe('the device tools of a host', () => {
       const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
       expect(tools.some((tool) => tool.name.startsWith('device_'))).toBe(listed)
       expect(service.guideFlags.devices).toBe(listed)
-      expect(service.guidePrompt(true).includes('kettu-devices')).toBe(listed)
+      expect(service.guidePrompt(true).includes('yuyu-devices')).toBe(listed)
     }
   })
 })
@@ -2425,8 +2425,8 @@ describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () 
     if (server?.type === 'http') {
       expect(server.prompt).not.toContain(PLAN_PROMPT)
       expect(server.prompt).not.toContain('browser_navigate')
-      expect(server.prompt).not.toContain('kettu-devices')
-      expect(server.prompt).not.toContain('kettu-genui')
+      expect(server.prompt).not.toContain('yuyu-devices')
+      expect(server.prompt).not.toContain('yuyu-genui')
       expect(server.autoAllow).not.toContain('device_list')
       expect(server.autoAllow).not.toContain('set_plan')
       expect(server.autoAllow).not.toContain('render_ui')
@@ -3151,7 +3151,7 @@ describe('strict computerUse.enabled gating (#6145)', () => {
     const listedOff = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
     expect(listedOff.tools.some((tool) => tool.name.startsWith('computer_'))).toBe(false)
     expect(service.guideFlags.computer).toBe(false)
-    expect(service.guidePrompt(true)).not.toContain('kettu-computer-use')
+    expect(service.guidePrompt(true)).not.toContain('yuyu-computer-use')
     expect(service.guidePrompt(false)).not.toContain('desktop apps')
     const initOff = await rpc<{ instructions?: string }>(service, 'initialize', INITIALIZE)
     expect(initOff.instructions).not.toContain('computer_*')
@@ -3226,7 +3226,7 @@ describe('strict computerUse.enabled gating (#6145)', () => {
       .filter((name) => name.startsWith('computer_'))
     expect(computerNames).toHaveLength(12)
     expect(service.guideFlags.computer).toBe(true)
-    expect(service.guidePrompt(true)).toContain('kettu-computer-use')
+    expect(service.guidePrompt(true)).toContain('yuyu-computer-use')
 
     const guideOn = await rpc<CallToolResult>(service, 'tools/call', {
       name: GUIDE_TOOL,
@@ -3759,16 +3759,16 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
     const [codexServer] = service.servers('codex-1', '/repo', 'tiered', false, true, true)
     expect(codexServer?.type).toBe('http')
     if (codexServer?.type !== 'http') throw new Error('Expected HTTP server')
-    expect(codexServer.prompt).toContain('kettu-genui')
+    expect(codexServer.prompt).toContain('yuyu-genui')
     expect(codexServer.prompt).toContain(PLAN_PROMPT)
     for (const leaked of [
-      'kettu-terminals',
-      'kettu-browser',
-      'kettu-artifacts',
-      'kettu-sessions',
-      'kettu-devices',
-      'kettu-workflows',
-      'kettu-bots',
+      'yuyu-terminals',
+      'yuyu-browser',
+      'yuyu-artifacts',
+      'yuyu-sessions',
+      'yuyu-devices',
+      'yuyu-workflows',
+      'yuyu-bots',
       'browser_navigate',
       'call_kettu_tool',
       'your memory',

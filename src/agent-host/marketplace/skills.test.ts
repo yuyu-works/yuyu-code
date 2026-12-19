@@ -14,7 +14,16 @@ import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { YUYU_BUILTIN_GROUPS } from '@shared/yuyu-builtin'
 import { githubSkillUpdateUrl, type MarketSkill } from '@shared/marketplace'
-import type { GuideFlags } from '../guide/guide'
+import { brandTools } from '@shared/yuyu/brand-text'
+import {
+  guidePrompt,
+  guideText,
+  serviceInstructions,
+  yuyuSkills,
+  type GuideFlags,
+} from '../guide/guide'
+import { GUIDE_TOPICS, SKILL_SPECS } from '../guide/topics'
+import { EXTENSION_TOOLS } from './extension-tools'
 import { tarball } from '../testing/tarball'
 import { MarketSkillsService, isIgnoredSkillEntry, skillsCatalogFile } from './skills'
 
@@ -639,11 +648,75 @@ describe('内置 kettu-* Skills 随能力组与单关裁剪的落盘与 Agent �
       codexSkills: () => Promise.resolve(null),
       kettu: () => Promise.reject(new Error('not used')),
       ownSkills: getFlags,
+      repositories: [],
       kettuOn: () => true,
     })
   }
 
-  it('仅保留 genui 组时，Codex/Pi/Claude/OpenCode 仅拿到 kettu-genui 且不含已关能力引用', async () => {
+  it('keeps stored skill names out of agent instructions and files', () => {
+    const flags: GuideFlags = {
+      computer: true,
+      market: true,
+      extensions: true,
+      suggest: true,
+      memory: true,
+      passwords: true,
+      ssh: true,
+    }
+    const skills = yuyuSkills(flags)
+    expect(skills).toHaveLength(SKILL_SPECS.length)
+    for (const skill of skills) {
+      expect(skill.name).toMatch(/^yuyu-/)
+      expect(skill.text).toContain(`\nname: ${skill.name}\n`)
+    }
+    const outputs = [
+      ...skills,
+      ...GUIDE_TOPICS.map((topic) => guideText(topic, flags)),
+      ...brandTools(EXTENSION_TOOLS),
+    ]
+    for (const folders of [true, false]) {
+      for (const listing of ['all', 'core', 'tiered'] as const) {
+        const prompt = guidePrompt(flags, folders, listing)
+        expect(prompt).toContain('plain language')
+        outputs.push(
+          prompt,
+          serviceInstructions(flags, true, { skills: folders, tiered: listing === 'tiered' }),
+        )
+      }
+    }
+    for (const output of outputs) {
+      expect(JSON.stringify(output)).not.toMatch(/(?<![\w.-])kettu-(?:\*|[a-z0-9][\w-]*)/)
+    }
+  })
+
+  it('honors legacy disabled ids in the Marketplace and agent folders', async () => {
+    const flags: GuideFlags = {
+      computer: false,
+      market: false,
+      suggest: false,
+      memory: false,
+      passwords: false,
+      disabledSkills: ['kettu-sessions'],
+    }
+    const service = makeBuiltinService(() => flags)
+    await service.sync()
+    const entry = service.builtinSkills().skills.find((skill) => skill.name === 'kettu-sessions')
+    expect(entry).toMatchObject({ enabled: false, group: 'sessions' })
+    expect(entry?.skillMd).toContain('name: yuyu-sessions')
+    const catalog = await service.skills(false, true)
+    expect(catalog.builtIn).toContainEqual(
+      expect.objectContaining({ name: 'kettu-sessions', enabled: false }),
+    )
+    for (const id of ['kettu-sessions', 'yuyu-sessions']) {
+      const files = await service.skillFiles({ kind: 'builtin', id })
+      expect(files.name).toBe('yuyu-sessions')
+    }
+    const { skillRoots } = await service.sessionOptions('codex', true)
+    expect(await readdir(skillRoots![0]!)).not.toContain('yuyu-sessions')
+    expect(guidePrompt(flags, true)).not.toContain('yuyu-sessions')
+  })
+
+  it('only hands out the enabled GenUI skill across folder and plugin agents', async () => {
     const flags: GuideFlags = {
       computer: false,
       market: false,
@@ -658,9 +731,10 @@ describe('内置 kettu-* Skills 随能力组与单关裁剪的落盘与 Agent �
     const codexOpts = await service.sessionOptions('codex', true)
     expect(codexOpts.skillRoots).toHaveLength(1)
     const entries = await readdir(codexOpts.skillRoots![0]!)
-    expect(entries).toEqual(['kettu-genui'])
+    expect(path.basename(path.dirname(codexOpts.skillRoots![0]!))).toBe('yuyu-skills')
+    expect(entries).toEqual(['yuyu-genui'])
     const genuiMd = await readFile(
-      path.join(codexOpts.skillRoots![0]!, 'kettu-genui', 'SKILL.md'),
+      path.join(codexOpts.skillRoots![0]!, 'yuyu-genui', 'SKILL.md'),
       'utf8',
     )
     expect(genuiMd).not.toContain('create_artifact')
@@ -669,7 +743,9 @@ describe('内置 kettu-* Skills 随能力组与单关裁剪的落盘与 Agent �
     const claudeOpts = await service.sessionOptions('claude-code', true)
     expect(claudeOpts.localPlugins).toHaveLength(1)
     const claudeLinks = await readdir(path.join(claudeOpts.localPlugins![0]!, 'skills'))
-    expect(claudeLinks).toEqual(['kettu-genui'])
+    expect(claudeLinks).toEqual(['yuyu-genui'])
+    const manifest = path.join(claudeOpts.localPlugins![0]!, '.claude-plugin', 'plugin.json')
+    expect(JSON.parse(await readFile(manifest, 'utf8')).name).toBe('yuyu')
 
     const ocEnv = service.launchEnv('opencode', {})
     expect(ocEnv.OPENCODE_CONFIG_CONTENT).toBeDefined()

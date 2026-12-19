@@ -4,6 +4,7 @@
 
 import {
   applyBuiltinPreset,
+  builtinSkillName,
   toggleBuiltinGroup,
   toggleBuiltinTool,
   type BuiltinMcpFilterPatch,
@@ -370,7 +371,7 @@ export async function setBuiltinSkillOn(
     void scope.useMarketplaceStore.getState().loadSkills(false, true)
     void scope.useMarketplaceStore.getState().loadBuiltinSkills()
   } catch (e) {
-    warn(t('toast.changeFailed', { name, error: errorMessage(e) }))
+    warn(t('toast.changeFailed', { name: builtinSkillName(name), error: errorMessage(e) }))
   }
 }
 

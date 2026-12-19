@@ -7,6 +7,7 @@ import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import {
   BUILTIN_GROUP_SKILL,
   BUILTIN_SKILL_GROUP,
+  builtinSkillName,
   type YuyuBuiltinGroup,
 } from '@shared/yuyu-builtin'
 import { PRODUCT_NAME, brandText } from '@shared/yuyu/brand-text'
@@ -59,7 +60,7 @@ function specOf(topic: GuideTopic): SkillSpec | undefined {
 }
 
 function skillName(topic: GuideTopic): string {
-  return specOf(topic)?.name ?? `kettu-${topic}`
+  return builtinSkillName(specOf(topic)?.name ?? `kettu-${topic}`)
 }
 
 /** Inside a skill, an artifact topic is a file beside it and any other topic its own skill. */
@@ -135,10 +136,11 @@ function isTopicEnabled(topic: GuideTopic, flags: GuideFlags): boolean {
 }
 
 function buildSkill(spec: SkillSpec, flags: GuideFlags): YuyuSkill {
+  const name = builtinSkillName(spec.name)
   const description = brandText(spec.description(flags))
-  const front = `---\nname: ${spec.name}\ndescription: ${JSON.stringify(description)}\n---\n\n`
+  const front = `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n`
   return {
-    name: spec.name,
+    name,
     description,
     text: brandText(`${front}${spec.body(flags, skillRef)}\n`),
     files: (spec.parts ?? []).map((topic) => ({
@@ -149,8 +151,11 @@ function buildSkill(spec: SkillSpec, flags: GuideFlags): YuyuSkill {
 }
 
 /** 当前环境开关下的全量内置技能（忽略用户单独关闭项与 MCP 组关闭项），供 Marketplace 管理页展示与开关。 */
-export function allYuyuSkills(flags: GuideFlags): YuyuSkill[] {
-  return SKILL_SPECS.filter((spec) => on(spec, flags)).map((spec) => buildSkill(spec, flags))
+export function allYuyuSkills(flags: GuideFlags): (YuyuSkill & { id: string })[] {
+  return SKILL_SPECS.filter((spec) => on(spec, flags)).map((spec) => ({
+    id: spec.name,
+    ...buildSkill(spec, flags),
+  }))
 }
 
 /** 实际向 Agent 注入的内置技能：排除环境不可用、所属 MCP 能力组关闭及用户单独关闭的技能。 */
@@ -315,12 +320,14 @@ export function guidePrompt(
     ? baseIntro
     : skills
       ? list
-        ? `${intro}, and its kettu-* skills say when and how to use them. Load the matching skill before you ${list}.`
+        ? `${intro}, and its yuyu-* skills say when and how to use them. Load the matching skill before you ${list}.`
         : `${intro}.`
       : list
         ? `${intro}, and its ${GUIDE_TOOL} tool says when and how to use them. Read the matching topic with it before you ${list}.${skillsHint}`
         : `${intro}.${skillsHint}`
-  return [head, reach, check, diagrams].filter(Boolean).join(' ')
+  const updates =
+    'Tell the user what you are doing in plain language without naming skills, tools or the MCP server.'
+  return [head, updates, reach, check, diagrams].filter(Boolean).join(' ')
 }
 
 /** 分级列表折叠在网关后面的能力组清单（仅包含当前有效启用的分组）。 */
@@ -430,7 +437,7 @@ export function serviceInstructions(
     const hasActiveSkills = yuyuSkills(flags).length > 0
     return [
       hasActiveSkills
-        ? `${rules} The kettu-* skills explain each part; load the matching one before you first use a part.`
+        ? `${rules} The yuyu-* skills explain each part; load the matching one before you first use a part.`
         : rules,
       ...fileAccess,
       ...(artifactsOn ? [artifacts] : []),
