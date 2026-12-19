@@ -323,6 +323,7 @@ export type SyncStateKind =
 
 /** Why one item is not synced while everything else is. */
 export type SyncIssueReason =
+  | 'awaiting_provider_key'
   | 'too_large'
   | 'read_failed'
   /** This computer could not save it, so it is not counted as here yet. */
