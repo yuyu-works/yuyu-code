@@ -21,6 +21,13 @@ export function makeStandIns(run: {
     compare: string
     tags: { ref: string; object: { sha: string } }[]
     assets: Record<number, { name: string }[]>
+    releases: {
+      id: number
+      tag_name: string
+      draft?: boolean
+      prerelease?: boolean
+      latest?: boolean
+    }[]
   }
   outside: Outside
 }
