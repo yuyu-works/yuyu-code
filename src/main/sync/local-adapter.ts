@@ -40,21 +40,27 @@ import {
   keepUrlSecrets,
 } from '@shared/left-out-values'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
-import type { OwnRelayConfig, SettingsPatch } from '@shared/settings'
+import { DEFAULT_SETTINGS, type OwnRelayConfig, type SettingsPatch } from '@shared/settings'
 import { THEME_ID } from '@shared/themes'
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
-import { writeFileAtomic } from '../json-file'
 import type { MarketKeys } from '../market-keys'
 import type { SettingsStore } from '../settings'
+import { mergeSettings, SettingsError, validateSettingsPatch } from '../settings-schema'
 import type { SshSecretsStore } from '../ssh-secrets'
 import type { SshVault } from '../ssh-vault'
 import type { ThemeStore } from '../themes'
 import { optionalDomainKeyOf, SyncGaps } from './availability'
-import { canCopyConflictValue } from './merge'
+import { canCopyConflictValue, canonicalJson } from './merge'
 import { hasPlaces, placeNameOf, SyncRanges } from './read-ranges'
 import { SyncBackendError, syncErrorKind } from './cloud-backend'
-import { lossTimes, rememberFiles } from './synced-files'
+import {
+  lossesOf,
+  noteReturned,
+  rememberFiles,
+  writeForSync,
+  type SyncedFilesLoss,
+} from './synced-files'
 import type {
   LocalSyncAdapter,
   SyncApplyBatch,
@@ -120,7 +126,8 @@ export interface DesktopLocalSyncAdapterDeps {
   themes?: ThemeStore
   sshVault?: SshVault
   /** 可选：本机市场/模型服务商/MCP/Bot/插件凭据存储（用于 `secrets` E2EE 凭据库域）。 */
-  marketKeys?: Pick<MarketKeys, 'contentsForHost' | 'isReadOnly' | 'applySyncSecrets'>
+  marketKeys?: Pick<MarketKeys, 'contentsForHost' | 'isReadOnly' | 'applySyncSecrets'> &
+    Partial<Pick<MarketKeys, 'serversReturned'>>
   /** 可选：本机 SSH 凭据密钥库（用于 `secrets` E2EE 凭据库域）。 */
   sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete' | 'flushWritten'>
   /** Legacy single self-hosted relay access key reader/writer (kept for older callers). */
@@ -153,6 +160,8 @@ export interface DesktopLocalSyncAdapterDeps {
       relayRoute?: HostRelayRoute
     }): Promise<void> | void
     remove?(hostId: string): Promise<void> | void
+    /** Whether what `list` gave is on the disk; null when nobody can tell now. */
+    flushWritten?(): Promise<boolean | null>
   }
   /** Optional local host identity for attributing single-host Bots during config sync. */
   hostIdentity?: {
@@ -432,6 +441,21 @@ function buildPortableSettingsPatch(
   return patch as SettingsPatch
 }
 
+function withoutUndefined(value: object): object {
+  return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined))
+}
+
+/** Whether this version would take `patch`; one value it refuses fails the whole change. */
+function isAccepted(patch: unknown): boolean {
+  try {
+    validateSettingsPatch(patch)
+    return true
+  } catch (error) {
+    if (error instanceof SettingsError) return false
+    throw error
+  }
+}
+
 /** 将 `PortablePluginItem` 映射为发往 `agent-host` 的结构化同步项。 */
 function toHostPluginItem(item: PortablePluginItem): HostSyncPluginItem {
   return {
@@ -517,11 +541,13 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       )
     }
 
+    let hostUnwritten = false
     const [commands, roles, hostSnapshot] = await Promise.all([
       readMarkdownDir(this.commandsDir, 'command'),
       readMarkdownDir(this.rolesDir, 'role'),
       this.deps.agentHost
         ? this.deps.agentHost.readSnapshot().catch((error: unknown) => {
+            hostUnwritten = syncErrorKind(error) === 'write_failed'
             this.deps.log?.warn(
               `Failed to read agent-host sync snapshot, degrading gracefully: ${syncErrorKind(error)}`,
             )
@@ -628,12 +654,17 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     if (this.deps.hostAliases) {
       try {
         const listed = this.deps.hostAliases.list()
-        if (listed === null) {
+        const written = listed === null ? null : await this.deps.hostAliases.flushWritten?.()
+        if (written === false) {
+          throw new SyncBackendError('write_failed', 'remote/hosts.json could not be written')
+        }
+        if (listed === null || written === null) {
           unavailableScopes.push('hostsNetwork.hostAliases')
         } else if (listed.length > 0) {
           hostAliases = listed
         }
-      } catch {
+      } catch (error) {
+        if (syncErrorKind(error) === 'write_failed') throw error
         unavailableScopes.push('hostsNetwork.hostAliases')
       }
     }
@@ -664,7 +695,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     return {
       settings: file,
-      unsetSettings: this.deps.settings.unsetKeys(),
+      unsetSettings: [
+        ...this.deps.settings.unsetKeys(),
+        ...(hostSnapshot?.memoryProvidersUnset ? ['memory.providers'] : []),
+      ],
       themes,
       ...(themeTweaks.length > 0 ? { themeTweaks } : {}),
       ...(failedThemeIds.length > 0 ? { failedThemeIds } : {}),
@@ -702,14 +736,34 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       hostsNetwork,
       ...(hostSnapshot?.projectMetas ? { tasksBoard: hostSnapshot.projectMetas } : {}),
       ...(unavailableScopes.length > 0 ? { unavailableScopes } : {}),
+      ...(hostUnwritten ? { unwrittenScopes: ALL_HOST_SYNC_SCOPES } : {}),
       ...(missingScopes.length > 0 ? { missingScopes } : {}),
       ...(unavailableItems.length > 0 ? { unavailableItems } : {}),
       ...(hostSnapshot?.readRanges ? { readRanges: hostSnapshot.readRanges } : {}),
     }
   }
 
-  lossTimes(): Promise<number[]> {
-    return lossTimes(this.deps.userDataPath)
+  settingHere(key: string, value: unknown): unknown {
+    if (key === 'memory.providers') {
+      const here = normalizeMemoryProvidersConfig(value)
+      // Only what it does not know was left out, so the rest alone would not be the choice made.
+      return canonicalJson(here) === canonicalJson(value) ? here : undefined
+    }
+    const [section = '', field] = key.split('.')
+    const patch = { [section]: field === undefined ? value : { [field]: value } }
+    if (!isAccepted(patch)) return undefined
+    const merged = mergeSettings(DEFAULT_SETTINGS, patch as SettingsPatch)
+    const next = (merged as unknown as Record<string, unknown>)[section]
+    return field === undefined ? next : isRecord(next) ? next[field] : undefined
+  }
+
+  losses(): Promise<SyncedFilesLoss[]> {
+    return lossesOf(this.deps.userDataPath)
+  }
+
+  async lostContentReturned(): Promise<void> {
+    await noteReturned(this.deps.userDataPath)
+    this.deps.marketKeys?.serversReturned?.()
   }
 
   /** What sync read or wrote counts as here from now on, so a crash must not lose it. */
@@ -841,7 +895,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       botChannelSecrets: {},
     }
     let hasMarketSecretsChange = false
+    const marketSecretUpsertIds: string[] = []
     const sshSecretsUpserts: Array<{
+      itemId: string
       id: string
       secret: import('@shared/ssh-vault').SshCredentialSecret
     }> = []
@@ -853,9 +909,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     let legacySingleOwnRelayEnabled: boolean | undefined = undefined
     let legacyOwnRelays: OwnRelayConfig[] | undefined = undefined
     let nextOwnRelayKey: string | null | undefined = undefined
-    const ownRelayKeyUpserts = new Map<string, string>()
+    const ownRelayKeyUpserts = new Map<string, { itemId: string; key: string }>()
+    let defaultRelayKeyItemId: string | null = null
     const ownRelayKeyDeletes = new Set<string>()
     let nextCloudflareToken: string | null | undefined = undefined
+    let cloudflareTokenItemId: string | null = null
 
     const ensureMcpServers = (): MarketServer[] => {
       if (!nextMcpServers) nextMcpServers = structuredClone(current.marketplace.mcp)
@@ -864,6 +922,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const ensureSkillRefs = (): MarketSkill[] => {
       if (!nextSkillRefs) nextSkillRefs = structuredClone(current.marketplace.skills)
       return nextSkillRefs
+    }
+
+    // Only a newer version can hold it, so it stays in the cloud as it is and is tried again.
+    const refuse = ({ domain, itemId }: (typeof batch.upserts)[number]): void => {
+      upsertOutcomes.push({ domain, itemId, status: 'failed', reason: 'unsupported_value' })
     }
 
     for (const upsert of batch.upserts) {
@@ -888,7 +951,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         const item = upsert.value as PortableCommandRoleItem
         const targetDir = item.kind === 'role' ? this.rolesDir : this.commandsDir
         await mkdir(targetDir, { recursive: true })
-        await writeFileAtomic(
+        await writeForSync(
           join(targetDir, `${sanitizeFileStem(item.name)}.md`),
           item.content,
           FILE_MODE,
@@ -910,7 +973,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           continue
         }
         await mkdir(this.workflowsDir, { recursive: true })
-        await writeFileAtomic(join(this.workflowsDir, `${stem}.yaml`), wf.content, FILE_MODE)
+        await writeForSync(join(this.workflowsDir, `${stem}.yaml`), wf.content, FILE_MODE)
         // 清理历史上可能残留的 .yml/.md 同名文件，避免 WorkflowLibrary 与同步读取出现双份冲突
         await Promise.all([
           rm(join(this.workflowsDir, `${stem}.yml`), { force: true }).catch(() => {}),
@@ -923,13 +986,15 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       if (upsert.domain === 'mcp') {
         const mcpItem = upsert.value as PortableMcpItem
         if (mcpItem.kind === 'kettu_builtin') {
-          nextKettuMcp = {
+          const kettuMcp = {
             kettu: {
               off: [...mcpItem.off, ...current.mcp.kettu.off.filter((id) => !isPortableAgent(id))],
               disabledGroups: [...mcpItem.disabledGroups],
               disabledTools: [...mcpItem.disabledTools],
             },
           }
+          if (isAccepted({ mcp: kettuMcp })) nextKettuMcp = kettuMcp
+          else refuse(upsert)
         } else if (mcpItem.kind === 'server') {
           const list = ensureMcpServers()
           const existing = [...(originals?.servers ?? []), ...list].find(
@@ -963,13 +1028,18 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             ...(mcpItem.terminal !== undefined ? { terminal: mcpItem.terminal } : {}),
             ...(missing ? { keyLeftOut: true as const } : {}),
           }
-          if (!upsertMarketEntryById(list, nextEntry, 'mcp', this.deps.log)) {
+          const withEntry = [...list]
+          if (!upsertMarketEntryById(withEntry, nextEntry, 'mcp', this.deps.log)) {
             upsertOutcomes.push({
               domain: 'mcp',
               itemId: upsert.itemId,
               status: 'deferred',
               reason: 'name_conflict',
             })
+          } else if (!isAccepted({ marketplace: { mcp: withEntry } })) {
+            refuse(upsert)
+          } else {
+            nextMcpServers = withEntry
           }
         }
         continue
@@ -978,7 +1048,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       if (upsert.domain === 'skills') {
         const skillItem = upsert.value as PortableSkillItem
         if (skillItem.kind === 'builtin_disabled') {
-          nextDisabledBuiltinSkills = [...skillItem.disabledBuiltinSkills]
+          const disabledBuiltinSkills = [...skillItem.disabledBuiltinSkills]
+          if (isAccepted({ marketplace: { disabledBuiltinSkills } })) {
+            nextDisabledBuiltinSkills = disabledBuiltinSkills
+          } else refuse(upsert)
         } else if (skillItem.kind === 'ref') {
           const list = ensureSkillRefs()
           const existing = [...(originals?.skills ?? []), ...list].find(
@@ -997,13 +1070,18 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             agents: keepOwnAgents(skillItem.agents, existing?.agents),
             on: skillItem.on,
           }
-          if (!upsertMarketEntryById(list, nextEntry, 'skill', this.deps.log)) {
+          const withEntry = [...list]
+          if (!upsertMarketEntryById(withEntry, nextEntry, 'skill', this.deps.log)) {
             upsertOutcomes.push({
               domain: 'skills',
               itemId: upsert.itemId,
               status: 'deferred',
               reason: 'name_conflict',
             })
+          } else if (!isAccepted({ marketplace: { skills: withEntry } })) {
+            refuse(upsert)
+          } else {
+            nextSkillRefs = withEntry
           }
         } else if (skillItem.kind === 'custom') {
           customSkillUpserts.push({
@@ -1136,6 +1214,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       if (upsert.domain === 'secrets') {
         const sec = upsert.value as PortableSecretItem
         if (!sec || typeof sec !== 'object') continue
+        const isMarketSecret = !['ssh_secret', 'own_relay_key', 'cloudflare_token'].includes(
+          sec.kind,
+        )
+        if (isMarketSecret) marketSecretUpsertIds.push(upsert.itemId)
         if (sec.kind === 'provider_key') {
           marketSecretsPatch.providerKeys[sec.providerId] = sec.apiKey
           hasMarketSecretsChange = true
@@ -1158,7 +1240,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsPatch.botChannelSecrets[sec.connectionId] = { ...sec.values }
           hasMarketSecretsChange = true
         } else if (sec.kind === 'ssh_secret') {
-          sshSecretsUpserts.push({ id: sec.credentialId, secret: { ...sec.secret } })
+          sshSecretsUpserts.push({
+            itemId: upsert.itemId,
+            id: sec.credentialId,
+            secret: { ...sec.secret },
+          })
         } else if (sec.kind === 'own_relay_key') {
           const itemId = decodeSyncItemId(upsert.itemId) ?? upsert.itemId
           const relayId =
@@ -1167,14 +1253,16 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
               ? itemId.slice('service:own-relay-key:'.length)
               : 'default')
           if (relayId) {
-            ownRelayKeyUpserts.set(relayId, sec.accessKey)
+            ownRelayKeyUpserts.set(relayId, { itemId: upsert.itemId, key: sec.accessKey })
             ownRelayKeyDeletes.delete(relayId)
           }
           if (relayId === 'default' || !sec.relayId) {
             nextOwnRelayKey = sec.accessKey
+            defaultRelayKeyItemId = upsert.itemId
           }
         } else if (sec.kind === 'cloudflare_token') {
           nextCloudflareToken = sec.apiToken
+          cloudflareTokenItemId = upsert.itemId
         }
         continue
       }
@@ -1188,6 +1276,25 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         } else if (item.kind === 'own_relay') {
           ownRelayUpserts.push({ itemId: upsert.itemId, item })
         } else if (item.kind === 'relay_prefs') {
+          const inbox = {
+            requireConfirm: item.inboxRequireConfirm,
+            minFreeBytes: item.inboxMinFreeBytes,
+          }
+          const remote = {
+            relayRegions: item.relayRegions,
+            relayMode: item.relayMode,
+            officialRelay: item.officialRelay,
+            communityRelay: item.communityRelay,
+            relayOrder: item.relayOrder,
+            webhookRelayId: item.webhookRelayId,
+            allowUserForwards: item.allowUserForwards,
+            allowLanForwards: item.allowLanForwards,
+            inbox: withoutUndefined(inbox),
+          }
+          if (!isAccepted({ remote: withoutUndefined(remote) })) {
+            refuse(upsert)
+            continue
+          }
           const remotePatch: Record<string, unknown> = isRecord(settingsPatch.remote)
             ? { ...settingsPatch.remote }
             : {}
@@ -1798,9 +1905,17 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
       }
     }
+    // What was not written is tried again in the next round.
+    const failSecrets = (itemIds: readonly (string | null)[]): void => {
+      for (const itemId of itemIds) {
+        if (itemId === null) continue
+        upsertOutcomes.push({ domain: 'secrets', itemId, status: 'failed', reason: 'write_failed' })
+      }
+    }
     if (hasMarketSecretsChange && this.deps.marketKeys) {
       await this.deps.marketKeys.applySyncSecrets(marketSecretsPatch).catch((error: unknown) => {
         this.deps.log?.warn(`Failed to apply synced market secrets: ${syncErrorKind(error)}`)
+        failSecrets(marketSecretUpsertIds)
       })
     }
     // Apply SSH secrets before credential metadata and bookmarks so private keys and passwords are
@@ -1809,6 +1924,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       for (const item of sshSecretsUpserts) {
         await this.deps.sshSecrets.set(item.id, item.secret).catch((error: unknown) => {
           this.deps.log?.warn(`Failed to apply synced SSH secret: ${syncErrorKind(error)}`)
+          failSecrets([item.itemId])
         })
       }
     }
@@ -1968,9 +2084,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
     if (this.deps.ownRelayKeys) {
-      for (const [relayId, key] of ownRelayKeyUpserts) {
+      for (const [relayId, { itemId, key }] of ownRelayKeyUpserts) {
         await this.deps.ownRelayKeys.set(relayId, key).catch((error: unknown) => {
           this.deps.log?.warn(`Failed to apply synced own-relay key: ${syncErrorKind(error)}`)
+          failSecrets([itemId])
         })
       }
       for (const relayId of ownRelayKeyDeletes) {
@@ -1981,11 +2098,13 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     } else if (nextOwnRelayKey !== undefined && this.deps.ownRelayKey) {
       await this.deps.ownRelayKey.write(nextOwnRelayKey).catch((error: unknown) => {
         this.deps.log?.warn(`Failed to apply synced own-relay key: ${syncErrorKind(error)}`)
+        if (nextOwnRelayKey !== null) failSecrets([defaultRelayKeyItemId])
       })
     }
     if (nextCloudflareToken !== undefined && this.deps.cloudflareToken) {
       await this.deps.cloudflareToken.write(nextCloudflareToken).catch((error: unknown) => {
         this.deps.log?.warn(`Failed to apply synced Cloudflare token: ${syncErrorKind(error)}`)
+        if (nextCloudflareToken !== null) failSecrets([cloudflareTokenItemId])
       })
     }
     if (this.deps.hostAliases) {
@@ -2240,7 +2359,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       )
       let stem = base
       for (let n = 2; taken.has(stem.toLowerCase()); n++) stem = `${base}-${n}`
-      await writeFileAtomic(join(dir, `${stem}${extension}`), content, FILE_MODE)
+      await writeForSync(join(dir, `${stem}${extension}`), content, FILE_MODE)
     }
     if (params.domain === 'workflows') {
       const wf = params.remoteValue as PortableWorkflowItem

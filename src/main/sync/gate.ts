@@ -7,9 +7,10 @@ import {
   type PendingExecutableApproval,
   type PendingExecutableKind,
 } from '@shared/config-sync'
-import { readJsonFile, writeFileAtomic } from '../json-file'
+import { readJsonFile } from '../json-file'
 import { computeSyncChecksum } from './merge'
 import type { PortableMcpItem, PortablePluginItem, PortableWorkflowItem } from './provider'
+import { writeForSync } from './synced-files'
 
 const GATE_FILE_VERSION = 1
 const GATE_FILE_MODE = 0o600
@@ -172,7 +173,7 @@ export class ExecutableApprovalGate {
       version: GATE_FILE_VERSION,
       entries: [...this.entries.values()].sort((a, b) => a.createdAt - b.createdAt),
     }
-    await writeFileAtomic(this.filePath, `${JSON.stringify(payload, null, 2)}\n`, GATE_FILE_MODE)
+    await writeForSync(this.filePath, `${JSON.stringify(payload, null, 2)}\n`, GATE_FILE_MODE)
   }
 
   /**

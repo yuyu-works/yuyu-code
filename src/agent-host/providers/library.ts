@@ -3,6 +3,7 @@
 
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { noteStamp, stamped } from '@shared/file-stamp'
 import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
 import { uniqueAtomicTempPath } from '../settings-file'
 import { corruptName } from '../storage'
@@ -537,6 +538,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     let parsed: unknown = null
     try {
       parsed = JSON.parse(raw)
+      noteStamp(this.providersFile, parsed)
     } catch {
       // Not JSON, so it is moved aside below.
     }
@@ -1971,7 +1973,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
     const next = this.writeQueue.then(async () => {
       this.landed = false
-      await writeAtomicJson(this.providersFile, snapshot)
+      await writeAtomicJson(this.providersFile, stamped(this.providersFile, snapshot))
       this.landed = true
     })
     this.writeQueue = next.catch(() => {})

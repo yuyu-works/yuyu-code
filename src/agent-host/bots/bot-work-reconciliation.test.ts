@@ -1,12 +1,13 @@
 // Unit tests for Bot work hold release, cut-off resume recovery, deferred undelivered worktree
 // cleanup, superseded request cleanup, and startup/on-view reconciliation (#5864).
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_BOT_LIMITS, type BotWorkSessionState } from '@shared/bots'
 import type { AgentId } from '@shared/agents'
+import type { Routine, RoutineRun } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession, UserContent } from '@shared/thread'
 import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
@@ -817,4 +818,289 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
     expect(reconciled.error).toBe('Turn failed.')
     expect(reconciled.endedAt).not.toBeNull()
   })
+
+  it('keeps a Bot-bound routine running on pre-turn ready (lastTurnEndedAt === null) until its first turn finishes (#6943)', async () => {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      grants: [],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+    })
+    await manager.sendMain({ botId: bot.id, text: 'Monitor routines' })
+
+    const makeRoutineRun = (id: string, runId: string, sessionId: string) => {
+      const routine: Routine = {
+        id,
+        name: `Routine ${id}`,
+        prompt: 'Write daily digest',
+        agentId: 'claude-code',
+        projectPath: null,
+        botId: bot.id,
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'cron', expression: '35 9 * * *' } },
+        scope: { level: 'edit', web: false },
+        timeLimitMinutes: 30,
+        keptRunSessions: 10,
+        enabled: true,
+        createdAt: clock,
+        updatedAt: clock,
+        checkedThrough: clock,
+      }
+      const run: RoutineRun = {
+        id: runId,
+        routineId: id,
+        trigger: 'schedule',
+        scheduledFor: clock,
+        count: 1,
+        status: 'starting',
+        reason: null,
+        sessionId,
+        startedAt: clock,
+        endedAt: null,
+        workingMs: 0,
+        stopReason: null,
+        error: null,
+        output: null,
+        usage: null,
+        changedFiles: [],
+        seen: false,
+      }
+      return { routine, run }
+    }
+
+    // 1. Pre-turn ready with lastTurnEndedAt === null must NOT deliver or send an empty report.
+    const sessionId = 'routine-session-6943'
+    const { routine, run } = makeRoutineRun('r-000000006943', 'run-6943-1', sessionId)
+    fake.repliesBySession.set(sessionId, null)
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine,
+      run,
+      sessionId,
+      projectPath: '/Users/dev/bot-space',
+      scope: routine.scope,
+      agentId: routine.agentId,
+      workspace: true,
+      bot: {
+        botId: bot.id,
+        role: 'work',
+        homeHostId: null,
+        requestId: 'req-routine-6943-1',
+      },
+    })
+
+    await manager.onLocalSessionUpdate({
+      sessionId,
+      status: 'ready',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: null,
+      lastTurnReason: null,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    const reports = () => fake.sent.filter((s) => s.kettu && s.text.includes('[Bot work report'))
+    const stillRunning = (await manager.workOf(bot.id)).find((r) => r.id === 'req-routine-6943-1')!
+    expect(stillRunning.status).toBe('running')
+    expect(stillRunning.endedAt).toBeNull()
+    expect(stillRunning.summary).toBeNull()
+    expect(reports()).toHaveLength(0)
+
+    // Once the first prompt runs and ends with a real turn timestamp, it settles as delivered once.
+    await manager.onLocalSessionUpdate({
+      sessionId,
+      status: 'running',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: null,
+      lastTurnReason: null,
+    })
+    clock += 5_000
+    fake.repliesBySession.set(sessionId, 'Daily digest written.')
+    await manager.onLocalSessionUpdate({
+      sessionId,
+      status: 'ready',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() => {
+      expect(reports()).toHaveLength(1)
+    })
+
+    const delivered = (await manager.workOf(bot.id)).find((r) => r.id === 'req-routine-6943-1')!
+    expect(delivered.status).toBe('delivered')
+    expect(delivered.summary).toBe('Daily digest written.')
+    expect(reports()[0]!.text).toContain('Daily digest written.')
+
+    // 2. Closed without completing any turn still fails, and cancelled still cancels.
+    const closedSessionId = 'routine-session-6943-closed'
+    const closedFixture = makeRoutineRun('r-000000006944', 'run-6943-2', closedSessionId)
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: closedFixture.routine,
+      run: closedFixture.run,
+      sessionId: closedSessionId,
+      projectPath: '/Users/dev/bot-space',
+      scope: closedFixture.routine.scope,
+      agentId: closedFixture.routine.agentId,
+      workspace: true,
+      bot: {
+        botId: bot.id,
+        role: 'work',
+        homeHostId: null,
+        requestId: 'req-routine-6943-closed',
+      },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: closedSessionId,
+      status: 'closed',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: null,
+      lastTurnReason: null,
+    })
+    const closedReq = (await manager.workOf(bot.id)).find(
+      (r) => r.id === 'req-routine-6943-closed',
+    )!
+    expect(closedReq.status).toBe('failed')
+    expect(closedReq.error).toBe('Work session closed before finishing.')
+
+    const cancelledSessionId = 'routine-session-6943-cancelled'
+    const cancelledFixture = makeRoutineRun('r-000000006945', 'run-6943-3', cancelledSessionId)
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: cancelledFixture.routine,
+      run: cancelledFixture.run,
+      sessionId: cancelledSessionId,
+      projectPath: '/Users/dev/bot-space',
+      scope: cancelledFixture.routine.scope,
+      agentId: cancelledFixture.routine.agentId,
+      workspace: true,
+      bot: {
+        botId: bot.id,
+        role: 'work',
+        homeHostId: null,
+        requestId: 'req-routine-6943-cancelled',
+      },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: cancelledSessionId,
+      status: 'ready',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: null,
+      lastTurnReason: 'cancelled',
+    })
+    const cancelledReq = (await manager.workOf(bot.id)).find(
+      (r) => r.id === 'req-routine-6943-cancelled',
+    )!
+    expect(cancelledReq.status).toBe('cancelled')
+  })
+
+  it.each(['this version', 'an earlier version'])(
+    "carries on what the Bot asked of a routine's session after its run ended in %s",
+    async (version) => {
+      let manager = makeManager()
+      await manager.load()
+      const bot = await manager.create({
+        name: 'Ops Bot',
+        handle: 'ops',
+        agentId: 'claude-code',
+        grants: [],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+      })
+      const routine: Routine = {
+        id: 'r-000000000138',
+        name: 'Triage',
+        prompt: 'Look at the new issues',
+        agentId: 'claude-code',
+        projectPath: null,
+        botId: bot.id,
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'cron', expression: '35 9 * * *' } },
+        scope: { level: 'read', web: false },
+        timeLimitMinutes: 30,
+        keptRunSessions: 10,
+        enabled: true,
+        createdAt: clock,
+        updatedAt: clock,
+        checkedThrough: clock,
+      }
+      const run: RoutineRun = {
+        id: 'run-138',
+        routineId: routine.id,
+        trigger: 'schedule',
+        scheduledFor: clock,
+        count: 1,
+        status: 'running',
+        reason: null,
+        sessionId: 'routine-session-138',
+        startedAt: clock,
+        endedAt: null,
+        workingMs: 0,
+        stopReason: null,
+        error: null,
+        output: null,
+        usage: null,
+        changedFiles: [],
+        seen: false,
+      }
+      const sessionId = run.sessionId!
+      const stored = async () =>
+        (await manager.workOf(bot.id)).find((r) => r.sessionId === sessionId)!
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine,
+        run,
+        sessionId,
+        projectPath: '/Users/dev/bot-space',
+        scope: routine.scope,
+        agentId: routine.agentId,
+        workspace: true,
+      })
+      await manager.notifyRoutineRunEnded(bot.id, routine, {
+        ...run,
+        status: 'succeeded',
+        endedAt: ++clock,
+      })
+      expect((await stored()).status).toBe('delivered')
+
+      if (version === 'an earlier version') {
+        await manager.dispose()
+        const file = path.join(tmpDir, 'state', 'bots-requests.json')
+        const saved = await readFile(file, 'utf8')
+        expect(saved).toContain('"dedupKey":null')
+        await writeFile(file, saved.replace('"dedupKey":null', `"dedupKey":"routine:${run.id}"`))
+        manager = makeManager()
+        await manager.load()
+      }
+      await manager.rearmForRework(null, sessionId)
+      expect((await stored()).status).toBe('running')
+      await manager.dispose()
+
+      clock += 5_000
+      fake.workStates.set(sessionId, {
+        status: 'closed',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: null,
+        workPending: false,
+        interrupted: { at: clock - 1_000, reason: 'crash' },
+      })
+      manager = makeManager()
+      await manager.load()
+      const { id } = await stored()
+      await vi.waitFor(() =>
+        expect(logs.map((l) => l.message).join()).toContain(
+          `Bot work ${id} was cut off and resumed`,
+        ),
+      )
+      expect(await stored()).toMatchObject({ status: 'running', error: null })
+    },
+  )
 })

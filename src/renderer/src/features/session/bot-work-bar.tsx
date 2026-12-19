@@ -5,6 +5,7 @@ import { Trans } from '@renderer/components/trans'
 import type { SessionSummary } from '@shared/agent-host'
 import {
   botRequestChatSession,
+  isBotRequestAwaitingApproval,
   isWorkingSessionStatus,
   type BotAvatar as BotAvatarSpec,
 } from '@shared/bots'
@@ -24,10 +25,12 @@ import { basename } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
+import { revealMessage } from '@renderer/stores/reveal'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { addDraftQuote, quoteToken } from './composer/draft-quotes'
 import { botDraftId, flushDraft, readDraft, writeDraft } from './composer/drafts'
 import { useSessionView } from './use-thread'
+import { firstWaiting } from './waiting-card'
 
 /**
  * Replaces the composer inside a Bot-owned work session: the session is watch-only to the user
@@ -99,6 +102,16 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
           : knownBot.mainSessionId
         : null)
     const entryId = latestRequest?.escalatedEntryId ?? null
+    // With no card in the chat, what waits for the user is in this session.
+    const here =
+      entryId || (latestRequest && !isBotRequestAwaitingApproval(latestRequest))
+        ? null
+        : firstWaiting(summary.id)
+    if (here) {
+      revealMessage({ sessionId: summary.id, entryId: here, pos: null })
+      emitAppEvent({ kind: 'reveal-entry', sessionId: summary.id, entryId: here })
+      return
+    }
     if (targetSessionId && latestRequest && !entryId) {
       void revealBotRequest(targetSessionId, latestRequest)
     }
