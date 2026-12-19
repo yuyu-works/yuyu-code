@@ -77,20 +77,22 @@ const FIGURE_STATE: Record<BotStatus, FigureState> = {
 /** How long the done flourish shows after a Bot's work ends, before it rests again. */
 const DONE_MS = 1800
 
-/** The figure's state: the Bot's status, and done for a moment when its work ends. */
-function useFigureState(status: BotStatus | undefined): FigureState {
+/** Only finishing work plays the flourish. Unread results keep the smile after it ends. */
+function useFigureState(status: BotStatus | undefined, unread: boolean): FigureState {
   const [seen, setSeen] = useState(status)
   const [done, setDone] = useState(false)
   if (seen !== status) {
     setSeen(status)
-    setDone(seen === 'running' && (status === 'idle' || status === undefined))
+    setDone(seen === 'running' && status === 'idle')
   }
   useEffect(() => {
     if (!done) return
     const timer = window.setTimeout(() => setDone(false), DONE_MS)
     return () => window.clearTimeout(timer)
   }, [done])
-  return done ? 'done' : (FIGURE_STATE[status ?? 'idle'] ?? 'idle')
+  if (done) return 'done'
+  if (unread && (status === 'idle' || status === undefined)) return 'unread'
+  return FIGURE_STATE[status ?? 'idle'] ?? 'idle'
 }
 
 /** Computes squircle radius (26%) and monogram font size for any standard avatar size. */
@@ -109,6 +111,8 @@ export interface BotAvatarProps {
   imageDataUrl?: string | null
   size?: BotAvatarSize
   status?: BotStatus
+  /** The sidebar also accounts for unread chats and the Bot currently being viewed. */
+  unread?: boolean
   /**
    * Surface behind the avatar. The sidebar's Bot row names the state itself, so there the avatar
    * draws no badge or corner mark and plays each change of state once instead of looping.
@@ -127,6 +131,7 @@ export function BotAvatar({
   imageDataUrl,
   size = 32,
   status,
+  unread,
   surface = 'app',
   className,
 }: BotAvatarProps) {
@@ -151,7 +156,10 @@ export function BotAvatar({
     }
   }, [botId, avatar, imageDataUrl, cachedUrl, ensureAvatarLoaded])
 
-  const figureState = useFigureState(status)
+  const hasUnread = useBotsStore(
+    (s) => unread ?? (status === 'idle' && !!botId && s.byId[botId]?.unread === true),
+  )
+  const figureState = useFigureState(status, hasUnread)
   const { fontSize } = boxGeometry(size)
   const resolvedImage = imageDataUrl ?? cachedUrl ?? null
   // Older hosts still send the ids from before these presets.

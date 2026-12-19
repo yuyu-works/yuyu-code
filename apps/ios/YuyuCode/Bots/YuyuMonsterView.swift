@@ -52,7 +52,7 @@ struct YuyuMonsterView: View {
   private static let ink = Color(hex: 0x18161D)
   private static let ivory = Color(hex: 0xFFFCF4)
   private var scale: CGFloat { size / 512 }
-  private var happy: Bool { done || (unread && (status == .idle || status == nil)) }
+  private var happy: Bool { (status == .idle || status == nil) && (done || unread) }
 
   private var motion: Motion? {
     guard size >= 20, !quiet, !reduceMotion else { return nil }
@@ -89,10 +89,7 @@ struct YuyuMonsterView: View {
   var body: some View {
     drawing
       .onChange(of: status) { (old: BotStatus?, new: BotStatus?) in
-        done = (old == .running || old == .needsYou) && new == .idle
-      }
-      .onChange(of: unread) { (_, new: Bool) in
-        if new && (status == .idle || status == nil) { done = true }
+        done = old == .running && new == .idle
       }
       .task(id: done) { await endFlourish() }
       .task(id: motion) { await resetMotion() }
@@ -100,7 +97,7 @@ struct YuyuMonsterView: View {
 
   private func endFlourish() async {
     guard done else { return }
-    try? await Task.sleep(for: .milliseconds(950))
+    try? await Task.sleep(for: .milliseconds(1800))
     if !Task.isCancelled { done = false }
   }
 

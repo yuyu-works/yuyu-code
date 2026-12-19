@@ -676,6 +676,7 @@ const BotRow = memo(function BotRow({
           botId={bot.id}
           size={avatarSize}
           status={liveState.effectiveStatus}
+          unread={status.unread}
           surface="sidebar"
           className={cn(
             'kettu-bot-card__avatar',

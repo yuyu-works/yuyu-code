@@ -135,11 +135,10 @@ internal fun YuyuMonsterAvatar(
     small: Boolean = false,
 ) {
     val figure = preset.monster
-    val animate = !small && botMotionEnabled()
     var previous by remember(preset) { mutableStateOf(status) }
     var finished by remember(preset) { mutableStateOf(false) }
     LaunchedEffect(preset, status) {
-        finished = previous == BotStatus.RUNNING && (status == BotStatus.IDLE || status == null)
+        finished = previous == BotStatus.RUNNING && status == BotStatus.IDLE
         previous = status
         if (finished) {
             delay(1800)
@@ -153,6 +152,8 @@ internal fun YuyuMonsterAvatar(
         BotStatus.IDLE, null -> if (finished || unread) Pose.Done else Pose.Idle
     }
 
+    // An unread result keeps the smile without replaying the completion hop.
+    val animate = !small && botMotionEnabled() && (pose != Pose.Done || finished)
     // Only working figures continuously move. All others sleep between short pulses.
     val time = if (animate && pose == Pose.Working) remember30FpsTimeMsState(active = true) else null
     val pulse = remember(pose, animate) { Animatable(0f) }
@@ -169,7 +170,7 @@ internal fun YuyuMonsterAvatar(
         }
     }
 
-    Canvas(modifier = if (pose == Pose.Paused) modifier.alpha(0.62f) else modifier) {
+    Canvas(modifier = if (pose == Pose.Paused) modifier.alpha(0.58f) else modifier) {
         val phase = ((time?.value ?: 0L) % 2400L) * (2 * PI / 2400)
         val progress = if (animate) pulse.value else 0f
         val lift = when (pose) {
