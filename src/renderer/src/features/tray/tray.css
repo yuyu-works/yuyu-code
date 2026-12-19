@@ -274,8 +274,12 @@ html[data-theme='dark'] {
 .tray-bar-left {
   display: flex;
   align-items: center;
-  gap: calc(9px * var(--spacing-scale));
+  gap: calc(10px * var(--spacing-scale));
   min-width: 0;
+}
+/* The bar's 15px glyph sits in the tiles' 16px icon box, so its title starts where theirs do. */
+.tray-bar-4x1 .tray-sw-icon {
+  width: 16px;
 }
 .tray-bar-title {
   font-size: calc(12.5px * var(--type-scale-small));
@@ -341,30 +345,27 @@ html[data-theme='dark'] {
   color: var(--tray-ink);
 }
 
-/* 1x1 compact tile (50px) */
+/* 1x1 compact tile (50px). Its icon and label keep the 2x1 title and note's line height and 2px
+   step, so the state dot before the label sits on the same line as the 2x1 note's dot. */
 .tray-tile-1x1 {
   height: 50px;
-  padding: 6px 4px 5px;
+  padding: 6px 4px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--space-1);
+  gap: 2px;
   text-align: center;
 }
-.tray-tile-1x1 .tray-sw-dot {
-  position: absolute;
-  top: 7px;
-  right: 7px;
-}
 .tray-mini-label {
+  display: flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
   font-size: calc(10.5px * var(--type-scale-caption));
   font-weight: 520;
-  line-height: 1.1;
+  line-height: 1.24;
   color: var(--tray-ink-2);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   max-width: 100%;
 }
 .tray-tile.is-on .tray-mini-label {
@@ -594,20 +595,22 @@ html[data-theme='dark'] {
   border-radius: calc(var(--radius) * 0.25);
 }
 
+/* The rows share their columns, so tokens and costs line up whatever each value's width. As a
+   subgrid, a row's -6px margin and 6px padding cancel out on the items at its edges. */
 .tray-agent-rows {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  column-gap: calc(10px * var(--spacing-scale));
   margin-top: 8px;
 }
 .tray-agent-row {
   appearance: none;
   border: 0;
   background: transparent;
-  width: calc(100% + 12px);
-  display: flex;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
   height: 24px;
   padding: 0 6px;
   margin: 0 -6px;
@@ -633,14 +636,12 @@ html[data-theme='dark'] {
   text-overflow: ellipsis;
 }
 .tray-agent-right {
-  display: flex;
-  align-items: center;
-  gap: calc(10px * var(--spacing-scale));
-  flex-shrink: 0;
+  display: contents;
 }
 .tray-agent-tokens {
   font-size: var(--text-caption);
   color: var(--tray-ink-3);
+  text-align: right;
 }
 .tray-agent-cost {
   font-size: calc(11.5px * var(--type-scale-caption));
@@ -782,6 +783,7 @@ html[data-theme='dark'] {
   align-items: baseline;
   gap: var(--space-1);
   min-width: 0;
+  min-height: 1lh;
   font-size: calc(11.5px * var(--type-scale-caption));
   line-height: 1.32;
   white-space: nowrap;
@@ -817,6 +819,10 @@ html[data-theme='dark'] {
 }
 .tray-limit-cell .tray-limit-win {
   font-size: calc(10.5px * var(--type-scale-caption));
+}
+/* A used-up window's reset time stays neutral: its ring or bar already shows the urgency. */
+.tray-limit-reset {
+  color: var(--tray-ink-2);
 }
 
 .tray-limits-bars {
@@ -1186,7 +1192,8 @@ html[data-theme='dark'] {
   align-items: center;
   justify-content: space-between;
   gap: calc(6px * var(--spacing-scale));
-  padding: 2px 2px 0;
+  /* With the buttons' 7px padding, their labels start at the tiles' 12px content edge. */
+  padding: 2px 5px 0;
 }
 .tray-footer-group {
   display: flex;
