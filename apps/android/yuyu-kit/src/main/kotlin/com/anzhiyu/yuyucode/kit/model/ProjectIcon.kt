@@ -132,6 +132,9 @@ sealed class ProjectIcon {
         val value: String,
     ) : ProjectIcon()
 
+    /** Retain only the host cache reference when an edit sends the icon back. */
+    data class Image(val value: String) : ProjectIcon()
+
     /** Serializes this icon into the canonical JSON object expected by `projects.update`. */
     fun toWireJson(): JsonObject = when (this) {
         is Icon -> buildJsonObject {
@@ -143,9 +146,15 @@ sealed class ProjectIcon {
             put("kind", "emoji")
             put("value", value)
         }
+        is Image -> buildJsonObject {
+            put("kind", "image")
+            put("value", value)
+        }
     }
 
     companion object {
+        private val imageFile = Regex("""[0-9a-f]{16,64}\.(?:png|webp|svg)""")
+
         /**
          * Returns the trimmed single emoji grapheme when [raw] is a valid custom project emoji, or null
          * when it is empty, too long, contains control characters, has multiple graphemes, or is not emoji.
@@ -184,7 +193,14 @@ sealed class ProjectIcon {
                         ?: return ProjectIconValidation.Invalid("icon.value must be a single valid emoji")
                     ProjectIconValidation.Valid(Emoji(emoji))
                 }
-                else -> ProjectIconValidation.Invalid("icon.kind must be \"icon\" or \"emoji\"")
+                "image" -> {
+                    val file = obj["value"].stringOrNull()
+                    if (file == null || !imageFile.matches(file) || obj["color"]?.let { it !is JsonNull } == true) {
+                        return ProjectIconValidation.Invalid("Expected a cached project image filename without a color")
+                    }
+                    ProjectIconValidation.Valid(Image(file))
+                }
+                else -> ProjectIconValidation.Invalid("Expected an icon, emoji or image")
             }
         }
 
@@ -205,6 +221,7 @@ sealed class ProjectIcon {
                     val emoji = extractSingleEmoji(raw) ?: return null
                     Emoji(emoji)
                 }
+                "image" -> (validate(obj) as? ProjectIconValidation.Valid)?.icon
                 else -> null
             }
         }
@@ -216,6 +233,7 @@ sealed class ProjectIcon {
             return when {
                 a is Icon && b is Icon -> a.value == b.value && a.color == b.color
                 a is Emoji && b is Emoji -> a.value == b.value
+                a is Image && b is Image -> a.value == b.value
                 else -> false
             }
         }

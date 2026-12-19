@@ -1860,6 +1860,7 @@ private fun presetCategoryLabel(cat: ProviderPresetCategory): String = when (cat
     ProviderPresetCategory.OFFICIAL -> YuyuStrings.t("Official")
     ProviderPresetCategory.CODING_PLAN -> YuyuStrings.t("Coding plans")
     ProviderPresetCategory.AGGREGATOR -> YuyuStrings.t("Aggregators")
+    ProviderPresetCategory.LOCAL -> YuyuStrings.t("Local")
 }
 
 private fun connectionStateLabel(state: ProviderConnectionState): String = when (state) {
