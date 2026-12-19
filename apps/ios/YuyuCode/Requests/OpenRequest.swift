@@ -13,6 +13,7 @@ enum OpenRequest: Identifiable, Hashable {
   case device(DeviceAccessEntry)
   case projectMcp(ProjectMcpEntry)
   /// An agent's card that adds or switches a library MCP server.
+  case extensionChange(ExtensionChangeEntry)
   case mcpChange(McpChangeEntry)
   /// An agent's card that proposes creating, updating, deleting, or editing a Bot's role.
   case botChange(BotChangeEntry)
@@ -53,6 +54,7 @@ enum OpenRequest: Identifiable, Hashable {
     case .surface(let e): e.id
     case .device(let e): e.id
     case .projectMcp(let e): e.id
+    case .extensionChange(let e): e.id
     case .mcpChange(let e): e.id
     case .botChange(let e): e.id
     case .botTargetAccess(let e): e.id
@@ -79,6 +81,7 @@ enum OpenRequest: Identifiable, Hashable {
     case .surface(let e): e.expiresAt
     case .device(let e): e.expiresAt
     case .hostRequest(let e): e.expiresAt
+    case .extensionChange(let e): e.expiresAt > 0 ? e.expiresAt : nil
     case .mcpChange(let e): e.expiresAt
     case .botChange(let e): e.expiresAt > 0 ? e.expiresAt : nil
     case .botTargetAccess(let e): e.expiresAt > 0 ? e.expiresAt : nil
@@ -115,6 +118,7 @@ enum OpenRequest: Identifiable, Hashable {
     case .surfaceAccess(let e) where e.decision == nil: self = .surface(e)
     case .deviceAccess(let e) where e.decision == nil: self = .device(e)
     case .projectMcp(let e) where e.waits: self = .projectMcp(e)
+    case .extensionChange(let e) where e.waits: self = .extensionChange(e)
     case .mcpChange(let e) where e.outcome == nil: self = .mcpChange(e)
     case .botChange(let e) where e.outcome == nil: self = .botChange(e)
     case .botTargetAccess(let e) where e.outcome == nil: self = .botTargetAccess(e)

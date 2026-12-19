@@ -76,7 +76,7 @@ enum InboxCopy {
       }
     case .fileAccess:
       return (String(localized: "File access"), .wait)
-    case .publish:
+    case .extensionChange, .publish:
       return (String(localized: "Marketplace"), .wait)
     case .report:
       return (String(localized: "Report"), .wait)

@@ -134,6 +134,11 @@ extension OpenRequest {
         decline("skip", Text("Don’t use")) { answerer.projectMcp(e.id, .skip) },
         alwaysAnswer("all", Text("Use all")) { answerer.projectMcp(e.id, .all) },
       ]
+    case .extensionChange(let e):
+      return [
+        main("confirm", e.action == .install ? Text("Install") : Text("Apply")) { answerer.extensionChange(e.id, .confirm) },
+        decline("decline", Text("Decline")) { answerer.extensionChange(e.id, .decline) },
+      ]
     case .mcpChange(let e):
       let act: Text = e.action == .add ? Text("Add") : e.turnsOn ? Text("Turn on") : Text("Turn off")
       return [
@@ -367,7 +372,7 @@ extension OpenRequest {
     case .questions: .chatQuestion
     case .plan: .plan
     case .mcpAsk: .mcp
-    case .publish: .marketplace
+    case .extensionChange, .publish: .marketplace
     case .report: .bug
     case .suggestion: .flow
     case .genui: .sliders
@@ -420,6 +425,7 @@ extension OpenRequest {
     case .projectMcp(let e):
       if e.whole { return bold(String(localized: "This project’s own settings")) }
       return Text("Start \(bold(String(localized: "\(e.servers.count) MCP servers")))")
+    case .extensionChange(let e): return e.heading
     case .mcpChange(let e):
       if let server = e.server { return Text("Add \(bold(server.name)) on \(computer)") }
       let titles = Set(e.items.map(\.title))

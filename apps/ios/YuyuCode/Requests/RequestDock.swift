@@ -115,7 +115,7 @@ struct RequestDock: View {
   /// A card that closes on its own when nobody answers, rather than denying.
   private var isSettings: Bool {
     switch request {
-    case .settings, .mcpChange, .botChange, .botTargetAccess, .botSshAccess, .routineChange: true
+    case .settings, .extensionChange, .mcpChange, .botChange, .botTargetAccess, .botSshAccess, .routineChange: true
     default: false
     }
   }
@@ -125,6 +125,8 @@ struct RequestDock: View {
     switch request {
     case .projectMcp(let entry):
       DockScroll { ProjectSettingsDock(entry: entry, agentName: agentName) }
+    case .extensionChange(let entry):
+      DockScroll { ExtensionPreview(entry: entry) }
     case .mcpChange(let entry):
       DockScroll { McpChangeDock(entry: entry, host: answerer.host) }
     case .botChange(let entry):
