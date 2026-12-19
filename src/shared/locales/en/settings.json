@@ -5000,8 +5000,10 @@
     },
     "errors": {
       "keyHeldTitle": "Enter the key again",
-      "keyHeldDetail": "The saved key could not be verified for this address. It will stay on this computer and won’t be sent to this address.",
-      "headersHeldDetail": "Some saved headers may contain credentials for another address. To use them here, select Edit and enter them again.",
+      "keyHeldReason": "The saved key could not be verified for this address.",
+      "keyHeldDetail": "$t(providers.errors.keyHeldReason) It will stay on this computer and won’t be sent to this address.",
+      "headersHeldReason": "Some saved headers may contain credentials for another address.",
+      "headersHeldDetail": "$t(providers.errors.headersHeldReason) To use them here, select Edit and enter them again.",
       "authInvalidTitle": "API key invalid",
       "authInvalidDetail": "Returned 401 Unauthorized. Check that the full key was pasted and has not been revoked in {{console}}.",
       "authForbiddenTitle": "No permission",

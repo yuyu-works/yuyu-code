@@ -4917,8 +4917,10 @@
     },
     "errors": {
       "keyHeldTitle": "需要重新填写 key",
-      "keyHeldDetail": "无法确认本机保存的 key 适用于当前地址。它会保留在本机，不会发往这个地址。",
-      "headersHeldDetail": "部分请求头可能包含其他地址的凭据。要在当前地址使用，请在编辑地址时重新填写。",
+      "keyHeldReason": "无法确认本机保存的 key 适用于当前地址。",
+      "keyHeldDetail": "$t(providers.errors.keyHeldReason)它会保留在本机，不会发往这个地址。",
+      "headersHeldReason": "部分请求头可能包含其他地址的凭据。",
+      "headersHeldDetail": "$t(providers.errors.headersHeldReason)要在当前地址使用，请在编辑地址时重新填写。",
       "authInvalidTitle": "API key 异常",
       "authInvalidDetail": "返回 401 Unauthorized。可能复制时少了几位，或这个 key 已在{{console}}删除。",
       "authForbiddenTitle": "API key 无权限",
