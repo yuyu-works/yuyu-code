@@ -286,6 +286,7 @@ export function noticeToast(
   title: string,
   action: { label: string; onClick: () => void },
   onClose: () => void,
+  description?: string,
 ) {
   const mark = (
     <HugeiconsIcon
@@ -297,6 +298,7 @@ export function noticeToast(
   )
   const id = affectToast(title, {
     icon: mark,
+    description,
     duration: Infinity,
     action: actionOf(action),
     onDismiss: (closed) => {
@@ -305,6 +307,7 @@ export function noticeToast(
     },
   })
   markOpen(id)
+  return id
 }
 
 // What toasts are centred over: the main area, or its part beside the side panel while one shows.

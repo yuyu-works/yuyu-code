@@ -1293,6 +1293,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     const configSyncDeps = async (): Promise<ConfigSyncServiceDeps> => ({
       userDataPath: options.dataPath,
       getDeviceId: () => resolvedDaemonDeviceId,
+      getAccountClients: async () => account?.clients() ?? [],
       getDeviceName: hostName,
       getHostId: async () => {
         const pub = running.publicKey()

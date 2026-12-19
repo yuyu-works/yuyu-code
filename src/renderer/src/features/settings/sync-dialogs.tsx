@@ -691,9 +691,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                           <div className="ks-diff-col__head">
                             <b>
                               {t('sync.dialogs.conflict.remoteVersion', {
-                                device:
-                                  conflict.remoteDeviceName ||
-                                  t('sync.optional.remoteBotBackups.otherHost'),
+                                device: conflict.remoteDeviceName || own('sync.anotherComputer'),
                               })}
                             </b>
                             <span>{formatClockTime(conflict.remoteUpdatedAt)}</span>

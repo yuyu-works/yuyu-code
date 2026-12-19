@@ -144,7 +144,8 @@ import {
   turnsFrom,
   usedAtEnd,
 } from '@shared/rewind'
-import { firstLine, OUTLINE_TEXT, outlineText } from '@shared/outline'
+import { ROUTINE_PREFIX } from '@shared/bot-prompts'
+import { firstLine, OUTLINE_TEXT, outlineMessage } from '@shared/outline'
 import {
   selectLimitBackupAccount,
   type SelectedLimitBackupAccount,
@@ -2607,7 +2608,7 @@ function effectiveRecordTitle(
   record: Pick<SessionRecord, 'origin' | 'task' | 'title' | 'bot'>,
   rawTitle: string | null = record.title,
 ): string | null {
-  if (record.origin === 'routine' && rawTitle?.startsWith('<kettu-bot-routine ')) {
+  if (record.origin === 'routine' && rawTitle?.startsWith(ROUTINE_PREFIX)) {
     return botRoutineTitle(rawTitle) ?? record.bot?.botName ?? null
   }
   const cleaned = sanitizedTitle(rawTitle)
@@ -3647,7 +3648,7 @@ export class SessionManager {
         record.title = record.task.generatedTitle?.trim() || workflowStepFallbackTitle(record.task)
         repairedTitleIds.push(record.id)
       }
-      if (record.origin === 'routine' && record.title?.startsWith('<kettu-bot-routine ')) {
+      if (record.origin === 'routine' && record.title?.startsWith(ROUTINE_PREFIX)) {
         // The old first-line title often ended before the routine name. Read only position zero.
         let title = botRoutineTitle(record.title)
         if (!title) {
@@ -14692,29 +14693,38 @@ export class SessionManager {
     const stored = await this.readOutline(record)
     const current = this.live.get(sessionId)
     if (!current) {
-      return stored
-        ? { rows: stored.entries, model: modelOf(stored.session.config) }
-        : { rows: [], model: null }
+      if (!stored) return { rows: [], model: null }
+      const rows = stored.entries
+      // A stored outline has already truncated long roles and omitted messages from a Bot.
+      // Only an opening Bot prompt needs the complete first entry, never the whole thread.
+      if (record.bot && (record.origin === 'routine' || record.origin === 'bot_work')) {
+        const page = await this.readPage(record, (store) => store.page(record.id, 1, null, 'refs'))
+        const first = page?.entries[0]
+        const opening = first && outlineMessage(first, record)
+        if (first?.kind === 'user' && opening?.title) {
+          rows.splice(0, rows[0]?.pos === 0 ? 1 : 0, {
+            pos: 0,
+            entryId: first.id,
+            ...opening,
+            ...(first.at !== undefined && { at: first.at }),
+          })
+        }
+      }
+      return { rows, model: modelOf(stored.session.config) }
     }
     const titles = new Map(stored?.entries.map((row) => [row.pos, row.title]))
     const rows: OutlineRow[] = []
     for (const id of current.thread.order) {
       const entry = current.thread.byId[id]
       const pos = current.positions.get(id)
-      if (
-        entry?.kind !== 'user' ||
-        entry.from ||
-        entry.approval ||
-        entry.kettu ||
-        pos === undefined
-      ) {
-        continue
-      }
+      if (entry?.kind !== 'user' || pos === undefined) continue
+      const message = outlineMessage(entry, pos === 0 ? record : undefined)
+      if (!message) continue
       rows.push({
         pos,
         entryId: id,
-        text: outlineText(entry.content),
-        title: titles.get(pos) ?? null,
+        text: message.text,
+        title: message.title ?? titles.get(pos) ?? null,
         ...(entry.at !== undefined && { at: entry.at }),
       })
     }

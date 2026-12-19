@@ -13,7 +13,11 @@ import type {
   PendingExecutableApproval,
   SyncConfirmKind,
 } from '@shared/config-sync'
+import { dismissToast, noticeToast } from '@renderer/components/ui/toast'
+import { i18n } from '@renderer/lib/i18n'
+import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from './bots'
+import { useViewStore } from './view'
 import { formatStorageBytes } from './remote-data-services'
 
 export {
@@ -382,10 +386,50 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
 
 let initialized = false
 
+/** The same notice is visible in the sync status while Settings covers the toast. */
+export function unreadPeerConflicts(state: ConfigSyncState | null) {
+  if (!state?.enabled) return []
+  return (state.peerConflictNotices ?? []).filter(
+    ({ slot, id }) => readJson<string | null>(`yuyu.sync.ack.${slot}`, null) !== id,
+  )
+}
+
 /** 在桌面端启动时订阅配置云同步状态变更并读取初始快照。 */
 export async function initConfigSync(): Promise<void> {
   if (initialized) return
   initialized = true
+  const shown = new Map<string, ReturnType<typeof noticeToast>>()
+  const showNotices = () => {
+    const notices = useViewStore.getState().settings.open
+      ? []
+      : unreadPeerConflicts(useConfigSyncStore.getState().state)
+    for (const [id, toast] of shown) {
+      if (notices.some((notice) => notice.id === id)) continue
+      shown.delete(id)
+      dismissToast(toast)
+    }
+    for (const { slot, id, deviceName } of notices) {
+      const key = `yuyu.sync.ack.${slot}`
+      if (shown.has(id)) continue
+      const t = i18n.getFixedT(null, 'yuyu')
+      const toast = noticeToast(
+        t('sync.peerConflictTitle', { device: deviceName || t('sync.anotherComputerSubject') }),
+        { label: t('sync.dismissNotice'), onClick: () => {} },
+        () => {
+          // Clearing a toast on sign-out is not a dismissal by the user.
+          if (shown.get(id) === toast) writeJson(key, id)
+        },
+        t('sync.peerConflictAction'),
+      )
+      shown.set(id, toast)
+    }
+  }
+  useConfigSyncStore.subscribe(({ state }, previous) => {
+    if (state !== previous.state) showNotices()
+  })
+  useViewStore.subscribe(({ settings }, previous) => {
+    if (settings.open !== previous.settings.open) showNotices()
+  })
   window.kettu.configSync.onChange((state) => {
     useConfigSyncStore.setState((prev) => ({
       state,

@@ -5350,6 +5350,7 @@
       "conflictTitle": "{{count}} 处文本并发冲突",
       "badgeDualCopy": "已保留双副本",
       "conflictSummary": "{{title}} 在本机与“{{remote}}”同时被修改",
+      "conflictSummaryUnnamed": "{{title}} 在本机与另一台电脑同时被修改",
       "compareConflicts": "对比处理",
       "handoffTitle": "收到新设备的同步主密钥转交请求",
       "handoffSummary": "来自 {{device}} · 安全核对码 {{code}}",

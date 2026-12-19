@@ -8,7 +8,7 @@ import { access, mkdir, readdir, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { AccountStatus } from '@shared/account'
 import { CLOUD_SYNC } from '@shared/yuyu/features'
-import { ACCOUNT_URL } from '@shared/account-api'
+import { ACCOUNT_URL, normalizeClientName, type AccountClient } from '@shared/account-api'
 import { DEFAULT_BOT_LIMITS } from '@shared/bots'
 import {
   CONFIG_SYNC_CORE_DOMAINS,
@@ -80,6 +80,7 @@ const OFFICIAL_BACKEND_ID = OFFICIAL_SYNC_BACKEND_ID
 const FREE_DEFAULT_QUOTA_BYTES = 1 * 1024 * 1024 * 1024
 const PRO_DEFAULT_QUOTA_BYTES = 20 * 1024 * 1024 * 1024
 const HANDOFF_TTL_MS = 60_000
+const DEVICE_NAMES_TTL_MS = 5 * 60_000
 const AUTO_SYNC_FIRST_MS = 60_000
 /** Leaves time to resolve the next conflict before the answers go out. */
 const AUTO_SYNC_AFTER_CONFLICT_MS = 3_000
@@ -253,6 +254,7 @@ export interface ConfigSyncServiceDeps {
   getDeviceId: () => string
   /** 当前设备的友好显示名（用于冲突双栏对比中的本机名称）。 */
   getDeviceName: () => string
+  getAccountClients?: () => Promise<AccountClient[]>
   /** Optional paired host ID derived from this computer's remote-host public key. */
   getHostId?: () => Promise<string | null> | string | null
   /** 返回当前账号登录态。 */
@@ -337,6 +339,9 @@ interface AccountSync {
   lastError: string | null
   lastVaultGeneration: number
   syncing: boolean
+  deviceNames?: Map<string, string>
+  deviceNamesExpireAt?: number
+  deviceNameLookup?: Promise<void>
   handoff: ConfigSyncKeyHandoffRequest | null
 }
 
@@ -1525,9 +1530,13 @@ export class ConfigSyncService {
   private reconcilePeerListening(acct: AccountSync, manager: ConfigSyncManager | null): void {
     if (!manager) return
     if (this.maySync(acct) && acct.config.relayPushEnabled) {
-      manager.startPeerListening((error) => {
-        this.deps.log?.warn(`Peer-triggered config sync failed: ${syncErrorKind(error)}`)
-      })
+      manager.startPeerListening(
+        (error) =>
+          this.deps.log?.warn(`Peer-triggered config sync failed: ${syncErrorKind(error)}`),
+        async () => {
+          if (this.manager === manager && this.maySync(acct)) await this.emitChanged(acct)
+        },
+      )
     } else {
       manager.stopPeerListening()
     }
@@ -1807,7 +1816,48 @@ export class ConfigSyncService {
     }
   }
 
+  private async refreshDeviceNames(acct: AccountSync): Promise<void> {
+    const list = this.deps.getAccountClients
+    if (!list || (acct.deviceNamesExpireAt ?? 0) > this.now()) return
+    if (acct.deviceNameLookup) return acct.deviceNameLookup
+    acct.deviceNameLookup = list()
+      .then((clients) => {
+        if (this.activeAccountId() !== acct.accountId) return
+        const names = new Map<string, string>()
+        // The account lists the newest sign-in first. Its ID differs from the installation ID.
+        for (const { deviceId, name, kind } of clients) {
+          if (!deviceId || names.has(deviceId) || (kind !== 'desktop' && kind !== 'daemon'))
+            continue
+          names.set(deviceId, normalizeClientName(name) ?? '')
+        }
+        acct.deviceNames = names
+        acct.deviceNamesExpireAt = this.now() + DEVICE_NAMES_TTL_MS
+      })
+      .catch(() => {
+        // Keep the last good list offline, and avoid retrying on every status read.
+        acct.deviceNamesExpireAt = this.now() + 60_000
+      })
+      .finally(() => {
+        delete acct.deviceNameLookup
+      })
+    return acct.deviceNameLookup
+  }
+
   private async buildState(acct: AccountSync): Promise<ConfigSyncState> {
+    // Look names up before taking the snapshot: a conflict can be settled during the request.
+    // Keep the last names during the 'syncing' broadcast so a lookup never delays a round.
+    const active = this.activeManagerOf(acct)
+    if (
+      this.deps.getAccountClients &&
+      !acct.syncing &&
+      active &&
+      (await active.needsPeerNames()) &&
+      this.maySync(acct) &&
+      this.activeAccountId() === acct.accountId
+    ) {
+      await this.refreshDeviceNames(acct)
+      if (this.storageAccountId() !== acct.accountId) return this.getState()
+    }
     const accountStatus = this.deps.getAccountStatus()
     const cloudEnabled = this.deps.isCloudEnabled()
     const plan = resolveConfigSyncPlan(accountStatus, cloudEnabled)
@@ -1823,7 +1873,14 @@ export class ConfigSyncService {
     const rawConflicts = manager ? await manager.listConflicts() : []
     const snapshots = manager ? await manager.listBackups() : []
     const remoteBotBackups = manager ? await manager.listRemoteBotBackups() : []
+    const notices = manager ? await manager.listPeerConflictNotices() : []
     const localDeviceName = this.deps.getDeviceName()
+    const names = new Map(acct.deviceNames)
+    for (const { homeDeviceId, homeHostName } of remoteBotBackups) {
+      if (homeDeviceId && homeHostName && !names.get(homeDeviceId)) {
+        names.set(homeDeviceId, normalizeClientName(homeHostName) ?? '')
+      }
+    }
 
     const conflicts = groupConflicts(rawConflicts).map((group): ConfigSyncConflictItem => {
       const { conflict: c, pair, halves } = group
@@ -1854,10 +1911,7 @@ export class ConfigSyncService {
         localUpdatedAt: c.localUpdatedAt,
         remoteUpdatedAt: c.remoteUpdatedAt,
         localDeviceName,
-        // Sync carries the ID alone; a Bot that lives on the computer gives its name.
-        remoteDeviceName:
-          remoteBotBackups.find((bot) => bot.homeDeviceId === c.remoteDeviceId && bot.homeHostName)
-            ?.homeHostName ?? '',
+        remoteDeviceName: names.get(c.remoteDeviceId ?? '') ?? '',
         localPreview: preview('localValue'),
         remotePreview: preview('remoteValue'),
         canKeepBoth: this.canKeepBoth(c),
@@ -1928,6 +1982,11 @@ export class ConfigSyncService {
       requireExecutableGate: acct.config.requireExecutableGate,
       pendingApprovals,
       conflicts,
+      peerConflictNotices: notices.map(({ id, sourceDeviceId, slot }) => ({
+        id,
+        slot,
+        deviceName: names.get(sourceDeviceId) ?? '',
+      })),
       snapshots,
       maxSnapshots: SYNC_MAX_BACKUPS,
       handoff: acct.handoff ? { ...acct.handoff } : null,

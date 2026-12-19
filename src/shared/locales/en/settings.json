@@ -5433,6 +5433,7 @@
       "conflictTitle": "{{count}} concurrent text conflict(s)",
       "badgeDualCopy": "Both copies kept",
       "conflictSummary": "{{title}} was edited both here and on “{{remote}}”",
+      "conflictSummaryUnnamed": "{{title}} was edited both here and on another computer",
       "compareConflicts": "Compare",
       "handoffTitle": "Key transfer request from another device",
       "handoffSummary": "From {{device}} · Security code {{code}}",

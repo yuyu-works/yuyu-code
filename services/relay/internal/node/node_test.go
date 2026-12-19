@@ -710,6 +710,9 @@ func TestHeartbeatRevokesOnlyRemovedFamilies(t *testing.T) {
 			if _, err := w.read(host); websocket.CloseStatus(err) != 4401 {
 				t.Fatalf("removed host: %v", err)
 			}
+			if _, err := w.read(peer); websocket.CloseStatus(err) != 4404 {
+				t.Errorf("only the host was revoked: got %v, want offline", err)
+			}
 			if _, err := w.read(device); websocket.CloseStatus(err) != 4403 {
 				t.Fatalf("removed device: %v", err)
 			}
@@ -722,7 +725,6 @@ func TestHeartbeatRevokesOnlyRemovedFamilies(t *testing.T) {
 			if got, err := w.read(survivor); err != nil || got != relay.Pong {
 				t.Fatalf("unrelated host: %s %v", got, err)
 			}
-			peer.CloseNow()
 			upstream.CloseNow()
 			downstream.CloseNow()
 			survivor.CloseNow()

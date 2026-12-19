@@ -25,6 +25,7 @@ import {
   resolveFreePluginBackendRowState,
   startFreshSync,
   summarizePendingApprovals,
+  unreadPeerConflicts,
   useConfigSyncStore,
   useSyncDialogStore,
   withAccountConfirm,
@@ -77,9 +78,10 @@ export function SyncMasterStatusRow() {
   const isSyncing = state.status === 'syncing' || busy === 'sync-now'
   const isError = state.status === 'error'
   const isWaiting = syncWaitsFor(state) !== null
+  const [notice] = unreadPeerConflicts(state)
   const dotTone = isError
     ? 'danger'
-    : isWaiting
+    : isWaiting || (notice && !isSyncing)
       ? 'warn'
       : isSyncing
         ? 'info'
@@ -92,9 +94,13 @@ export function SyncMasterStatusRow() {
       ? own('sync.waiting.headline')
       : isSyncing
         ? t('sync.status.syncing')
-        : state.relayPushEnabled
-          ? t('sync.status.syncedWithRelay', { age: ageText })
-          : t('sync.status.syncedCloudOnly', { age: ageText })
+        : notice
+          ? own('sync.peerConflict', {
+              device: notice.deviceName || own('sync.anotherComputerSubject'),
+            })
+          : state.relayPushEnabled
+            ? t('sync.status.syncedWithRelay', { age: ageText })
+            : t('sync.status.syncedCloudOnly', { age: ageText })
 
   return (
     <div className="ui-sg-row">
@@ -232,10 +238,12 @@ export function SyncPendingConflictsRow() {
           <Pill>{t('sync.pending.badgeDualCopy')}</Pill>
         </b>
         <small>
-          {t('sync.pending.conflictSummary', {
-            title: first.title,
-            remote: first.remoteDeviceName || t('sync.optional.remoteBotBackups.otherHost'),
-          })}
+          {first.remoteDeviceName
+            ? t('sync.pending.conflictSummary', {
+                title: first.title,
+                remote: first.remoteDeviceName,
+              })
+            : t('sync.pending.conflictSummaryUnnamed', { title: first.title })}
         </small>
       </span>
       <span className="ui-sg-control">

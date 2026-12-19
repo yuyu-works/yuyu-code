@@ -144,6 +144,35 @@ describe('kettu sync CLI parsing', () => {
 })
 
 describe('kettu sync CLI report formatting', () => {
+  it('explains a failed sync conflict notice without printing its storage ID', () => {
+    const slot = 'conflict-notice-' + 'a'.repeat(64)
+    const report = syncStatusReport(
+      makeState({
+        issues: [
+          { domain: 'settings', itemId: slot, title: slot, reason: 'item_limit' },
+          { domain: 'settings', itemId: 'other', title: 'Other', reason: 'invalid' },
+        ],
+      }),
+    )
+    expect(report).toContain('Sync conflict notice: cloud item limit reached.')
+    expect(report).not.toContain(slot)
+    expect(report).toContain('settings Other: invalid')
+  })
+
+  it.each([
+    ['Studio Mac', 'Studio Mac'],
+    ['', 'Another computer'],
+  ])('explains where to resolve a sync conflict reported by "%s"', (deviceName, label) => {
+    const slot = 'conflict-notice-' + 'b'.repeat(64)
+    const report = syncStatusReport(
+      makeState({ peerConflictNotices: [{ id: 'notice', slot, deviceName }] }),
+    )
+    expect(report).toContain(
+      `${label} has a sync conflict. Choose which copy to keep on that computer.`,
+    )
+    expect(report).not.toContain(slot)
+  })
+
   it('formats byte sizes and complete sync reports', () => {
     expect(formatSyncBytes(0)).toBe('0 B')
     expect(formatSyncBytes(512)).toBe('512 B')

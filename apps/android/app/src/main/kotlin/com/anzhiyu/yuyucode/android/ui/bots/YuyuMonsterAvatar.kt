@@ -14,6 +14,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -86,6 +88,7 @@ internal class YuyuMonsterEye(
     x: Float,
     y: Float,
     radius: Float,
+    val smile: YuyuMonsterSmile? = null,
 ) {
     val center = Offset(x, y)
     val stroke = Stroke(width = maxOf(12f, radius * 0.18f), cap = StrokeCap.Round)
@@ -93,6 +96,16 @@ internal class YuyuMonsterEye(
         moveTo(x - 0.66f * radius, y - 0.15f * radius)
         quadraticTo(x, y + 0.6f * radius, x + 0.66f * radius, y - 0.15f * radius)
     }
+}
+
+/** One-eyed figures squint when done, since a lone thin lid reads as a missing eye. */
+internal class YuyuMonsterSmile(
+    cheekX: Float,
+    cheekY: Float,
+    cheekRadius: Float,
+    val pupilY: Float,
+) {
+    val cheek = Path().apply { addOval(Rect(Offset(cheekX, cheekY), cheekRadius)) }
 }
 
 private val BotAvatarPreset.monster: YuyuMonster
@@ -178,6 +191,17 @@ internal fun YuyuMonsterAvatar(
 }
 
 private fun DrawScope.drawEye(eye: YuyuMonsterEye, pose: Pose, progress: Float, look: Float) {
+    val smile = eye.smile
+    if (pose == Pose.Done && smile != null) {
+        // Cutting the eye, rather than painting the cheek over it, leaves no pale fringe.
+        clipPath(smile.cheek, ClipOp.Difference) {
+            drawPath(eye.white, EyeWhite)
+            clipPath(eye.white) {
+                translate(top = smile.pupilY) { drawPath(eye.pupil, Ink) }
+            }
+        }
+        return
+    }
     if (pose == Pose.Done || pose == Pose.Paused) {
         scale(1f, if (pose == Pose.Done) -1f else 1f, eye.center) {
             drawPath(eye.closed, Ink, style = eye.stroke)
