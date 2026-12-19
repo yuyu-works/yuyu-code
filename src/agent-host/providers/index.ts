@@ -37,6 +37,9 @@ export {
 } from './probe'
 
 export interface ProviderLibraryService {
+  /** Internal views include credentials in headers. Never return them over RPC. */
+  listForHost(): ModelProvider[]
+  getForHost(providerId: string): ModelProvider | null
   list(): ModelProvider[]
   get(providerId: string): ModelProvider | null
   presets(options?: { refresh?: boolean }): Promise<ProviderPresetsState>

@@ -46,6 +46,7 @@ import {
 } from './adapters'
 import { managedProviderKey } from './backup'
 import { geminiProviderHome } from './gemini-home'
+import { clientHeaders } from './headers'
 import type { ProviderLibraryPort } from './port'
 import { providerFailureNotice } from './turn-failure'
 
@@ -1087,7 +1088,7 @@ export class AgentProviderManager {
       throw new Error('The discovered provider entry is no longer present in the config file')
     }
 
-    const { discovered, key } = found
+    const { discovered, key, headers } = found
     let provider: ModelProvider
     if (discovered.matchedProviderId) {
       const existing = await this.port.getProvider(discovered.matchedProviderId)
@@ -1100,9 +1101,7 @@ export class AgentProviderManager {
         endpoints: { [discovered.protocol]: discovered.baseUrl },
         ...(key ? { key } : {}),
         authKind: discovered.authKind,
-        ...(discovered.headers && Object.keys(discovered.headers).length > 0
-          ? { headers: discovered.headers }
-          : {}),
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
         ...(discovered.model
           ? {
               models: [
@@ -1136,7 +1135,8 @@ export class AgentProviderManager {
       ])
     }
 
-    return { provider, config }
+    // A matched provider comes from the host port with its credentials intact.
+    return { provider: { ...provider, headers: clientHeaders(provider.headers) }, config }
   }
 
   /**
