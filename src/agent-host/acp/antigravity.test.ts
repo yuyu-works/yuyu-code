@@ -140,7 +140,7 @@ function connect(
 }
 
 /** A session's thread, with every permission request allowed once; `files` are the project's. */
-function threadTarget(files: Record<string, string> = {}) {
+function threadTarget(files: Record<string, string> = {}, origin: 'user' | 'bot_work' = 'user') {
   let thread: ThreadState = threadFromSnapshot({
     session: {
       id: 's',
@@ -158,7 +158,7 @@ function threadTarget(files: Record<string, string> = {}) {
       createdAt: 0,
       updatedAt: 0,
       parentId: null,
-      origin: 'user',
+      origin,
       subagent: null,
       routine: null,
       queue: [],
@@ -1978,6 +1978,40 @@ const valueOf = (config: { id: string; value: unknown }[], id: string) =>
   config.find((option) => option.id === id)?.value
 
 describe("agy's full access", () => {
+  it.each(['user', 'bot_work'] as const)(
+    'checks the agy target before skipping Full access approval for %s',
+    async (origin) => {
+      const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+      const { connection } = agy
+      try {
+        await connection.initialize('1.0.0')
+        const { sessionId } = await connection.newSession('/repo', { fullAccess: true })
+        const { target, asked } = threadTarget({}, origin)
+        connection.register(sessionId, target)
+        agy.send(async (client, id) => {
+          await client.request(methods.client.session.requestPermission, {
+            sessionId: id,
+            toolCall: {
+              toolCallId: 'tc-exec',
+              name: 'run_command',
+              kind: 'execute',
+              title: 'Run tests',
+              rawInput: { CommandLine: 'npm test' },
+            } as ToolCallUpdate,
+            options: [
+              { optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
+              { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+            ],
+          })
+        })
+        await connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+        expect(asked).toEqual(origin === 'user' ? [] : ['tc-exec'])
+      } finally {
+        connection.close()
+      }
+    },
+  )
+
   it("lists Full access after agy's modes only from 1.5.9 with the flag the router found", async () => {
     for (const [version, flag, listed] of [
       ['1.5.9', '--dangerously-skip-permissions', true],

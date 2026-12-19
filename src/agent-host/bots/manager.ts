@@ -5700,47 +5700,13 @@ export class BotManager {
       wakeDispatched: false,
     }
 
-    if (snapshot.userOnly) {
+    if (snapshot.userOnly || snapshot.requiresUser) {
       this.workPermissions.set(key, tracked)
       await this.escalateTrackedPermission(tracked)
       return
     }
 
-    // Auto-approve plain tool permission requests when the work session itself or its owning
-    // personal Bot chat is running in Full access mode (questions, plans, and elicitations stay interactive).
-    const isPlainToolPermission =
-      !snapshot.permission.elicitation &&
-      !snapshot.permission.questions &&
-      snapshot.permission.plan === undefined
-    const ownerChatId = tracked.chatSessionId ?? bot.mainSessionId
-    const ownerChatFullAccess =
-      ownerChatId !== null &&
-      !this.outsideChatOf(bot, ownerChatId) &&
-      !this.isRequestFromOutside(req) &&
-      this.safeStarterRank(ownerChatId) === 4
-    if (isPlainToolPermission && (req.level === 'full' || ownerChatFullAccess)) {
-      const allowOption =
-        snapshot.permission.options.find((o) => o.kind === 'allow_once') ??
-        snapshot.permission.options.find((o) => o.kind === 'allow_always')
-      if (allowOption) {
-        this.workPermissions.set(key, tracked)
-        try {
-          const result = await this.forwardWorkPermissionAnswer(tracked, {
-            optionId: allowOption.id,
-          })
-          await this.onWorkPermissionSettled(snapshot.workSessionId, snapshot.requestId, result)
-          return
-        } catch (error) {
-          this.workPermissions.delete(key)
-          this.deps.log(
-            'warn',
-            `Could not auto-approve Full access work permission ${snapshot.requestId} for Bot ${bot.id}: ${String(error)}`,
-          )
-        }
-      }
-    }
-
-    // Check live Bot MCP tool grants for remote (or uncached) work sessions before waking or escalating.
+    // For remaining requests only an explicit MCP grant can skip waking the Bot.
     const mcpTarget =
       !snapshot.permission.elicitation &&
       !snapshot.permission.questions &&
@@ -5882,18 +5848,7 @@ export class BotManager {
           )
         }
         const isRejection = option.kind === 'reject_once' || option.kind === 'reject_always'
-        const bot = this.bots.get(params.botId)
-        const chatId = tracked.chatSessionId ?? bot?.mainSessionId ?? null
-        const botFullAccess =
-          bot !== undefined &&
-          chatId !== null &&
-          !this.outsideChatOf(bot, chatId) &&
-          this.safeStarterRank(chatId) === 4
-        if (
-          !isRejection &&
-          tracked.snapshot.requiresUser &&
-          !(botFullAccess && !permission.elicitation)
-        ) {
+        if (!isRejection && tracked.snapshot.requiresUser) {
           throw new HostError('restricted', t('session.botWork.cannotSelfApprove'))
         }
       } else if ('values' in answer) {
@@ -6426,23 +6381,31 @@ export class BotManager {
       options?.title?.trim().slice(0, 120) ||
       defaultWorkWaitingTitle(tracked.snapshot, tracked.workSessionTitle)
     const entryId = mainSessionId
-      ? ((await this.deps.sessions.addBotWorkRequestEntry?.(mainSessionId, {
-          kind: 'bot_work_request',
-          workSessionId: tracked.workSessionId,
-          workSessionTitle: tracked.workSessionTitle,
-          workAgentId: tracked.snapshot.agentId,
-          workHostId: tracked.targetHostId,
-          workHostName: tracked.targetHostName,
-          toolTitle: tracked.snapshot.toolTitle,
-          toolKind: tracked.snapshot.toolKind,
-          locations: tracked.snapshot.locations,
-          ...(tracked.snapshot.rawInput !== undefined
-            ? { rawInput: tracked.snapshot.rawInput }
-            : {}),
-          permission: tracked.snapshot.permission,
-          permissionResult: null,
-          ...(options?.reason ? { reason: options.reason } : {}),
-        })) ?? null)
+      ? ((await this.deps.sessions
+          .addBotWorkRequestEntry?.(mainSessionId, {
+            kind: 'bot_work_request',
+            workSessionId: tracked.workSessionId,
+            workSessionTitle: tracked.workSessionTitle,
+            workAgentId: tracked.snapshot.agentId,
+            workHostId: tracked.targetHostId,
+            workHostName: tracked.targetHostName,
+            toolTitle: tracked.snapshot.toolTitle,
+            toolKind: tracked.snapshot.toolKind,
+            locations: tracked.snapshot.locations,
+            ...(tracked.snapshot.rawInput !== undefined
+              ? { rawInput: tracked.snapshot.rawInput }
+              : {}),
+            permission: tracked.snapshot.permission,
+            permissionResult: null,
+            ...(options?.reason ? { reason: options.reason } : {}),
+          })
+          .catch((error: unknown) => {
+            this.deps.log(
+              'warn',
+              `Could not post work permission ${tracked.snapshot.requestId}: ${String(error)}`,
+            )
+            return null
+          })) ?? null)
       : null
     if (this.workPermissions.get(key) !== tracked) {
       if (mainSessionId) {
@@ -6453,6 +6416,18 @@ export class BotManager {
         )
       }
       return
+    }
+    if (!entryId && !this.answeringWorkPermissions.has(tracked.snapshot.requestId)) {
+      const deny = tracked.snapshot.permission.options.find((o) => o.kind === 'reject_once')
+      if (deny) {
+        const result = await this.forwardWorkPermissionAnswer(tracked, { optionId: deny.id })
+        await this.onWorkPermissionSettled(
+          tracked.workSessionId,
+          tracked.snapshot.requestId,
+          result,
+        )
+        return
+      }
     }
     tracked.state = 'escalated'
     tracked.escalatedSessionId = mainSessionId
@@ -19086,17 +19061,10 @@ function formatWorkPermissionWakeup(tracked: TrackedWorkPermission): string {
     const opts = permission.options.map((o) => `${o.id} (${o.kind}: ${o.name})`).join(', ')
     lines.push(`Options: ${opts}`)
   }
-  if (snapshot.requiresUser) {
-    lines.push(
-      'This request requires explicit user approval (you cannot approve it yourself). ' +
-        'Either reject it with answer_work_request if unnecessary, or write one brief sentence explaining why it needs the user and call escalate_work_request(sessionId, requestId, title).',
-    )
-  } else {
-    lines.push(
-      'If you can answer confidently based on the goal and your role, call answer_work_request(sessionId, requestId, ...). ' +
-        'Otherwise write one brief sentence explaining why it needs the user and call escalate_work_request(sessionId, requestId, title).',
-    )
-  }
+  lines.push(
+    'If you can answer confidently based on the goal and your role, call answer_work_request(sessionId, requestId, ...). ' +
+      'Otherwise write one brief sentence explaining why it needs the user and call escalate_work_request(sessionId, requestId, title).',
+  )
   return lines.join('\n')
 }
 

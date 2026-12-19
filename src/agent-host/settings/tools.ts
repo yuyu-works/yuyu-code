@@ -102,9 +102,10 @@ export const SETTINGS_TOOLS: Tool[] = [
     title: "Change Kettu's settings",
     description:
       "Changes one or several rows of Kettu's settings, all of them or none, only when the user " +
-      'asked for it. Ordinary settings apply directly in Full access and eligible interactive ' +
-      'sessions. High-risk changes always require confirmation, even in Full access. A Bot work ' +
-      'session cannot show a card and must refer any change requiring one to the main chat. ' +
+      'asked for it. Only a top-level session the user started or a direct chat with their Bot ' +
+      'can apply ordinary settings without a card, in Full access or when direct changes are allowed. ' +
+      'High-risk changes always require confirmation, even in Full access. Bot work sessions ' +
+      'cannot change settings and must refer the request to the main chat. ' +
       'When a card appears, the user has up to 10 minutes to respond. This call returns within ' +
       'a minute. If it says the user has not answered yet, ' +
       'call it again with the same changes, which shows no second card and returns what became of ' +
@@ -188,7 +189,7 @@ export interface SettingsToolsDeps {
    * user session or personal Bot main chat not in read-only or plan mode.
    */
   directAccess(sessionId: string): boolean
-  /** True when the session is in Full access mode. */
+  /** Whether Full access lets this caller skip a confirmation card. */
   fullAccess?(sessionId: string): boolean
   /** True when the caller is a Bot work session (which cannot present settings confirmation cards). */
   isBotWork?(sessionId: string): boolean
@@ -575,7 +576,7 @@ export class SettingsTools {
       if (entry.access === 'raise') {
         return {
           may: 'yes',
-          how: 'you may change it when the user asks; raising it always asks the user in a card, and lowering it applies directly with inline Undo in interactive sessions outside read-only/plan mode',
+          how: 'Raising it always requires confirmation. Lowering it follows the ordinary change_settings rules.',
         }
       }
       return entry.access === 'ask'
@@ -585,7 +586,7 @@ export class SettingsTools {
           }
         : {
             may: 'yes',
-            how: 'you may change it when the user asks; it applies directly with inline Undo in interactive sessions outside read-only/plan mode (otherwise it asks in a card)',
+            how: 'Use change_settings when the user asks. A direct change includes inline Undo. Otherwise the user must confirm.',
           }
     }
     switch (entry.kind) {
@@ -721,8 +722,7 @@ export class SettingsTools {
   }
 
   private async change(caller: Caller, input: unknown, deadline: number): Promise<CallToolResult> {
-    const botWork = this.deps.isBotWork?.(caller.sessionId)
-    if (botWork && !this.deps.fullAccess?.(caller.sessionId)) {
+    if (this.deps.isBotWork?.(caller.sessionId)) {
       throw new Refusal(
         `A Bot work session cannot change ${PRODUCT_NAME} settings or show settings confirmation cards. ` +
           'Report the requested setting change back to the Bot main conversation so it can handle it with the user.',
@@ -821,12 +821,6 @@ export class SettingsTools {
     }
     const already = unchanged.length > 0 ? ` ${unchanged.join(', ')} already had that value.` : ''
     const askAlways = items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
-    if (botWork && askAlways) {
-      throw new Refusal(
-        'A Bot work session cannot change high-risk settings or show settings confirmation cards. ' +
-          'Report the requested setting change back to the Bot main conversation so it can handle it with the user.',
-      )
-    }
     if (
       !askAlways &&
       (this.deps.fullAccess?.(caller.sessionId) || this.deps.directAccess(caller.sessionId))

@@ -48,6 +48,7 @@ import {
 } from '@shared/thread'
 import {
   AgentRequestError,
+  isOwnerDirectTarget,
   optionAnswer,
   type AgentConnection,
   type AgentInit,
@@ -1224,13 +1225,13 @@ export class AcpConnection implements AgentConnection {
           const rootId = this.agyRootOf(ctx.params.sessionId)
           const access = this.agyAccess.get(rootId)
           const cwd = this.agyOpened.get(rootId)?.cwd ?? null
-          // 用户已切到完全访问（含回合运行中挂起或后台重启切换中）时，自动放行工具权限请求，
-          // 避免本轮或子代理结束前仍反复弹窗（仍遵守下方 PLUG-7 插件预检）。
-          const fullAccess =
+          // A root's pending or active mode cannot authorize a different target.
+          const requestedFullAccess =
             access?.full === true ||
             access?.pending === FULL_ACCESS ||
             access?.switching === FULL_ACCESS
-          const autoMode = !fullAccess && this.agyMode(ctx.params.sessionId) === AUTO_MODE
+          const fullAccess = requestedFullAccess && isOwnerDirectTarget(target)
+          const autoMode = !requestedFullAccess && this.agyMode(ctx.params.sessionId) === AUTO_MODE
           agyGrants = this.agyGrantsOf(rootId)
           const userAskRules = autoMode
             ? await this.agyUserAskRules.read(this.hooks.home)
@@ -1327,7 +1328,7 @@ export class AcpConnection implements AgentConnection {
             access !== undefined &&
             !access.nativeMode &&
             (access.mode === GROK_FULL_ACCESS_MODE || access.switchingTo === GROK_FULL_ACCESS_MODE)
-          if (grokFullAccess) {
+          if (grokFullAccess && isOwnerDirectTarget(target)) {
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
               const context = this.withPlatform(target.context())
               const toolCall = askedCall(ctx.params.toolCall, this.naming, context)
@@ -1357,8 +1358,12 @@ export class AcpConnection implements AgentConnection {
         if (this.omp) {
           ompState = this.ompAccess.get(ctx.params.sessionId)
           if (ompState && !ompState.nativeMode) {
+            const mode = ompState.switchingTo ?? ompState.mode
             ompDecision = evaluateOmpPermission(ctx.params.toolCall, {
-              mode: ompState.switchingTo ?? ompState.mode,
+              mode:
+                mode === OMP_FULL_ACCESS_MODE && !isOwnerDirectTarget(target)
+                  ? OMP_DEFAULT_MODE
+                  : mode,
               cwd: ompState.cwd,
               enforced: ompState.enforced,
               grants: ompState.grants,

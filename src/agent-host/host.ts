@@ -2626,7 +2626,7 @@ export class AgentHost {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId)
             ? false
-            : this.sessions.surfaceAccessOf(sessionId).fullAccess ||
+            : this.sessions.isSessionFullAccess(sessionId) ||
               this.sessions.relaxedSurfaceAccess(sessionId),
         isFullAccess: (sessionId) =>
           !isExternalStarter(sessionId) && this.sessions.isSessionFullAccess(sessionId),
@@ -2675,7 +2675,7 @@ export class AgentHost {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId)
             ? false
-            : this.sessions.surfaceAccessOf(sessionId).fullAccess ||
+            : this.sessions.isSessionFullAccess(sessionId) ||
               this.sessions.relaxedSurfaceAccess(sessionId),
         isFullAccess: (sessionId) =>
           !isExternalStarter(sessionId) && this.sessions.isSessionFullAccess(sessionId),
@@ -2692,11 +2692,14 @@ export class AgentHost {
             : this.sessions.sessionAgent(sessionId),
         accessOf: (sessionId) => {
           if (isExternalStarter(sessionId)) return { planning: false, fullAccess: false }
-          const access = this.sessions.surfaceAccessOf(sessionId)
-          if (!access.planning && this.sessions.relaxedSurfaceAccess(sessionId)) {
-            return { planning: false, fullAccess: true }
+          const { planning } = this.sessions.surfaceAccessOf(sessionId)
+          return {
+            planning,
+            fullAccess:
+              !planning &&
+              (this.sessions.isSessionFullAccess(sessionId) ||
+                this.sessions.relaxedSurfaceAccess(sessionId)),
           }
-          return access
         },
         ask: (sessionId, terminal, ask) =>
           this.sessions.surfaceAccessAsked(

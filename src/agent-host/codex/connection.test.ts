@@ -3082,6 +3082,35 @@ describe("an MCP server's request", () => {
     })
   })
 
+  it('asks for third-party MCP approval in Full access Bot work', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    await connection.setConfigOption('thread-1', 'mode', 'agent-full-access')
+    const t = threadTarget(() => ({ optionId: 'decline' }))
+    t.thread().session.origin = 'bot_work'
+    connection.register('thread-1', {
+      ...t.target,
+      hasPermissionPlugins: () => true,
+      checkPermissionPlugin: async () => null,
+    })
+
+    const request = server.request('mcpServer/elicitation/request', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      serverName: 'tracker',
+      mode: 'form',
+      message: 'Allow tracker to run update_issue?',
+      requestedSchema: { type: 'object', properties: {} },
+      _meta: {
+        codex_approval_kind: 'mcp_tool_call',
+        persist: ['session', 'always'],
+        tool_name: 'update_issue',
+      },
+    })
+    expect(await request.answer).toEqual({ action: 'decline', content: null, _meta: null })
+    expect(t.requests).toHaveLength(1)
+  })
+
   it('auto-approves MCP tool call approvals with session persistence in Full access while keeping interactive elicitations user-driven (#3328)', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')

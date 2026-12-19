@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
 import type { PatchBatch, PendingInterSessionTask, StopReason, ThreadEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, PromptBlock, PromptOptions, SessionTarget } from '../connection'
@@ -35,7 +36,8 @@ function blocksText(blocks: readonly PromptBlock[]): string {
     .trim()
 }
 
-function createFakeConnection(steering: boolean) {
+function createFakeConnection(steering: boolean, fullAccess: boolean) {
+  const mode = fullAccess ? ANTIGRAVITY_FULL_ACCESS : 'read-only'
   let seq = 0
   const targets = new Map<string, SessionTarget>()
   const prompts: {
@@ -66,8 +68,8 @@ function createFakeConnection(steering: boolean) {
             name: 'Mode',
             category: 'mode',
             type: 'select',
-            value: 'read-only',
-            options: [{ value: 'read-only', name: 'Read-only' }],
+            value: mode,
+            choices: [{ value: mode, name: fullAccess ? 'Full access' : 'Read-only' }],
           },
         ],
       }
@@ -81,8 +83,8 @@ function createFakeConnection(steering: boolean) {
             name: 'Mode',
             category: 'mode',
             type: 'select',
-            value: 'read-only',
-            options: [{ value: 'read-only', name: 'Read-only' }],
+            value: mode,
+            choices: [{ value: mode, name: fullAccess ? 'Full access' : 'Read-only' }],
           },
         ],
       }
@@ -156,11 +158,12 @@ function setup(
     reports: null,
     unarchived: null,
   },
+  agentId: 'codex' | 'antigravity' = 'codex',
 ) {
   const startedSessions = { ...limits }
-  const fake = createFakeConnection(steering)
+  const fake = createFakeConnection(steering, agentId === 'antigravity')
   const runtime = {
-    agentId: 'codex' as const,
+    agentId,
     kettu: false,
     init: { capabilities: fake.capabilities },
     connection: fake.connection,
@@ -240,6 +243,58 @@ describe('combineReportTexts', () => {
 })
 
 describe('independent inter-session communication channel', () => {
+  const report = {
+    sessionId: 'child-1',
+    title: 'Child',
+    ended: { agent: 'Codex', stopReason: 'end_turn' as const, completedAt: 1 },
+  }
+
+  it('requires confirmation when a background report wakes a waiting caller', async () => {
+    const { sessions, fake } = setup(true, undefined, 'antigravity')
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'antigravity', projectPath: '/repo' })
+    await sessions.prompt(id, [{ type: 'text', text: 'Coordinate' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    const prompt = fake.prompts[0]!
+    expect(sessions.isSessionFullAccess(id)).toBe(true)
+    fake.targets.get(prompt.acpSessionId)!.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    expect((await sessions.open(id)).session.waitingBackground).toBe(true)
+
+    await sessions.deliverBotReport(id, 'Report', report)
+    await vi.waitFor(() => expect(fake.steers[0]?.interSession).toBe(true))
+    expect((await sessions.open(id)).session.waitingBackground).not.toBe(true)
+    expect(sessions.isSessionFullAccess(id)).toBe(false)
+    prompt.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('restores direct access when the user continues a background report', async () => {
+    const { sessions, fake } = setup(true, undefined, 'antigravity')
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'antigravity', projectPath: '/repo' })
+    await sessions.prompt(id, [{ type: 'text', text: 'Coordinate' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    expect(sessions.isSessionFullAccess(id)).toBe(true)
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+
+    await sessions.deliverBotReport(id, 'Report', report)
+    await vi.waitFor(() => expect(fake.prompts[1]?.interSession).toBe(true))
+    expect(sessions.isSessionFullAccess(id)).toBe(false)
+    const prompt = fake.prompts[1]!
+    fake.targets.get(prompt.acpSessionId)!.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    await sessions.queue(id, [{ type: 'text', text: 'My own follow-up' }])
+    await vi.waitFor(() => expect(fake.steers).toHaveLength(1))
+    expect(sessions.isUserMessageTurn(id)).toBe(true)
+    expect(sessions.isSessionFullAccess(id)).toBe(true)
+    prompt.done.resolve({ stopReason: 'end_turn' })
+  })
+
   it('steers coalesced child completion reports directly into an actively running steering caller without touching the user queue', async () => {
     const { sessions, fake } = setup(true)
     await sessions.load()

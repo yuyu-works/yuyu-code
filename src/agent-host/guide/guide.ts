@@ -564,11 +564,11 @@ export function serviceInstructions(
           (flags.extensions && flags.market
             ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
               'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
-              'ask outside Full access); marketplace_* publishes only when asked.'
+              'ask outside owner-direct Full access); marketplace_* publishes only when asked.'
             : flags.extensions
               ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
                 'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
-                'ask outside Full access).'
+                'ask outside owner-direct Full access).'
               : "Marketplace: marketplace_* publishes the user's skills, workflows and MCP servers to the Kettu " +
                 'Marketplace only when asked, always waiting for a card.') +
             topicSuffix('marketplace'),
@@ -589,7 +589,7 @@ export function serviceInstructions(
     ...(isGuideGroupEnabled('mcp', flags)
       ? [
           "MCP servers: list_mcp_servers, read_mcp_server and check_mcp_server read Kettu's MCP library; " +
-            `add_mcp_server asks outside Full access and switch_mcp_servers acts only when asked.${topicSuffix('mcp')}`,
+            `add_mcp_server asks outside owner-direct Full access and switch_mcp_servers acts only when asked.${topicSuffix('mcp')}`,
         ]
       : []),
     ...(isGuideGroupEnabled('bots', flags)

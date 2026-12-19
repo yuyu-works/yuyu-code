@@ -91,8 +91,8 @@ const SERVER_ARG = {
 }
 
 const WAITS =
-  'In Full access it applies directly. Otherwise it waits for a card in this session, and ' +
-  'nothing happens until they approve; declined or unanswered for 10 minutes, nothing happens. ' +
+  'Only Full access in a top-level session the user started or a direct Bot chat skips ' +
+  'confirmation. Otherwise the user has 10 minutes to approve the card before it expires. ' +
   'This call returns within a minute: if it says the user has not answered yet, call it again ' +
   'with the same arguments, which shows no second card and returns what became of this one.'
 
@@ -193,9 +193,9 @@ export const MCP_TOOLS: Tool[] = [
     description:
       'Turns existing library servers on or off, only when the user asked: a whole server, or for ' +
       'one agent, one project or one of its tools. One call makes all its switches or none, and ' +
-      'the user can undo them from the thread. Applies directly with inline Undo in interactive ' +
-      'user sessions outside read-only or plan mode; in read-only/plan or delegated/background/' +
-      'external sessions it waits for the user to answer a card (up to 10 minutes; if a call ' +
+      'the user can undo them from the thread. Only the user’s own top-level sessions and direct ' +
+      'Bot chats can apply switches directly in Full access or when direct changes are allowed. ' +
+      'Otherwise it waits for the user to answer a card (up to 10 minutes; if a call ' +
       'returns saying the user has not answered yet, call it again with the same arguments).',
     inputSchema: {
       type: 'object',
