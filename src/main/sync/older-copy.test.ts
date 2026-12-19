@@ -635,6 +635,130 @@ it('reports the pause and follows up immediately once a folder is reloaded', asy
   }
 })
 
+it('retries a Bot stamp without reloading Bots while their sync is off', async () => {
+  const gateway = new FakeSyncGateway()
+  const { a } = await pair(gateway)
+  let restores = 0
+  const adapter = new DesktopLocalSyncAdapter({
+    userDataPath: a.dir,
+    settings: a.settings,
+    agentHost: {
+      readSnapshot: async () => ({
+        plugins: [],
+        customSkills: [],
+        botPersonas: [],
+        routines: [],
+        modelProviders: [],
+        unavailableScopes: [],
+        warnings: [],
+      }),
+      applyChanges: async (request) => {
+        if (request.restoreBotPersonas) restores++
+        return { botPersonasRestored: true, appliedCustomSkills: [], warnings: [] }
+      },
+    },
+  })
+  const blocked = join(a.dir, 'bots', `${FOLDER_STAMP}.tmp`)
+  await mkdir(blocked, { recursive: true })
+  const disabled = manager({ ...a, adapter }, gateway, 'dev-a')
+  await disabled.sync()
+  await rm(blocked, { recursive: true })
+  await disabled.sync()
+  expect(restores).toBe(0)
+  const enabled = manager({ ...a, adapter }, gateway, 'dev-a', {
+    enabledDomains: ['optional'],
+    optionalDomains: { botPersonas: true },
+  })
+  await enabled.sync()
+  expect(restores).toBe(1)
+})
+
+async function pullWithoutStamp() {
+  const gateway = new FakeSyncGateway()
+  const { a, b } = await pair(gateway)
+  const options = { enabledDomains: ['themes', 'commands-roles'] as const }
+  const dir = join(a.dir, 'themes')
+  await mkdir(dir)
+  const live = manager(await withThemes(a), gateway, 'dev-a', options)
+  await live.sync()
+  const restore = await backup(a.dir, 'themes')
+  const blocked = join(dir, `${FOLDER_STAMP}.tmp`)
+  await mkdir(blocked)
+  const peerDir = join(b.dir, 'themes')
+  await mkdir(peerDir)
+  await writeFile(
+    join(peerDir, 'paper.json'),
+    JSON.stringify({
+      kettuTheme: THEME_FORMAT,
+      name: 'Paper',
+      light: { colors: { 'bg-app': '#aaaaaa' } },
+      dark: { colors: { 'bg-app': '#111111' } },
+    }),
+  )
+  const peer = manager(await withThemes(b), gateway, 'dev-b', options)
+  await peer.sync()
+  await a.write('edit', 'v1')
+  expect(await live.sync()).toMatchObject({ status: 'ok', pushed: 1 })
+  expect((await live.getStatus()).issues).toMatchObject([
+    { domain: 'themes', reason: 'write_failed' },
+  ])
+  const file = join(dir, 'paper.json')
+  const pulled = await readFile(file, 'utf8')
+  const reopen = async () => manager(await withThemes(await restart(a)), gateway, 'dev-a', options)
+  return { b, blocked, file, gateway, live, peer, pulled, reopen, restore }
+}
+
+it('does not delete a pulled theme when its stamp failed and the old backup returns', async () => {
+  const { b, file, gateway, live, peer, pulled, reopen, restore } = await pullWithoutStamp()
+  const cursor = (await live.getStatus()).cursor
+  const revision = gateway.item('acc', 'paper').revision
+  await restore()
+  gateway.requests.length = 0
+  const restarted = await reopen()
+  expect(await restarted.sync()).toMatchObject({ status: 'ok', deleted: 0 })
+  expect(cursor).toBeLessThan(revision)
+  await peer.sync()
+  expect(await b.read('edit')).toBe('v1')
+  expect(gateway.requests.filter((request) => request.method === 'DELETE')).toEqual([])
+  expect(await readFile(file, 'utf8')).toBe(pulled)
+  const onPeer = await readFile(join(b.dir, 'themes', 'paper.json'), 'utf8')
+  expect(JSON.parse(onPeer)).toEqual(JSON.parse(pulled))
+})
+
+it('reloads a restored live folder before retrying its failed stamp', async () => {
+  const { file, gateway, live, pulled, reopen, restore } = await pullWithoutStamp()
+  await restore()
+  gateway.requests.length = 0
+  expect(await live.sync()).toMatchObject({ status: 'ok', deleted: 0 })
+  const restarted = await reopen()
+  expect(await restarted.sync()).toMatchObject({ status: 'ok', deleted: 0 })
+  expect(gateway.requests.filter((request) => request.method === 'DELETE')).toEqual([])
+  expect(await readFile(file, 'utf8')).toBe(pulled)
+})
+
+it('keeps an edit made while the pulled theme was waiting for its stamp', async () => {
+  const { blocked, file, pulled, reopen } = await pullWithoutStamp()
+  const edited = pulled.replace('#aaaaaa', '#abc123')
+  expect(edited).not.toBe(pulled)
+  await writeFile(file, edited)
+  await rm(blocked, { recursive: true })
+  const restarted = await reopen()
+  expect(await restarted.sync()).toMatchObject({ status: 'ok', pushed: 0, deleted: 0 })
+  expect(await restarted.listConflicts()).toMatchObject([{ domain: 'themes', itemId: 'paper' }])
+  expect(await readFile(file, 'utf8')).toBe(edited)
+})
+
+it('confirms a pulled theme on retry and accepts a later deletion', async () => {
+  const { blocked, file, gateway, live, reopen } = await pullWithoutStamp()
+  await rm(blocked, { recursive: true })
+  expect(await live.sync()).toMatchObject({ status: 'ok', pushed: 0, conflicts: [] })
+  const { cursor, issues } = await live.getStatus()
+  expect(cursor).toBeGreaterThanOrEqual(gateway.item('acc', 'paper').revision)
+  expect(issues).toEqual([])
+  await rm(file)
+  expect(await (await reopen()).sync()).toMatchObject({ status: 'ok', deleted: 1 })
+})
+
 it('isolates a failed stamp write and retries the folder without losing edits', async () => {
   const gateway = new FakeSyncGateway()
   const { a, b, syncB } = await pair(gateway)
@@ -721,6 +845,74 @@ it('does not restore a mode for an agent removed during recovery', async () => {
   const again = await restart(after)
   expect((await sync(again)).status).toBe('ok')
   expect(again.settings.get().startModes.codex).toBeUndefined()
+})
+
+it('does not revive full access after restoring a backup and editing a different start mode', async () => {
+  const { a, b, sync } = await computers()
+  b.settings.update({ startModes: { codex: 'agent-full-access', 'claude-code': 'default' } })
+  await sync(b)
+  await sync(a)
+  expect(a.settings.get().startModes.codex).toBe('agent-full-access')
+  a.settings.update({ startModes: { 'codex~local': 'agent' } })
+  const restore = await backup(b.dir, 'settings.json')
+  b.settings.update({ startModes: { codex: null } })
+  await b.settings.flush()
+  await restore()
+  const offline = await restart(b)
+  offline.settings.update({ startModes: { 'claude-code': 'acceptEdits' } })
+  await offline.settings.flush()
+  const after = await restart(offline)
+  for (const computer of [after, a, after, a]) {
+    expect((await sync(computer)).status).toBe('ok')
+    expect(computer.settings.get().startModes.codex).toBeUndefined()
+    expect(computer.settings.get().startModes['claude-code']).toBe('acceptEdits')
+    if (computer === a) expect(computer.settings.get().startModes['codex~local']).toBe('agent')
+  }
+})
+
+it('keeps valid unsynced settings when a sibling in the recovery copy is invalid', async () => {
+  const { a, b, sync, restore, gateway } = await computers()
+  b.settings.update(choices)
+  await b.settings.flush()
+  const ledger = join(b.dir, 'sync', 'files.json')
+  const read = async () => JSON.parse(await readFile(ledger, 'utf8'))
+  const data = await read()
+  data.settings.choices['appearance.textSize'] = 42
+  await writeFile(ledger, JSON.stringify(data))
+  await restore()
+  const after = await restart(b)
+  gateway.fault = (request) => (request.step === 'list' ? { status: 500, error: 'internal' } : null)
+  expect((await sync(after)).status).toBe('error')
+  await after.settings.flush()
+  const saved = (await read()).settings?.choices
+  expect(saved?.['appearance.textSize']).not.toBe(42)
+  expect(saved?.['appearance.theme']).toBe('dark')
+  gateway.fault = null
+  const again = await restart(after)
+  for (const of of [again, a, again]) {
+    expect(await sync(of)).toMatchObject({ status: 'ok', conflicts: [] })
+    expect(of.settings.get()).toMatchObject(choices)
+    expect(of.settings.get().appearance.textSize).toBe('large')
+  }
+})
+
+it('keeps good choices on disk even when rewriting settings fails after validation', async () => {
+  const { b, restore } = await computers()
+  b.settings.update(choices)
+  await b.settings.flush()
+  const ledger = join(b.dir, 'sync', 'files.json')
+  const data = JSON.parse(await readFile(ledger, 'utf8'))
+  data.settings.choices['terminal.fontFamily'] = 42
+  await writeFile(ledger, JSON.stringify(data))
+  await restore()
+  const after = await restart(b)
+  await mkdir(join(b.dir, 'settings.json.tmp'))
+  await after.settings.recoverSyncedSettings()
+  expect(await after.settings.flushWritten()).toBe(false)
+  const saved = await savedChoices(b.dir)
+  expect(saved?.['terminal.fontFamily']).toBeUndefined()
+  expect(saved?.['appearance.theme']).toBe('dark')
+  expect(saved?.['remote.allowLanForwards']).toBe(true)
 })
 
 it('discards an invalid recovery copy after falling back to the cloud', async () => {
@@ -883,4 +1075,57 @@ it('keeps the last saved copy intact while a failed ledger write waits for retry
   await after.settings.flush()
   expect(before?.['remote.allowLanForwards']).toBe(true)
   expect((await savedChoices(b.dir))?.['remote.allowLanForwards']).toBe(false)
+})
+
+it.each(['theme.css.tmp', 'tweak.json.tmp'])(
+  'preserves a restored theme edit beside an interrupted write to %s',
+  async (temporary) => {
+    const gateway = new FakeSyncGateway()
+    const { a } = await pair(gateway)
+    const dir = join(a.dir, 'theme-tweaks', BUILTIN_THEME_ID)
+    await mkdir(dir, { recursive: true })
+    const css = join(dir, 'theme.css')
+    const local = '.surface { color: red; }'
+    const remote = '.surface { color: tan; }'
+    await writeFile(css, local)
+    await writeFile(join(dir, temporary), '{')
+    const restore = await backup(a.dir, 'theme-tweaks')
+    await rm(join(dir, temporary))
+    await writeFile(css, remote)
+    const live = manager(await withThemes(a), gateway, 'dev-a', {
+      enabledDomains: ['themes'],
+      maxRounds: 1,
+    })
+    expect((await live.sync()).pushed).toBe(1)
+
+    await restore()
+    gateway.requests.length = 0
+    await live.sync()
+    await live.sync()
+    expect(await readFile(css, 'utf8')).toBe(local)
+    expect(await live.listConflicts()).toMatchObject([
+      {
+        itemId: `tweak:${BUILTIN_THEME_ID}`,
+        localValue: { cssText: local },
+        remoteValue: { cssText: remote },
+      },
+    ])
+    expect(gateway.writes('acc', 'themes')).toEqual([])
+  },
+)
+
+it('rejects unrelated files, directories and links posing as temporary tweak files', async () => {
+  const { dir } = await device()
+  const root = join(dir, 'theme-tweaks')
+  for (const id of ['other', 'nested', 'folder', 'linked']) {
+    await mkdir(join(root, id), { recursive: true })
+    await writeFile(join(root, id, 'theme.css'), '.surface { color: red; }')
+  }
+  await writeFile(join(root, 'other', 'unrelated.tmp'), '{')
+  await mkdir(join(root, 'nested', 'assets'))
+  await writeFile(join(root, 'nested', 'assets', 'theme.css.tmp'), '{')
+  await mkdir(join(root, 'folder', 'theme.css.tmp'))
+  await writeFile(join(root, 'folder', 'theme.css.tmp', 'unrelated'), '{')
+  await symlink(join(root, 'other'), join(root, 'linked', 'tweak.json.tmp'), 'junction')
+  expect((await readThemeTweaksFolder(root)).size).toBe(0)
 })

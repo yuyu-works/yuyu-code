@@ -7,7 +7,7 @@ import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import { DEFAULT_BOT_LIMITS, type BotChangeOutcome } from '@shared/bots'
-import type { HostSyncBotPersonaItem } from '@shared/config-sync-bridge'
+import type { HostSyncBotPersonaItem, SyncUnavailableItem } from '@shared/config-sync-bridge'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { HostError } from '../errors'
 import { BotManager, type BotSessionBridge } from './manager'
@@ -113,6 +113,10 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     events = []
     warnings = []
     dirtySessions = []
+    await startManager()
+  })
+
+  async function startManager(): Promise<void> {
     let seq = 1
     const sessions: BotSessionBridge = {
       createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
@@ -147,11 +151,66 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
       },
     })
     await manager.load()
-  })
+  }
 
   afterEach(async () => {
     await manager.dispose()
     await rm(dir, { recursive: true, force: true })
+  })
+
+  it('protects a role edited after a partial restore across restart and remote replay', async () => {
+    const bot = await manager.create({
+      name: 'Helper',
+      handle: 'helper',
+      agentId: 'claude-code',
+      roleMarkdown: 'original role',
+    })
+    const config = botJsonOf(bot.id)
+    const role = roleFileOf(bot.id)
+    await rm(path.dirname(config), { recursive: true })
+    await mkdir(`${config}.tmp`, { recursive: true })
+    await expect(manager.restoreSyncedBots()).rejects.toThrow()
+    expect(await readFile(role, 'utf8')).toBe('original role')
+    await manager.dispose()
+    await rm(`${config}.tmp`, { recursive: true })
+    await writeFile(role, 'edited locally before replay')
+    await startManager()
+    const unavailable: SyncUnavailableItem[] = []
+    await manager.exportPersonasForSync(unavailable)
+    const remote: HostSyncBotPersonaItem = {
+      kind: 'bot_persona',
+      id: bot.id,
+      name: bot.name,
+      handle: bot.handle,
+      description: '',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      roleMarkdown: 'original role',
+      limits: { ...DEFAULT_BOT_LIMITS },
+    }
+    const replay = await manager.syncUpsertPersona(remote)
+    expect(await readFile(role, 'utf8')).toBe('edited locally before replay')
+    expect(replay.status).toBe('skipped')
+    await expect(stat(config)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(unavailable).toMatchObject([
+      { domain: 'optional', itemId: `bot-persona:${bot.id}`, reason: 'read_failed' },
+    ])
+
+    const before = await stat(role, { bigint: true })
+    const matching = await manager.syncUpsertPersona({
+      ...remote,
+      roleMarkdown: 'edited locally before replay',
+    })
+    expect(matching.status).toBe('created')
+    expect((await stat(role, { bigint: true })).ino).toBe(before.ino)
+    expect((await manager.get(bot.id)).roleMarkdown).toBe('edited locally before replay')
+
+    await manager.delete(bot.id)
+    const afterDelete: SyncUnavailableItem[] = []
+    await manager.exportPersonasForSync(afterDelete)
+    expect(afterDelete).toEqual([])
   })
 
   it('restores a missing live Bot without dropping its role or restarting its session', async () => {

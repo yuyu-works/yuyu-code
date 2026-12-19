@@ -851,6 +851,11 @@ async function readThemeTweakEntry(
       const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
       if (isOsJunk(relative)) continue
       if (entry.isSymbolicLink() || !safeThemePackagePath(relative)) return false
+      // An interrupted writeFileAtomic can leave a partial file beside the saved tweak.
+      if (relative === 'theme.css.tmp' || relative === 'tweak.json.tmp') {
+        if (!entry.isFile()) return false
+        continue
+      }
       const full = join(currentDir, entry.name)
       if (entry.isDirectory()) {
         if (!(await walk(full, relative, depth + 1))) return false

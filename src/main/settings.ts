@@ -405,16 +405,31 @@ export class SettingsStore {
   async recoverSyncedSettings(): Promise<boolean> {
     if (!this.recovery) return false
     const patch: Record<string, unknown> = {}
+    const rejected: Record<string, unknown> = {}
     for (const key of RECOVERABLE) {
       if (!Object.hasOwn(this.recovery, key)) continue
       const parts = key.split('.')
+      const value = this.recovery[key]
+      // Different versions can disagree about a single setting. Let only that setting
+      // fall back to the cloud, without treating the old file as a new local edit.
+      try {
+        validateSettingsPatch(
+          parts.reduceRight<unknown>((field, name) => ({ [name]: field }), value),
+        )
+      } catch (error) {
+        if (!(error instanceof SettingsError)) throw error
+        rejected[key] = value
+        delete this.recovery[key]
+        if (CHOICES.includes(key)) this.unset.add(key)
+        continue
+      }
       const field = parts.pop()!
       let target = patch
       for (const name of parts) {
         target[name] ??= {}
         target = target[name] as Record<string, unknown>
       }
-      target[field] = structuredClone(this.recovery[key])
+      target[field] = structuredClone(value)
     }
     // A startModes patch merges entries. Explicitly clear any left only in the old file.
     if (isRecord(patch.startModes)) {
@@ -424,17 +439,7 @@ export class SettingsStore {
     }
     const remote = patch.remote as
       { relayOrder?: string[]; webhookRelayId?: string | null } | undefined
-    try {
-      this.update(patch)
-    } catch (error) {
-      if (!(error instanceof SettingsError)) throw error
-      // A newer version may have saved a value this version cannot take. Never merge
-      // that rejected copy back into the settings we take from the cloud.
-      const rejected = this.recovery
-      this.recovery = undefined
-      await discardInvalidChoices(dirname(this.path), rejected)
-      return false
-    }
+    this.update(patch)
     // A failed pull retries the loss with the same store. Keep the fact that we restored it.
     this.recovery = {}
     // A file without the relays cannot represent their order or webhook choice yet.
@@ -443,6 +448,7 @@ export class SettingsStore {
     if (remote?.webhookRelayId && remote.webhookRelayId !== this.current.remote.webhookRelayId)
       this.recovery['remote.webhookRelayId'] = remote.webhookRelayId
     if (Object.keys(this.recovery).length > 0) this.save()
+    if (Object.keys(rejected).length > 0) await discardInvalidChoices(dirname(this.path), rejected)
     return true
   }
 

@@ -204,7 +204,7 @@ export interface LocalSyncAdapter {
   /** An unchanged key is absent from sync state after a restart. */
   providerKeyForMasking?(id: string): string | undefined
   /** 读取当前本机待导出的数据源（由同步 provider 负责白名单提取与脱敏）。 */
-  readLocalInput(): Promise<LocalSyncInput>
+  readLocalInput(canReloadFolder?: (name: string) => boolean): Promise<LocalSyncInput>
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
   applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
   /** Every time a file this adapter reads was lost, replaced by an older copy or moved aside. */
@@ -2148,7 +2148,11 @@ export class ConfigSyncManager {
     state: PersistedSyncState,
     knownPrefs = this.knownPrefs(state),
   ): Promise<LocalRead> {
-    const raw = await this.options.adapter.readLocalInput()
+    const canReloadFolder = (name: string) =>
+      name === 'bots'
+        ? this.isItemEnabled('optional', 'bot-persona:')
+        : this.enabledDomains.has('themes')
+    const raw = await this.options.adapter.readLocalInput(canReloadFolder)
     this.checkLive()
     if (raw.optional?.botOwner?.hostId) this.localHostId = raw.optional.botOwner.hostId
     const exported = exportPortableWorkspace(raw, this.providerOptions)
@@ -2192,11 +2196,7 @@ export class ConfigSyncManager {
       gaps,
       ranges: new SyncRanges(exported.readRanges),
       gapScopes,
-      folderIssues: (raw.folderIssues ?? []).filter(({ name }) =>
-        name === 'bots'
-          ? this.isItemEnabled('optional', 'bot-persona:')
-          : this.enabledDomains.has('themes'),
-      ),
+      folderIssues: (raw.folderIssues ?? []).filter(({ name }) => canReloadFolder(name)),
       unwrittenScopes: raw.unwrittenScopes ?? [],
       owner: this.localBotOwner(raw.optional?.botOwner?.hostId),
     }
@@ -3564,10 +3564,24 @@ export class ConfigSyncManager {
     applied: ReadonlySet<string>,
   ): void {
     const { state } = round
+    const stampFailed = (domain: CollectionDomain, itemId: string): boolean =>
+      after.folderIssues.some(
+        ({ name, reason }) =>
+          reason === 'write_failed' && folderScope(name) === scopeOfItem(domain, itemId),
+      )
     for (const { domain, itemId, value } of incoming.batch.upserts) {
       const key = itemKey(domain, itemId)
       const entry = state.items[key]
-      if (!entry || !applied.has(key) || after.gaps.has(domain, itemId)) continue
+      if (!entry || !applied.has(key)) continue
+      if (stampFailed(domain, itemId)) {
+        // An old backup still has the same stamp. Keep the write pending so a missing
+        // item comes back and a new local edit meets the cloud's version as a conflict.
+        this.holdCursor(round, entry.revision)
+        entry.pendingApply = 'failed'
+        entry.pendingLocalChecksum = checksumOf(exportedItem(before.exported, domain, itemId))
+        continue
+      }
+      if (after.gaps.has(domain, itemId)) continue
       if (!this.isItemEnabled(domain, itemId, value)) continue
       if (exportedItem(after.exported, domain, itemId) !== undefined) continue
       entry.pendingApply = 'deferred'
@@ -3577,8 +3591,13 @@ export class ConfigSyncManager {
     for (const { domain, itemId } of incoming.batch.deletes) {
       const key = itemKey(domain, itemId)
       const entry = state.items[key]
+      if (!entry?.record.deleted) continue
+      if (stampFailed(domain, itemId)) {
+        this.postpone(round, incoming, key, entry)
+        continue
+      }
       const left = checksumOf(exportedItem(after.exported, domain, itemId))
-      if (!entry?.record.deleted || left === null || after.gaps.has(domain, itemId)) continue
+      if (left === null || after.gaps.has(domain, itemId)) continue
       if (left !== checksumOf(exportedItem(before.exported, domain, itemId))) continue
       this.holdCursor(round, entry.revision)
       const previous = incoming.touched.get(key)

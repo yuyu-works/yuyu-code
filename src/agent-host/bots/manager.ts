@@ -5170,11 +5170,20 @@ export class BotManager {
     }
     const syncedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
     await this.writeBot(created.id, async () => {
+      // An in-flight replay can arrive after a partial restore. Only complete
+      // the missing config when the surviving role is exactly the one sent.
+      const disk = await this.storage.readRole(created.id)
+      if (disk.exists && disk.hash !== hashRoleMarkdown(roleMarkdown)) return
       await this.storage.saveBotConfig(created)
-      syncedRole.snapshot = await this.storage.saveRole(created.id, roleMarkdown)
+      syncedRole.snapshot = disk.exists
+        ? disk
+        : await this.storage.saveRole(created.id, roleMarkdown, { expectedHash: disk.hash })
     })
+    if (!syncedRole.snapshot) {
+      return { status: 'skipped', warning: 'Preserved locally modified ROLE.md during Bot sync.' }
+    }
     this.bots.set(created.id, created)
-    if (syncedRole.snapshot) this.roles.set(created.id, syncedRole.snapshot)
+    this.roles.set(created.id, syncedRole.snapshot)
     await this.emitBotChanged(created)
     return { status: 'created' }
   }

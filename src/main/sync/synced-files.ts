@@ -299,6 +299,7 @@ export function rememberFiles(
   dataPath: string,
   choices?: Record<string, unknown>,
   folderChecksums: Partial<Record<SyncedFile, string>> = {},
+  unreadableFolders?: ReadonlySet<string>,
 ): Promise<FolderIssue[]> {
   return inTurn(async () => {
     const ledger = (await readLedger(dataPath)) ?? { version: 1, present: [], losses: [] }
@@ -318,9 +319,10 @@ export function rememberFiles(
     // An older copy put back while the app runs is noticed at the next start, unless the app
     // writes the file again before, so a stamp only ever rises here.
     const issues: FolderIssue[] = []
+    for (const name of unreadableFolders ?? []) issues.push({ name, reason: 'read_failed' })
     const { stamps, checksums } = await stampsOf(
       dataPath,
-      SYNCED_FILES.filter((name) => !missing.includes(name)),
+      SYNCED_FILES.filter((name) => !missing.includes(name) && !unreadableFolders?.has(name)),
       issues,
     )
     for (const name of folders) {
@@ -411,13 +413,14 @@ export function discardInvalidChoices(
 ): Promise<void> {
   return inTurn(async () => {
     const ledger = await readLedger(dataPath)
-    const choices = ledger?.settings?.choices
-    if (!ledger?.awaited?.includes('settings.json') || !choices) return
-    if (!Object.entries(rejected).every(([key, value]) => isDeepStrictEqual(choices[key], value)))
-      return
-    const next = { ...ledger }
-    delete next.settings
-    await write(dataPath, next)
+    if (!ledger?.awaited?.includes('settings.json') || !ledger.settings) return
+    const choices = { ...ledger.settings.choices }
+    for (const [key, value] of Object.entries(rejected)) {
+      if (isDeepStrictEqual(choices[key], value)) delete choices[key]
+    }
+    if (Object.keys(choices).length !== Object.keys(ledger.settings.choices).length) {
+      await write(dataPath, { ...ledger, settings: { ...ledger.settings, choices } })
+    }
   })
 }
 
