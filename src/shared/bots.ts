@@ -2080,6 +2080,10 @@ export function resolveBotWorkPermissionDisplay(params: {
       ? { mode: 'inline', respondSessionId: workSessionId }
       : { mode: 'bot_handling' }
   }
+  // Once the routine run ends, the session owns any follow-up requests.
+  if (workRequest.source.kind === 'routine' && BOT_TERMINAL_STATUSES.has(workRequest.status)) {
+    return { mode: 'inline', respondSessionId: workSessionId }
+  }
   if (isBotRequestAwaitingApproval(workRequest)) {
     const escalatedSessionId = workRequest.escalatedSessionId ?? null
     const crossHostEscalation =

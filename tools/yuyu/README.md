@@ -147,6 +147,12 @@ version is written in as the builds are made, the Android app's by the Sign rele
    gh run list --workflow release.yml --limit 1 --json databaseId,headSha,conclusion
    ```
 
+   Its Update check installs the published release before this version on macOS, Windows and
+   Linux, gives it sessions, projects and settings, puts the new build over it and compares them;
+   the run's summary has a table for each platform, and a failure fails the run. Once both versions
+   are published, the Update check workflow also has the old app update itself, as people's do:
+   `gh workflow run update-check-run.yml -f from=0.1.0 -f to=0.1.1`.
+
 2. Sign it, on GitHub or by hand. The notes are in English, with the Chinese ones in a block of
    their own after them. Without it the app shows English to everyone, so both ways refuse them. What
    is signed cannot be changed later, so check them first with

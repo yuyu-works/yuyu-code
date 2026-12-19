@@ -64,7 +64,10 @@ const SOURCE = { run: RUN, commit: COMMIT, version: VERSION }
 interface Job {
   permissions?: unknown
   strategy?: { matrix: { include: Record<string, string>[] } }
-  steps: { uses?: string; with?: Record<string, string> }[]
+  steps?: { uses?: string; with?: Record<string, string> }[]
+  // A reusable workflow of this repository, which then runs as part of the release's run.
+  uses?: string
+  secrets?: unknown
 }
 
 const dirs: string[] = []
@@ -380,8 +383,22 @@ describe('the files of a release', () => {
     const uploaded: string[] = []
     for (const job of Object.values<Job>(workflow.jobs)) {
       expect(job.permissions).toBeUndefined()
+      if (job.uses) {
+        expect(job.uses).toMatch(/^\.\/\.github\/workflows\/[\w-]+\.yml$/)
+        expect(job.secrets).toBeUndefined()
+        // It holds no secrets either, and leaves no artifact that release.mjs would take for a part.
+        const text = readFileSync(path.join(ROOT, job.uses), 'utf8')
+        expect(text).not.toMatch(/secrets\./)
+        for (const inner of Object.values<Job>(parse(text).jobs)) {
+          for (const step of inner.steps ?? []) {
+            if (!step.uses?.startsWith('actions/upload-artifact@')) continue
+            expect(step.with!.name).not.toMatch(/^release-/)
+          }
+        }
+        continue
+      }
       const matrix = job.strategy?.matrix.include ?? [{}]
-      for (const step of job.steps) {
+      for (const step of job.steps ?? []) {
         if (step.uses) expect(step.uses).toMatch(/@[0-9a-f]{40}$/)
         if (!step.uses?.startsWith('actions/upload-artifact@')) continue
         for (const row of matrix) {
