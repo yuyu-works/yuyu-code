@@ -23,7 +23,7 @@ import {
   type AgentId,
   type HarnessId,
 } from '@shared/thread'
-import { errorMessage, host, hostAt, type HostRequest } from '@renderer/lib/host'
+import { errorCode, errorMessage, host, hostAt, type HostRequest } from '@renderer/lib/host'
 import { newestReadings, type PlanReading } from '@renderer/lib/plan-readings'
 import {
   useAgentProvidersStore,
@@ -54,6 +54,8 @@ export interface AgentsStore extends HostAgents {
   /** Each agent's page in Settings, read when it shows; kept so it does not flash empty. */
   details: Partial<Record<AgentId, AgentDetails>>
   loaded: boolean
+  /** yuyu: Why the last `refresh` could not read the agents; null while one runs or once read. */
+  loadError: string | null
   /** The update check the user started in Settings › Agents, and its outcome. */
   updateCheck: { running: boolean; finishedAt: number | null; error: string | null }
   /** Agents updated in this run, so their row can say so until the app restarts. */
@@ -107,12 +109,13 @@ export function createAgentsStore(
     environment: null,
     details: {},
     loaded: false,
+    loadError: null,
     updateCheck: { running: false, finishedAt: null, error: null },
     updated: {},
     taskErrors: {},
     setAll(statuses) {
       const valid = filterValidAgentStatuses<AgentStatus>(statuses)
-      set({ ...listOf(valid), loaded: true })
+      set({ ...listOf(valid), loaded: true, loadError: null })
       options?.onStatuses?.(valid)
     },
     remove(agentId) {
@@ -134,12 +137,23 @@ export function createAgentsStore(
       }))
     },
     async refresh() {
+      set({ loadError: null })
+      const list = (): Promise<void> =>
+        request('agents.list', undefined).then(
+          (statuses) => {
+            get().setAll(statuses)
+          },
+          (e: unknown) => {
+            // yuyu: the host answers once it has looked for them all, however long that takes.
+            if (errorCode(e) === 'timeout') return list()
+            set({ loadError: errorMessage(e) })
+            throw e
+          },
+        )
       // 并行请求列表与环境信息并在各自返回时立即生效，避免等待 environment 期间被新到的
       // `agent.status` 事件超车后又被旧快照 `setAll` 覆写。
       await Promise.all([
-        request('agents.list', undefined).then((statuses) => {
-          get().setAll(statuses)
-        }),
+        list(),
         request('agents.environment', undefined).then((environment) => {
           set((state) => ({ environment: laterEnvironment(state.environment, environment) }))
         }),
