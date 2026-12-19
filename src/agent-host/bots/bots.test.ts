@@ -9333,8 +9333,8 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
   let manager: BotManager
   let clock: number
 
-  function makeManager(): BotManager {
-    return new BotManager({
+  async function loadManager(): Promise<BotManager> {
+    const instance = new BotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
       hostName: () => 'MacBook Pro',
@@ -9349,6 +9349,12 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
       now: () => clock,
       reportDebounceMs: 10,
     })
+    // The startup sweep creates workspace folders even for a read-only ledger check.
+    const sweep = vi.spyOn(instance, 'sweepTempFolders')
+    await instance.load()
+    await sweep.mock.results[0]?.value
+    sweep.mockRestore()
+    return instance
   }
 
   beforeEach(async () => {
@@ -9356,8 +9362,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     sessions = makeFakeSessionBridge()
     settings = makeHostSettings({ bots: { maxConcurrent: 6, allowAgentHandoff: true } })
     clock = Date.UTC(2026, 11, 4, 9, 0, 0)
-    manager = makeManager()
-    await manager.load()
+    manager = await loadManager()
   })
 
   afterEach(async () => {
@@ -9615,8 +9620,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     })
 
     await manager.dispose()
-    manager = makeManager()
-    await manager.load()
+    manager = await loadManager()
     expect((await manager.get(life.id)).collab).toEqual({
       acceptHandoffs: true,
       private: true,
@@ -9639,8 +9643,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ showWorkInProjects: true })
 
     await manager.dispose()
-    manager = makeManager()
-    await manager.load()
+    manager = await loadManager()
     expect((await manager.get(bot.id)).showWorkInProjects).toBe(true)
 
     const privateAgain = await manager.update(bot.id, { showWorkInProjects: false })
@@ -9685,8 +9688,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
 
     // The ended hand-off stays in both Bots' views across a restart.
     await manager.dispose()
-    manager = makeManager()
-    await manager.load()
+    manager = await loadManager()
     expect((await manager.get(chief.id)).handoffs).toEqual([
       expect.objectContaining({ id, status: 'completed', fromBotId: chief.id, toBotId: x.id }),
     ])
@@ -9734,8 +9736,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
         ],
       }),
     )
-    manager = makeManager()
-    await manager.load()
+    manager = await loadManager()
     expect((await manager.get(x.id)).handoffs).toEqual([
       expect.objectContaining({
         id: 'ho_old1',
