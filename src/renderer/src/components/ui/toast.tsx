@@ -253,6 +253,7 @@ export function noticeToast(
   title: string,
   action: { label: string; onClick: () => void },
   onClose: () => void,
+  description?: string,
 ) {
   const mark = (
     <HugeiconsIcon
@@ -264,6 +265,7 @@ export function noticeToast(
   )
   const id = affectToast(title, {
     icon: mark,
+    description,
     duration: Infinity,
     action: actionOf(action),
     onDismiss: (closed) => {

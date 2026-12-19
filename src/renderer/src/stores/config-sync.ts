@@ -391,12 +391,13 @@ export async function initConfigSync(): Promise<void> {
       if (shown.has(id)) continue
       const t = i18n.getFixedT(null, 'yuyu')
       const toast = noticeToast(
-        t('sync.peerConflict', { device: deviceName || t('sync.anotherComputer') }),
+        t('sync.peerConflictTitle', { device: deviceName || t('sync.anotherComputerSubject') }),
         { label: t('sync.dismissNotice'), onClick: () => {} },
         () => {
           // Clearing a toast on sign-out is not a dismissal by the user.
           if (shown.get(id) === toast) writeJson(key, id)
         },
+        t('sync.peerConflictAction'),
       )
       shown.set(id, toast)
     }

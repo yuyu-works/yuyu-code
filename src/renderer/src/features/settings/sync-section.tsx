@@ -81,7 +81,7 @@ export function SyncMasterStatusRow() {
   const [notice] = unreadPeerConflicts(state)
   const dotTone = isError
     ? 'danger'
-    : isWaiting || notice
+    : isWaiting || (notice && !isSyncing)
       ? 'warn'
       : isSyncing
         ? 'info'
@@ -95,7 +95,9 @@ export function SyncMasterStatusRow() {
       : isSyncing
         ? t('sync.status.syncing')
         : notice
-          ? own('sync.peerConflict', { device: notice.deviceName || own('sync.anotherComputer') })
+          ? own('sync.peerConflict', {
+              device: notice.deviceName || own('sync.anotherComputerSubject'),
+            })
           : state.relayPushEnabled
             ? t('sync.status.syncedWithRelay', { age: ageText })
             : t('sync.status.syncedCloudOnly', { age: ageText })
@@ -222,7 +224,6 @@ export function SyncPendingGateRow() {
 /** 待本机确认分组中的并发冲突汇总行。 */
 export function SyncPendingConflictsRow() {
   const { t } = useTranslation('settings')
-  const { t: own } = useTranslation('yuyu')
   const state = useConfigSyncStore((s) => s.state)
   const openConflict = useSyncDialogStore((s) => s.openConflict)
   const conflicts = state?.conflicts ?? []
@@ -237,10 +238,12 @@ export function SyncPendingConflictsRow() {
           <Pill>{t('sync.pending.badgeDualCopy')}</Pill>
         </b>
         <small>
-          {t('sync.pending.conflictSummary', {
-            title: first.title,
-            remote: first.remoteDeviceName || own('sync.anotherComputer'),
-          })}
+          {first.remoteDeviceName
+            ? t('sync.pending.conflictSummary', {
+                title: first.title,
+                remote: first.remoteDeviceName,
+              })
+            : t('sync.pending.conflictSummaryUnnamed', { title: first.title })}
         </small>
       </span>
       <span className="ui-sg-control">
