@@ -1243,8 +1243,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:host-addresses'; id: string; addresses: DirectAddress[] }
   // Per-host relay route preference ('auto', 'own', or 'official') for a known host.
   | { type: 'remote-host:host-relay-route'; id: string; route: HostRelayRoute }
-  // Forgets a host here; nothing changes on it.
-  | { type: 'remote-host:remove-host'; id: string }
+  // Forget the host and its linked grant. A delayed peer revocation only applies to a removed host.
+  | { type: 'remote-host:remove-host'; id: string; ifRemoved?: true }
   // An action of the page of a host added over SSH, run there over SSH; answered by
   // remote-host:ssh-managed under the same id.
   | { type: 'remote-host:manage-ssh'; requestId: number; id: string; action: SshManageAction }

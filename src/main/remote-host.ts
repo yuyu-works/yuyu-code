@@ -614,10 +614,15 @@ export class RemoteHost {
         const id = find(devices)
         if (!id) return false
         const hostId = devices.find((device) => device.id === id)?.twoWayHostId
-        if (target.kind === 'device' && hostId) {
-          this.host?.post({ type: 'remote-host:remove-host', id: hostId })
+        const removed = await stored.remove(id)
+        if (removed && hostId) {
+          this.host?.post({
+            type: 'remote-host:remove-host',
+            id: hostId,
+            ...(target.kind === 'host' ? { ifRemoved: true } : {}),
+          })
         }
-        return stored.remove(id)
+        return removed
       },
     )
   }

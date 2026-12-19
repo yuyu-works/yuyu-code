@@ -108,6 +108,7 @@ function sampleRelayNodes(overrides?: Partial<ClientRelayNodes>): ClientRelayNod
 }
 
 function createRemoteHost(options?: {
+  devices?: RemoteHostDeps['devices']
   account?: () => string | null
   relayPreference?: () => string
   hostsKnown?: () => Promise<boolean>
@@ -134,13 +135,15 @@ function createRemoteHost(options?: {
     devicePlatform: vi.fn(async () => 'macOS 27.0'),
     hostsKnown: options?.hostsKnown ?? vi.fn(async () => false),
     hostName: () => 'Test Host',
-    devices: vi.fn(async () => ({
-      list: () => [],
-      remove: async () => false,
-      rename: async () => false,
-      activity: () => [],
-      flush: async () => {},
-    })),
+    devices:
+      options?.devices ??
+      vi.fn(async () => ({
+        list: () => [],
+        remove: async () => false,
+        rename: async () => false,
+        activity: () => [],
+        flush: async () => {},
+      })),
     direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
     terminal: () => true,
     relay: () => ({ enabled: true, own: null }) as never,
@@ -160,6 +163,47 @@ function createRemoteHost(options?: {
 async function flushChanges(host: InstanceType<typeof RemoteHost>): Promise<void> {
   await (host as unknown as { changes: Promise<void> }).changes
 }
+
+describe('two-way revocation with remote access off', () => {
+  it('clears only the linked device and the revoked host when its peer removes us', async () => {
+    const hostId = 'a'.repeat(32)
+    const device = {
+      id: 'b'.repeat(32),
+      publicKey: Buffer.alloc(32, 1).toString('base64'),
+      name: 'Studio',
+      platform: 'macOS',
+      model: '',
+      kind: 'desktop',
+      account: null,
+      addedAt: 1,
+      lastConnectedAt: null,
+      twoWayHostId: hostId,
+    }
+    const devices = [device]
+    const { host } = createRemoteHost({
+      hostsKnown: async () => true,
+      devices: async () => ({
+        list: () => [...devices],
+        remove: async (id) => id === device.id && !!devices.pop(),
+        rename: async () => false,
+        activity: () => [],
+        flush: async () => {},
+      }),
+    })
+    await host.setEnabled(false)
+    const child = fakeHosts.instances[0]!
+    child.emit({ type: 'remote-host:two-way-revoked', hostId: 'c'.repeat(32) })
+    await flushChanges(host)
+    expect(host.devices).toEqual([device])
+    child.emit({ type: 'remote-host:two-way-revoked', hostId })
+    await flushChanges(host)
+    expect(host.devices).toEqual([])
+    expect(child.posted.filter((m) => m.type === 'remote-host:remove-host')).toEqual([
+      { type: 'remote-host:remove-host', id: hostId, ifRemoved: true },
+    ])
+    await host.stop()
+  })
+})
 
 describe('RemoteHost liveActivity lifecycle', () => {
   it('clears cached liveActivity on setEnabled(false) and drops late updates while disabled', () => {

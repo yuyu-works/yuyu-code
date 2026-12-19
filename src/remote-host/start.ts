@@ -2810,7 +2810,16 @@ export function startRemoteHost(
         }
         break
       case 'remote-host:remove-host':
-        if (typeof message.id === 'string') withClient((c) => c.remove(message.id))
+        if (typeof message.id === 'string') {
+          withClient((c) => {
+            // A fresh pairing may have replaced a revocation while main owned the devices.
+            if (message.ifRemoved) {
+              if (c.statusOf(message.id)?.removed) return c.remove(message.id, false)
+              return
+            }
+            return c.remove(message.id)
+          })
+        }
         break
       case 'remote-host:manage-ssh': {
         const { requestId, id } = message
