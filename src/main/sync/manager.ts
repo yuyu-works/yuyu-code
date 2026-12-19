@@ -3895,10 +3895,15 @@ export class ConfigSyncManager {
       existing.pendingUpload = true
       return
     }
-    if (keyOrigins && existing.keyOrigins === undefined) {
-      // Others do not know either where a key goes that a version before 0.2.2 uploaded.
+    if (pair && keyOrigins && existing.keyOrigins === undefined) {
+      // Others do not know either where a key goes that a version before 0.2.2 uploaded. Such a
+      // version took keys along to others' addresses, so this says it only where both are its own.
       existing.keyOrigins = keyOrigins
-      if (keyOrigins.length > 0) existing.pendingUpload = true
+      const address = state.items[itemKey(pair.provider.domain, pair.provider.itemId)]
+      const isOwn = [existing, address].every(
+        (entry) => entry?.record.deviceId === this.options.deviceId,
+      )
+      if (isOwn && keyOrigins.length > 0) existing.pendingUpload = true
     }
     const added = keyOrigins?.filter((origin) => !existing.keyOrigins?.includes(origin)) ?? []
     if (added.length > 0) {

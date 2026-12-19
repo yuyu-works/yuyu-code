@@ -615,31 +615,51 @@ describe('the addresses and the key of one provider', () => {
     expect(inUse(b)).toEqual([AT.b, null])
   })
 
-  it('keep a key that 0.2.1 uploaded once every computer has this version', async () => {
-    const { gateway, a, b } = await pair(['optional'])
-    a.sync.updateDomainConfig(DOMAINS, OPTIONAL)
-    type Upload = (round: object, limits: object, options: { payload: () => object }) => unknown
-    const old = a.sync as unknown as {
-      upload: Upload
-      state: { items: Record<string, pairs.BesideItem> }
+  describe('where the key is from 0.2.1 and every computer has this version now', () => {
+    /** `a` as after its update: neither its state nor the cloud says where its key goes. */
+    async function updated() {
+      const { gateway, a, b } = await pair(['optional'])
+      a.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+      type Upload = (round: object, limits: object, options: { payload: () => object }) => unknown
+      const old = a.sync as unknown as {
+        upload: Upload
+        state: { items: Record<string, pairs.BesideItem> }
+      }
+      const { upload } = old
+      const bare = vi.spyOn(old, 'upload').mockImplementation((round, limits, options) => {
+        const payload = () => ({ ...options.payload(), keyOrigins: undefined })
+        return upload.call(a.sync, round, limits, { ...options, payload })
+      })
+      await a.sync.sync()
+      bare.mockRestore()
+      for (const item of Object.values(old.state.items)) delete item.keyOrigins
+      return { gateway, a, b }
     }
-    const { upload } = old
-    const bare = vi.spyOn(old, 'upload').mockImplementation((round, limits, options) => {
-      const payload = () => ({ ...options.payload(), keyOrigins: undefined })
-      return upload.call(a.sync, round, limits, { ...options, payload })
-    })
-    await a.sync.sync()
-    bare.mockRestore()
-    for (const item of Object.values(old.state.items)) delete item.keyOrigins
 
-    expect(await uploadsOf(gateway, a)).toEqual(['secrets'])
-    expect(await uploadsOf(gateway, a)).toEqual([])
-    await point(b, AT.b)
-    for (const computer of [b, a]) await computer.sync.sync()
-    expect(inUse(a)).toEqual([AT.b, null])
-    b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
-    await b.sync.sync()
-    expect(inUse(b)).toEqual([AT.b, null])
+    it('is told where it goes, once', async () => {
+      const { gateway, a, b } = await updated()
+      expect(await uploadsOf(gateway, a)).toEqual(['secrets'])
+      expect(await uploadsOf(gateway, a)).toEqual([])
+      await point(b, AT.b)
+      for (const computer of [b, a]) await computer.sync.sync()
+      expect(inUse(a)).toEqual([AT.b, null])
+      b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+      await b.sync.sync()
+      expect(inUse(b)).toEqual([AT.b, null])
+    })
+
+    it('is not said to be for an address of another computer', async () => {
+      const { gateway, a, b } = await updated()
+      await point(b, AT.b)
+      await b.sync.sync()
+      a.sync.updateDomainConfig(['optional'], OPTIONAL)
+      await a.sync.sync()
+      // 0.2.1 took the key along.
+      await a.providers().setKey(ID, KEY.old)
+      a.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+      expect(inUse(a)).toEqual([AT.b, KEY.old])
+      expect(await uploadsOf(gateway, a)).toEqual([])
+    })
   })
 
   it('do not give others a key that has no provider here', async () => {
