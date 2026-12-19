@@ -79,6 +79,7 @@ import {
   isBotGrant,
   isBotHandle,
   isBotPlaceGrant,
+  isBotRequestAwaitingApproval,
   isBotSyncMode,
   isBotWorkVisibility,
   isHomeRelativeBotFolderPath,
@@ -4033,10 +4034,9 @@ export class BotManager {
       if (sameLocalDay(req.createdAt, now) && countsTowardBotDailyLimit(req)) todayCount++
       if (lastActivityAt === null || req.updatedAt > lastActivityAt) lastActivityAt = req.updatedAt
       if (req.archivedAt !== null) continue
-      // Only active items requiring user input or decision count toward needsYouCount;
-      // failed and approval_timeout items remain in Not done without driving the Needs you dot.
+      // Releasing a slot does not close the approval card.
       if (!req.supersededBy) {
-        if (req.status === 'waiting_user') {
+        if (isBotRequestAwaitingApproval(req)) {
           needsYouCount++
           if (req.escalatedSessionId) escalatedChatSessions.add(req.escalatedSessionId)
         } else if (req.status === 'approval_timeout') {
@@ -14189,7 +14189,7 @@ export class BotManager {
       if (req.archivedAt !== null) continue
       // 已被后续重试取代的旧尝试不再计入等待或挂起处理计数。
       if (!req.supersededBy) {
-        if (req.status === 'waiting_user') {
+        if (isBotRequestAwaitingApproval(req)) {
           waiting++
           if (req.escalatedSessionId) escalatedChatSessions.add(req.escalatedSessionId)
         } else if (req.status === 'approval_timeout') {

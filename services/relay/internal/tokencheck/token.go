@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -227,7 +228,8 @@ type Verifier struct {
 	external ExternalVerifier
 	now      func() time.Time
 	// node is set on a node alone; see NewNodeVerifier.
-	node *nodeVerifier
+	node    *nodeVerifier
+	revoked atomic.Pointer[revokedFamilies]
 
 	mu    sync.Mutex
 	cache map[string]cachedGrant
@@ -323,7 +325,7 @@ func (v *Verifier) Verify(ctx context.Context, token string) (*Grant, error) {
 
 // Good 判断授权在当前时间（含宽限期）是否仍有效。
 func (v *Verifier) Good(g *Grant) bool {
-	return g != nil && g.Deadline().After(v.now())
+	return g != nil && g.Deadline().After(v.now()) && !v.Revoked(g.Family)
 }
 
 // Admission 将 Verifier 适配为 relay.Admission 与 relay.DeviceGrants，按账号严格隔离主机与设备。

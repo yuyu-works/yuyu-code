@@ -14,6 +14,10 @@ type tokenVectors struct {
 	Keys struct {
 		RelayToken struct{ ID, PublicKey string }
 	}
+	Revocations []struct {
+		RegionID, Nonce string
+		Snapshot        Revocations
+	}
 	Tokens []struct {
 		Name, Token, Role, RegionID, Expect, Account, Family string
 		Now                                                  int64

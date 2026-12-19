@@ -44,6 +44,7 @@ import {
   isBotDefaultChat,
   isBotOutsideChat,
   isBotPrivate,
+  isBotRequestAwaitingApproval,
   resolveBotEmptyPermissionMode,
   type BotChat,
   type BotView,
@@ -1239,7 +1240,8 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
   const requests = useBotsStore(
     useShallow((s) =>
       Object.values(s.requestsById).filter(
-        (request) => request.botId === bot.id && request.archivedAt === null,
+        (request) =>
+          request.botId === bot.id && request.archivedAt === null && !request.supersededBy,
       ),
     ),
   )
@@ -1270,7 +1272,7 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
       const chat = chats.find((item) => item.sessionId !== null && item.sessionId === sessionId)
       const state = chat ? states[chat.id] : undefined
       if (!state) continue
-      if (request.status === 'waiting_user') {
+      if (isBotRequestAwaitingApproval(request)) {
         state.waiting = true
         state.waitingTitle ??= request.waitingTitle ?? request.title
       } else if (request.status === 'queued' || request.status === 'waiting_host') {

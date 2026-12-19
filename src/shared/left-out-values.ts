@@ -96,19 +96,20 @@ const isSensitiveParam = (name: string, value: string): boolean =>
   looksLikeSecretValue(value)
 
 /** Collect both wire and decoded forms: an error can echo just a path or an escaped URL. */
-export function providerUrlSecrets(raw: string): string[] {
+export function providerUrlSecrets(raw: string, includeUsername = false): string[] {
   const parsed = URL.parse(raw)
   if (!parsed) return []
   const secrets = new Set<string>()
   if (parsed.username) {
     secrets.add(parsed.password ? parsed.username + ':' + parsed.password : parsed.username)
   }
-  if (parsed.password) {
-    secrets.add(parsed.password)
+  for (const part of [parsed.password, includeUsername ? parsed.username : '']) {
+    if (!part) continue
+    secrets.add(part)
     try {
-      secrets.add(decodeURIComponent(parsed.password))
+      secrets.add(decodeURIComponent(part))
     } catch {
-      // A literal percent sign is valid in a URL password.
+      // A literal percent sign is valid in URL userinfo.
     }
   }
   for (const field of [parsed.search, parsed.hash]) {

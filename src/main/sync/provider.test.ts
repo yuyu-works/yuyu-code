@@ -519,7 +519,7 @@ describe('sync provider whitelist & sanitization', () => {
 
     const provider: ModelProvider & Record<string, unknown> = {
       id: 'deepseek',
-      name: 'DeepSeek',
+      name: 'DeepSeek opaque-key opaque-value fake-signature',
       icon: 'deepseek',
       kind: 'preset',
       presetId: 'deepseek',
@@ -598,6 +598,7 @@ describe('sync provider whitelist & sanitization', () => {
     }
 
     const fullInput: LocalSyncInput = {
+      secretsVault: { providerKeys: { deepseek: 'opaque-key' } },
       optional: {
         botPersonas: [{ bot, roleMarkdown: '# Reviewer Persona' }],
         routines: [routine],
@@ -664,6 +665,7 @@ describe('sync provider whitelist & sanitization', () => {
     const exportedProvider = optedIn.optional['model-provider:deepseek']
     expect(exportedProvider?.kind).toBe('model_provider')
     if (exportedProvider?.kind === 'model_provider') {
+      expect(exportedProvider.name).toBe('DeepSeek •••• •••• ••••')
       expect(exportedProvider.endpoints).toEqual({ chat: 'https://api.deepseek.com/v1' })
       expect(exportedProvider.headers).toEqual({ Accept: 'application/json' })
       expect(exportedProvider.needsCredentials).toBe(true)

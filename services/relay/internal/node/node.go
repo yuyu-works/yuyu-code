@@ -623,8 +623,10 @@ func (n *Node) distrust(why string) {
 func (n *Node) report(ctx context.Context) error {
 	st := n.relay.Stats()
 	out, in := n.meter.count(st.BytesOut, st.BytesIn)
+	nonce := relay.NewToken()
 	body, err := json.Marshal(heartbeatRequest{
-		BootID: n.bootID, Version: n.opts.Version, BytesOut: out, BytesIn: in,
+		RevocationNonce: nonce,
+		BootID:          n.bootID, Version: n.opts.Version, BytesOut: out, BytesIn: in,
 		Computers: st.Hosts, Devices: st.Pairs, Uptime: int64(time.Since(n.started).Seconds()),
 	})
 	if err != nil {
@@ -669,7 +671,12 @@ func (n *Node) report(ctx context.Context) error {
 	}
 	address := n.state.Address
 	n.mu.Unlock()
+	// Use the token keys from this authenticated heartbeat even on the first
+	// snapshot after a key rotation.
 	n.applyRole()
+	if answer.Revocations != nil && !n.verifier.ApplyRevocations(n.relay, nonce, *answer.Revocations) {
+		n.opts.Logf("ignored invalid revocation snapshot")
+	}
 	if back {
 		n.status("state=online", "address="+address, "port="+strconv.Itoa(n.opts.Port))
 	}

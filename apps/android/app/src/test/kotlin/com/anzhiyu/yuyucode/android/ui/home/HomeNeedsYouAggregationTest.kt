@@ -5,9 +5,14 @@ import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
+import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.BotRequestSource
+import com.anzhiyu.yuyucode.kit.model.BotRequestSourceKind
+import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
@@ -117,6 +122,27 @@ class HomeNeedsYouAggregationTest {
         updatedAt = lastActivityAt,
         lastActivityAt = lastActivityAt,
     )
+
+    @Test
+    fun countsOpenRoutineApprovalAfterTimeoutOnce() {
+        val request = BotRequest(
+            id = "run",
+            botId = "bot",
+            sessionId = "work",
+            source = BotRequestSource(kind = BotRequestSourceKind.Routine),
+            status = BotRequestStatus.ApprovalTimeout,
+            escalatedEntryId = "card",
+        )
+        val state = HostUiState(id = "host", name = "Studio", botRequests = listOf(request))
+        val work = botWorkSession("work", "bot", "Dev", 9_500.0)
+
+        assertEquals(1, state.waitingBotWorkCount("bot"))
+        assertEquals(1, state.copy(sessions = listOf(work)).waitingBotWorkCount("bot"))
+        assertEquals(0, state.waitingBotWorkCount("other"))
+        val closed = request.copy(escalatedEntryId = null)
+        val archived = request.copy(archivedAt = 1.0)
+        assertEquals(0, state.copy(botRequests = listOf(closed, archived)).waitingBotWorkCount("bot"))
+    }
 
     @Test
     fun `waiting Bot main session reported only via bots_list appears in Home Needs you`() {

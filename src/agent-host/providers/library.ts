@@ -9,6 +9,7 @@ import { uniqueAtomicTempPath } from '../settings-file'
 import { corruptName } from '../storage'
 import type { HostSyncModelProviderItem, HostSyncSnapshot } from '@shared/config-sync-bridge'
 import { isSensitiveProviderHeader, LEFT_OUT, sanitizeProviderUrl } from '@shared/left-out-values'
+import { providerNameMask } from '@shared/yuyu/provider-secrets'
 import {
   PROVIDER_ID_RE,
   PROVIDER_MAX_BALANCE_SCALE,
@@ -750,6 +751,15 @@ export class ProviderLibrary implements ProviderLibraryService {
     const hadPreviousSecret = new Set(this.secretKeys.keys())
     const changed = nextPlainText !== this.keysPlainText || changedKeyIds.size > 0
 
+    for (const id of changedKeyIds) {
+      const entry = this.entries.get(id)
+      if (entry) {
+        entry.name = providerNameMask(
+          { apiKey: this.secretKeys.get(id) },
+          { apiKey: nextKeys.get(id) },
+        )(entry.name)
+      }
+    }
     for (const old of this.secretKeys.values()) removeLogSecret(old)
     this.secretKeys.clear()
     for (const [id, secret] of nextKeys) {
@@ -804,7 +814,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     )
     return {
       id: stored.id,
-      name: stored.name,
+      name: providerNameMask(stored, { apiKey: this.secretKeys.get(stored.id) })(stored.name),
       icon: stored.icon,
       kind: isLocal && stored.kind !== 'plugin' ? 'local' : stored.kind,
       presetId: stored.presetId,
@@ -1073,11 +1083,17 @@ export class ProviderLibrary implements ProviderLibraryService {
       )
     }
     const preset = input.presetId ? this.findPreset(input.presetId) : null
-    const id = this.allocateId(input.id, preset?.id ?? input.presetId, input.name)
     const isLocal = isLocalEndpoints(input.endpoints)
     const now = this.now()
     const apiKey = input.apiKey?.trim() || null
     const headers = resolveHeaders({ ...preset?.headers, ...input.headers }, {})
+    // IDs travel with every reference to this provider, even where no name is displayed.
+    const name = providerNameMask({ ...input, apiKey, headers })(input.name)
+    const id = this.allocateId(
+      input.id,
+      preset?.id ?? input.presetId,
+      name === input.name ? name : 'provider',
+    )
 
     if (apiKey) {
       addLogSecret(apiKey)
@@ -1097,7 +1113,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const stored: StoredProvider = {
       id,
-      name: input.name,
+      name,
       icon: input.icon ?? preset?.icon ?? (isLocal ? 'local' : 'custom'),
       kind: isLocal ? 'local' : preset ? 'preset' : 'custom',
       presetId: preset ? preset.id : (input.presetId ?? null),
@@ -1284,6 +1300,9 @@ export class ProviderLibrary implements ProviderLibraryService {
         updatedAt: this.now(),
       }
 
+      updated.name = providerNameMask(current, updated, {
+        apiKey: this.secretKeys.get(providerId),
+      })(updated.name)
       if (headersChanged || endpointsChanged || balanceSpecChanged)
         maskProviderSecretsInLogs(updated)
       await this.writeEntriesSnapshot(this.withEntry(providerId, updated))
@@ -1319,6 +1338,11 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
         const nextEntry: StoredProvider = {
           ...cloneProvider(latest),
+          name: providerNameMask(
+            { apiKey: prevSecret },
+            { apiKey: this.secretKeys.get(providerId) },
+            { apiKey: trimmed },
+          )(latest.name),
           // A paired device may have moved the provider while the key store was writing.
           held: mayGoTo(origins, latest.endpoints, preset, current.vendorOrigins)
             ? keyGiven(latest)
@@ -1384,6 +1408,10 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
         const nextEntry: StoredProvider = {
           ...cloneProvider(latest),
+          name: providerNameMask(
+            { apiKey: prevSecret },
+            { apiKey: this.secretKeys.get(providerId) },
+          )(latest.name),
           held: keyGiven(latest),
           balance: null,
           updatedAt: this.now(),
@@ -1491,6 +1519,9 @@ export class ProviderLibrary implements ProviderLibraryService {
     }>(async () => {
       const current = this.entries.get(item.id)
       const own = item.original ?? current
+      const name = providerNameMask(item, own, { apiKey: this.secretKeys.get(item.id) })(
+        item.name.trim(),
+      )
       const endpoints: ProviderEndpoints = {}
       for (const protocol of PROVIDER_PROTOCOLS) {
         const raw = item.endpoints?.[protocol]
@@ -1616,7 +1647,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
         const updated: StoredProvider = {
           ...cloneProvider(current),
-          name: item.name.trim(),
+          name,
           icon,
           kind: nextKind,
           presetId,
@@ -1674,7 +1705,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
       const created: StoredProvider = {
         id: item.id,
-        name: item.name.trim(),
+        name,
         icon,
         kind,
         presetId,

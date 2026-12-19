@@ -460,6 +460,32 @@ by sending `GET <KETTU_RELAY_VERIFY_URL>` with `Authorization: Bearer <token>` (
 - `401` / `403`: token rejected (cached briefly for 1 minute).
 - Any other status or redirect: treated as transient verification failure (`503` on HTTP, `1011` on WebSocket).
 
+### Revoking relay logins
+
+At startup and once a minute, a main relay with token keys and a verify secret sends a GET to the
+same verify URL with the secret and `X-Relay-Revocations: <nonce>`, without a bearer token. A listed
+node includes `revocationNonce` in its signed heartbeat instead. Each nonce is 32 fresh random bytes
+in unpadded base64url. Older nodes omit it and keep their existing response and expiry behavior.
+The main relay logs a failure once and retries after one, two, four and then five minutes at most.
+A successful fetch logs recovery and restores the one-minute interval.
+
+The optional response field `revocations` contains `key` (token key ID), `families` (a JSON array of
+up to 16,384 unique login family IDs), and `signature` (unpadded base64url Ed25519). Sign the UTF-8
+bytes of `yuyu-relay-revocations/1\n<region>\n<nonce>\n<families>` with the token signing key. Use
+`main` or the node's region ID and compact JSON for the array, in the order sent. The relay checks
+the signature with a configured key on the main relay. Nodes apply the token keys from the
+authenticated heartbeat before checking its snapshot, including on the first response after a key
+rotation. The full response is limited to 1 MiB. Missing, invalid or oversized responses leave the
+last valid snapshot in effect for up to 65 minutes from receipt.
+
+Each response covers the issued token lifetime plus clock grace (one hour plus five minutes).
+Account deletion and explicit removals take priority over replacements and routine expiry.
+Within each priority the newest entries win. Any omitted login still expires with its token.
+IDs match the verified `f` or `familyId`, including the per-node aliases on sponsored nodes.
+Removing an account revokes all its login families. A match closes existing sockets and prevents
+reuse of the credential. A missed update or restart needs no cursor. The next valid snapshot
+covers the same window.
+
 ## Changing the protocol
 
 Protocol 1, everything under `/v1`, only grows. Fields, messages and close codes keep their meaning;

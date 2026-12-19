@@ -224,6 +224,43 @@ describe('provider URL credentials', () => {
     return { library, provider }
   }
 
+  it('masks credentials in provider names for clients, host messages and sync', async () => {
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+    })
+    await library.load()
+    const apiKey = 'opaque-key'
+    const headers = { Authorization: 'Bearer opaque-token', 'X-Team': 'blue', Accept: 'text/plain' }
+    const created = await library.create({
+      name: 'Relay opaque-key opaque-token blue alice fake-pass fake-key billing-key text/plain',
+      apiKey,
+      headers,
+      endpoints: { chat: endpoint },
+      balanceSpec: { reader: 'deepseek', url: balance },
+    })
+    const { id } = created
+    for (const view of [
+      created,
+      library.get(id),
+      ...library.list(),
+      library.getForHost(id),
+      ...(await library.listForSync()),
+    ]) {
+      expect(view?.name).toBe('Relay •••• •••• •••• •••• •••• •••• •••• text/plain')
+    }
+    expect(id).not.toMatch(/opaque|blue|fake|billing/)
+    expect(library.getForHost(id)).toMatchObject({ headers, endpoints: { chat: endpoint } })
+    expect(library.getSecretKey(id)).toBe(apiKey)
+
+    await library.update(id, { endpoints: { chat: 'https://other.example' } }, 'device')
+    const renamed = await library.update(id, { name: 'Moved opaque-key opaque-token blue' })
+    expect(renamed.key.held).toBe(true)
+    expect(renamed.name).toBe('Moved •••• •••• ••••')
+    await library.setKey(id, 'new-key')
+    expect(library.get(id)?.name).toBe(renamed.name)
+  })
+
   it('hides userinfo and query keys in provider, protocol and test views', async () => {
     const { library, provider } = await setup()
     const tested = await library.test({ providerId: provider.id })
