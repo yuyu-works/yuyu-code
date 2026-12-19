@@ -3,6 +3,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { DEFAULT_BOT_LIMITS, isBotSyncMode } from '@shared/bots'
 import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
@@ -106,7 +107,9 @@ import {
 import {
   besideItem,
   hasSameHosts,
+  omitLegacyHeaders,
   providerPairOf,
+  renameWithLegacyListing,
   type BesideItem,
   type ProviderPair,
 } from './provider-pairs'
@@ -119,7 +122,7 @@ import {
   valueAt,
   type KnownPlace,
 } from './read-ranges'
-import { writeForSync, type SyncedFilesLoss } from './synced-files'
+import { writeForSync, type FolderIssue, type SyncedFilesLoss } from './synced-files'
 
 const STATE_FILE_VERSION = 1
 const STATE_FILE_MODE = 0o600
@@ -151,6 +154,7 @@ const BOT_OWNERSHIP_DEFERRALS: ReadonlySet<string> = new Set([
 const FOLDER_SCOPES: Partial<Record<SyncUnavailableScope, ConfigSyncDomain>> = {
   themes: 'themes',
   'theme-tweaks': 'themes',
+  'optional.botPersonas': 'optional',
   'commandsRoles.commands': 'commands-roles',
   'commandsRoles.roles': 'commands-roles',
   workflows: 'workflows',
@@ -173,6 +177,7 @@ const HOST_SCOPES: Partial<
 export interface SyncApplyBatch {
   settings: Record<string, unknown>
   upserts: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string; value: unknown }>
+  providerKeyHolds?: Array<{ id: string; waiting: boolean }>
   deletes: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }>
 }
 
@@ -206,7 +211,7 @@ export interface LocalSyncAdapter {
   /** An unchanged key is absent from sync state after a restart. */
   providerKeyForMasking?(id: string): string | undefined
   /** 读取当前本机待导出的数据源（由同步 provider 负责白名单提取与脱敏）。 */
-  readLocalInput(): Promise<LocalSyncInput>
+  readLocalInput(canReloadFolder?: (name: string) => boolean): Promise<LocalSyncInput>
   /** Read only the workflows in question without flushing stores or advancing sync state. */
   readConflictWorkflows?(ids: ReadonlySet<string>): Promise<LocalSyncInput>
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
@@ -219,7 +224,8 @@ export interface LocalSyncAdapter {
     remoteValue: unknown
     remoteDeviceLabel: string
   }) => Promise<void>
-  recoverSyncedSettings?(): boolean
+  recoverSyncedSettings?(): Promise<boolean>
+  resumeRestoredFolders?(issues: readonly FolderIssue[]): Promise<boolean>
   /**
    * A value from the cloud as it would read back here once taken over, or undefined when this
    * version does not accept it. `key` is a setting, or `section.field` for one field of a section.
@@ -291,6 +297,7 @@ interface SyncedCollectionItemPayload {
   deviceId: string
   baseChecksum: string | null
   /** yuyu: Of a provider or its key, see `BesideItem`. */
+  keyFollows?: boolean
   keyOrigins?: string[]
   editedModels?: string[]
   presetOrigins?: string[]
@@ -380,6 +387,10 @@ interface PersistedSyncState {
   quotaBytes: number | null
   settingsGroups: Record<string, PersistedSettingsGroupState>
   items: Record<string, PersistedItemState>
+  /** The cloud still holds headers 0.2.1 would delete on any replacement. Never retain their values. */
+  legacyProviderHeaders?: Record<string, true | { names: string[]; seen?: boolean }>
+  /** Addresses where an exact key was active here. Never read from a peer or uploaded. */
+  localProviderKeys?: Record<string, { checksum: string; origins: string[] }>
   conflicts: PersistedConflictCopy[]
   /** Last remote state. Unsent notices are derived from the open conflicts. */
   noticeGroups: Record<string, UploadItem['entry'] & { notice: ConflictNotice }>
@@ -443,6 +454,7 @@ interface LocalRead {
   gaps: SyncGaps
   ranges: SyncRanges
   gapScopes: SyncUnavailableScope[]
+  folderIssues: readonly FolderIssue[]
   unwrittenScopes: readonly SyncUnavailableScope[]
   owner: LocalBotOwnerScope
 }
@@ -452,6 +464,9 @@ interface LocalProvider {
   models: ModelsHere
   /** Whether the key here was given for other addresses, which keeps it from use and upload. */
   isKeyHeld: boolean
+  isKeyActive: boolean
+  headerNames: Set<string>
+  headersHeld: boolean
   presetOrigins: string[] | undefined
 }
 
@@ -496,6 +511,7 @@ export interface ConfigSyncManagerOptions {
   /** Optional guard invoked at unified sync entrypoints; when false, sync and peer notifications are no-ops. */
   isSyncEnabled?: () => boolean
   providerOptions?: Omit<SyncProviderOptions, 'optionalDomains'>
+  onFolderRestore?: () => Promise<void>
   maxRounds?: number
   maxBackups?: number
   now?: () => number
@@ -581,6 +597,7 @@ function isAheadOf(state: PersistedSyncState, cursor: number): boolean {
 
 /** For a version of an item that says nothing beside it, unlike the one it takes the place of. */
 const NOTHING_BESIDE = {
+  keyFollows: undefined,
   keyOrigins: undefined,
   editedModels: undefined,
   presetOrigins: undefined,
@@ -838,6 +855,22 @@ export class ConfigSyncManager {
           ...parsed,
         }
         for (const entry of Object.values(this.state.items)) {
+          const { record } = entry
+          const names: string[] = []
+          if (record.domain === 'optional' && omitLegacyHeaders(record.value, names)) {
+            const wasClean = record.baseChecksum === record.checksum
+            record.checksum = computeSyncChecksum(record.value)
+            if (wasClean) record.baseChecksum = record.checksum
+            if (entry.etag !== null && !record.deleted) {
+              const own =
+                wasClean &&
+                !entry.pendingUpload &&
+                !entry.conflictHold &&
+                record.deviceId === this.options.deviceId
+              ;(this.state.legacyProviderHeaders ??= {})[record.itemId] = own ? { names } : true
+            }
+            needsScrubSave = true
+          }
           if (entry.record.domain !== 'secrets') continue
           // A key that could not be written was marked like one nobody can see, so each start tries
           // these once more.
@@ -859,6 +892,18 @@ export class ConfigSyncManager {
           }
         }
         for (const conflict of this.state.conflicts) {
+          if (conflict.domain === 'optional') {
+            if (omitLegacyHeaders(conflict.localValue)) {
+              conflict.localChecksum = computeSyncChecksum(conflict.localValue)
+              needsScrubSave = true
+            }
+            if (omitLegacyHeaders(conflict.remoteValue)) {
+              conflict.remoteChecksum = computeSyncChecksum(conflict.remoteValue)
+              if (!conflict.resolved)
+                (this.state.legacyProviderHeaders ??= {})[conflict.itemId] = true
+              needsScrubSave = true
+            }
+          }
           if (conflict.domain !== 'secrets') continue
           const hasPlaintext =
             (conflict.localValue !== null && conflict.localValue !== undefined) ||
@@ -1868,23 +1913,14 @@ export class ConfigSyncManager {
           } else {
             const prev = this.state.items[key]
             const chosenChecksum = computeSyncChecksum(chosenValue)
-            // The key here may be the chosen one, and then is given for the chosen addresses.
-            if (
-              checksumOf(current) !== chosenChecksum ||
-              (isKeyOfProvider && choice === 'remote')
-            ) {
+            if (checksumOf(current) !== chosenChecksum) {
               batch.upserts.push({
                 domain: conflict.domain,
                 itemId: conflict.itemId,
                 value: structuredClone(chosenValue),
               })
             }
-            const theirs = conflicts.find(({ domain }) => domain === 'optional')?.remoteValue
             nextItemState = {
-              // Versions before 0.2.2 do not say where a key may go, but their addresses do.
-              ...(isKeyOfProvider && choice === 'remote' && theirs
-                ? { keyOrigins: keyOriginsOf((theirs as { endpoints?: unknown }).endpoints) }
-                : {}),
               ...(choice === 'remote' ? conflict.beside : {}),
               ...(isKeyOfProvider && choice === 'local'
                 ? {
@@ -1918,7 +1954,7 @@ export class ConfigSyncManager {
       }
       if (pair && local) this.matchKeys({ ...this.state, items }, local, batch)
       const applyResult =
-        batch.upserts.length > 0 || batch.deletes.length > 0
+        batch.upserts.length > 0 || batch.deletes.length > 0 || batch.providerKeyHolds?.length
           ? await this.applyLocally({
               ...batch,
               upserts: batch.upserts.map((item) =>
@@ -2020,6 +2056,7 @@ export class ConfigSyncManager {
   }
 
   private resetLocalMetadataForGeneration(state: PersistedSyncState, newGeneration: number): void {
+    delete state.legacyProviderHeaders
     state.vaultGeneration = newGeneration
     state.noticeGroups = {}
     state.cursor = 0
@@ -2195,6 +2232,12 @@ export class ConfigSyncManager {
           record.domain === 'mcp' && !record.deleted && (gated || pendingApply),
       )
       if (!waits) await this.options.adapter.lostContentReturned?.()
+      if (latest.folderIssues.some((issue) => issue.reason === 'folder_restored')) {
+        await this.options.onFolderRestore?.()
+        this.checkLive()
+        if (await this.options.adapter.resumeRestoredFolders?.(latest.folderIssues))
+          round.rerun = true
+      }
       return { result: this.roundResult('ok', round), rerun: round.rerun }
     } catch (error) {
       if (this.disposed) {
@@ -2319,7 +2362,7 @@ export class ConfigSyncManager {
     const recovered =
       !isUnknown &&
       (gone.has('settings.json') || replaced.has('settings.json')) &&
-      this.options.adapter.recoverSyncedSettings?.()
+      (await this.options.adapter.recoverSyncedSettings?.())
     const { settingsGroups } = state
     for (const groupId of Object.keys(settingsGroups)) {
       // In an older copy nothing tells an old value from a new choice, so the cloud's counts.
@@ -2367,7 +2410,11 @@ export class ConfigSyncManager {
     state: PersistedSyncState,
     knownPrefs = this.knownPrefs(state),
   ): Promise<LocalRead> {
-    const raw = await this.options.adapter.readLocalInput()
+    const canReloadFolder = (name: string) =>
+      name === 'bots'
+        ? this.isItemEnabled('optional', 'bot-persona:')
+        : this.enabledDomains.has('themes')
+    const raw = await this.options.adapter.readLocalInput(canReloadFolder)
     this.checkLive()
     if (raw.optional?.botOwner?.hostId) this.localHostId = raw.optional.botOwner.hostId
     const exported = exportPortableWorkspace(raw, this.providerOptions)
@@ -2397,12 +2444,15 @@ export class ConfigSyncManager {
       originals: localOriginals(raw),
       providers: new Map(
         (raw.optional?.modelProviders ?? []).map(
-          ({ id, endpoints, models, key, presetOrigins, removedModels }) => [
+          ({ id, endpoints, models, key, presetOrigins, removedModels, headers }) => [
             `model-provider:${id}`,
             {
               endpoints,
               models: modelsHere(models, removedModels),
               isKeyHeld: key?.held === true,
+              isKeyActive: key?.set === true,
+              headerNames: new Set(Object.keys(headers ?? {}).map((name) => name.toLowerCase())),
+              headersHeld: key?.headersHeld === true,
               presetOrigins,
             },
           ],
@@ -2411,6 +2461,7 @@ export class ConfigSyncManager {
       gaps,
       ranges: new SyncRanges(exported.readRanges),
       gapScopes,
+      folderIssues: (raw.folderIssues ?? []).filter(({ name }) => canReloadFolder(name)),
       unwrittenScopes: raw.unwrittenScopes ?? [],
       owner: this.localBotOwner(raw.optional?.botOwner?.hostId),
     }
@@ -2795,6 +2846,13 @@ export class ConfigSyncManager {
     }
 
     // Validate what came in, and adapt what this computer cannot hold as it is.
+    if (domain === 'optional' && itemId.startsWith('model-provider:')) {
+      const names: string[] = []
+      if (omitLegacyHeaders(decrypted.value, names)) {
+        const own = decrypted.deviceId === this.options.deviceId
+        ;(state.legacyProviderHeaders ??= {})[itemId] = own ? { names } : true
+      } else delete state.legacyProviderHeaders?.[itemId]
+    }
     let value: unknown
     try {
       value = this.sanitizeIncomingItem(domain, decrypted.value, decrypted.deviceId)
@@ -2822,6 +2880,15 @@ export class ConfigSyncManager {
       remoteItemId: meta.itemId,
     }
     const beside = besideItem(decrypted)
+    // A peer resending the same unbound key cannot authorize it retroactively.
+    if (
+      domain === 'secrets' &&
+      existing?.pendingApplyReason === OTHER_ADDRESSES &&
+      !existing.keyOrigins?.length &&
+      existing.record.checksum === remoteRecord.checksum
+    ) {
+      beside.keyOrigins = existing.keyOrigins ?? []
+    }
 
     if (existing?.conflictHold || this.hasUnresolvedConflict(domain, itemId, state)) {
       // Keep existing unresolved conflict intact while tracking latest remote revision and ETag.
@@ -2858,6 +2925,25 @@ export class ConfigSyncManager {
     let merged = mergeCollectionItem(side, remoteRecord, { now })
     if (merged.conflict && this.isFilledInOnly(local, itemId, side?.value, value)) {
       merged = mergeCollectionItem(null, remoteRecord, { now })
+    }
+    if (
+      merged.conflict &&
+      side &&
+      domain === 'optional' &&
+      existing?.pendingUpload &&
+      !beside.editedModels &&
+      local.providers.get(itemId)?.models.removed.size === 0
+    ) {
+      const combined = renameWithLegacyListing(side, value)
+      if (combined) {
+        // Apply the listing here, but keep the rename pending against the new cloud revision.
+        value = combined
+        merged = {
+          winner: 'remote',
+          conflict: null,
+          record: createActiveRecord({ ...side, value, baseChecksum: remoteRecord.checksum }),
+        }
+      }
     }
     if (merged.conflict) {
       state.conflicts.push(Object.assign(merged.conflict, { beside }))
@@ -3031,6 +3117,8 @@ export class ConfigSyncManager {
     const key = itemKey(domain, itemId)
     const existing = state.items[key]
     const localValue = exportedItem(local.exported, domain, itemId)
+    if (domain === 'secrets') delete state.localProviderKeys?.[itemId]
+    if (domain === 'optional') delete state.legacyProviderHeaders?.[itemId]
     if (SINGLETON_ITEM_IDS.has(itemId)) {
       // Every computer has one, so a deletion means nothing; it is uploaded again as a new item.
       delete state.items[key]
@@ -3104,6 +3192,10 @@ export class ConfigSyncManager {
       (this.isKeyHeld(local, domain, itemId) &&
         existing?.record.checksum !== checksumOf(localValue))
     if (isOthersKey) {
+      const pair = providerPairOf(domain, itemId)
+      if (pair && this.isKeyHeld(local, domain, itemId) && localValue === undefined) {
+        ;(incoming.batch.providerKeyHolds ??= []).push({ id: pair.id, waiting: false })
+      }
       delete state.items[key]
       return 'merged'
     }
@@ -3191,7 +3283,10 @@ export class ConfigSyncManager {
     await this.holdProviderPairs(round, first, incoming, retries)
     this.matchKeys(state, first, batch, retries)
     const changes = (): number =>
-      Object.keys(batch.settings).length + batch.upserts.length + batch.deletes.length
+      Object.keys(batch.settings).length +
+      batch.upserts.length +
+      batch.deletes.length +
+      (batch.providerKeyHolds?.length ?? 0)
     if (changes() + retries.length === 0) return first
 
     const before = await this.readLocal(state, first.knownPrefs)
@@ -3653,14 +3748,31 @@ export class ConfigSyncManager {
         continue
       }
       if (!this.isItemEnabled('optional', provider.itemId)) continue
+      // Revisions increase across the whole vault. An older key predates this
+      // address upload, even when the key itself is unchanged and only its
+      // allowed hosts are in flight. A later key still has to pass matchKeys.
+      const knownKey = state.items[itemKey(key.domain, key.itemId)]
+      if (
+        address?.side === 'cloud' &&
+        address.entry.keyFollows &&
+        !address.entry.record.deleted &&
+        (!secret || secret.side === 'cloud') &&
+        knownKey &&
+        knownKey.revision < address.entry.revision &&
+        !local.gaps.has(key.domain, key.itemId)
+      ) {
+        address.entry.pendingApply = 'deferred'
+        address.entry.pendingApplyReason = 'awaiting_provider_key'
+        this.addIssue(round, provider.domain, provider.itemId, 'awaiting_provider_key')
+        held.add(address.id)
+        continue
+      }
       if (!address || !secret || address.side === secret.side) continue
       const isInUse =
         exportedItem(local.exported, 'secrets', key.itemId) !== undefined &&
         !this.isKeyHeld(local, 'secrets', key.itemId)
       // Without a key in use here there is none to choose: the other one waits for its addresses.
-      if (secret.side === 'cloud' && !isInUse) {
-        if (secret.entry.record.deleted || secret.entry.keyOrigins) continue
-      }
+      if (secret.side === 'cloud' && !isInUse) continue
       // Without a key on one side, none can go to the wrong host. A provider that may come back
       // needs its key all the same.
       if (address.side !== 'conflict' && secret.side !== 'conflict' && secret.entry.record.deleted)
@@ -3675,11 +3787,6 @@ export class ConfigSyncManager {
           ? this.latestUnresolvedConflict('optional', provider.itemId, state)?.remoteValue
           : (address.side === 'here' ? cloud! : address.entry).record.value
       if (hasSameHosts(here, theirs)) continue
-      if (secret.side === 'cloud' && !isInUse) {
-        // From a version before 0.2.2, which does not say so: it is for the addresses beside it.
-        secret.entry.keyOrigins = keyOriginsOf((theirs as { endpoints?: unknown })?.endpoints)
-        continue
-      }
 
       for (const { side, id, entry } of [address, secret]) {
         if (side === 'here') {
@@ -3748,7 +3855,7 @@ export class ConfigSyncManager {
 
   /**
    * Takes a key only for the addresses it was given for: one that arrived before them waits. A key
-   * already here that others gave for the new addresses goes along with them, so it stays in use.
+   * already here stays under local control, including when its owner must confirm it again.
    */
   private matchKeys(
     state: PersistedSyncState,
@@ -3763,6 +3870,16 @@ export class ConfigSyncManager {
       (valueOf(provider) as { endpoints?: unknown } | undefined)?.endpoints ??
       local.providers.get(provider.itemId)?.endpoints
 
+    const authorizedHere = (pair: ProviderPair, key: unknown): boolean => {
+      const confirmed = state.localProviderKeys?.[pair.key.itemId]
+      const endpoints = endpointsOf(pair)
+      return (
+        !!confirmed &&
+        confirmed.checksum === checksumOf(key) &&
+        keyOriginsOf(endpoints).length > 0 &&
+        isGivenFor(confirmed.origins, endpoints)
+      )
+    }
     const waits = (item: SyncUpsert): boolean => {
       const pair = item.domain === 'secrets' ? providerPairOf(item.domain, item.itemId) : null
       const entry = state.items[itemKey(item.domain, item.itemId)]
@@ -3778,15 +3895,37 @@ export class ConfigSyncManager {
         endpoints === undefined &&
         (entry.pendingApplyReason === OTHER_ADDRESSES ||
           (knownProvider && this.isItemEnabled('optional', pair.provider.itemId)))
+      // A repeated value is not a new key. The host already knows where this one
+      // may go and restores it only when those locally confirmed addresses return.
+      if (
+        !removed &&
+        !missing &&
+        checksumOf(exportedItem(local.exported, 'secrets', item.itemId)) === checksumOf(item.value)
+      ) {
+        clearPendingApply(entry)
+        return !authorizedHere(pair, item.value)
+      }
       if (removed || missing) {
         // A legacy key with no provider says nothing about a future provider of that name.
         entry.keyOrigins ??= []
+      } else if (entry.keyOrigins === undefined) {
+        // 0.2.1 chose the two halves independently. An address beside a key is no binding.
+        entry.keyOrigins = []
       } else if (
-        !entry.keyOrigins ||
         endpoints === undefined ||
-        isGivenFor(entry.keyOrigins, endpoints)
+        (entry.keyOrigins.length > 0 && isGivenFor(entry.keyOrigins, endpoints))
       ) {
         return false
+      }
+      // Keep the value in encrypted pending state. Never put it in an active slot, even
+      // briefly while the address is changing or the host is restarting.
+      if (
+        !removed &&
+        endpoints !== undefined &&
+        !this.isKeyHeld(local, 'secrets', item.itemId) &&
+        exportedItem(local.exported, 'secrets', item.itemId) === undefined
+      ) {
+        ;(batch.providerKeyHolds ??= []).push({ id: pair.id, waiting: true })
       }
       entry.pendingApply = 'deferred'
       entry.pendingApplyReason = OTHER_ADDRESSES
@@ -3807,9 +3946,9 @@ export class ConfigSyncManager {
       const entry = state.items[itemKey('secrets', pair.key.itemId)]
       const key = exportedItem(local.exported, 'secrets', pair.key.itemId)
       if (key === undefined || valueOf(pair.key) !== undefined) continue
-      if (!entry?.keyOrigins || entry.conflictHold || entry.pendingApply) continue
+      if (!entry || entry.conflictHold || entry.pendingApply) continue
       if (entry.record.checksum !== checksumOf(key)) continue
-      if (!isGivenFor(entry.keyOrigins, endpointsOf(pair))) continue
+      if (!authorizedHere(pair, key)) continue
       batch.upserts.push({ ...pair.key, value: structuredClone(key) })
     }
   }
@@ -3832,6 +3971,9 @@ export class ConfigSyncManager {
     )
     if (!payload) return null
     const { value, lamport, updatedAt, deviceId, baseChecksum } = payload
+    if (domain === 'optional' && omitLegacyHeaders(value)) {
+      ;(round.state.legacyProviderHeaders ??= {})[itemId] = true
+    }
     return {
       ...besideItem(payload),
       etag: fetched.etag,
@@ -3893,10 +4035,24 @@ export class ConfigSyncManager {
     applied: ReadonlySet<string>,
   ): void {
     const { state } = round
+    const stampFailed = (domain: CollectionDomain, itemId: string): boolean =>
+      after.folderIssues.some(
+        ({ name, reason }) =>
+          reason === 'write_failed' && folderScope(name) === scopeOfItem(domain, itemId),
+      )
     for (const { domain, itemId, value } of incoming.batch.upserts) {
       const key = itemKey(domain, itemId)
       const entry = state.items[key]
-      if (!entry || !applied.has(key) || after.gaps.has(domain, itemId)) continue
+      if (!entry || !applied.has(key)) continue
+      if (stampFailed(domain, itemId)) {
+        // An old backup still has the same stamp. Keep the write pending so a missing
+        // item comes back and a new local edit meets the cloud's version as a conflict.
+        this.holdCursor(round, entry.revision)
+        entry.pendingApply = 'failed'
+        entry.pendingLocalChecksum = checksumOf(exportedItem(before.exported, domain, itemId))
+        continue
+      }
+      if (after.gaps.has(domain, itemId)) continue
       if (!this.isItemEnabled(domain, itemId, value)) continue
       if (exportedItem(after.exported, domain, itemId) !== undefined) continue
       entry.pendingApply = 'deferred'
@@ -3906,8 +4062,13 @@ export class ConfigSyncManager {
     for (const { domain, itemId } of incoming.batch.deletes) {
       const key = itemKey(domain, itemId)
       const entry = state.items[key]
+      if (!entry?.record.deleted) continue
+      if (stampFailed(domain, itemId)) {
+        this.postpone(round, incoming, key, entry)
+        continue
+      }
       const left = checksumOf(exportedItem(after.exported, domain, itemId))
-      if (!entry?.record.deleted || left === null || after.gaps.has(domain, itemId)) continue
+      if (left === null || after.gaps.has(domain, itemId)) continue
       if (left !== checksumOf(exportedItem(before.exported, domain, itemId))) continue
       this.holdCursor(round, entry.revision)
       const previous = incoming.touched.get(key)
@@ -4017,6 +4178,7 @@ export class ConfigSyncManager {
 
   private markDeleted(round: SyncRound, entry: PersistedItemState): void {
     const { state } = round
+    if (entry.record.domain === 'secrets') delete state.localProviderKeys?.[entry.record.itemId]
     state.lamport += 1
     entry.record = createTombstoneRecord({
       domain: entry.record.domain,
@@ -4245,8 +4407,9 @@ export class ConfigSyncManager {
       const known = state.items[key]
       const isOther = known?.pendingUpload || known?.record.checksum !== checksumOf(value)
       const isSettled = known && !known.record.deleted && !known.pendingApply && !known.conflictHold
+      if (isSettled && !isOther) known.keyOrigins ??= []
       if (!includeUnknown && isSettled && isOther) {
-        // A change that did not upload while it was in use: the cloud's key counts again.
+        // Look again if a local change never uploaded. A different key may be waiting.
         if (known.etag !== null) {
           state.cursor = Math.min(state.cursor, Math.max(0, known.revision - 1))
         }
@@ -4261,9 +4424,42 @@ export class ConfigSyncManager {
     const existing = state.items[key]
     // What the app filled in is no change of its user's, so it neither uploads nor conflicts.
     const checksum =
-      existing && this.isFilledInOnly(local, itemId, value, existing.record.value)
+      existing &&
+      ((domain === 'themes' && isDeepStrictEqual(value, existing.record.value)) ||
+        this.isFilledInOnly(local, itemId, value, existing.record.value))
         ? existing.record.checksum
         : computeSyncChecksum(value)
+    if (
+      pair &&
+      checksum &&
+      keyOrigins?.length &&
+      local.providers.get(pair.provider.itemId)?.isKeyActive
+    ) {
+      const known = state.localProviderKeys?.[itemId]
+      const origins = known?.checksum === checksum ? known.origins : []
+      ;(state.localProviderKeys ??= {})[itemId] = {
+        checksum,
+        origins: [...new Set([...origins, ...keyOrigins])],
+      }
+    }
+    // Only the original writer can distinguish removing a row from never receiving it.
+    // A header-only removal does not change the sanitized checksum, so queue one clean PUT.
+    const legacy = domain === 'optional' && state.legacyProviderHeaders?.[itemId]
+    const provider = local.providers.get(itemId)
+    if (
+      legacy &&
+      legacy !== true &&
+      provider &&
+      existing &&
+      !existing.pendingApply &&
+      !existing.record.deleted
+    ) {
+      if (legacy.names.some((name) => provider.headerNames.has(name))) legacy.seen = true
+      else if (!provider.headersHeld && (legacy.seen || checksum !== existing.record.checksum)) {
+        delete state.legacyProviderHeaders?.[itemId]
+        existing.pendingUpload = true
+      }
+    }
     const activeRecord = (baseChecksum: string | null): CollectionItemRecord => {
       state.lamport += 1
       return createActiveRecord({
@@ -4334,14 +4530,9 @@ export class ConfigSyncManager {
       return
     }
     if (pair && keyOrigins && existing.keyOrigins === undefined) {
-      // Others do not know either where a key goes that a version before 0.2.2 uploaded. Such a
-      // version took keys along to others' addresses, so this says it only where both are its own.
+      // The writer ID of an old record is not proof of confirmation. Only a
+      // subsequent local change may publish a binding.
       existing.keyOrigins = keyOrigins
-      const address = state.items[itemKey(pair.provider.domain, pair.provider.itemId)]
-      const isOwn = [existing, address].every(
-        (entry) => entry?.record.deviceId === this.options.deviceId,
-      )
-      if (isOwn && keyOrigins.length > 0) existing.pendingUpload = true
     }
     const added = keyOrigins?.filter((origin) => !existing.keyOrigins?.includes(origin)) ?? []
     if (added.length > 0) {
@@ -4467,7 +4658,7 @@ export class ConfigSyncManager {
     reason: SyncIssueReason,
     title?: string,
   ): void {
-    const value = domain === 'secrets' ? undefined : this.state.items[itemKey(domain, itemId)]
+    const value = domain === 'secrets' ? undefined : round.state.items[itemKey(domain, itemId)]
     round.issues.set(itemKey(domain, itemId), {
       domain,
       itemId,
@@ -4485,7 +4676,15 @@ export class ConfigSyncManager {
     for (const scope of local.gapScopes) {
       const domain = FOLDER_SCOPES[scope]
       if (!domain || !this.enabledDomains.has(domain)) continue
-      round.issues.set(`scope\0${scope}`, { domain, itemId: '', title: '', reason: 'read_failed' })
+      const folder = local.folderIssues.find(({ name }) => folderScope(name) === scope)
+      // An absent host snapshot alone says nothing about a restored Bot folder.
+      if (scope === 'optional.botPersonas' && !folder) continue
+      round.issues.set(`scope\0${scope}`, {
+        domain,
+        itemId: scope === 'optional.botPersonas' ? 'bot-persona:' : (folder?.name ?? ''),
+        title: folder?.name ?? '',
+        reason: folder?.reason ?? 'read_failed',
+      })
     }
     for (const scope of local.unwrittenScopes) {
       const part = HOST_SCOPES[scope]
@@ -4606,8 +4805,28 @@ export class ConfigSyncManager {
         if (stopped) return stopped
       }
     }
+    // Address-only edits must still travel when key sync is off or the key is held.
+    const providersWithKeys = new Set<string>()
+    for (const { record } of uploads) {
+      if (record.domain !== 'secrets' || record.value === null) continue
+      const pair = providerPairOf(record.domain, record.itemId)
+      if (pair && !this.isKeyHeld(local, record.domain, record.itemId)) {
+        providersWithKeys.add(pair.provider.itemId)
+      }
+    }
     for (const entry of uploads) {
       const { domain, itemId } = entry.record
+      // A create is conditional on the cloud having no copy to replace.
+      if (domain === 'optional' && entry.etag === null) delete state.legacyProviderHeaders?.[itemId]
+      // 0.2.1 replaces the entire header map, even on a rename. Keep a genuine edit
+      // pending until a clean revision arrives rather than copy a secret or delete a row.
+      if (
+        domain === 'optional' &&
+        (state.legacyProviderHeaders?.[itemId] || omitLegacyHeaders(entry.record.value))
+      ) {
+        this.addIssue(round, domain, itemId, 'invalid')
+        continue
+      }
       if (domain === 'secrets' && entry.record.value === null) continue
       if (this.isKeyAhead(round, local, entry)) continue
       const { models, presetOrigins } = local.providers.get(itemId) ?? {}
@@ -4624,6 +4843,7 @@ export class ConfigSyncManager {
           updatedAt: entry.record.updatedAt,
           deviceId: this.options.deviceId,
           baseChecksum: entry.record.baseChecksum,
+          ...(domain === 'optional' && providersWithKeys.has(itemId) ? { keyFollows: true } : {}),
           ...(entry.keyOrigins ? { keyOrigins: entry.keyOrigins } : {}),
           ...(models ? { editedModels: [...models.edited] } : {}),
           ...(presetOrigins ? { presetOrigins } : {}),
@@ -4673,8 +4893,12 @@ export class ConfigSyncManager {
     if (!deleted && this.isKeyHeld(local, domain as CollectionDomain, itemId)) return true
     if (!this.isItemEnabled(provider.domain, provider.itemId)) return false
     const address = state.items[itemKey(provider.domain, provider.itemId)]
+    // Removing a key cannot send it to a different address. A rename waiting on an
+    // old header map must not prevent revocation.
+    const clearWhileWaiting =
+      deleted && !address?.record.deleted && state.legacyProviderHeaders?.[provider.itemId]
     return (
-      address?.pendingUpload === true ||
+      (address?.pendingUpload === true && !clearWhileWaiting) ||
       address?.conflictHold === true ||
       this.hasUnresolvedConflict(provider.domain, provider.itemId, state)
     )
@@ -4694,6 +4918,7 @@ export class ConfigSyncManager {
     const { state } = round
     const wireItemId = entry.remoteItemId ?? encodeSyncItemId(itemId)
     const finish = (revision: number): void => {
+      if (domain === 'optional') delete state.legacyProviderHeaders?.[itemId]
       entry.etag = null
       entry.revision = revision
       delete entry.remoteItemId

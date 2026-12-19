@@ -308,6 +308,8 @@ export interface HostSyncApplyRequest {
   workflowDeletes?: string[]
   pluginUpserts?: HostSyncPluginItem[]
   pluginDeletes?: string[]
+  /** Reconcile a restored bots folder without resetting running conversations. */
+  restoreBotPersonas?: boolean
   botUpserts?: HostSyncBotPersonaItem[]
   botDeletes?: string[]
   routineUpserts?: HostSyncRoutineItem[]
@@ -316,6 +318,8 @@ export interface HostSyncApplyRequest {
   providerDeletes?: string[]
   /** yuyu: Providers whose stored key was given for their present addresses. */
   providerKeysGiven?: string[]
+  /** Show a waiting key without sending its value to the host or the key store. */
+  providerKeyHolds?: Array<{ id: string; waiting: boolean }>
   memoryUpserts?: HostSyncMemoryEntry[]
   memoryDeletes?: Array<{
     layer: 'global' | 'project' | 'bot'
@@ -364,6 +368,8 @@ export interface HostSyncApplyOutcomes {
 
 /** agent-host 执行 5 域同步应用后的回执与非致命告警列表。 */
 export interface HostSyncApplyResult {
+  /** Absent on hosts that do not handle live folder recovery. */
+  botPersonasRestored?: boolean
   appliedCustomSkills: HostSyncAppliedCustomSkill[]
   warnings: string[]
   /** Optional per-item apply outcomes so deferred/failed entries are not mistaken for local deletions. */

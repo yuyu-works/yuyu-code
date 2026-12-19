@@ -262,7 +262,7 @@ describe('peer conflict notices', () => {
     expect((await restarted.getStatus()).cursor).toBeGreaterThan(0)
     gateway.requests.length = 0
     expect((await restarted.sync()).status).toBe('ok')
-    expect(recover).toHaveReturnedWith(true)
+    await expect(recover.mock.results[0]?.value).resolves.toBe(true)
     expect(list).toHaveBeenCalledWith({ since: 0, includeDeleted: true })
     await restarted.sync()
     await syncA.sync()
