@@ -46720,7 +46720,13 @@ export class SessionManager {
       : null
     await this.deps.projects.add(projectPath)
     const listed = found ?? this.listed.get(`${params.agentId}\n${params.acpSessionId}`)
-    const record = this.importedRecord(params.agentId, acpSessionId, projectPath, listed, last)
+    const record = this.importedRecord(
+      params.agentId,
+      acpSessionId,
+      projectPath,
+      listed,
+      last ?? null,
+    )
     this.records.set(record.id, record)
     this.indexRecordLinks(record)
     this.saveIndex(record.id)
