@@ -1,6 +1,6 @@
+import SwiftUI
 import YuyuHighlight
 import YuyuKit
-import SwiftUI
 
 // An agent's workflow card in its session, as the host keeps it: in the thread what it plans,
 // what it needs and Start's progress, answered in the dock at the bottom; once answered, one line.
@@ -128,10 +128,19 @@ struct SuggestionCard: View {
         }
       case .notSaved:
         answered(icon: .flow, Text("Did not save “\(SuggestionText.name(card))”"))
+      case .revoked(let by, _, _):
+        let name = SuggestionText.name(card)
+        answered(icon: .flow, by == "agent" ? Text("Revoked by agent · \(name)") : Text("Revoked · \(name)"))
+      case .superseded:
+        answered(icon: .flow, Text("Superseded · Newer plan · \(SuggestionText.name(card))"))
       case .waiting, .starting, .failed:
-        if card.purpose != .unknown { pending }
+        if card.purpose == .unknown {
+          WorkLine(steps: [.tool(tool)], model: model)
+        } else {
+          pending
+        }
       case .unknown:
-        EmptyView()
+        WorkLine(steps: [.tool(tool)], model: model)
       }
     }
     .sheet(isPresented: $details) {
