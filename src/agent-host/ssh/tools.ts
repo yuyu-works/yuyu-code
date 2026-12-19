@@ -119,8 +119,8 @@ export const SSH_TOOLS: Tool[] = [
       'Requests a time-limited session access lease for one or more managed SSH servers (by alias ' +
       'or "group:<name>"). Unattended sessions cannot request access. Full access grants ' +
       'access directly. A Bot requests one server at a time and direct grants last only for ' +
-      'this session. In other modes the user decides in a card. If the call returns "pending" ' +
-      'after about 20 seconds, repeat it with the same arguments to keep waiting on that card ' +
+      'this session. In other modes the user decides in a card. If the call returns status ' +
+      '"pending" after ~20s, repeat it with the same arguments to keep waiting on that card ' +
       'or end the turn and wait for Kettu to report the outcome.',
     inputSchema: {
       type: 'object',
