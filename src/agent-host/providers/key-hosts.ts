@@ -65,17 +65,25 @@ export interface HeldCredentials {
 
 type PresetAddresses = Pick<ProviderPreset, 'endpoints' | 'routes'>
 
-/** Whether a key may go to the addresses. All of one vendor's, as its preset lists them, are one. */
+/** The origins of every address a preset lists for its vendor. */
+export function presetOriginsOf({ endpoints, routes }: PresetAddresses): string[] {
+  const lists = [endpoints, ...(routes ?? []).map((route) => route.endpoints)]
+  return [...new Set(lists.flatMap(keyOriginsOf))]
+}
+
+/**
+ * Whether a key may go to the addresses. All of one vendor's, as its preset lists them, are one;
+ * `known` are those of the preset on another computer, which may be a newer one.
+ */
 export function mayGoTo(
   origins: readonly string[],
   endpoints: ProviderEndpoints,
   preset: PresetAddresses | null,
+  known: readonly string[] = [],
 ): boolean {
   if (isGivenFor(origins, endpoints)) return true
   if (!preset || origins.length === 0) return false
-  const vendor = [preset.endpoints, ...(preset.routes ?? []).map((route) => route.endpoints)]
-    .map(keyOriginsOf)
-    .flat()
+  const vendor = [...presetOriginsOf(preset), ...known]
   return origins.every((origin) => vendor.includes(origin)) && isGivenFor(vendor, endpoints)
 }
 
@@ -91,16 +99,17 @@ export function holdCredentials(
   },
   endpoints: ProviderEndpoints,
   preset: PresetAddresses | null,
+  known?: readonly string[],
 ): { headers: Record<string, string>; held: HeldCredentials | undefined } {
   const origins = keyOriginsOf(own.endpoints)
   const keyOrigins = own.held?.keyOrigins ?? origins
   const sets = [{ values: own.headers, origins }, own.held?.headers].filter(
     (set) => set !== undefined && Object.keys(set.values).length > 0,
   )
-  const used = sets.find((set) => mayGoTo(set!.origins, endpoints, preset))
+  const used = sets.find((set) => mayGoTo(set!.origins, endpoints, preset, known))
   const headers = sets.find((set) => set !== used)
   const held: HeldCredentials = {
-    ...(mayGoTo(keyOrigins, endpoints, preset) ? {} : { keyOrigins }),
+    ...(mayGoTo(keyOrigins, endpoints, preset, known) ? {} : { keyOrigins }),
     ...(headers ? { headers } : {}),
   }
   return {

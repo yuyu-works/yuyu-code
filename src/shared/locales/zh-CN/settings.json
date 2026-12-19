@@ -4866,6 +4866,7 @@
       "localInline": "本机",
       "statusConnected": "已连接",
       "statusAuthError": "key 异常",
+      "statusKeyHeld": "需填写 key",
       "statusLocalDown": "未运行",
       "statusUnreachable": "不可达",
       "statusError": "异常",
@@ -4911,6 +4912,8 @@
       "noResults": "没有找到匹配的 API 或模型，可以在下方填自定义地址。"
     },
     "errors": {
+      "keyHeldTitle": "需要重新填写 key",
+      "keyHeldDetail": "它的地址在另一台电脑上改过，或从备份恢复过。原来的 key 不会发到新地址，请在这里重新填一次。",
       "authInvalidTitle": "API key 异常",
       "authInvalidDetail": "返回 401 Unauthorized。可能复制时少了几位，或这个 key 已在{{console}}删除。",
       "authForbiddenTitle": "API key 无权限",
