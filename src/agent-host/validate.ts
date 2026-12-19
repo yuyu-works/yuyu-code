@@ -4343,6 +4343,13 @@ export function createValidators(platform: Platform): Validators {
         ...(o.fork === true ? { fork: true } : {}),
       }
     },
+    'sessions.importLocal': (params) => {
+      const o = fields(params)
+      const { action } = o
+      if (action !== 'scan' && action !== 'import' && action !== 'cancel')
+        throw invalidParams('Invalid import action')
+      return { id: string(o, 'id', 64), action }
+    },
     'sessions.open': session,
     'sessions.snapshot': (params) => {
       const o = fields(params)

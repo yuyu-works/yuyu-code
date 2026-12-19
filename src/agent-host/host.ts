@@ -1404,6 +1404,7 @@ export class AgentHost {
   })
   private lastProcesses = '[]'
   private sentFolders: string | null = null
+  private foldersPending = false
   private activityTimer: NodeJS.Timeout | null = null
   private lastActivityJson = ''
   private liveActivityEnabled: boolean
@@ -3776,7 +3777,14 @@ export class AgentHost {
             return
           }
           this.hub.broadcast(event)
-          if (summary.scratch || summary.worktree) this.sendFolders()
+          // A batch of scratch imports only needs one full folder snapshot.
+          if ((summary.scratch || summary.worktree) && !this.foldersPending) {
+            this.foldersPending = true
+            queueMicrotask(() => {
+              this.foldersPending = false
+              this.sendFolders()
+            })
+          }
           this.scheduleActivity()
           void this.bots.onLocalSessionUpdate({
             sessionId: summary.id,
@@ -10304,6 +10312,12 @@ export class AgentHost {
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
       'sessions.import': (params) => sessions.importSession(params),
+      'sessions.importLocal': (params, { device, portId }) => {
+        if (device) throw new HostError('forbidden', t('hostError.fileAccessHere'))
+        return sessions.importLocal(params, portId, (done) =>
+          this.hub.send([portId], { type: 'sessions.importProgress', id: params.id, done }),
+        )
+      },
       'sessions.open': async ({ sessionId }, { device }) => {
         const wantsDigest = !device || device.toolDigests
         return digestsFor(device, await sessions.open(sessionId, imagesFor(device), wantsDigest))
