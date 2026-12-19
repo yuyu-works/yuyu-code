@@ -262,6 +262,39 @@ describe('Avatars redirect security and relative URL fetching', () => {
 })
 
 describe('Avatars size limits and failure backoff caching', () => {
+  it('deduplicates slow reads within one account without sharing pictures across accounts', async () => {
+    const fetcher = vi.fn(async () => pngResponse())
+    const avatars = new Avatars(fetcher, (url) => accountAvatarRequestUrl(url, ACCOUNT_BASE))
+    const first = avatars.load(GOOGLE_AVATAR, { accountId: 'a' })
+    expect(avatars.load(GOOGLE_AVATAR, { accountId: 'a' })).toBe(first)
+    await first
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }))
+    expect(await avatars.load(GOOGLE_AVATAR, { accountId: 'b' })).toBeNull()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(await avatars.load(GOOGLE_AVATAR, { accountId: 'a' })).toEqual(await first)
+  })
+
+  it('keeps a cached Gravatar through a failed refresh and replaces it after recovery', async () => {
+    let now = 0
+    const fetcher = vi.fn(async () => pngResponse())
+    const avatars = new Avatars(fetcher, avatarRequestUrl, () => now)
+    const url = `https://www.gravatar.com/avatar/${FILE_HEX_1}`
+    const first = await avatars.load(url)
+    now += 60 * 60_000
+    fetcher.mockRejectedValueOnce(new Error('offline'))
+    expect(await avatars.load(url)).toBe(first)
+    expect(await avatars.load(url)).toBe(first)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    now += AVATAR_FAILURE_TTL_MS
+    fetcher.mockResolvedValueOnce(pngResponse(new Uint8Array([1])))
+    expect(await avatars.load(url)).toBe('data:image/png;base64,AQ==')
+    now += 60 * 60_000
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }))
+    expect(await avatars.load(url)).toBeNull()
+    expect(await avatars.load(url)).toBeNull()
+    expect(fetcher).toHaveBeenCalledTimes(4)
+  })
+
   it('allows avatars up to 512KB (including >100KB) and rejects payloads over 512KB or empty bodies', async () => {
     expect(MAX_AVATAR_BYTES).toBe(512 * 1024)
 
