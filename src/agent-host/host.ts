@@ -449,6 +449,8 @@ import { byHarness } from './model-requests/reader'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { IdleRelease } from './idle-release'
 import { LoadMonitor } from './load/monitor'
+import { ShortageMonitor } from './shortage/monitor' // yuyu: ours
+import { ShortageProcesses } from './shortage/processes' // yuyu: ours
 import { SystemReader } from './load/system'
 import { PortHub, type Handlers, type RequestContext } from './rpc'
 import { Attachments, toArrayBuffer } from './attachments'
@@ -867,6 +869,7 @@ export class AgentHost {
   private readonly idleRelease: IdleRelease
   /** The computer's load, read only while a client watches it. */
   private readonly load: LoadMonitor
+  private readonly shortage: ShortageMonitor // yuyu: says when memory or disk space runs short
   private readonly system: SystemReader
   /** Whether the computer runs on battery, as main says on Windows; null until it has. */
   private onBattery: boolean | null = null
@@ -3042,6 +3045,7 @@ export class AgentHost {
       send: (portIds, event) => this.hub.send(portIds, event),
       log: (level, message) => this.diagnostics.log(level, message),
     })
+    this.shortage = this.createShortage(options.processControl ?? processControl(platform)) // yuyu: ours
     this.protocolBridge = new ProtocolBridgeSupervisor({
       resolveHelper: () =>
         this.installProtocolBridge().catch((error: unknown) => {
@@ -5330,8 +5334,47 @@ export class AgentHost {
     this.onBattery = onBattery
   }
 
+  // yuyu: the notice that memory or disk space runs short
+  private createShortage(control: ProcessControl): ShortageMonitor {
+    const { platform } = this.options
+    const log = (level: 'info' | 'warn', message: string): void =>
+      this.diagnostics.log(level, message)
+    const processes = new ShortageProcesses({
+      platform,
+      control,
+      appName: PRODUCT_NAME,
+      agents: () => this.agents.servingProcesses(),
+      sessionOf: ({ agentId, served }) => {
+        const [first, ...others] = served ? this.sessions.servedBy(agentId, served) : []
+        return first ? { ...first, others: others.length } : null
+      },
+      stopAgent: async ({ agentId, served }) => {
+        if (!served) return
+        // Closing stores each session and ends its agent; the next message starts it again.
+        const sessions = this.sessions.servedBy(agentId, served)
+        await Promise.all(sessions.map(({ id }) => this.sessions.close(id)))
+        if (served.sessions === 'all') await this.agents.stop(agentId)
+      },
+      log,
+    })
+    return new ShortageMonitor({
+      read: async () => {
+        const { reading, ...figures } = await this.system.figures()
+        if (reading) this.idleRelease.heard(reading)
+        return figures
+      },
+      list: (short) => processes.list(short),
+      stop: (id, confirmed) => processes.stop(id, confirmed),
+      // A listing starts PowerShell on Windows, which takes far longer than `ps`.
+      listMs: platform === 'win32' ? 60_000 : 20_000,
+      send: (portIds, event) => this.hub.send(portIds, event),
+      log,
+    })
+  }
+
   private portClosed(portId: string): void {
     this.load.portClosed(portId)
+    this.shortage.portClosed(portId) // yuyu: ours
     this.mcpDrafts.delete(portId)
     this.runtimeRequests.portClosed(portId)
     this.consents.portClosed(portId)
@@ -9386,6 +9429,7 @@ export class AgentHost {
       this.plugins.stop()
       this.pluginHost.stop()
       this.load.stop()
+      this.shortage.stop() // yuyu: ours
       this.usage.stop()
       this.artifacts.stop()
       this.execRunner.killAll()
@@ -10292,6 +10336,10 @@ export class AgentHost {
       'sessions.idleRelease': () => this.idleRelease.readState(),
       'host.load.watch': (_, { portId }) => this.load.watch(portId),
       'host.load.unwatch': (_, { portId }) => this.load.unwatch(portId),
+      // yuyu: the notice that memory or disk space runs short, and stopping what uses it
+      'host.shortage.watch': ({ list }, { portId }) => this.shortage.watch(portId, list),
+      'host.shortage.unwatch': (_, { portId }) => this.shortage.unwatch(portId),
+      'host.shortage.stop': ({ id, confirmed }) => this.shortage.stopProcess(id, confirmed),
       'sessions.stopTask': ({ sessionId, taskId }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.stopTask(sessionId, taskId)

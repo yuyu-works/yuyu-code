@@ -269,6 +269,21 @@ export class IdleRelease {
     this.timer = null
   }
 
+  /** A reading, its own or one taken for the shortage notice, so both tell of the same state. */
+  heard(next: MemoryReading): void {
+    const before = this.memory.state
+    this.memory = next
+    if (next.state === before || !this.timer) return
+    const detail =
+      next.available === null
+        ? ''
+        : ` (${Math.round(next.available)}% available${
+            next.pressure !== undefined ? `, pressure ${next.pressure}` : ''
+          })`
+    this.deps.log('info', `Memory is ${next.state}${detail}, was ${before}`)
+    this.deps.changed()
+  }
+
   private readNow(): Promise<void> {
     if (this.inflight) return this.inflight
     const gen = this.generation
@@ -286,17 +301,7 @@ export class IdleRelease {
       }
       // Stopped meanwhile.
       if (!this.started || gen !== this.generation) return
-      const before = this.memory.state
-      this.memory = next
-      if (next.state === before || !this.timer) return
-      const detail =
-        next.available === null
-          ? ''
-          : ` (${Math.round(next.available)}% available${
-              next.pressure !== undefined ? `, pressure ${next.pressure}` : ''
-            })`
-      this.deps.log('info', `Memory is ${next.state}${detail}, was ${before}`)
-      this.deps.changed()
+      this.heard(next)
     })().finally(() => {
       if (this.inflight === run) this.inflight = null
     })

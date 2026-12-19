@@ -18,6 +18,12 @@ import path from 'node:path'
 import type { HostBattery, HostBatteryPowerState, HostLoad, HostPowerLoad } from '@shared/host-load'
 import type { MemoryState } from '@shared/idle-release'
 import type { Platform } from '@shared/platform'
+import {
+  diskLimit,
+  diskRoom,
+  type DiskFigures,
+  type MemoryFigures,
+} from '@shared/yuyu/host-shortage'
 import { readMemory, type MemoryReading } from '../idle-release'
 import {
   parseWindowsNetworkSnapshot,
@@ -970,6 +976,29 @@ export interface SystemReaderDeps {
   log(level: 'warn', message: string): void
 }
 
+/** The free memory and disk space. */
+export interface SystemFigures {
+  memory: MemoryFigures
+  /** Of the volumes with a project or the app's data, the one shortest of room. */
+  disk: DiskFigures | null
+  /** The system's own reading of its memory, which idle release follows; null in a container. */
+  reading: MemoryReading | null
+}
+
+/** `vm_stat`: the memory that is neither in use by apps, wired nor compressed, in bytes. */
+export function parseVmStat(text: string, total: number): number | null {
+  const page = Number(/page size of (\d+) bytes/.exec(text)?.[1])
+  const pages = (name: string): number =>
+    Number(new RegExp(`^${name}:\\s+(\\d+)`, 'm').exec(text)?.[1] ?? NaN)
+  const used =
+    pages('Anonymous pages') -
+    pages('Pages purgeable') +
+    pages('Pages wired down') +
+    pages('Pages occupied by compressor')
+  const unused = total - used * page
+  return Number.isFinite(unused) ? Math.min(total, Math.max(0, unused)) : null
+}
+
 /** The counters a load is measured between: the CPU's, the disks', the network's and RAPL's. */
 export interface LoadSample {
   cpu: CpuSample
@@ -1066,6 +1095,42 @@ export class SystemReader {
       ...(power ? { power } : {}),
       ...(limits ? { container: true as const } : {}),
     }
+  }
+
+  /**
+   * The free memory and disk space alone, for the shortage notice: no counters, and on macOS the
+   * purgeable space, which takes a script to read, only when the disk is short without it.
+   */
+  async figures(): Promise<SystemFigures> {
+    const limits = await this.limits()
+    const [memory, found] = await Promise.all([this.memory(limits), this.volumes()])
+    const volumes = found.filter((volume) => volume.total > 0)
+    const { reading } = memory
+    let available = memory.total - memory.used
+    if (reading?.pressure !== undefined) {
+      available = (await this.macUnused().catch(() => null)) ?? available
+    }
+    if (this.deps.platform === 'darwin') {
+      const low = volumes.filter((volume) => diskRoom(volume) !== 'room')
+      if (low.length > 0) await this.addPurgeable(low)
+    }
+    // The shortest of room, which on disks of different sizes is not the one with the least free.
+    const [disk] = volumes.sort((a, b) => a.free / diskLimit(a.total) - b.free / diskLimit(b.total))
+    return {
+      memory: {
+        state: memory.state,
+        ...(reading?.pressure !== undefined ? { pressure: reading.pressure } : {}),
+        available,
+        total: memory.total,
+      },
+      disk: disk ? { name: disk.name, free: disk.free, total: disk.total } : null,
+      reading,
+    }
+  }
+
+  /** What Activity Monitor leaves out of Memory Used: free memory and the cached files. */
+  private async macUnused(): Promise<number | null> {
+    return parseVmStat(await this.exec('/usr/bin/vm_stat', []), os.totalmem())
   }
 
   private limits(): Promise<ContainerLimits | null> {
@@ -1252,12 +1317,12 @@ export class SystemReader {
 
   private async memory(
     limits: ContainerLimits | null,
-  ): Promise<{ state: MemoryState; used: number; total: number }> {
+  ): Promise<{ state: MemoryState; used: number; total: number; reading: MemoryReading | null }> {
     if (limits?.memory) {
       const read = await readCgroupMemory()
       if (read) {
         const available = ((read.total - read.used) / read.total) * 100
-        return { state: stateByShare(available), ...read }
+        return { state: stateByShare(available), ...read, reading: null }
       }
     }
     const total = os.totalmem()
@@ -1273,11 +1338,18 @@ export class SystemReader {
       reading.available === null
         ? total - os.freemem()
         : Math.round(total * (1 - reading.available / 100))
-    return { state: reading.state, used: Math.max(0, used), total }
+    return { state: reading.state, used: Math.max(0, used), total, reading }
   }
 
   /** Of the volumes with a project or Kettu's data, the one with the least free space. */
   private async disk(): Promise<Volume | null> {
+    const volumes = await this.volumes()
+    if (this.deps.platform === 'darwin' && volumes.length > 0) await this.addPurgeable(volumes)
+    return volumes.sort((a, b) => a.free - b.free)[0] ?? null
+  }
+
+  /** The volumes with a project or Kettu's data, with the free space `statfs` tells. */
+  private async volumes(): Promise<Volume[]> {
     const seen = new Map<number, Volume>()
     const folders = [...new Set(this.deps.folders())]
     await Promise.all(
@@ -1294,9 +1366,7 @@ export class SystemReader {
         })
       }),
     )
-    const volumes = [...seen.values()]
-    if (this.deps.platform === 'darwin' && volumes.length > 0) await this.addPurgeable(volumes)
-    return volumes.sort((a, b) => a.free - b.free)[0] ?? null
+    return [...seen.values()]
   }
 
   private async addPurgeable(volumes: Volume[]): Promise<void> {
