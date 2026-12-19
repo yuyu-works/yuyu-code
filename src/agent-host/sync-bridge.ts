@@ -51,7 +51,10 @@ export interface AgentHostSyncBridgeDeps {
   bots: Pick<BotManager, 'exportPersonasForSync' | 'syncUpsertPersona' | 'syncDeletePersona'> &
     Partial<Pick<BotManager, 'hasSyncableBot'>>
   routines: Pick<RoutinesManager, 'listRawForSync' | 'syncUpsertTemplate' | 'syncDeleteTemplate'>
-  providers: Pick<ProviderLibrary, 'listForSync' | 'syncUpsertStructure' | 'syncRemoveStructure'>
+  providers: Pick<
+    ProviderLibrary,
+    'listForSync' | 'syncUpsertStructure' | 'syncRemoveStructure' | 'syncKeyGiven'
+  >
   /** 可选：工作流库（提供插件工作流过滤列表，并在同步写入/删除工作流后刷新广播）。 */
   workflows?: Pick<WorkflowLibrary, 'pluginWorkflowIds' | 'syncRefresh'>
   /** Optional memory service: builtin layers sync under `memory`; routing config syncs under `settings`. */
@@ -549,6 +552,11 @@ export class AgentHostSyncBridge {
         }
       }
       outcomes.providerUpserts = providerOutcomes
+    }
+
+    // yuyu: a failure fails the whole request, so the key is given again in a later round.
+    for (const providerId of request.providerKeysGiven ?? []) {
+      await this.deps.providers.syncKeyGiven(providerId)
     }
 
     for (const providerId of request.providerDeletes ?? []) {

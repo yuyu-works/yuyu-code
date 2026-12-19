@@ -896,6 +896,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
     let hasMarketSecretsChange = false
     const marketSecretUpsertIds: string[] = []
+    const providerKeyUpserts: Array<{ itemId: string; id: string; key: string }> = []
     const sshSecretsUpserts: Array<{
       itemId: string
       id: string
@@ -1217,10 +1218,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         const isMarketSecret = !['ssh_secret', 'own_relay_key', 'cloudflare_token'].includes(
           sec.kind,
         )
-        if (isMarketSecret) marketSecretUpsertIds.push(upsert.itemId)
+        if (isMarketSecret && sec.kind !== 'provider_key') {
+          marketSecretUpsertIds.push(upsert.itemId)
+        }
         if (sec.kind === 'provider_key') {
-          marketSecretsPatch.providerKeys[sec.providerId] = sec.apiKey
-          hasMarketSecretsChange = true
+          providerKeyUpserts.push({ itemId: upsert.itemId, id: sec.providerId, key: sec.apiKey })
         } else if (sec.kind === 'mcp_values') {
           marketSecretsPatch.mcpValues[sec.serverId] = { ...sec.values }
           hasMarketSecretsChange = true
@@ -2236,6 +2238,39 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           mapOutcomes('memory', memoryUpsertIds, stage2.outcomes?.memoryUpserts)
           mapOutcomes('tasks-board', projectMetaUpsertIds, stage2.outcomes?.projectMetaUpserts)
         }
+      }
+    }
+
+    // yuyu: a key is taken only with the addresses it came with, so it never goes to old ones.
+    const unwritten = new Set(
+      upsertOutcomes.filter(({ status }) => status !== 'applied').map(({ itemId }) => itemId),
+    )
+    const providerKeys = providerKeyUpserts.filter(({ itemId, id }) => {
+      const isWritten = !unwritten.has(`model-provider:${id}`)
+      if (!isWritten) failSecrets([itemId])
+      return isWritten
+    })
+    if (providerKeys.length > 0 && this.deps.marketKeys) {
+      const { marketKeys, agentHost } = this.deps
+      try {
+        await marketKeys.applySyncSecrets({
+          providerKeys: Object.fromEntries(providerKeys.map(({ id, key }) => [id, key])),
+        })
+        // Only a key that is really stored was given, not the one it did not replace.
+        const stored = marketKeys.contentsForHost().providerKeys ?? {}
+        const given = providerKeys.filter(({ id, key }) => stored[id] === key)
+        failSecrets(providerKeys.filter((item) => !given.includes(item)).map((item) => item.itemId))
+        const providerKeysGiven = given.map(({ id }) => id)
+        if (
+          agentHost &&
+          given.length > 0 &&
+          !(await agentHost.applyChanges({ providerKeysGiven }))
+        ) {
+          throw new Error('agent_host_unavailable')
+        }
+      } catch (error: unknown) {
+        this.deps.log?.warn(`Failed to apply synced provider keys: ${syncErrorKind(error)}`)
+        failSecrets(providerKeys.map(({ itemId }) => itemId))
       }
     }
 

@@ -2811,6 +2811,7 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
           listForSync: async () => [],
           syncUpsertStructure: async () => ({ status: 'updated' }),
           syncRemoveStructure: async () => false,
+          syncKeyGiven: async () => {},
         },
         listProjects: () => projects,
         listProjectGroups: () => [{ id: 'g-tools', name: 'Tools', order: 0 }],
