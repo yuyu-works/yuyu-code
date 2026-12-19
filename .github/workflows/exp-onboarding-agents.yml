@@ -1,0 +1,52 @@
+name: Experiment, onboarding agents on Windows
+
+# Throwaway: shows what the last onboarding step does on Windows when a tool on PATH misbehaves.
+on:
+  push:
+    branches: ['exp/onboarding-agents-windows']
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: exp-onboarding-agents
+  cancel-in-progress: true
+
+jobs:
+  try:
+    name: ${{ matrix.version }} ${{ matrix.scenario }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [plain, node-cmd, node-broken, helper, dead-share]
+        version: ['0.2.1']
+        include:
+          - { scenario: node-cmd, version: '0.2.0' }
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/yuyu
+      - name: Install the release
+        run: |
+          gh release download "v${{ matrix.version }}" -R "$GITHUB_REPOSITORY" -D app -p 'Yuyu-Code-*-x64-setup.exe'
+          installer="$(cygpath -w "$(ls app/*.exe)")"
+          powershell -NoProfile -Command "Start-Process -Wait -FilePath '$installer' -ArgumentList '/S','/D=C:\yuyu'"
+          ls /c/yuyu | head
+      - name: Walk through the onboarding
+        run: node tools/yuyu/onboarding-agents-check.mjs --app 'C:\yuyu\Yuyu Code.exe' --scenario ${{ matrix.scenario }} --out result
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ matrix.version }}-${{ matrix.scenario }}
+          path: result/
+          retention-days: 3
+          if-no-files-found: ignore
