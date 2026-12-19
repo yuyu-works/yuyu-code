@@ -79,6 +79,36 @@ afterEach(async () => {
 })
 
 describe('旧版按智能体 API Key 平滑迁移', () => {
+  it('uses the fallback provider name when a legacy URL cannot be parsed', async () => {
+    const home = await makeTempDir()
+    const { port, imported } = makeFakePort()
+    await writeFile(
+      path.join(home, 'settings.json'),
+      JSON.stringify({
+        env: {
+          ANTHROPIC_API_KEY: 'fake-api-key',
+          ANTHROPIC_BASE_URL: 'https://relay.example:invalid?key=fake-query-key',
+        },
+      }),
+    )
+    await migrateLegacyAgentApiKeys({
+      agents: [
+        {
+          agentId: 'claude-code',
+          harnessId: 'claude-code',
+          hasLegacyApiKey: true,
+          configDir: home,
+          env: {},
+        },
+      ],
+      existingConfigs: {},
+      port,
+      platform: 'darwin',
+      home,
+    })
+    expect(imported[0].name).toBe('Anthropic API')
+  })
+
   it('Claude Code 迁移准确保留 authKind（bearer vs x-api-key）与自定义请求头，且只读原文件', async () => {
     const root = await makeTempDir()
     const dirA = path.join(root, 'claude-bearer')

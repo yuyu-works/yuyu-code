@@ -13,9 +13,9 @@ import {
   type ProviderBalanceSpec,
   type ProviderEndpoints,
 } from '@shared/providers'
-import { createRedactor } from '@shared/log/redact'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
+import { providerErrorRedactor } from './headers'
 
 const BALANCE_TIMEOUT_MS = 10_000
 const AUTO_DETECT_TIMEOUT_MS = 5_000
@@ -786,7 +786,7 @@ async function readProviderBalanceWithTimeout(
   }
 
   const headers = buildBalanceHeaders(provider.headers, authKind, apiKey)
-  const redact = createRedactor({ secrets: () => (apiKey ? [apiKey] : []) })
+  const redact = providerErrorRedactor(apiKey, provider)
   const endpoints = provider.endpoints ?? {}
 
   if (spec.reader === 'new-api') {

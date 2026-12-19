@@ -18,6 +18,7 @@ import {
   buildOpenCodeProviderEntry,
   buildSessionProviderLaunch,
   clearTerminalProviderConfig,
+  discoverConfigProviders,
   inspectClaudeNativeEndpoint,
   mergeOpenCodeConfigContent,
   PI_PROVIDERS_ENV,
@@ -364,6 +365,27 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     )
   })
 
+  it('keeps malformed provider URLs out of discovery results and labels', async () => {
+    const home = await makeTempDir()
+    await mkdir(path.join(home, '.claude'))
+    const baseUrl = 'https://alice:fake-pass@relay.example:bad-port?key=fake-key'
+    await writeFile(
+      path.join(home, '.claude', 'settings.json'),
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: baseUrl } }),
+    )
+    const results = await discoverConfigProviders({
+      agentId: 'claude-code',
+      harnessId: 'claude-code',
+      env: {},
+      platform: 'darwin',
+      home,
+      presets: [],
+      existingProviders: [],
+    })
+    expect(results).toHaveLength(1)
+    expect(JSON.stringify(results)).not.toMatch(/alice|fake-pass|fake-key/)
+  })
+
   it('只读发现完整保留本机 Magpie 短令牌与 authKind，绝不清空或修改原文件', async () => {
     const root = await makeTempDir()
     const claudeDir = path.join(root, '.claude')
@@ -394,12 +416,12 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     })
     expect(found).toHaveLength(1)
     expect(found[0].key).toBe('local-claude-code')
+    expect(found[0].headers).toEqual({ 'X-Magpie-Profile': 'work' })
     expect(found[0].discovered).toMatchObject({
       isLocal: true,
       authKind: 'bearer',
       keyFound: true,
       keyLast4: 'code',
-      headers: { 'X-Magpie-Profile': 'work' },
       model: 'claude-sonnet-4-5',
     })
     // 确认只读发现绝不改写原文件。

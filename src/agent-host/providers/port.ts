@@ -30,9 +30,8 @@ export interface ImportProviderPayload {
 export type ProviderPresetHint = Pick<ProviderPreset, 'id' | 'name' | 'endpoints' | 'routes'>
 
 export interface ProviderLibraryPort {
-  /** 列出所有已配置服务商的脱敏视图（不含明文密钥）。 */
+  /** Host-only views include credentials in custom headers. */
   listProviders(): Promise<ModelProvider[]>
-  /** 按 ID 获取单个服务商的脱敏视图，不存在时返回 null。 */
   getProvider(providerId: string): Promise<ModelProvider | null>
   /** Optional synchronous provider lookup for hot paths such as initial session provider routing. */
   getProviderSync?(providerId: string): ModelProvider | null
@@ -78,13 +77,13 @@ export function createHostProviderLibraryPort(
 ): ProviderLibraryPort {
   return {
     async listProviders() {
-      return library.list()
+      return library.listForHost()
     },
     async getProvider(providerId) {
-      return library.get(providerId)
+      return library.getForHost(providerId)
     },
     getProviderSync(providerId) {
-      return library.get(providerId)
+      return library.getForHost(providerId)
     },
     async listPresets() {
       const state = await library.presets()

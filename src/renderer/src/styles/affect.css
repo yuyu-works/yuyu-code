@@ -9389,8 +9389,11 @@ li[data-row-exit='dust'] > * {
   display: grid;
   gap: var(--space-2);
 }
+/* The tile and its extra are grid items, which keep their content's width: a long path in the
+   extra would push the tile past the dialog. */
 .kettu-sd .kettu-sd__choice {
   display: grid;
+  min-width: 0;
   gap: calc(10px * var(--spacing-scale));
   padding: 11px 12px;
   border-radius: var(--radius-card);
@@ -9415,6 +9418,7 @@ li[data-row-exit='dust'] > * {
   cursor: pointer;
 }
 .kettu-sd .kettu-sd__choice-extra {
+  min-width: 0;
   padding-left: 26px;
 }
 .kettu-sd .kettu-sd__stack {

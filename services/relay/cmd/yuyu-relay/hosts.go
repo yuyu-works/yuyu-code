@@ -116,6 +116,7 @@ func (a webhookAuthAdapter) Authenticate(ctx context.Context, credential string)
 		}
 		return webhooks.Identity{
 			Owner:    g.Account,
+			Family:   g.Family,
 			Deadline: g.Deadline(),
 		}, nil
 	}
@@ -134,7 +135,7 @@ func (a webhookAuthAdapter) Authenticate(ctx context.Context, credential string)
 
 func (a webhookAuthAdapter) IsStale(id webhooks.Identity) bool {
 	if a.tokens != nil {
-		return !id.Deadline.IsZero() && !id.Deadline.After(time.Now())
+		return a.tokens.Revoked(id.Family) || (!id.Deadline.IsZero() && !id.Deadline.After(time.Now()))
 	}
 	if a.access == nil {
 		return true

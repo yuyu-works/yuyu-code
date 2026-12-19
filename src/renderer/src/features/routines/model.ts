@@ -262,6 +262,33 @@ export function runStatus(run: RoutineRun): string {
     case 'skipped':
       if (run.reason === 'plan_limit') return i18n.t('routines:run.skippedLimit')
       if (run.reason === 'overlap') return i18n.t('routines:run.skippedOverlap')
+      // The host stores the specific Bot limit or availability issue only in the message.
+      if (run.reason === 'bot_limit') {
+        const message = run.error?.message ?? ''
+        const daily = /^Bot "(.*)" reached its daily dispatch limit \((\d+)\)\.$/.exec(message)
+        if (daily) return i18n.t('routines:run.botDailyLimit', { bot: daily[1], limit: daily[2] })
+        const concurrent = /^Bot "(.*)" reached its concurrent session limit \((\d+)\)\.$/.exec(
+          message,
+        )
+        if (concurrent)
+          return i18n.t('routines:run.botConcurrentLimit', {
+            bot: concurrent[1],
+            limit: concurrent[2],
+          })
+        const host = /^Host reached its Bot concurrent session limit \((\d+)\)\.$/.exec(message)
+        if (host) return i18n.t('routines:run.hostBotLimit', { limit: host[1] })
+        return i18n.t('routines:run.botLimit')
+      }
+      if (run.reason === 'bot_unavailable') {
+        const message = run.error?.message ?? ''
+        const paused = /^Assigned Bot "(.*)" is paused\.$/.exec(message)
+        if (paused) return i18n.t('routines:run.botPaused', { bot: paused[1] })
+        if (/^Assigned Bot \(.*\) no longer exists\.$/.test(message))
+          return i18n.t('routines:run.botMissing')
+        const grant = /^Bot "(.*)" has no grant for (.*)\.$/.exec(message)
+        if (grant) return i18n.t('routines:run.botNoGrant', { bot: grant[1], path: grant[2] })
+        return i18n.t('routines:run.botUnavailable')
+      }
       if (run.error?.message) {
         return i18n.t('routines:run.skippedReason', { reason: run.error.message })
       }

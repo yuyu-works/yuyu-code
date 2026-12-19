@@ -198,6 +198,7 @@ import type { PortDevice } from '@shared/remote/device'
 import {
   BOT_SPACE_ADD_MAX_BYTES,
   BOT_GATED_HARNESSES,
+  botRoutineTitle,
   botSessionTitle,
   buildBotMentionGuidance,
   extractBotMentionHandles,
@@ -2597,9 +2598,12 @@ function sanitizedTitle(title: string | null): string | null {
  * exposing raw internal system prompt text or an empty title when a task/step fallback exists.
  */
 function effectiveRecordTitle(
-  record: Pick<SessionRecord, 'origin' | 'task' | 'title'>,
+  record: Pick<SessionRecord, 'origin' | 'task' | 'title' | 'bot'>,
   rawTitle: string | null = record.title,
 ): string | null {
+  if (record.origin === 'routine' && rawTitle?.startsWith('<kettu-bot-routine ')) {
+    return botRoutineTitle(rawTitle) ?? record.bot?.botName ?? null
+  }
   const cleaned = sanitizedTitle(rawTitle)
   if (
     record.origin === 'task' &&
@@ -3636,6 +3640,21 @@ export class SessionManager {
       ) {
         record.title = record.task.generatedTitle?.trim() || workflowStepFallbackTitle(record.task)
         repairedTitleIds.push(record.id)
+      }
+      if (record.origin === 'routine' && record.title?.startsWith('<kettu-bot-routine ')) {
+        // The old first-line title often ended before the routine name. Read only position zero.
+        let title = botRoutineTitle(record.title)
+        if (!title) {
+          const page = await this.readPage(record, (store) => store.page(record.id, 1))
+          const first = page?.entries[0]
+          const part = first?.kind === 'user' ? first.content[0] : undefined
+          if (part?.type === 'text') title = botRoutineTitle(part.text)
+        }
+        if (title) {
+          record.title = title
+          record.titleSource = 'given'
+          repairedTitleIds.push(record.id)
+        }
       }
       this.records.set(record.id, record)
       if (record.scratch === true) {
@@ -19057,6 +19076,7 @@ export class SessionManager {
       params.provider,
       params.options,
     )
+    const title = params.bot ? botRoutineTitle(params.prompt) : null
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
@@ -19064,7 +19084,8 @@ export class SessionManager {
       projectPath,
       ...(projectOwner ? { projectOwner } : {}),
       ...(worktree ? { worktree } : {}),
-      title: null,
+      title,
+      ...(title ? { titleSource: 'given' as const } : {}),
       createdAt: now,
       updatedAt: now,
       lastViewedAt: now,

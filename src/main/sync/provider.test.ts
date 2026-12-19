@@ -525,10 +525,16 @@ describe('sync provider whitelist & sanitization', () => {
       presetId: 'deepseek',
       followPresetUpdates: true,
       isLocal: false,
-      endpoints: { chat: 'https://api.deepseek.com/v1?api_key=sk-live-leak12345678901234' },
+      endpoints: {
+        chat: 'https://api.deepseek.com/v1?api_key=sk-live-leak12345678901234&x-api-key=fake-key&sig=fake-signature#key=private',
+        responses: 'https://alice:fake-pass@relay.example:bad-port?key=fake-key',
+      },
       authKind: 'bearer',
       headers: {
         'X-Client': 'kettu',
+        'X-AuthToken': 'opaque-value',
+        'User-Agent': 'app/1.0 hf_fakecredential',
+        Accept: 'application/json',
         Authorization: 'Bearer sk-live-header1234567890',
       },
       apiKey: 'sk-live-directkey1234567890',
@@ -659,7 +665,7 @@ describe('sync provider whitelist & sanitization', () => {
     expect(exportedProvider?.kind).toBe('model_provider')
     if (exportedProvider?.kind === 'model_provider') {
       expect(exportedProvider.endpoints).toEqual({ chat: 'https://api.deepseek.com/v1' })
-      expect(exportedProvider.headers).toEqual({ 'X-Client': 'kettu' })
+      expect(exportedProvider.headers).toEqual({ Accept: 'application/json' })
       expect(exportedProvider.needsCredentials).toBe(true)
       expect(exportedProvider.models[0]?.price).toEqual({ currency: 'CNY', input: 2, output: 8 })
     }

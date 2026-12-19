@@ -50,8 +50,8 @@ import { mergeSettings, SettingsError, validateSettingsPatch } from '../settings
 import type { SshSecretsStore } from '../ssh-secrets'
 import type { SshVault } from '../ssh-vault'
 import type { ThemeStore } from '../themes'
-import { optionalDomainKeyOf, SyncGaps } from './availability'
-import { canCopyConflictValue, canonicalJson } from './merge'
+import { folderScope, optionalDomainKeyOf, SyncGaps } from './availability'
+import { canCopyConflictValue, canonicalJson, computeSyncChecksum } from './merge'
 import { hasPlaces, placeNameOf, SyncRanges } from './read-ranges'
 import { SyncBackendError, syncErrorKind } from './cloud-backend'
 import {
@@ -668,6 +668,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         unavailableScopes.push('hostsNetwork.hostAliases')
       }
     }
+    const pending = this.deps.settings.pendingRelayChoices()
     const hostsNetwork: LocalHostsNetworkInput = {
       sshBookmarks,
       sshCredentials,
@@ -677,8 +678,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         relayMode: file.remote.relayMode,
         officialRelay: file.remote.officialRelay,
         communityRelay: file.remote.communityRelay,
-        relayOrder: portableRelayOrder(file.remote.relayOrder, file.remote.ownRelays),
-        webhookRelayId: file.remote.webhookRelayId,
+        relayOrder:
+          pending.relayOrder ?? portableRelayOrder(file.remote.relayOrder, file.remote.ownRelays),
+        webhookRelayId: pending.webhookRelayId ?? file.remote.webhookRelayId,
         allowUserForwards: file.remote.allowUserForwards,
         allowLanForwards: file.remote.allowLanForwards,
         inboxRequireConfirm: file.remote.inbox.requireConfirm,
@@ -689,9 +691,23 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     const botOwner = await this.resolveHostIdentity()
     await this.settle()
-    await rememberFiles(this.deps.userDataPath).catch((error: unknown) => {
+    const stale = await rememberFiles(this.deps.userDataPath, this.deps.settings.syncChoices(), {
+      ...(this.deps.themes
+        ? {
+            themes: computeSyncChecksum(themes),
+            'theme-tweaks': computeSyncChecksum(themeTweaks),
+          }
+        : {}),
+      ...(hostSnapshot && !unavailableScopes.includes('optional.botPersonas')
+        ? { bots: computeSyncChecksum(hostSnapshot.botPersonas) }
+        : {}),
+    }).catch((error: unknown) => {
       throw new SyncBackendError('write_failed', `sync/files.json: ${errorMessage(error)}`)
     })
+    for (const name of stale) {
+      const scope = folderScope(name)
+      if (scope) unavailableScopes.push(scope)
+    }
 
     return {
       settings: file,
@@ -757,12 +773,17 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     return field === undefined ? next : isRecord(next) ? next[field] : undefined
   }
 
+  recoverSyncedSettings(): boolean {
+    return this.deps.settings.recoverSyncedSettings()
+  }
+
   losses(): Promise<SyncedFilesLoss[]> {
     return lossesOf(this.deps.userDataPath)
   }
 
   async lostContentReturned(): Promise<void> {
     await noteReturned(this.deps.userDataPath)
+    this.deps.settings.finishSyncRecovery()
     this.deps.marketKeys?.serversReturned?.()
   }
 
@@ -905,6 +926,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const sshSecretsDeletes: string[] = []
     const ownRelayUpserts: Array<{ itemId: string; item: PortableOwnRelayItem }> = []
     const ownRelayDeletes: string[] = []
+    const pending = this.deps.settings.pendingRelayChoices()
     let incomingRelayOrder: string[] | undefined = undefined
     let legacySingleOwnRelay: { url: string; pin: string | null } | undefined = undefined
     let legacySingleOwnRelayEnabled: boolean | undefined = undefined
@@ -1777,6 +1799,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       } catch (error: unknown) {
         this.deps.log?.warn(`Failed to apply synced own-relay address: ${syncErrorKind(error)}`)
       }
+    }
+    if (ownRelayUpserts.length > 0 && !settingsPatch.remote) {
+      incomingRelayOrder = pending.relayOrder
+      if (pending.webhookRelayId) settingsPatch.remote = { webhookRelayId: pending.webhookRelayId }
     }
     if (incomingRelayOrder !== undefined) {
       const remotePatch: Record<string, unknown> = isRecord(settingsPatch.remote)

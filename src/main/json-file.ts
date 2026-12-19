@@ -72,7 +72,7 @@ const MAX_RETRY_MS = 60_000
  * replaces it.
  */
 export class JsonFileWriter {
-  private pending: { value: unknown } | null = null
+  private pending: { value: unknown; afterWrite?: () => Promise<void> } | null = null
   private timer: NodeJS.Timeout | null = null
   private retryTimer: NodeJS.Timeout | null = null
   private failures = 0
@@ -86,8 +86,8 @@ export class JsonFileWriter {
     private readonly retryMs = 5_000,
   ) {}
 
-  schedule(value: unknown): void {
-    this.pending = { value }
+  schedule(value: unknown, afterWrite?: () => Promise<void>): void {
+    this.pending = { value, ...(afterWrite ? { afterWrite } : {}) }
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
       this.timer = null
@@ -120,6 +120,7 @@ export class JsonFileWriter {
       this.retryTimer = null
     }
     this.running = writeFileAtomic(this.path, `${JSON.stringify(pending.value, null, 2)}\n`)
+      .then(() => pending.afterWrite?.())
       .then(
         () => {
           this.failures = 0

@@ -273,7 +273,7 @@ export interface ModelProvider {
   isLocal: boolean
   endpoints: ProviderEndpoints
   authKind: ProviderAuthKind
-  /** 非敏感静态自定义请求头，直连上游或测试连通性时一并发送。 */
+  /** Client views replace credentials with LEFT_OUT. Send it back unchanged to keep a value. */
   headers: Record<string, string>
   key: ProviderKeySummary
   currency: string | null
@@ -425,8 +425,6 @@ export interface DiscoveredConfigProvider {
   keyFound: boolean
   /** 密钥末四位脱敏展示（长度不足或未设置时为 null）。 */
   keyLast4?: string | null
-  /** 若配置文件中声明了额外自定义请求头，原样携带（仅展示键/非敏感值）。 */
-  headers?: Record<string, string>
   /** 当 baseUrl 指向本机环回地址（127.0.0.1 / localhost / ::1）时为 true。 */
   isLocal: boolean
   model?: string | null
