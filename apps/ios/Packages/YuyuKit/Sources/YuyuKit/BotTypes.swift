@@ -1934,13 +1934,22 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
   public var delivery: BotDelivery?
 
   public var isAwaitingApproval: Bool {
-    guard archivedAt == nil else { return false }
+    guard archivedAt == nil, supersededBy == nil else { return false }
     return status == .waitingUser || (status == .approvalTimeout && escalatedEntryId?.isEmpty == false)
   }
 
-  /// Chat counts can include the same cards, but omit approvals owned by routine runs.
+  /// Chats exclude cards owned by routine runs, but can include other work approvals.
   public static func waitingWorkCount(for botId: String, requests: [BotRequest], chatCount: Int) -> Int {
-    max(chatCount, requests.count { $0.botId == botId && $0.isAwaitingApproval })
+    var routineApprovals = 0
+    var otherApprovals = 0
+    for request in requests where request.botId == botId && request.isAwaitingApproval {
+      if request.source.kind == .routine {
+        routineApprovals += 1
+      } else {
+        otherApprovals += 1
+      }
+    }
+    return routineApprovals + max(chatCount, otherApprovals)
   }
 
   /// 排队顺序键：值越小越靠前（用户点击“提到前面”时会写入更小的 `queueAt`）。

@@ -8,6 +8,7 @@ import {
   botDefaultChat,
   groupBotAttempts,
   isBotPrivate,
+  isBotRequestAwaitingApproval,
   type BotChat,
   type BotRequest,
   type BotView,
@@ -124,7 +125,7 @@ export function botRowLine(
   const newest = (list: BotRequest[]) => list.sort((a, b) => b.updatedAt - a.updatedAt)[0]
 
   const waiting = newest(
-    activeRows.filter((r) => r.status === 'waiting_user' || isWaitingDelivery(r)),
+    activeRows.filter((r) => isBotRequestAwaitingApproval(r) || isWaitingDelivery(r)),
   )
   if (waiting || bot.needsYouCount > 0 || (live && live.liveWaitingCount > 0)) {
     return {

@@ -14093,7 +14093,7 @@ export class BotManager {
       if (req.archivedAt !== null) continue
       // 已被后续重试取代的旧尝试不再计入等待或挂起处理计数。
       if (!req.supersededBy) {
-        if (req.status === 'waiting_user') {
+        if (isBotRequestAwaitingApproval(req)) {
           waiting++
           if (req.escalatedSessionId) escalatedChatSessions.add(req.escalatedSessionId)
         } else if (req.status === 'approval_timeout') {
