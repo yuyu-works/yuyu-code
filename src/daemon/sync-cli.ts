@@ -3,9 +3,27 @@
 import {
   CONFIG_SYNC_CORE_DOMAINS,
   CONFIG_SYNC_OPTIONAL_KEYS,
+  isConflictNoticeGroup,
   type ConfigSyncRecoveryCodeResult,
   type ConfigSyncState,
+  type SyncIssueReason,
 } from '@shared/config-sync'
+
+const issueMessage: Record<SyncIssueReason, string> = {
+  folder_restored: 'waiting for a restored folder to reload',
+  awaiting_provider_key: 'the other computer hasn’t uploaded the new key yet',
+  legacy_provider_headers:
+    'custom request headers are holding back changes, including renames. On the computer that uploaded them, sync with the latest version, remove those headers, then sync again',
+  too_large: 'notice too large',
+  read_failed: 'could not read the notice',
+  write_failed: 'could not save the notice',
+  invalid: 'invalid notice',
+  quota: 'cloud storage quota reached',
+  item_limit: 'cloud item limit reached',
+  store_full: 'cloud storage is full',
+  undecryptable: 'could not decrypt the notice',
+  blob_missing: 'notice missing from the cloud',
+}
 
 /** Formats a byte count into a short human-readable string for CLI output. */
 export function formatSyncBytes(bytes: number): string {
@@ -76,6 +94,14 @@ export function syncStatusReport(state: ConfigSyncState): string {
   if (issues.length > 0) {
     lines.push(`Not synced: ${issues.length}`)
     for (const issue of issues) {
+      if (isConflictNoticeGroup(issue.domain, issue.itemId)) {
+        lines.push(`  Sync conflict notice: ${issueMessage[issue.reason] ?? 'sync failed'}.`)
+        continue
+      }
+      if (issue.reason === 'legacy_provider_headers') {
+        lines.push(`  Provider ${issue.title}: ${issueMessage[issue.reason]}.`)
+        continue
+      }
       lines.push(`  ${issue.domain}${issue.title ? ` ${issue.title}` : ''}: ${issue.reason}`)
     }
   }
@@ -84,6 +110,13 @@ export function syncStatusReport(state: ConfigSyncState): string {
   }
   if (state.conflicts.length > 0) {
     lines.push(`Conflicts:  ${state.conflicts.length}`)
+    for (const conflict of state.conflicts) {
+      lines.push(`  Also changed on ${conflict.remoteDeviceName || 'another computer'}.`)
+    }
+  }
+  for (const notice of state.peerConflictNotices ?? []) {
+    const name = notice.deviceName || 'Another computer'
+    lines.push(`${name} has a sync conflict. Choose which copy to keep on that computer.`)
   }
   if (state.onlinePeers.length > 0) {
     lines.push(

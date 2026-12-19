@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Usage of the computers the tabs' filter shows, added up from what each one returns: today's
 /// tokens and the fullest week, the plan limits, then the range and the filters over the figures,
@@ -195,15 +195,21 @@ struct UsageView: View {
     _ page: UsagePage, names: UsageNames, status: UsageStatus?, scopeId: String
   ) -> some View {
     let days = page.days(agent: model.agent)
+    let currencies = page.summary.currencyTotals(agent: model.agent).pricedCurrencies.map(\.currency)
+    let currency = model.currency.flatMap { currencies.contains($0) ? $0 : nil } ?? currencies.first ?? "USD"
+    let chartPage = model.metric == .cost ? page.selectingCost(currency) : page
+    let chartDays = model.metric == .cost ? chartPage.days(agent: model.agent) : days
     if page.summary.days.isEmpty && page.summary.first == nil {
       UsageEmpty(names: names, fromComputer: status?.fromComputer == true)
     } else {
       Group {
-        OverviewCard(model: model, page: page, days: days)
-        TrendCard(model: model, page: page, days: days, names: names, scopeId: scopeId)
-        BreakdownCard(model: model, page: page, names: names, scopeId: scopeId)
-        TimeOfDayCard(model: model, page: page, scopeId: scopeId)
-        HeatmapCard(model: model, page: page, days: days)
+        OverviewCard(model: model, page: chartPage, days: chartDays, allDays: days, currency: currency)
+        TrendCard(
+          model: model, page: chartPage, days: chartDays, names: names, scopeId: scopeId,
+          currencies: currencies, currency: currency)
+        BreakdownCard(model: model, page: chartPage, names: names, scopeId: scopeId, currency: currency)
+        TimeOfDayCard(model: model, page: chartPage, scopeId: scopeId, currency: currency)
+        HeatmapCard(model: model, page: chartPage, days: chartDays)
       }
       .padding(.horizontal, 16)
       .padding(.top, 12)
@@ -466,6 +472,7 @@ final class UsagePageModel {
   }
   var scope: UsageScope { didSet { Self.kept.scope = scope } }
   var metric: UsageMetric { didSet { Self.kept.metric = metric } }
+  var currency: String?
   /// The trend's picked bar, by its first moment.
   var selected: Double?
   var choosingRange = false

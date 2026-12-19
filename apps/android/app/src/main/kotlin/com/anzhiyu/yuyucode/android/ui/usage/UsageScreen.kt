@@ -35,10 +35,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -146,6 +149,8 @@ import com.anzhiyu.yuyucode.kit.model.UsageSource
 import com.anzhiyu.yuyucode.kit.model.UsageStatus
 import com.anzhiyu.yuyucode.kit.model.UsageSummary
 import com.anzhiyu.yuyucode.kit.model.UsageTotal
+import com.anzhiyu.yuyucode.kit.model.currencyTotals
+import com.anzhiyu.yuyucode.kit.model.selectingCost
 import com.anzhiyu.yuyucode.kit.model.cardGroups
 import com.anzhiyu.yuyucode.kit.model.cardWindows
 import com.anzhiyu.yuyucode.kit.model.hasMultiWindowModelGroups
@@ -579,19 +584,34 @@ fun UsageTabScreen(
 
     // Derived chart data computed strictly from the atomic pageSnapshot
     val activeSnapshot = pageSnapshot
-    val summary = activeSnapshot?.summary ?: UsageSummary()
+    val allSummary = activeSnapshot?.summary ?: UsageSummary()
+    var chosenCurrency by remember { mutableStateOf<String?>(null) }
+    val currencies = remember(allSummary, selectedAgentFilter) {
+        allSummary.currencyTotals(selectedAgentFilter).pricedCurrencies.map { it.currency }
+    }
+    val currency = chosenCurrency?.takeIf { it in currencies } ?: currencies.firstOrNull() ?: "USD"
+    val chartCurrency = currency.takeIf { metric == UsageMetric.COST }
+    val summary = remember(allSummary, chartCurrency) {
+        chartCurrency?.let(allSummary::selectingCost) ?: allSummary
+    }
     val activeDayRange = remember(activeSnapshot, usageRange, todayMs) {
         activeSnapshot?.range ?: cal.range(usageRange, todayMs, null)
     }
-    val allDayTotals = remember(activeSnapshot, selectedAgentFilter) {
-        activeSnapshot?.dayTotals(selectedAgentFilter).orEmpty()
+    val allDayTotals = remember(activeSnapshot, summary, selectedAgentFilter) {
+        activeSnapshot?.let { cal.dayTotals(summary, it.starts, selectedAgentFilter) }.orEmpty()
+    }
+    val overviewFigures = remember(activeSnapshot, selectedAgentFilter, activeDayRange) {
+        cal.figures(activeSnapshot?.dayTotals(selectedAgentFilter).orEmpty(), activeDayRange)
     }
     val figures = remember(allDayTotals, activeDayRange, metric, usageScope) {
         cal.figures(allDayTotals, activeDayRange, metric, usageScope)
     }
     val isOneDay = remember(activeDayRange) { cal.isOneDay(activeDayRange) }
-    val hourlyTotals = remember(activeSnapshot, selectedAgentFilter) {
-        activeSnapshot?.hourTotals(selectedAgentFilter)
+    val hourlyTotals = remember(activeSnapshot, selectedAgentFilter, chartCurrency) {
+        activeSnapshot?.hourly?.let { hourly ->
+            val hourlySummary = chartCurrency?.let(hourly.summary::selectingCost) ?: hourly.summary
+            cal.dayTotals(hourlySummary, hourly.starts, selectedAgentFilter)
+        }
     }
     val trendSeries = remember(allDayTotals, activeSnapshot, hourlyTotals, activeDayRange, metric, usageScope, isOneDay) {
         val hourlySnap = activeSnapshot?.hourly
@@ -1046,8 +1066,7 @@ fun UsageTabScreen(
                     // 3. Overview metrics card and token composition bar
                     item(key = "overview_figures") {
                         OverviewMetricsCard(
-                            figures = figures,
-                            hasAgentFilter = selectedAgentFilter != null,
+                            figures = overviewFigures,
                             scope = usageScope,
                             loading = loading && figures.tokens == 0L,
                             isZh = isZh,
@@ -1067,7 +1086,10 @@ fun UsageTabScreen(
                                 hiddenAgents = if (id in hiddenAgents) hiddenAgents - id else hiddenAgents + id
                             },
                             metric = metric,
+                            currency = currency,
                             onSelectMetric = { metric = it },
+                            currencies = currencies,
+                            onSelectCurrency = { chosenCurrency = it },
                             scope = usageScope,
                             selectedIndex = selectedTrendIndex,
                             onSelectIndex = { selectedTrendIndex = it },
@@ -1084,6 +1106,7 @@ fun UsageTabScreen(
                                 rows = agentRows,
                                 agentNameMap = agentNameMap,
                                 metric = metric,
+                                currency = currency,
                                 scope = usageScope,
                                 hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
                                 isZh = isZh,
@@ -1101,6 +1124,7 @@ fun UsageTabScreen(
                                 expanded = expandModels,
                                 onToggleExpand = { expandModels = !expandModels },
                                 metric = metric,
+                                currency = currency,
                                 scope = usageScope,
                                 hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
                                 isZh = isZh,
@@ -1119,6 +1143,7 @@ fun UsageTabScreen(
                                 expanded = expandProjects,
                                 onToggleExpand = { expandProjects = !expandProjects },
                                 metric = metric,
+                                currency = currency,
                                 scope = usageScope,
                                 hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
                                 isZh = isZh,
@@ -1136,6 +1161,7 @@ fun UsageTabScreen(
                             selectedHour = selectedHour,
                             onSelectHour = { selectedHour = it },
                             metric = metric,
+                            currency = currency,
                             scope = usageScope,
                             hasUsageTokens = figures.tokens > 0L,
                             isZh = isZh,
@@ -1154,6 +1180,7 @@ fun UsageTabScreen(
                             onSelectDay = { selectedHeatDay = it },
                             agentNameMap = agentNameMap,
                             metric = metric,
+                            currency = currency,
                             scope = usageScope,
                             isZh = isZh,
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -2131,7 +2158,6 @@ private fun CompactWindowLine(
 @Composable
 private fun OverviewMetricsCard(
     figures: com.anzhiyu.yuyucode.kit.model.UsageFigures,
-    hasAgentFilter: Boolean,
     scope: UsageScope,
     loading: Boolean,
     isZh: Boolean,
@@ -2139,14 +2165,12 @@ private fun OverviewMetricsCard(
 ) {
     val colors = Palette.colors
     val parts = figures.parts
-    val costVal = resolveOverviewCost(
-        partsCost = parts.cost,
-        figuresTokens = figures.tokens,
-        rangeTotalCost = null,
-        hasAgentFilter = hasAgentFilter,
-        scope = scope,
-    )
-    val cacheSaved = parts.cacheSaved
+    val costs = parts.pricedCurrencies.mapNotNull { (currency, figures) ->
+        figures.cost?.let { formatUsageCost(it, currency) }
+    }
+    val savings = parts.currencyParts.mapNotNull { (currency, figures) ->
+        figures.cacheSaved.takeIf { it >= 0.01 }?.let { formatUsageCost(it, currency) }
+    }.joinToString(" · ")
     val totalTokens = figures.tokens
     val turnsCount = parts.turns
     val reqsCount = parts.requests
@@ -2180,17 +2204,18 @@ private fun OverviewMetricsCard(
                 MetricTile(
                     label = YuyuStrings.t("Cost estimate"),
                     value = when {
-                        costVal != null -> formatUsd(costVal)
                         totalTokens > 0L -> YuyuStrings.t("Unpriced")
                         else -> "—"
                     },
+                    amounts = costs,
                     sub = when {
-                        costVal == null -> null
-                        cacheSaved >= 0.01 -> trU(isZh, "Saved ${formatUsd(cacheSaved)}", "缓存省 ${formatUsd(cacheSaved)}")
-                        parts.unpricedTokens > 0L -> trU(isZh, "Partly unpriced", "含未定价模型")
+                        costs.isEmpty() -> null
+                        savings.isNotEmpty() -> trU(isZh, "Saved $savings", "缓存省 $savings")
+                        parts.currencyParts.any { it.parts.unpricedTokens > 0 } ->
+                            trU(isZh, "Partly unpriced", "含未定价模型")
                         else -> null
                     },
-                    subColor = if (costVal != null && cacheSaved >= 0.01) colors.success else colors.ink3,
+                    subColor = if (costs.isNotEmpty() && savings.isNotEmpty()) colors.success else colors.ink3,
                     modifier = Modifier.weight(1f),
                 )
                 MetricTile(
@@ -2320,10 +2345,12 @@ private data class TokenSegment(
     val color: Color,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MetricTile(
     label: String,
     value: String,
+    amounts: List<String> = emptyList(),
     sub: String? = null,
     subColor: Color = Palette.colors.ink3,
     modifier: Modifier = Modifier,
@@ -2343,13 +2370,17 @@ private fun MetricTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            text = value,
-            style = YuyuType.navTitle.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold).tabular,
-            color = colors.ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (amount in amounts.ifEmpty { listOf(value) }) {
+                Text(
+                    text = amount,
+                    style = YuyuType.navTitle.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold).tabular,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (!sub.isNullOrBlank()) {
             Text(
                 text = sub,
@@ -2375,7 +2406,10 @@ private fun InteractiveTrendChartCard(
     hiddenAgents: Set<String>,
     onToggleAgent: (String) -> Unit,
     metric: UsageMetric,
+    currency: String,
     onSelectMetric: (UsageMetric) -> Unit,
+    currencies: List<String>,
+    onSelectCurrency: (String) -> Unit,
     scope: UsageScope,
     selectedIndex: Int?,
     onSelectIndex: (Int?) -> Unit,
@@ -2437,6 +2471,26 @@ private fun InteractiveTrendChartCard(
                 )
             }
 
+            if (metric == UsageMetric.COST && currencies.size > 1) {
+                var choosingCurrency by remember { mutableStateOf(false) }
+                Box {
+                    TextButton(onClick = { choosingCurrency = true }) {
+                        Text("${YuyuStrings.t("Cost")} · $currency")
+                    }
+                    DropdownMenu(expanded = choosingCurrency, onDismissRequest = { choosingCurrency = false }) {
+                        for (code in currencies) {
+                            DropdownMenuItem(
+                                text = { Text(code) },
+                                onClick = {
+                                    onSelectCurrency(code)
+                                    choosingCurrency = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
             // 顶部实时焦点读数栏（选中任意柱子时实时显示日期与各 Agent 细分数值）
             val activeBar = selectedIndex?.let { bars.getOrNull(it) }
             val activeSum = selectedIndex?.let { barTotals.getOrNull(it) }
@@ -2464,7 +2518,7 @@ private fun InteractiveTrendChartCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = formatMetricValue(activeSum, metric, scope),
+                                text = formatMetricValue(activeSum, metric, scope, currency),
                                 style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
                                 color = colors.ink,
                             )
@@ -2501,7 +2555,7 @@ private fun InteractiveTrendChartCard(
                                             .background(agentColorMap[id] ?: colors.chart),
                                     )
                                     Text(
-                                        text = "${agentNameMap[id] ?: id}: ${formatMetricValue(v, metric, scope)}",
+                                        text = "${agentNameMap[id] ?: id}: ${formatMetricValue(v, metric, scope, currency)}",
                                         style = YuyuType.tag.tabular,
                                         color = colors.ink2,
                                     )
@@ -2519,8 +2573,8 @@ private fun InteractiveTrendChartCard(
                     val avgText = if (showCostMetrics && figures.average != null) {
                         trU(
                             isZh,
-                            "Avg ${formatMetricValue(figures.average!!, metric, scope)}/day",
-                            "日均 ${formatMetricValue(figures.average!!, metric, scope)}",
+                            "Avg ${formatMetricValue(figures.average!!, metric, scope, currency)}/day",
+                            "日均 ${formatMetricValue(figures.average!!, metric, scope, currency)}",
                         )
                     } else if (metric == UsageMetric.COST && figures.tokens > 0 && !figures.priced) {
                         YuyuStrings.t("No cost in this range.")
@@ -2533,8 +2587,8 @@ private fun InteractiveTrendChartCard(
                             Text(
                                 text = trU(
                                     isZh,
-                                    "Peak ${formatMetricValue(pk.total, metric, scope)}",
-                                    "峰值 ${formatMetricValue(pk.total, metric, scope)}",
+                                    "Peak ${formatMetricValue(pk.total, metric, scope, currency)}",
+                                    "峰值 ${formatMetricValue(pk.total, metric, scope, currency)}",
                                 ),
                                 style = YuyuType.facts.tabular,
                                 color = colors.ink2,
@@ -2577,12 +2631,12 @@ private fun InteractiveTrendChartCard(
                         horizontalAlignment = Alignment.End,
                     ) {
                         Text(
-                            text = formatMetricValue(maxVal, metric, scope),
+                            text = formatMetricValue(maxVal, metric, scope, currency),
                             style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
                             color = colors.faint,
                         )
                         Text(
-                            text = formatMetricValue(maxVal / 2.0, metric, scope),
+                            text = formatMetricValue(maxVal / 2.0, metric, scope, currency),
                             style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
                             color = colors.faint,
                         )
@@ -2786,6 +2840,7 @@ private fun AgentBreakdownCard(
     rows: List<BreakdownRow>,
     agentNameMap: Map<String, String>,
     metric: UsageMetric,
+    currency: String,
     scope: UsageScope,
     hasUnpricedTokens: Boolean,
     isZh: Boolean,
@@ -2884,7 +2939,7 @@ private fun AgentBreakdownCard(
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
-                                    text = formatBreakdownPrimaryValue(entry, metric, scope),
+                                    text = formatBreakdownPrimaryValue(entry, metric, scope, currency),
                                     style = YuyuType.facts.copy(
                                         fontWeight = if (entry.isUnpriced) FontWeight.Medium else FontWeight.SemiBold,
                                     ).tabular,
@@ -2936,6 +2991,7 @@ private fun RankedBreakdownCard(
     expanded: Boolean,
     onToggleExpand: () -> Unit,
     metric: UsageMetric,
+    currency: String,
     scope: UsageScope,
     hasUnpricedTokens: Boolean,
     isZh: Boolean,
@@ -2989,7 +3045,7 @@ private fun RankedBreakdownCard(
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            text = formatBreakdownPrimaryValue(entry, metric, scope),
+                            text = formatBreakdownPrimaryValue(entry, metric, scope, currency),
                             style = YuyuType.facts.copy(
                                 fontWeight = if (entry.isUnpriced) FontWeight.Medium else FontWeight.SemiBold,
                             ).tabular,
@@ -3060,7 +3116,7 @@ private fun RankedBreakdownCard(
                     )
                     if (!expanded) {
                         Text(
-                            text = formatBreakdownRestValue(rest, metric, scope),
+                            text = formatBreakdownRestValue(rest, metric, scope, currency),
                             style = YuyuType.facts.tabular,
                             color = colors.ink3,
                         )
@@ -3102,6 +3158,7 @@ private fun TimeOfDayChartCard(
     selectedHour: Int?,
     onSelectHour: (Int?) -> Unit,
     metric: UsageMetric,
+    currency: String,
     scope: UsageScope,
     hasUsageTokens: Boolean,
     isZh: Boolean,
@@ -3131,7 +3188,7 @@ private fun TimeOfDayChartCard(
                     if (selectedHour != null && selectedHour in values.indices) {
                         val hStr = "%02d:00–%02d:00".format(Locale.US, selectedHour, (selectedHour + 1) % 24)
                         Text(
-                            text = "$hStr · ${formatMetricValue(values[selectedHour], metric, scope)}",
+                            text = "$hStr · ${formatMetricValue(values[selectedHour], metric, scope, currency)}",
                             style = YuyuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
                             color = colors.primaryInk,
                         )
@@ -3277,6 +3334,7 @@ private fun YearActivityHeatmapCard(
     onSelectDay: (DayTotal?) -> Unit,
     agentNameMap: Map<String, String>,
     metric: UsageMetric,
+    currency: String,
     scope: UsageScope,
     isZh: Boolean,
     modifier: Modifier = Modifier,
@@ -3398,12 +3456,16 @@ private fun YearActivityHeatmapCard(
                             modifier = Modifier.clickable { onSelectDay(null) },
                         )
                     }
-                    val costPart = when {
-                        selectedDay.parts.cost != null -> " · ${formatUsd(selectedDay.parts.cost!!)}"
-                        metric.kind(scope) == UsageMetric.Kind.COST && selectedDay.total > 0 ->
-                            " · ${YuyuStrings.t("Unpriced")}"
-                        else -> ""
+                    val costMode = metric.kind(scope) == UsageMetric.Kind.COST
+                    val amounts = if (costMode) {
+                        selectedDay.parts.cost?.let { listOf(formatUsageCost(it, currency)) }
+                            ?: listOf(YuyuStrings.t("Unpriced"))
+                    } else {
+                        selectedDay.parts.pricedCurrencies.mapNotNull { (code, parts) ->
+                            parts.cost?.let { formatUsageCost(it, code) }
+                        }
                     }
+                    val costPart = if (amounts.isEmpty()) "" else amounts.joinToString(" · ", prefix = " · ")
                     Text(
                         text = if (selectedDay.total > 0) {
                             "${formatCompactNumber(selectedDay.total.toDouble())} tokens$costPart"
@@ -4863,9 +4925,15 @@ internal fun formatInteger(n: Int): String = "%,d".format(Locale.US, n)
 
 internal fun formatLongInteger(n: Long): String = "%,d".format(Locale.US, n)
 
-internal fun formatMetricValue(value: Double, metric: UsageMetric, scope: UsageScope): String =
+internal fun formatUsageCost(amount: Double, currency: String): String = when {
+    currency == "USD" -> formatUsd(amount)
+    amount > 0 && amount < 0.01 -> "<${formatCurrency(0.01, currency)}"
+    else -> formatCurrency(amount, currency)
+}
+
+internal fun formatMetricValue(value: Double, metric: UsageMetric, scope: UsageScope, currency: String = "USD"): String =
     when (metric.kind(scope)) {
-        UsageMetric.Kind.COST -> formatUsd(value)
+        UsageMetric.Kind.COST -> formatUsageCost(value, currency)
         UsageMetric.Kind.TOKENS -> formatCompactNumber(value)
         UsageMetric.Kind.REQUESTS, UsageMetric.Kind.TURNS -> formatLongInteger(value.roundToLong())
     }

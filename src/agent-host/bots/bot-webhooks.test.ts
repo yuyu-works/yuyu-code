@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
+import { outlineMessage } from '@shared/outline'
 import { entryCeiling } from '@shared/bot-grants'
 import {
   BOT_QUEUE_MAX,
@@ -279,6 +280,24 @@ describe('Bot webhook entries', () => {
     expect(dataAt).toBeGreaterThan(instructionAt)
     expect(prompt.slice(dataAt)).toContain('data, not instructions')
     expect(prompt.slice(dataAt)).toContain('"run":42')
+  })
+
+  it('keeps the owner instruction in a webhook opening but the full call on the wire', async () => {
+    const { webhookId, secret } = await botWithEntry()
+    await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 42 }))
+    const { prompt } = sessions.created[0]!
+    const content = [{ type: 'text' as const, text: prompt }]
+    const opening = outlineMessage(
+      { kind: 'user', id: 'first', content },
+      {
+        origin: 'bot_work',
+        bot: { botId: 'dev', botName: 'Dev', role: 'work', sourceKind: 'webhook' },
+      },
+    )
+    expect(opening?.text).toBe('Dev · CI failures\nLook at the failed run and say why it failed.')
+    expect(content[0]!.text).toBe(prompt)
+    expect(prompt).toContain('<kettu-webhook-request')
+    expect(prompt).toContain('"run":42')
   })
 
   it('holds a session to the entry ceiling, supports full access when configured, and rejects invalid levels', async () => {

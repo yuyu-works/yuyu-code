@@ -29,8 +29,9 @@ import type { AgentId, PermissionKind, ToolKind } from '@shared/thread'
 import type { TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import type { UpdateStatus } from '@shared/updates'
-import { islandT, kettuToolT } from '../i18n'
+import { islandT, kettuToolT, locale } from '../i18n'
 import { buildNotices, type NoticeAction } from './notices'
 import { limitLabel, limitPhrase } from './windows'
 import type {
@@ -209,7 +210,10 @@ function shownPath(path: string, projectPath: string): string {
 /** An MCP tool as the thread names it: Kettu's own by what it does, another's as `server: tool`. */
 function mcpName(title: string): string | null {
   const call = mcpCallOf(title)
-  if (!call) return null
+  if (!call) {
+    const display = displayToolTitle(title, locale())
+    return display === title ? null : display
+  }
   if (call.server !== KETTU_SERVER) {
     return islandT('line.mcp', { server: call.server, tool: call.tool })
   }

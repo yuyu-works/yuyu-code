@@ -4,12 +4,12 @@ import { chmod, mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { AgentAccount, AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentOptionsStore, hasModelOption, type AgentOptionsFile } from './agent-options'
-import { agentError, AgentManager } from './agents'
+import { AGENT_TIMINGS, agentError, AgentManager } from './agents'
 import type { ExitInfo, SpawnedAgent } from './agent-process'
 import {
   AgentRequestError,
@@ -5865,5 +5865,206 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     const recovered = agents.status('codex').limits.find((l) => l.window === 'seven_day')
     expect(recovered).toMatchObject({ usedPercent: 3, state: 'ok' })
     expect(recovered?.extraUsage).toBeUndefined()
+  })
+
+  it('detects Homebrew claude-code@latest cask for version check, update, and uninstall (#6829)', async () => {
+    if (process.platform === 'win32') return
+    const rawRoot = await tempFolder('kettu-claude-brew-latest-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    const binDir = path.join(root, 'homebrew', 'bin')
+    const caskBin = path.join(
+      root,
+      'homebrew',
+      'Caskroom',
+      'claude-code@latest',
+      '2.1.350',
+      'claude',
+    )
+    const symlinkBin = path.join(binDir, 'claude')
+    const brewBin = path.join(binDir, 'brew')
+    await mkdir(path.dirname(caskBin), { recursive: true })
+    await mkdir(binDir, { recursive: true })
+    await mkdir(home, { recursive: true })
+    await writeFile(caskBin, '#!/bin/sh\necho "2.1.350 (Claude Code)"\n', 'utf8')
+    await chmod(caskBin, 0o755)
+    await symlink(caskBin, symlinkBin)
+    await writeFile(brewBin, '#!/bin/sh\nexit 0\n', 'utf8')
+    await chmod(brewBin, 0o755)
+
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let installedVersion = '2.1.350'
+    const brewCalls: { program: string; args: readonly string[] }[] = []
+
+    const cliVersions = new CliVersions({
+      platform: 'darwin',
+      isDesktopApp: async () => false,
+      run: async () => ({
+        code: 0,
+        signal: null,
+        output: new TextRing(1024),
+        stdout: `${installedVersion} (Claude Code)\n`,
+        timedOut: false,
+        aborted: false,
+      }),
+    })
+
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE],
+      platform: 'darwin',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform: 'darwin',
+        nodeRuntime,
+        baseEnv: { PATH: binDir, HOME: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.19.0',
+          npmPath: '/usr/local/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () => makeSettings({ agents: { 'claude-code': { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      cliVersions,
+      isDesktopApp: async () => false,
+      fetchLatest: async () => ({ adapterVersion: '0.3.314', cliVersion: null }),
+      runProgram: async (run) => {
+        brewCalls.push({ program: run.program, args: run.args })
+        if (run.args[0] === 'info') {
+          return {
+            code: 0,
+            signal: null,
+            output: new TextRing(4096),
+            stdout: JSON.stringify({
+              casks: [{ token: 'claude-code@latest', version: '2.1.351' }],
+            }),
+            timedOut: false,
+            aborted: false,
+          }
+        }
+        if (run.args[0] === 'upgrade') {
+          installedVersion = '2.1.351'
+        }
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(4096),
+          stdout: '',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      const initial = agents.status('claude-code')
+      expect(initial.cli?.method).toBe('brew')
+      expect(initial.uninstallCommand).toBe('brew uninstall --cask claude-code@latest')
+
+      await agents.checkUpdates()
+      expect(brewCalls).toContainEqual({
+        program: brewBin,
+        args: ['info', '--json=v2', '--cask', 'claude-code@latest'],
+      })
+
+      // Allow refreshCliCommand microtask to resolve the update command.
+      await vi.waitFor(() => {
+        expect(agents.status('claude-code').cli?.update).toEqual({
+          version: '2.1.351',
+          command: 'brew upgrade --cask claude-code@latest',
+        })
+      })
+
+      await agents.updateCli('claude-code')
+      expect(brewCalls).toContainEqual({
+        program: brewBin,
+        args: ['upgrade', '--cask', 'claude-code@latest'],
+      })
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('a harness that cannot be looked for', () => {
+  const settings = () =>
+    makeSettings({ agents: { omp: { enabled: true }, minimax: { enabled: true } } })
+
+  it('does not keep the other agents from the list', async () => {
+    const { agents, program } = await createManager({
+      catalog: [OMP, MINIMAX],
+      settings,
+      detect: async (def) => {
+        if (def.id === 'minimax') throw new Error('EIO: i/o error, read')
+        return availableBinaryDetection(program)
+      },
+      probeCli: async () => ({ version: '1.0.0' }),
+    })
+    try {
+      const listed = new Map((await agents.list()).map((status) => [status.id, status]))
+      expect(listed.get('omp')?.state).toBe('available')
+      expect(listed.get('minimax')).toMatchObject({
+        state: 'not-installed',
+        reason: { kind: 'cannot-run', why: 'EIO: i/o error, read' },
+      })
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('holds the list up only so long once another is found, and is in it when found', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => void vi.useRealTimers())
+    const find = new Map<string, (detection: Detection) => void>()
+    const { agents, emitted } = await createManager({
+      catalog: [OMP, MINIMAX],
+      settings,
+      detect: (def) => new Promise<Detection>((resolve) => void find.set(def.id, resolve)),
+      probeCli: async () => ({ version: '1.0.0' }),
+    })
+    // A program of the user's own, outside the folder for those the app installs.
+    const found = availableBinaryDetection(process.execPath)
+    try {
+      let listed: AgentStatus[] | null = null
+      const listing = agents.list().then((statuses) => (listed = statuses))
+      await vi.waitFor(() => expect(find.size).toBe(2))
+      await vi.advanceTimersByTimeAsync(AGENT_TIMINGS.firstDetectionMs)
+      // None found yet is not none.
+      expect(listed).toBeNull()
+
+      find.get('omp')!(found)
+      const states = new Map((await listing).map((status) => [status.id, status]))
+      expect(states.get('omp')?.state).toBe('available')
+      expect(states.get('minimax')).toMatchObject({
+        state: 'not-installed',
+        reason: { kind: 'cannot-run' },
+      })
+
+      find.get('minimax')!(found)
+      await vi.waitFor(() =>
+        expect(emitted.findLast((status) => status.id === 'minimax')?.state).toBe('available'),
+      )
+    } finally {
+      await agents.stopAll()
+    }
   })
 })

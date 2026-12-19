@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.swarm
 
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -160,7 +161,7 @@ private fun extractSwarmApproval(
         ?: System.currentTimeMillis()
     return when (request) {
         is ThreadRequest.Permission -> {
-            val title = request.tool.title.trim().ifEmpty { fallbackTitle }
+            val title = McpCall.displayTitle(request.tool.title).trim().ifEmpty { fallbackTitle }
             val rawDetail = request.permission.reason?.trim()?.takeIf { it.isNotEmpty() }
                 ?: request.tool.description?.trim()?.takeIf { it.isNotEmpty() }
                 ?: if (request.tool.toolKind == ToolEntry.Kind.EXECUTE) {
@@ -185,7 +186,7 @@ private fun extractSwarmApproval(
         }
         is ThreadRequest.BotWorkRequest -> {
             val perm = request.entry.permission
-            val title = request.entry.toolTitle.trim().ifEmpty { fallbackTitle }
+            val title = McpCall.displayTitle(request.entry.toolTitle).trim().ifEmpty { fallbackTitle }
             val rawDetail = perm?.reason?.trim()?.takeIf { it.isNotEmpty() }
                 ?: request.entry.reason?.trim()?.takeIf { it.isNotEmpty() }
                 ?: request.entry.rawInput?.trim()?.takeIf { it.isNotEmpty() }
@@ -209,7 +210,7 @@ private fun extractSwarmApproval(
             sessionId = binding.sessionId,
             entryId = request.id,
             requestId = request.permission.requestId,
-            title = request.tool.title.trim().ifEmpty { fallbackTitle },
+            title = McpCall.displayTitle(request.tool.title).trim().ifEmpty { fallbackTitle },
             requestedAt = requestedAt,
         )
         is ThreadRequest.Questions -> SwarmPendingApproval(
@@ -218,7 +219,7 @@ private fun extractSwarmApproval(
             entryId = request.id,
             requestId = request.permission.requestId,
             title = request.questions.firstOrNull()?.header?.trim()?.takeIf { it.isNotEmpty() }
-                ?: request.tool.title.trim().ifEmpty { fallbackTitle },
+                ?: McpCall.displayTitle(request.tool.title).trim().ifEmpty { fallbackTitle },
             ask = request.questions.firstOrNull()?.question?.trim()?.takeIf { it.isNotEmpty() },
             requestedAt = requestedAt,
         )

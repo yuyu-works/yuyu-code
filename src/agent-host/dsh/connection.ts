@@ -15,6 +15,7 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { isDeepSeekThinkingModel } from '@shared/yuyu/model-contexts'
 import {
   AgentRequestError,
+  isOwnerDirectTarget,
   optionAnswer,
   type AgentConnection,
   type AgentInit,
@@ -179,6 +180,11 @@ interface Proc {
   completedQueries: Map<string, SessionQueryCompletedNotification>
 }
 
+interface PendingPrompt {
+  cancelled: boolean
+  cancel(): void
+}
+
 interface Session {
   id: string
   cwd: string
@@ -197,6 +203,8 @@ interface Session {
   preset: string
   plan: boolean
   turn: Turn | null
+  /** Prompt awaiting `ready()`, so `cancel()` aborts dispatch before `session.turn` exists. */
+  pendingPrompt: PendingPrompt | null
   /** Local filesystem skills discovered from DSH's project and user skill roots. */
   diskSkills: DshSkill[]
   /** Local filesystem skill names explicitly marked `user-invocable: false`. */
@@ -593,6 +601,7 @@ export class DshConnection implements AgentConnection {
     for (const session of this.sessions.values()) {
       session.closed = true
       session.starting = null
+      session.pendingPrompt = null
       session.turn?.reject(new AgentRequestError('closed', 'DeepSeek Harness stopped'))
       session.turn = null
       void this.stop(session)
@@ -854,6 +863,7 @@ export class DshConnection implements AgentConnection {
         options.fullAccess === true && !options.hidden ? 'danger-full-access' : DEFAULT_PRESET,
       plan: false,
       turn: null,
+      pendingPrompt: null,
       diskSkills: [],
       nonUserInvocable: new Set(),
       catalogSkills: [],
@@ -947,6 +957,7 @@ export class DshConnection implements AgentConnection {
     if (!session) return
     session.closed = true
     session.starting = null
+    session.pendingPrompt = null
     this.sessions.delete(sessionId)
     await this.stop(session)
     for (const [childId, child] of this.children)
@@ -997,11 +1008,54 @@ export class DshConnection implements AgentConnection {
 
   // Turns.
 
+  private beginPendingPrompt(session: Session): {
+    pending: PendingPrompt
+    cancelled: Promise<null>
+  } {
+    let resolveCancelled!: () => void
+    const cancelled = new Promise<null>((resolve) => {
+      resolveCancelled = () => resolve(null)
+    })
+    const pending: PendingPrompt = {
+      cancelled: false,
+      cancel: () => {
+        if (pending.cancelled) return
+        pending.cancelled = true
+        if (session.pendingPrompt === pending) session.pendingPrompt = null
+        resolveCancelled()
+      },
+    }
+    session.pendingPrompt = pending
+    return { pending, cancelled }
+  }
+
   async prompt(sessionId: string, prompt: readonly PromptBlock[]): Promise<PromptResult> {
     const session = this.requireSession(sessionId)
-    if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
-    const proc = await this.ready(session)
-    if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    if (session.turn || session.pendingPrompt) {
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    }
+    const { pending, cancelled } = this.beginPendingPrompt(session)
+    let proc: Proc | null
+    try {
+      const ready = this.ready(session)
+      // Avoid unhandled rejections if cancellation settles before a shared startup fails.
+      ready.catch(() => {})
+      proc = await Promise.race([ready, cancelled])
+    } catch (error) {
+      if (session.pendingPrompt === pending) session.pendingPrompt = null
+      if (pending.cancelled) return { stopReason: 'cancelled', tokens: null, models: [] }
+      throw error
+    }
+    if (pending.cancelled || !proc) {
+      if (session.pendingPrompt === pending) session.pendingPrompt = null
+      return { stopReason: 'cancelled', tokens: null, models: [] }
+    }
+    if (session.turn) {
+      if (session.pendingPrompt === pending) session.pendingPrompt = null
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    }
+    // Hand off synchronously to `session.turn` with no await gap so `cancel()` always sees one.
+    if (session.pendingPrompt === pending) session.pendingPrompt = null
     proc.cancelling = false
     const command = parseQueryCommand(prompt)
     let resolveTurn!: (result: PromptResult) => void
@@ -1122,9 +1176,29 @@ export class DshConnection implements AgentConnection {
   ): Promise<string[]> {
     const texts: string[] = []
     const session = this.requireSession(sessionId)
-    if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
-    const proc = await this.ready(session)
-    if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    if (session.turn || session.pendingPrompt) {
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    }
+    const { pending, cancelled } = this.beginPendingPrompt(session)
+    let proc: Proc | null
+    try {
+      const ready = this.ready(session)
+      ready.catch(() => {})
+      proc = await Promise.race([ready, cancelled])
+    } catch (error) {
+      if (session.pendingPrompt === pending) session.pendingPrompt = null
+      if (pending.cancelled) return texts
+      throw error
+    }
+    if (pending.cancelled || !proc) {
+      if (session.pendingPrompt === pending) session.pendingPrompt = null
+      return texts
+    }
+    if (session.turn) {
+      if (session.pendingPrompt === pending) session.pendingPrompt = null
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    }
+    if (session.pendingPrompt === pending) session.pendingPrompt = null
     proc.cancelling = false
     let turn!: Turn
     const done = new Promise<void>((resolve, reject) => {
@@ -1174,8 +1248,12 @@ export class DshConnection implements AgentConnection {
 
   async cancel(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId)
-    const proc = session?.proc
-    if (!session?.turn || !proc) return
+    if (!session) return
+    if (session.pendingPrompt) {
+      session.pendingPrompt.cancel()
+    }
+    const proc = session.proc
+    if (!session.turn || !proc) return
     proc.cancelling = true
     await this.stop(session, proc)
   }
@@ -1212,7 +1290,9 @@ export class DshConnection implements AgentConnection {
               t('agentRun.noChoice', { option: optionId, value }),
             )
           }
-          if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.betweenTurns'))
+          if (session.turn || session.pendingPrompt) {
+            throw new AgentRequestError('agent_error', t('agentRun.betweenTurns'))
+          }
           this.settle(session)
           const changed = session.effort !== value
           session.effort = value
@@ -1237,7 +1317,9 @@ export class DshConnection implements AgentConnection {
             t('agentRun.noChoice', { option: optionId, value }),
           )
         }
-        if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.betweenTurns'))
+        if (session.turn || session.pendingPrompt) {
+          throw new AgentRequestError('agent_error', t('agentRun.betweenTurns'))
+        }
         const changed =
           optionId === CONFIG.model ? session.model !== value : session.effort !== value
         if (optionId === CONFIG.model) session.model = value
@@ -1889,8 +1971,8 @@ export class DshConnection implements AgentConnection {
         { id: OPTION.reject, name: t('dsh.permission.reject'), kind: 'reject_once' as const },
       ],
     }
-    // 会话已切到完全访问（含正在运行的回合与已启动原生子代理）时自动放行，但先遵守 PLUG-7 插件预检。
-    if (!session.plan && session.preset === 'danger-full-access') {
+    // A native child can share the root preset without inheriting the owner's consent.
+    if (!session.plan && session.preset === 'danger-full-access' && isOwnerDirectTarget(target)) {
       if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
         const denied = await target.checkPermissionPlugin(request, signal)
         if (denied !== null) {

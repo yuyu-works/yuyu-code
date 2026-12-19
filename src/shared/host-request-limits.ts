@@ -16,7 +16,8 @@ const STOP_MS = 300_000
 const NONE = null
 
 export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = {
-  'agents.list': HOST_MS,
+  // yuyu: the first one waits for every harness program to be looked for.
+  'agents.list': AGENT_MS,
   'agents.check': AGENT_MS,
   'agents.reloadEnvironment': AGENT_MS,
   'agents.detectedPrograms': AGENT_MS,
@@ -187,6 +188,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.prepare': AGENT_MS,
   'sessions.discard': HOST_MS,
   'sessions.import': AGENT_MS,
+  'sessions.importLocal': NONE,
   'sessions.open': AGENT_MS,
   'sessions.snapshot': HOST_MS,
   'sessions.page': HOST_MS,

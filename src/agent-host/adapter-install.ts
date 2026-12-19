@@ -222,6 +222,12 @@ export interface ProgramOptions {
   input?: string
   /** Keep stdin open after writing `input` until the process exits, times out, or aborts. */
   keepStdinOpen?: boolean
+  /**
+   * yuyu: How long to wait, once the program itself has ended, for what it left running to let go
+   * of its output. One told to stop gets 5 s in all. Without it there is no such limit, as an
+   * install's own children may still work.
+   */
+  lingerMs?: number
   /** The process tools that stop it; tests pass their own. */
   control?: ProcessControl
 }
@@ -229,6 +235,9 @@ export interface ProgramOptions {
 export interface NpmOptions extends Omit<ProgramOptions, 'program'> {
   npm: string
 }
+
+// yuyu: past the SIGKILL that follows SIGTERM by 3 s.
+const STOPPED_LINGER_MS = 5_000
 
 /** Ends a program and what it started: its group on macOS and Linux, its tree on Windows. */
 function stopTree(
@@ -308,9 +317,24 @@ export function runProgram(options: ProgramOptions): Promise<ProgramRun> {
       take(text)
     })
     child.stderr.setEncoding('utf8').on('data', take)
+    // yuyu: `close` waits for whoever holds the output: a helper the program left running, or the
+    // program itself when it cannot be stopped, may do so for good.
+    let letGo: ReturnType<typeof setTimeout> | undefined
+    const finishAfter = (ms: number): void => {
+      clearTimeout(letGo)
+      letGo = setTimeout(() => {
+        // Output that is already here is read before this runs.
+        setImmediate(() => {
+          child.stdout.destroy()
+          child.stderr.destroy()
+          finish({ code: child.exitCode, signal: child.signalCode })
+        })
+      }, ms)
+    }
     const stop = (tools: ToolOptions): void => {
       if (options.keepStdinOpen && !child.stdin.writableEnded) child.stdin.end()
       if (child.pid) stopTree(child.pid, platform, exited, tools, options.control)
+      if (options.lingerMs !== undefined) finishAfter(STOPPED_LINGER_MS)
     }
     const timer = setTimeout(() => {
       timedOut = true
@@ -323,11 +347,15 @@ export function runProgram(options: ProgramOptions): Promise<ProgramRun> {
     options.signal?.addEventListener('abort', onAbort, { once: true })
     const finish = (run: Omit<ProgramRun, 'timedOut' | 'aborted' | 'output' | 'stdout'>): void => {
       clearTimeout(timer)
+      clearTimeout(letGo)
       options.signal?.removeEventListener('abort', onAbort)
       resolve({ ...run, timedOut, aborted, output, stdout })
     }
     child.once('error', (error) => {
       if (!child.pid) finish({ code: null, signal: null, error: error.message })
+    })
+    child.once('exit', () => {
+      if (options.lingerMs !== undefined) finishAfter(options.lingerMs)
     })
     child.once('close', (code, signal) => finish({ code, signal }))
   })

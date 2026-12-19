@@ -417,6 +417,16 @@ describe('resolveConvertedProtocolProbe', () => {
     ).toBeNull()
   })
 
+  it('does not show a different route when a listing skipped a preferred unprobed upstream', () => {
+    const url = 'https://relay.example.com/v1'
+    const endpoints = { chat: url, anthropic: url }
+    const anthropic = { protocol: 'anthropic' as const, status: 'ok' as const, url, latencyMs: 42 }
+    const protocols = { anthropic }
+    const route = resolveProviderRoute('codex', { endpoints, status: { protocols } })
+    expect(routeUpstreamProtocol(route)).toBe('chat')
+    expect(resolveConvertedProtocolProbe('responses', protocols, endpoints)).toBeNull()
+  })
+
   it('agrees with the route that a session takes to an address that was not tested', () => {
     const url = 'https://relay.example.com/v1'
     const chat = { protocol: 'chat' as const, status: 'ok' as const, url, latencyMs: 80 }

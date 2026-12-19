@@ -92,7 +92,7 @@ public final class PairingLinks {
   // No code, endpoint or credential survives process death. An unfinished
   // session requires manual verification next launch, never an automatic dial.
   private func saveReviewState() {
-    let value = needsDeviceReview || !pending.isEmpty
+    let value = needsDeviceReview || !pending.isEmpty || discovery?.hasPendingConfirmation == true
     guard let defaults, defaults.bool(forKey: Self.reviewKey) != value else { return }
     defaults.set(value, forKey: Self.reviewKey)
   }
@@ -293,6 +293,8 @@ extension PairingLinks {
     private weak var links: PairingLinks?
     private var started = false
     private var remaining: Set<Data>
+    private var confirmed = Set<Data>()
+    fileprivate var hasPendingConfirmation: Bool { !confirmed.isEmpty }
     public var completed: Bool { remaining.isEmpty }
 
     fileprivate init?(_ hosts: [AccountHost], links: PairingLinks, owner: PairingAccount) {
@@ -319,10 +321,8 @@ extension PairingLinks {
     }
 
     public func confirm() {
-      guard current, !approved, let links else { return }
+      guard current, !approved else { return }
       approved = true
-      links.pending.insert(ObjectIdentifier(self))
-      links.saveReviewState()
     }
 
     /// SwiftUI may recreate a task as the review cover disappears.
@@ -332,18 +332,37 @@ extension PairingLinks {
       return true
     }
 
+    /// Queue pair-confirm and record it without an interruption between the two.
+    func sendConfirmation(for key: Data, _ send: @Sendable () throws -> Void) throws {
+      guard started, current, remaining.contains(key) else { throw CancellationError() }
+      try send()
+      confirmed.insert(key)
+      links?.saveReviewState()
+    }
+
+    func resolve(_ key: Data) {
+      if confirmed.remove(key) != nil { links?.saveReviewState() }
+    }
+
     public func accept(_ host: KnownHost, store: KnownHostStore) throws -> Bool {
       guard !Task.isCancelled, started, current, remaining.contains(host.publicKey),
         try owner.commit({ try store.save(host) })
       else { return false }
       remaining.remove(host.publicKey)
+      resolve(host.publicKey)
       if remaining.isEmpty { finish() }
       return true
     }
 
+    /// A single computer gets either a failure alert or a device review.
+    public func failed(_ failure: AccountPairingFailure) -> AccountPairingFailure? {
+      cancel()
+      return hasPendingConfirmation ? nil : failure
+    }
+
     public func cancel() {
       guard active else { return }
-      if approved && !remaining.isEmpty { links?.needsDeviceReview = true }
+      if hasPendingConfirmation { links?.needsDeviceReview = true }
       finish()
     }
 
@@ -351,7 +370,6 @@ extension PairingLinks {
       active = false
       guard let links, links.discovery === self else { return }
       links.discovery = nil
-      links.pending.remove(ObjectIdentifier(self))
       links.saveReviewState()
     }
   }

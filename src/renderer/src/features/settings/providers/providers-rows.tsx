@@ -4,7 +4,12 @@
 import { Add01Icon, ArrowRight01Icon, File01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { isProviderKeyQuota } from '@shared/agent-providers'
-import type { DiscoveredConfigProvider, ModelProvider, ProviderPreset } from '@shared/providers'
+import {
+  needsHeldKey,
+  type DiscoveredConfigProvider,
+  type ModelProvider,
+  type ProviderPreset,
+} from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { agentName } from '@renderer/stores/agents'
@@ -25,11 +30,15 @@ export function ProviderStatusDot({ provider }: { provider: ModelProvider }) {
   const { t } = useTranslation('settings')
   const st = provider.status.state
 
-  if (provider.key.held) {
+  const needsKey = needsHeldKey(provider)
+  if (needsKey || provider.key.headersHeld) {
+    const label = needsKey
+      ? t('providers.list.statusKeyHeld')
+      : t('providers.list.statusHeadersHeld')
     return (
-      <span className="kmp-st" data-tone="warn">
+      <span className="kmp-st" data-tone="warn" title={label}>
         <i />
-        {t('providers.list.statusKeyHeld')}
+        <span>{label}</span>
       </span>
     )
   }
@@ -159,6 +168,12 @@ export function ProviderListTable({
                 ? t('providers.detail.balance.keyQuotaGroup')
                 : undefined
             : undefined
+        // yuyu: the reason the alert on the provider's own page opens with, the key's first
+        const heldReason = needsHeldKey(provider)
+          ? t('providers.errors.keyHeldReason')
+          : provider.key.headersHeld
+            ? t('providers.errors.headersHeldReason')
+            : null
 
         return (
           <div
@@ -221,6 +236,11 @@ export function ProviderListTable({
             <span role="cell" className="kmp-chev" aria-hidden="true">
               <Icon icon={ArrowRight01Icon} size={14} />
             </span>
+            {heldReason && (
+              <small role="cell" className="kmp-why">
+                {heldReason}
+              </small>
+            )}
           </div>
         )
       })}

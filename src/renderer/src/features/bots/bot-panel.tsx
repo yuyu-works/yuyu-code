@@ -1,3 +1,5 @@
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import {
   memo,
   useCallback,
@@ -1663,7 +1665,8 @@ function TaskRow({
       ? t('tasks.interruptedMeta')
       : choosing
         ? request.delivery?.summary || request.title
-        : request.waitingTitle || t('tasks.approvalWaitingHint')
+        : displayToolTitle(request.waitingTitle ?? '', currentLocale()) ||
+          t('tasks.approvalWaitingHint')
 
     return (
       <div
@@ -2441,7 +2444,7 @@ function TaskDetail({
   const workingDetail = interruptedWaiting
     ? t('tasks.stepInterrupted', { time: clockTime(request.updatedAt) })
     : approvalWaiting || released
-      ? (request.waitingTitle ?? t('tasks.steps.waitingAnswer'))
+      ? displayToolTitle(request.waitingTitle ?? t('tasks.steps.waitingAnswer'), currentLocale())
       : sessionLost
         ? t('tasks.stepSessionLost')
         : status === 'failed' || status === 'cancelled' || status === 'expired'

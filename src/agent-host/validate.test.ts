@@ -39,6 +39,14 @@ describe('createValidators', () => {
     expect(posix['agents.check']({ agentId: 'codex' })).toEqual({ agentId: 'codex' })
   })
 
+  it('only accepts local import actions and never takes paths or session ids from the caller', () => {
+    const validate = posix['sessions.importLocal']
+    const params = { action: 'scan', id: 'job' }
+    expect(validate({ ...params, path: '/other', items: ['secret'] })).toEqual(params)
+    rejects(() => validate({ ...params, id: '' }))
+    rejects(() => validate({ ...params, action: 'restore' }))
+  })
+
   it('checks types, required fields and lengths', () => {
     rejects(() => posix['sessions.open']({}))
     rejects(() => posix['sessions.open']({ sessionId: 1 }))
@@ -3752,6 +3760,15 @@ describe('worktree requests', () => {
         }),
       )
     }
+  })
+
+  it('validates the optional archive policy on tasks.cancel', () => {
+    const cancel = posix['tasks.cancel']
+    const taskId = 't-0123456789ab'
+    expect(cancel({ taskId })).toEqual({ taskId })
+    expect(cancel({ taskId, archive: 'if-no-output' })).toEqual({ taskId, archive: 'if-no-output' })
+    rejects(() => cancel({ taskId, archive: true }))
+    rejects(() => cancel({ taskId, archive: 'always' }))
   })
 
   it('validates permissionMode on tasks.update', () => {

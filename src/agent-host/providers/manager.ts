@@ -45,6 +45,7 @@ import {
   type TerminalConfigContext,
 } from './adapters'
 import { managedProviderKey } from './backup'
+import { clientDiscovery, clientProvider } from './client-view'
 import { geminiProviderHome } from './gemini-home'
 import type { ProviderLibraryPort } from './port'
 import { providerFailureNotice } from './turn-failure'
@@ -1035,17 +1036,18 @@ export class AgentProviderManager {
       const harnessId = this.deps.agents.harnessOf(agentId)
       if (!harnessId || !supportsModelProviders(harnessId)) continue
       const boundIds = new Set(this.getConfig(agentId).bindings.map((b) => b.providerId))
-      const found = await discoverConfigProviders({
+      // Deduplicate before masking: two entries can differ only by their query key.
+      const found = await scanDiscoveredProvidersWithSecrets({
         ...this.terminalContext(agentId),
         presets,
         existingProviders,
       }).catch(() => [])
-      for (const item of found) {
+      for (const { discovered: item } of found) {
         if (item.matchedProviderId && boundIds.has(item.matchedProviderId)) continue
         const dedupKey = `${item.sourceFile}\0${item.protocol}\0${item.baseUrl}`
         if (seen.has(dedupKey)) continue
         seen.add(dedupKey)
-        results.push(item)
+        results.push(clientDiscovery(item))
       }
     }
     return results
@@ -1087,7 +1089,7 @@ export class AgentProviderManager {
       throw new Error('The discovered provider entry is no longer present in the config file')
     }
 
-    const { discovered, key } = found
+    const { discovered, key, headers } = found
     let provider: ModelProvider
     if (discovered.matchedProviderId) {
       const existing = await this.port.getProvider(discovered.matchedProviderId)
@@ -1100,9 +1102,7 @@ export class AgentProviderManager {
         endpoints: { [discovered.protocol]: discovered.baseUrl },
         ...(key ? { key } : {}),
         authKind: discovered.authKind,
-        ...(discovered.headers && Object.keys(discovered.headers).length > 0
-          ? { headers: discovered.headers }
-          : {}),
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
         ...(discovered.model
           ? {
               models: [
@@ -1136,7 +1136,8 @@ export class AgentProviderManager {
       ])
     }
 
-    return { provider, config }
+    // A matched provider comes from the host port with its credentials intact.
+    return { provider: clientProvider(provider), config }
   }
 
   /**

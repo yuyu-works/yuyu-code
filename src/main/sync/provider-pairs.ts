@@ -3,11 +3,66 @@
 // the two are held, shown and settled as one, and no key is shown in full.
 
 import type { ConfigSyncDomain, SyncConflictCopy } from '@shared/config-sync'
-import { isSensitiveFieldName, LEFT_OUT } from '@shared/left-out-values'
+import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
+import { isSensitiveFieldName, isSensitiveProviderHeader, LEFT_OUT } from '@shared/left-out-values'
 import { keyOriginsOf } from '@shared/yuyu/key-origins'
+import { maskedSecret, providerNameMask, withoutKeys } from '@shared/yuyu/provider-secrets'
+import { computeSyncChecksum, type CollectionItemRecord } from './merge'
 
 const PROVIDER_PREFIX = 'model-provider:'
 const KEY_PREFIX = 'provider-key:'
+
+/** 0.2.1 uploaded newly listed models as edits. Verify both changes against the
+ * common baseline before combining them, including when a rename waited through a restart. */
+export function renameWithLegacyListing(
+  local: CollectionItemRecord,
+  remote: unknown,
+): HostSyncModelProviderItem | null {
+  const mine = local.value as HostSyncModelProviderItem | null
+  const theirs = remote as HostSyncModelProviderItem | null
+  if (
+    !local.baseChecksum ||
+    mine?.kind !== 'model_provider' ||
+    theirs?.kind !== 'model_provider' ||
+    !Array.isArray(mine.models) ||
+    !Array.isArray(theirs.models) ||
+    theirs.models.length <= mine.models.length ||
+    theirs.models.some((model) => !model || typeof model.id !== 'string') ||
+    computeSyncChecksum({ ...mine, name: theirs.name }) !== local.baseChecksum
+  )
+    return null
+
+  const known = new Set(mine.models.map((model) => model.id))
+  const original = theirs.models.filter((model) => known.has(model.id))
+  if (theirs.models.some((model) => !known.has(model.id) && model.source !== 'synced')) return null
+  if (computeSyncChecksum({ ...theirs, models: original }) !== local.baseChecksum) return null
+  return { ...theirs, name: mine.name }
+}
+
+/** Strip private rows from a freshly decoded provider before comparing or saving it. */
+export function omitLegacyHeaders(value: unknown, names?: string[]): boolean {
+  const provider = value as {
+    kind?: unknown
+    name?: unknown
+    headers?: Record<string, unknown>
+  } | null
+  if (
+    provider?.kind !== 'model_provider' ||
+    !provider.headers ||
+    typeof provider.headers !== 'object'
+  )
+    return false
+  const omitted = Object.entries(provider.headers).filter(
+    ([key, row]) => typeof row !== 'string' || isSensitiveProviderHeader(key, row),
+  )
+  if (!omitted.length) return false
+  if (typeof provider.name === 'string') provider.name = providerNameMask(provider)(provider.name)
+  for (const [key] of omitted) {
+    names?.push(key.toLowerCase())
+    delete provider.headers[key]
+  }
+  return true
+}
 
 export interface ProviderPair {
   id: string
@@ -41,6 +96,8 @@ export function hasSameHosts(a: unknown, b: unknown): boolean {
  * would take it for a change.
  */
 export interface BesideItem {
+  /** The sender is uploading this provider's key after its addresses. */
+  keyFollows?: boolean
   /** Where a key may go, from everyone who gave it. */
   keyOrigins?: string[]
   /** The models of a provider that its user edited. */
@@ -51,10 +108,11 @@ export interface BesideItem {
 
 /** What stands beside an item from the cloud. */
 export function besideItem(payload: object): BesideItem {
-  const { keyOrigins, editedModels, presetOrigins } = payload as Record<string, unknown>
+  const { keyFollows, keyOrigins, editedModels, presetOrigins } = payload as Record<string, unknown>
   const texts = (value: unknown): string[] | undefined =>
     Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : undefined
   return {
+    ...(keyFollows === true ? { keyFollows } : {}),
     ...(keyOrigins === undefined ? {} : { keyOrigins: texts(keyOrigins) ?? [] }),
     ...(texts(editedModels) ? { editedModels: texts(editedModels) } : {}),
     ...(texts(presetOrigins) ? { presetOrigins: texts(presetOrigins) } : {}),
@@ -74,38 +132,12 @@ const SECRET_NAMES: ReadonlySet<string> = new Set([
   'relayId',
 ])
 
-/** Dots for a kept secret, with the end of one long enough that it helps nobody guess the rest. */
-function maskedSecret(value: string, showsEnd = true): string {
-  if (!value) return ''
-  return `••••${showsEnd && /^\S{16,}$/.test(value) ? value.slice(-4) : ''}`
-}
-
-const KEYS =
-  /\b(?:sk-|(?:[spr]k_|gsk_|hf_|npm_)(?=[A-Za-z0-9_.-]{0,60}\d)|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|AIza|AKIA|ASIA|eyJ)[A-Za-z0-9_.-]{10,}/g
-// The first group stays: looked behind for instead, a long run of blanks takes minutes.
-const SECRETS: readonly RegExp[] = [
-  /()-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[^]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g,
-  /(authorization["'`]?\s{0,9}[=:]\s{0,9}["'`]?(?:[a-z]{1,9}[ \t]{1,9})?)[^\s"'`]+/gi,
-  // What follows a scheme, unless it is an ordinary word.
-  /(\b(?:bearer|basic)\s{1,9})(?=\S*\d|\S{20})[^\s"'`]{8,}/gi,
-  /((?:(?:^|[^a-z0-9_-])--?[a-z_-]{0,40}(?:key|token|secret|password|passwd)|\bx-api-key)\s{1,9}["'`]?)[^\s"'`]{8,}/gi,
-  /(:\/\/[^\s/@:]*:)[^\s/]+(?=@)/g,
-  /((?:[?&]key|(?:api|access|private|secret)key|[_-]key|token|secret|passw(?:or)?d|passphrase|credential)["'`]?\s{0,9}[=:]\s{0,9}["'`]?)(?!(?:await|undefined|null|true|false|none)(?:[\s"'`,;&)}\]]|$))[^\s"'`,;&)}\]=][^\s"'`,;&)}\]]*/gi,
-]
-
-/** A text of the user's without the keys in it. */
-function withoutKeys(text: string): string {
-  return SECRETS.reduce(
-    (rest, pattern) =>
-      rest.replace(pattern, (found: string, kept: string) =>
-        found.startsWith('••••', kept.length) ? found : `${kept}••••`,
-      ),
-    text.replace(KEYS, (key) => maskedSecret(key)),
-  )
-}
-
 /** One side of a conflict as text for its user, with the last characters of a key at most. */
-export function conflictPreview(domain: ConfigSyncDomain, value: unknown): string {
+export function conflictPreview(
+  domain: ConfigSyncDomain,
+  value: unknown,
+  maskText = withoutKeys,
+): string {
   if (value === null || value === undefined) return ''
   const showsEnd = (value as { kind?: unknown }).kind !== 'ssh_secret'
   const visit = (entry: unknown, name: string, depth: number): unknown => {
@@ -114,7 +146,7 @@ export function conflictPreview(domain: ConfigSyncDomain, value: unknown): strin
         domain === 'secrets'
           ? depth !== 1 || !SECRET_NAMES.has(name)
           : entry !== LEFT_OUT && isSensitiveFieldName(name)
-      return isSecret ? maskedSecret(entry, showsEnd) : withoutKeys(entry)
+      return isSecret ? maskedSecret(entry, showsEnd) : maskText(entry)
     }
     if (Array.isArray(entry)) return entry.map((item) => visit(item, name, depth + 1))
     if (typeof entry !== 'object' || entry === null) return entry
@@ -129,7 +161,11 @@ export function conflictPreview(domain: ConfigSyncDomain, value: unknown): strin
 }
 
 /** A provider with its key in one text, what matters for the choice first. */
-export function providerPreview(provider: unknown, key: unknown): string {
+export function providerPreview(
+  provider: unknown,
+  key: unknown,
+  maskText: (text: string) => string,
+): string {
   const { name, endpoints, ...rest } = (provider ?? {}) as Record<string, unknown>
   const { apiKey } = (key ?? {}) as { apiKey?: unknown }
   const shown = {
@@ -138,7 +174,7 @@ export function providerPreview(provider: unknown, key: unknown): string {
     ...(key === undefined ? {} : { apiKey: typeof apiKey === 'string' ? apiKey : null }),
     ...rest,
   }
-  return conflictPreview('optional', shown)
+  return conflictPreview('optional', shown, maskText)
 }
 
 export interface ConflictGroup {

@@ -569,18 +569,13 @@ describe('BotManager chats', () => {
     expect([...cardSessions]).toEqual([chat.sessionId])
 
     await manager.onWorkPermissionRequested(snapshot(work.sessionId!, bot.id, 'perm-1'))
-    // The chat is woken, never the main chat.
+    // A user-required request goes straight to the card in the originating chat.
     expect(h.sent.some((m) => m.sessionId === chat.sessionId && m.text.includes('perm-1'))).toBe(
-      true,
+      false,
     )
     expect(h.sent.some((m) => m.sessionId === main.sessionId && m.text.includes('perm-1'))).toBe(
       false,
     )
-    await manager.escalateWorkRequestFromBot({
-      botId: bot.id,
-      workSessionId: work.sessionId!,
-      requestId: 'perm-1',
-    })
     expect(h.cards).toEqual([
       expect.objectContaining({ sessionId: chat.sessionId, requestId: 'perm-1' }),
     ])

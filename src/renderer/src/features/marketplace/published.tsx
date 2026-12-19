@@ -2,6 +2,7 @@
 // Layout: profile + stats, Needs you (refused versions & ready drafts, no colored left stripes),
 // Your listings with "+ Publish" wizard, and the non-blocking Signed-out showcase.
 
+import { AccountPicture } from '@renderer/components/avatar-picture'
 import { useEffect, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
@@ -142,7 +143,7 @@ function useIdentity(account: MarketAccount): Identity {
     name,
     email: account.email,
     initial: name.charAt(0).toUpperCase() || null,
-    avatar: null,
+    account: null,
   }
 }
 
@@ -207,17 +208,9 @@ function YouContent({
         <>
           <header className="mx-profile">
             <span className="mx-av" data-size="lg" aria-hidden="true">
-              {identity.avatar ? (
-                <img
-                  src={identity.avatar}
-                  alt=""
-                  loading="lazy"
-                  decoding="async"
-                  draggable={false}
-                />
-              ) : (
-                identity.initial || publisher?.handle.charAt(0).toUpperCase() || '?'
-              )}
+              <AccountPicture account={identity.account}>
+                {identity.initial || publisher?.handle.charAt(0).toUpperCase() || '?'}
+              </AccountPicture>
             </span>
             <div className="mx-profile__text">
               <h1>{identity.name}</h1>

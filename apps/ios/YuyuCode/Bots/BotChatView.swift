@@ -158,8 +158,7 @@ struct BotChatView: View {
     var seen: Set<String> = []
     var out: [WaitingBotWork] = []
 
-    let botRequests = host.requests(forBot: bot.id).filter { $0.archivedAt == nil }
-    for req in botRequests where req.status == .waitingUser {
+    for req in host.requests(forBot: bot.id) where req.isAwaitingApproval {
       let targetHost = req.targetHostId.flatMap { app.host($0) } ?? (req.targetHostId == nil ? host : nil)
       let target = BotWorkApprovalTarget.resolve(bot: bot, request: req)
       let key = target.entryId ?? req.sessionId ?? "req/\(req.id)"

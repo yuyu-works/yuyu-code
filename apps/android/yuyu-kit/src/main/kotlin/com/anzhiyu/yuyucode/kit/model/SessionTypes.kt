@@ -5,6 +5,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -19,6 +20,7 @@ import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -978,6 +980,12 @@ data class BotWorkBackup(
     val options: Map<String, ConfigValue> = emptyMap(),
 )
 
+// Hosts send a SessionInterrupted object. Cached summaries store the derived flag.
+private object InterruptedFlagSerializer : JsonTransformingSerializer<Boolean>(Boolean.serializer()) {
+    override fun transformDeserialize(element: JsonElement): JsonElement =
+        if (element is JsonObject) JsonPrimitive(true) else element
+}
+
 /** 会话列表中的单条会话摘要。 */
 @Serializable
 data class SessionSummary(
@@ -1026,6 +1034,7 @@ data class SessionSummary(
     /** Lightweight Swarm badge summary when this session coordinates a Swarm; null otherwise. */
     val swarm: SwarmBadgeSummary? = null,
     /** Whether this session was interrupted by a host restart, update, or crash and can be resumed. */
+    @Serializable(with = InterruptedFlagSerializer::class)
     val interrupted: Boolean? = null,
     /** Older hosts ignore switchAgent on Bot retries. Require explicit support from this session's host. */
     val canRetryBotWorkWithAgent: Boolean = false,

@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// The calls of the workflow tools of Kettu's MCP server that the thread draws as cards: an
 /// agent's suggestion to start a task, and a workflow it wrote. Read from what the call asked and
@@ -72,14 +72,13 @@ struct SuggestedWorkflowCall {
       return string
     }
     guard let workflowId = text(given["workflow_id"]) ?? text(input["workflow_id"]),
-      let task = text(given["task"]) ?? text(input["task"]),
-      let pace = (given["pace"] ?? input["pace"])?.stringValue.flatMap(Pace.init(rawValue:))
+      let task = text(given["task"]) ?? text(input["task"])
     else { return nil }
     self.workflowId = workflowId
     workflowName = text(given["workflow_name"])
     self.task = task
     title = text(given["title"]) ?? text(input["title"])
-    self.pace = pace
+    pace = (given["pace"] ?? input["pace"])?.stringValue.flatMap(Pace.init(rawValue:)) ?? .balanced
     paceReason = text(given["pace_reason"]) ?? text(input["pace_reason"])
   }
 }

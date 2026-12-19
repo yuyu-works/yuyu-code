@@ -441,7 +441,7 @@ final class SwarmSessionModel {
       permission.questions == nil,
       tool.question == nil
     {
-      let trimmedTitle = tool.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmedTitle = tool.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
       let title = trimmedTitle.isEmpty ? fallbackTitle : trimmedTitle
       let rawDetail =
         permission.reason?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -491,7 +491,7 @@ final class SwarmSessionModel {
       genericTitle =
         tool.question?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         ?? tool.permission?.questions?.first?.question.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? tool.title.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        ?? tool.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         ?? fallbackTitle
     case .deviceAccess(let e): genericTitle = e.deviceName
     case .surfaceAccess(let e): genericTitle = e.targetName

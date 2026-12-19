@@ -233,6 +233,7 @@ import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.WorktreeInspection
+import com.anzhiyu.yuyucode.kit.model.botPrompt
 import com.anzhiyu.yuyucode.kit.model.computeEditFromFacts
 import com.anzhiyu.yuyucode.kit.model.editableUserEntryIds
 import com.anzhiyu.yuyucode.kit.model.knownPromptCacheExpiry
@@ -359,6 +360,8 @@ fun SessionScreen(
     }
     val sessionStatus = view?.status ?: summary?.status
     val sessionOrigin = view?.origin ?: summary?.origin
+    val sessionBot = view?.bot ?: summary?.bot
+    val firstEntryId = if (sessionState.hasOlder) null else sessionState.entries.firstOrNull()?.id
     val pendingRequests = sessionState.pendingRequestsWith(hostState.botRequests)
     val workRetry = hostState.session(sessionRef.sessionId)?.takeIf {
         isOnline && host.hasLiveListsSnapshot && !isArchived && pendingRequests.isEmpty() &&
@@ -1425,6 +1428,9 @@ fun SessionScreen(
                                         } else {
                                             UserMessageBubble(
                                                 entry = entry.entry,
+                                                botPrompt = remember(entry.entry, firstEntryId, sessionOrigin, sessionBot) {
+                                                    entry.entry.botPrompt(firstEntryId, sessionOrigin, sessionBot)
+                                                },
                                                 sessionId = sessionRef.sessionId,
                                                 host = host,
                                                 highlightQuery = if (sessionState.findOpen) sessionState.findQuery else "",

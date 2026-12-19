@@ -1,4 +1,4 @@
-import type { AccountStatus } from '@shared/account'
+import type { AccountProfile, AccountStatus } from '@shared/account'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { AgentId, ConfigOption, HarnessId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
@@ -29,12 +29,12 @@ export interface Identity {
   email: string | null
   /** The letter on the avatar; null shows the person icon. */
   initial: string | null
-  avatar: string | null
+  account: AccountProfile | null
 }
 
 export function identityOf(status: AccountStatus | null): Identity {
   if (status?.state !== 'signed-in') {
-    return { signedIn: false, name: null, email: null, initial: null, avatar: null }
+    return { signedIn: false, name: null, email: null, initial: null, account: null }
   }
   const { account } = status
   const name = account.name?.trim() || account.email
@@ -43,7 +43,7 @@ export function identityOf(status: AccountStatus | null): Identity {
     name,
     email: account.email,
     initial: name.trim().charAt(0).toUpperCase() || null,
-    avatar: account.avatar,
+    account,
   }
 }
 
@@ -123,16 +123,17 @@ export interface PlanCard {
 function cardWindows(limits: readonly PlanLimit[], now: number): CardWindow[] {
   const rings: CardWindow[] = []
   for (const limit of limits) {
-    const scoped = /^(seven_day|five_hour)_/.exec(limit.window)?.[1] as RingWindow | undefined
-    const window = scoped ?? RING_OF[limit.window]
+    const parts = windowParts(limit)
+    const window =
+      (parts.kind && Object.hasOwn(RING_OF, parts.kind) ? RING_OF[parts.kind] : undefined) ??
+      RING_OF[limit.window]
     if (!window || limit.usedPercent === null) continue
+    const scoped = parts.scope !== null || /^(seven_day|five_hour)_/.test(limit.window)
     const id = scoped ? limit.window : window
     if (rings.some((ring) => ring.id === id)) continue
     const stale = limit.resetsAt !== null && limit.resetsAt <= now
     const model = scoped
-      ? (windowParts(limit).scope ??
-        /^(?:Weekly|5-hour) · (.+)$/.exec(limit.label)?.[1] ??
-        limit.label)
+      ? (parts.scope ?? /^(?:Weekly|5-hour) · (.+)$/.exec(limit.label)?.[1] ?? limit.label)
       : null
     rings.push({
       id,

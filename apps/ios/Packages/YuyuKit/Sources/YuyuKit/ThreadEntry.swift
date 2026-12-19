@@ -389,6 +389,8 @@ public struct ToolEntry: Codable, Hashable, Sendable {
 }
 
 extension ToolEntry {
+  public var displayTitle: String { YuyuBrand.toolTitle(title) }
+
   public struct InputDigest: Codable, Hashable, Sendable {
     public var size: Int
     public var lines: Int

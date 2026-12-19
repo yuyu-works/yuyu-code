@@ -1,14 +1,16 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.remote.loadTestResourceJson
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import com.anzhiyu.yuyucode.kit.core.YuyuJson
 
 class WorkflowSessionSyncTest {
 
@@ -91,6 +93,26 @@ class WorkflowSessionSyncTest {
             },
         ),
     )
+
+    @Test
+    fun `reads suggestions and task without legacy pace`() {
+        val fixtures = loadTestResourceJson("workflow-fixtures.json")
+        val cards = YuyuJson.decodeFromJsonElement<List<WorkflowSuggestion>>(fixtures.getValue("suggestions"))
+        assertEquals(WorkflowSuggestion.Source.Library("plan"), cards[0].source)
+        assertEquals(WorkflowSuggestion.Answer.Waiting, cards[0].answer)
+        assertEquals(Pace.BALANCED, cards[0].pace)
+        assertNull(cards[0].paceReason)
+        assertEquals(WorkflowSuggestion.Source.Draft("d-1"), cards[1].source)
+        assertEquals(WorkflowSuggestion.Answer.Revoked(by = "agent", at = 1500.0), cards[1].answer)
+
+        val entries = listOf(suggestToolEntry(cardId = cards[0].id, structured = false))
+        assertEquals(listOf(cards[0]), WorkflowSessionSync.activeWaitingSuggestions(cards, entries))
+
+        val task = YuyuJson.decodeFromJsonElement<TaskView>(fixtures.getValue("task"))
+        assertEquals(Pace.BALANCED, task.pace)
+        assertNull(task.paceReason)
+        assertEquals("plan", task.workflow.steps.single().id)
+    }
 
     @Test
     fun `decodes superseded and revoked workflow suggestion answers from host JSON`() {

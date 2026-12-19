@@ -506,6 +506,26 @@
     "terminal": "终端"
   },
   "import": {
+    "local": {
+      "menu": "从 Codex 和 Claude Code 导入全部…",
+      "title": "导入本机会话",
+      "preview": "导入这台电脑上未归档的会话，保留原来的项目归属。找不到目录的会话放进「无项目」。不会改动原文件。",
+      "noNew": "没有可导入的新会话。",
+      "scanning": "正在查找会话…",
+      "scanned": "已检查 {{done}} 个文件…",
+      "progress": "正在导入 {{done}} / {{total}}…",
+      "stopping": "正在停止…",
+      "finished": "导入完成",
+      "cancelled": "已取消导入",
+      "summary": "已导入 {{imported}} 个 · 跳过 {{skipped}} 个 · 失败 {{failed}} 个",
+      "duplicates": "已导入或重复 {{skipped}} 个",
+      "failures": "无法导入 {{failed}} 个",
+      "more": "显示更多",
+      "read": "无法读取文件",
+      "save": "无法保存会话",
+      "changed": "来源已变更",
+      "disabled": "启用对应的智能体后，就能打开它的会话。"
+    },
     "title": "将会话导入 {{project}}",
     "description": "智能体在这个文件夹或其他路径下的已有会话，比如换过路径的仓库或工作树。",
     "targetProject": "目标项目",

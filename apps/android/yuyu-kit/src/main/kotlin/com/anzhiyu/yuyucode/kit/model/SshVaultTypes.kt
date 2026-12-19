@@ -400,7 +400,7 @@ private object SshProbeResultSerializer : KSerializer<SshProbeResult> {
             expectedAlgorithm = obj.str("expectedAlgorithm"),
             expectedFingerprint = obj.str("expectedFingerprint"),
             latencyMs = latency,
-            error = obj.str("error"),
+            error = obj.str("error") ?: if (obj.str("status") == "git_only") "Git-only SSH host" else null,
         )
     }
 }

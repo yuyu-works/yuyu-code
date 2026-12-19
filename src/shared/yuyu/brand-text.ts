@@ -7,6 +7,7 @@
 // Yuyu Code says otherwise, beyond the name, is in strings.ts.
 
 import type { Resource, ResourceLanguage } from 'i18next'
+import { BUILTIN_SKILL_GROUP, builtinSkillName } from '../yuyu-builtin'
 import {
   ACCOUNT_URL,
   BRANCH_PREFIX,
@@ -71,6 +72,12 @@ function officialRelay(text: string, locale: string): string {
 
 /** The text with Yuyu Code's name for Kettu's, in the locale's own writing of it. */
 export function brandText(text: string, locale = 'en'): string {
+  // Only standalone skill references in prose, never protocol names or data attributes.
+  if (text.includes('kettu-')) {
+    text = text.replace(/(?<![\w./\\@#-])kettu-(?:\*|[a-z0-9-]+)(?![\w/\\-]|:\/\/)/g, (id) =>
+      id === 'kettu-*' || Object.hasOwn(BUILTIN_SKILL_GROUP, id) ? builtinSkillName(id) : id,
+    )
+  }
   const named = text.includes('Kettu ') ? officialRelay(text, locale) : text
   const addressed = /kettu\.sh|KettuAI\//.test(named)
     ? ADDRESSES.reduce((result, [pattern, ours]) => result.replace(pattern, ours), named)

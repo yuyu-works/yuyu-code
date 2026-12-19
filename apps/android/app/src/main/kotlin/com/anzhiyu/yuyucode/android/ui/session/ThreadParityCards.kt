@@ -240,7 +240,7 @@ internal fun YuyuEventLine(
                 "question" -> if (label != null) YuyuStrings.tf("asks: %@", label) else YuyuStrings.t("has a question")
                 "plan" -> YuyuStrings.t("sent its plan for review")
                 "elicitation" -> if (label != null) YuyuStrings.tf("waits for an answer: %@", label) else YuyuStrings.t("waits for an answer")
-                else -> if (label != null) YuyuStrings.tf("asks to approve: %@", label) else YuyuStrings.t("asks for approval")
+                else -> if (label != null) YuyuStrings.tf("asks to approve: %@", McpCall.displayTitle(label)) else YuyuStrings.t("asks for approval")
             }
             val head = entry.from?.title?.takeIf { it.isNotBlank() }?.let { "$it · $actionText" } ?: actionText
             Triple(YuyuIcon.Bell, head, entry.from?.sessionId?.takeIf { it.isNotBlank() })

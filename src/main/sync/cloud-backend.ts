@@ -301,7 +301,8 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
         token = await this.token(token)
         continue
       }
-      if (isRetryable(response.status, tag) && retries < MAX_RETRIES) {
+      // A proxy timeout can follow a successful erase. Retrying would hide it behind a 409.
+      if (path !== '/reset' && isRetryable(response.status, tag) && retries < MAX_RETRIES) {
         retries += 1
         await untilAborted(this.sleep(retryDelay(response.headers)), this.lifetime.signal).catch(
           () => {},

@@ -35,15 +35,20 @@ export function hasSameDetails(
   return isSameContextWindow(a.id, a.contextWindow, b.contextWindow) && details(a) === details(b)
 }
 
-/** The models that this computer's user edited, and those it found and turned on by itself. */
+/** The models edited or removed here, and those the computer found by itself. */
 export interface ModelsHere {
   edited: ReadonlySet<string>
   found: ReadonlySet<string>
+  removed: ReadonlySet<string>
 }
 
-export function modelsHere(models: readonly ProviderModel[]): ModelsHere {
+export function modelsHere(
+  models: readonly ProviderModel[],
+  removed: readonly string[] = [],
+): ModelsHere {
   const idsOf = (some: readonly ProviderModel[]): Set<string> => new Set(some.map(({ id }) => id))
   return {
+    removed: new Set(removed),
     edited: idsOf(models.filter((model) => model.userModified)),
     found: idsOf(models.filter((model) => model.isNew && !model.userModified)),
   }
@@ -58,12 +63,12 @@ function isProviderItem(value: unknown): value is HostSyncModelProviderItem {
 
 /**
  * Whether this computer's copy of a provider differs from `other` only in what the app filled in:
- * the details of models the user did not edit, models that are off, and those the app found here.
+ * the details of models the user did not edit, models that are off, and those the app found or dropped here.
  */
 export function isSameProviderChoice(
   own: unknown,
   other: unknown,
-  { edited, found }: ModelsHere = NO_MODELS,
+  { edited, found, removed }: ModelsHere = NO_MODELS,
 ): boolean {
   if (!isProviderItem(own) || !isProviderItem(other)) return false
   const { models: ownModels, ...rest } = own
@@ -81,7 +86,11 @@ export function isSameProviderChoice(
       if (match.enabled !== model.enabled) return false
       return (isFilledIn(model) && isFilledIn(match)) || hasSameDetails(model, match)
     }) &&
-    otherModels.every((model) => ownIds.has(model.id) || (isFilledIn(model) && !model.enabled))
+    otherModels.every(
+      (model) =>
+        ownIds.has(model.id) ||
+        (model.source === 'synced' ? !removed.has(model.id) : isFilledIn(model) && !model.enabled),
+    )
   )
 }
 

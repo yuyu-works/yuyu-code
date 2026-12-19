@@ -41,6 +41,7 @@ import {
   isWindowBlurred,
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
+import { reconnectAvatars } from '@renderer/lib/use-avatar'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { initConfigSync } from '@renderer/stores/config-sync'
@@ -1110,6 +1111,7 @@ export function bootstrap(): Promise<unknown> {
       : undefined,
   )
   window.addEventListener('online', () => {
+    reconnectAvatars()
     refreshOpenCodeLimits({ force: true, onlyWhenNeedsRecovery: true, includeRemote: true })
   })
   window.addEventListener('focus', () => {
