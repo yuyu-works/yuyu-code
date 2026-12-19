@@ -4,6 +4,7 @@
 
 import { lstat, readdir, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { stamped, stampOf } from '@shared/file-stamp'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import { createLogger } from '../log'
@@ -151,19 +152,26 @@ const folders = new Set<string>(SYNCED_FILES.filter((name) => !name.endsWith('.j
 async function stampsOf(
   dataPath: string,
   names: readonly string[],
-): Promise<Record<string, number>> {
+): Promise<{ stamps: Record<string, number>; checksums: Map<string, string> }> {
+  const checksums = new Map<string, string>()
   const read = await Promise.all(
     names.map(async (name) => {
       const path = join(dataPath, name)
       if (folders.has(name)) {
+        // Do not read or write a marker through a symlink or directory junction.
+        if (!(await lstat(path)).isDirectory()) return null
         const file = await readJsonFile(join(path, FOLDER_STAMP))
+        if (file.kind === 'ok') {
+          const checksum = (file.value as { checksum?: unknown } | null)?.checksum
+          if (typeof checksum === 'string') checksums.set(name, checksum)
+        }
         return [name, file.kind === 'ok' ? stampOf(file.value) : 0] as const
       }
       const file = await readJsonFile(path)
       return file.kind === 'ok' ? ([name, stampOf(file.value)] as const) : null
     }),
   )
-  return Object.fromEntries(read.filter((entry) => entry !== null))
+  return { stamps: Object.fromEntries(read.filter((entry) => entry !== null)), checksums }
 }
 
 async function missingFrom(dataPath: string, names: readonly string[]): Promise<string[]> {
@@ -188,10 +196,14 @@ async function write(dataPath: string, ledger: Ledger): Promise<void> {
 
 // The settings writer calls this only after its atomic rename. A profile which never synced
 // has no ledger and needs no second copy.
-export function rememberSettings(dataPath: string, settings: SavedSettings): Promise<void> {
+export function rememberSettings(
+  dataPath: string,
+  settings: SavedSettings,
+  recovering: boolean,
+): Promise<void> {
   return inTurn(async () => {
     const ledger = await readLedger(dataPath)
-    if (!ledger || (!ledger.settings && ledger.awaited?.includes('settings.json'))) return
+    if (!ledger || (!recovering && ledger.awaited?.includes('settings.json'))) return
     const present = ledger.present.includes('settings.json')
       ? ledger.present
       : [...ledger.present, 'settings.json']
@@ -201,13 +213,19 @@ export function rememberSettings(dataPath: string, settings: SavedSettings): Pro
       settings,
       stamps: { ...ledger.stamps, 'settings.json': settings.savedAt },
     })
+  }).catch((error: unknown) => {
+    // settings.json already landed. The next sync retries the ledger from unwritten.
+    log.error('Could not write sync/files.json', error)
   })
 }
 
 export function savedChoices(dataPath: string): Promise<Record<string, unknown> | undefined> {
   return inTurn(async () => {
     const ledger = await readLedger(dataPath)
-    return ledger?.awaited?.includes('settings.json') ? ledger.settings?.choices : undefined
+    if (!ledger?.awaited?.includes('settings.json')) return undefined
+    // Editing a setting removes it from the store's pending choices. The ledger can still
+    // be waiting for a retry, so do not hand out its own copy.
+    return structuredClone(ledger.settings?.choices)
   })
 }
 
@@ -223,15 +241,12 @@ export function noteLostFiles(dataPath: string): Promise<void> {
     const gone = await missingFrom(dataPath, ledger.present)
     const present = ledger.present.filter((name) => !gone.includes(name))
     const known = ledger.stamps ?? {}
-    const stamps = await stampsOf(
+    // A folder on an older client has no baseline. Its first stamp is not a loss.
+    const { stamps } = await stampsOf(
       dataPath,
-      present.filter((name) => known[name] || folders.has(name)),
+      present.filter((name) => known[name]),
     )
-    // A previous version remembered the folder but never stamped it. Recheck it once
-    // before accepting any apparent deletions from that copy.
-    const replaced = Object.keys(stamps).filter(
-      (name) => stamps[name]! < known[name]! || (folders.has(name) && known[name] === undefined),
-    )
+    const replaced = Object.keys(stamps).filter((name) => stamps[name]! < known[name]!)
     if (gone.length + replaced.length === 0) return
     if (gone.length > 0) log.warn(`Gone since the last sync: ${gone.join(', ')}`)
     if (replaced.length > 0) log.warn(`Older than at the last sync: ${replaced.join(', ')}`)
@@ -255,7 +270,11 @@ export function noteLostFiles(dataPath: string): Promise<void> {
  * while the app runs. Such a file stays known: what memory still holds of it is gone at the next
  * start, which then counts a loss of its own.
  */
-export function rememberFiles(dataPath: string, choices?: Record<string, unknown>): Promise<void> {
+export function rememberFiles(
+  dataPath: string,
+  choices?: Record<string, unknown>,
+  folderChecksums: Partial<Record<SyncedFile, string>> = {},
+): Promise<string[]> {
   return inTurn(async () => {
     const ledger = (await readLedger(dataPath)) ?? { version: 1, present: [], losses: [] }
     const missing = await missingFrom(dataPath, SYNCED_FILES)
@@ -273,24 +292,24 @@ export function rememberFiles(dataPath: string, choices?: Record<string, unknown
     const known = ledger.stamps ?? {}
     // An older copy put back while the app runs is noticed at the next start, unless the app
     // writes the file again before, so a stamp only ever rises here.
-    const stamps = await stampsOf(
+    const { stamps, checksums } = await stampsOf(
       dataPath,
       SYNCED_FILES.filter((name) => !missing.includes(name)),
     )
-    const replaced: string[] = []
+    const stale: string[] = []
     for (const name of folders) {
       const stamp = stamps[name]
       if (stamp === undefined) continue
-      const dir = join(dataPath, name)
       if (stamp < (known[name] ?? 0)) {
-        // The store may still have the previous folder in memory. Leave the older stamp in
-        // place so the next start, reading the actual files, also sees the replacement.
-        if (!counted.has(dir)) replaced.push(name)
+        // The live stores may still expose the previous contents. Pause just this folder.
+        // The next start reads it from disk and counts the loss once.
+        stale.push(name)
         continue
       }
-      if (!(await lstat(dir)).isDirectory()) throw new Error('Invalid sync folder')
-      const path = join(dir, FOLDER_STAMP)
-      const marker = stamped(path, {})
+      const checksum = folderChecksums[name as SyncedFile]
+      if (stamp && (checksum === undefined || checksum === checksums.get(name))) continue
+      const path = join(dataPath, name, FOLDER_STAMP)
+      const marker = stamped(path, { checksum })
       await writeFileAtomic(path, JSON.stringify(marker), 0o600)
       stamps[name] = stampOf(marker)
     }
@@ -301,14 +320,10 @@ export function rememberFiles(dataPath: string, choices?: Record<string, unknown
       !ledger.awaited?.includes('settings.json') &&
       savedAt &&
       savedAt >= (known['settings.json'] ?? 0) &&
-      ledger.settings?.savedAt !== savedAt
+      (ledger.settings?.savedAt !== savedAt || !isDeepStrictEqual(choices, ledger.settings.choices))
         ? { savedAt, choices }
         : undefined
-    if (
-      seed ||
-      added.length + gone.length + replaced.length + later.length > 0 ||
-      unwritten.has(dataPath)
-    ) {
+    if (seed || added.length + gone.length + later.length > 0 || unwritten.has(dataPath)) {
       const next = {
         ...ledger,
         present: [...ledger.present, ...added],
@@ -316,16 +331,13 @@ export function rememberFiles(dataPath: string, choices?: Record<string, unknown
         stamps: { ...known, ...Object.fromEntries(later) },
       }
       if (gone.length > 0) log.warn(`Gone while the app runs: ${gone.join(', ')}`)
-      await write(
-        dataPath,
-        gone.length + replaced.length > 0 ? withLoss(next, { gone, replaced }) : next,
-      )
+      await write(dataPath, gone.length > 0 ? withLoss(next, { gone, replaced: [] }) : next)
     }
     for (const name of SYNCED_FILES) {
-      if (missing.includes(name) || (folders.has(name) && (stamps[name] ?? 0) < (known[name] ?? 0)))
-        counted.add(join(dataPath, name))
+      if (missing.includes(name)) counted.add(join(dataPath, name))
       else counted.delete(join(dataPath, name))
     }
+    return stale
   })
 }
 

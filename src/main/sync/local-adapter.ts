@@ -50,8 +50,8 @@ import { mergeSettings, SettingsError, validateSettingsPatch } from '../settings
 import type { SshSecretsStore } from '../ssh-secrets'
 import type { SshVault } from '../ssh-vault'
 import type { ThemeStore } from '../themes'
-import { optionalDomainKeyOf, SyncGaps } from './availability'
-import { canCopyConflictValue, canonicalJson } from './merge'
+import { folderScope, optionalDomainKeyOf, SyncGaps } from './availability'
+import { canCopyConflictValue, canonicalJson, computeSyncChecksum } from './merge'
 import { hasPlaces, placeNameOf, SyncRanges } from './read-ranges'
 import { SyncBackendError, syncErrorKind } from './cloud-backend'
 import {
@@ -691,11 +691,23 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     const botOwner = await this.resolveHostIdentity()
     await this.settle()
-    await rememberFiles(this.deps.userDataPath, this.deps.settings.syncChoices()).catch(
-      (error: unknown) => {
-        throw new SyncBackendError('write_failed', `sync/files.json: ${errorMessage(error)}`)
-      },
-    )
+    const stale = await rememberFiles(this.deps.userDataPath, this.deps.settings.syncChoices(), {
+      ...(this.deps.themes
+        ? {
+            themes: computeSyncChecksum(themes),
+            'theme-tweaks': computeSyncChecksum(themeTweaks),
+          }
+        : {}),
+      ...(hostSnapshot && !unavailableScopes.includes('optional.botPersonas')
+        ? { bots: computeSyncChecksum(hostSnapshot.botPersonas) }
+        : {}),
+    }).catch((error: unknown) => {
+      throw new SyncBackendError('write_failed', `sync/files.json: ${errorMessage(error)}`)
+    })
+    for (const name of stale) {
+      const scope = folderScope(name)
+      if (scope) unavailableScopes.push(scope)
+    }
 
     return {
       settings: file,
@@ -771,6 +783,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
   async lostContentReturned(): Promise<void> {
     await noteReturned(this.deps.userDataPath)
+    this.deps.settings.finishSyncRecovery()
     this.deps.marketKeys?.serversReturned?.()
   }
 

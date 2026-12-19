@@ -216,12 +216,17 @@ export class SettingsStore {
   static async load(userDataPath: string): Promise<SettingsStore> {
     // Every process that writes synced files loads the settings first.
     await noteLostFiles(userDataPath)
-    const recovery = await savedChoices(userDataPath)
     const path = join(userDataPath, 'settings.json')
     const read = await readJsonFile(path)
     if (read.kind === 'missing') {
       const { settings } = parseSettingsFile({ version: SETTINGS_VERSION })
-      return new SettingsStore(path, settings, writer(), unsetIn({}, settings), recovery)
+      return new SettingsStore(
+        path,
+        settings,
+        writer(),
+        unsetIn({}, settings),
+        await savedChoices(userDataPath),
+      )
     }
     const loaded =
       read.kind === 'ok'
@@ -322,7 +327,6 @@ export class SettingsStore {
     if (clearedRetiredDefault) settings.general.defaultAgent = null
     const raw = read.kind === 'ok' && isRecord(read.value) ? read.value : {}
     const unset = unsetIn(raw, settings, loaded.problems.length > 0)
-    const store = new SettingsStore(path, settings, writer(), unset, recovery)
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
       await noteSetAside(userDataPath, 'settings.json')
@@ -332,8 +336,18 @@ export class SettingsStore {
         log.error('Could not move the invalid settings.json aside', error)
         return new SettingsStore(path, settings, null, unset)
       }
-      store.save()
-    } else if (
+    }
+    // Quarantine also marks the file as lost. Read the recovery copy only once that is
+    // known, before a migration or a restart can record defaults as new choices.
+    const store = new SettingsStore(
+      path,
+      settings,
+      writer(),
+      unset,
+      await savedChoices(userDataPath),
+    )
+    if (
+      loaded.problems.length > 0 ||
       settings !== loaded.settings ||
       stampOf(raw) === 0 ||
       needsRegistration ||
@@ -367,6 +381,7 @@ export class SettingsStore {
       } else if (!this.unset.has(key)) {
         const value = valueAt(this.current, key)
         if (value !== undefined) choices[key] = value
+        else if (key === 'terminal.fontFamily') choices[key] = null
         else if (
           key === 'marketplace.disabledBuiltinSkills' ||
           key === 'mcp.kettu.disabledGroups' ||
@@ -395,6 +410,12 @@ export class SettingsStore {
       }
       target[field] = this.recovery[key]
     }
+    // A startModes patch merges entries. Explicitly clear any left only in the old file.
+    if (isRecord(patch.startModes)) {
+      for (const id of Object.keys(this.current.startModes)) {
+        if (!Object.hasOwn(patch.startModes, id)) patch.startModes[id] = null
+      }
+    }
     const remote = patch.remote as
       { relayOrder?: string[]; webhookRelayId?: string | null } | undefined
     try {
@@ -413,6 +434,11 @@ export class SettingsStore {
       this.recovery['remote.webhookRelayId'] = remote.webhookRelayId
     if (Object.keys(this.recovery).length > 0) this.save()
     return true
+  }
+
+  /** A later loss must not mistake this recovery for one of its own. */
+  finishSyncRecovery(): void {
+    if (this.recovery && Object.keys(this.recovery).length === 0) this.recovery = undefined
   }
 
   pendingRelayChoices(): { relayOrder?: string[]; webhookRelayId?: string } {
@@ -600,8 +626,9 @@ export class SettingsStore {
   private save(): void {
     const file = stamped(this.path, without(this.current, this.unset))
     const choices = this.syncChoices()
+    const recovering = this.recovery !== undefined
     this.writer?.schedule(file, () =>
-      rememberSettings(dirname(this.path), { savedAt: stampOf(file), choices }),
+      rememberSettings(dirname(this.path), { savedAt: stampOf(file), choices }, recovering),
     )
   }
 }

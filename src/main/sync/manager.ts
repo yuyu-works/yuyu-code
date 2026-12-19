@@ -41,6 +41,7 @@ import {
 } from '@shared/yuyu/provider-choices'
 import { readJsonFile } from '../json-file'
 import {
+  folderScope,
   isUntouchedItem,
   optionalDomainKeyOf,
   scopeOfItem,
@@ -143,6 +144,8 @@ const BOT_OWNERSHIP_DEFERRALS: ReadonlySet<string> = new Set([
 
 /** Folders the user can repair, by the domain the settings page names them with. */
 const FOLDER_SCOPES: Partial<Record<SyncUnavailableScope, ConfigSyncDomain>> = {
+  themes: 'themes',
+  'theme-tweaks': 'themes',
   'commandsRoles.commands': 'commands-roles',
   'commandsRoles.roles': 'commands-roles',
   workflows: 'workflows',
@@ -2032,9 +2035,8 @@ export class ConfigSyncManager {
 
   /**
    * A file that is gone, older than before or moved aside as corrupt leaves its content looking
-   * deleted. The metadata of all items is dropped, so this computer joins as a new one and takes
-   * that content back from the cloud. Settings stay as they are: one changed here since the last
-   * sync is still the newest, and one whose file is gone is known to be unset.
+   * deleted. Forget the affected items so they can come back from the cloud. Keep the baseline
+   * of settings we can recover, so concurrent edits can still be compared.
    */
   private async forgetLostContent(state: PersistedSyncState): Promise<boolean> {
     const losses = await this.options.adapter.losses?.()
@@ -2049,6 +2051,18 @@ export class ConfigSyncManager {
     const isUnknown = fresh.some(({ files }) => files === null)
     const gone = new Set(fresh.flatMap(({ files }) => files?.gone ?? []))
     const replaced = new Set(fresh.flatMap(({ files }) => files?.replaced ?? []))
+
+    // A folder loss does not change other items' baselines or pending deletions.
+    const scopes = [...gone, ...replaced].map(folderScope)
+    if (!isUnknown && scopes.length > 0 && !scopes.includes(undefined)) {
+      for (const [key, { record }] of Object.entries(state.items)) {
+        if (record.domain === 'settings') continue
+        const scope = scopeOfItem(record.domain, record.itemId)
+        if (scope && scopes.includes(scope)) delete state.items[key]
+      }
+      state.cursor = 0
+      return true
+    }
 
     // A saved local choice still has its common ancestor. Keep that baseline so simultaneous
     // edits meet as a conflict, just as they would without the loss.

@@ -728,6 +728,7 @@ export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
   for (const entry of entries) {
     if (
       entry.name === FOLDER_STAMP ||
+      entry.name === `${FOLDER_STAMP}.tmp` ||
       entry.name.startsWith(STAGING_PREFIX) ||
       OS_JUNK_FILES.has(entry.name.toLowerCase())
     ) {
@@ -978,6 +979,7 @@ export async function readThemeTweaksFolder(
   for (const entry of entries) {
     if (
       entry.name === FOLDER_STAMP ||
+      entry.name === `${FOLDER_STAMP}.tmp` ||
       entry.name.startsWith(STAGING_PREFIX) ||
       OS_JUNK_FILES.has(entry.name.toLowerCase())
     ) {
