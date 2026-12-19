@@ -51,10 +51,11 @@ jobs:
     with:
       to: ${{ inputs.to || 'latest' }}
       from: ${{ inputs.from }}
-      fault: ${{ inputs.fault || 'none' }}
+      fault: ${{ inputs.fault || 'lose-session' }}
   # Temporary: the unsigned 0.2.1 build over 0.2.0, as the Release workflow runs it.
   build:
     name: Update check, unsigned build
     uses: ./.github/workflows/update-check.yml
     with:
       to: '50370444570'
+      fault: wrong-package

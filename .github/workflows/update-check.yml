@@ -201,8 +201,8 @@ jobs:
           [ -f "$old" ] && [ -f "$new" ] || { echo "::error::Missing an installer: '$old', '$new'"; exit 1; }
           ls -l old new feed
           { echo "from=$from"; echo "to=$to"; echo "old=$old"; echo "new=$new"; } >> "$GITHUB_OUTPUT"
-      # An unsigned build cannot read the keychain item a signed one made without a dialog nobody
-      # answers here. Made up front in a keychain of its own, the item lets every app read it.
+      # An unsigned build may ask in a dialog, which nobody answers here, to read the keychain item
+      # a signed one made. Made up front in a keychain of its own, the item lets every app read it.
       - name: Prepare the keychain
         if: runner.os == 'macOS' && !steps.fetch.outputs.feed
         run: |
