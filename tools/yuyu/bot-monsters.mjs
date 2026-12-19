@@ -76,7 +76,7 @@ function swiftFigure(id) {
         white: ${swiftPath(white)},
         pupil: ${swiftPath(pupil)},
         x: ${x}, y: ${y}, radius: ${radius}${cheek ? `,\n        smile: YuyuMonsterSmile(${cheek})` : ''}
-      ),`
+      )${eyes.length > 1 ? ',' : ''}`
   }
   const path = (d) => swiftPath(d, '    ')
   return `  private static let ${id} = YuyuMonster(
