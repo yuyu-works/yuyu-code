@@ -536,6 +536,7 @@ export class ZCodeConnection implements AgentConnection {
           cwd: session.cwd,
           env,
           signal: abort.signal,
+          serves: () => session.id,
         })
         child.stdin?.end()
         child.stdout?.on('data', (chunk: Buffer | string) => {

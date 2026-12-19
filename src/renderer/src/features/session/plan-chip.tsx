@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -32,6 +32,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
 import { stepTime } from './plan-times'
 import { familyMemberStatus, type FamilyMemberStatus } from './session-family-model'
+import { awaitsAnswer } from './turn-phase' // yuyu: what the waiting step waits for
 import {
   useSessionPlanState,
   type SessionPlanState,
@@ -87,6 +88,13 @@ function subagentElapsedMs(
     return child.updatedAt - child.createdAt
   }
   return null
+}
+
+// yuyu: says whether the waiting step needs an approval or an answer
+function useWaitingText(sessionId: string): string {
+  const { t } = useTranslation('yuyu')
+  const asked = useThreadsStore((s) => awaitsAnswer(s.replicas[sessionId]?.state))
+  return t(asked ? 'steps.question' : 'steps.approval')
 }
 
 /**
@@ -146,6 +154,7 @@ export function PlanChipPopoverContent({
   const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
   const parentAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
   const { items, plan, tone } = state
+  const waitingText = useWaitingText(sessionId) // yuyu
 
   const hasExplicitLinks = useMemo(
     () => items.some((item) => (item.sessionIds?.length ?? 0) > 0),
@@ -224,6 +233,7 @@ export function PlanChipPopoverContent({
       stepSessions={stepSessions}
       parentAgentId={parentAgentId}
       tone={tone}
+      waitingText={waitingText}
       open={open}
       flat
       onOpenSubagent={(child) => {
@@ -252,6 +262,7 @@ function Chip({
   // Desktop keeps hover previews (plus instant click-to-open); touch devices and web phone use click-only Popover.
   const tapToOpen = noHover || (isWeb && phone)
   const [open, setOpen] = useState(false)
+  const waitingText = useWaitingText(sessionId) // yuyu
 
   const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
   const parentAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
@@ -336,13 +347,15 @@ function Chip({
   // The count is what is done, as the popover's header counts it.
   const done = items.filter((item) => item.status === 'completed').length
   const text = doing >= 0 || next >= 0 ? items[index]!.content : null
-  const label = text
+  const stepLabel = text
     ? t('planChip.label', { step, total, content: text })
     : t('planChip.labelDone', { total })
+  // yuyu: the ring shows the wait by its color alone
+  const label = tone === 'waiting' ? `${stepLabel} (${waitingText})` : stepLabel
 
   const triggerBody = (
     <>
-      <PlanRing items={items} />
+      <PlanRing items={items} tone={tone} />
       {text && (
         // The step's text hides once the bar enters compact tiers, leaving the ring and count.
         <span className="ks-chip__text ks-plan-chip__text">
@@ -378,6 +391,7 @@ function Chip({
       stepSessions={stepSessions}
       parentAgentId={parentAgentId}
       tone={tone}
+      waitingText={waitingText}
       open={open}
       onOpenSubagent={handleOpenSubagent}
     />
@@ -449,6 +463,7 @@ export function PlanPopoverBody({
   stepSessions,
   parentAgentId,
   tone,
+  waitingText,
   open,
   flat = false,
   onOpenSubagent,
@@ -458,6 +473,8 @@ export function PlanPopoverBody({
   stepSessions: readonly (readonly SessionSummary[])[]
   parentAgentId: SessionSummary['agentId'] | null
   tone: Tone
+  /** yuyu: what the waiting step shows at its end. */
+  waitingText: string
   open: boolean
   /** Drops the trail's own card when another panel already frames it. */
   flat?: boolean
@@ -559,8 +576,20 @@ export function PlanPopoverBody({
     }
   })
 
+  // yuyu: a long list opens with the current step in view.
+  const body = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!open) return
+    const trail = body.current?.querySelector('.ks-plan-trail')
+    const current = trail?.querySelector('.ui-atrc__step:not([data-state="done"])')
+    if (!trail || !current) return
+    const box = trail.getBoundingClientRect()
+    const row = current.getBoundingClientRect()
+    trail.scrollTop += row.top - box.top - trail.clientHeight / 2
+  }, [open])
+
   return (
-    <div data-testid="plan-popover-body">
+    <div ref={body} data-testid="plan-popover-body">
       <AgentTrail
         steps={steps}
         title={t('planChip.title')}
@@ -571,7 +600,7 @@ export function PlanPopoverBody({
         labels={{
           title: t('planChip.title'),
           running: t('planChip.trail.running'),
-          waiting: t('planChip.trail.waiting'),
+          waiting: waitingText, // yuyu
           failed: t('planChip.trail.failed'),
           done: t('planChip.trail.done'),
           pending: t('planChip.trail.pending'),
@@ -587,12 +616,25 @@ export function PlanPopoverBody({
   )
 }
 
-/** A segment per step, clockwise from the top; past twelve steps they join into one ring. */
-export function PlanRing({ items }: { items: PlanItem[] }) {
+/**
+ * A segment per step, clockwise from the top; past twelve steps they join into one ring.
+ * yuyu: it has the marks of the list: a dot while a step is under way, a check once all are done.
+ */
+export function PlanRing({ items, tone }: { items: PlanItem[]; tone: Tone }) {
   const count = items.length
   const gap = count > 12 ? 0 : 0.18
+  const ring = { 'aria-hidden': true, viewBox: '0 0 16 16', width: 14, height: 14 } as const
+  if (items.every((item) => item.status === 'completed')) {
+    return (
+      <svg {...ring} className="ks-plan-ring">
+        <circle cx="8" cy="8" r="8" className="ks-plan-ring__done" />
+        <path d="M5 8.3L7 10.2L11 6" className="ks-plan-ring__check" />
+      </svg>
+    )
+  }
   return (
-    <svg aria-hidden viewBox="0 0 16 16" width="14" height="14" className="ks-plan-ring">
+    <svg {...ring} className="ks-plan-ring" data-tone={tone}>
+      {tone !== 'ended' && <circle cx="8" cy="8" r="2.6" className="ks-plan-ring__dot" />}
       {items.map((item, i) => {
         if (count === 1) {
           return <circle key={i} cx="8" cy="8" r="6" data-status={item.status} />
