@@ -52,6 +52,7 @@ import {
 import { patchMeta, TASK_OUTPUT_BYTES, V2TerminalTracker } from './terminals'
 
 function makeTarget(options?: {
+  origin?: 'user' | 'bot_work'
   onPermission?: (req: PermissionRequest, signal: AbortSignal) => Promise<PermissionAnswer>
 }) {
   let thread: ThreadState = threadFromSnapshot({
@@ -71,7 +72,7 @@ function makeTarget(options?: {
       createdAt: 1,
       updatedAt: 1,
       parentId: null,
-      origin: 'user',
+      origin: options?.origin ?? 'user',
       subagent: null,
       routine: null,
       queue: [],
@@ -544,6 +545,30 @@ describe('ACP v2 mapper', () => {
 })
 
 describe('ACP v2 connection end-to-end', () => {
+  it.each(['user', 'bot_work'] as const)(
+    'checks the target before skipping Full access command confirmation for %s',
+    async (origin) => {
+      const createFakeV2Agent = await loadFakeV2Agent()
+      const { hooks } = makeHooks()
+      const conn = AcpV2Connection.connect(inProcessTransport(createFakeV2Agent()), hooks)
+      try {
+        await conn.initialize('1.0.0')
+        const opened = await conn.newSession('/repo')
+        const state = makeTarget({ origin, onPermission: async () => ({ optionId: 'deny' }) })
+        conn.register(opened.sessionId, state.target)
+        await conn.setConfigOption(opened.sessionId, 'mode', 'full-access')
+        await conn.prompt(opened.sessionId, [{ type: 'text', text: '[v2:permission-command]' }])
+        expect(state.permissions).toHaveLength(origin === 'user' ? 0 : 1)
+        const outcome = origin === 'user' ? 'allow' : 'deny'
+        expect(state.entries()).toContainEqual(
+          expect.objectContaining({ kind: 'agent', markdown: `Permission outcome: ${outcome}` }),
+        )
+      } finally {
+        conn.close()
+      }
+    },
+  )
+
   it('completes prompt lifecycle, streaming terminals, diffs, permissions, background cancel, and replay', async () => {
     const createFakeV2Agent = await loadFakeV2Agent()
     const { hooks, accounts, authStates, logs } = makeHooks()

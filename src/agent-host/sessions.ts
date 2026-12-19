@@ -1744,6 +1744,9 @@ interface PreparedSlot {
 interface PendingRequest {
   requestId: string
   toolEntryId: string
+  /** A later segment or mode change cannot make this request less restrictive. */
+  ownerDirect: boolean
+  workDecision?: Pick<BotWorkPermissionSnapshot, 'reason' | 'requiresUser'>
   options: PermissionOption[]
   questions?: PendingQuestion[]
   /** A plan to approve, whose answer names the mode it builds in. */
@@ -14992,6 +14995,7 @@ export class SessionManager {
     const view: SessionView = { ...this.closedView(record), status }
     const seq = this.seqs.get(record.id) ?? 0
     const target: SessionTarget = {
+      isOwnerDirect: () => this.isOwnerDirectSession(live.id),
       context: () => ({
         thread: live.thread,
         hasEntry: (id) => id in live.thread.byId || live.positions.has(id),
@@ -26836,6 +26840,7 @@ export class SessionManager {
     const scratch = threadFromSnapshot({ session: live.thread.session, entries: [], seq: 0 })
     let counter = 0
     const quiet: SessionTarget = {
+      isOwnerDirect: () => false,
       context: () => ({
         thread: scratch,
         hasEntry: (id) => id in scratch.byId,
@@ -29551,6 +29556,7 @@ export class SessionManager {
       live.interruptibleWaits.clear()
       if (live.turn && !live.turn.ended) {
         live.turn.entryId = entry.id
+        live.turn.interSession = item.from !== undefined
         live.turn.content = resolved.shown
         live.turn.written = resolved.written
         live.turn.segmentStartedAt = now
@@ -29955,6 +29961,7 @@ export class SessionManager {
         if (isUserMessage) delete live.record.cancelledLimit
         if (fromWaiting && live.turn && !live.turn.ended) {
           live.turn.entryId = steered.id
+          live.turn.interSession = item.from !== undefined
           live.turn.content = resolved.shown
           live.turn.written = resolved.written
           live.turn.segmentStartedAt = now
@@ -38774,16 +38781,15 @@ export class SessionManager {
     )
   }
 
-  /** Classifies a pending Bot work session request and whether the Bot is forbidden to self-approve it. */
-  private buildBotWorkPermissionSnapshot(
+  /** Classify work before applying a grant, using the same rules as the user-facing card. */
+  private classifyBotWorkPermission(
     live: Live,
-    requestId: string,
     tool: ToolEntry | undefined,
-    permission: NonNullable<ToolEntry['permission']>,
-    mcpTool?: { server: string; tool: string } | null,
-  ): BotWorkPermissionSnapshot | null {
-    const bot = live.record.bot
-    if (!bot) return null
+    permission: Pick<
+      NonNullable<ToolEntry['permission']>,
+      'questions' | 'plan' | 'elicitation' | 'risky' | 'risk'
+    >,
+  ): Pick<BotWorkPermissionSnapshot, 'reason' | 'requiresUser'> {
     const toolKind = tool?.toolKind ?? 'other'
     const locations = tool?.locations ?? []
     let reason: BotWorkPermissionReason
@@ -38844,6 +38850,21 @@ export class SessionManager {
         requiresUser = false
       }
     }
+    return { reason, requiresUser }
+  }
+
+  private buildBotWorkPermissionSnapshot(
+    live: Live,
+    requestId: string,
+    tool: ToolEntry | undefined,
+    permission: NonNullable<ToolEntry['permission']>,
+    mcpTool?: { server: string; tool: string } | null,
+  ): BotWorkPermissionSnapshot | null {
+    const bot = live.record.bot
+    if (!bot) return null
+    const decision =
+      live.permissions.get(requestId)?.workDecision ??
+      this.classifyBotWorkPermission(live, tool, permission)
     return {
       workSessionId: live.id,
       botId: bot.botId,
@@ -38851,16 +38872,15 @@ export class SessionManager {
       requestId,
       toolEntryId: tool?.id ?? '',
       toolTitle: tool?.title ?? t('attention.permission'),
-      toolKind,
+      toolKind: tool?.toolKind ?? 'other',
       agentId: live.record.agentId,
       hostId: this.deps.hostId ?? null,
       hostName: null,
       projectPath: live.record.projectPath,
-      locations,
+      locations: tool?.locations ?? [],
       ...(tool?.rawInput !== undefined ? { rawInput: tool.rawInput } : {}),
       permission,
-      reason,
-      requiresUser,
+      ...decision,
       ...(mcpTool ? { mcpTool } : {}),
       ...(live.record.origin === 'routine' ? { requiresUser: true, userOnly: true as const } : {}),
     }
@@ -38869,7 +38889,7 @@ export class SessionManager {
   /**
    * Resolves the automatic `allow_once` answer for a workflow step (or policy-governed unranked
    * sub/remote session) according to its unified `WorkflowPermissionMode`:
-   * - `full-access`: auto-approves all plain tool requests across every harness.
+   * - `full-access`: the caller has already handled direct owner requests.
    * - `auto`: auto-approves non-risky in-workspace edits, commands and web fetches only when the
    *   harness is unranked or clamped below rank 3; native rank-3 harnesses keep their own boundary.
    * - `accept-edits`: auto-approves non-risky in-workspace reads/edits only when the harness is
@@ -38894,10 +38914,7 @@ export class SessionManager {
       config: live.thread.session.config,
       policy,
     })
-    if (level === 'full-access') {
-      return request.options.find((option) => option.kind === 'allow_once')?.id ?? null
-    }
-    if (level === 'ask') return null
+    if (level === 'full-access' || level === 'ask') return null
     if (entry?.kind !== 'tool') return null
     const heuristicRisky = riskyRequest(entry.toolKind, entry.rawInput, request.shell)
     if (request.risk === 'destructive' || request.risk === 'risky' || heuristicRisky) {
@@ -39116,9 +39133,8 @@ export class SessionManager {
       !request.questions &&
       !request.nonBlocking &&
       !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
-    // Full access auto-approves every plain tool permission request across all harnesses without
-    // blocking on risk/destructive heuristics (questions, plans, and MCP elicitations still wait).
-    if (isPlainToolGate && this.surfaceAccessOf(live.id).fullAccess) {
+    // A delegated session must reach its own scope and permission checks below.
+    if (isPlainToolGate && this.isSessionFullAccess(live.id)) {
       const allowOption =
         request.options.find((option) => option.kind === 'allow_once') ??
         request.options.find((option) => option.kind === 'allow_always')
@@ -39149,11 +39165,20 @@ export class SessionManager {
         return Promise.resolve({ optionId: allowOption.id })
       }
     }
+    const gateTool = gateEntry?.kind === 'tool' ? gateEntry : undefined
+    const heuristicRisky =
+      !!gateTool && riskyRequest(gateTool.toolKind, gateTool.rawInput, request.shell)
+    const computedRisk = request.risk ?? (heuristicRisky ? 'risky' : 'safe')
+    const risky = computedRisk !== 'safe'
+    const workDecision =
+      isPlainToolGate && live.record.origin === 'bot_work'
+        ? this.classifyBotWorkPermission(live, gateTool, { risky })
+        : undefined
     // Scoped sessions (a Routine's first turn, a Bot's sessions, a task's) answer within their
     // scope; anything outside it waits for the user.
     const scopeActive =
       live.routineScope !== null && (live.record.origin !== 'routine' || !live.routineTurnEnded)
-    if (scopeActive) {
+    if (scopeActive && !workDecision?.requiresUser) {
       const optionId = this.routineAnswer(live, live.routineScope!, request)
       if (optionId !== null) {
         // A Bot's sessions, and its turn in one of the user's own, run within the Bot's level;
@@ -39209,6 +39234,7 @@ export class SessionManager {
     if (
       live.record.bot &&
       live.routineScope === null &&
+      !workDecision?.requiresUser &&
       request.plan === undefined &&
       !request.elicitation &&
       !request.questions &&
@@ -39285,7 +39311,7 @@ export class SessionManager {
         ((live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined) &&
           !isRanked(harnessOf(live.record.agentId)) &&
           policyForGate?.level != null))
-    if (hasPolicyGate) {
+    if (hasPolicyGate && !workDecision?.requiresUser) {
       const optionId = this.stepAnswer(live, request)
       if (optionId !== null) {
         this.emit(live, [
@@ -39306,9 +39332,6 @@ export class SessionManager {
         return Promise.resolve({ optionId })
       }
     }
-    // Session-scoped auto-allow for Kettu-gated Pi workflow step and full-access routine sessions
-    // (enabled via Full access or clicking "Always allow in this session"). Never auto-approves
-    // plans, questions, MCP elicitations, non-blocking cards, or destructive requests.
     const isBotSession = Boolean(
       live.record.bot && (live.record.origin === 'bot_main' || live.record.origin === 'bot_work'),
     )
@@ -39335,6 +39358,7 @@ export class SessionManager {
     if (
       botMcpTool &&
       live.record.bot &&
+      !workDecision?.requiresUser &&
       request.risk !== 'destructive' &&
       (ownerDirectRelaxedBotMcp ||
         this.deps.botHasMcpToolGrant?.(live.record.bot.botId, botMcpTool.server, botMcpTool.tool))
@@ -39366,8 +39390,11 @@ export class SessionManager {
           gateEntry?.kind === 'tool' &&
           riskyRequest(gateEntry.toolKind, gateEntry.rawInput, request.shell)
         ))
+    // Pi also stores this flag for Full access. In delegated work that flag alone is not a grant.
     if (
       live.sessionAlwaysAllow &&
+      !workDecision?.requiresUser &&
+      (workDecision?.reason === 'other' || !this.surfaceAccessOf(live.id).fullAccess) &&
       live.routineScope === null &&
       (live.record.origin === 'task' ||
         live.record.origin === 'bot_work' ||
@@ -39433,10 +39460,6 @@ export class SessionManager {
     const { elicitation } = request
     const plan = request.plan === undefined ? null : planRevision(live.thread, request.toolEntryId)
     const asked = live.thread.byId[request.toolEntryId]
-    const heuristicRisky =
-      asked?.kind === 'tool' && riskyRequest(asked.toolKind, asked.rawInput, request.shell)
-    const computedRisk = request.risk ?? (heuristicRisky ? 'risky' : 'safe')
-    const risky = computedRisk !== 'safe'
     const isPlainToolRequest =
       !request.questions &&
       plan === null &&
@@ -39486,7 +39509,7 @@ export class SessionManager {
       options = nextOptions
     }
     const allowOnceForBotMcp =
-      botMcpTool && live.record.bot && computedRisk !== 'destructive'
+      botMcpTool && live.record.bot && !workDecision?.requiresUser && computedRisk !== 'destructive'
         ? (request.options.find((option) => option.kind === 'allow_once') ?? null)
         : null
     if (botMcpTool && live.record.bot && allowOnceForBotMcp) {
@@ -39514,6 +39537,8 @@ export class SessionManager {
       const pending: PendingRequest = {
         requestId,
         toolEntryId: request.toolEntryId,
+        ownerDirect: this.isOwnerDirectSession(live.id),
+        ...(workDecision?.requiresUser ? { workDecision } : {}),
         options,
         ...(request.questions ? { questions: request.questions } : {}),
         plan: plan !== null,
@@ -41079,8 +41104,12 @@ export class SessionManager {
   private autoAllowOptionForFullAccess(
     target: Live,
     pending: PendingRequest,
+    explicitSessionGrant = false,
   ): PermissionOption | null {
     if (
+      (!explicitSessionGrant && (!pending.ownerDirect || !this.isOwnerDirectSession(target.id))) ||
+      pending.workDecision?.requiresUser ||
+      this.asksInBotChat(target.id) ||
       pending.questions ||
       pending.plan ||
       pending.elicitation ||
@@ -41170,7 +41199,7 @@ export class SessionManager {
           continue
         }
       }
-      const allow = this.autoAllowOptionForFullAccess(live, pending)
+      const allow = this.autoAllowOptionForFullAccess(live, pending, true)
       if (!allow) continue
       this.settlePermission(live, requestId, {
         optionId: allow.id,
@@ -42012,27 +42041,27 @@ export class SessionManager {
     return planning || (rawMode !== undefined && isReadOnlyModeValue(rawMode))
   }
 
-  /**
-   * Whether the session's agent may apply non-sensitive Kettu configuration directly (leaving an
-   * inline Undo record instead of a confirmation card): a top-level user session or an
-   * owner-direct `bot_main` chat whose current mode is not read-only or plan, and not running an
-   * external channel or inter-session turn. Derived sessions, `bot_work`, external channels,
-   * workflow steps, routines, and read-only/plan sessions always ask in a card.
-   */
-  directConfigAccess(sessionId: string): boolean {
-    if (this.deps.settings().strictPermissions === true) return false
+  /** A top-level user session or a personal Bot chat, outside channel and inter-session turns. */
+  private isOwnerDirectSession(sessionId: string): boolean {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
-    if (!record) return false
-    const allowed =
+    if (!record || live?.channelTurn || live?.turn?.interSession) return false
+    return (
       (record.origin === 'user' &&
         !record.parentId &&
         !record.startedBy &&
         !record.remoteStartedBy) ||
       this.isOwnerDirectBotMain(sessionId)
-    if (!allowed) return false
-    if (live?.channelTurn || live?.turn?.interSession) return false
-    return !this.isReadOnlyOrPlanMode(sessionId)
+    )
+  }
+
+  /** Whether relaxed permissions allow direct non-sensitive changes with inline Undo. */
+  directConfigAccess(sessionId: string): boolean {
+    return (
+      this.deps.settings().strictPermissions !== true &&
+      this.isOwnerDirectSession(sessionId) &&
+      !this.isReadOnlyOrPlanMode(sessionId)
+    )
   }
 
   /**
@@ -42081,11 +42110,14 @@ export class SessionManager {
     unattended: boolean
     agentName: string
   } {
-    const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
-    if (!record) return { mode: 'unknown', unattended: true, agentName: 'Agent' }
     const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record) return { mode: 'unknown', unattended: true, agentName: 'Agent' }
     const agentName = this.deps.agents.name(record.agentId)
-    const unattended = record.origin === 'routine'
+    const unattended =
+      record.origin === 'routine' ||
+      live?.channelTurn === true ||
+      isExternalBotSource(record.bot?.sourceKind)
     const harness = harnessOf(record.agentId)
     const config = live?.thread.session.config ?? []
     const effective = effectiveModeOf(record.agentId, config)
@@ -42103,7 +42135,9 @@ export class SessionManager {
       liveRank ?? (policy?.level ? workflowPermissionRank(policy.level) : null)
     const mode: SshSessionMode =
       rank === 4
-        ? 'full_access'
+        ? this.isOwnerDirectSession(sessionId)
+          ? 'full_access'
+          : 'ask'
         : rank === 3 || rank === 2
           ? 'auto'
           : rank === 1
@@ -42138,10 +42172,9 @@ export class SessionManager {
     return { fullAccess: policy?.level === 'full-access', planning: false }
   }
 
-  /** Whether `sessionId` is currently running in Full access mode (never throws for unknown ids). */
+  /** Whether Full access may skip a confirmation card, independently of Strict permissions. */
   isSessionFullAccess(sessionId: string): boolean {
-    if (!this.live.has(sessionId) && !this.records.has(sessionId)) return false
-    return this.surfaceAccessOf(sessionId).fullAccess
+    return this.isOwnerDirectSession(sessionId) && this.surfaceAccessOf(sessionId).fullAccess
   }
 
   /** A session's options, from memory or its stored thread (falling back to `record.config`). */
@@ -43637,6 +43670,7 @@ export class SessionManager {
     if (live.turn && !live.turn.ended) live.turn.markReadOnEnd = false
     if (fromWaiting && live.turn && !live.turn.ended) {
       live.turn.entryId = lastEntryId
+      live.turn.interSession = true
       live.turn.content = wireContent
       live.turn.written = resolved.written
       live.turn.segmentStartedAt = now

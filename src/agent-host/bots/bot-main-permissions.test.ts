@@ -18,6 +18,7 @@ import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SESSION_TIMINGS, SessionManager, type SessionEvents } from '../sessions'
+import { SSH_REQUEST_ACCESS, SshTools } from '../ssh/tools'
 import { returnedFile, sessionsFile } from '../storage'
 import { BotManager } from './manager'
 import { BotStorage } from './storage'
@@ -32,12 +33,14 @@ function makeToolPermissionRequest(
   id: string,
   toolKind: ToolEntry['toolKind'],
   locations: string[],
+  rawInput?: string,
 ): PermissionRequest {
   const entry: ToolEntry = {
     kind: 'tool',
     id,
     title: `${toolKind} tool`,
     toolKind,
+    ...(rawInput !== undefined ? { rawInput } : {}),
     status: 'pending',
     content: [],
     locations: locations.map((p) => ({ path: p })),
@@ -103,6 +106,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
   })
 
   function createHarness(options?: {
+    botHasMcpToolGrant?: ConstructorParameters<typeof SessionManager>[0]['botHasMcpToolGrant']
     botMainScope?: ConstructorParameters<typeof SessionManager>[0]['botMainScope']
     botChatLevel?: ConstructorParameters<typeof SessionManager>[0]['botChatLevel']
     botChatCeiling?: ConstructorParameters<typeof SessionManager>[0]['botChatCeiling']
@@ -220,6 +224,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       ...(options?.releaseHiddenMs !== undefined
         ? { timings: { releaseHiddenMs: options.releaseHiddenMs } }
         : {}),
+      ...(options?.botHasMcpToolGrant ? { botHasMcpToolGrant: options.botHasMcpToolGrant } : {}),
       ...(options?.botMainScope ? { botMainScope: options.botMainScope } : {}),
       ...(options?.botChatLevel ? { botChatLevel: options.botChatLevel } : {}),
       ...(options?.botChatCeiling ? { botChatCeiling: options.botChatCeiling } : {}),
@@ -457,21 +462,240 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: 'accept-edits' })
   })
 
-  it('enables directConfigAccess for owner-direct non-read-only/non-plan sessions and blocks plan, read-only, external chats, derived sessions, and bot_work', async () => {
-    const claudeMode: ConfigOption = {
-      id: 'mode',
-      name: 'Mode',
-      category: 'mode',
-      type: 'select',
-      value: 'default',
-      choices: [
-        { value: 'default', name: 'Ask' },
-        { value: 'plan', name: 'Plan' },
-        { value: 'acceptEdits', name: 'Accept edits' },
-        { value: 'auto', name: 'Auto' },
-        { value: 'bypassPermissions', name: 'Full access' },
-      ],
+  const claudeMode: ConfigOption = {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    value: 'default',
+    choices: [
+      { value: 'default', name: 'Ask' },
+      { value: 'plan', name: 'Plan' },
+      { value: 'acceptEdits', name: 'Accept edits' },
+      { value: 'auto', name: 'Auto' },
+      { value: 'bypassPermissions', name: 'Full access' },
+    ],
+  }
+
+  it.each([true, false])(
+    'requires user confirmation for risky Pi MCP calls in Bot work with grant=%s',
+    async (hasGrant) => {
+      const { sessions, getTarget } = createHarness({
+        agentId: 'pi',
+        strictPermissions: () => true,
+        botHasMcpToolGrant: (_, server, tool) =>
+          hasGrant && server === 'tracker' && tool === 'update_issue',
+      })
+      await sessions.load()
+      const bot = makeBot({ agentId: 'pi' })
+      const { sessionId: id } = await sessions.createBotWorkSession({
+        projectPath: projectDir,
+        agentId: bot.agentId,
+        model: null,
+        prompt: 'Triage',
+        title: 'Triage',
+        level: 'commands',
+        worktree: false,
+        bot: {
+          botId: bot.id,
+          botName: bot.name,
+          botHandle: bot.handle,
+          role: 'work',
+          sourceKind: 'main',
+          requestId: 'req-pi',
+        },
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      const abort = new AbortController()
+      const pending = getTarget()!.requestPermission(
+        {
+          ...makeToolPermissionRequest('triage', 'other', []),
+          risk: 'risky',
+          mcpTool: { server: 'tracker', tool: 'update_issue' },
+        },
+        abort.signal,
+      )
+      try {
+        expect(sessions.pendingWorkPermissions(id)).toMatchObject([
+          { requiresUser: true, reason: 'risky' },
+        ])
+      } finally {
+        abort.abort()
+        await pending.catch(() => {})
+      }
+    },
+  )
+
+  it('keeps an outside-scope card pending when Bot work switches to Full access', async () => {
+    let release!: () => void
+    const wait = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const { sessions, getTarget } = createHarness({
+      initialConfig: [claudeMode],
+      onPrompt: () => wait,
+    })
+    await sessions.load()
+    const bot = makeBot()
+    const { sessionId: id } = await sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: bot.agentId,
+      model: null,
+      prompt: 'Check',
+      title: 'Check',
+      level: 'commands',
+      worktree: false,
+      bot: {
+        botId: bot.id,
+        botName: bot.name,
+        botHandle: bot.handle,
+        role: 'work',
+        sourceKind: 'main',
+        visibility: 'project',
+        requestId: 'req-edit',
+      },
+    })
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('running'))
+    const abort = new AbortController()
+    const pending = getTarget()!.requestPermission(
+      makeToolPermissionRequest('report', 'edit', [path.join(tmpDir, 'other', 'report.md')]),
+      abort.signal,
+    )
+    try {
+      const cards = sessions.pendingWorkPermissions(id)
+      expect(cards).toMatchObject([{ requiresUser: true, reason: 'outside_scope' }])
+      await sessions.setConfigOption(id, 'mode', 'bypassPermissions')
+      expect(sessions.pendingWorkPermissions(id)).toEqual(cards)
+    } finally {
+      abort.abort()
+      await pending.catch(() => {})
+      release()
     }
+  })
+
+  it.each(['channel', 'webhook', 'main', 'routine'] as const)(
+    'keeps confirmation cards for Full access work from %s',
+    async (sourceKind) => {
+      let strict = true
+      const { sessions, getTarget } = createHarness({
+        initialConfig: [claudeMode],
+        strictPermissions: () => strict,
+      })
+      await sessions.load()
+      const bot = makeBot()
+      const start = { agentId: bot.agentId, projectPath: projectDir, prompt: 'Check the build' }
+      let id: string
+      if (sourceKind === 'routine') {
+        const run = await sessions.createRun({
+          ...start,
+          options: {},
+          routine: { routineId: 'r-1', runId: 'run-1', trigger: 'schedule', scheduledFor: 1 },
+          scope: { level: 'commands', web: false },
+          mode: null,
+          permissionMode: 'full-access',
+        })
+        id = run.id
+      } else {
+        const work = await sessions.createBotWorkSession({
+          ...start,
+          model: null,
+          title: 'Build',
+          level: 'full',
+          worktree: false,
+          bot: {
+            botId: bot.id,
+            role: 'work',
+            botName: bot.name,
+            botHandle: bot.handle,
+            sourceKind,
+          },
+        })
+        id = work.sessionId
+      }
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
+      expect(sessions.sshSessionMode(id)).toMatchObject({
+        mode: 'ask',
+        unattended: sourceKind !== 'main',
+      })
+      if (sourceKind !== 'routine') {
+        const grantBotAccess = vi.fn(async () => {})
+        const askBotAccess = vi.fn(() => ({
+          entryId: 'ask',
+          answer: Promise.resolve({ decision: 'decline' as const }),
+        }))
+        const ssh = new SshTools({
+          hostName: () => 'Test host',
+          vault: () => ({
+            enabled: true,
+            credentials: [],
+            plainTextSecrets: false,
+            servers: [
+              {
+                id: 'logs',
+                alias: 'logs',
+                host: '127.0.0.1',
+                username: 'ops',
+                port: 22,
+                groups: [],
+                tier: 'standard',
+                note: '',
+                updatedAt: 1,
+                hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:logs', verifiedAt: 1 },
+              },
+            ],
+          }),
+          secrets: () => ({ byId: {}, plainText: false }),
+          sessionMode: (sessionId) => sessions.sshSessionMode(sessionId),
+          botGrants: () => ({ botName: bot.name, servers: [], canExec: true }),
+          askBotAccess,
+          grantBotAccess,
+          askAccess: () => null,
+          settleAccess: () => {},
+          askExec: () => null,
+          recordExecDirect: () => null,
+          updateExec: () => {},
+          askRollout: async () => ({ decision: 'stop' }),
+          recordAlert: () => {},
+          audit: () => {},
+        })
+        const result = await ssh.call(
+          SSH_REQUEST_ACCESS,
+          { servers: ['logs'], level: 'read', reason: 'Inspect logs' },
+          { sessionId: id, project: projectDir },
+        )
+        if (sourceKind === 'main') {
+          expect(askBotAccess).toHaveBeenCalledTimes(1)
+          expect(result.structuredContent).toMatchObject({ status: 'denied' })
+        } else {
+          expect(askBotAccess).not.toHaveBeenCalled()
+          expect(result.isError).toBe(true)
+        }
+        expect(grantBotAccess).not.toHaveBeenCalled()
+      }
+      expect.soft(sessions.isSessionFullAccess(id)).toBe(false)
+      strict = false
+      expect.soft(sessions.isSessionFullAccess(id)).toBe(false)
+      expect(sessions.directConfigAccess(id)).toBe(false)
+
+      const abort = new AbortController()
+      const pending = getTarget()!.requestPermission(
+        { ...makeToolPermissionRequest('delete', 'delete', [projectDir]), risk: 'destructive' },
+        abort.signal,
+      )
+      try {
+        expect(sessions.summary(id).permissionCount).toBe(1)
+        if (sourceKind !== 'routine') {
+          expect(sessions.pendingWorkPermissions(id)).toMatchObject([{ requiresUser: true }])
+        }
+      } finally {
+        abort.abort()
+        await pending.catch(() => {})
+      }
+    },
+  )
+
+  it('enables directConfigAccess for owner-direct non-read-only/non-plan sessions and blocks plan, read-only, external chats, derived sessions, and bot_work', async () => {
     const { sessions } = createHarness({
       agentId: 'claude-code',
       initialConfig: [claudeMode],
@@ -498,10 +722,12 @@ describe("A Bot main chat's permissions in its workspace", () => {
 
     await sessions.setConfigOption(ownerMain, 'mode', 'bypassPermissions')
     expect(sessions.directConfigAccess(ownerMain)).toBe(true)
+    expect(sessions.isSessionFullAccess(ownerMain)).toBe(true)
 
     // Plan mode still requires a confirmation card.
     await sessions.setConfigOption(ownerMain, 'mode', 'plan')
     expect(sessions.directConfigAccess(ownerMain)).toBe(false)
+    expect(sessions.isSessionFullAccess(ownerMain)).toBe(false)
 
     // Top-level user session follows the same non-read-only/non-plan rule.
     await sessions.setConfigOption(ownerMain, 'mode', 'default')
@@ -553,6 +779,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
     })
     expect(sessions.isOwnerDirectBotMain(channelMain)).toBe(false)
     expect(sessions.directConfigAccess(channelMain)).toBe(false)
+    expect(sessions.isSessionFullAccess(channelMain)).toBe(false)
     expect(sessions.relaxedSurfaceAccess(ownerMain)).toBe(true)
     expect(sessions.relaxedSurfaceAccess(userSession)).toBe(true)
     expect(sessions.relaxedSurfaceAccess(channelMain)).toBe(false)
@@ -580,6 +807,17 @@ describe("A Bot main chat's permissions in its workspace", () => {
     strict = true
     expect(toggleSessions.directConfigAccess(toggleBotMain)).toBe(false)
     expect(toggleSessions.relaxedSurfaceAccess(toggleBotMain)).toBe(false)
+    await toggleSessions.setConfigOption(toggleBotMain, 'mode', 'bypassPermissions')
+    expect(toggleSessions.isSessionFullAccess(toggleBotMain)).toBe(true)
+    await sessions.setConfigOption(userSession, 'mode', 'bypassPermissions')
+    expect(sessions.isSessionFullAccess(userSession)).toBe(true)
+    expect(sessions.sshSessionMode(userSession).mode).toBe('full_access')
+    expect(sessions.isSessionFullAccess('missing')).toBe(false)
+    for (const id of [childSession, manualSubsession, remoteDerivedSession]) {
+      await sessions.setConfigOption(id, 'mode', 'bypassPermissions')
+      expect(sessions.isSessionFullAccess(id)).toBe(false)
+      expect(sessions.sshSessionMode(id).mode).toBe('ask')
+    }
 
     const { sessionId: workId } = await sessions.createBotWorkSession({
       projectPath: workspaceDir,
@@ -1592,7 +1830,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(hExt.newSessionCalls[0]?.fullAccess).not.toBe(true)
   })
 
-  it('auto-approves normal dev shell syntax and worktree deletes under scoped commands bot_work while escalating destructive risk', async () => {
+  it('allows safe scoped commands but sends opaque commands and deletes to the user in Bot work', async () => {
     const claudeMode: ConfigOption = {
       id: 'mode',
       name: 'Mode',
@@ -1657,46 +1895,34 @@ describe("A Bot main chat's permissions in its workspace", () => {
       }
     }
 
-    // Routine dev commands with redirects, globs, env vars, multiline scripts, and node -e auto-approve.
-    for (const [idx, cmd] of [
+    expect(
+      await target.requestPermission(
+        makeExecRequest('safe', 'echo ok'),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+
+    // The commands scope does not override the command-safety classifier.
+    const commands = [
       'pnpm test 2>&1 | tail -n 20',
       'ls src/*.ts',
       'echo $NODE_ENV',
       'set -e\npnpm build\npnpm test',
       'node -e "console.log(1 + 1)"',
-    ].entries()) {
-      const res = await target.requestPermission(
-        makeExecRequest(`cmd-ok-${idx}`, cmd),
-        new AbortController().signal,
-      )
-      expect(res).toEqual({ optionId: 'allow-once' })
-    }
-
-    // In-worktree file delete auto-approves under commands scope.
-    const delRes = await target.requestPermission(
+    ]
+    for (const request of [
+      ...commands.map((cmd, idx) => makeExecRequest(`cmd-${idx}`, cmd)),
       makeToolPermissionRequest('del-in-worktree', 'delete', [path.join(projectDir, 'stale.tmp')]),
-      new AbortController().signal,
-    )
-    expect(delRes).toEqual({ optionId: 'allow-once' })
-
-    // Genuinely destructive operations still wait for escalation/approval.
-    const destructiveAbort = new AbortController()
-    let destructiveSettled = false
-    const destructivePromise = target
-      .requestPermission(
-        makeExecRequest('cmd-destructive', 'rm -rf /', 'destructive'),
-        destructiveAbort.signal,
-      )
-      .then((res) => {
-        destructiveSettled = true
-        return res
-      })
-      .catch(() => 'aborted')
-    await new Promise((r) => setTimeout(r, 15))
-    expect(destructiveSettled).toBe(false)
-    expect(sessions.summary(sessionId).permissionCount).toBe(1)
-    destructiveAbort.abort(new Error('cleanup'))
-    await destructivePromise
+      makeExecRequest('cmd-destructive', 'rm -rf /', 'destructive'),
+    ]) {
+      const pending = target.requestPermission(request, new AbortController().signal)
+      const cards = sessions.pendingWorkPermissions(sessionId)
+      expect(cards).toMatchObject([
+        { toolEntryId: request.toolEntryId, requiresUser: true, reason: 'risky' },
+      ])
+      await sessions.respond(sessionId, cards[0]!.requestId, { optionId: 'reject-once' })
+      expect(await pending).toEqual({ optionId: 'reject-once' })
+    }
   })
 
   it('skips worktree creation and enforces read-only scope when Bot work explicitly passes mode="read-only" (#5701)', async () => {
@@ -2678,7 +2904,7 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
         // Ordinary command execution is auto-approved rather than blocking in awaiting_permission.
         expect(
           await target.requestPermission(
-            makeToolPermissionRequest(`bash-${sid}`, 'execute', []),
+            makeToolPermissionRequest(`bash-${sid}`, 'execute', [], 'echo ok'),
             new AbortController().signal,
           ),
         ).toEqual({ optionId: 'allow-once' })

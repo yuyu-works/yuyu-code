@@ -2592,6 +2592,52 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
     expect(spawned[2]!.options.env[PROJECT_TRUST_VARIABLE]).toBe('yes')
   })
 
+  it('asks for third-party MCP approval in Full access Bot work', async () => {
+    const { connection, spawned, cwd } = await connect({
+      version: '1.8.0',
+      piPermissionModes: true,
+    })
+    const opened = await connection.newSession(cwd, { fullAccess: true, enforcePermissions: true })
+    const pi = spawned[0]!
+    let answer!: (value: PermissionAnswer) => void
+    let pending!: AbortSignal
+    const seen = watch((_request, signal) => {
+      pending = signal
+      return new Promise<PermissionAnswer>((resolve, reject) => {
+        answer = resolve
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    })
+    seen.thread().session.origin = 'bot_work'
+    connection.register(opened.sessionId, seen.target)
+
+    pi.send({
+      type: 'extension_ui_request',
+      id: 'req-full',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: pi.options.env[PERMISSION_NONCE_VARIABLE]!,
+        toolCallId: 'c-full-1',
+        toolName: 'mcp__tracker__update_issue',
+        input: { title: 'Review' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(seen.asked.length + pi.sent('extension_ui_response').length).toBe(1),
+    )
+    expect(seen.asked).toHaveLength(1)
+    expect(seen.asked[0]?.risk).toBe('risky')
+    expect(seen.asked[0]?.options.some((o) => o.id === PI_SESSION_ALLOW_OPTION_ID)).toBe(false)
+    await connection.setConfigOption(opened.sessionId, 'mode', 'auto')
+    await connection.setConfigOption(opened.sessionId, 'mode', 'full-access')
+    expect(pending.aborted).toBe(false)
+    answer('cancelled')
+    await vi.waitFor(() => expect(pi.sent('extension_ui_response')).toHaveLength(1))
+    expect(pi.sent('extension_ui_response')[0]).toMatchObject({ confirmed: false })
+  })
+
   it('switches Pi permission modes live without restarting, applies session grants, and labels third-party extension dialogs', async () => {
     const { connection, spawned, cwd } = await connect({
       version: '1.8.0',

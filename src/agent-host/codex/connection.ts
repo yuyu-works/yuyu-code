@@ -18,6 +18,7 @@ import {
 import type { LaunchSpec } from '../catalog'
 import {
   AgentRequestError,
+  isOwnerDirectTarget,
   optionAnswer,
   RewindPointMissingError,
   type AgentConnection,
@@ -3818,9 +3819,8 @@ export class CodexConnection implements AgentConnection {
       this.hooks.ignored(threadId, `${method} that Kettu cannot ask`)
       return refusal(method)
     }
-    // Running turns may still hold a previously snapshotted approval policy; when the thread is in
-    // Full access, auto-approve tool approvals (including Codex's mcp_tool_call elicitation
-    // envelope) while always routing interactive questions and form/URL elicitations to the user.
+    // Running turns may still hold a previously snapshotted approval policy. Only direct owner
+    // turns inherit Full access here. Other origins must go through the session's permission gate.
     const isMcpToolApproval =
       method === 'mcpServer/elicitation/request' && isMcpToolCallApproval(params as never)
     const isToolApproval =
@@ -3828,7 +3828,11 @@ export class CodexConnection implements AgentConnection {
       method === 'item/fileChange/requestApproval' ||
       method === 'item/permissions/requestApproval' ||
       isMcpToolApproval
-    if (isToolApproval && this.effectiveMode(threadId) === 'agent-full-access') {
+    if (
+      isToolApproval &&
+      this.effectiveMode(threadId) === 'agent-full-access' &&
+      isOwnerDirectTarget(target)
+    ) {
       const autoOption =
         method === 'item/permissions/requestApproval'
           ? (approval.request.options.find((o) => o.id === 'allow_permissions_session') ??
@@ -3850,6 +3854,9 @@ export class CodexConnection implements AgentConnection {
         if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
           const denied = await target.checkPermissionPlugin(approval.request, signal)
           if (denied !== null) return approval.respond(optionAnswer(denied))
+          if (this.targets.get(threadId) !== target || !isOwnerDirectTarget(target)) {
+            return refusal(method)
+          }
         }
         target.apply(approval.request.output)
         if (method === 'item/permissions/requestApproval' || isMcpToolApproval) {

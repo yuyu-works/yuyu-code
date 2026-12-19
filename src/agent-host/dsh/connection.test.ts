@@ -247,7 +247,7 @@ describe('dsh full-access permission upgrades', () => {
     return { child, received, request, notify }
   }
 
-  it('auto-approves root and subagent approval/request after upgrading from read-only to danger-full-access, while respecting PLUG-7', async () => {
+  it('checks each DSH target before skipping approval after a Full access upgrade', async () => {
     const proc = fakeDsh()
     const connection = new DshConnection({
       def: DEEPSEEK,
@@ -272,10 +272,10 @@ describe('dsh full-access permission upgrades', () => {
 
     const asked: PermissionRequest[] = []
     let pluginDeny = false
-    const makeTarget = (): SessionTarget => ({
+    const makeTarget = (origin: 'user' | 'subagent' | 'bot_work'): SessionTarget => ({
       context: () =>
         ({
-          thread: { session: { config: [] }, byId: {}, order: [] },
+          thread: { session: { config: [], origin, parentId: null }, byId: {}, order: [] },
           replaying: false,
           cancelling: false,
           scope: 1,
@@ -286,7 +286,7 @@ describe('dsh full-access permission upgrades', () => {
       apply: () => {},
       requestPermission: async (req) => {
         asked.push(req)
-        return { optionId: 'allow-once' }
+        return { optionId: 'reject' }
       },
       hasPermissionPlugins: () => pluginDeny,
       checkPermissionPlugin: async () => (pluginDeny ? { optionId: 'reject' } : null),
@@ -295,8 +295,8 @@ describe('dsh full-access permission upgrades', () => {
       startMode: () => null,
     })
 
-    connection.register(opened.sessionId, makeTarget())
-    connection.register('sub-1', makeTarget())
+    connection.register(opened.sessionId, makeTarget('user'))
+    connection.register('sub-1', makeTarget('subagent'))
 
     // 启动进程并派发回合（read-only 模式下启动）。
     const running = connection.prompt(opened.sessionId, [{ type: 'text', text: 'do edits' }])
@@ -309,20 +309,21 @@ describe('dsh full-access permission upgrades', () => {
     // 运行期间手动切到完全访问。
     await connection.setConfigOption(opened.sessionId, 'mode', 'danger-full-access')
 
-    // 即使当前回合或子代理继续发来 approval/request，均自动放行且不弹窗。
+    // A native child shares the root process and preset, but needs its own approval.
     expect(
       await proc.request('approval/request', {
         sessionId: opened.sessionId,
         callId: 'c-1',
       }),
     ).toEqual({ outcome: 'allowed-once' })
+    expect(asked).toHaveLength(0)
     expect(
       await proc.request('approval/request', {
         sessionId: 'sub-1',
         callId: 'c-2',
       }),
-    ).toEqual({ outcome: 'allowed-once' })
-    expect(asked).toHaveLength(0)
+    ).toEqual({ outcome: 'rejected' })
+    expect(asked.map((request) => request.toolCallId)).toEqual(['c-2'])
 
     // PLUG-7：插件预检拒绝时返回 rejected。
     pluginDeny = true
@@ -332,7 +333,17 @@ describe('dsh full-access permission upgrades', () => {
         callId: 'c-3',
       }),
     ).toEqual({ outcome: 'rejected' })
-    expect(asked).toHaveLength(0)
+    expect(asked).toHaveLength(1)
+
+    pluginDeny = false
+    connection.register(opened.sessionId, makeTarget('bot_work'))
+    expect(
+      await proc.request('approval/request', {
+        sessionId: opened.sessionId,
+        callId: 'c-4',
+      }),
+    ).toEqual({ outcome: 'rejected' })
+    expect(asked.map((request) => request.toolCallId)).toEqual(['c-2', 'c-4'])
 
     proc.notify('session.event', {
       sessionId: opened.sessionId,

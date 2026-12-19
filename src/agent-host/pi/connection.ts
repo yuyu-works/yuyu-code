@@ -26,6 +26,7 @@ import type {
 } from '@shared/thread'
 import {
   AgentRequestError,
+  isOwnerDirectTarget,
   RewindPointMissingError,
   type AgentConnection,
   type AgentInit,
@@ -3211,7 +3212,7 @@ export class PiConnection implements AgentConnection {
       return
     }
     const hasPlugins = Boolean(target.hasPermissionPlugins?.() && target.checkPermissionPlugin)
-    if (policyMode === 'full-access' && !hasPlugins) {
+    if (policyMode === 'full-access' && !hasPlugins && isOwnerDirectTarget(target)) {
       proc.rpc.answer(request.id, { confirmed: true })
       return
     }
@@ -3253,7 +3254,11 @@ export class PiConnection implements AgentConnection {
             const denied = await target.checkPermissionPlugin(pluginRequest, abort.signal)
             if (abort.signal.aborted || session.proc !== proc || proc.stopping) {
               withdrawn = true
-            } else if (denied !== null) {
+            } else if (
+              denied !== null ||
+              this.targets.get(session.id) !== target ||
+              (decision.source !== 'auto' && !isOwnerDirectTarget(target))
+            ) {
               confirmed = false
             }
           }
@@ -3384,6 +3389,7 @@ export class PiConnection implements AgentConnection {
       answer !== 'cancelled' &&
       'optionId' in answer &&
       answer.optionId === PI_SESSION_ALLOW_OPTION_ID &&
+      isOwnerDirectTarget(this.targets.get(session.id)) &&
       decisionSessionGrant !== null
     if (grantSelected && decisionSessionGrant !== null) {
       session.grants.add(decisionSessionGrant)
@@ -3668,16 +3674,20 @@ export class PiConnection implements AgentConnection {
   private policyContext(session: Session, mode: PiMode, homeDir?: string): PiPolicyContext {
     const merged = { ...this.context.env, ...this.context.spec.env }
     const effectiveHome = homeDir ?? os.homedir()
-    const enforced = session.options.enforcePermissions === true
-    const outerScope = enforced && session.options.enforcedPermissionMode === undefined
-    const allowSessionGrants = !enforced || session.options.enforcedSessionGrants === true
+    // Recheck the turn's origin on every evaluation, including plugin and pending gate retries.
+    const ownerDirect = isOwnerDirectTarget(this.targets.get(session.id))
+    const enforced = !ownerDirect || session.options.enforcePermissions === true
+    const outerScope =
+      !ownerDirect || (enforced && session.options.enforcedPermissionMode === undefined)
+    const allowSessionGrants =
+      ownerDirect && (!enforced || session.options.enforcedSessionGrants === true)
     return {
-      mode,
+      mode: !ownerDirect && mode === 'full-access' ? 'default' : mode,
       cwd: session.cwd,
       enforced,
       outerScope,
       allowSessionGrants,
-      grants: session.grants,
+      ...(allowSessionGrants ? { grants: session.grants } : {}),
       additionalDirectories: session.options.additionalDirectories,
       skillRoots: session.options.skillRoots,
       localPlugins: session.options.localPlugins,

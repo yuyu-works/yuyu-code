@@ -143,10 +143,9 @@ export const EXTENSION_TOOLS: Tool[] = [
       `${PROMPT_INJECTION_GUARD} ` +
       'Low-risk Marketplace items (themes, trusted catalog/Marketplace skills, content-only Tier 1 ' +
       'plugins, and official normal-permission Tier 2 sandbox plugins) install directly with inline ' +
-      'Undo in interactive sessions when Strict permissions is off. Plugins containing MCP servers, ' +
-      'caution/high permissions, community scripts, Tier 3 native binaries, external GitHub/local ' +
-      'sources, or calls under Strict permissions / read-only / plan / delegated sessions always ' +
-      `wait for a confirmation card. Never passes secrets. ${WAITS}`,
+      'Undo when direct changes are allowed. Other installs need confirmation unless the user ' +
+      'is in Full access in their own top-level session or direct Bot chat. Bot work sessions ' +
+      `cannot install extensions. Never passes secrets. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -168,8 +167,7 @@ export const EXTENSION_TOOLS: Tool[] = [
           minLength: 1,
           maxLength: SOURCE_CHARS,
           description:
-            'External GitHub URL or local folder path on this host (plugin or skill only; always ' +
-            'requires user confirmation). Mutually exclusive with id.',
+            'External GitHub URL or local folder path on this host (plugin or skill only). Mutually exclusive with id.',
         },
         activate: {
           type: 'boolean',
@@ -196,8 +194,9 @@ export const EXTENSION_TOOLS: Tool[] = [
       'Atomically turns installed plugins or skills on/off, changes their target agents, or ' +
       'switches the active Kettu color theme (1 to 20 changes per call). ' +
       `${PROMPT_INJECTION_GUARD} ` +
-      'Applies directly with inline Undo in interactive sessions when Strict permissions is off; ' +
-      'otherwise waits for a confirmation card. Enabling a plugin never applies a held permission ' +
+      'Direct changes with inline Undo are limited to the user’s own top-level sessions and ' +
+      'direct Bot chats in Full access or with direct changes enabled. Bot work sessions cannot ' +
+      'change extensions. Enabling a plugin never applies a held permission ' +
       `update. Does not uninstall extensions. ${WAITS}`,
     inputSchema: {
       type: 'object',
@@ -328,7 +327,7 @@ export interface ExtensionToolsDeps {
   agents(): readonly AgentStatus[]
   /** Whether the session may apply low-risk installs/switches directly with inline Undo. */
   directAccess(sessionId: string): boolean
-  /** True when the session is in Full access mode (applies all extension installs/switches directly). */
+  /** Whether Full access lets this caller skip a confirmation card. */
   fullAccess?(sessionId: string): boolean
   /** True when the caller is a Bot work session (write tools are refused). */
   isBotWork?(sessionId: string): boolean
@@ -573,7 +572,7 @@ export class ExtensionTools {
           return await this.list(input)
       }
       if (!EXTENSION_ASKING_TOOLS.includes(name)) throw new Error(`Unknown tool ${name}`)
-      if (this.deps.isBotWork?.(caller.sessionId) && !this.deps.fullAccess?.(caller.sessionId)) {
+      if (this.deps.isBotWork?.(caller.sessionId)) {
         throw new Refusal(
           'Bot work sessions cannot install or change Marketplace extensions. Report this ' +
             "request to the Bot's main conversation so the user can approve it.",
@@ -1350,9 +1349,7 @@ export class ExtensionTools {
     const hasElevatedPerm = permissions.some((p) => p.risk !== 'normal')
     const isExternal = pluginSource.kind !== 'kettu'
 
-    // Tiered security boundary:
-    // - External GitHub/local, Tier 3 native, any MCP server, Tier 2 w/ caution/high or community script -> ALWAYS confirm.
-    // - Marketplace Tier 1 content-only, or Official Tier 2 with ALL normal permissions -> direct + Undo when directAccess is true.
+    // Outside owner-direct Full access, only low-risk installs qualify for inline Undo.
     const alwaysAsk =
       isExternal || isNative || hasMcp || (hasScript && (!listingOfficial || hasElevatedPerm))
     const canDirect =

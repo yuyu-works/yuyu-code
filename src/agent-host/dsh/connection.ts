@@ -15,6 +15,7 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { isDeepSeekThinkingModel } from '@shared/yuyu/model-contexts'
 import {
   AgentRequestError,
+  isOwnerDirectTarget,
   optionAnswer,
   type AgentConnection,
   type AgentInit,
@@ -1970,8 +1971,8 @@ export class DshConnection implements AgentConnection {
         { id: OPTION.reject, name: t('dsh.permission.reject'), kind: 'reject_once' as const },
       ],
     }
-    // 会话已切到完全访问（含正在运行的回合与已启动原生子代理）时自动放行，但先遵守 PLUG-7 插件预检。
-    if (!session.plan && session.preset === 'danger-full-access') {
+    // A native child can share the root preset without inheriting the owner's consent.
+    if (!session.plan && session.preset === 'danger-full-access' && isOwnerDirectTarget(target)) {
       if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
         const denied = await target.checkPermissionPlugin(request, signal)
         if (denied !== null) {

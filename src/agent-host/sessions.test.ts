@@ -10210,7 +10210,7 @@ describe('SessionManager.usages', () => {
 })
 
 describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
-  it('resolves pending tool approvals and stops prompting for a read-only sub-session upgraded to full access, without escalating sibling sub-sessions', async () => {
+  it('keeps child and native subagent approvals pending when a child or its parent switches to Full access', async () => {
     const server = new FakeAppServer()
     const connection = new CodexConnection(server.transport, {
       log: () => {},
@@ -10305,21 +10305,24 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
         expect(pendingEntries).toHaveLength(2)
       })
 
-      // 4. 手动将子会话 A 切换为完全访问 -> 挂起中的命令审批立即放行，提问卡保持等待。
+      // 4. Upgrading a delegated session leaves its command and question pending.
       await sessions.setConfigOption(childAId, 'mode', 'agent-full-access')
-      expect(await pendingCmd.answer).toEqual({ decision: 'accept' })
 
       const afterUpgrade = await sessions.open(childAId)
       expect(afterUpgrade.session.config.find((o) => o.id === 'mode')?.value).toBe(
         'agent-full-access',
       )
       const remainingCards = afterUpgrade.entries.filter(
-        (e) => e.kind === 'tool' && e.permission !== null,
+        (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
+          e.kind === 'tool' && e.permission !== null,
       )
-      expect(remainingCards).toHaveLength(1)
-      expect(remainingCards[0]!.id).toBe('t:ask-pending-1')
+      expect(remainingCards).toHaveLength(2)
+      const question = remainingCards.find((entry) => entry.id === 't:ask-pending-1')!
+      const command = remainingCards.find((entry) => entry.id === 't:exec-pending-1')!
+      await sessions.respond(childAId, command.permission!.requestId, { optionId: 'decline' })
+      expect(await pendingCmd.answer).toEqual({ decision: 'decline' })
 
-      // 5. 子会话 A 同一回合中后续的多次工具审批全部自动放行，不再弹窗。
+      // 5. New commands and patches in the same delegated turn also require confirmation.
       const nextCmd = server.request('item/commandExecution/requestApproval', {
         threadId: childAThread,
         turnId: 'turn-a',
@@ -10333,8 +10336,17 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
         turnId: 'turn-a',
         itemId: 'patch-next-3',
       })
-      expect(await nextCmd.answer).toEqual({ decision: 'accept' })
-      expect(await nextPatch.answer).toEqual({ decision: 'accept' })
+      await vi.waitFor(() => expect(sessions.summary(childAId).permissionCount).toBe(3))
+      const nextCards = (await sessions.open(childAId)).entries.filter(
+        (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
+          e.kind === 'tool' && e.id !== question.id && e.permission !== null,
+      )
+      expect(nextCards).toHaveLength(2)
+      for (const card of nextCards) {
+        await sessions.respond(childAId, card.permission!.requestId, { optionId: 'decline' })
+      }
+      expect(await nextCmd.answer).toEqual({ decision: 'decline' })
+      expect(await nextPatch.answer).toEqual({ decision: 'decline' })
 
       // 6. 此时注册一个父会话旗下的原生 subagent，并让它与独立只读子会话 B 同时发来审批请求。
       server.notify('thread/started', {
@@ -10376,19 +10388,21 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
         expect((await sessions.open(childBId)).session.status).toBe('awaiting_permission')
       })
 
-      // 7. 将父会话也改为完全访问：
-      //    - 原生子代理（origin: 'subagent'）挂起中的审批卡应随之自动放行；
-      //    - 独立只读子会话 B（origin: 'user'）绝不能被越权放行，仍保持只读等待用户审批。
+      // 7. Upgrading the parent leaves both the native subagent and the sibling pending.
       await sessions.setConfigOption(parent.id, 'mode', 'agent-full-access')
-      expect(await nativeSubAsk.answer).toEqual({ decision: 'accept' })
+      const nativeSnap = await sessions.open(nativeSub.id)
+      expect(nativeSnap.session.status).toBe('awaiting_permission')
+      const nativeTool = nativeSnap.entries.find((e) => e.kind === 'tool' && e.permission !== null)
+      if (nativeTool?.kind !== 'tool' || !nativeTool.permission) {
+        throw new Error('Expected native subagent approval')
+      }
+      await sessions.respond(nativeSub.id, nativeTool.permission.requestId, { optionId: 'decline' })
+      expect(await nativeSubAsk.answer).toEqual({ decision: 'decline' })
       expect((await sessions.open(childBId)).session.status).toBe('awaiting_permission')
       expect((await sessions.toolMode(childBId))?.id).toBe('read-only')
 
       // 清理剩余挂起的提问与子会话 B 审批并结束回合。
-      const qReqId = (
-        remainingCards[0]! as Extract<(typeof remainingCards)[number], { kind: 'tool' }>
-      ).permission!.requestId
-      sessions.respond(childAId, qReqId, { optionId: 'answer:0' })
+      sessions.respond(childAId, question.permission!.requestId, { optionId: 'answer:0' })
       expect(await pendingQuestion.answer).toEqual({ answers: { q1: { answers: ['Yes'] } } })
 
       const bSnap = await sessions.open(childBId)
@@ -10413,7 +10427,7 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
     }
   })
 
-  it('skips destructive pending approvals on root and native subagents when switching to Full access, while auto-allowing plain and non-destructive requests (#4277)', async () => {
+  it('keeps destructive root approvals and all native subagent approvals pending on Full access (#4277)', async () => {
     const repo = path.join(dir, 'repo-4277-full-access')
     await mkdir(repo, { recursive: true })
     const configs = new Map<string, ConfigOption[]>()
@@ -10592,12 +10606,10 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
         return answer
       })
 
-    // 3. 主会话切换为「完全访问」：普通与 risky 卡自动通过 allow_once 放行，
-    //    主会话与原生子代理的 destructive 高危卡均跳过并保留在待审批栏。
+    // 3. Only non-destructive approvals on the owner session can be resolved by the upgrade.
     await sessions.setConfigOption(parent.id, 'mode', 'bypassPermissions')
     expect(await rootPlain).toEqual({ optionId: 'allow-once' })
     expect(await rootRisky).toEqual({ optionId: 'allow-once' })
-    expect(await subPlain).toEqual({ optionId: 'allow-once' })
 
     // 刷新微任务队列，确认 destructive 高危卡片未被自动结算。
     await Promise.resolve()
@@ -10624,18 +10636,23 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
       (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
         e.kind === 'tool' && e.permission !== null,
     )
-    expect(subPending).toHaveLength(1)
-    expect(subPending?.[0]).toMatchObject({
+    expect(subPending).toHaveLength(2)
+    expect(subPending?.[0]).toMatchObject({ id: 'sub-plain', permissionResult: null })
+    expect(subPending?.[1]).toMatchObject({
       id: 'sub-destructive',
       permission: { risk: 'destructive' },
       permissionResult: null,
     })
 
-    // 4. 用户手动确认/拒绝保留下来的 destructive 高危卡片后才按用户决定结算。
+    // 4. The remaining cards settle only after a user decision.
     await sessions.respond(parent.id, rootPending![0]!.permission!.requestId, {
       optionId: 'reject',
     })
     await sessions.respond(sub.id, subPending![0]!.permission!.requestId, {
+      optionId: 'reject',
+    })
+    expect(await subPlain).toEqual({ optionId: 'reject' })
+    await sessions.respond(sub.id, subPending![1]!.permission!.requestId, {
       optionId: 'allow-once',
     })
     expect(await rootDestructive).toEqual({ optionId: 'reject' })
@@ -11016,7 +11033,6 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
       await sessions.setConfigOption(session.id, 'mode', fullMode)
       expect(await safeExec).toEqual({ optionId: 'allow-once' })
       expect(await safeEdit).toEqual({ optionId: 'allow-once' })
-      expect(await subSafe).toEqual({ optionId: 'allow-once' })
 
       await Promise.resolve()
       await Promise.resolve()
@@ -11045,7 +11061,7 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
         (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
           e.kind === 'tool' && e.permission !== null,
       )
-      expect(subPending?.map((e) => e.id)).toEqual(['sub-rm'])
+      expect(subPending?.map((e) => e.id)).toEqual(['sub-safe', 'sub-rm'])
 
       // Resolve retained cards manually.
       for (const entry of rootSnap!.entries) {
@@ -11053,7 +11069,10 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
           await sessions.respond(session.id, entry.permission.requestId, { optionId: 'reject' })
         }
       }
-      await sessions.respond(sub.id, subPending![0]!.permission!.requestId, { optionId: 'reject' })
+      for (const entry of subPending!) {
+        await sessions.respond(sub.id, entry.permission!.requestId, { optionId: 'reject' })
+      }
+      expect(await subSafe).toEqual({ optionId: 'reject' })
       expect(await rmCmd).toEqual({ optionId: 'reject' })
       expect(await deleteTool).toEqual({ optionId: 'reject' })
       expect(await opaqueExec).toEqual({ optionId: 'reject' })
@@ -20297,7 +20316,7 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     )
     expect(revivedAnswer).toEqual({ optionId: 'allow-once' })
 
-    // 2. A Pi workflow step created with task-level Full access auto-allows from the first call.
+    // 2. A Full access workflow policy does not grant session-wide approval.
     const fullPiStep = await reloaded.createStep({
       agentId: 'pi',
       projectPath: repo,
@@ -20311,12 +20330,17 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     })
     const fullPiSnap = await reloaded.open(fullPiStep.id)
     const fullTarget = targets.get(fullPiSnap.session.acpSessionId!)!
-    expect(
-      await fullTarget.requestPermission(
-        toolRequest('tool-full-1', { toolKind: 'other' }),
-        new AbortController().signal,
-      ),
-    ).toEqual({ optionId: 'allow-once' })
+    const fullPending = fullTarget.requestPermission(
+      toolRequest('tool-full-1', { toolKind: 'other' }),
+      new AbortController().signal,
+    )
+    const fullSnap = await reloaded.snapshot(fullPiStep.id)
+    const fullEntry = fullSnap?.entries.find((e) => e.id === 'tool-full-1')
+    if (fullEntry?.kind !== 'tool' || !fullEntry.permission) {
+      throw new Error('Expected an unscoped Pi tool approval')
+    }
+    await reloaded.respond(fullPiStep.id, fullEntry.permission.requestId, { optionId: 'reject' })
+    expect(await fullPending).toEqual({ optionId: 'reject' })
   })
 
   it('enforces unified 4-tier workflow permission policies across harnesses, reloads, manual overrides, surfaces, and cross-harness sub-session aliases', async () => {
@@ -20537,8 +20561,37 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     await sessions.respond(autoStep.id, autoDestEntry.permission.requestId, { optionId: 'reject' })
     expect(await autoDestPending).toEqual({ optionId: 'reject' })
 
-    // 4. 'full-access' on unranked OpenCode auto-approves plain tools (even MCP/external/risky),
-    //    grants full surface/SSH access, AND still prompts on plan approvals.
+    // 4. Full access on OpenCode allows surfaces, but delegated sessions still need confirmation
+    //    for risky tools, SSH grants and plans.
+    async function expectRiskyPrompt(id: string, toolId: string) {
+      const target = targets.get((await sessions.open(id)).session.acpSessionId!)!
+      expect(sessions.surfaceAccessOf(id)).toEqual({ fullAccess: true, planning: false })
+      expect(sessions.isSessionFullAccess(id)).toBe(false)
+      expect(sessions.sshSessionMode(id).mode).toBe('ask')
+      const pending = target.requestPermission(
+        {
+          ...toolRequest(toolId, { toolKind: 'other', risk: 'risky' }),
+          mcpTool: { server: 'tracker', tool: 'update_issue' },
+        },
+        new AbortController().signal,
+      )
+      const entry = (await sessions.snapshot(id))?.entries.find((e) => e.id === toolId)
+      if (entry?.kind !== 'tool' || !entry.permission) throw new Error('Expected risky MCP prompt')
+      await sessions.respond(id, entry.permission.requestId, { optionId: 'reject' })
+      expect(await pending).toEqual({ optionId: 'reject' })
+    }
+
+    const parent = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+    await sessions.setConfigOption(parent.id, 'mode', 'bypassPermissions')
+    expect(sessions.isSessionFullAccess(parent.id)).toBe(true)
+    const childId = await sessions.startFromTool(parent.id, {
+      agentId: 'opencode',
+      prompt: 'Check',
+      options: {},
+      report: true,
+    })
+    await expectRiskyPrompt(childId, 'child-mcp')
+
     const fullOpenCode = await sessions.createStep({
       agentId: 'opencode',
       projectPath: repo,
@@ -20551,14 +20604,7 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       task: { taskId: 't-u-4', stepId: 'ship', roundId: 'r1' },
     })
     const fullOcTarget = targets.get((await sessions.open(fullOpenCode.id)).session.acpSessionId!)!
-    expect(sessions.surfaceAccessOf(fullOpenCode.id)).toEqual({ fullAccess: true, planning: false })
-    expect(sessions.sshSessionMode(fullOpenCode.id).mode).toBe('full_access')
-    expect(
-      await fullOcTarget.requestPermission(
-        toolRequest('full-mcp', { toolKind: 'other', risk: 'risky' }),
-        new AbortController().signal,
-      ),
-    ).toEqual({ optionId: 'allow-once' })
+    await expectRiskyPrompt(fullOpenCode.id, 'full-mcp')
     const planReq = {
       ...toolRequest('full-plan', { toolKind: 'other' }),
       plan: '1. Do stuff',
@@ -20662,9 +20708,9 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
 
     const { sessions: reloaded2 } = manager({}, { agents, options: optionsStore, threads })
     await reloaded2.load()
-    // Cold surfaceAccessOf and sshSessionMode still honor persisted permissionPolicy.
+    // A reloaded task retains surface access without gaining direct SSH access.
     expect(reloaded2.surfaceAccessOf(fullOcId)).toEqual({ fullAccess: true, planning: false })
-    expect(reloaded2.sshSessionMode(fullOcId).mode).toBe('full_access')
+    expect(reloaded2.sshSessionMode(fullOcId).mode).toBe('ask')
 
     // Reviving the closed full-access Claude step resumes with fullAccess: true.
     await reloaded2.sendFromKettu(fullClaude2Id, 'Continue after reload')
@@ -27224,7 +27270,7 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
     }
   })
 
-  it('auto-allows Pi full-access routine tool calls via sessionAlwaysAllow', async () => {
+  it('allows reads but asks for unscoped tools in a Pi full-access routine', async () => {
     const f = await createRoutinePermFixture()
     try {
       const fullPi = await f.sessions.createRun({
@@ -27244,13 +27290,21 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
           new AbortController().signal,
         ),
       ).toEqual({ optionId: 'allow-once' })
-      expect(
-        await piTarget.requestPermission(
-          f.makeToolReq('t-pi-full-other', 'other', []),
-          new AbortController().signal,
-        ),
-      ).toEqual({ optionId: 'allow-once' })
       expect(f.waitingEvents).toEqual([])
+      const pending = piTarget.requestPermission(
+        f.makeToolReq('t-pi-full-other', 'other', []),
+        new AbortController().signal,
+      )
+      await vi.waitFor(() =>
+        expect(f.waitingEvents).toContainEqual({ sessionId: fullPi.id, waiting: true }),
+      )
+      const snap = await f.sessions.snapshot(fullPi.id)
+      const entry = snap?.entries.find((e) => e.id === 't-pi-full-other')
+      if (entry?.kind !== 'tool' || !entry.permission) {
+        throw new Error('Expected an unscoped Pi routine tool approval')
+      }
+      await f.sessions.respond(fullPi.id, entry.permission.requestId, { optionId: 'reject' })
+      expect(await pending).toEqual({ optionId: 'reject' })
     } finally {
       await f.cleanup()
     }
