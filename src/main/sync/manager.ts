@@ -4335,12 +4335,13 @@ export class ConfigSyncManager {
     }
     for (const entry of uploads) {
       const { domain, itemId } = entry.record
+      // A create is conditional on the cloud having no copy to replace.
+      if (domain === 'optional' && entry.etag === null) delete state.legacyProviderHeaders?.[itemId]
       // 0.2.1 replaces the entire header map, even on a rename. Keep a genuine edit
       // pending until a clean revision arrives rather than copy a secret or delete a row.
       if (
         domain === 'optional' &&
-        ((entry.etag !== null && state.legacyProviderHeaders?.[itemId]) ||
-          omitLegacyHeaders(entry.record.value))
+        (state.legacyProviderHeaders?.[itemId] || omitLegacyHeaders(entry.record.value))
       ) {
         this.addIssue(round, domain, itemId, 'invalid')
         continue
@@ -4373,7 +4374,6 @@ export class ConfigSyncManager {
           ),
         landed: () => {
           entry.record.baseChecksum = entry.record.checksum
-          if (domain === 'optional') delete state.legacyProviderHeaders?.[itemId]
         },
       })
       if (stopped) return stopped
