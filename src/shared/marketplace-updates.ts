@@ -15,7 +15,13 @@ import type { McpCheck } from './mcp-discovery'
 import type { McpToolChanges } from './mcp-insight'
 import type { McpTerminalRow } from './mcp-terminal'
 import { nativePluginLocaleText, type NativePluginRecord } from './native-plugins'
-import { missingSettings, pluginState, pluginText, type InstalledYuyuPlugin } from './plugins'
+import {
+  missingSettings,
+  pluginState,
+  pluginText,
+  type InstalledYuyuPlugin,
+  type PluginAvailableUpdate,
+} from './plugins'
 import type { ThemeMarketplaceInstallResult } from './themes'
 import { workflowText, type WireWorkflowEntry } from './workflow'
 import type { WorkflowSecurityDiff } from './workflow-diff'
@@ -87,8 +93,10 @@ export interface MarketplaceUpdateSummaryInput {
   includeLocalThemes?: boolean
 }
 
-/** One routine available update, as a compact summary row names it. */
-export interface MarketplaceUpdateItem {
+/** One item a compact summary row names: a routine update, or an item to review. */
+export interface MarketplaceSummaryItem {
+  /** Its kind and id, as Marketplace > Installed keys it, since two items may share a name. */
+  key: string
   name: string
   /** Installed and new version, the new one alone when the installed one is unknown, else null. */
   versions: string | null
@@ -101,10 +109,10 @@ export interface MarketplaceUpdateSummary {
   updateCount: number
   /** Native plugin updates queued to run automatically after active sessions end. */
   deferredUpdateCount: number
-  /** Items with routine available updates and their versions (for compact summary rows). */
-  updates: MarketplaceUpdateItem[]
-  /** Display names of items requiring review or attention. */
-  attentionNames: string[]
+  /** Every routine update `updateCount` counts, with its versions (for compact summary rows). */
+  updates: MarketplaceSummaryItem[]
+  /** Items requiring review or attention, each once. */
+  attention: MarketplaceSummaryItem[]
   /** Per-category breakdown for Marketplace › Installed filter chip indicators. */
   byKind: Record<MarketplaceUpdateKind, MarketplaceKindCounts>
   /** Detailed counters kept for existing Marketplace hooks and telemetry. */
@@ -141,13 +149,54 @@ export function communityUpdateVersion(
     : null
 }
 
-/** An update named with its versions as Marketplace > Installed writes them, never guessed. */
-function updateItem(
-  name: string,
+/** A listing's or package's version, as Marketplace > Installed writes it. */
+const release = (version: string): string => `v${version}`
+/** A commit, shortened as Marketplace shows a skill's. */
+const commit = (sha: string): string => sha.slice(0, 7)
+
+/** The installed and the new version, the new one alone when the other is unknown; never guessed. */
+function versionsText(
   from: string | null | undefined,
   to: string | null | undefined,
-): MarketplaceUpdateItem {
-  return { name, versions: !to ? null : from ? `v${from} → v${to}` : `v${to}` }
+  label: (version: string) => string,
+): string | null {
+  if (!to) return null
+  return from && from !== to ? `${label(from)} → ${label(to)}` : label(to)
+}
+
+/** A skill's versions as its source names them: a listing's versions, or else commits. */
+function skillVersions(
+  skill: MarketSkill,
+  listingVersion: string | null,
+  check: SkillUpdateInfo | undefined,
+): string | null {
+  const latest = check?.hasUpdate ? check.latest : null
+  return skill.source === 'kettu'
+    ? versionsText(skill.version, listingVersion ?? latest, release)
+    : versionsText(skill.version, latest, commit)
+}
+
+/**
+ * A plugin's package versions, as Marketplace > Installed shows them; when they do not tell the two
+ * apart, the revisions its source names them by, since an update can keep the package's version.
+ */
+function pluginVersions(plugin: InstalledYuyuPlugin, next: PluginAvailableUpdate): string | null {
+  const from = plugin.contents.version
+  if (next.version && next.version !== from) return versionsText(from, next.version, release)
+  if (plugin.source.kind === 'github') return versionsText(plugin.revision, next.revision, commit)
+  if (plugin.source.kind === 'kettu') return versionsText(plugin.revision, next.revision, release)
+  return versionsText(from, next.version, release)
+}
+
+/**
+ * The items a compact summary row names, each once: the updates first, so that items to review
+ * never push one out of the few the row shows, then the items to review that have none.
+ */
+export function marketplaceSummaryItems(
+  summary: Pick<MarketplaceUpdateSummary, 'updates' | 'attention'>,
+): MarketplaceSummaryItem[] {
+  const listed = new Set(summary.updates.map((item) => item.key))
+  return [...summary.updates, ...summary.attention.filter((item) => !listed.has(item.key))]
 }
 
 /**
@@ -186,26 +235,31 @@ export function deriveMarketplaceUpdateSummary(
   const workflowUpdateRisks = input.workflowUpdateRisks ?? {}
   const installedThemes = input.includeLocalThemes ? (input.installedThemes ?? []) : []
 
-  const updates: MarketplaceUpdateItem[] = []
-  const attentionNames: string[] = []
+  const updates: MarketplaceSummaryItem[] = []
+  // By item, as an item can need review for several reasons at once.
+  const attention = new Map<string, MarketplaceSummaryItem>()
+  const needsReview = (key: string, name: string): void => {
+    if (!attention.has(key)) attention.set(key, { key, name, versions: null })
+  }
 
   let mcpSignIn = 0
   let mcpError = 0
   let mcpUpdates = 0
   for (const server of servers) {
+    const key = `mcp:${server.id}`
     if (server.on) {
       const check = mcpChecks[server.id]
       const conn = connections?.[server.id]
       const hasOAuth = server.spec.type === 'http' && Boolean(server.spec.oauth)
       if (check?.state === 'error') {
         mcpError++
-        attentionNames.push(server.title)
+        needsReview(key, server.title)
       } else if (
         check?.state === 'needs-sign-in' ||
         (hasOAuth && conn && conn.state !== 'connected')
       ) {
         mcpSignIn++
-        attentionNames.push(server.title)
+        needsReview(key, server.title)
       }
     }
     if (server.source === 'kettu') {
@@ -215,27 +269,35 @@ export function deriveMarketplaceUpdateSummary(
         : null
       if (nextVer) {
         mcpUpdates++
-        updates.push(updateItem(server.title, server.version, nextVer))
+        updates.push({
+          key,
+          name: server.title,
+          versions: versionsText(server.version, nextVer, release),
+        })
       }
     }
   }
   const mcpToolChanges = Object.keys(toolChanges).length
   for (const serverId of Object.keys(toolChanges)) {
     const matched = servers.find((s) => s.id === serverId)
-    if (matched) attentionNames.push(matched.title)
+    if (matched) needsReview(`mcp:${matched.id}`, matched.title)
   }
   const mcpDrift = (terminal ?? []).filter((row) => row.on && row.changed > 0).length
 
   let skillsUpdates = 0
   for (const skill of keptSkills) {
-    const hasSkillUpdate = Boolean(skillUpdates[skill.id]?.hasUpdate)
+    const check = skillUpdates[skill.id]
     const listingId = skill.source === 'kettu' ? listingIdOf(skill.id) : null
     const communityVer = listingId
       ? communityUpdateVersion(standings?.[listingId], skill.version)
       : null
-    if (hasSkillUpdate || communityVer) {
+    if (check?.hasUpdate || communityVer) {
       skillsUpdates++
-      updates.push(updateItem(displayTitle(skill.name), skill.version, communityVer))
+      updates.push({
+        key: `skill:${skill.id}`,
+        name: displayTitle(skill.name),
+        versions: skillVersions(skill, communityVer, check),
+      })
     }
   }
 
@@ -244,22 +306,27 @@ export function deriveMarketplaceUpdateSummary(
   let pluginsNeedsSetup = 0
   let pluginsError = 0
   for (const plugin of plugins) {
+    const key = `plugin:${plugin.id}`
     const title = pluginText(plugin.contents.titles, plugin.contents.title, locale)
     const state = pluginState(plugin)
     if (plugin.enabled && missingSettings(plugin).length > 0) {
       pluginsNeedsSetup++
-      attentionNames.push(title)
+      needsReview(key, title)
     }
     if (state === 'error') {
       pluginsError++
-      attentionNames.push(title)
+      needsReview(key, title)
     }
     if (plugin.held !== null) {
       pluginsHeld++
-      attentionNames.push(title)
+      needsReview(key, title)
     } else if (plugin.availableUpdate) {
       pluginsAvailableUpdates++
-      updates.push(updateItem(title, plugin.contents.version, plugin.availableUpdate.version))
+      updates.push({
+        key,
+        name: title,
+        versions: pluginVersions(plugin, plugin.availableUpdate),
+      })
     }
   }
 
@@ -268,17 +335,22 @@ export function deriveMarketplaceUpdateSummary(
   let deferredUpdateCount = 0
   for (const native of nativePlugins) {
     if (native.installState === 'not-installed') continue
+    const key = `native:${native.id}`
     const title = nativePluginLocaleText(native.manifest, locale).title
     if (native.runState.state === 'failed') {
       nativePluginsError++
-      attentionNames.push(title)
+      needsReview(key, title)
     }
     if (native.installState === 'installed' && native.updateAvailable) {
       if (native.updateDeferred) {
         deferredUpdateCount++
       } else {
         nativePluginsUpdates++
-        updates.push(updateItem(title, native.installedVersion, native.latestVersion))
+        updates.push({
+          key,
+          name: title,
+          versions: versionsText(native.installedVersion, native.latestVersion, release),
+        })
       }
     }
   }
@@ -286,6 +358,7 @@ export function deriveMarketplaceUpdateSummary(
   let workflowsAttention = 0
   let workflowsUpdates = 0
   for (const entry of workflows) {
+    const key = `wf:${entry.id}`
     const name = entry.workflow ? workflowText(entry.workflow, locale).name : entry.name
     const needsApprovalOrFix =
       !entry.workflow ||
@@ -294,7 +367,7 @@ export function deriveMarketplaceUpdateSummary(
       entry.problems.length > 0
     if (needsApprovalOrFix) {
       workflowsAttention++
-      attentionNames.push(name)
+      needsReview(key, name)
       continue
     }
     if (entry.origin?.kind === 'community') {
@@ -305,10 +378,14 @@ export function deriveMarketplaceUpdateSummary(
       if (nextVer) {
         if (workflowUpdateRisks[entry.id] === 'review') {
           workflowsAttention++
-          attentionNames.push(name)
+          needsReview(key, name)
         } else {
           workflowsUpdates++
-          updates.push(updateItem(name, entry.origin.version, nextVer))
+          updates.push({
+            key,
+            name,
+            versions: versionsText(entry.origin.version, nextVer, release),
+          })
         }
       }
     }
@@ -322,7 +399,11 @@ export function deriveMarketplaceUpdateSummary(
     const nextVer = communityUpdateVersion(standings?.[listingId], theme.marketplace?.version)
     if (nextVer) {
       themesUpdates++
-      updates.push(updateItem(theme.name, theme.marketplace?.version, nextVer))
+      updates.push({
+        key: `theme:${theme.id}`,
+        name: theme.name,
+        versions: versionsText(theme.marketplace?.version, nextVer, release),
+      })
     }
   }
 
@@ -368,7 +449,7 @@ export function deriveMarketplaceUpdateSummary(
     updateCount,
     deferredUpdateCount,
     updates,
-    attentionNames,
+    attention: [...attention.values()],
     byKind,
     mcpSignIn,
     mcpError,

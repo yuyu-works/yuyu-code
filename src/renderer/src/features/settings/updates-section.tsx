@@ -15,6 +15,7 @@ import {
   type FleetHarnessItem,
 } from '@shared/fleet-harness-updates'
 import { DAEMON_UPDATE_COMMAND, type FleetNodeSnapshot } from '@shared/fleet-updates'
+import { marketplaceSummaryItems } from '@shared/marketplace-updates'
 import { shouldShowUpdatesHeroActions } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { CommandLine } from '@renderer/components/command-line'
@@ -563,23 +564,27 @@ function BrowserExtensionUpdatesGroup() {
   )
 }
 
+/** How many items the Marketplace summary names before it offers to show the rest. */
+const MARKETPLACE_NAMES_SHOWN = 3
+
 /** Quiet summary card cross-linking to Marketplace › Installed without duplicating extension management. */
 function MarketplaceExtensionsGroup() {
   const { t } = useTranslation('updates')
   const summary = useLocalMarketplaceSummary()
-  const { attentionCount, updateCount, deferredUpdateCount, updates, attentionNames } = summary
+  const { attentionCount, updateCount, deferredUpdateCount } = summary
+  const [allShown, setAllShown] = useState(false)
 
-  const namesList = (() => {
-    // Keyed by name, so an item listed for review and for an update shows once, with its versions.
-    const labels = new Map<string, string>()
-    if (attentionCount > 0) for (const name of attentionNames) labels.set(name, name)
-    for (const { name, versions } of updates) {
-      labels.set(name, versions ? `${name} ${versions}` : name)
-    }
-    const unique = [...labels.values()]
-    if (unique.length === 0) return null
-    return unique.length <= 3 ? unique.join(', ') : `${unique.slice(0, 3).join(', ')}…`
-  })()
+  // Each item once, told apart by what it is rather than by its name; updates with their versions.
+  const labels = marketplaceSummaryItems(summary).map(({ name, versions }) =>
+    versions ? `${name} ${versions}` : name,
+  )
+  const cut = labels.length > MARKETPLACE_NAMES_SHOWN
+  const namesList =
+    labels.length === 0
+      ? null
+      : cut && !allShown
+        ? `${labels.slice(0, MARKETPLACE_NAMES_SHOWN).join(', ')}…`
+        : labels.join(', ')
 
   let title: string
   let dotTone: 'warn' | 'new' | null = null
@@ -633,6 +638,16 @@ function MarketplaceExtensionsGroup() {
               )}
             </div>
             <div className="ui-sg-control">
+              {cut && (
+                <SetButton
+                  variant="ghost"
+                  size="sm"
+                  aria-expanded={allShown}
+                  onClick={() => setAllShown((shown) => !shown)}
+                >
+                  {allShown ? t('extensions.showFewer') : t('extensions.showAll')}
+                </SetButton>
+              )}
               <SetButton
                 variant="secondary"
                 size="sm"
