@@ -21,3 +21,5 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
 }
+
+// Only here to run the Android checks on dev as merged.
