@@ -6,7 +6,7 @@ import { DAEMON_GRANT_TIMEOUT_MS, type DaemonTarget } from '@shared/host-control
 import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
 import { beginDaemonPairing } from '../daemon-retry'
-import { Account, NotSignedIn } from './index'
+import { Account, AVATAR_RETRY_COOLDOWN_MS, NotSignedIn } from './index'
 import { AccountApi, type AccountFetch } from './service'
 import {
   accountFile,
@@ -126,6 +126,100 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     vi.useRealTimers()
     for (const account of accounts) account.stop()
     await rm(dir, { recursive: true, force: true })
+  })
+
+  const avatarUrl = 'https://www.gravatar.com/avatar/' + 'a'.repeat(64)
+
+  async function changeProfile(id: string, url: string | null, token: string): Promise<void> {
+    await writeAccount(file, {
+      profile: { id, email: 'me@example.com', name: null, avatarUrl: url },
+      subscription: 'active',
+      token,
+      encrypted: false,
+      plainText: true,
+    })
+  }
+
+  it('distinguishes a pending account picture from no source and reports a failed read', async () => {
+    const first = deferred<string | null>()
+    const avatar = vi.fn(() => first.promise)
+    const account = await loadAccount(async () => json({}), { avatar })
+    expect(account.status()).toMatchObject({ account: { avatar: null } })
+    await changeProfile('acct-1', avatarUrl, 'refresh-2')
+    await account.reload()
+    expect(statuses.at(-1)).toMatchObject({ account: { avatar: null, avatarPending: true } })
+    first.resolve(null)
+    await first.promise
+    expect(statuses.at(-1)).toMatchObject({ account: { avatar: null, avatarPending: false } })
+    await changeProfile('acct-1', null, 'refresh-3')
+    await account.reload()
+    expect(account.status()).toMatchObject({ account: { avatar: null, avatarPending: false } })
+    expect(avatar).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a transient account avatar failure once without another status read', async () => {
+    vi.useFakeTimers()
+    const avatar = vi
+      .fn<() => Promise<string | null>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue('picture')
+    const account = await loadAccount(async () => json({}), { avatar })
+    await changeProfile('acct-1', avatarUrl, 'refresh-2')
+    await account.reload()
+    now += AVATAR_RETRY_COOLDOWN_MS
+    await vi.advanceTimersByTimeAsync(AVATAR_RETRY_COOLDOWN_MS)
+    expect(statuses.at(-1)).toMatchObject({ account: { avatar: 'picture' } })
+    await vi.advanceTimersByTimeAsync(10 * AVATAR_RETRY_COOLDOWN_MS)
+    expect(avatar).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the same source while a background account picture is being replaced', async () => {
+    const refresh = deferred<string | null>()
+    const avatar = vi
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce('first')
+      .mockReturnValueOnce(refresh.promise)
+      .mockResolvedValueOnce('third')
+    const account = await loadAccount(async () => json({}), { avatar })
+    await changeProfile('acct-1', avatarUrl, 'refresh-2')
+    await account.reload()
+    const initial = account.status()
+    if (initial.state !== 'signed-in') throw new Error('Expected a stored account')
+    const source = initial.account.avatarSource
+    expect(source).toEqual(expect.any(Number))
+    account.retryAvatar()
+    expect(account.status()).toMatchObject({ account: { avatar: 'first', avatarSource: source } })
+    refresh.resolve('second')
+    await refresh.promise
+    expect(account.status()).toMatchObject({ account: { avatar: 'second', avatarSource: source } })
+    await changeProfile('acct-1', avatarUrl + '?v=2', 'refresh-2')
+    await account.reload()
+    expect(account.status()).toMatchObject({
+      account: { avatar: 'third', avatarSource: expect.any(Number) },
+    })
+    expect(account.status()).not.toMatchObject({ account: { avatarSource: source } })
+  })
+
+  it('isolates a reused avatar URL across sign-ins and drops late answers', async () => {
+    const late = deferred<string | null>()
+    const avatar = vi
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce('first')
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce('third')
+    const account = await loadAccount(async () => json({}), { avatar })
+    await changeProfile('acct-1', avatarUrl, 'refresh-2')
+    await account.reload()
+    expect(account.status()).toMatchObject({ account: { avatar: 'first' } })
+    await changeProfile('acct-2', avatarUrl, 'refresh-3')
+    await account.reload()
+    expect(account.status()).toMatchObject({ account: { id: 'acct-2', avatar: null } })
+    await changeProfile('acct-2', avatarUrl + '?v=2', 'refresh-4')
+    await account.reload()
+    late.resolve('second')
+    await late.promise
+    expect(account.status()).toMatchObject({ account: { avatar: 'third' } })
+    expect(avatar).toHaveBeenCalledTimes(3)
   })
 
   const upload = {
@@ -848,6 +942,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     const folder = () => join(dir, 'remote', 'daemon-requests')
     function service(
       reply?: (op: string, n: number) => Response | undefined | Promise<Response | undefined>,
+      offered = reservation,
     ) {
       const ops: string[] = []
       const ids: string[] = []
@@ -888,13 +983,13 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
             !JSON.stringify(body).includes(target.publicKey)
         } else {
           valid &&=
-            body.familyId === reservation.familyId &&
-            body.ticket === reservation.ticket &&
+            body.familyId === offered.familyId &&
+            body.ticket === offered.ticket &&
             Object.keys(body).length === 3
         }
         const response = await reply?.(op, ops.filter((v) => v === op).length)
         if (response) return response
-        if (op === 'prepare') return json(reservation)
+        if (op === 'prepare') return json(offered)
         if (op === 'deliver') return json(delivered)
         return new Response(null, { status: 204 })
       }
@@ -1172,6 +1267,96 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
           deadline: Date.now() + 100_000,
           confirm,
         })
+
+        const replacement = {
+          ...reservation,
+          familyId: '00000000-0000-7000-8000-000000000002',
+          ticket: 'c'.repeat(43),
+        }
+
+        it('keeps a lost delivery on the same id until a live revocation is confirmed', async () => {
+          const first = service((op) => {
+            if (op === 'deliver') throw new Error('lost reply')
+          })
+          const account = await loadAccount(first.fetch)
+          expect(await account.grantDaemon(paired, 'new', ready, retry())).toEqual({
+            ok: false,
+            reason: 'unconfirmed',
+          })
+          account.stop()
+          expect(first.ops).toEqual(['prepare', 'deliver'])
+          expect(first.valid()).toBe(true)
+
+          const next = service((op, n) => {
+            if (op !== 'prepare') return
+            if (n === 1) return json({ error: 'device_conflict' }, 409)
+            if (n <= 3) return revoked()
+          }, replacement)
+          const reopened = await loadAccount(next.fetch)
+          const confirm = vi.fn(async () => true)
+          const attempt = () =>
+            reopened.grantDaemon(paired, 'existing', ready, retry(), options(confirm))
+          const [id] = first.ids
+          const answers = await Promise.all([attempt(), attempt()])
+          expect(answers).toContainEqual({ ok: false, reason: 'conflict' })
+          expect(answers).toContainEqual({ ok: false, reason: 'failed' })
+          expect(next.ops).toEqual(['prepare'])
+          expect(next.ids).toEqual([id])
+          expect(confirm).not.toHaveBeenCalled()
+
+          confirm.mockResolvedValueOnce(false)
+          expect(await attempt()).toEqual({ ok: false, reason: 'request_revoked' })
+          expect(confirm).toHaveBeenCalledExactlyOnceWith('request_revoked')
+          expect(next.ids).toEqual([id, id])
+          expect(await attempt()).toMatchObject({ ok: true, familyId: replacement.familyId })
+          expect(confirm).toHaveBeenCalledTimes(2)
+          expect(next.ids.slice(0, 3)).toEqual([id, id, id])
+          expect(next.ids[3]).not.toBe(id)
+          expect(next.ops).toEqual(['prepare', 'prepare', 'prepare', 'prepare', 'deliver'])
+          expect(next.valid()).toBe(true)
+        })
+
+        it.each(['discarded', 'still reserved'])(
+          'retries a lost discard reply with the original id when %s',
+          async (state) => {
+            const first = service((op) => {
+              if (op === 'discard') throw new Error('lost reply')
+            })
+            const account = await loadAccount(first.fetch)
+            const connected = async () => !first.ops.length
+            expect((await account.grantDaemon(paired, 'new', connected, retry())).ok).toBe(false)
+            account.stop()
+            expect(first.ops).toEqual(['prepare', 'discard'])
+            expect(first.valid()).toBe(true)
+
+            const expires = now + 5 * 60_000
+            const next = service((op) => {
+              if (op === 'prepare' && state === 'still reserved' && now < expires)
+                return json({ error: 'device_conflict' }, 409)
+            }, replacement)
+            const reopened = await loadAccount(next.fetch)
+            const confirm = vi.fn(async () => true)
+            const attempt = () =>
+              reopened.grantDaemon(paired, 'existing', ready, retry(), options(confirm))
+            await reopened.grantDaemon(target, 'existing', ready)
+            expect(next.ops).toEqual([])
+            if (state === 'still reserved') {
+              expect(await attempt()).toEqual({ ok: false, reason: 'conflict' })
+              expect(next.ops).toEqual(['prepare'])
+              now = expires + 1
+            }
+            const answers = await Promise.all([attempt(), attempt()])
+            expect(answers.filter((answer) => answer.ok)).toMatchObject([
+              { familyId: replacement.familyId },
+            ])
+            expect(next.ops).toEqual(
+              state === 'discarded' ? ['prepare', 'deliver'] : ['prepare', 'prepare', 'deliver'],
+            )
+            expect(new Set([...first.ids, ...next.ids]).size).toBe(1)
+            expect(confirm).not.toHaveBeenCalled()
+            expect(next.valid()).toBe(true)
+          },
+        )
 
         it('accepts a single new request after a live prepare refusal and a separate confirmation', async () => {
           const s = service((op, n) => (op === 'prepare' && n === 1 ? revoked() : undefined))

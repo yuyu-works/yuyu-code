@@ -2,6 +2,7 @@
 // before anything is written, installing from a file, zip, folder or the Marketplace, replacing and
 // removing them, per-theme sources, plugin themes, and sync reads/writes.
 
+import { FOLDER_STAMP } from './sync/synced-files'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
@@ -298,7 +299,12 @@ function inflateEntry(entry: JSZip.JSZipObject, budget: number): Promise<Buffer>
     })
     stream.on('error', () => reject(new Error('not-package')))
     stream.on('end', () => {
-      if (typeof expected !== 'number' || expected >>> 0 !== crc >>> 0) {
+      // JSZip omits `_data.crc32` for 0-byte entries because it replaces their CompressedObject.
+      const validCrc =
+        typeof expected === 'number'
+          ? expected >>> 0 === crc >>> 0
+          : expected === undefined && size === 0
+      if (!validCrc) {
         reject(new Error('not-package'))
       } else {
         resolve(Buffer.concat(chunks, size))
@@ -388,8 +394,15 @@ export async function checkThemeZipBytes(
     if (rawEntries.length >= THEME_PACKAGE_MAX_FILES) {
       return { ok: false, error: { code: 'too-large', file: clean, line: 1 } }
     }
-    const declared = (entry as unknown as DeclaredZipEntry)._data?.uncompressedSize ?? 0
-    if (declared < 0 || declaredBytes + declared > THEME_PACKAGE_MAX_BYTES) {
+    const rawDeclared = (entry as unknown as DeclaredZipEntry)._data?.uncompressedSize
+    if (
+      rawDeclared !== undefined &&
+      (typeof rawDeclared !== 'number' || !Number.isFinite(rawDeclared) || rawDeclared < 0)
+    ) {
+      return { ok: false, error: { code: 'not-package', file: clean, line: 1 } }
+    }
+    const declared = rawDeclared ?? 0
+    if (declaredBytes + declared > THEME_PACKAGE_MAX_BYTES) {
       return { ok: false, error: { code: 'too-large', file: clean, line: 1 } }
     }
     declaredBytes += declared
@@ -706,7 +719,7 @@ export interface ThemeFolder {
 }
 
 /** Reads every `<id>.json` and `<id>/` package in the folder; a missing folder holds no themes. */
-export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
+export async function readThemeFolder(dir: string, strict = false): Promise<ThemeFolder> {
   const layouts = new Map<string, 'file' | 'package'>()
   const packageRoots = new Map<string, string>()
   const folder: ThemeFolder = { installed: [], failed: new Map(), layouts, packageRoots }
@@ -714,6 +727,7 @@ export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
   try {
     entries = await readdir(dir, { withFileTypes: true })
   } catch (error) {
+    if (strict) throw error
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       log.warn(`Could not read ${dir}: ${describeError(error)}`)
     }
@@ -725,7 +739,12 @@ export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
     { kind: 'file' | 'package'; fullPath: string; label: string }
   >()
   for (const entry of entries) {
-    if (entry.name.startsWith(STAGING_PREFIX) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
+    if (
+      entry.name === FOLDER_STAMP ||
+      entry.name === `${FOLDER_STAMP}.tmp` ||
+      entry.name.startsWith(STAGING_PREFIX) ||
+      OS_JUNK_FILES.has(entry.name.toLowerCase())
+    ) {
       continue
     }
     if (entry.isSymbolicLink()) {
@@ -844,6 +863,11 @@ async function readThemeTweakEntry(
       const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
       if (isOsJunk(relative)) continue
       if (entry.isSymbolicLink() || !safeThemePackagePath(relative)) return false
+      // An interrupted writeFileAtomic can leave a partial file beside the saved tweak.
+      if (relative === 'theme.css.tmp' || relative === 'tweak.json.tmp') {
+        if (!entry.isFile()) return false
+        continue
+      }
       const full = join(currentDir, entry.name)
       if (entry.isDirectory()) {
         if (!(await walk(full, relative, depth + 1))) return false
@@ -957,12 +981,14 @@ async function readThemeTweakEntry(
 export async function readThemeTweaksFolder(
   tweaksDir: string,
   baseLookup?: (id: string) => InstalledTheme | null,
+  strict = false,
 ): Promise<ThemeTweaksFolder> {
   const map: ThemeTweaksFolder = new Map()
   let entries
   try {
     entries = await readdir(tweaksDir, { withFileTypes: true })
   } catch (error) {
+    if (strict) throw error
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       log.warn(`Could not read ${tweaksDir}: ${describeError(error)}`)
     }
@@ -971,7 +997,12 @@ export async function readThemeTweaksFolder(
 
   const dirs: { id: string; fullPath: string }[] = []
   for (const entry of entries) {
-    if (entry.name.startsWith(STAGING_PREFIX) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
+    if (
+      entry.name === FOLDER_STAMP ||
+      entry.name === `${FOLDER_STAMP}.tmp` ||
+      entry.name.startsWith(STAGING_PREFIX) ||
+      OS_JUNK_FILES.has(entry.name.toLowerCase())
+    ) {
       continue
     }
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue
@@ -1561,6 +1592,26 @@ export class ThemeStore {
     if (!changed) return
     this.logFailure()
     this.publish()
+  }
+
+  /** Reload just the replaced folder, behind any writes that are still in progress.
+   * Failure to read the directory must not look like an empty replacement. */
+  async reloadSyncedFolder(name: 'themes' | 'theme-tweaks'): Promise<void> {
+    await this.serial(async () => {
+      const before = snapshot(this.tweaks, this.folder, this.plugin)
+      if (name === 'themes') this.folder = await readThemeFolder(this.deps.dir, true)
+      else {
+        this.tweaks = await readThemeTweaksFolder(
+          this.tweaksDir,
+          (id) =>
+            this.folder.installed.find((item) => item.id === id) ??
+            this.plugin.installed.find((item) => item.id === id) ??
+            null,
+          true,
+        )
+      }
+      if (snapshot(this.tweaks, this.folder, this.plugin) !== before) this.publish()
+    })
   }
 
   /** `themes:get`: reads the folders again, so a file changed by hand shows. */

@@ -38,6 +38,7 @@ import {
   type CodebuddySite,
 } from '@shared/agents'
 import { takesAutoCompact } from '@shared/auto-compact'
+import { paysPerRequest } from '@shared/plan-accounts'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import {
   AGENT_COLORS,
@@ -227,7 +228,13 @@ function accountIdentity(
   ready: AgentReadiness,
   reading: boolean,
   text: (
-    key: 'agents.needsSignInLine' | 'agents.needsProviderLine' | 'agents.readingAccount',
+    key:
+      | 'agents.needsSignInLine'
+      | 'agents.needsProviderLine'
+      | 'agents.readingAccount'
+      | 'agents.geminiSignedIn'
+      | 'agents.geminiKeyConfigured'
+      | 'agents.geminiCheckSignIn',
   ) => string,
 ): { tone: 'clear' | 'quiet' | 'failed'; text: string } | null {
   if (ready.kind === 'failed') return { tone: 'failed', text: ready.message }
@@ -243,6 +250,19 @@ function accountIdentity(
         usesModelProviders(status) ? 'agents.needsProviderLine' : 'agents.needsSignInLine',
       ),
     }
+  }
+  if (status.harnessId === 'gemini' && ready.kind === 'ready') {
+    if (status.signIn === 'signed-in') {
+      return { tone: 'clear', text: text('agents.geminiSignedIn') }
+    }
+    const keyConfigured = status.authMethods.some(
+      (method) =>
+        method.type === 'env' &&
+        method.envVars?.some((variable) => variable.name === 'GEMINI_API_KEY' && variable.set),
+    )
+    return keyConfigured
+      ? { tone: 'clear', text: text('agents.geminiKeyConfigured') }
+      : { tone: 'quiet', text: text('agents.geminiCheckSignIn') }
   }
   const providers = status.modelProviders?.map((provider) => provider.id) ?? []
   if (providers.length > 0) return { tone: 'clear', text: providers.join(' · ') }
@@ -306,6 +326,10 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
     !off && !officialDisabled && ready.kind !== 'sign-in' && !limitSummary.primaryReached
       ? exhaustedSecondaryText(limitSummary.exhaustedSecondary)
       : null
+  const showsUsagePlaceholder =
+    status.capabilities.reports &&
+    status.limitsReason !== 'console-managed' &&
+    !paysPerRequest(status)
   const end: ReactNode = onlyApi ? (
     usableProviders.length === 0 && !blocked ? (
       <Pill tone="attention">{t('agents.modelProviders.noSourcesPill')}</Pill>
@@ -316,7 +340,7 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
     </Pill>
   ) : limitSummary.primary ? (
     <ListMeter limits={limits} harnessId={status.harnessId} now={now} />
-  ) : status.capabilities.reports ? (
+  ) : showsUsagePlaceholder ? (
     <ListMeter limits={[]} harnessId={status.harnessId} now={now} reading={reading} />
   ) : null
   return (
@@ -1017,6 +1041,7 @@ function AddAgentDialog({
                             <span className="k-end k-shrink">
                               {picked && <PathText path={picked} />}
                               <SetButton
+                                className="shrink-0"
                                 icon={<Icon icon={FolderOpenIcon} size={14} />}
                                 onClick={() => void pick()}
                               >

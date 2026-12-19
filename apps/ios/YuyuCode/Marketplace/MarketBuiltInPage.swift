@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Dedicated management page for Kettu's built-in MCP server, built-in `kettu-*` skills,
 /// and per-agent terminal MCP integration.
@@ -90,6 +90,7 @@ struct MarketBuiltInPage: View {
 
   private struct BuiltInRowModel: Identifiable {
     var id: String { name }
+    var displayName: String { name.replacingOccurrences(of: "kettu-", with: "yuyu-", options: .anchored) }
     let name: String
     let description: String
     let enabled: Bool
@@ -127,7 +128,7 @@ struct MarketBuiltInPage: View {
           HStack(spacing: 12) {
             if let detail = skill.detail {
               NavigationLink {
-                SkillFilesViewerPage(name: detail.name, skillMd: detail.skillMd, files: detail.files)
+                SkillFilesViewerPage(name: skill.displayName, skillMd: detail.skillMd, files: detail.files)
               } label: {
                 builtInSkillLabel(skill: skill)
               }
@@ -135,7 +136,7 @@ struct MarketBuiltInPage: View {
               builtInSkillLabel(skill: skill)
             }
             Toggle(
-              "\(skill.name) on",
+              "\(skill.displayName) on",
               isOn: Binding(
                 get: { isOn },
                 set: { next in
@@ -162,7 +163,7 @@ struct MarketBuiltInPage: View {
 
   private func builtInSkillLabel(skill: BuiltInRowModel) -> some View {
     VStack(alignment: .leading, spacing: 2) {
-      Text(verbatim: skill.name)
+      Text(verbatim: skill.displayName)
         .font(Typography.mono(14, relativeTo: .callout, weight: .medium))
         .foregroundStyle(skill.disabledByGroup ? Palette.ink3 : Palette.ink)
       Text(

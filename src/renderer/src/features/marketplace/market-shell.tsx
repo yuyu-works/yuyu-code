@@ -1,5 +1,6 @@
 // 市场页头、右上角账号名称胶囊，以及支持前缘拉伸与拖拽切换的「发现 / 已安装」分段滑块。
 
+import { AccountPicture } from '@renderer/components/avatar-picture'
 import {
   useCallback,
   useEffect,
@@ -91,7 +92,6 @@ export function AccountChip({ active, onPrefetch }: { active: boolean; onPrefetc
   const initialSource =
     displayName || emailPrefix || handle || (isLocalHost ? identity.initial || '' : '')
   const initial = (Array.from(initialSource)[0] ?? '?').toUpperCase()
-  const avatar = isLocalHost && !hideAccount ? identity.avatar : null
 
   return (
     <button
@@ -110,10 +110,8 @@ export function AccountChip({ active, onPrefetch }: { active: boolean; onPrefetc
       <span className="mx-av" data-tone={hideAccount ? 'plain' : undefined} aria-hidden="true">
         {hideAccount ? (
           <Icon icon={UserCircleIcon} size={14} />
-        ) : avatar ? (
-          <img src={avatar} alt="" loading="lazy" decoding="async" draggable={false} />
         ) : (
-          initial
+          <AccountPicture account={localAccount}>{initial}</AccountPicture>
         )}
       </span>
       <span className="mx-me__label">{label}</span>

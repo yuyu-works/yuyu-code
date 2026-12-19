@@ -416,6 +416,37 @@ describe('resolveConvertedProtocolProbe', () => {
       }),
     ).toBeNull()
   })
+
+  it('does not show a different route when a listing skipped a preferred unprobed upstream', () => {
+    const url = 'https://relay.example.com/v1'
+    const endpoints = { chat: url, anthropic: url }
+    const anthropic = { protocol: 'anthropic' as const, status: 'ok' as const, url, latencyMs: 42 }
+    const protocols = { anthropic }
+    const route = resolveProviderRoute('codex', { endpoints, status: { protocols } })
+    expect(routeUpstreamProtocol(route)).toBe('chat')
+    expect(resolveConvertedProtocolProbe('responses', protocols, endpoints)).toBeNull()
+  })
+
+  it('agrees with the route that a session takes to an address that was not tested', () => {
+    const url = 'https://relay.example.com/v1'
+    const chat = { protocol: 'chat' as const, status: 'ok' as const, url, latencyMs: 80 }
+    for (const status of [undefined, 'skipped', 'unsupported', 'error'] as const) {
+      const protocols = {
+        chat,
+        ...(status
+          ? { responses: { protocol: 'responses' as const, status, url, latencyMs: null } }
+          : {}),
+      }
+      const endpoints = { chat: url, responses: url }
+      const isConverted = status === 'unsupported' || status === 'error'
+      expect(resolveProviderRoute('codex', { endpoints, status: { protocols } }).kind).toBe(
+        isConverted ? 'convert' : 'direct',
+      )
+      const shown = resolveConvertedProtocolProbe('responses', protocols, endpoints)
+      expect(shown).toEqual(isConverted ? { upstream: 'chat', latencyMs: 80 } : null)
+    }
+    expect(resolveConvertedProtocolProbe('responses', { chat }, { chat: url })).not.toBeNull()
+  })
 })
 
 describe('classifyProviderSwitch (D7 next-turn cross-protocol policy)', () => {

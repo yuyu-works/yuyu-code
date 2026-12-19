@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "file-vault",
+  "version": "1.0.0",
+  "description": "Keeps synced items on a server of the user's own.",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": ["network.custom"],
+      "settings": [{ "key": "server", "type": "url", "title": "Server", "required": true }],
+      "syncBackend": { "id": "vault", "title": "File vault", "description": "Your own server." }
+    }
+  }
+}

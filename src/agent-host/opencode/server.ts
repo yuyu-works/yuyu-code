@@ -197,6 +197,7 @@ export const startServer: StartServer = async (context, signal) => {
     args: ['serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'],
     env: { ...env, ...spec.env, OPENCODE_PASSWORD: password },
     ...(signal ? { signal } : {}),
+    serves: 'all',
   })
   const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
   const stop = (): void => {

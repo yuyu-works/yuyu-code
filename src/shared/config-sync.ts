@@ -323,6 +323,9 @@ export type SyncStateKind =
 
 /** Why one item is not synced while everything else is. */
 export type SyncIssueReason =
+  | 'folder_restored'
+  | 'awaiting_provider_key'
+  | 'legacy_provider_headers'
   | 'too_large'
   | 'read_failed'
   /** This computer could not save it, so it is not counted as here yet. */
@@ -333,6 +336,11 @@ export type SyncIssueReason =
   | 'store_full'
   | 'undecryptable'
   | 'blob_missing'
+
+/** An empty settings group, so earlier clients can read it without applying any fields. */
+export function isConflictNoticeGroup(domain: ConfigSyncDomain, itemId: string): boolean {
+  return domain === 'settings' && /^conflict-notice-[a-f0-9]{64}$/.test(itemId)
+}
 
 /** One item that did not sync, without affecting the others. */
 export interface SyncIssue {
@@ -646,6 +654,8 @@ export interface ConfigSyncConflictItem {
   remotePreview: string
   /** Whether both versions can stay, the other one under a new name. Hosts before it leave it out. */
   canKeepBoth?: boolean
+  /** A local choice may take the remote key if the user cleared the local one. */
+  mayUseRemoteKey?: boolean
   /** Whether a side is a deletion, whose preview is empty. Hosts before it leave them out. */
   localDeleted?: boolean
   remoteDeleted?: boolean
@@ -750,6 +760,8 @@ export interface ConfigSyncState {
   requireExecutableGate: boolean
   pendingApprovals: PendingExecutableApproval[]
   conflicts: ConfigSyncConflictItem[]
+  /** Only the computer that detected the conflict has copies to compare and resolve. */
+  peerConflictNotices?: { id: string; slot: string; deviceName: string }[]
   snapshots: SyncBackupSnapshot[]
   maxSnapshots: number
   handoff: ConfigSyncKeyHandoffRequest | null

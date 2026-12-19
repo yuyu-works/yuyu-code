@@ -289,9 +289,9 @@ export function evaluatePiPermission(
   }
 
   // 2. Enforced sessions pinned to `default` (e.g. scope-gated routines or Bot work sessions)
-  // always defer to Kettu's outer `routineScope` / `STEP_SCOPE` / `autoFix` pipeline.
-  if (ctx.enforced && ctx.mode === 'default') {
-    const risk = computeBaseRisk(payload, details, ctx)
+  // defer to the outer gate. Let unknown and MCP tools keep their risk classification below.
+  if (ctx.enforced && ctx.mode === 'default' && details.toolKind !== 'other') {
+    const risk = computeBaseRisk(details, ctx)
     return {
       action: 'ask',
       risk: risk.risk,
@@ -559,7 +559,6 @@ export function optionsWithPiSessionGrant(
 }
 
 function computeBaseRisk(
-  payload: Pick<PiPermissionGatePayload, 'toolName' | 'input'>,
   details: PiPermissionRequestDetails,
   ctx: PiPolicyContext,
 ): { risk: AgyRiskLevel; reason?: string } {
@@ -571,9 +570,6 @@ function computeBaseRisk(
     return verdict.safe
       ? { risk: 'safe' }
       : { risk: verdict.risk, ...(verdict.reason ? { reason: verdict.reason } : {}) }
-  }
-  if (payload.toolName === KETTU_DELETE_ARTIFACT) {
-    return { risk: 'destructive', reason: t('antigravity.auto.reason.deleteArtifact') }
   }
   return { risk: 'safe' }
 }

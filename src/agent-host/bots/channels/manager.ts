@@ -34,6 +34,7 @@ import {
   type BotChannelReplyMode,
   type PluginBotChannelConnectionDecl,
 } from '@shared/plugin-bot-channels'
+import { PluginCallError } from '@shared/plugin-host'
 import { pluginText, settingTitle, type PluginSetting } from '@shared/plugins'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { t } from '../../i18n'
@@ -1243,7 +1244,10 @@ export class BotChannelManager {
     const o = rawOptions as Record<string, unknown>
     const state = o.state as BotChannelConnectionState
     if (!VALID_STATES.has(state)) {
-      throw new Error('state must be off, connecting, connected, reconnecting or error')
+      throw new PluginCallError(
+        'invalid_params',
+        'state must be off, connecting, connected, reconnecting or error',
+      )
     }
     const detail =
       o.detail === undefined || o.detail === null
@@ -1286,14 +1290,16 @@ export class BotChannelManager {
     const installed = this.findInstalled(key)!
     const fields = installed.channel.connection?.fields ?? []
     const id = isRecord(rawOptions) ? rawOptions.connection : undefined
-    if (typeof id !== 'string') throw new Error('options.connection must be a connection id')
+    if (typeof id !== 'string')
+      throw new PluginCallError('invalid_params', 'options.connection must be a connection id')
     const draft = this.drafts.get(id)
     if (draft) {
-      if (draft.channelKey !== key) throw new Error('Unknown connection')
+      if (draft.channelKey !== key) throw new PluginCallError('not_found', 'Unknown connection')
       return declaredValues(fields, draft.values)
     }
     const conn = this.connections.get(id)
-    if (!conn || conn.channelKey !== key) throw new Error('Unknown connection')
+    if (!conn || conn.channelKey !== key)
+      throw new PluginCallError('not_found', 'Unknown connection')
     return declaredValues(fields, this.deps.credentials.get(conn.id))
   }
 
@@ -1306,7 +1312,8 @@ export class BotChannelManager {
     botId?: string
     reason?: string
   }> {
-    if (!isRecord(rawMessage)) throw new Error('Inbound message must be an object')
+    if (!isRecord(rawMessage))
+      throw new PluginCallError('invalid_params', 'Inbound message must be an object')
     const channelId = this.requireChannelId(pluginId, rawMessage)
     const key = botChannelKey(pluginId, channelId)
     const installed = this.findInstalled(key)
@@ -2380,12 +2387,18 @@ export class BotChannelManager {
 
   private requireChannelId(pluginId: string, raw: unknown): string {
     if (!isRecord(raw) || typeof raw.channel !== 'string' || !raw.channel.trim()) {
-      throw new Error('options.channel must be a declared botChannel id')
+      throw new PluginCallError(
+        'invalid_params',
+        'options.channel must be a declared botChannel id',
+      )
     }
     const channelId = raw.channel.trim()
     const key = botChannelKey(pluginId, channelId)
     if (!this.findInstalled(key)) {
-      throw new Error(`Plugin does not declare an active botChannel "${channelId}"`)
+      throw new PluginCallError(
+        'not_found',
+        `Plugin does not declare an active botChannel "${channelId}"`,
+      )
     }
     return channelId
   }
@@ -2393,7 +2406,7 @@ export class BotChannelManager {
   private requireString(o: Record<string, unknown>, field: string, max: number): string {
     const val = o[field]
     if (typeof val !== 'string' || !val.trim()) {
-      throw new Error(`${field} must be a non-empty string`)
+      throw new PluginCallError('invalid_params', `${field} must be a non-empty string`)
     }
     return val.trim().slice(0, max)
   }

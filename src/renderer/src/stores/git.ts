@@ -1,4 +1,6 @@
+import { useCallback } from 'react'
 import { create } from 'zustand'
+import { authors, loadAuthorImage, useAvatar, type Picture } from '@renderer/lib/use-avatar'
 import type {
   ProjectAddRepositoryResult,
   ProjectDeepScanProgress,
@@ -168,7 +170,7 @@ export const EMPTY_PULL_REQUEST_FORM: PullRequestForm = {
   draftFallback: null,
 }
 
-/** Per-host GitHub reference cache, avatars, and git/gh tool detection state. */
+/** Per-host GitHub reference cache and git/gh tool detection state. */
 export interface HostGitState {
   pullRequests: Record<string, PullRequest> // by URL, for references
   issues: Record<string, Issue> // by URL, for references
@@ -183,8 +185,6 @@ export interface HostGitState {
   referenceErrorKinds: Record<string, ReferenceErrorKind>
   /** By canonical URL, lightweight issue/PR summary remembered from the `#` reference picker. */
   referenceSummaries: Record<string, RepositoryReferenceItem>
-  /** By login, a chip author's picture as a data: URL, or null when GitHub has none. */
-  avatars: Record<string, string | null>
   tools: GitTools | null
   /** Why the last tools check failed; cleared while a new check runs. */
   toolsError: string | null
@@ -199,7 +199,6 @@ const EMPTY_HOST_GIT: HostGitState = {
   referenceErrors: {},
   referenceErrorKinds: {},
   referenceSummaries: {},
-  avatars: {},
   tools: null,
   toolsError: null,
 }
@@ -218,7 +217,7 @@ function scopedKey(hostId: string | null, item: string): string {
 export interface GitStore {
   status: Record<string, GitStatus>
   currentPr: Record<string, PullRequest | null>
-  /** Per-host GitHub references, avatars, and git/gh tools, keyed by `gitHostKey(hostId)`. */
+  /** Per-host GitHub references and git/gh tools, keyed by `gitHostKey(hostId)`. */
   byHost: Record<string, HostGitState>
   /** By project, the fetch, pull, push or publish that is running. */
   running: Record<string, RunningOperation>
@@ -409,15 +408,6 @@ export function rememberReferenceSummary(
   }))
 }
 
-/** A cached GitHub author avatar data URL on `hostId`, null when none exists, or undefined. */
-export function avatarOf(
-  s: Pick<GitStore, 'byHost'>,
-  hostId: string | null,
-  login: string,
-): string | null | undefined {
-  return hostGitOf(s, hostId).avatars[login]
-}
-
 function updateHostGit(
   hostId: string | null,
   patch: (current: HostGitState) => Partial<HostGitState>,
@@ -520,10 +510,7 @@ export function forgetHostGit(hostId: string): void {
   }
   loadedAtByHost.delete(gitHostKey(hostId))
   failedAtByHost.delete(gitHostKey(hostId))
-  for (const key of avatarLoads) {
-    if (key.startsWith(prefix)) avatarLoads.delete(key)
-  }
-  avatarFailuresByHost.delete(gitHostKey(hostId))
+  authors.forget(prefix)
   shownReferencesByHost.delete(hostId)
   sentReferencesByHost.delete(hostId)
   toolsInFlight.delete(hostId)
@@ -974,7 +961,6 @@ export const HOVER_STALE_MS = 15_000
 export const BOARD_STALE_MS = 30_000
 const STALE_MS = 5 * 60_000
 const MAX_CACHED_REFS = 200
-const MAX_CACHED_AVATARS = 200
 const referenceLoads = new Map<string, Promise<unknown>>()
 const inFlightReferenceLoads = new Set<string>()
 const loadedAtByHost = new Map<string, Map<string, number>>()
@@ -1438,54 +1424,13 @@ export function syncReferences(again: boolean, targetHost?: string | null): void
   for (const hostId of hosts) syncHostReferences(hostId, again)
 }
 
-const avatarLoads = new Set<string>()
-const avatarFailuresByHost = new Map<string, Map<string, number>>()
-
-function recordAvatarFailure(hostId: string | null, login: string): void {
-  const hostKey = gitHostKey(hostId)
-  let failures = avatarFailuresByHost.get(hostKey)
-  if (!failures) {
-    failures = new Map()
-    avatarFailuresByHost.set(hostKey, failures)
-  }
-  failures.delete(login)
-  failures.set(login, Date.now())
-  if (failures.size > MAX_CACHED_AVATARS) {
-    failures.delete(failures.keys().next().value!)
-  }
-}
-
-/** Looks up a chip author's avatar once on `hostId`, and again a minute after it failed to load. */
-export function loadAvatar(login: string, hostId: string | null = null): void {
-  if (!GITHUB_LOGIN.test(login) || login in hostGitOf(useGitStore.getState(), hostId).avatars) {
-    return
-  }
-  const loadKey = scopedKey(hostId, login)
-  const failures = avatarFailuresByHost.get(gitHostKey(hostId))
-  const failedAt = failures?.get(login)
-  if (avatarLoads.has(loadKey) || (failedAt !== undefined && Date.now() - failedAt < RETRY_MS)) {
-    return
-  }
-  avatarLoads.add(loadKey)
-  void (async () => {
-    try {
-      const url = await hostAt(hostId, 'git.avatarUrl', { login })
-      // No URL means GitHub has no picture; a URL whose picture did not load is asked again.
-      const picture = url === null ? null : await window.kettu.avatars.load(url)
-      if (url !== null && picture === null) {
-        recordAvatarFailure(hostId, login)
-      } else {
-        avatarFailuresByHost.get(gitHostKey(hostId))?.delete(login)
-        updateHostGit(hostId, (h) => ({
-          avatars: setCapped(h.avatars, login, picture, MAX_CACHED_AVATARS),
-        }))
-      }
-    } catch {
-      recordAvatarFailure(hostId, login)
-    } finally {
-      avatarLoads.delete(loadKey)
-    }
-  })()
+export function usePullRequestAvatar(login: string, hostId: string | null): Picture {
+  const key = GITHUB_LOGIN.test(login) ? scopedKey(hostId, login) : null
+  const load = useCallback(async () => {
+    const url = await hostAt(hostId, 'git.avatarUrl', { login })
+    return url ? loadAuthorImage(url) : null
+  }, [hostId, login])
+  return useAvatar(authors, key, load)
 }
 
 const toolsInFlight = new Map<string | null, Promise<void>>()

@@ -1,12 +1,12 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Pairing with one of the account's computers: both screens show the same six-digit code, this
 /// iPhone's user confirms it, and the computer or another paired device adds it. Once added, the
 /// computer joins the list and the sheet closes.
 struct AccountPairSheet: View {
   let host: AccountHost
-  /// The pairing ended without the computer: why, or nil when the user cancelled.
+  /// A failure to show, or nil for cancellation or a separate device review.
   let ended: (AccountPairingFailure?) -> Void
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
@@ -161,7 +161,7 @@ struct AccountPairSheet: View {
     let pairing = app.accountPairing(host)
     self.pairing = pairing
     defer { Task { await pairing.cancel() } }
-    for await next in pairing.steps() {
+    for await next in pairing.steps(review: review) {
       guard !Task.isCancelled, review.current else { return }
       step = next
       switch next {
@@ -177,7 +177,7 @@ struct AccountPairSheet: View {
       case .failed(let failure):
         finished = true
         dismiss()
-        ended(failure)
+        ended(review.failed(failure))
         return
       default: break
       }

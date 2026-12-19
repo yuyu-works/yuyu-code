@@ -46,7 +46,7 @@ export interface SessionTurn {
 }
 
 export interface FetchInit {
-  /** 支持 GET、HEAD、POST、PUT、PATCH、DELETE、MKCOL、PROPFIND；省略时默认为 GET。 */
+  /** GET, HEAD, POST, PUT, PATCH, DELETE, MKCOL or PROPFIND; GET when left out. */
   method?: string
   /** Kettu sets Host, Content-Length and the other connection headers itself. */
   headers?: Record<string, string>
@@ -130,7 +130,7 @@ export interface BotChannelIdentity {
   label: string
 }
 
-/** 插件 API 支持的界面语言标签（随语言包扩展，不限于内建英文与简体中文）。 */
+/** An interface language by its tag. More come with language packs than the two built in. */
 export type PluginLocale = 'en' | 'zh-CN' | (string & {})
 
 export interface BotInboundInput {
@@ -156,8 +156,8 @@ export interface BotInboundInput {
   /** True for private owner DM; false for group mentions or webhook events. */
   isDirect: boolean
   /**
-   * 消息正文；纯附件消息（仅携带 `files`）时可省略。
-   * 在共享应用渠道中，开头的 `@handle` 或 `/handle` 用于路由到指定 Bot。
+   * The message's text; may be left out when it carries only `files`. On a shared app's channel a
+   * leading `@handle` or `/handle` names the Bot it is for.
    */
   text?: string
   /** The group's name, for a group message. */
@@ -224,7 +224,7 @@ export interface ConnectorSessionResult {
   accessToken: string | null
 }
 
-/** 经 `remote.hosts.list` 返回的已配对主机最小脱敏摘要（绝不含 IP、端口、密钥或令牌）。 */
+/** A paired host as `remote.hosts.list` gives it, with no address, port, key or token. */
 export interface RemoteHostSummary {
   id: string
   name: string
@@ -233,22 +233,22 @@ export interface RemoteHostSummary {
   isSelf?: boolean
 }
 
-/** 目标主机监听的脱敏回环端口条目（来自 `remote.forward.listPorts`）。 */
+/** A loopback port the target host listens on, from `remote.forward.listPorts`. */
 export interface RemotePortSummary {
   port: number
   processName?: string
   protocol?: string
 }
 
-/** 打开受控本地回环端口隧道的入参（`remote.forward.open`）。 */
+/** Input of `remote.forward.open`. */
 export interface RemoteForwardOpenInput {
   hostId: string
   remotePort: number
-  /** 可选本机监听端口；省略时由宿主自动分配空闲回环端口。 */
+  /** The local port to listen on; Kettu picks a free loopback port when it is left out. */
   localPort?: number
 }
 
-/** 归属当前插件的活跃本地回环端口隧道信息。 */
+/** An open tunnel of this plugin's, from a local loopback port. */
 export interface RemoteForwardTunnel {
   id: string
   hostId: string
@@ -258,7 +258,7 @@ export interface RemoteForwardTunnel {
   createdAt: number
 }
 
-/** 本机收件箱最近接收记录摘要（已脱敏，不含本机绝对路径）。 */
+/** A file this computer's inbox took lately, without its local path. */
 export interface RemoteInboxRecentItem {
   transferId: string
   fileName: string
@@ -269,7 +269,7 @@ export interface RemoteInboxRecentItem {
   sha256Verified: boolean
 }
 
-/** 本机流式文件收件箱配置与状态摘要（`remote.inbox.status`）。 */
+/** This computer's file inbox, from `remote.inbox.status`. */
 export interface RemoteInboxStatus {
   displayDir: string
   requireConfirm: boolean
@@ -287,7 +287,7 @@ export interface RemoteInboxSendInput {
   fileName: string
 }
 
-/** 流式文件发送结果（`remote.inbox.send`）。 */
+/** Result of `remote.inbox.send`. */
 export interface RemoteInboxSendResult {
   transferId: string
   fileName: string
@@ -296,21 +296,21 @@ export interface RemoteInboxSendResult {
   status: 'completed' | 'rejected' | 'pending'
 }
 
-/** 向目标配对主机上的同 ID 插件投递 Tier 2 轻量消息的入参（单条 JSON ≤ 256 KiB）。 */
+/** Input of `remote.stream.send`: a message of at most 256 KB of JSON. */
 export interface RemoteStreamSendInput {
   hostId: string
   channel: string
   payload: unknown
 }
 
-/** 收到远端配对主机上同 ID 插件发来的 Tier 2 轻量消息事件（`remote.message`）。 */
+/** A message the same plugin sent from a paired host, with `remote.message`. */
 export interface RemoteMessageEvent {
   fromHostId: string
   channel: string
   payload: unknown
 }
 
-/** 可插拔 E2EE 云同步后端状态摘要（`sync.getStatus` 返回值）。 */
+/** State of a sync backend, from `sync.getStatus`. */
 export interface SyncBackendStatus {
   generation: number
   nextRevision: number
@@ -319,13 +319,13 @@ export interface SyncBackendStatus {
   quotaBytes: number | null
 }
 
-/** 增量拉取密文对象列表请求（`sync.listItems` 入参）。 */
+/** Asks for the items changed since a revision (`sync.listItems`). */
 export interface SyncBackendListRequest {
   sinceRevision: number
   limit?: number
 }
 
-/** 密文对象索引元数据条目（绝不含明文与主密钥）。 */
+/** An encrypted item's entry in the index; it never holds plain text or the master key. */
 export interface SyncBackendListItem {
   domain: string
   itemId: string
@@ -339,7 +339,7 @@ export interface SyncBackendListItem {
   updatedAt: number
 }
 
-/** 增量拉取密文对象列表响应（`sync.listItems` 返回值）。 */
+/** Result of `sync.listItems`. */
 export interface SyncBackendListResult {
   generation: number
   latestRevision: number
@@ -347,19 +347,19 @@ export interface SyncBackendListResult {
   items: SyncBackendListItem[]
 }
 
-/** 拉取单个密文对象请求（`sync.getItem` 入参）。 */
+/** Asks for one item (`sync.getItem`). */
 export interface SyncBackendGetRequest {
   domain: string
   itemId: string
 }
 
-/** 单个密文对象完整响应（`sync.getItem` 返回值，不存在返回 `null`）。 */
+/** One item with its content, from `sync.getItem`; null when there is none. */
 export interface SyncBackendItem extends SyncBackendListItem {
-  /** Base64 编码的加密密文载荷（单条不超过 2 MiB）。 */
+  /** The encrypted content as Base64, at most 2 MB. */
   ciphertextBase64: string
 }
 
-/** 写入单个密文对象请求（`sync.putItem` 入参，仅含密文 Base64 与元数据）。 */
+/** Writes one item (`sync.putItem`): its encrypted content as Base64 and its metadata. */
 export interface SyncBackendPutRequest {
   domain: string
   itemId: string
@@ -370,12 +370,12 @@ export interface SyncBackendPutRequest {
   deviceId?: string
 }
 
-/** 写入单个密文对象结果（成功或 ETag 乐观锁冲突）。 */
+/** Result of `sync.putItem`: written, or refused since `expectedEtag` is no longer current. */
 export type SyncBackendPutResult =
   | { ok: true; revision: number; etag: string; sizeBytes: number; updatedAt: number }
   | { ok: false; conflict: true; currentEtag: string; currentRevision: number }
 
-/** 删除单个密文对象请求（`sync.deleteItem` 入参，写入墓碑）。 */
+/** Deletes one item (`sync.deleteItem`) and leaves a tombstone. */
 export interface SyncBackendDeleteRequest {
   domain: string
   itemId: string
@@ -384,12 +384,12 @@ export interface SyncBackendDeleteRequest {
   deviceId?: string
 }
 
-/** 删除单个密文对象结果（成功或 ETag 乐观锁冲突）。 */
+/** Result of `sync.deleteItem`: deleted, or refused since `expectedEtag` is no longer current. */
 export type SyncBackendDeleteResult =
   | { ok: true; revision: number; etag: string; tombstoneExpiresAt: number }
   | { ok: false; conflict: true; currentEtag: string; currentRevision: number }
 
-/** 重置远端加密库结果（`sync.resetVault` 返回值，递增代次）。 */
+/** Result of `sync.resetVault`, which empties the vault and raises its generation. */
 export interface SyncBackendResetResult {
   generation: number
   nextRevision: number
@@ -749,13 +749,16 @@ export interface KettuCalls {
   /** Every key, sorted. */
   'storage.keys': { args: []; result: string[] }
   /**
-   * 需要目标域名对应的 `network:<domain>` 权限（仅允许默认端口 HTTPS，不跟随重定向，且禁止访问本机或私网地址）；
-   * 或声明 `network.custom` 权限以放行用户在插件 URL 设置项 / Bot 渠道连接 URL 字段中显式配置的源（可支持 `http://`、自定义端口及本机/私网地址，仍不跟随重定向）。
+   * Needs `network:<domain>` for the address's domain: HTTPS on its default port, never a local or
+   * private address. With `network.custom` it also reaches the origins the user entered in the
+   * plugin's URL settings or in a Bot channel connection's URL fields, which may use `http://`,
+   * another port and a local or private address. Redirects are never followed.
    */
   'network.fetch': { args: [url: string, init?: FetchInit]; result: FetchResponse }
   /**
-   * 权限规则与 `network.fetch` 一致：需要 `network:<domain>`（默认端口 HTTPS 且禁止私网）或声明 `network.custom` 以放行配置内 URL 源的 `http://`、自定义端口及私网地址。
-   * 执行 GET 并将响应体暂存于主机供渠道消息附件使用，单文件上限 10 MB，不跟随重定向；单插件最多暂存 10 个文件、总计 64 MB，待 `bots.inbound` 消费或过期后释放。
+   * Needs what `network.fetch` needs. Sends a GET and keeps the body on the host, for
+   * `bots.inbound` or `remote.inbox.send` to take by its handle: at most 10 MB each, and 10 files
+   * or 64 MB in all at once. Redirects are never followed.
    */
   'network.download': { args: [url: string, init?: DownloadInit]; result: DownloadResponse }
   /** Needs `sessions.summary`: the sessions the sidebar lists, newest first. */
@@ -807,14 +810,15 @@ export interface KettuCalls {
     result: { id: string }
   }
   /**
-   * 需要 `network` 权限（`network:<domain>` 或 `network.custom`）：向已打开的主机托管 WebSocket 发送文本或 base64 二进制帧。
+   * Needs `network:<domain>` or `network.custom`: sends a text frame, or a binary one as base64,
+   * on an open WebSocket.
    */
   'network.ws.send': {
     args: [options: { id: string; data: string; encoding?: 'text' | 'base64' }]
     result: null
   }
   /**
-   * 需要 `network` 权限（`network:<domain>` 或 `network.custom`）：关闭指定的主机托管 WebSocket 连接。
+   * Needs `network:<domain>` or `network.custom`: closes a WebSocket.
    */
   'network.ws.close': {
     args: [options: { id: string; code?: number; reason?: string }]
@@ -866,32 +870,32 @@ export interface KettuCalls {
     args: []
     result: ConnectorSessionResult
   }
-  /** 需要 `remote.hosts` 权限：返回当前账号已配对主机的最小脱敏摘要列表。 */
+  /** Needs `remote.hosts`: the hosts paired with this account. */
   'remote.hosts.list': {
     args: []
     result: RemoteHostSummary[]
   }
-  /** 需要 `remote.forward` 权限：查询目标主机允许暴露的回环监听端口列表。 */
+  /** Needs `remote.forward`: the loopback ports the target host lets others reach. */
   'remote.forward.listPorts': {
     args: [hostId: string]
     result: RemotePortSummary[]
   }
-  /** 需要 `remote.forward` 权限：打开一条受控本机回环映射至目标主机回环端口的隧道。 */
+  /** Needs `remote.forward`: opens a tunnel from a local loopback port to one of the target host's. */
   'remote.forward.open': {
     args: [params: RemoteForwardOpenInput]
     result: RemoteForwardTunnel
   }
-  /** 需要 `remote.forward` 权限：关闭一条归属当前插件的活跃端口隧道。 */
+  /** Needs `remote.forward`: closes one of this plugin's tunnels. */
   'remote.forward.close': {
     args: [tunnelId: string]
     result: null
   }
-  /** 需要 `remote.forward` 权限：列出归属当前插件的全部活跃端口隧道。 */
+  /** Needs `remote.forward`: this plugin's open tunnels. */
   'remote.forward.list': {
     args: []
     result: RemoteForwardTunnel[]
   }
-  /** 需要 `remote.stream` 权限：读取本机流式文件收件箱的配置与状态摘要。 */
+  /** Needs `remote.stream`: the state of this computer's file inbox. */
   'remote.inbox.status': {
     args: []
     result: RemoteInboxStatus
@@ -905,7 +909,10 @@ export interface KettuCalls {
     args: [params: RemoteInboxSendInput]
     result: RemoteInboxSendResult
   }
-  /** 需要 `remote.stream` 权限：经 Tier 2 轻量消息通道向目标主机上的同 ID 插件投递 JSON 消息（≤ 256 KiB）。 */
+  /**
+   * Needs `remote.stream`: sends a JSON message of at most 256 KB to the same plugin on a paired
+   * host, which gets it as `remote.message`.
+   */
   'remote.stream.send': {
     args: [params: RemoteStreamSendInput]
     result: null
@@ -929,6 +936,77 @@ export interface KettuCalls {
     args: [options: ProjectAddInput]
     result: ProjectAddResult
   }
+  /**
+   * What this app is and has. An app before 0.2.2, and upstream Kettu, has no such call:
+   *
+   *     // null: not told, so use only what 0.2.1 has
+   *     const info = await kettu.call('yuyu.api.info').catch(() => null)
+   *     if (info?.calls.includes('some.newCall')) ...
+   */
+  'yuyu.api.info': {
+    args: []
+    result: YuyuApiInfo
+  }
+}
+
+export interface YuyuApiInfo {
+  app: 'yuyu-code' | (string & {})
+  /** The app's own version; null where a build has none. */
+  appVersion: string | null
+  /** The Kettu release the app is built on, which `kettu` in the manifest is compared with. */
+  kettuVersion: string
+  /** The API version this plugin runs on. */
+  api: number
+  /** Every API version the app runs. */
+  apiVersions: number[]
+  /**
+   * The calls the app has. An option added to one later is listed as `call.name#option`. One that
+   * needs a part this computer does not have still fails with `unavailable`.
+   */
+  calls: string[]
+  /** The events the app may send. */
+  events: string[]
+  /** The permissions this plugin holds. */
+  granted: string[]
+}
+
+/**
+ * Why a call failed. A later app may have more; take one you do not know for `failed`.
+ *
+ * - `unknown_function`: this app has no call of that name.
+ * - `permission_denied`: the manifest does not name the permission, or the domain, it needs.
+ * - `invalid_params`: the arguments do not fit.
+ * - `not_found`: the session, computer, file or request they name is not there.
+ * - `busy`: too much at once, or too often. Try again later.
+ * - `timeout`: no answer in time.
+ * - `too_large`: a value is past a limit.
+ * - `network_error`: the address could not be reached.
+ * - `restricted`: no plugin may do this, such as reach an address in a private network.
+ * - `host_offline`: the other computer is not connected.
+ * - `unavailable`: this or the other computer does not have it or allow it, or not now.
+ * - `failed`: anything else.
+ */
+export type KettuErrorCode =
+  | 'unknown_function'
+  | 'permission_denied'
+  | 'invalid_params'
+  | 'not_found'
+  | 'busy'
+  | 'timeout'
+  | 'too_large'
+  | 'network_error'
+  | 'restricted'
+  | 'host_offline'
+  | 'unavailable'
+  | 'failed'
+  | (string & {})
+
+/**
+ * What a failed `kettu.call` rejects with. `message` is for people and may change; an app before
+ * 0.2.2, and upstream Kettu, gives no `code`.
+ */
+export interface KettuCallError extends Error {
+  code?: KettuErrorCode
 }
 
 export type NoticeKind = 'permission' | 'turnEnded' | 'error' | 'routines' | 'planLimits'
@@ -1272,7 +1350,7 @@ export interface LinkCard {
   footer?: LinkCardFooter
 }
 
-/** 链接悬停卡片所使用的状态/标签徽章，与视图徽章结构一致。 */
+/** A state or tag on a link card, shaped like a view's badge. */
 export type LinkCardBadge = ViewBadge
 
 export type StopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
@@ -1481,19 +1559,19 @@ export interface KettuEvents {
   'network.ws.message': { id: string; data: string; encoding: 'text' | 'base64' }
   'network.ws.close': { id: string; code: number; reason: string }
   'network.ws.error': { id: string; message: string }
-  /** 需要 `remote.stream` 权限：收到远端已配对主机上同 ID 插件经 Tier 2 通道发来的消息。 */
+  /** Needs `remote.stream`: the same plugin on a paired host sent a message. */
   'remote.message': RemoteMessageEvent
-  /** 声明了 `syncBackend` 的插件事件：查询远端加密库代次、游标与配额摘要。 */
+  /** `syncBackend` hook: the vault's generation, next revision and quota. */
   'sync.getStatus': Record<string, never>
-  /** 声明了 `syncBackend` 的插件事件：按游标增量拉取密文对象索引。 */
+  /** `syncBackend` hook: the items changed since a revision. */
   'sync.listItems': SyncBackendListRequest
-  /** 声明了 `syncBackend` 的插件事件：拉取单个密文对象及其 Base64 密文。 */
+  /** `syncBackend` hook: one item with its encrypted content. */
   'sync.getItem': SyncBackendGetRequest
-  /** 声明了 `syncBackend` 的插件事件：带 ETag 乐观锁写入单个密文对象。 */
+  /** `syncBackend` hook: writes one item if its ETag is still the expected one. */
   'sync.putItem': SyncBackendPutRequest
-  /** 声明了 `syncBackend` 的插件事件：带 ETag 乐观锁逻辑删除单个密文对象并写入墓碑。 */
+  /** `syncBackend` hook: deletes one item if its ETag is still the expected one, leaving a tombstone. */
   'sync.deleteItem': SyncBackendDeleteRequest
-  /** 声明了 `syncBackend` 的插件事件：重置远端加密库并递增代次。 */
+  /** `syncBackend` hook: empties the vault and raises its generation. */
   'sync.resetVault': Record<string, never>
   /** `memoryBackend` hook: probe backend health, counts, and quota (5,000 ms deadline). */
   'memory.getStatus': Record<string, never>
@@ -1557,6 +1635,7 @@ export interface KettuHookResults {
  *     exports.lookup = async ({ query }) => `Nothing found for ${query}`
  */
 export interface Kettu {
+  /** Rejects with a `KettuCallError`. */
   call<N extends keyof KettuCalls>(
     name: N,
     ...args: KettuCalls[N]['args']
@@ -1572,10 +1651,10 @@ export interface Kettu {
   ): () => void
 }
 
-/** 清单中支持单语言字符串或按语言标签映射的多语言文案。 */
+/** A text in one language, or one per language tag. */
 export type PluginLocaleTexts = string | Record<string, string>
 
-/** 插件在目录中可选声明的分类标识。 */
+/** The category a plugin is listed under. */
 export type PluginCategory =
   'bots' | 'notifications' | 'devtools' | 'productivity' | 'integration' | 'desktop' | (string & {})
 
@@ -1594,7 +1673,7 @@ export type PluginManifestLocales = Record<string, PluginManifestLocaleEntry>
 /** Tier 3 native plugin declaration under `extensions["sh.kettu"].native`. */
 export type PluginManifestNative = boolean | Record<string, unknown>
 
-/** 插件可在清单 `permissions` 中声明的白名单权限。 */
+/** What a manifest may ask for under `permissions`. */
 export type PluginPermission =
   | 'sessions.summary'
   | 'tools'
@@ -1614,21 +1693,21 @@ export type PluginPermission =
   | 'projects.add'
   | `network:${string}`
 
-/** 插件在清单中声明的一条设置项。 */
+/** A setting the manifest declares. */
 export interface PluginManifestSetting {
   key: string
   type: 'boolean' | 'string' | 'select' | 'secret' | 'url'
   title: PluginLocaleTexts
   description?: PluginLocaleTexts
-  /** 开关或文本/选项默认值；`secret` 类型不允许配置默认值。 */
+  /** The value until the user sets one; a `secret` may not have one. */
   default?: string | boolean
-  /** `select` 类型的候选项列表。 */
+  /** The choices of a `select`. */
   options?: { value: string; title: PluginLocaleTexts }[]
-  /** 标记为必填（仅 `string`、`url`、`secret` 可设）；为空时插件呈“需要设置”状态。 */
+  /** For `string`, `url` and `secret`: the plugin waits for setup while it is empty. */
   required?: boolean
 }
 
-/** 插件向智能体暴露的工具入参属性（JSON Schema 子集）。 */
+/** One argument of a tool, in a subset of JSON Schema. */
 export interface PluginManifestToolArgument {
   type: 'string' | 'number' | 'integer' | 'boolean'
   description?: string
@@ -1637,7 +1716,7 @@ export interface PluginManifestToolArgument {
   maximum?: number
 }
 
-/** 插件在清单 `tools` 中声明的一个智能体工具。 */
+/** A tool the manifest declares for agents. */
 export interface PluginManifestTool {
   name: string
   description: string
@@ -1649,20 +1728,20 @@ export interface PluginManifestTool {
   }
 }
 
-/** 插件在清单 `views` 中声明的一个声明式视图。 */
+/** A view the manifest declares. */
 export interface PluginManifestView {
   id: string
   kind: 'list' | 'detail' | 'form' | 'actions'
   title: PluginLocaleTexts
   description?: PluginLocaleTexts
   icon?: ViewIcon
-  /** 为 true 时注册为会话侧边面板标签页（与 `page` 互斥）。 */
+  /** Opens as a tab of the side panel; not together with `page`. */
   pane?: boolean
-  /** 为 true 时仅绘制在插件自身的 Marketplace 主页上（与 `pane` 互斥）。 */
+  /** Shows on the plugin's own page; not together with `pane`. */
   page?: boolean
 }
 
-/** 插件在清单 `actions` 中声明的搜索/命令面板动作。 */
+/** An action the manifest declares for Search. */
 export interface PluginManifestAction {
   id: string
   title: PluginLocaleTexts
@@ -1670,43 +1749,43 @@ export interface PluginManifestAction {
   icon?: ViewIcon
 }
 
-/** 插件在清单 `mentions` 中声明的输入框 `@` 引用来源。 */
+/** A source the manifest declares for the composer's `@` menu. */
 export interface PluginManifestMention {
   id: string
   title: PluginLocaleTexts
   icon?: ViewIcon
 }
 
-/** 插件在清单 `links` 中声明的回复链接卡片识别规则。 */
+/** A kind of link the manifest declares, which replies draw with a card. */
 export interface PluginManifestLink {
   id: string
-  /** 仅允许匹配已获 `network:<domain>` 授权的 `https://host/path` 模式。 */
+  /** `https://host/path` patterns, on hosts the plugin has `network:<domain>` for. */
   patterns: string[]
   icon?: ViewIcon
 }
 
-/** 插件在清单 `channels` 中声明的单向通知渠道。 */
+/** A notification channel the manifest declares. */
 export interface PluginManifestChannel {
   id: string
   title: PluginLocaleTexts
   description?: PluginLocaleTexts
 }
 
-/** 双向 Bot 渠道按 Bot 独立配置凭据的连接声明（`botChannels[].connection`）。 */
+/** What each Bot's own bot or app needs (`botChannels[].connection`). */
 export interface PluginManifestBotChannelConnection {
-  /** 平台对独立机器人的称谓（例如 "bot" 或 "app"）。 */
+  /** What the platform calls it, such as "bot" or "app". */
   noun?: PluginLocaleTexts
-  /** 凭据获取指引文案，显示在表单下方。 */
+  /** One line on how to get one, shown under the form. */
   help?: PluginLocaleTexts
-  /** 凭据字段列表（不支持 `boolean` 类型），统一保存在主机钥匙串。 */
+  /** The credentials to enter, kept in the host's key store; no `boolean`. */
   fields: (Omit<PluginManifestSetting, 'type'> & {
     type: 'string' | 'select' | 'secret' | 'url'
   })[]
-  /** 发送者身份作用域：`platform` 为跨机器人统一账号，`connection` 为按连接隔离。 */
+  /** Whether a sender has one id on every bot of the platform, or one per connection. */
   ownerIdentity: 'platform' | 'connection'
 }
 
-/** 双向 Bot 渠道能力标记（`botChannels[].capabilities`）。 */
+/** What a Bot channel can do (`botChannels[].capabilities`). */
 export interface PluginManifestBotChannelCapabilities {
   direct?: boolean
   group?: boolean
@@ -1716,23 +1795,23 @@ export interface PluginManifestBotChannelCapabilities {
   sharedApp?: boolean
 }
 
-/** 插件在清单 `botChannels` 中声明的双向 Bot 渠道（需 `bots.bridge` 权限）。 */
+/** A Bot channel the manifest declares; needs `bots.bridge`. */
 export interface PluginManifestBotChannel {
   id: string
   title: PluginLocaleTexts
   description?: PluginLocaleTexts
-  /** 胶囊或卡片上的短标签（如 `TG`、`FS`、`GH`）。 */
+  /** A short label for cards, such as `TG`. */
   shortLabel?: string
   capabilities?: PluginManifestBotChannelCapabilities
-  /** 在该平台呼叫 Bot 的示例模板，如 `@{{handle}} ...`。 */
+  /** How to call a Bot there, such as `@{{handle}} ...`. */
   howToAsk?: string
-  /** 按 Bot 独立绑定机器人/应用的连接声明。 */
+  /** Present when each Bot has its own bot or app there. */
   connection?: PluginManifestBotChannelConnection
 }
 
-/** 插件在清单 `syncBackend` 中声明的可插拔 E2EE 云同步存储后端（需同时声明 `script`）。 */
+/** Where end-to-end encrypted sync may keep its items; needs `script`. */
 export interface PluginManifestSyncBackend {
-  /** 短标识符，如 `'webdav'`，宿主规范化为 `plugin:<pluginId>:<id>`。 */
+  /** A short id, such as `webdav`; Kettu knows it as `plugin:<pluginId>:<id>`. */
   id: string
   title: PluginLocaleTexts
   description?: PluginLocaleTexts
@@ -1758,13 +1837,13 @@ export interface PluginManifestMemoryBackend {
   capabilities: PluginManifestMemoryBackendCapabilities
 }
 
-/** `plugin.json` 中 `extensions["sh.kettu"]` 命名空间的完整扩展配置。 */
+/** The `extensions["sh.kettu"]` entry of `plugin.json`. */
 export interface KettuPluginExtension {
-  /** 扩展格式版本，目前固定为 1。 */
+  /** The version of this entry's format, always 1. */
   format: 1
-  /** 支持的 Kettu 版本 semver 范围（例如 `>=0.1.50`）。 */
+  /** The Kettu versions it supports, as a semver range such as `>=0.1.50`. */
   kettu?: string
-  /** 可选插件分类。 */
+  /** Overrides the category at the top level. */
   category?: PluginCategory
   /** Optional keyword tags for catalog discovery (at most 12 tags, 32 characters each). */
   tags?: string[]
@@ -1772,41 +1851,53 @@ export interface KettuPluginExtension {
   locales?: PluginManifestLocales
   /** Optional Tier 3 native plugin declaration (official signed channel). */
   native?: PluginManifestNative
-  /** 按语言覆盖插件标题。 */
+  /** The plugin's title by language. */
   title?: PluginLocaleTexts
-  /** 按语言覆盖插件简介。 */
+  /** The plugin's description by language. */
   description?: PluginLocaleTexts
-  /** 打包后的 QuickJS 沙箱脚本相对路径（必须以 `./` 开头）。 */
+  /** The one bundled script, as a path that starts with `./`. */
   script?: string
-  /** 脚本请求的插件 API 主版本（声明 `script` 时必填，当前为 `1`）。 */
+  /** The plugin API version the script is written for, now 1. Required with `script`. */
   api?: number
-  /** 申请的细粒度白名单权限列表。 */
+  /** What the script asks for. */
   permissions?: PluginPermission[]
-  /** 需要唤醒脚本的 Kettu 钩子与事件名列表。 */
+  /**
+   * The events that wake the script: the `session.*`, `task.*` and `autofix.*` ones. Every other
+   * event comes with what declares it, such as `views` or `channels`, and is not named here.
+   */
   events?: (keyof KettuEvents | (string & {}))[]
-  /** 在插件主页展示的设置项列表。 */
+  /** The settings shown on the plugin's page. */
   settings?: PluginManifestSetting[]
-  /** 暴露给各 Agent 的工具定义（需同时声明 `tools` 权限）。 */
+  /** The tools it gives agents; needs the `tools` permission. */
   tools?: PluginManifestTool[]
-  /** 声明式视图列表（侧边面板 `pane` 或插件主页 `page`）。 */
+  /** The views it draws, in the side panel or on its page. */
   views?: PluginManifestView[]
-  /** 搜索/命令面板动作列表。 */
+  /** The actions Search lists. */
   actions?: PluginManifestAction[]
-  /** 输入框 `@` 引用来源（需 `prompt.attach` 权限）。 */
+  /** The sources of the `@` menu; needs `prompt.attach`. */
   mentions?: PluginManifestMention[]
-  /** 回复内链识别与悬停卡片声明（域名需在 `network:` 权限内）。 */
+  /** The links it draws with a card, on hosts it has `network:` access to. */
   links?: PluginManifestLink[]
-  /** 单向通知渠道声明。 */
+  /** The channels it takes notices on. */
   channels?: PluginManifestChannel[]
-  /** 双向 Bot 渠道声明（需 `bots.bridge` 权限）。 */
+  /** The Bot channels it connects; needs `bots.bridge`. */
   botChannels?: PluginManifestBotChannel[]
-  /** 可插拔 E2EE 云同步存储后端声明（需同时提供 `script`）。 */
+  /** Where it lets sync keep its items; needs `script`. */
   syncBackend?: PluginManifestSyncBackend
   /** Pluggable memory backend declaration (requires `script`). */
   memoryBackend?: PluginManifestMemoryBackend
 }
 
-/** Agent Plugins 顶层 `plugin.json` 清单类型定义。 */
+/** The `extensions["com.anzhiyu.yuyucode"]` entry, for what upstream Kettu does not have. */
+export interface YuyuPluginExtension {
+  /**
+   * The Yuyu Code versions it supports, as a semver range such as `>=0.2.2`. An app before 0.2.2
+   * passes over it.
+   */
+  app?: string
+}
+
+/** A whole `plugin.json`, in the Agent Plugins format. */
 export interface PluginManifest {
   $schema:
     | 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
@@ -1825,7 +1916,7 @@ export interface PluginManifest {
   repository?: string
   license?: string
   keywords?: string[]
-  /** 可选插件目录分类。 */
+  /** The category the plugin is listed under. */
   category?: PluginCategory
   /** Optional localized metadata keyed by BCP-47 language tag. */
   locales?: PluginManifestLocales
@@ -1833,6 +1924,7 @@ export interface PluginManifest {
   i18n?: PluginManifestLocales
   extensions?: {
     'sh.kettu'?: KettuPluginExtension
+    'com.anzhiyu.yuyucode'?: YuyuPluginExtension
     [namespace: string]: unknown
   }
 }
@@ -1843,9 +1935,9 @@ declare global {
     Record<'log' | 'info' | 'warn' | 'error' | 'debug', (...args: unknown[]) => void>
   >
   const kettu: Kettu
-  /** CommonJS 模块对象，供沙箱脚本导出工具函数。 */
+  /** The CommonJS module object, whose `exports` hold the tools' functions. */
   const module: { exports: Record<string, unknown> }
-  /** `module.exports` 的快捷引用，用于导出工具函数。 */
+  /** Short for `module.exports`. */
   const exports: Record<string, unknown>
   function setTimeout<Args extends unknown[]>(
     callback: (...args: Args) => void,

@@ -1193,9 +1193,9 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
   private static func partBlocks(_ part: Substring, keep: Bool, streaming: Bool = false) -> [MarkdownBlock] {
     let key = String(part) as NSString
     if !streaming, let kept = keptParts.object(forKey: key) { return kept.blocks }
-    let raw = String(part)
+    let raw = MarkdownHtmlComments.strip(String(part))
     let prepared = keepingLineBreaks(MathMarkup.prepare(InlineSvgMarkup.prepare(raw, streaming: streaming)))
-    let blocks = parse(prepared)
+    let blocks = parsePrepared(prepared)
     if keep && !streaming { keptParts.setObject(Kept(blocks), forKey: key, cost: key.length) }
     return blocks
   }
@@ -1236,9 +1236,11 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
     // The fenced block's mark, a backtick or a tilde, while one is open.
     var fence: UInt8?
     var math = false
-    // 多行 `\[ ... \]` 块级公式与裸 `<svg>...</svg>` 未闭合期间禁止切分长文本，防止跨块截断。
+    // Protect multi-line `\[ ... \]` display math, bare `<svg>...</svg>`, and multi-line HTML
+    // comments so chunk splitting never breaks an unclosed block across parts.
     var bracketMath = false
     var svgDepth = 0
+    var htmlComment = false
     var afterBlank = false
     var line = 0
     while line < bytes.count {
@@ -1251,7 +1253,7 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
       let lineSlice = UnsafeBufferPointer(rebasing: bytes[line..<end])
       let dollars = displayMath(lineSlice)
       let needsLineText =
-        bracketMath || svgDepth > 0 || lineSlice.contains(0x5C) || lineSlice.contains(0x3C)
+        bracketMath || svgDepth > 0 || htmlComment || lineSlice.contains(0x5C) || lineSlice.contains(0x3C)
       let lineText = needsLineText ? String(decoding: lineSlice, as: UTF8.self) : nil
       if let mark = fence {
         if opens(mark) { fence = nil }
@@ -1277,6 +1279,13 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
         lastText = end
         continue
       }
+      if htmlComment {
+        if let text = lineText {
+          MarkdownHtmlComments.updateBlockCommentState(in: text, inComment: &htmlComment)
+        }
+        lastText = end
+        continue
+      }
       if content == end {
         afterBlank = true
         continue
@@ -1298,6 +1307,8 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
         bracketMath = true
       } else if let text = lineText, InlineSvgMarkup.startsInlineSvg(text) {
         InlineSvgMarkup.updateSvgDepth(in: text, depth: &svgDepth)
+      } else if let text = lineText, MarkdownHtmlComments.opensMultilineBlockComment(text) {
+        htmlComment = true
       }
     }
     return cuts
@@ -1354,6 +1365,10 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
   }
 
   static func parse(_ markdown: String) -> [MarkdownBlock] {
+    parsePrepared(MarkdownHtmlComments.strip(markdown))
+  }
+
+  private static func parsePrepared(_ markdown: String) -> [MarkdownBlock] {
     let prepared = MediaReferences.prepareMarkdown(markdown)
     let options = AttributedString.MarkdownParsingOptions(
       interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)

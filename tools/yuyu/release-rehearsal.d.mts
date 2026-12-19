@@ -1,4 +1,5 @@
 import type { BuildRecord } from './release-files.mjs'
+import type { Outside } from './release.mjs'
 
 export const RUN: string
 export function throwawayKeys(): {
@@ -19,6 +20,14 @@ export function makeStandIns(run: {
     run: Record<string, unknown>
     compare: string
     tags: { ref: string; object: { sha: string } }[]
+    assets: Record<number, { name: string }[]>
+    releases: {
+      id: number
+      tag_name: string
+      draft?: boolean
+      prerelease?: boolean
+      latest?: boolean
+    }[]
   }
-  outside: { api: (route: string, file?: string) => Promise<unknown> }
+  outside: Outside
 }

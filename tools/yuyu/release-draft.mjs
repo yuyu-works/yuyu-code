@@ -12,7 +12,7 @@ import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { github, readJson, REPO, runSigning, send, upload } from './commands.mjs'
-import { checkNames, hashOf, releaseFiles, SUMS, sumsOf, versionsOf } from './release-files.mjs'
+import { checkNames, filesOf, hashOf, SUMS, sumsOf, versionsOf } from './release-files.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
@@ -21,7 +21,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 /** Checks that release/ is whole and as SHA256SUMS lists it. */
 export async function checkRelease(/** @type {string} */ folder, /** @type {string} */ version) {
   const release = path.join(folder, 'release')
-  const names = releaseFiles(versionsOf(version, ROOT))
+  const names = await filesOf(release, versionsOf(version, ROOT))
   await checkNames(release, [...names, SUMS])
   if ((await readFile(path.join(release, SUMS), 'utf8')) !== (await sumsOf(release, names))) {
     throw new Error(`${release} is not as its ${SUMS} lists it`)

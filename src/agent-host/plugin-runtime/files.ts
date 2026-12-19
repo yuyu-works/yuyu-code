@@ -3,6 +3,7 @@
 // Kettu, once, before the handle expires.
 
 import { randomBytes } from 'node:crypto'
+import { PluginCallError } from '@shared/plugin-host'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 
 /** The largest file one download keeps, as large as a file a Bot channel message may bring. */
@@ -48,7 +49,8 @@ export class PluginFiles {
   /** Fails when the plugin already holds as many files as it may, before anything is fetched. */
   assertRoom(pluginId: string): void {
     if (this.heldBy(pluginId).count >= PLUGIN_FILES_HELD_MAX) {
-      throw new Error(
+      throw new PluginCallError(
+        'busy',
         `A plugin may hold at most ${PLUGIN_FILES_HELD_MAX} downloaded files; hand them to ${PRODUCT_NAME} ` +
           'or let them expire first',
       )
@@ -58,13 +60,15 @@ export class PluginFiles {
   /** Keeps a downloaded body for the plugin and names it by a handle only that plugin can use. */
   put(pluginId: string, bytes: Uint8Array): PluginFileRef {
     if (bytes.byteLength === 0 || bytes.byteLength > PLUGIN_FILE_MAX_BYTES) {
-      throw new Error(
+      throw new PluginCallError(
+        'too_large',
         `A downloaded file must be 1 byte to ${PLUGIN_FILE_MAX_BYTES / 1024 / 1024} MB`,
       )
     }
     this.assertRoom(pluginId)
     if (this.heldBy(pluginId).bytes + bytes.byteLength > PLUGIN_FILES_HELD_BYTES) {
-      throw new Error(
+      throw new PluginCallError(
+        'busy',
         `A plugin may hold at most ${PLUGIN_FILES_HELD_BYTES / 1024 / 1024} MB of downloaded ` +
           `files; hand them to ${PRODUCT_NAME} or let them expire first`,
       )
@@ -98,10 +102,17 @@ export class PluginFiles {
   claimFiles(pluginId: string, message: unknown): unknown {
     if (!isRecord(message) || !Array.isArray(message.files)) return message
     const items: unknown[] = message.files
+    const seen = new Set<string>()
     for (const item of items) {
-      if (isRecord(item) && item.handle !== undefined && !this.has(pluginId, item.handle)) {
-        throw new Error('A file handle is unknown, already used or expired')
+      if (!isRecord(item) || item.handle === undefined) continue
+      if (
+        typeof item.handle !== 'string' ||
+        seen.has(item.handle) ||
+        !this.has(pluginId, item.handle)
+      ) {
+        throw new PluginCallError('not_found', 'A file handle is unknown, already used or expired')
       }
+      seen.add(item.handle)
     }
     const files = items.map((item) =>
       isRecord(item) && item.handle !== undefined

@@ -177,7 +177,27 @@ import Testing
     #expect(store.hosts == [host])
   }
 
-  @Test func unconfirmedProcessExitOnlyPersistsAReviewReminder() async throws {
+  @Test(arguments: [false, true])
+  func groupReviewTracksOnlyUnresolvedConfirmations(secondConfirmed: Bool) throws {
+    let account = cloud.account()
+    let links = PairingLinks(isLocked: { false }, account: { account.pairingAccount })
+    let other = NoiseKeyPair().publicKey
+    let hosts = [key, other].map {
+      AccountHost(
+        relayId: Relay.hostId(publicKey: $0), publicKey: $0, name: "Test", platform: "linux", relays: [Relay.main])
+    }
+    let review = try #require(links.computers(hosts))
+    review.confirm()
+    #expect(review.begin())
+    try review.sendConfirmation(for: key) {}
+    if secondConfirmed { try review.sendConfirmation(for: other) {} }
+    review.resolve(key)
+    #expect(review.current)
+    links.interrupt()
+    #expect(links.needsDeviceReview == secondConfirmed)
+  }
+
+  @Test func interruptionBeforeCodesMatchNeedsNoReview() throws {
     let account = cloud.account()
     let suite = "test-pairing-" + UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -194,9 +214,11 @@ import Testing
     #expect(defaults.persistentDomain(forName: suite)?.isEmpty != false)
     let next = try #require(links.computers([target]))
     next.confirm()
-    let restarted = launch()
-    #expect(restarted.needsDeviceReview)
-    #expect(!restarted.hasTarget)
+    #expect(next.begin())
+    #expect(!launch().needsDeviceReview)
+    links.interrupt()
+    #expect(!links.needsDeviceReview)
+    #expect(!launch().needsDeviceReview)
     #expect(cloud.steps.isEmpty)
   }
 

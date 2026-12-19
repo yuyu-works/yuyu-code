@@ -16,6 +16,7 @@ import {
   normalizeBotProjectPath,
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
+import { PluginCallError } from '@shared/plugin-host'
 import {
   PLUGIN_PROJECT_ADD_CONFIRM_MS,
   PLUGIN_PROJECT_NAME_MAX,
@@ -81,20 +82,24 @@ const ALLOWED_KEYS: readonly string[] = ['path', 'name', 'reason']
 /** Strictly parses and bounds the options passed to `kettu.call('projects.add', options)`. */
 export function parseProjectAddInput(rawInput: unknown): PluginProjectAddInput {
   if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) {
-    throw new Error('The options must be an object')
+    throw new PluginCallError('invalid_params', 'The options must be an object')
   }
   const record = rawInput as Record<string, unknown>
   for (const key of Object.keys(record)) {
     if (!ALLOWED_KEYS.includes(key)) {
-      throw new Error(`The options has no option "${key.slice(0, 100)}"`)
+      throw new PluginCallError(
+        'invalid_params',
+        `The options has no option "${key.slice(0, 100)}"`,
+      )
     }
   }
   if (typeof record.path !== 'string') {
-    throw new Error('path must be a non-empty local folder path')
+    throw new PluginCallError('invalid_params', 'path must be a non-empty local folder path')
   }
   const rawPath = record.path.trim()
   if (!rawPath || rawPath.length > PLUGIN_PROJECT_PATH_MAX || /[\0\r\n]/.test(rawPath)) {
-    throw new Error(
+    throw new PluginCallError(
+      'invalid_params',
       `path must be a valid folder path of at most ${PLUGIN_PROJECT_PATH_MAX} characters`,
     )
   }
@@ -102,11 +107,12 @@ export function parseProjectAddInput(rawInput: unknown): PluginProjectAddInput {
   let name: string | undefined
   if (record.name !== undefined) {
     if (typeof record.name !== 'string' || /[\0\r\n]/.test(record.name)) {
-      throw new Error('name must be a single-line string')
+      throw new PluginCallError('invalid_params', 'name must be a single-line string')
     }
     const trimmed = record.name.trim()
     if (!trimmed || trimmed.length > PLUGIN_PROJECT_NAME_MAX) {
-      throw new Error(
+      throw new PluginCallError(
+        'invalid_params',
         `name must be non-blank text of at most ${PLUGIN_PROJECT_NAME_MAX} characters`,
       )
     }
@@ -116,11 +122,14 @@ export function parseProjectAddInput(rawInput: unknown): PluginProjectAddInput {
   let reason: string | undefined
   if (record.reason !== undefined) {
     if (typeof record.reason !== 'string' || record.reason.includes('\0')) {
-      throw new Error('reason must be a string')
+      throw new PluginCallError('invalid_params', 'reason must be a string')
     }
     const trimmed = record.reason.trim()
     if (trimmed.length > PLUGIN_PROJECT_REASON_MAX) {
-      throw new Error(`reason must be at most ${PLUGIN_PROJECT_REASON_MAX} characters`)
+      throw new PluginCallError(
+        'invalid_params',
+        `reason must be at most ${PLUGIN_PROJECT_REASON_MAX} characters`,
+      )
     }
     if (trimmed.length > 0) reason = trimmed
   }
@@ -171,23 +180,29 @@ export class PluginProjectAddService implements PluginProjectsDeps {
   private async validateFolder(rawPath: string): Promise<{ path: string; folderName: string }> {
     const trimmed = rawPath.trim()
     if (!trimmed || /[\0\r\n]/.test(trimmed)) {
-      throw new Error('A valid absolute local folder path is required')
+      throw new PluginCallError('invalid_params', 'A valid absolute local folder path is required')
     }
     if (trimmed.split(/[/\\]+/).some((segment) => segment === '..')) {
-      throw new Error('Path traversal segments ("..") are not allowed when adding a project')
+      throw new PluginCallError(
+        'restricted',
+        'Path traversal segments ("..") are not allowed when adding a project',
+      )
     }
     const platform = this.platform()
     const isAbs = isAbsoluteBotFolderPath(trimmed, platform)
     const isHomeRel = isHomeRelativeBotFolderPath(trimmed, platform)
     if (!isAbs && !isHomeRel) {
-      throw new Error('An absolute local folder path (or ~/... path) is required to add a project')
+      throw new PluginCallError(
+        'invalid_params',
+        'An absolute local folder path (or ~/... path) is required to add a project',
+      )
     }
 
     const homeDir = this.homeDirFn()
     let candidate = trimmed
     if (isHomeRel) {
       const homeCheck = checkBotExtraFolderSafety(trimmed, platform, { allowHomePrefix: true })
-      if (!homeCheck.ok) throw new Error(homeCheck.reason)
+      if (!homeCheck.ok) throw new PluginCallError('restricted', homeCheck.reason)
       candidate = `${homeDir}${trimmed.slice(1)}`
     }
 
@@ -196,7 +211,7 @@ export class PluginProjectAddService implements PluginProjectsDeps {
       homeDir,
       userDataPath,
     })
-    if (!lexical.ok) throw new Error(lexical.reason)
+    if (!lexical.ok) throw new PluginCallError('restricted', lexical.reason)
 
     let info: { isDirectory(): boolean }
     try {
@@ -204,12 +219,14 @@ export class PluginProjectAddService implements PluginProjectsDeps {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       if (code === 'ENOENT' || code === 'ENOTDIR') {
-        throw new Error(`Folder "${candidate}" does not exist`, { cause: error })
+        throw new PluginCallError('not_found', `Folder "${candidate}" does not exist`, {
+          cause: error,
+        })
       }
       throw new Error(error instanceof Error ? error.message : String(error), { cause: error })
     }
     if (!info.isDirectory()) {
-      throw new Error(`Path "${candidate}" is not a folder`)
+      throw new PluginCallError('invalid_params', `Path "${candidate}" is not a folder`)
     }
 
     let canonical: string
@@ -218,7 +235,9 @@ export class PluginProjectAddService implements PluginProjectsDeps {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       if (code === 'ENOENT' || code === 'ENOTDIR') {
-        throw new Error(`Folder "${candidate}" does not exist`, { cause: error })
+        throw new PluginCallError('not_found', `Folder "${candidate}" does not exist`, {
+          cause: error,
+        })
       }
       throw new Error(error instanceof Error ? error.message : String(error), { cause: error })
     }
@@ -227,7 +246,7 @@ export class PluginProjectAddService implements PluginProjectsDeps {
       homeDir,
       userDataPath,
     })
-    if (!realSafety.ok) throw new Error(realSafety.reason)
+    if (!realSafety.ok) throw new PluginCallError('restricted', realSafety.reason)
 
     return {
       path: canonical,
@@ -289,16 +308,25 @@ export class PluginProjectAddService implements PluginProjectsDeps {
           })
           return { kind: 'wait' as const, promise }
         }
-        throw new Error('This plugin already has a pending request to add a project')
+        throw new PluginCallError(
+          'busy',
+          'This plugin already has a pending request to add a project',
+        )
       }
 
       if (this.deps.interactivePorts().length === 0) {
-        throw new Error(`No ${PRODUCT_NAME} client is connected to confirm adding this project`)
+        throw new PluginCallError(
+          'unavailable',
+          `No ${PRODUCT_NAME} client is connected to confirm adding this project`,
+        )
       }
 
       const plugin = this.deps.pluginInfo(pluginId)
       if (!plugin) {
-        throw new Error('The requesting plugin is not installed or enabled')
+        throw new PluginCallError(
+          'unavailable',
+          'The requesting plugin is not installed or enabled',
+        )
       }
 
       const now = this.nowFn()
@@ -307,7 +335,8 @@ export class PluginProjectAddService implements PluginProjectsDeps {
       if (recent.length >= this.rateLimit) {
         if (recent.length > 0) this.promptHistory.set(pluginId, recent)
         else this.promptHistory.delete(pluginId)
-        throw new Error(
+        throw new PluginCallError(
+          'busy',
           `This plugin has asked to add ${this.rateLimit} projects recently, the rate limit. Try again later.`,
         )
       }
@@ -397,7 +426,10 @@ export class PluginProjectAddService implements PluginProjectsDeps {
     }
 
     if (!this.deps.pluginInfo(entry.ask.pluginId)) {
-      const error = new Error('The requesting plugin stopped before the project was added')
+      const error = new PluginCallError(
+        'unavailable',
+        'The requesting plugin stopped before the project was added',
+      )
       this.pending.delete(requestId)
       this.deps.broadcast({ type: 'plugins.projectAddSettled', requestId })
       this.rejectWaiters(entry, error)
@@ -413,7 +445,10 @@ export class PluginProjectAddService implements PluginProjectsDeps {
         normalizeBotProjectPath(rechecked.path, platform) !==
         normalizeBotProjectPath(entry.ask.path, platform)
       ) {
-        throw new Error('The folder target changed before confirmation completed')
+        throw new PluginCallError(
+          'restricted',
+          'The folder target changed before confirmation completed',
+        )
       }
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error))
@@ -465,7 +500,10 @@ export class PluginProjectAddService implements PluginProjectsDeps {
       this.deps.broadcast({ type: 'plugins.projectAddSettled', requestId })
       this.rejectWaiters(
         entry,
-        new Error('The plugin stopped before the project request was answered'),
+        new PluginCallError(
+          'unavailable',
+          'The plugin stopped before the project request was answered',
+        ),
       )
     }
   }
@@ -479,7 +517,10 @@ export class PluginProjectAddService implements PluginProjectsDeps {
       clearTimeout(entry.timer)
       this.rejectWaiters(
         entry,
-        new Error(`No ${PRODUCT_NAME} client remained connected to confirm adding this project`),
+        new PluginCallError(
+          'unavailable',
+          `No ${PRODUCT_NAME} client remained connected to confirm adding this project`,
+        ),
       )
     }
   }
@@ -491,7 +532,10 @@ export class PluginProjectAddService implements PluginProjectsDeps {
       clearTimeout(entry.timer)
       this.rejectWaiters(
         entry,
-        new Error('The host stopped before the project request was answered'),
+        new PluginCallError(
+          'unavailable',
+          'The host stopped before the project request was answered',
+        ),
       )
     }
   }
@@ -529,7 +573,7 @@ export function projectCalls(deps?: PluginProjectsDeps): Record<string, PluginAp
       run: deps
         ? ({ pluginId }, [input]) => deps.add(pluginId, input)
         : () => {
-            throw new Error('projects.add is unavailable in this host')
+            throw new PluginCallError('unavailable', 'projects.add is unavailable in this host')
           },
     },
   }

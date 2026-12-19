@@ -5,8 +5,8 @@
 //
 // It makes a checkout of its own with throwaway update keys, builds that do nothing in place of a
 // workflow run's, and stand-ins for GitHub and Apple, then runs tools/yuyu/release.mjs there: once
-// until the upload breaks, again to the end, and the publishing. Then it goes through the jobs of
-// the Sign release workflow, with the keys in a checkout that has no node_modules, and compares what
+// until the upload breaks, again to the end, the publishing and the promoting. Then it goes through
+// the jobs of the Sign release workflow, with the keys in a checkout that has no node_modules, and compares what
 // both made. Apps and programs are signed ad hoc, so nothing it makes can be released, and all of it is removed. It reaches no network, no
 // keychain and no key of ours.
 
@@ -25,10 +25,14 @@ import { RELEASE_WORKFLOW, REPO, requiredParts } from './mac-sign.mjs'
 import {
   artifactName,
   buildParts,
+  checkNames,
   FEEDS,
   hashOf,
+  HIGHLIGHTS,
+  highlightsFolder,
   joinParts,
   RECORD,
+  releaseFiles,
   SUMS,
   sumsOf,
   versionsOf,
@@ -78,8 +82,9 @@ export function throwawayKeys() {
  * @param {string} folder
  * @param {object} keys
  * @param {string} nodePem
+ * @param {string} version
  */
-async function makeCheckout(folder, keys, nodePem) {
+async function makeCheckout(folder, keys, nodePem, version) {
   const checkout = path.join(folder, 'checkout')
   await mkdir(checkout)
   for (const name of [
@@ -101,6 +106,10 @@ async function makeCheckout(folder, keys, nodePem) {
     path.join(checkout, path.relative(ROOT, INSTALL_NODE)),
     withKey(readFileSync(INSTALL_NODE, 'utf8'), nodePem),
   )
+  for (const name of HIGHLIGHTS) {
+    const picture = Buffer.from(`\x89PNG\r\n\x1a\n${name}`, 'latin1')
+    await write(path.join(highlightsFolder(version, checkout), name), picture)
+  }
   const git = (/** @type {string[]} */ ...args) =>
     `${quiet('git', '-C', checkout, '-c', 'user.name=Rehearsal', '-c', 'user.email=rehearsal@example.com', '-c', 'commit.gpgsign=false', ...args)}`.trim()
   git('init', '-q')
@@ -279,7 +288,11 @@ export function makeStandIns({ commit, version, zips }) {
       if (asked === `actions/runs/${RUN}/artifacts`) return { artifacts: state.artifacts }
       if (asked === `compare/${commit}...main`) return { status: state.compare }
       if (asked === 'releases') return state.releases
-      if (asked === 'releases/latest') return state.releases.find((release) => release.latest)
+      if (asked === 'releases/latest') {
+        const latest = state.releases.find((release) => release.latest)
+        if (!latest) throw new Error('gh: Not Found (HTTP 404)')
+        return latest
+      }
       throw new Error(`the rehearsal's GitHub does not know ${route}`)
     },
     async send(/** @type {string} */ method, /** @type {string} */ route, /** @type {any} */ body) {
@@ -297,8 +310,11 @@ export function makeStandIns({ commit, version, zips }) {
       }
       const release = state.releases.find((one) => one.id === id)
       Object.assign(release, body)
+      // As on GitHub, where a prerelease is never the latest release.
+      if (body.make_latest === 'true' && !release.prerelease) {
+        for (const one of state.releases) one.latest = one === release
+      }
       if (body.draft === false) {
-        release.latest = true
         const ref = `refs/tags/${release.tag_name}`
         const object = { sha: release.target_commitish }
         if (!state.tags.some((tag) => tag.ref === ref)) state.tags.push({ ref, object })
@@ -329,7 +345,7 @@ export function makeStandIns({ commit, version, zips }) {
 /** Everything a release is made from, in `folder`. @param {string} folder @param {string} version */
 async function prepare(folder, version) {
   const { pem, nodePem, keys } = throwawayKeys()
-  const { checkout, commit } = await makeCheckout(folder, keys, nodePem)
+  const { checkout, commit } = await makeCheckout(folder, keys, nodePem, version)
   const programs = await makePrograms(path.join(folder, 'programs'))
   const publicKey = keys.release.current
   const { parts, record } = await makeBuild(folder, { version, commit, publicKey, programs })
@@ -341,6 +357,18 @@ async function prepare(folder, version) {
     quiet('ditto', '-c', '-k', path.join(parts, name), zips[name])
   }
   return { checkout, commit, parts, pem, nodePem, ...makeStandIns({ commit, version, zips }) }
+}
+
+/**
+ * Checks what a signed release has for GitHub and for the download service.
+ * @param {string} folder
+ * @param {string} version
+ * @param {string[]} pictures
+ */
+async function checkFiles(folder, version, pictures) {
+  const wanted = [...releaseFiles(versionsOf(version)), ...pictures, SUMS]
+  await checkNames(path.join(folder, 'release'), wanted)
+  await checkNames(path.join(folder, 'site/download', `v${version}`), wanted)
 }
 
 /**
@@ -426,6 +454,13 @@ async function rehearseJobs(
   if (releaseNotes !== notes || !releaseDate || mac.files.length !== 4) {
     throw new Error("the workflow's latest-mac.yml does not read back")
   }
+  await checkFiles(signed, version, HIGHLIGHTS)
+  // The same release without pictures.
+  await rm(path.dirname(highlightsFolder(version, bare)), { recursive: true })
+  await rm(path.join(signed, 'release'), { recursive: true })
+  sign()
+  await checkFiles(signed, version, [])
+  await checkRelease(signed, version)
 }
 
 async function rehearse() {
@@ -442,7 +477,7 @@ async function rehearse() {
     const { checkout, pem, nodePem, state, outside } = prepared
     const script = pathToFileURL(path.join(checkout, 'tools/yuyu/release.mjs')).href
     /** @type {typeof import('./release.mjs')} */
-    const { makeRelease, publishRelease } = await import(script)
+    const { makeRelease, publishRelease, promoteRelease } = await import(script)
     const request = {
       run: RUN,
       folder: path.join(folder, 'release-0.1.0'),
@@ -451,6 +486,18 @@ async function rehearse() {
       notes: `${'# Rehearsal'}\n\nNothing of this is released.\n`,
       identity: { name: '-' },
     }
+    console.log('\n== With a picture that is not committed ==')
+    const stray = path.join(highlightsFolder('0.1.1', checkout), HIGHLIGHTS[0])
+    await write(stray, 'stray')
+    const unclean = await makeRelease(request, outside).then(
+      () => null,
+      (error) => error,
+    )
+    if (!unclean?.message.includes('this checkout has changes')) {
+      throw unclean ?? new Error('a release was made with a picture that is not committed')
+    }
+    console.log(`Stopped: ${unclean.message}`)
+    await rm(path.dirname(stray), { recursive: true })
     console.log('\n== The first run, whose upload breaks off ==')
     state.uploads = 5
     const broken = await makeRelease(request, outside).then(
@@ -466,6 +513,7 @@ async function rehearse() {
       throw new Error(`Apple was sent ${state.submissions.length} zips over the two runs, not 3`)
     }
     if (state.tags.length > 0) throw new Error('a draft was published')
+    await checkFiles(request.folder, version, HIGHLIGHTS)
     // As install-node.sh checks it.
     const latest = path.join(request.folder, 'site/relay/latest/download', SUMS)
     const nodeKey = path.join(folder, 'node-key.pem')
@@ -485,6 +533,63 @@ async function rehearse() {
     state.tags = []
     console.log('\n== Publishing ==')
     await publishRelease(request.folder, outside)
+    const [published] = state.releases
+    if (published.draft || !published.prerelease || published.latest) {
+      throw new Error('the release was not published as a prerelease')
+    }
+    console.log('\n== Promoting, when reading the latest release fails ==')
+    let patched = false
+    const failing = {
+      ...outside,
+      async api(/** @type {string} */ route, /** @type {string | undefined} */ file) {
+        if (route === `repos/${REPO}/releases/latest`) {
+          throw new Error('gh: Bad Gateway (HTTP 502)')
+        }
+        return outside.api(route, file)
+      },
+      async send(
+        /** @type {string} */ method,
+        /** @type {string} */ route,
+        /** @type {any} */ body,
+      ) {
+        patched = true
+        return outside.send(method, route, body)
+      },
+    }
+    const failedLatest = await promoteRelease(request.folder, failing).then(
+      () => null,
+      (error) => error,
+    )
+    if (!failedLatest?.message.includes('HTTP 502') || patched) {
+      throw failedLatest ?? new Error('promoteRelease treated a non-404 error as no latest release')
+    }
+    console.log(`Stopped: ${failedLatest.message}`)
+    console.log('\n== Promoting, twice ==')
+    for (let time = 0; time < 2; time++) await promoteRelease(request.folder, outside)
+    if (published.prerelease || !published.latest) throw new Error('the release is not the latest')
+    console.log('\n== Publishing again on a full release ==')
+    /** @type {string[]} */
+    const logs = []
+    /** @type {string[]} */
+    const warns = []
+    const realLog = console.log
+    const realWarn = console.warn
+    console.log = (...args) => logs.push(args.join(' '))
+    console.warn = (...args) => warns.push(args.join(' '))
+    try {
+      await publishRelease(request.folder, outside)
+    } finally {
+      console.log = realLog
+      console.warn = realWarn
+    }
+    if (
+      logs.some((line) => line.includes('as a prerelease')) ||
+      !warns.some((line) => line.includes('full release, not a prerelease'))
+    ) {
+      throw new Error(
+        `publishRelease misreported an already-published full release: ${JSON.stringify({ logs, warns })}`,
+      )
+    }
     console.log("\n== The Sign release workflow's jobs ==")
     Object.assign(state, { tags: [], releases: [], assets: {} })
     await rehearseJobs(folder, {

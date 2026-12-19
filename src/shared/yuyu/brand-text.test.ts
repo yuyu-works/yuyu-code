@@ -24,6 +24,15 @@ function upstream(locale: string, namespace: string): unknown {
 }
 
 describe('brandText', () => {
+  it('brands built-in skill references without renaming protocols or attributes', () => {
+    expect(brandText('kettu-* skills: kettu-workflows, `kettu-artifacts`.')).toBe(
+      'yuyu-* skills: yuyu-workflows, `yuyu-artifacts`.',
+    )
+    const unchanged =
+      'data-kettu-params kettu-genui://frame kettu-mcp-bridge @kettu-bots sh.kettu KETTU_DEBUG'
+    expect(brandText(unchanged)).toBe(unchanged)
+  })
+
   it('names Yuyu Code where English text says Kettu', () => {
     expect(brandText("Kettu's servers")).toBe("Yuyu Code's servers")
     expect(brandText('Use Kettu cloud. Kettu keeps it.')).toBe(

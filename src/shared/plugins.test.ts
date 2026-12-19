@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import en from './locales/en/marketplace.json'
 import zh from './locales/zh-CN/marketplace.json'
-import { PLUGIN_PERMISSIONS, describePermission, isPluginPermission } from './plugins'
+import {
+  PLUGIN_PERMISSIONS,
+  describePermission,
+  hasPermission,
+  isPluginPermission,
+} from './plugins'
 
 function text(catalog: unknown, key: string): string | undefined {
   let at = catalog as Record<string, unknown> | string | undefined
@@ -102,6 +107,23 @@ describe('describing a permission', () => {
     for (const permission of ['shell.run', 'network:', 'network:localhost', 'network:*.com.', '']) {
       expect(isPluginPermission(permission), permission).toBe(false)
       expect(describePermission(permission), permission).toBeNull()
+    }
+  })
+})
+
+describe('a permission that was split', () => {
+  it('still grants all it stood for, and the new ones grant only themselves', () => {
+    const includes = { files: ['files.read', 'files.write'] }
+    expect(hasPermission(['files'], 'files.write', includes)).toBe(true)
+    expect(hasPermission(['files'], 'files', includes)).toBe(true)
+    expect(hasPermission(['files.read'], 'files.write', includes)).toBe(false)
+    expect(hasPermission(['files.read', 'files.write'], 'files', includes)).toBe(false)
+    expect(hasPermission(['constructor', '__proto__'], 'files.read', includes)).toBe(false)
+  })
+
+  it('has not happened yet, so each permission grants itself alone', () => {
+    for (const one of PLUGIN_PERMISSIONS) {
+      expect(PLUGIN_PERMISSIONS.filter((other) => hasPermission([one], other))).toEqual([one])
     }
   })
 })

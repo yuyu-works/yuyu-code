@@ -2,7 +2,9 @@ package com.anzhiyu.yuyucode.kit.remote
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -768,6 +770,43 @@ class RemoteChannelReconnectTest {
                 "Expected ConnectionState.Offline from fast 4404 relay verdict, got $state",
             )
         } finally {
+            channel.stop()
+        }
+    }
+
+    @Test
+    fun `retry on ordinary dial failure skips backoff`(): Unit = runBlocking {
+        val deviceKey = NoiseKeyPair.generate()
+        val nextDial = CompletableDeferred<Unit>()
+        val attempts = AtomicInteger()
+        val channel = RemoteChannel(
+            host = testHost(NoiseKeyPair.generate(), addresses = listOf(DirectAddress("127.0.0.1", 42420))),
+            client = testClient,
+            deviceKey = { deviceKey },
+            timing = RemoteChannel.Timing(reconnectingMs = 0L, backoffMs = 60_000L, maxBackoffMs = 60_000L),
+            connect = {
+                if (attempts.incrementAndGet() == 1) throw IOException("Simulated dial failure")
+                nextDial.complete(Unit)
+                awaitCancellation()
+            },
+        )
+        // Observe the failed state inline, before the runner starts waiting.
+        val retry = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            channel.connectionState.first {
+                if (it is ConnectionState.Failed) {
+                    channel.retry()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        try {
+            channel.start()
+            withTimeout(10_000L) { nextDial.await() }
+            assertEquals(2, attempts.get())
+        } finally {
+            retry.cancel()
             channel.stop()
         }
     }

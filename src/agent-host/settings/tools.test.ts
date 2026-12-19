@@ -233,6 +233,7 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
 
   function makeBotSettingsTools(options: {
     directAccess: boolean
+    fullAccess?: boolean
     isBotWork?: boolean
     askDecision?: 'change' | 'keep'
   }) {
@@ -316,6 +317,7 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
         },
       }),
       directAccess: () => options.directAccess,
+      fullAccess: () => options.fullAccess === true,
       isBotWork: options.isBotWork !== undefined ? () => options.isBotWork! : undefined,
       ask: askSpy,
       recorded: recordedSpy,
@@ -424,5 +426,44 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
     expect(h.applySpy).not.toHaveBeenCalled()
     const first = res.content[0]
     expect(first && 'text' in first ? first.text : '').toMatch(/main conversation/i)
+  })
+
+  it('asks for the entire batch when Full access includes an always-confirm setting', async () => {
+    const h = makeBotSettingsTools({ directAccess: true, fullAccess: true, askDecision: 'keep' })
+    const res = await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [
+        { id: 'general.session-titles', value: false },
+        { id: 'general.agent-passwords', value: true },
+      ],
+    })
+    expect(h.askSpy).toHaveBeenCalledTimes(1)
+    expect(h.applySpy).not.toHaveBeenCalled()
+    expect(h.recordedSpy).not.toHaveBeenCalled()
+    expect(res.structuredContent).toMatchObject({ changed: false })
+  })
+
+  it('refuses high-risk settings in Full access Bot work without opening a card', async () => {
+    const h = makeBotSettingsTools({ directAccess: false, fullAccess: true, isBotWork: true })
+    const res = await h.tools.call({ sessionId: 'bot-work-1', project: '/repo' }, CHANGE_SETTINGS, {
+      changes: [
+        { id: 'general.session-titles', value: false },
+        { id: 'memory.defaultBackend', value: 'plugin:p0123456789ab:mem0' },
+      ],
+    })
+    expect(res.isError).toBe(true)
+    expect(h.askSpy).not.toHaveBeenCalled()
+    expect(h.setMemorySpy).not.toHaveBeenCalled()
+    expect(h.applySpy).not.toHaveBeenCalled()
+    expect(h.recordedSpy).not.toHaveBeenCalled()
+  })
+
+  it('refuses ordinary settings in Full access Bot work without a card', async () => {
+    const h = makeBotSettingsTools({ directAccess: false, fullAccess: true, isBotWork: true })
+    const res = await h.tools.call({ sessionId: 'bot-work-1', project: '/repo' }, CHANGE_SETTINGS, {
+      changes: [{ id: 'general.session-titles', value: false }],
+    })
+    expect(res.isError).toBe(true)
+    expect(h.askSpy).not.toHaveBeenCalled()
+    expect(h.applySpy).not.toHaveBeenCalled()
   })
 })

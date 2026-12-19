@@ -22,6 +22,7 @@ import type {
   HostSyncProjectMetaItem,
   HostSyncRoutineItem,
 } from '@shared/config-sync-bridge'
+import { LEFT_OUT } from '@shared/left-out-values'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
@@ -501,6 +502,7 @@ async function createMemoryBridgeHarness(projects: Project[]) {
       listForSync: async () => [],
       syncUpsertStructure: async () => ({ status: 'created' }),
       syncRemoveStructure: async () => false,
+      syncKeyGiven: async () => {},
     },
     memory,
     listProjects: () => projects,
@@ -1071,10 +1073,12 @@ describe('AgentHostSyncBridge', () => {
         providerKind: 'custom',
         presetId: null,
         followPresetUpdates: false,
-        endpoints: { chat: 'https://new.example.com/v1' },
+        endpoints: { chat: 'https://old.example.com/v2' },
         authKind: 'bearer',
         headers: {
           'X-Workspace': 'synced-ws',
+          Accept: LEFT_OUT,
+          'User-Agent': 'synced-client',
           'X-API-Key': 'should-be-filtered',
         },
         currency: 'USD',
@@ -1117,21 +1121,30 @@ describe('AgentHostSyncBridge', () => {
       expect(h.providerChangedCalls.length).toBeGreaterThan(prevChangeCount)
 
       // 已有服务商：结构已更新，本机 API Key 与敏感 Header 完整保留，入站敏感 Header 被丢弃
-      const existingAfter = h.providers.get(existing.id)
+      const existingAfter = h.providers.getForHost(existing.id)
       expect(existingAfter?.name).toBe('公司中转（新名称）')
-      expect(existingAfter?.endpoints.chat).toBe('https://new.example.com/v1')
+      expect(existingAfter?.endpoints.chat).toBe('https://old.example.com/v2')
       expect(existingAfter?.models.map((m) => m.id)).toEqual(['gpt-5'])
       expect(existingAfter?.key.set).toBe(true)
       expect(h.providerKeys[existing.id]).toBe('sk-local-provider-secret-999999')
-      expect(existingAfter?.headers['X-Workspace']).toBe('synced-ws')
+      expect(h.providers.getSecretKey(existing.id)).toBe(h.providerKeys[existing.id])
+      expect(existingAfter?.headers['X-Workspace']).toBe('local-ws')
+      expect(existingAfter?.headers['User-Agent']).toBe('synced-client')
+      expect(existingAfter?.headers.Accept).toBeUndefined()
       expect(existingAfter?.headers.Authorization).toBe('Bearer sk-local-secret-header-123456')
       expect(existingAfter?.headers['X-API-Key']).toBeUndefined()
+      expect(h.providers.get(existing.id)?.headers.Authorization).toBe(LEFT_OUT)
+
+      const snapshot = await h.bridge.readSnapshot()
+      expect(snapshot.modelProviders.find((p) => p.id === existing.id)?.headers).toEqual(
+        existingAfter?.headers,
+      )
 
       // 新建服务商：无 API Key（待补凭据状态），敏感 Header 被过滤
-      const createdAfter = h.providers.get('prov-synced-deepseek')
+      const createdAfter = h.providers.getForHost('prov-synced-deepseek')
       expect(createdAfter?.name).toBe('DeepSeek 云同步')
       expect(createdAfter?.key.set).toBe(false)
-      expect(createdAfter?.headers['X-Client']).toBe('kettu')
+      expect(createdAfter?.headers['X-Client']).toBeUndefined()
       expect(createdAfter?.headers.Authorization).toBeUndefined()
 
       // 删除同步移除服务商结构
@@ -1164,7 +1177,7 @@ describe('AgentHostSyncBridge', () => {
     }
   })
 
-  it('gives sync no provider that is only in memory, and writes it once it can', async () => {
+  it('keeps a failed provider write out of sync until the caller retries', async () => {
     const h = await createTestHarness()
     try {
       const bridge = new AgentHostSyncBridge({
@@ -1178,27 +1191,28 @@ describe('AgentHostSyncBridge', () => {
       })
       const file = path.join(h.userDataPath, 'state', 'providers.json')
       await mkdir(file, { recursive: true })
-      await h.providers
-        .syncUpsertStructure({
-          kind: 'model_provider',
-          id: 'synced',
-          name: 'Synced',
-          icon: 'custom',
-          providerKind: 'custom',
-          presetId: null,
-          followPresetUpdates: false,
-          endpoints: { chat: 'https://api.example.com/v1' },
-          authKind: 'bearer',
-          headers: {},
-          currency: null,
-          budget: null,
-          models: [],
-          needsCredentials: true,
-        })
-        .catch(() => {})
-      expect(h.providers.list().map((provider) => provider.id)).toEqual(['synced'])
+      const item: HostSyncModelProviderItem = {
+        kind: 'model_provider',
+        id: 'synced',
+        name: 'Synced',
+        icon: 'custom',
+        providerKind: 'custom',
+        presetId: null,
+        followPresetUpdates: false,
+        endpoints: { chat: 'https://api.example.com/v1' },
+        authKind: 'bearer',
+        headers: {},
+        currency: null,
+        budget: null,
+        models: [],
+        needsCredentials: true,
+      }
+      await expect(h.providers.syncUpsertStructure(item)).rejects.toThrow()
+      expect(h.providers.list()).toEqual([])
       await expect(bridge.readSnapshot()).rejects.toThrow('could not be written')
       await rm(file, { recursive: true })
+      expect((await bridge.readSnapshot()).modelProviders).toEqual([])
+      await expect(h.providers.syncUpsertStructure(item)).resolves.toEqual({ status: 'created' })
       expect((await bridge.readSnapshot()).modelProviders.map((provider) => provider.id)).toEqual([
         'synced',
       ])
@@ -2141,6 +2155,7 @@ describe('AgentHostSyncBridge', () => {
         listForSync: async () => [],
         syncUpsertStructure: async () => ({ status: 'skipped' }),
         syncRemoveStructure: async () => false,
+        syncKeyGiven: async () => {},
       },
       memory,
       listProjects: () => [],
@@ -2232,6 +2247,7 @@ describe('AgentHostSyncBridge', () => {
         listForSync: async () => [],
         syncUpsertStructure: async () => ({ status: 'skipped' }),
         syncRemoveStructure: async () => false,
+        syncKeyGiven: async () => {},
       },
       memory,
       listProjects: () => [{ path: projPath, name: 'Repo Demo' }],
@@ -2346,6 +2362,7 @@ describe('AgentHostSyncBridge', () => {
           listForSync: async () => [],
           syncUpsertStructure: async () => ({ status: 'skipped' }),
           syncRemoveStructure: async () => false,
+          syncKeyGiven: async () => {},
         },
         memory,
         listProjects: () => [{ path: projPath, name: 'Repo Demo' }],
@@ -2493,6 +2510,7 @@ describe('AgentHostSyncBridge', () => {
         providers: {
           listForSync: async () => [],
           syncUpsertStructure: async () => ({ status: 'skipped' }),
+          syncKeyGiven: async () => {},
           syncRemoveStructure: async (id) => {
             if (id === 'prov-remove-fails') throw new Error('disk write failed')
             removedIds.push(id)

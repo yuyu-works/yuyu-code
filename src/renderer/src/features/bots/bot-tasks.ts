@@ -14,6 +14,7 @@ import {
   BOT_TERMINAL_STATUSES,
   compareBotQueue,
   groupBotAttempts,
+  isBotRequestAwaitingApproval,
   type BotChat,
   type BotRequest,
 } from '@shared/bots'
@@ -93,7 +94,7 @@ export interface BotTaskLists {
   queued: BotRequest[]
   /** Waiting for its computer to come online. */
   host: BotRequest[]
-  /** Gave its slot up waiting for an answer, or failed or expired today. */
+  /** Timed out without an open approval card, or failed or expired today. */
   notDone: BotRequest[]
   /** Delivered today, newest first. */
   today: BotRequest[]
@@ -205,15 +206,15 @@ export function botTaskLists(requests: readonly BotRequest[], now: number): BotT
   }
   for (const request of rows) {
     if (ended(request) && endedAt(request) >= weekStart) lists.weekCount++
-    if (request.archivedAt !== null) continue
-    if (request.status === 'delivered' && botDeliveryWaits(request.delivery)) {
+    if (request.archivedAt !== null || request.supersededBy) continue
+    if (
+      isBotRequestAwaitingApproval(request) ||
+      (request.status === 'delivered' && botDeliveryWaits(request.delivery))
+    ) {
       lists.you.push(request)
       continue
     }
     switch (request.status) {
-      case 'waiting_user':
-        lists.you.push(request)
-        break
       case 'running':
       case 'received':
         lists.running.push(request)

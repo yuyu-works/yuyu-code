@@ -28,6 +28,7 @@ export const MAX_AVATAR_REDIRECTS = 3
 export const AVATAR_FAILURE_TTL_MS = 30_000
 /** 404 未找到头像的退避缓存时长（10 分钟）。 */
 export const AVATAR_MISS_TTL_MS = 10 * 60_000
+const PICTURE_TTL_MS = 10 * 60_000
 const CACHE_SIZE = 300
 const FAILURE_CACHE_SIZE = 500
 const TIMEOUT_MS = 15_000
@@ -38,6 +39,8 @@ const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+\-.]*:/
 export type AvatarFetch = (url: string, init: RequestInit) => Promise<Response>
 
 export interface AvatarLoadOptions {
+  /** Partition local account caches without putting the account ID in a request. */
+  accountId?: string
   /** 跳过当前 URL 的失败/404 退避缓存，立即重新发起拉取。 */
   bypassFailureCache?: boolean
 }
@@ -232,7 +235,7 @@ function isAllowedRedirectBoundary(source: URL, target: URL): boolean {
 }
 
 export class Avatars {
-  private readonly pictures = new Map<string, string>()
+  private readonly pictures = new Map<string, { data: string; at: number }>()
   /** 失败与 404 退避缓存：键为规范化后的请求 URL，值为过期时间戳（ms）。 */
   private readonly failures = new Map<string, number>()
   private readonly loads = new Map<
@@ -246,38 +249,32 @@ export class Avatars {
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** 加载头像并返回 data: URL；地址非法、未找到或拉取失败时返回 null（绝不写入空图缓存）。 */
+  /** Revalidate stale pictures on demand, retaining the last good bytes on network errors. */
   load(raw: string, options?: AvatarLoadOptions): Promise<string | null> {
     const url = this.requestUrl(raw)
     if (!url) return Promise.resolve(null)
-    const picture = this.pictures.get(url)
+    const key = options?.accountId === undefined ? url : JSON.stringify([options.accountId, url])
+    const picture = this.pictures.get(key)
     if (picture) {
-      // 命中成功缓存时刷新 LRU 位置。
-      this.pictures.delete(url)
-      this.pictures.set(url, picture)
-      return Promise.resolve(picture)
+      this.pictures.delete(key)
+      this.pictures.set(key, picture)
+      if (this.now() - picture.at < PICTURE_TTL_MS) return Promise.resolve(picture.data)
     }
-    if (options?.bypassFailureCache) {
-      this.failures.delete(url)
-    } else {
-      const expiresAt = this.failures.get(url)
-      if (expiresAt !== undefined) {
-        if (this.now() < expiresAt) return Promise.resolve(null)
-        this.failures.delete(url)
-      }
+    const expiresAt = this.failures.get(key)
+    if (!options?.bypassFailureCache && expiresAt !== undefined && this.now() < expiresAt) {
+      return Promise.resolve(picture?.data ?? null)
     }
-    const existing = this.loads.get(url)
+    this.failures.delete(key)
+    const existing = this.loads.get(key)
     if (existing) return existing.promise
     const abort = new AbortController()
-    const entry: { promise: Promise<string | null>; abort: AbortController } = {
-      promise: Promise.resolve(null),
-      abort,
-    }
-    entry.promise = this.read(url, abort.signal).finally(() => {
-      if (this.loads.get(url) === entry) this.loads.delete(url)
-    })
-    this.loads.set(url, entry)
-    return entry.promise
+    const promise = this.read(url, key, abort.signal)
+      .then((data) => data ?? this.pictures.get(key)?.data ?? null)
+      .finally(() => {
+        if (this.loads.get(key)?.abort === abort) this.loads.delete(key)
+      })
+    this.loads.set(key, { promise, abort })
+    return promise
   }
 
   /**
@@ -293,9 +290,9 @@ export class Avatars {
     }
   }
 
-  private rememberFailure(url: string, ttlMs: number): void {
-    this.failures.delete(url)
-    this.failures.set(url, this.now() + ttlMs)
+  private rememberFailure(key: string, ttlMs: number): void {
+    this.failures.delete(key)
+    this.failures.set(key, this.now() + ttlMs)
     while (this.failures.size > FAILURE_CACHE_SIZE) {
       const oldest = this.failures.keys().next().value
       if (oldest === undefined) break
@@ -349,26 +346,29 @@ export class Avatars {
     }
   }
 
-  private async read(url: string, resetSignal: AbortSignal): Promise<string | null> {
+  private async read(url: string, key: string, resetSignal: AbortSignal): Promise<string | null> {
     try {
       const response = await this.fetchResponse(
         url,
         AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), resetSignal]),
       )
       if (!response) {
-        if (!resetSignal.aborted) this.rememberFailure(url, AVATAR_FAILURE_TTL_MS)
+        if (!resetSignal.aborted) this.rememberFailure(key, AVATAR_FAILURE_TTL_MS)
         return null
       }
       if (response.status === 404) {
         void response.body?.cancel()
-        if (!resetSignal.aborted) this.rememberFailure(url, AVATAR_MISS_TTL_MS)
+        if (!resetSignal.aborted) {
+          this.pictures.delete(key)
+          this.rememberFailure(key, AVATAR_MISS_TTL_MS)
+        }
         return null
       }
       const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
       if (!response.ok || !TYPES.has(type)) {
         void response.body?.cancel()
         log.warn(`${url} answered ${response.status} ${type || 'without a type'}`)
-        if (!resetSignal.aborted) this.rememberFailure(url, AVATAR_FAILURE_TTL_MS)
+        if (!resetSignal.aborted) this.rememberFailure(key, AVATAR_FAILURE_TTL_MS)
         return null
       }
       const bytes = await readBody(response, MAX_AVATAR_BYTES)
@@ -378,13 +378,14 @@ export class Avatars {
             ? `${url} returned an empty avatar body`
             : `${url} is larger than ${MAX_AVATAR_BYTES} bytes`,
         )
-        if (!resetSignal.aborted) this.rememberFailure(url, AVATAR_FAILURE_TTL_MS)
+        if (!resetSignal.aborted) this.rememberFailure(key, AVATAR_FAILURE_TTL_MS)
         return null
       }
+      if (resetSignal.aborted) return null
       const picture = `data:${type};base64,${bytes.toString('base64')}`
-      this.failures.delete(url)
-      this.pictures.delete(url)
-      this.pictures.set(url, picture)
+      this.failures.delete(key)
+      this.pictures.delete(key)
+      this.pictures.set(key, { data: picture, at: this.now() })
       while (this.pictures.size > CACHE_SIZE) {
         const oldest = this.pictures.keys().next().value
         if (oldest === undefined) break
@@ -394,7 +395,7 @@ export class Avatars {
     } catch (error) {
       if (!resetSignal.aborted) {
         log.warn(`Could not read ${url}: ${describeError(error)}`)
-        this.rememberFailure(url, AVATAR_FAILURE_TTL_MS)
+        this.rememberFailure(key, AVATAR_FAILURE_TTL_MS)
       }
       return null
     }

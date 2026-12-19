@@ -87,8 +87,6 @@ export type PluginErrorCode =
   | 'crashed' // it passed a limit during this request and was stopped
   | 'timeout' // it did not answer in time
   | 'too_large' // a value is past what may cross
-  | 'unknown_function' // no host function has this name
-  | 'permission_denied' // the plugin was not given the permission the function needs
   | 'unavailable' // the plugin host is not running
   | 'failed' // the plugin's own code threw
 
@@ -105,6 +103,56 @@ export class PluginRequestError extends Error {
     this.name = 'PluginRequestError'
     this.code = error.code
   }
+}
+
+/** Why a call of a script failed, which it reads from `error.code`. */
+export const PLUGIN_CALL_ERROR_CODES = [
+  'unknown_function', // this app has no call of this name
+  'permission_denied', // the manifest does not name the permission, or the domain, it needs
+  'invalid_params', // the arguments do not fit
+  'not_found', // what the arguments name is not there
+  'busy', // too much at once, or too often
+  'timeout', // no answer in time
+  'too_large', // a value is past a limit
+  'network_error', // the address could not be reached
+  'restricted', // the arguments ask for what no plugin may have
+  'host_offline', // the other computer is not connected
+  'unavailable', // this or the other computer does not have it or allow it, or not now
+  'failed', // anything else
+] as const
+export type PluginCallErrorCode = (typeof PLUGIN_CALL_ERROR_CODES)[number]
+
+export interface PluginCallFailure {
+  code: PluginCallErrorCode
+  message: string
+}
+
+/** A host function's refusal, with the code the script gets beside the message. */
+export class PluginCallError extends Error {
+  constructor(
+    readonly code: PluginCallErrorCode,
+    message: string,
+    options?: { cause?: unknown },
+  ) {
+    super(message, options)
+    this.name = 'PluginCallError'
+  }
+}
+
+// What other parts of the app call some of the same things. The other computer answers `forbidden`
+// where the plugin or port forwarding is off there, which its user can change.
+const CALL_CODE_OF: Readonly<Record<string, PluginCallErrorCode>> = {
+  forbidden: 'unavailable',
+  unsupported: 'unavailable',
+  agent_unavailable: 'unavailable',
+}
+
+export function pluginCallErrorCode(code: unknown): PluginCallErrorCode {
+  if (typeof code !== 'string') return 'failed'
+  if ((PLUGIN_CALL_ERROR_CODES as readonly string[]).includes(code)) {
+    return code as PluginCallErrorCode
+  }
+  return Object.hasOwn(CALL_CODE_OF, code) ? CALL_CODE_OF[code]! : 'failed'
 }
 
 export type PluginLogLevel = 'debug' | 'info' | 'warn' | 'error'
@@ -159,7 +207,7 @@ export type AgentToPluginHost =
   | { type: 'restore'; disabled: { id: string; reason: PluginCrashReason | null }[] }
   // The answer to a function-call.
   | { type: 'function-result'; callId: number; result: unknown }
-  | { type: 'function-result'; callId: number; error: PluginError }
+  | { type: 'function-result'; callId: number; error: PluginCallFailure }
 
 export type PluginHostToAgent =
   | { type: 'answer'; requestId: number; result: unknown }

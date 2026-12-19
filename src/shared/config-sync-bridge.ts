@@ -30,6 +30,8 @@ import type {
 
 /** Scopes temporarily or intentionally excluded from sync snapshots so missing items are never tombstoned. */
 export type SyncUnavailableScope =
+  | 'themes'
+  | 'theme-tweaks'
   | 'plugins'
   | 'skills.custom'
   | 'optional.botPersonas'
@@ -201,6 +203,10 @@ export interface HostSyncModelProviderItem {
   needsCredentials: boolean
   /** What a snapshot of this computer held before sync left out its keys; never uploaded. */
   original?: { endpoints: ProviderEndpoints; headers: Record<string, string> }
+  /** yuyu: The models their user edited, on whichever computer. Unset by versions before 0.2.2. */
+  editedModels?: string[]
+  /** yuyu: Where the preset on the computer that sent it has the vendor. */
+  presetOrigins?: string[]
 }
 
 /** 跨机可移植记忆条目（Global / Project / Bot 三层，项目层以仓库或目录名索引，不含本机绝对路径）。 */
@@ -272,7 +278,8 @@ export interface HostSyncSnapshot {
   customSkills: HostSyncCustomSkillInput[]
   botPersonas: HostSyncBotPersonaSnapshot[]
   routines: Routine[]
-  modelProviders: ModelProvider[]
+  /** The preset origins and local removal history are kept outside the portable value. */
+  modelProviders: Array<ModelProvider & { presetOrigins?: string[]; removedModels?: string[] }>
   memories?: HostSyncMemoryEntry[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`) synced under `settings`. */
   memoryProviders?: MemoryProvidersConfig
@@ -301,12 +308,18 @@ export interface HostSyncApplyRequest {
   workflowDeletes?: string[]
   pluginUpserts?: HostSyncPluginItem[]
   pluginDeletes?: string[]
+  /** Reconcile a restored bots folder without resetting running conversations. */
+  restoreBotPersonas?: boolean
   botUpserts?: HostSyncBotPersonaItem[]
   botDeletes?: string[]
   routineUpserts?: HostSyncRoutineItem[]
   routineDeletes?: string[]
   providerUpserts?: HostSyncModelProviderItem[]
   providerDeletes?: string[]
+  /** yuyu: Providers whose stored key was given for their present addresses. */
+  providerKeysGiven?: string[]
+  /** Show a waiting key without sending its value to the host or the key store. */
+  providerKeyHolds?: Array<{ id: string; waiting: boolean }>
   memoryUpserts?: HostSyncMemoryEntry[]
   memoryDeletes?: Array<{
     layer: 'global' | 'project' | 'bot'
@@ -355,6 +368,8 @@ export interface HostSyncApplyOutcomes {
 
 /** agent-host 执行 5 域同步应用后的回执与非致命告警列表。 */
 export interface HostSyncApplyResult {
+  /** Absent on hosts that do not handle live folder recovery. */
+  botPersonasRestored?: boolean
   appliedCustomSkills: HostSyncAppliedCustomSkill[]
   warnings: string[]
   /** Optional per-item apply outcomes so deferred/failed entries are not mistaken for local deletions. */

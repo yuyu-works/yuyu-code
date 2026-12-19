@@ -1,3 +1,4 @@
+import { AccountPicture } from '@renderer/components/avatar-picture'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import {
   Add01Icon,
@@ -171,11 +172,12 @@ function MenuIcon({ icon }: { icon: Parameters<typeof Icon>[0]['icon'] }) {
 
 /** The account's picture or initial, or a person while signed out or hidden. */
 function Avatar({ identity, hidden }: { identity: Identity; hidden: boolean }) {
-  if (identity.avatar && !hidden) return <img src={identity.avatar} alt="" draggable={false} />
   return (
-    <span className="kettu-account__avatar">
-      {identity.initial && !hidden ? identity.initial : <Icon icon={UserIcon} size={18} />}
-    </span>
+    <AccountPicture account={hidden ? null : identity.account}>
+      <span className="kettu-account__avatar">
+        {identity.initial && !hidden ? identity.initial : <Icon icon={UserIcon} size={18} />}
+      </span>
+    </AccountPicture>
   )
 }
 

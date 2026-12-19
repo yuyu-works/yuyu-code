@@ -141,6 +141,7 @@
     "localizeUpstreamTitles": {
       "name": "自动本地化上游英文标题",
       "description": "中文界面下，对 Antigravity / Claude Code / OpenCode 等推送的英文会话标题按需调用轻量模型本地化，不覆盖用户手动重命名。",
+      "descriptionDisabled": "仅在上方开启「为新会话生成标题」时生效。",
       "keywords": "标题 本地化 翻译 英文 上游 会话 轻量模型 Antigravity Claude Code OpenCode title localize translate upstream English session"
     },
     "sessionTitleConstraints": {
@@ -921,10 +922,12 @@
       }
     },
     "alsoSent": {
-      "description": "插件加的渠道。每个渠道收哪几种，在市场里插件的页上选。",
+      "description": "插件加的渠道。每个渠道收哪几种，在市场里插件的页上单独选，与上面的系统通知开关相互独立。",
       "keywords": "插件 渠道 webhook 群聊 机器人",
       "none": "还没选要发的通知",
-      "open": "打开 {{plugin}}，它发到 {{channel}}"
+      "open": "打开 {{plugin}}，它发到 {{channel}}",
+      "mismatchBadge": "包含系统已关闭项",
+      "mismatchNote": "仍会发送系统通知已关闭的：{{kinds}}。"
     },
     "footer": "只在没有 Kettu 窗口位于前台时显示。窗口在前台时，你没在看的会话结束一轮或需要你时，在窗口里提示。",
     "groups": {
@@ -1974,6 +1977,9 @@
       "modelOptional": "模型（可选）",
       "envSet": "已设置。Kettu 保存它，只在 {{name}} 启动时交给它。"
     },
+    "geminiSignedIn": "已登录",
+    "geminiKeyConfigured": "已配置 Gemini API 密钥",
+    "geminiCheckSignIn": "打开 Gemini CLI 查看登录状态",
     "needsSignInLine": "需要你登录",
     "needsProviderLine": "未配置模型厂商",
     "signInPill": "登录",
@@ -4036,6 +4042,8 @@
       "installed": "已安装",
       "notInstalled": "未安装"
     },
+    "searchPlaceholder": "搜索 Harness",
+    "noMatches": "没有匹配的 Harness",
     "keywords": "安装 更新 程序 可执行文件 cli node npm",
     "methods": {
       "archive": "下载",
@@ -4728,9 +4736,9 @@
     },
     "tier": {
       "standard": "普通（Standard）",
-      "standardDesc": "开发、测试或预发环境。在 Auto / Full Access 下，持有执行租约且 ≤3 台非高危命令可自动执行。",
+      "standardDesc": "开发、测试或预发环境。对不超过 3 台服务器执行普通命令时，完全访问模式可直接执行，自动模式需持有执行授权。",
       "production": "生产（Production）",
-      "productionDesc": "任何命令一律强制弹窗审批（Full Access 也不豁免），批量时默认开启单台试跑。"
+      "productionDesc": "每条命令都需要你确认，完全访问模式也一样。批量执行时可先在一台服务器上试跑。"
     },
     "fields": {
       "alias": "别名",
@@ -4866,6 +4874,8 @@
       "localInline": "本机",
       "statusConnected": "已连接",
       "statusAuthError": "key 异常",
+      "statusKeyHeld": "需填写 key",
+      "statusHeadersHeld": "部分请求头已停用",
       "statusLocalDown": "未运行",
       "statusUnreachable": "不可达",
       "statusError": "异常",
@@ -4911,6 +4921,11 @@
       "noResults": "没有找到匹配的 API 或模型，可以在下方填自定义地址。"
     },
     "errors": {
+      "keyHeldTitle": "需要重新填写 key",
+      "keyHeldReason": "无法确认本机保存的 key 适用于当前地址。",
+      "keyHeldDetail": "$t(providers.errors.keyHeldReason)它会保留在本机，不会发往这个地址。",
+      "headersHeldReason": "部分请求头可能包含其他地址的凭据。",
+      "headersHeldDetail": "$t(providers.errors.headersHeldReason)要在当前地址使用，请在编辑地址时重新填写。",
       "authInvalidTitle": "API key 异常",
       "authInvalidDetail": "返回 401 Unauthorized。可能复制时少了几位，或这个 key 已在{{console}}删除。",
       "authForbiddenTitle": "API key 无权限",
@@ -4939,7 +4954,7 @@
       "testingBtn": "测试中…",
       "statusConnected": "已连接",
       "statusFailed": "未通过",
-      "summaryIdle": "粘贴 API key 自动测试，或点「测试」",
+      "summaryIdle": "点「测试」检查连接",
       "summaryIdleLocal": "点「测试」检查本机接口",
       "summaryTesting": "正在探测 {{count}} 种接口…",
       "summaryAllConnected": "{{count}} 种接口都通",
@@ -5170,6 +5185,10 @@
       "disableOfficialSignedOutDesc": "当前官方账号未登录；勾选后将隐藏全部官方原生模型，仅使用模型 API 运行（不清除终端登录，可随时在详情页重新开启）。",
       "disableNativeDesc": "隐藏全部 CLI 原生模型，仅使用模型 API 运行（不清除终端配置，可随时在详情页重新开启）。",
       "submitNamed": "添加 {{name}}",
+      "retryBind": "重试绑定",
+      "bindFailed": "{{provider}} 已创建，但绑定到 {{agent}} 失败：{{error}}。点击「重试绑定」可继续绑定，不会重复创建。",
+      "disableOfficialFailed": "{{provider}} 已创建并绑定到 {{agent}}，但关闭 {{agent}} 的官方账号失败：{{error}}。可重试或关闭弹窗。",
+      "disableNativeFailed": "{{provider}} 已创建并绑定到 {{agent}}，但关闭 {{agent}} 的 CLI 原生模型失败：{{error}}。可重试或关闭弹窗。",
       "importLink": {
         "placeholder": "粘贴 kettu://provider/import?... 链接",
         "action": "导入",
@@ -5333,6 +5352,7 @@
       "conflictTitle": "{{count}} 处文本并发冲突",
       "badgeDualCopy": "已保留双副本",
       "conflictSummary": "{{title}} 在本机与“{{remote}}”同时被修改",
+      "conflictSummaryUnnamed": "{{title}} 在本机与另一台电脑同时被修改",
       "compareConflicts": "对比处理",
       "handoffTitle": "收到新设备的同步主密钥转交请求",
       "handoffSummary": "来自 {{device}} · 安全核对码 {{code}}",
@@ -5578,6 +5598,7 @@
         "remoteVersion": "远端版本（{{device}}）",
         "deleted": "已删除",
         "keepLocal": "保留本机",
+        "remoteKeyFallback": "如果已清空本机的 key，选择「保留本机」时可能会使用另一台电脑上这个服务商的 key。它只会发往保存时指定的地址。",
         "useRemote": "采用远端",
         "keepBoth": "两份都保留",
         "snapshotsTitle": "同步前本地自动快照（保留最近 {{max}} 份，有删除的另留 30 天）",

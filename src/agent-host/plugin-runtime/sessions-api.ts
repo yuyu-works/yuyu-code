@@ -6,6 +6,7 @@
 import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import { START_MODE_CHARS, harnessOf, isAgentId } from '@shared/agents'
 import type { Platform } from '@shared/platform'
+import { PluginCallError } from '@shared/plugin-host'
 import { pluginStarter } from '@shared/plugins'
 import type { AgentId } from '@shared/thread'
 import { cutStart, trimTurnAssistant, type HistoryPage } from '../carried-context'
@@ -96,10 +97,11 @@ type Args = Record<string, unknown>
 function options(value: unknown, allowed: readonly string[], what: string): Args {
   const given = value ?? {}
   if (typeof given !== 'object' || Array.isArray(given)) {
-    throw new Error(`${what} must be an object`)
+    throw new PluginCallError('invalid_params', `${what} must be an object`)
   }
   for (const key of Object.keys(given)) {
-    if (!allowed.includes(key)) throw new Error(`${what} has no option ${key.slice(0, 100)}`)
+    if (!allowed.includes(key))
+      throw new PluginCallError('invalid_params', `${what} has no option ${key.slice(0, 100)}`)
   }
   return given as Args
 }
@@ -107,7 +109,10 @@ function options(value: unknown, allowed: readonly string[], what: string): Args
 function text(o: Args, key: string, max: number): string {
   const value = o[key]
   if (typeof value !== 'string' || value.trim() === '' || value.length > max) {
-    throw new Error(`${key} must be non-blank text of at most ${max} characters`)
+    throw new PluginCallError(
+      'invalid_params',
+      `${key} must be non-blank text of at most ${max} characters`,
+    )
   }
   return value
 }
@@ -116,7 +121,10 @@ function whole(o: Args, key: string, min: number, max: number, fallback: number)
   const value = o[key]
   if (value === undefined) return fallback
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
-    throw new Error(`${key} must be a whole number from ${min} to ${max}`)
+    throw new PluginCallError(
+      'invalid_params',
+      `${key} must be a whole number from ${min} to ${max}`,
+    )
   }
   return value
 }
@@ -155,7 +163,8 @@ function reserveStartSlot(
     inFlight.length > 0 ? [...existing, ...inFlight] : existing
   const limit = startLimit(starter, workingCandidates, { working: PLUGIN_WORKING_LIMIT })
   if (limit?.kind === 'working') {
-    throw new Error(
+    throw new PluginCallError(
+      'busy',
       `This plugin has ${limit.limit} sessions working, the most at once. ` +
         'It can start another when one of them ends.',
     )
@@ -177,7 +186,8 @@ function reserveStartSlot(
   if (dailyTotal >= PLUGIN_DAILY_START_LIMIT) {
     if (entries.length > 0) recentStarts.set(pluginId, entries)
     else recentStarts.delete(pluginId)
-    throw new Error(
+    throw new PluginCallError(
+      'busy',
       `This plugin has started ${PLUGIN_DAILY_START_LIMIT} sessions in the last 24 hours, the daily limit. ` +
         'Try again later.',
     )
@@ -209,14 +219,17 @@ function reserveStartSlot(
 /** The agent to start with: the one named, else the user's default; it must be able to start. */
 function startAgent(o: Args, deps: PluginSessionsDeps): AgentId {
   const named = o.agent
-  if (named !== undefined && !isAgentId(named)) throw new Error('agent must be an agent id')
+  if (named !== undefined && !isAgentId(named))
+    throw new PluginCallError('invalid_params', 'agent must be an agent id')
   const agentId = named ?? deps.defaultAgent()
-  if (agentId === null) throw new Error('There is no default agent; name one with agent')
+  if (agentId === null)
+    throw new PluginCallError('invalid_params', 'There is no default agent; name one with agent')
   const status = deps.agents().find((item) => item.id === agentId)
   const state = status ? toolAgentStatus(status) : null
-  if (!status || !state) throw new Error(`No agent ${agentId} can be started here`)
+  if (!status || !state)
+    throw new PluginCallError('not_found', `No agent ${agentId} can be started here`)
   if (state === 'not_installed') {
-    throw new Error(`${status.name} is not installed on this computer`)
+    throw new PluginCallError('unavailable', `${status.name} is not installed on this computer`)
   }
   return agentId
 }
@@ -226,11 +239,14 @@ function startMode(o: Args, agentId: AgentId): string | undefined {
   const mode = o.mode
   if (mode === undefined) return undefined
   if (typeof mode !== 'string' || mode === '' || mode.length > START_MODE_CHARS) {
-    throw new Error('mode must be a mode id')
+    throw new PluginCallError('invalid_params', 'mode must be a mode id')
   }
   const harness = harnessOf(agentId)
   if (!isRanked(harness) || !startableModes(harness, STARTED_MAX).includes(mode)) {
-    throw new Error(`${agentId} has no mode ${mode} that a plugin can start a session in`)
+    throw new PluginCallError(
+      'invalid_params',
+      `${agentId} has no mode ${mode} that a plugin can start a session in`,
+    )
   }
   return mode
 }
@@ -247,11 +263,11 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
         const o = options(input, ['project', 'includeArchived', 'limit'], 'The options')
         const project = o.project
         if (project !== undefined && typeof project !== 'string') {
-          throw new Error('project must be a folder path')
+          throw new PluginCallError('invalid_params', 'project must be a folder path')
         }
         const archived = o.includeArchived === true
         if (o.includeArchived !== undefined && typeof o.includeArchived !== 'boolean') {
-          throw new Error('includeArchived must be true or false')
+          throw new PluginCallError('invalid_params', 'includeArchived must be true or false')
         }
         const limit = whole(o, 'limit', 1, LIST_LIMIT, LIST_DEFAULT)
         const platform = resolvePlatform()
@@ -274,7 +290,7 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
         const id = text(o, 'id', 200)
         const before = o.before === undefined ? undefined : whole(o, 'before', 1, 1e9, 1)
         const limit = whole(o, 'limit', 1, READ_LIMIT, READ_DEFAULT)
-        if (!deps.info(id)) throw new Error(`No session ${id}`)
+        if (!deps.info(id)) throw new PluginCallError('not_found', `No session ${id}`)
         const { turns: page, total } = await deps.turns(id, before, limit)
         const first = page[0]?.number ?? null
         return {
@@ -296,7 +312,7 @@ export function sessionCalls(deps: PluginSessionsDeps): Record<string, PluginApi
         const prompt = text(o, 'prompt', TEXT_CHARS)
         const title = o.title === undefined ? undefined : text(o, 'title', TITLE_CHARS)
         if (o.project !== undefined && typeof o.project !== 'string') {
-          throw new Error('project must be a folder path')
+          throw new PluginCallError('invalid_params', 'project must be a folder path')
         }
         const slot = reserveStartSlot(pluginId, deps, recentStarts)
         try {

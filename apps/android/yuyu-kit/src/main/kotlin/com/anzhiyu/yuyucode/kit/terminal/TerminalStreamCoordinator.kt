@@ -106,6 +106,27 @@ class TerminalStreamCoordinator(
     }
 
     /**
+     * Resets the attachment state (for example after `terminals.restarted` or a non-resume
+     * reconnect) while preserving the rendered emulator screen so the next use calls
+     * `terminals.attach` again.
+     */
+    @Synchronized
+    fun invalidateAttach() {
+        attachGeneration++
+        attachInFlight = false
+        replayed = false
+        earlyChunks.clear()
+        earlyChars = 0
+        pendingOutput.clear()
+        unackedChars = 0
+        dirtyUnpublished = false
+        syncHoldStartedAtMs = null
+        syncHoldBlockGen = -1L
+        lastSentCols = 0
+        lastSentRows = 0
+    }
+
+    /**
      * 应用 `terminals.attach` 返回的历史回放，并按原序衔接附着期间暂存的实时输出。
      */
     @Synchronized
@@ -141,14 +162,23 @@ class TerminalStreamCoordinator(
     }
 
     /**
-     * `terminals.attach` 请求失败时解除附着阻塞状态，避免丢弃后续实时输出。
+     * Releases the in-flight attach lock when `terminals.attach` fails.
+     *
+     * When [retryable] is `true` (for example `host_restarted` or coroutine cancellation),
+     * `replayed` stays `false` so a later use can call `tryBeginAttach` again.
      */
     @Synchronized
-    fun failAttach(generation: Int): TerminalAttachResult {
+    fun failAttach(generation: Int, retryable: Boolean = false): TerminalAttachResult {
         if (generation != attachGeneration) {
             return TerminalAttachResult(applied = false, ackChars = 0, publishFrame = false)
         }
         attachInFlight = false
+        if (retryable) {
+            replayed = false
+            earlyChunks.clear()
+            earlyChars = 0
+            return TerminalAttachResult(applied = true, ackChars = 0, publishFrame = false)
+        }
         replayed = true
         var ackToSend = 0
         var hadData = false

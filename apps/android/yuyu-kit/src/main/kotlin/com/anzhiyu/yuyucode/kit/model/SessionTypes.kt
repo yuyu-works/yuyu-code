@@ -2728,7 +2728,32 @@ data class SessionUsage(
     data class Cost(
         val amount: Double,
         val currency: String,
-    )
+        /** Amounts in further currencies, never to be added to [amount]. */
+        val others: List<Amount> = emptyList(),
+        /** Billed at a provider's own prices, which a subscription does not cover. */
+        val custom: Boolean = false,
+    ) {
+        @Serializable
+        data class Amount(
+            val currency: String,
+            val amount: Double,
+        )
+
+        /** Every currency's amount, as the desktop writes them. */
+        fun formatted(): String =
+            (listOf(Amount(currency, amount)) + others).joinToString(" + ", prefix = "\u2248 ") {
+                val number = String.format(Locale.US, "%.3f", it.amount)
+                when (it.currency) {
+                    "USD" -> "$$number"
+                    "CNY" -> "¥$number"
+                    "EUR" -> "€$number"
+                    else -> "$number ${it.currency}"
+                }
+            }
+    }
+
+    /** The session's own cost where it is what the user pays; null leaves the estimate at API prices. */
+    fun billedCost(subscribed: Boolean): Cost? = cost?.takeIf { !subscribed || it.custom }
 
     /** 上下文占用比例（0-1）。 */
     val share: Double get() = if (size > 0) (used.toDouble() / size).coerceIn(0.0, 1.0) else 0.0

@@ -3,6 +3,11 @@
 import type { AgentStatus, PlanLimit } from './agent-host'
 import type { AgentId } from './thread'
 
+/** Whether the reported account pays per request instead of through a subscription. */
+export function paysPerRequest({ account }: Pick<AgentStatus, 'account'>): boolean {
+  return account?.kind === 'api_key' || account?.kind === 'gateway'
+}
+
 /** A configured agent profile on a host (null being this computer) associated with a plan card. */
 export interface PlanAccountPlace {
   hostId: string | null
@@ -268,7 +273,7 @@ export function selectPlanLimitReads(input: {
       const balances = agent.balances ?? []
       const shown = limits.length > 0 || balances.length > 0 || usedHere.includes(agent.id)
       if (!shown) continue
-      const perRequest = agent.account?.kind === 'api_key' || agent.account?.kind === 'gateway'
+      const perRequest = paysPerRequest(agent)
       if (
         limits.length === 0 &&
         balances.length === 0 &&

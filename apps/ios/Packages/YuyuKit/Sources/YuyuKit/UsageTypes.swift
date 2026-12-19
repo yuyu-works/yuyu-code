@@ -33,6 +33,30 @@ public enum UsageSource: Hashable, Sendable, Codable {
   }
 }
 
+/// A flat wire row containing the figures billed in one currency.
+public struct UsageCurrencyParts: Codable, Hashable, Sendable {
+  public var currency: String
+  public var parts: TokenParts
+
+  private enum CodingKeys: String, CodingKey { case currency }
+
+  public init(currency: String, parts: TokenParts) {
+    self.currency = currency
+    self.parts = parts
+  }
+
+  public init(from decoder: any Decoder) throws {
+    currency = try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .currency)
+    parts = try TokenParts(from: decoder)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(currency, forKey: .currency)
+    try parts.encode(to: encoder)
+  }
+}
+
 /// Token counts and what a sum carries beside them; `reasoning` is 0 for agents whose output
 /// already includes it.
 public struct TokenParts: Codable, Hashable, Sendable {
@@ -51,6 +75,7 @@ public struct TokenParts: Codable, Hashable, Sendable {
   public var unpricedTokens = 0
   /// Dollars the cache reads saved.
   public var cacheSaved = 0.0
+  public var currencies: [UsageCurrencyParts]?
 
   public init() {}
 
@@ -63,6 +88,7 @@ public struct TokenParts: Codable, Hashable, Sendable {
     cacheWrite = try c.decodeIfPresent(Int.self, forKey: .cacheWrite) ?? 0
     requests = try c.decodeIfPresent(Int.self, forKey: .requests) ?? 0
     turns = try c.decodeIfPresent(Int.self, forKey: .turns) ?? 0
+    currencies = try c.decodeIfPresent([UsageCurrencyParts].self, forKey: .currencies)
     let rawCost = try c.decodeIfPresent(Double.self, forKey: .cost)
     cost = rawCost.flatMap { $0.isFinite ? max(0, $0) : nil }
     unpricedTokens = try c.decodeIfPresent(Int.self, forKey: .unpricedTokens) ?? 0
@@ -81,16 +107,57 @@ public struct TokenParts: Codable, Hashable, Sendable {
     try c.encode(cost, forKey: .cost)
     try c.encode(unpricedTokens, forKey: .unpricedTokens)
     try c.encode(cacheSaved, forKey: .cacheSaved)
+    try c.encodeIfPresent(currencies, forKey: .currencies)
   }
 
   enum CodingKeys: String, CodingKey {
-    case input, output, reasoning, cacheRead, cacheWrite, requests, turns, cost, unpricedTokens, cacheSaved
+    case input, output, reasoning, cacheRead, cacheWrite, requests, turns, cost, unpricedTokens, cacheSaved, currencies
   }
 
   /// The row's total, counting reasoning only where it is reported apart from output.
   public var total: Int { input + output + reasoning + cacheRead + cacheWrite }
 
+  public var currencyParts: [UsageCurrencyParts] {
+    currencies ?? [UsageCurrencyParts(currency: "USD", parts: self)]
+  }
+
+  public var pricedCurrencies: [UsageCurrencyParts] {
+    let priced = currencyParts.filter { ($0.parts.cost ?? 0) > 0 }
+    if priced.isEmpty { return Array(currencyParts.filter { $0.parts.cost != nil }.prefix(1)) }
+    return priced.sorted {
+      if $0.currency == "USD" { return $1.currency != "USD" }
+      if $1.currency == "USD" { return false }
+      if $0.parts.total != $1.parts.total { return $0.parts.total > $1.parts.total }
+      return $0.currency < $1.currency
+    }
+  }
+
+  /// Keeps usage counts and substitutes the amounts billed in the selected currency.
+  public func selectingCost(_ currency: String) -> TokenParts {
+    var projected = self
+    let split = currencyParts
+    let own = split.first { $0.currency == currency }?.parts
+    projected.cost = own?.cost ?? (split.contains { $0.parts.cost != nil } ? 0 : nil)
+    projected.cacheSaved = own?.cacheSaved ?? 0
+    projected.unpricedTokens = split.reduce(0) { $0 + $1.parts.unpricedTokens }
+    projected.currencies = nil
+    return projected
+  }
+
   public mutating func add(_ other: TokenParts) {
+    if currencies != nil || other.currencies != nil {
+      let left = (total != 0 || requests != 0 || cost != nil || currencies != nil) ? currencyParts : []
+      let right =
+        (other.total != 0 || other.requests != 0 || other.cost != nil || other.currencies != nil)
+        ? other.currencyParts : []
+      var sums: [String: TokenParts] = [:]
+      for entry in left + right {
+        sums[entry.currency, default: TokenParts()].add(entry.parts)
+      }
+      currencies = sums.keys.sorted().compactMap { code in
+        sums[code].map { UsageCurrencyParts(currency: code, parts: $0) }
+      }
+    }
     input += other.input
     output += other.output
     reasoning += other.reasoning
@@ -297,6 +364,39 @@ public struct UsageSummary: Codable, Hashable, Sendable {
     first = try c.decodeIfPresent(Double.self, forKey: .first)
     agents = try c.decode([String].self, forKey: .agents)
     pricesAsOf = try c.decode(String.self, forKey: .pricesAsOf)
+  }
+}
+
+extension UsageSummary {
+  public func selectingCost(_ currency: String) -> UsageSummary {
+    var projected = self
+    projected.days = days.map { row in
+      var row = row
+      row.parts = row.parts.selectingCost(currency)
+      return row
+    }
+    projected.clock = clock.map { row in
+      var row = row
+      row.parts = row.parts.selectingCost(currency)
+      return row
+    }
+    projected.models = models.map { row in
+      var row = row
+      row.parts = row.parts.selectingCost(currency)
+      return row
+    }
+    projected.projects = projects.map { row in
+      var row = row
+      row.parts = row.parts.selectingCost(currency)
+      return row
+    }
+    return projected
+  }
+
+  public func currencyTotals(agent: String?) -> TokenParts {
+    days.reduce(into: TokenParts()) { total, row in
+      if agent == nil || row.agentId == agent { total.add(row.parts) }
+    }
   }
 }
 

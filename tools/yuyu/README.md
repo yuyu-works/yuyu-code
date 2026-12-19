@@ -57,6 +57,9 @@ Keep the saved preset IDs unchanged. Edit the 512-unit paths in
 [monsters.json](../../src/renderer/src/features/bots/yuyu/monsters.json) and the display names in
 [monster-names.json](../../src/shared/yuyu/monster-names.json). Each path is one closed contour
 with absolute `M`, `L`, `C` and `Z` commands. The eye center and radius also place the closed lids.
+A lone thin lid reads as a missing eye, so the one-eyed figures squint instead: their eye's
+`smile` is a cheek circle that cuts the open eye from below, and `pupilY` moves the pupil up when
+the cheek would hide it.
 
 Run `node tools/yuyu/bot-monsters.mjs` to regenerate the Swift and Kotlin data and the entries in
 the iOS Yuyu string table. Use `node tools/yuyu/bot-monsters.mjs --check` to verify the results.
@@ -90,17 +93,16 @@ node tools/yuyu/sync-upstream.mjs merge
 - `merge` creates a `sync/<date>` branch from `origin/main` or resumes the current `sync/` branch.
   It reads that branch's file and visits the sources in table order. For each source, it merges
   only the latest stable release if it is newer than the recorded base. Missing commits, no
-  stable tags, a diverged release or an unexpected merge base stop the sync. Check the tag
-  source and fetch the complete public release history before retrying.
+  stable tags or a diverged release stop the sync. Check the tag source and fetch the complete
+  public release history before retrying.
 - For each update, `rename-upstream.mjs` maps both public commits with the same rules in
-  [`rename/`](./rename/) and places each tree at its destination. If the previous snapshot is
-  absent or its tree differs, a history-only merge attaches the reconstructed base without
-  changing the checkout. A normal three-way merge then applies the release and stages the
-  updated commit ID. This also works after squashing a sync. No mirror branches or setup
-  commits are required.
+  [`rename/`](./rename/) and places each tree at its destination. A three-way merge then applies
+  what changed between the two as one commit and stages the updated commit ID. The public commits
+  themselves stay out of this repository's history: PR Guard refuses a pull request that brings
+  them in. No mirror branches or setup commits are required.
 - On exit 3, resolve the reported conflicts, stage the resolutions, check the staged base file,
-  run `git commit --no-edit` and repeat `merge`. To cancel the in-progress merge use
-  `git merge --abort`. Earlier completed releases remain on the branch.
+  run `git commit --no-edit` and repeat `merge`. To cancel the release in progress use
+  `git reset --hard`. Earlier completed releases remain on the branch.
 - Our names are shorter than Kettu's, so a renamed line may fit where upstream wrapped it. When
   `pnpm format:check` lists files the sync changed, run `pnpm exec prettier --write` on them and
   commit the result on the sync branch.
@@ -135,16 +137,23 @@ node tools/yuyu/sync-upstream.mjs merge
 GitHub builds a release and signs it. The signing keys are environment secrets that only `main` may
 use: Apple's and Android's in `release`, and the update and node keys in `update-keys`, which a
 maintainer approves. One Mac keeps them too and can do the same by hand, as step 2 says.
-`package.json` stays at 0.0.0: the version is written in as the builds are made.
+`package.json` stays at 0.0.0, and so does the Android app's version in its build file: the
+version is written in as the builds are made, the Android app's by the Sign release workflow.
 
-1. Set the Android app's version in `apps/android/app/build.gradle.kts`, which the workflow checks
-   first. Then run the Release workflow on `main`, and note the run's id and commit once it has
-   passed:
+1. If the notes have a highlight with a picture, add [its four files](#pictures-for-the-highlight)
+   to `main` first. Then run the Release workflow on `main`, and note the run's id and commit once it
+   has passed:
 
    ```bash
    gh workflow run release.yml -f version=0.1.0
    gh run list --workflow release.yml --limit 1 --json databaseId,headSha,conclusion
    ```
+
+   Its Update check installs the published release before this version on macOS, Windows and
+   Linux, gives it sessions, projects and settings, puts the new build over it and compares them;
+   the run's summary has a table for each platform, and a failure fails the run. Once both versions
+   are published, the Update check workflow also has the old app update itself, as people's do:
+   `gh workflow run update-check-run.yml -f from=0.1.0 -f to=0.1.1`.
 
 2. Sign it, on GitHub or by hand. The notes are in English, with the Chinese ones in a block of
    their own after them. Without it the app shows English to everyone, so both ways refuse them. What
@@ -199,20 +208,35 @@ maintainer approves. One Mac keeps them too and can do the same by hand, as step
 3. Open the app from `release/` in another macOS account. Try a terminal, a device, computer use,
    the camera and microphone prompts and the Dock icon after quitting.
 4. Put the contents of `site/` on the download service, without making it the latest version yet.
-5. Publish the draft, which tags the commit and offers the version to everyone, unless
-   [a rollout](#offering-a-version-to-some-people-first) holds them back:
+5. Publish the draft as a prerelease, which tags the commit. GitHub's latest release stays the one
+   before, so the app offers the new one only on the beta channel, through
+   [a rollout](#offering-a-version-to-some-people-first):
 
    ```bash
    node tools/yuyu/release.mjs publish ~/yuyu-code-releases/0.1.0
    ```
 
    Then add the Android app, which must not be in the draft, as `publish` takes only the files it
-   knows: `gh release upload v0.1.0 Yuyu-Code-0.1.0.apk`.
+   knows: `gh release upload v0.1.0 Yuyu-Code-0.1.0.apk`. Write the Android app's update file from it,
+   for step 6:
 
-6. Make it the latest version on the download service, whose large files may lead to the Release on
-   GitHub and so need it public. The commands for this and step 4 are not in this repository.
+   ```bash
+   node tools/yuyu/android-latest.mjs 0.1.0 Yuyu-Code-0.1.0.apk notes.md <published at> > latest.json
+   ```
 
-`node tools/yuyu/release-rehearsal.mjs` goes through steps 2 and 5 on any Mac, with builds that do
+6. To offer it to everyone, make it a full release and GitHub's latest, then the rollout's stable
+   version, the latest version on the download service and its `android/latest.json`, in this order:
+   Homebrew's cask takes a version once the rollout offers it to everyone, and only from a full
+   release.
+
+   ```bash
+   node tools/yuyu/release.mjs promote ~/yuyu-code-releases/0.1.0
+   ```
+
+   The download service's large files lead to the Release on GitHub, so it needs to be public. The
+   commands for the service, here and in step 4, are not in this repository.
+
+`node tools/yuyu/release-rehearsal.mjs` goes through steps 2, 5 and 6 on any Mac, with builds that do
 nothing, throwaway keys and stand-ins for GitHub and Apple. It goes through the Sign release
 workflow's jobs too, and compares what both made.
 
@@ -222,13 +246,39 @@ SHA-256 that the Release run or Apple's job recorded. `release-draft.mjs` writes
 only job that may write to GitHub, which has no keys. This keeps the keys from a package that was
 tampered with. It does not show that what such a package built is sound.
 
+### Pictures for the highlight
+
+The app's update window shows a picture with the notes' `### Highlight`, in the app's language and
+theme. They are optional. To have them, commit all four to `tools/yuyu/highlights/<version>/`, such as
+`tools/yuyu/highlights/0.1.0/`, before step 1's Release run:
+
+- `highlight-en-light.png` and `highlight-en-dark.png`
+- `highlight-zh-light.png` and `highlight-zh-dark.png`
+
+Each is a PNG of at most 2 MiB, which is what the app takes. This repository is public, so what they
+show is public once they are pushed. Check them with
+`node tools/yuyu/release-files.mjs highlights <version>`, as the tests do for every version there.
+
+Signing copies them into the release, its `SHA256SUMS` and `site/`. One that is missing stops it, and
+so does any other file in the folder. Without the folder, the release has no pictures: the summary of
+the Sign release run says which before you approve it. That run has the `tools/yuyu` that `main` has as
+it starts, so pictures can still be added, replaced or deleted after the Release run. A release made by
+hand has the ones of the commit it was built from, so changing them takes a new Release run.
+
+Do not upload them to the draft or to the published Release yourself: `publish` refuses a draft with
+other files than the folder it was made from, and the download service a Release with other files than
+`site/`. The folder can be deleted after the release.
+
 ### Offering a version to some people first
 
 The desktop app reads `D/sources.json` before each update check, hourly. While that list has a
 rollout, the app takes the version it names and looks at no latest release. Without one, or with no
-list, it takes the latest release, from `D` or, when `D` has nothing newer, from `G`: so publishing
-in step 5 offers a version to everyone. People who chose GitHub alone, the Android app and the
-daemon never read the list.
+list, it takes the latest release, from `D` or, when `D` has nothing newer, from `G`, and on the beta
+channel a prerelease too. So the prerelease of step 5 goes to the beta channel alone, and step 6
+offers it to everyone. People who chose GitHub alone and the daemon never read the list: on the
+stable channel they take the latest release, while on the beta channel they take the newest
+prerelease as soon as it is published. The Android app never reads the list either: it takes
+`D/android/latest.json`.
 
 [`update-rollout.mjs`](./update-rollout.mjs) makes the next list from the one that is live. Without
 the key it only shows what would change:
@@ -239,7 +289,6 @@ node tools/yuyu/update-rollout.mjs stable 0.3.0 --percent 20
 
 | To                                                                                    | Change                                                                 |
 | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| keep everyone on the version that is out                                              | `stable 0.2.0`, before step 5                                          |
 | offer the new one on the beta channel                                                 | `beta 0.3.0`, after step 5                                             |
 | offer it to some, then to all                                                         | `stable 0.3.0 --percent 20`, then `percent 100`; or `stable 0.3.0`     |
 | stop it, and go on                                                                    | `pause`, `resume`; while only beta has it, `pause beta`, `resume beta` |
@@ -336,8 +385,13 @@ checks. `<v>` is the app's version, which the daemon and the relay share. "Updat
 | `yuyu-relay-<v>-{linux,darwin}-{amd64,arm64}.tar.gz`                                                     | `services/relay/install.sh`                                              | `relay` job                       | nobody; its hash is in `SHA256SUMS`        |
 | `yuyu-relay-<v>-windows-{amd64,arm64}.zip`                                                               | people, by the relay's guide                                             | `relay` job                       | nobody; its hash is in `SHA256SUMS`        |
 | `SHA256SUMS`                                                                                             | `services/relay/install.sh`, which reads the version from it, and people | `release.mjs`                     | nobody                                     |
+| `highlight-{en,zh}-{dark,light}.png`                                                                     | the app's update window, if the release has them                         | hand, in `tools/yuyu/highlights/` | nobody; their hash is in `SHA256SUMS`      |
 | `yuyu-web-relay.tar.gz`, `yuyu-web-sha256sums.txt`                                                       | a self-hosted relay, for its web client                                  | `web` job, `release.mjs`          | nobody                                     |
 | `yuyu-code-browser-connector-<extension>-{chrome,edge}.zip`                                              | people, from the site                                                    | `extension` job                   | nobody                                     |
+
+The app and the daemon keep a bridge they have until `native/bridge/version.json` names another
+version. So the first change to the bridge after the commit of a release raises that version.
+[`check-bridge-version.mjs`](./check-bridge-version.mjs) checks it in CI and before a release.
 
 Two addresses of `D` lie outside the release's folder, and `site/` has them too: the relay's script
 reads `D/relay/latest/download/SHA256SUMS` and `D/relay/download/v<v>/`, and the extension's
@@ -520,7 +574,8 @@ out, and so do the tests that check them and the pairing links in `pairing-codes
 name comes with its text, below. The app namespace matches the application id. The shared `yuyu-kit`
 module uses `com.anzhiyu.yuyucode.kit`. Intent actions and the file provider's authority still
 follow the id. Navigation routes retain their old polymorphic tags. The region list's keys are ours
-too, as on iOS, and so is the app's version in `app/build.gradle.kts`, which a sync keeps.
+too, as on iOS, and so is the app's version in `app/build.gradle.kts`, which a sync keeps and a
+release build is given.
 
 Links from outside the app arrive as `yuyu://…`, which `AppModel.handleIncomingUri` reads as
 upstream's `kettu://…`, the scheme the app's own links between its screens keep. The update check

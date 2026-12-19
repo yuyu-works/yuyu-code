@@ -19,6 +19,8 @@
 //
 //   node tools/yuyu/release.mjs publish <folder>
 //
+// which makes it a prerelease, and `promote <folder>` later makes it the latest release.
+//
 // tools/yuyu/release-rehearsal.mjs goes through all of it on any Mac, with made-up builds, throwaway
 // keys and a stand-in for GitHub and Apple.
 
@@ -82,6 +84,7 @@ import {
   dmgName,
   FEEDS,
   hashOf,
+  highlightsOf,
   RECORD,
   SUMS,
   versionsOf,
@@ -609,7 +612,12 @@ export async function makeRelease({ run: id, folder, pem, notes, identity, nodeP
   }
   const publicKey = checkKeys(pem, await readJson(KEYS))
   if (!notes.trim()) throw new Error('the release needs its notes')
-  if (await git('status', '--porcelain', '--untracked-files=no')) {
+  const changes = ['status', '--porcelain']
+  if (
+    (await git(...changes, '--untracked-files=no')) ||
+    // Pictures are taken from here, so one that was never committed would be released.
+    (await git(...changes, '--untracked-files=all', '--', 'tools/yuyu/highlights'))
+  ) {
     throw new Error('this checkout has changes: release from the commit as it was built')
   }
   const commit = await git('rev-parse', 'HEAD')
@@ -617,8 +625,10 @@ export async function makeRelease({ run: id, folder, pem, notes, identity, nodeP
   if ((await findRelease(source.version, outside.api))?.draft === false) {
     throw new Error(`v${source.version} is already published`)
   }
+  const pictures = await highlightsOf(source.version)
   await claimFolder(folder, source)
   console.log(`Releasing ${source.version} from run ${id} at ${commit}`)
+  console.log(`Pictures for its highlight: ${pictures.length || 'none'}`)
   const build = await takeBuild(folder, source, outside.api)
 
   const { mac, programs } = await makeMac(folder, build, source, publicKey, identity, outside)
@@ -653,7 +663,9 @@ export async function makeRelease({ run: id, folder, pem, notes, identity, nodeP
 }
 
 /**
- * Makes the draft public, once GitHub still has exactly the folder's files, and checks the tag.
+ * Makes the draft public as a prerelease, once GitHub still has exactly the folder's files, and
+ * checks the tag. A prerelease is not GitHub's latest release, so whoever takes that, people who
+ * chose GitHub alone, the daemon's installer and Homebrew, stays on the one before until `promote`.
  * @param {string} folder
  * @param {Outside} outside
  */
@@ -664,6 +676,8 @@ export async function publishRelease(folder, outside) {
   const found = await findRelease(version, outside.api)
   if (!found) throw new Error(`GitHub has no draft Release v${version}`)
   await checkAssets(found.id, files, outside.api)
+  const already = !found.draft
+  let actual = found
   if (found.draft) {
     if (found.target_commitish !== commit) {
       throw new Error(`the draft is for ${found.target_commitish}, not ${commit}`)
@@ -678,15 +692,68 @@ export async function publishRelease(folder, outside) {
         `v${version} already tags ${made.object.sha}, not ${commit}: nothing was published`,
       )
     }
-    const fields = { draft: false, make_latest: 'true' }
+    const fields = { draft: false, prerelease: true, make_latest: 'false' }
+    actual = await outside.send('PATCH', `repos/${REPO}/releases/${found.id}`, fields)
+  }
+  await checkTag(version, commit, outside.api)
+  if (actual?.prerelease === false) {
+    console.warn(
+      `Warning: v${version} at ${commit} is ${already ? 'already ' : ''}published as a full release, not a prerelease`,
+    )
+  } else {
+    console.log(`Published v${version} at ${commit}, as a prerelease`)
+  }
+}
+
+/** @param {unknown} error */
+function isNotFound(error) {
+  if (!error || typeof error !== 'object') return false
+  const err = /** @type {{ stderr?: unknown, message?: unknown, status?: unknown }} */ (error)
+  if (err.status === 404) return true
+  return /\bHTTP 404\b/.test(`${err.stderr ?? ''}\n${err.message ?? ''}`)
+}
+
+/**
+ * Makes a published prerelease a full release and GitHub's latest, once everyone is to have it.
+ * Running it again changes nothing.
+ * @param {string} folder
+ * @param {Outside} outside
+ */
+export async function promoteRelease(folder, outside) {
+  /** @type {Source} */
+  const { version, commit } = await readJson(path.join(folder, 'release.json'))
+  const found = await findRelease(version, outside.api)
+  if (!found || found.draft) throw new Error(`v${version} is not published: publish it first`)
+  await checkTag(version, commit, outside.api)
+  // GitHub answers 404 while no release is the latest.
+  const latest = async () => {
+    try {
+      return /** @type {string} */ (
+        (await outside.api(`repos/${REPO}/releases/latest`))?.tag_name ?? 'none'
+      )
+    } catch (error) {
+      if (isNotFound(error)) return 'none'
+      throw error
+    }
+  }
+  const before = await latest()
+  if (before.localeCompare(`v${version}`, 'en', { numeric: true }) > 0) {
+    throw new Error(`${before} is the latest release already, and newer than v${version}`)
+  }
+  if (found.prerelease || before !== `v${version}`) {
+    const fields = { prerelease: false, make_latest: 'true' }
     await outside.send('PATCH', `repos/${REPO}/releases/${found.id}`, fields)
   }
-  const tag = await outside.api(`repos/${REPO}/git/ref/tags/v${version}`)
+  const now = await latest()
+  if (now !== `v${version}`) throw new Error(`the latest Release is ${now}`)
+  console.log(`v${version} is the latest release`)
+}
+
+/** @param {string} version @param {string} commit @param {Outside['api']} api */
+async function checkTag(version, commit, api) {
+  const tag = await api(`repos/${REPO}/git/ref/tags/v${version}`)
   if (tag.object.sha !== commit)
     throw new Error(`v${version} tags ${tag.object.sha}, not ${commit}`)
-  const latest = await outside.api(`repos/${REPO}/releases/latest`)
-  if (latest.tag_name !== `v${version}`) throw new Error(`the latest Release is ${latest.tag_name}`)
-  console.log(`Published v${version} at ${commit}`)
 }
 
 /** GitHub through gh's own sign-in, and Apple through the notarytool profile. @returns {Outside} */
@@ -714,6 +781,7 @@ function outsideWorld() {
 const USAGE = `usage: CSC_NAME=<SHA-1> APPLE_KEYCHAIN_PROFILE=<profile> node tools/yuyu/release.mjs \\
          <run id> <new folder> --key <release-current.pem> --notes <file> [--node-key <pem>]
    or: node tools/yuyu/release.mjs publish <folder>
+   or: node tools/yuyu/release.mjs promote <folder>
    or, in the Sign release workflow:
        CSC_NAME=<SHA-1> APPLE_KEYCHAIN_PROFILE=<profile> node tools/yuyu/release.mjs sign <run id> <folder>
        node tools/yuyu/release.mjs check <run id> <folder>
@@ -751,6 +819,7 @@ async function main() {
   if (!first || !second || rest.length > 0) throw new Error(USAGE)
   const folder = path.resolve(second)
   if (first === 'publish') return publishRelease(folder, outsideWorld())
+  if (first === 'promote') return promoteRelease(folder, outsideWorld())
   if (!/^\d+$/.test(first) || !values.key || !values.notes) throw new Error(USAGE)
   const notes = await readFile(path.resolve(values.notes), 'utf8')
   await checkNotes(notes)

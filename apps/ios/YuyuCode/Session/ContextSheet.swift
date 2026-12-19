@@ -425,13 +425,14 @@ struct ContextSheet: View {
     }
   }
 
-  /// This session's tokens, with its cost: billed on a pay-as-you-go account, at API prices otherwise.
+  /// This session's tokens, with its cost: billed on a pay-as-you-go account or at a provider's own
+  /// prices, at API prices otherwise.
   @ViewBuilder private func sessionSection(_ usage: SessionUsage) -> some View {
     if let tokens = usage.tokens {
       // A subscription is not billed by the token, so its estimate would mislead.
       let cost: Text? =
-        if let cost = usage.cost, account?.planTier == nil {
-          Text(cost.amount.formatted(.currency(code: cost.currency)))
+        if let cost = usage.billedCost(subscribed: account?.planTier != nil) {
+          Text(verbatim: cost.formatted())
         } else if let costUsd = overview?.costUsd {
           Text("\(costUsd.formatted(.currency(code: "USD"))) at API prices")
         } else {

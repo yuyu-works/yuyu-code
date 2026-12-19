@@ -179,6 +179,37 @@ export function ProviderErrorAlert({
   )
 }
 
+/** The API key and custom headers are entered separately and may be held independently. */
+export function ProviderKeyHeldAlert({
+  headers,
+  onEdit,
+}: {
+  headers?: boolean
+  onEdit: () => void
+}) {
+  const { t } = useTranslation('settings')
+  return (
+    <div className="k-alert kmp-alert" data-tone="amber" role="status">
+      <Icon icon={Alert02Icon} size={18} />
+      <span className="k-alert__body">
+        <b>
+          {headers ? t('providers.list.statusHeadersHeld') : t('providers.errors.keyHeldTitle')}
+        </b>
+        <small>
+          {headers ? t('providers.errors.headersHeldDetail') : t('providers.errors.keyHeldDetail')}
+        </small>
+      </span>
+      <span className="kmp-alert__act">
+        <SetButton size="sm" onClick={onEdit}>
+          {headers
+            ? t('providers.detail.connection.editEndpoints')
+            : t('providers.detail.connection.setKey')}
+        </SetButton>
+      </span>
+    </div>
+  )
+}
+
 export interface ConvertedProtocolStatusProps {
   upstream: ProviderProtocol
   latencyMs: number | null
@@ -269,7 +300,7 @@ export function ProtocolTestTable({
         const nativeUrlDisplay = customSingleAddress
           ? protocolPathHint(proto)
           : shortEndpointUrl(rawUrl)
-        const converted = testing ? null : resolveConvertedProtocolProbe(proto, results)
+        const converted = testing ? null : resolveConvertedProtocolProbe(proto, results, endpoints)
         const urlDisplay = converted
           ? t('providers.test.viaProtocol', { protocol: protocolShortName(converted.upstream) })
           : nativeUrlDisplay

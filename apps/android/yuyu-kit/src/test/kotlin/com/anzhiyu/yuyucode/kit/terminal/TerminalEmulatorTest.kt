@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.model.TerminalFlow
+import com.anzhiyu.yuyucode.kit.model.TerminalInfo
 import java.nio.charset.StandardCharsets
 
 /**
@@ -406,5 +407,97 @@ class TerminalEmulatorTest {
         assertEquals("\u001BOA", coord.encodeArrowKey('A'))
         coord.emulator.feed("\u001B[?1l")
         assertEquals("\u001B[A", coord.encodeArrowKey('A'))
+    }
+
+    @Test
+    fun `invalidateAttach resets replayed while preserving screen and rejects stale in-flight attaches`() {
+        val coord = TerminalStreamCoordinator(initialCols = 40, initialRows = 10)
+        val gen1 = requireNotNull(coord.tryBeginAttach())
+        val first = coord.completeAttach(gen1, "\u001B[1;1HBefore-Restart")
+        assertTrue(first.applied)
+        assertTrue(coord.isReplayed)
+        assertNull(coord.tryBeginAttach())
+
+        // Start a second attach and simulate terminals.restarted before it finishes.
+        val gen2 = coord.beginReattach()
+        coord.enqueueData("dropped-early")
+        coord.invalidateAttach()
+
+        assertFalse(coord.isReplayed)
+        assertEquals("Before-Restart", coord.emulator.plainLines()[0])
+
+        // Late responses for gen2 must be ignored and must not flip replayed back to true.
+        assertFalse(coord.completeAttach(gen2, "Stale-Replay").applied)
+        assertFalse(coord.failAttach(gen2).applied)
+        assertFalse(coord.isReplayed)
+
+        // Next use can begin a fresh attach and resume streaming.
+        val gen3 = coord.tryBeginAttach()
+        assertNotNull(gen3)
+        val resumed = coord.completeAttach(gen3!!, "\u001B[1;1HAfter-Restart")
+        assertTrue(resumed.applied)
+        assertTrue(coord.isReplayed)
+        assertEquals("After-Restart", coord.emulator.plainLines()[0])
+    }
+
+    @Test
+    fun `retryable failAttach leaves replayed false so next use can attach`() {
+        val coord = TerminalStreamCoordinator(initialCols = 40, initialRows = 10)
+        val gen1 = requireNotNull(coord.tryBeginAttach())
+        coord.enqueueData("buffered-while-attaching")
+
+        val failed = coord.failAttach(gen1, retryable = true)
+        assertTrue(failed.applied)
+        assertFalse(failed.publishFrame)
+        assertFalse(coord.isReplayed)
+
+        val gen2 = coord.tryBeginAttach()
+        assertNotNull(gen2)
+        val attached = coord.completeAttach(gen2!!, "\u001B[1;1HRecovered")
+        assertTrue(attached.applied)
+        assertTrue(coord.isReplayed)
+        assertEquals("Recovered", coord.emulator.plainLines()[0])
+    }
+
+    @Test
+    fun `TerminalSurfaceTracker marks affected terminals stale and resets coordinators on restart and reconnect`() {
+        val tracker = TerminalSurfaceTracker()
+        val t1 = TerminalInfo(id = "t1", projectPath = "/work", shell = "zsh", createdAt = 1.0)
+        val t2 = TerminalInfo(id = "t2", projectPath = "/work", shell = "zsh", createdAt = 2.0)
+        tracker.tabs.listed(listOf(t1, t2))
+
+        val c1 = tracker.coordinatorOf("t1")
+        val c2 = tracker.coordinatorOf("t2")
+        c1.completeAttach(requireNotNull(c1.tryBeginAttach()), "\u001B[1;1HTerm-1")
+        c2.completeAttach(requireNotNull(c2.tryBeginAttach()), "\u001B[1;1HTerm-2")
+        assertTrue(c1.isReplayed)
+        assertTrue(c2.isReplayed)
+        assertNull(c2.tryBeginAttach())
+
+        // Host notifies that t1 ended when the device terminal port closed.
+        tracker.onTerminalsRestarted(listOf("t1", "unknown-id"))
+
+        assertEquals(setOf("t1"), tracker.tabs.stale)
+        assertTrue(tracker.portEnded)
+        assertFalse(c1.isReplayed)
+        assertFalse(c2.isReplayed)
+        assertEquals("Term-1", c1.emulator.plainLines()[0])
+        assertEquals("Term-2", c2.emulator.plainLines()[0])
+
+        // Reopening port clears portEnded and surviving t2 can attach on next use.
+        tracker.beginPortReopen()
+        assertFalse(tracker.portEnded)
+        val nextGen = c2.tryBeginAttach()
+        assertNotNull(nextGen)
+        assertTrue(c2.completeAttach(nextGen!!, "\u001B[1;1HTerm-2-Live").applied)
+        assertTrue(c2.isReplayed)
+
+        // Fresh non-resume reconnect invalidates replayed coordinators and clears portEnded.
+        tracker.onPortEnded()
+        assertTrue(tracker.portEnded)
+        tracker.onReconnected()
+        assertFalse(tracker.portEnded)
+        assertFalse(c2.isReplayed)
+        assertNotNull(c2.tryBeginAttach())
     }
 }

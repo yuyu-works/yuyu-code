@@ -3,6 +3,7 @@ import type { AgentId, HarnessId } from '@shared/thread'
 import {
   collectAccountPlaces,
   mergedAccountTitle,
+  paysPerRequest,
   type PlanAccountPlace,
 } from '@shared/plan-accounts'
 import { windowParts } from '@shared/plan-limits'
@@ -252,7 +253,7 @@ export function usageCards(
       const shown = limits.length > 0 || balances.length > 0 || usedHere.includes(agent.id)
       if (!shown) continue
       // An API key or a gateway pays per request: with nothing read, it has no plan to wait for.
-      const perRequest = agent.account?.kind === 'api_key' || agent.account?.kind === 'gateway'
+      const perRequest = paysPerRequest(agent)
       if (
         limits.length === 0 &&
         balances.length === 0 &&
@@ -292,7 +293,7 @@ export function usageCards(
         state:
           read === 'failed'
             ? 'failed'
-            : rings.length > 0
+            : rings.length > 0 || balances.length > 0
               ? 'ready'
               : read === 'reading'
                 ? 'reading'
@@ -485,11 +486,8 @@ export function planCardResetPlan(rings: readonly CardRing[], now: number): Plan
     .sort((a, b) => a.ring.limit.resetsAt! - b.ring.limit.resetsAt!)
 
   if (upcoming.length === 0) {
-    const allUnlimited = windows.every(
-      (slot) =>
-        slot.ring.limit.window === 'unlimited' || slot.ring.limit.window.endsWith('_unlimited'),
-    )
-    return { windows, footerReset: allUnlimited ? { kind: 'none' } : { kind: 'not-started' } }
+    const allUntimed = windows.every((slot) => windowLength(slot.ring.limit.window) === null)
+    return { windows, footerReset: allUntimed ? { kind: 'none' } : { kind: 'not-started' } }
   }
 
   const earliest = upcoming[0]!
