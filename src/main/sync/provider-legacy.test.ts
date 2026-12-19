@@ -453,6 +453,22 @@ it('releases a rename after the upgraded writer removes the old headers', async 
   expect((await reopen(a, gateway, 'dev-a').sync()).pushed).toBe(0)
 })
 
+it('names the provider when custom headers hold back a rename', async () => {
+  const { a, b } = await setup(['optional'])
+  await sendLegacy(a, true)
+  await b.sync.sync()
+  await b.providers().update(ID, { name: 'Studio Relay' })
+  await b.sync.sync()
+  expect((await b.sync.getStatus()).issues).toEqual([
+    {
+      domain: 'optional',
+      itemId: 'model-provider:relay',
+      title: 'Studio Relay',
+      reason: 'legacy_provider_headers',
+    },
+  ])
+})
+
 it('releases a peer edit after the upgraded writer removes just the old headers', async () => {
   const { a, b, sync } = await upgradeHeaderWriter()
   await sync.sync()
@@ -461,6 +477,7 @@ it('releases a peer edit after the upgraded writer removes just the old headers'
   await a.providers().update(ID, { headers: {} })
   expect((await sync.sync()).pushed).toBe(1)
   expect((await b.sync.sync()).pushed).toBe(1)
+  expect((await b.sync.getStatus()).issues).toEqual([])
   await sync.sync()
   expect(a.providers().get(ID)?.name).toBe('Queued')
 })
