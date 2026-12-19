@@ -92,6 +92,15 @@ private func sampleInboxItemJSON(
 }
 
 @Suite struct AgentInboxModelAndRPCTests {
+  @Test func reportWithoutOptions() throws {
+    let json: JSONValue = [
+      "id": "m", "sessionId": "s", "kind": "report", "renderKind": "report", "title": "Finished",
+      "taskTitle": "Check build", "createdAt": 100, "updatedAt": 100, "unread": true, "status": "open",
+    ]
+    let item = try json.decode(as: AgentInboxItem.self)
+    #expect(item.renderKind.rawValue == "report")
+  }
+
   @Test func decodesAndEncodesFullAgentInboxItemWithAllPreviewKinds() throws {
     let raw = sampleInboxItemJSON()
     let item: AgentInboxItem = try raw.decode()

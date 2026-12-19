@@ -85,7 +85,8 @@ enum class ProviderPresetCategory(val rawValue: String) {
     PARTNER("partner"), // yuyu: sponsored presets get a group of their own, first as on iOS
     OFFICIAL("official"),
     CODING_PLAN("coding_plan"),
-    AGGREGATOR("aggregator");
+    AGGREGATOR("aggregator"),
+    LOCAL("local");
 
     companion object {
         fun fromRaw(raw: String?): ProviderPresetCategory =

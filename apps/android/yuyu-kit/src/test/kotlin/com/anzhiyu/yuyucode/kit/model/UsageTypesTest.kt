@@ -15,6 +15,40 @@ class UsageTypesTest {
     private val calendar = UsageCalendar(zoneId = utcZone)
 
     @Test
+    fun preservesCurrencyBreakdownInFlattenedUsageRows() {
+        val raw = """{"day":0,"agentId":"codex","input":30,"cost":2,
+            "currencies":[{"currency":"USD","input":10,"cost":2},{"currency":"CNY","input":20,"cost":8}]}"""
+        val row = Json.decodeFromString<DayUsage>(raw)
+        val encoded = Json.encodeToString(DayUsage.serializer(), row)
+        assertTrue(encoded.contains("\"currency\":\"CNY\""))
+    }
+
+    @Test
+    fun aggregatesAndChartsOnlyTheSelectedCurrency() {
+        val mixed = Json.decodeFromString<DayUsage>(
+            """{"day":0,"agentId":"codex","input":30,"cost":99,
+                "currencies":[{"currency":"USD","input":10,"cost":2},{"currency":"CNY","input":20,"cost":8}]}""",
+        )
+        val legacy = mixed.copy(day = 1, parts = TokenParts(input = 5, cost = 3.0))
+        val unpriced = mixed.copy(day = 2, parts = TokenParts(input = 4, unpricedTokens = 4))
+        val start = LocalDate.of(2026, 6, 17).atStartOfDay(utcZone).toInstant().toEpochMilli().toDouble()
+        val starts = (0..3).map { start + it * 86_400_000.0 }
+        val range = DayRange(starts.first(), starts.last())
+        val summary = UsageSummary(days = listOf(mixed, legacy, unpriced))
+
+        assertEquals(listOf("USD" to 5.0, "CNY" to 8.0), summary.currencyTotals(null).pricedCurrencies.map {
+            it.currency to it.parts.cost
+        })
+        assertEquals(listOf("USD"), UsageSummary(days = listOf(legacy)).currencyTotals(null).pricedCurrencies.map { it.currency })
+        assertTrue(UsageSummary(days = listOf(unpriced)).currencyTotals(null).pricedCurrencies.isEmpty())
+        for ((currency, expected) in listOf("USD" to listOf(2.0, 3.0, 0.0), "CNY" to listOf(8.0, 0.0, 0.0))) {
+            val days = calendar.dayTotals(summary.selectingCost(currency), starts, null)
+            val trend = calendar.trend(days, range, UsageMetric.COST)
+            assertEquals(expected, trend.bars.map { it.byAgent.values.sum() })
+        }
+    }
+
+    @Test
     fun sixSegmentRangesMatchMobileHiFiOrder() {
         assertEquals(
             listOf(

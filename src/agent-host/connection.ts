@@ -93,6 +93,8 @@ export type RequeuedMessage =
 /** What a live session gives the connection; Kettu types only. */
 export interface SessionTarget {
   context(): MapperContext
+  /** Re-evaluate the current segment, since a background report can resume a live turn. */
+  isOwnerDirect?(): boolean
   apply(output: MapperOutput): void
   /** Resolves with the user's answer; rejects with `signal.reason` once the agent withdraws it. */
   requestPermission(request: PermissionRequest, signal: AbortSignal): Promise<PermissionAnswer>
@@ -139,6 +141,13 @@ export interface SessionTarget {
    * 确保增量更新接续既有历史位置且不重复回放旧消息。
    */
   prepareSubagent?(acpSessionId: string): Promise<void>
+}
+
+export function isOwnerDirectTarget(target: SessionTarget | undefined | null): boolean {
+  if (!target) return false
+  if (target.isOwnerDirect) return target.isOwnerDirect()
+  const { origin, parentId } = target.context().thread.session
+  return origin === 'user' && parentId === null
 }
 
 export interface ConnectionHooks {
@@ -646,6 +655,8 @@ export type HiddenPurpose =
 
 /** How a session is opened, loaded, resumed or forked. */
 export interface SessionOptions {
+  /** An imported Claude transcript has no usable original working directory. */
+  searchAllProjects?: true
   mcpServers?: readonly McpServer[]
   /** Folders whose subfolders are skills Kettu adds, for an agent that takes extra skill roots. */
   skillRoots?: readonly string[]

@@ -17,6 +17,7 @@ import {
   BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
   groupBotAttempts,
+  splitBotRoutinePrompt,
   type Bot,
   type BotChangeOutcome,
   type BotHostTarget,
@@ -8410,6 +8411,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     expect(first.timeLimitMinutes).toBe(30)
     expect(first.botTimeLimitMinutes).toBe(30)
     expect(first.prompt).toContain('Workspace mode')
+    expect(splitBotRoutinePrompt(first.prompt)?.prompt).toBe(baseRoutine.prompt)
 
     // 2. Updating the Bot's agent/model/effort flows immediately to inheritBotAgent routines,
     // while explicit routine overrides stay pinned.
@@ -10584,7 +10586,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     expect(req.status).toBe('running')
     expect(req.sessionId).toBe('work-remote-perm')
 
-    // 远端进入 awaiting_permission -> 触发 read_work_requests 并唤醒 Bot 主对话
+    // The remote permission event posts the user-only card in the main chat.
     await manager.onRemoteEvent({
       kind: 'session_update',
       hostId: 'host-mac',
@@ -10593,22 +10595,14 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       permissionCount: 1,
     })
 
-    await vi.waitFor(() => {
+    await vi.waitFor(async () => {
       expect(remoteCalls.some((c) => c.kind === 'read_work_requests')).toBe(true)
-      expect(sessions.sent.some((s) => s.sessionId === mainId)).toBe(true)
+      const escalated = (await manager.list()).requests.find((r) => r.id === req.id)
+      expect(escalated?.status).toBe('waiting_user')
+      expect(escalated?.escalatedEntryId).toBe('card-entry-1')
+      expect(escalated?.waitingTitle).toBeTruthy()
+      expect(escalated?.askedAt).toBeDefined()
     })
-
-    // Bot 升级该远端权限请求 -> 主对话生成审批卡且任务进入带审批卡的 waiting_user
-    await manager.escalateWorkRequestFromBot({
-      botId: bot.id,
-      workSessionId: 'work-remote-perm',
-      requestId: 'perm-remote-1',
-    })
-    const escalated = (await manager.list()).requests.find((r) => r.id === req.id)
-    expect(escalated?.status).toBe('waiting_user')
-    expect(escalated?.escalatedEntryId).toBe('card-entry-1')
-    expect(escalated?.waitingTitle).toBeTruthy()
-    expect(escalated?.askedAt).toBeDefined()
     expect(escalatedCards).toHaveLength(1)
     expect(escalatedCards[0]?.chatSessionId).toBe(mainId)
 

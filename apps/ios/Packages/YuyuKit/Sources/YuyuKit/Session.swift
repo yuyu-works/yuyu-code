@@ -897,69 +897,113 @@ public enum UserContent: Codable, Hashable, Sendable {
   }
 }
 
-/// Utilities for stripping legacy Bot coordinator context preambles injected into older hosts'
-/// user messages so system instructions and ROLE.md never leak into UI bubbles, mentions,
-/// previews, copy text, or search hits.
-public enum BotContextPreamble {
-  private static let openTag = "<kettu-bot-context>"
-  private static let closeTag = "</kettu-bot-context>"
+/// Display-only parts of a Bot's first message. The original entry remains available for retry.
+public struct BotOpeningPrompt: Sendable {
+  public let title: String
+  public let text: String
+}
 
-  /// Strips one or more leading `<kettu-bot-context>...</kettu-bot-context>` blocks along with
-  /// their trailing line breaks and blank lines. Non-leading blocks and unclosed tags are left
-  /// untouched.
-  public static func strip(from text: String) -> String {
-    var current = Substring(text)
-    var strippedAny = false
-    while let rest = stripSingleLeading(current) {
-      current = rest
-      strippedAny = true
-    }
-    return strippedAny ? String(current) : text
+/// Compile the shared host and mobile rules once. A missing or invalid rule never hides a message.
+private struct BotPromptTag: Sendable {
+  struct Rule: Decodable, Sendable {
+    let source: String
+    let header: String
+    let end: String
+    let tail: String?
+    let titleGroup: Int?
+    let botGroup: Int?
+    let handleGroup: Int?
   }
 
-  private static func stripSingleLeading(_ text: Substring) -> Substring? {
-    guard text.hasPrefix(openTag) else { return nil }
-    let afterOpen = text.index(text.startIndex, offsetBy: openTag.count)
-    var openScan = afterOpen
-    while openScan < text.endIndex && (text[openScan] == " " || text[openScan] == "\t") {
-      openScan = text.index(after: openScan)
-    }
-    // Require the opening tag to stand on its own line or close immediately.
-    if openScan < text.endIndex {
-      let next = text[openScan]
-      let validAfterOpen =
-        next == "\n" || next == "\r" || next == "\r\n" || text[openScan...].hasPrefix(closeTag)
-      if !validAfterOpen { return nil }
-    }
-    guard let closeRange = text[afterOpen...].range(of: closeTag) else { return nil }
-    var scan = closeRange.upperBound
-    while scan < text.endIndex && (text[scan] == " " || text[scan] == "\t") {
-      scan = text.index(after: scan)
-    }
-    // Require the closing tag to finish the string or stand at the end of its line.
-    guard scan < text.endIndex else { return text[text.endIndex...] }
-    let afterClose = text[scan]
-    guard afterClose == "\n" || afterClose == "\r" || afterClose == "\r\n" else { return nil }
-    var cursor = text.index(after: scan)
+  let rule: Rule
+  let header: NSRegularExpression
+  let end: NSRegularExpression
+  let tail: NSRegularExpression?
 
-    // Consume trailing blank lines (both CRLF and LF) while preserving indentation on the first
-    // real line of user content.
-    while cursor < text.endIndex {
-      var lineScan = cursor
-      while lineScan < text.endIndex && (text[lineScan] == " " || text[lineScan] == "\t") {
-        lineScan = text.index(after: lineScan)
-      }
-      if lineScan == text.endIndex {
-        return text[text.endIndex...]
-      }
-      let ch = text[lineScan]
-      if ch == "\n" || ch == "\r" || ch == "\r\n" {
-        cursor = text.index(after: lineScan)
-      } else {
-        break
-      }
+  static let all: [Self] = {
+    guard let url = Bundle.module.url(forResource: "BotPromptTags", withExtension: "json"),
+      let data = try? Data(contentsOf: url), let rules = try? JSONDecoder().decode([Rule].self, from: data)
+    else { return [] }
+    return rules.compactMap { rule in
+      try? Self(
+        rule: rule, header: NSRegularExpression(pattern: rule.header),
+        end: NSRegularExpression(pattern: rule.end, options: .anchorsMatchLines),
+        tail: rule.tail.map { try NSRegularExpression(pattern: $0) })
     }
-    return text[cursor...]
+  }()
+
+  func match(_ text: String, at start: Int = 0) -> (header: NSTextCheckingResult, body: NSRange)? {
+    let length = text.utf16.count
+    func rest(_ offset: Int) -> NSRange { NSRange(location: offset, length: length - offset) }
+    guard let head = header.firstMatch(in: text, options: .anchored, range: rest(start)),
+      let last = end.firstMatch(in: text, range: rest(head.range.upperBound))
+    else { return nil }
+    var body = rest(last.range.upperBound)
+    if let request = tail?.firstMatch(in: text, range: body) {
+      body.length = request.range.location - body.location
+    }
+    return (head, body)
+  }
+}
+
+extension UserEntry {
+  /// The first visible entry of a paged thread is not necessarily the first entry of the session.
+  /// Pass nil until the first page is loaded. Never infer who sent a message from its text alone.
+  public func botOpeningPrompt(
+    origin: SessionOrigin?, bot: BotSessionRef?, firstEntryId: String?
+  ) -> BotOpeningPrompt? {
+    guard id == firstEntryId, let bot, kettu != true, kettuEvent == nil, approval != true else { return nil }
+    let source = bot.sourceKind
+    switch origin {
+    case .routine:
+      guard from == nil else { return nil }
+    case .botWork:
+      guard from?.bot != nil || (from == nil && source != nil) else { return nil }
+    default: return nil
+    }
+    let parts = content.filter { if case .ref(.attachment) = $0 { false } else { true } }
+    guard parts.count == 1, case .text(let raw) = parts[0] else { return nil }
+    let text = BotContextPreamble.strip(from: raw)
+    for tag in BotPromptTag.all {
+      let rule = tag.rule
+      guard rule.titleGroup != nil, (rule.source == "routine") == (origin == .routine) else { continue }
+      if origin == .botWork, let source, source.rawValue != rule.source { continue }
+      guard let match = tag.match(text) else { continue }
+      func clean(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let visible = value.unicodeScalars.filter {
+          !$0.properties.isBidiControl && $0.properties.generalCategory != .control
+        }
+        let label = String(visible).trimmingCharacters(in: .whitespacesAndNewlines)
+        return label.isEmpty ? nil : label
+      }
+      func group(_ index: Int?) -> String? {
+        guard let index, (1..<match.header.numberOfRanges).contains(index),
+          let range = Range(match.header.range(at: index), in: text)
+        else { return nil }
+        return clean(String(text[range]))
+      }
+      guard let title = group(rule.titleGroup) else { return nil }
+      let parsed = group(rule.botGroup) ?? group(rule.handleGroup).map { "@\($0)" }
+      let name = clean(bot.botName) ?? parsed ?? clean(from?.bot?.name ?? bot.botHandle ?? bot.botId)
+      return BotOpeningPrompt(
+        title: name.map { "\($0) · \(title)" } ?? title, text: (text as NSString).substring(with: match.body))
+    }
+    return nil
+  }
+}
+
+/// Legacy Bot main prompts can have multiple context blocks, including before a trigger.
+public enum BotContextPreamble {
+  private static let context = BotPromptTag.all.first { $0.rule.source == "context" }
+
+  public static func strip(from text: String) -> String {
+    guard let first = text.first, first == "<" || first.isWhitespace, let context else { return text }
+    var start = 0
+    while let next = context.match(text, at: start)?.body.location, next > start { start = next }
+    guard start > 0 else { return text }
+    let body = (text as NSString).substring(from: start)
+    return body.allSatisfy(\.isWhitespace) ? "" : body
   }
 }
 

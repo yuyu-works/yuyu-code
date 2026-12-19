@@ -1,6 +1,6 @@
 import Charts
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // MARK: Range and filters
 
@@ -268,22 +268,34 @@ struct OverviewCard: View {
   let model: UsagePageModel
   let page: UsagePage
   let days: [DayTotal]
+  let allDays: [DayTotal]
+  let currency: String
 
   private var kind: UsageMetric.Kind { model.metric.kind(model.scope) }
 
   var body: some View {
-    let tokens = page.calendar.figures(days, range: page.range)
+    let tokens = page.calendar.figures(allDays, range: page.range)
+    let costs = tokens.parts.pricedCurrencies
     VStack(alignment: .leading, spacing: 0) {
       Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 14) {
         let stats = stats()
         GridRow {
-          stat(stats[0])
+          stat(stats[0], costs: kind == .cost ? costs : [])
           stat(stats[1])
         }
         GridRow {
           stat(stats[2])
           stat(stats[3])
         }
+      }
+      if kind != .cost && !costs.isEmpty {
+        VStack(alignment: .leading, spacing: 4) {
+          amounts(costs)
+          Text("Cost estimate")
+            .font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink2)
+        }
+        .padding(.top, 12)
       }
       Rectangle().fill(Palette.line).frame(height: 0.5).padding(.top, 14).padding(.bottom, 12)
       TokenComposition(facts: tokens)
@@ -297,16 +309,33 @@ struct OverviewCard: View {
     var note: String
   }
 
-  private func stat(_ stat: Stat) -> some View {
+  private func amounts(_ costs: [UsageCurrencyParts]) -> some View {
+    UsageFlow(spacing: 8, lineSpacing: 4) {
+      ForEach(costs, id: \.currency) { entry in
+        if let cost = entry.parts.cost {
+          Text(verbatim: UsageFormat.cost(cost, entry.currency))
+            .monospacedDigit()
+        }
+      }
+    }
+  }
+
+  private func stat(_ stat: Stat, costs: [UsageCurrencyParts] = []) -> some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text(verbatim: stat.value)
-        .font(Typography.scaled(22, .semibold, relativeTo: .title2))
-        .tracking(-0.4)
-        .foregroundStyle(Palette.ink)
-        .monospacedDigit()
-        .lineLimit(1)
-        .minimumScaleFactor(0.6)
-        .frame(minHeight: 28)
+      Group {
+        if costs.isEmpty {
+          Text(verbatim: stat.value)
+        } else {
+          amounts(costs)
+        }
+      }
+      .font(Typography.scaled(22, .semibold, relativeTo: .title2))
+      .tracking(-0.4)
+      .foregroundStyle(Palette.ink)
+      .monospacedDigit()
+      .lineLimit(1)
+      .minimumScaleFactor(0.6)
+      .frame(minHeight: 28)
       Text(verbatim: stat.label)
         .font(Typography.scaled(13, relativeTo: .footnote))
         .foregroundStyle(Palette.ink2)
@@ -380,7 +409,7 @@ struct OverviewCard: View {
 
   /// A large figure in the metric, to three digits.
   private func figure(_ value: Double, _ kind: UsageMetric.Kind) -> String {
-    kind == .cost ? UsageFormat.usd(value) : UsageFormat.figure(value)
+    kind == .cost ? UsageFormat.cost(value, currency) : UsageFormat.figure(value)
   }
 }
 
@@ -487,6 +516,7 @@ struct BreakdownCard: View {
   let page: UsagePage
   let names: UsageNames
   var scopeId = ""
+  let currency: String
   @State private var grouping = Grouping.model
 
   enum Grouping: Hashable { case agent, model, project }
@@ -518,7 +548,8 @@ struct BreakdownCard: View {
             ForEach(slices) { slice in
               UsageLegendRow(
                 color: slice.color, name: slice.name,
-                value: slice.priced ? UsageFormat.value(slice.value, kind) : String(localized: "No price"),
+                value: slice.priced
+                  ? UsageFormat.value(slice.value, kind, currency: currency) : String(localized: "No price"),
                 share: UsageFormat.share(slice.value / total))
             }
           }
@@ -539,7 +570,7 @@ struct BreakdownCard: View {
     .frame(width: 132, height: 132)
     .overlay {
       VStack(spacing: 0) {
-        Text(UsageFormat.value(total, kind))
+        Text(UsageFormat.value(total, kind, currency: currency))
           .font(Typography.scaled(20, .semibold, relativeTo: .title3))
           .tracking(-0.4)
           .foregroundStyle(Palette.ink)

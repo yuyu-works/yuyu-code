@@ -501,7 +501,12 @@ function TaskBar({
           )}
         </Button>
       </NoDrag>
-      <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
+      <CancelTaskDialog
+        task={task}
+        archive="if-no-output"
+        open={cancelling}
+        onOpenChange={setCancelling}
+      />
       <DeleteTaskDialog
         task={task}
         open={deleting}

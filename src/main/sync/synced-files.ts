@@ -2,9 +2,10 @@
 // lost, not emptied by the user, so its content must not look deleted to sync. Nor must what an
 // older copy of a file does not hold yet, which its stamp tells from the file it replaced.
 
-import { readdir, rm, stat } from 'node:fs/promises'
+import { lstat, readdir, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { stampOf } from '@shared/file-stamp'
+import { isDeepStrictEqual } from 'node:util'
+import { stamped, stampOf } from '@shared/file-stamp'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import { createLogger } from '../log'
 import { SyncBackendError, syncErrorKind } from './cloud-backend'
@@ -57,8 +58,15 @@ interface Ledger {
   lost?: Record<string, LostFiles>
   /** The latest stamp sync read in each file, for those that have one. */
   stamps?: Record<string, number>
+  /** Only settings eligible for sync, to survive losing an edit between two syncs. */
+  settings?: SavedSettings
   /** The lost files whose content has not come back through a sync yet. */
   awaited?: string[]
+}
+
+interface SavedSettings {
+  savedAt: number
+  choices: Record<string, unknown>
 }
 
 interface LostFiles {
@@ -107,6 +115,11 @@ async function readLedger(dataPath: string): Promise<Ledger | null> {
       stamps: Object.fromEntries(
         Object.entries(value.stamps ?? {}).filter(([, stamp]) => Number.isFinite(stamp)),
       ),
+      ...(stampOf(value.settings) > 0 &&
+      value.settings?.choices &&
+      typeof value.settings.choices === 'object'
+        ? { settings: value.settings }
+        : {}),
       awaited: namesIn(value.awaited),
     }
   }
@@ -131,20 +144,41 @@ function withLoss(ledger: Ledger, files: LostFiles | null): Ledger {
   }
 }
 
+// A folder backup carries this file even when copying it gives the folder a new mtime.
+export const FOLDER_STAMP = '.sync-stamp'
+const folders = new Set<string>(SYNCED_FILES.filter((name) => !name.endsWith('.json')))
+
+export type FolderIssue =
+  | { name: string; reason: 'folder_restored'; stamp: number }
+  | { name: string; reason: 'write_failed' | 'read_failed' }
+
 /** The stamps of the files that can be read; 0 for a file without one. */
 async function stampsOf(
   dataPath: string,
   names: readonly string[],
-): Promise<Record<string, number>> {
+  issues?: FolderIssue[],
+): Promise<{ stamps: Record<string, number>; checksums: Map<string, string> }> {
+  const checksums = new Map<string, string>()
   const read = await Promise.all(
-    names
-      .filter((name) => name.endsWith('.json'))
-      .map(async (name) => {
-        const file = await readJsonFile(join(dataPath, name))
-        return file.kind === 'ok' ? ([name, stampOf(file.value)] as const) : null
-      }),
+    names.map(async (name) => {
+      const path = join(dataPath, name)
+      if (folders.has(name)) {
+        // Do not read or write a marker through a symlink or directory junction.
+        const info = await lstat(path).catch(() => null)
+        if (!info) issues?.push({ name, reason: 'read_failed' })
+        if (!info?.isDirectory()) return null
+        const file = await readJsonFile(join(path, FOLDER_STAMP))
+        if (file.kind === 'ok') {
+          const checksum = (file.value as { checksum?: unknown } | null)?.checksum
+          if (typeof checksum === 'string') checksums.set(name, checksum)
+        }
+        return [name, file.kind === 'ok' ? stampOf(file.value) : 0] as const
+      }
+      const file = await readJsonFile(path)
+      return file.kind === 'ok' ? ([name, stampOf(file.value)] as const) : null
+    }),
   )
-  return Object.fromEntries(read.filter((entry) => entry !== null))
+  return { stamps: Object.fromEntries(read.filter((entry) => entry !== null)), checksums }
 }
 
 async function missingFrom(dataPath: string, names: readonly string[]): Promise<string[]> {
@@ -167,6 +201,41 @@ async function write(dataPath: string, ledger: Ledger): Promise<void> {
   unwritten.delete(dataPath)
 }
 
+// The settings writer calls this only after its atomic rename. A profile which never synced
+// has no ledger and needs no second copy.
+export function rememberSettings(
+  dataPath: string,
+  settings: SavedSettings,
+  recovering: boolean,
+): Promise<void> {
+  return inTurn(async () => {
+    const ledger = await readLedger(dataPath)
+    if (!ledger || (!recovering && ledger.awaited?.includes('settings.json'))) return
+    const present = ledger.present.includes('settings.json')
+      ? ledger.present
+      : [...ledger.present, 'settings.json']
+    await write(dataPath, {
+      ...ledger,
+      present,
+      settings,
+      stamps: { ...ledger.stamps, 'settings.json': settings.savedAt },
+    })
+  }).catch((error: unknown) => {
+    // settings.json already landed. The next sync retries the ledger from unwritten.
+    log.error('Could not write sync/files.json', error)
+  })
+}
+
+export function savedChoices(dataPath: string): Promise<Record<string, unknown> | undefined> {
+  return inTurn(async () => {
+    const ledger = await readLedger(dataPath)
+    if (!ledger?.awaited?.includes('settings.json')) return undefined
+    // Editing a setting removes it from the store's pending choices. The ledger can still
+    // be waiting for a retry, so do not hand out its own copy.
+    return structuredClone(ledger.settings?.choices)
+  })
+}
+
 /** Notes what is gone since sync last ran. Called at start, before anything writes a new file. */
 export function noteLostFiles(dataPath: string): Promise<void> {
   return inTurn(async () => {
@@ -179,7 +248,8 @@ export function noteLostFiles(dataPath: string): Promise<void> {
     const gone = await missingFrom(dataPath, ledger.present)
     const present = ledger.present.filter((name) => !gone.includes(name))
     const known = ledger.stamps ?? {}
-    const stamps = await stampsOf(
+    // A folder on an older client has no baseline. Its first stamp is not a loss.
+    const { stamps } = await stampsOf(
       dataPath,
       present.filter((name) => known[name]),
     )
@@ -202,12 +272,35 @@ export function noteLostFiles(dataPath: string): Promise<void> {
   }).catch((error: unknown) => log.error('Could not note the lost files', error))
 }
 
+/** A live store has reloaded this particular backup. Only lower the baseline for that
+ * copy, so a second replacement during the reload still gets a turn of its own. */
+export function noteRestoredFolder(
+  dataPath: string,
+  name: string,
+  stamp: number,
+): Promise<boolean> {
+  return inTurn(async () => {
+    const ledger = await readLedger(dataPath)
+    if (!ledger || !folders.has(name) || (ledger.stamps?.[name] ?? 0) <= stamp) return false
+    const { stamps } = await stampsOf(dataPath, [name])
+    if (stamps[name] !== stamp) return false
+    const next = { ...ledger, stamps: { ...ledger.stamps, [name]: stamp } }
+    await write(dataPath, withLoss(next, { gone: [], replaced: [name] }))
+    return true
+  })
+}
+
 /**
  * Remembers the files that are there when sync reads this computer, and notes what went missing
  * while the app runs. Such a file stays known: what memory still holds of it is gone at the next
  * start, which then counts a loss of its own.
  */
-export function rememberFiles(dataPath: string): Promise<void> {
+export function rememberFiles(
+  dataPath: string,
+  choices?: Record<string, unknown>,
+  folderChecksums: Partial<Record<SyncedFile, string>> = {},
+  unreadableFolders?: ReadonlySet<string>,
+): Promise<FolderIssue[]> {
   return inTurn(async () => {
     const ledger = (await readLedger(dataPath)) ?? { version: 1, present: [], losses: [] }
     const missing = await missingFrom(dataPath, SYNCED_FILES)
@@ -215,21 +308,58 @@ export function rememberFiles(dataPath: string): Promise<void> {
       (name) => !missing.includes(name) && !ledger.present.includes(name),
     )
     const gone = ledger.present.filter(
-      (name) => missing.includes(name) && !counted.has(join(dataPath, name)),
+      // A live settings store still holds every choice. Keep the file on the list so
+      // the next start can recover it if it is still missing then.
+      (name) =>
+        !(choices && name === 'settings.json') &&
+        missing.includes(name) &&
+        !counted.has(join(dataPath, name)),
     )
     const known = ledger.stamps ?? {}
     // An older copy put back while the app runs is noticed at the next start, unless the app
     // writes the file again before, so a stamp only ever rises here.
-    const later = Object.entries(
-      await stampsOf(
-        dataPath,
-        SYNCED_FILES.filter((name) => !missing.includes(name)),
-      ),
-    ).filter(([name, stamp]) => stamp > (known[name] ?? 0))
-    if (added.length + gone.length + later.length > 0 || unwritten.has(dataPath)) {
+    const issues: FolderIssue[] = []
+    for (const name of unreadableFolders ?? []) issues.push({ name, reason: 'read_failed' })
+    const { stamps, checksums } = await stampsOf(
+      dataPath,
+      SYNCED_FILES.filter((name) => !missing.includes(name) && !unreadableFolders?.has(name)),
+      issues,
+    )
+    for (const name of folders) {
+      const stamp = stamps[name]
+      if (stamp === undefined) continue
+      if (stamp < (known[name] ?? 0)) {
+        // The live stores may still expose the previous contents. Pause just this folder.
+        // Only resume after reloading it and recording the loss for the next pull.
+        issues.push({ name, reason: 'folder_restored', stamp })
+        continue
+      }
+      const checksum = folderChecksums[name as SyncedFile]
+      if (stamp && (checksum === undefined || checksum === checksums.get(name))) continue
+      const path = join(dataPath, name, FOLDER_STAMP)
+      const marker = stamped(path, { checksum })
+      try {
+        await writeFileAtomic(path, JSON.stringify(marker), 0o600)
+        stamps[name] = stampOf(marker)
+      } catch {
+        issues.push({ name, reason: 'write_failed' })
+      }
+    }
+    const later = Object.entries(stamps).filter(([name, stamp]) => stamp > (known[name] ?? 0))
+    const savedAt = stamps['settings.json']
+    const seed =
+      choices &&
+      !ledger.awaited?.includes('settings.json') &&
+      savedAt &&
+      savedAt >= (known['settings.json'] ?? 0) &&
+      (ledger.settings?.savedAt !== savedAt || !isDeepStrictEqual(choices, ledger.settings.choices))
+        ? { savedAt, choices }
+        : undefined
+    if (seed || added.length + gone.length + later.length > 0 || unwritten.has(dataPath)) {
       const next = {
         ...ledger,
         present: [...ledger.present, ...added],
+        ...(seed ? { settings: seed } : {}),
         stamps: { ...known, ...Object.fromEntries(later) },
       }
       if (gone.length > 0) log.warn(`Gone while the app runs: ${gone.join(', ')}`)
@@ -239,6 +369,7 @@ export function rememberFiles(dataPath: string): Promise<void> {
       if (missing.includes(name)) counted.add(join(dataPath, name))
       else counted.delete(join(dataPath, name))
     }
+    return issues
   })
 }
 
@@ -272,6 +403,25 @@ export function noteSetAside(dataPath: string, name: SyncedFile): Promise<void> 
 /** Whether a file was lost and a sync may still bring its content back. */
 export async function isAwaited(dataPath: string, name: SyncedFile): Promise<boolean> {
   return (await inTurn(() => readLedger(dataPath)))?.awaited?.includes(name) ?? false
+}
+
+// A rejected setting must not come back after a failed pull or while MCP is waiting
+// for approval. Keep the loss itself, and never discard a later edit from another store.
+export function discardInvalidChoices(
+  dataPath: string,
+  rejected: Record<string, unknown>,
+): Promise<void> {
+  return inTurn(async () => {
+    const ledger = await readLedger(dataPath)
+    if (!ledger?.awaited?.includes('settings.json') || !ledger.settings) return
+    const choices = { ...ledger.settings.choices }
+    for (const [key, value] of Object.entries(rejected)) {
+      if (isDeepStrictEqual(choices[key], value)) delete choices[key]
+    }
+    if (Object.keys(choices).length !== Object.keys(ledger.settings.choices).length) {
+      await write(dataPath, { ...ledger, settings: { ...ledger.settings, choices } })
+    }
+  })
 }
 
 /** A sync brought back what the cloud has of the lost files. */

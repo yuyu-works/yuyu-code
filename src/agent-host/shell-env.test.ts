@@ -17,6 +17,7 @@ import {
   EnvironmentService,
   extractNoProxyHost,
   mergeLoopbackNoProxy,
+  probeNode,
   resolveShellEnvironment,
   stripProxyEnv,
 } from './shell-env'
@@ -493,5 +494,39 @@ describe('EnvironmentService added agents with folder-made variables', () => {
     expect(env.TRAE_HOME).toBe('D:\\trae~work')
     expect(env.TRAECLI_HOME).toBe('D:\\trae~work\\cli')
     expect(env.traecli_home).toBeUndefined()
+  })
+})
+
+describe('a node that cannot be started', () => {
+  it('says why instead of failing the read of the environment', async () => {
+    const platform = process.platform as Platform
+    // More than the system passes to a program: a start Node.js throws at on every system, as it
+    // does on Windows for a `node` that is no program or a `.cmd`.
+    const env = {
+      PATH: path.dirname(process.execPath),
+      TOO_LARGE: 'x'.repeat(4 * 1024 * 1024),
+    }
+    const probe = await probeNode(env, platform)
+    expect(probe.nodePath).not.toBeNull()
+    expect(probe.nodeVersion).toBeNull()
+    expect(probe.nodeError).toMatch(/spawn/)
+  })
+
+  it('reads the environment again after a read that failed', async () => {
+    let reads = 0
+    const env = new EnvironmentService({
+      platform: 'darwin',
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: { PATH: '/usr/bin' },
+      resolve: async ({ baseEnv }) => {
+        reads += 1
+        if (reads === 1) throw new Error('no answer')
+        return { env: baseEnv, source: 'inherited', shell: null, durationMs: 0, warning: null }
+      },
+      probe: async () => ({ nodeVersion: 'v24.1.0', npmPath: null, nodePath: '/usr/bin/node' }),
+    })
+    await expect(env.ready()).rejects.toThrow('no answer')
+    await env.ready()
+    expect(env.info().nodeVersion).toBe('v24.1.0')
   })
 })

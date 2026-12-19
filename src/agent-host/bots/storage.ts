@@ -2234,9 +2234,14 @@ export class BotStorage {
     for (const entry of entries) {
       if (!BOT_ID_RE.test(entry)) continue
       const dir = path.join(this.botsRoot, entry)
-      const jsonText = await readText(path.join(dir, 'bot.json'))
-      if (jsonText === null) continue
       try {
+        const jsonText = await readText(path.join(dir, 'bot.json'))
+        if (jsonText === null) {
+          // A restore can stop after saving ROLE.md. Its surviving edits must not
+          // look like a deleted Bot when sync resumes after a restart.
+          if ((await this.statRole(entry)).exists) this.unreadableBotIds.push(entry)
+          continue
+        }
         const raw: unknown = JSON.parse(jsonText)
         const parsed = parseBotJson(raw)
         if (!parsed) {
@@ -2272,6 +2277,8 @@ export class BotStorage {
       path.join(dir, 'bot.json'),
       `${JSON.stringify(storedBot(bot), null, 2)}\n`,
     )
+    const index = this.unreadableBotIds.indexOf(bot.id)
+    if (index !== -1) this.unreadableBotIds.splice(index, 1)
   }
 
   /**

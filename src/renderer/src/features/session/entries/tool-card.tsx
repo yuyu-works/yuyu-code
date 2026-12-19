@@ -1,3 +1,5 @@
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import { lazy, memo, Suspense, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { findBotWorkRequest, isBotWorkSession, resolveBotWorkPermissionDisplay } from '@shared/bots'
@@ -108,7 +110,12 @@ export const ToolCard = memo(function ToolCard({
         <TurnDots phase="working" className="size-3.5 shrink-0 text-(--thread-fox)" />
         <p className="min-w-0 flex-1 truncate">
           {t('bots:work.waitingBotHandles', { bot: botName })}
-          {entry.title ? <span className="text-tertiary"> · {entry.title}</span> : null}
+          {entry.title ? (
+            <span className="text-tertiary">
+              {' '}
+              · {displayToolTitle(entry.title, currentLocale())}
+            </span>
+          ) : null}
         </p>
       </div>
     )

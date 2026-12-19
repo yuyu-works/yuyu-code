@@ -374,7 +374,7 @@ func TestN11Codes(t *testing.T) {
 	}{
 		"replaced": {first, 0}, "expired": {expired, 25 * time.Hour}, "unknown": {"yn1_" + strings.Repeat("A", 43), 0}, "malformed": {"yn2_x", 0},
 	} {
-		w.api.Now = func() time.Time { return time.Now().Add(c.ahead) }
+		w.api.SetNow(func() time.Time { return time.Now().Add(c.ahead) })
 		w.putCode(c.code)
 		if err := w.ended(); !errors.Is(err, ErrStopped) {
 			t.Errorf("%s: %v", name, err)
@@ -386,7 +386,7 @@ func TestN11Codes(t *testing.T) {
 			t.Errorf("%s: the code is still there", name)
 		}
 	}
-	w.api.Now = time.Now
+	w.api.SetNow(time.Now)
 
 	// Two machines with one code: one joins.
 	other := *w
@@ -420,7 +420,7 @@ func TestUsedCodeIsGoodForTheSameMachine(t *testing.T) {
 	wait(t, "the node to join again", w.taking)
 	stop()
 
-	w.api.Now = func() time.Time { return time.Now().Add(25 * time.Hour) }
+	w.api.SetNow(func() time.Time { return time.Now().Add(25 * time.Hour) })
 	if err := os.Remove(filepath.Join(w.dir, stateFile)); err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +504,7 @@ func TestN14Reinstall(t *testing.T) {
 	stopAgain()
 
 	// Another machine is refused and the one that joined keeps its row.
-	w.api.Source = func(*http.Request) string { return "127.0.0.2" }
+	w.api.SetSource(func(*http.Request) string { return "127.0.0.2" })
 	before := w.api.Update(nodeID, nil)
 	third := *w
 	third.dir, third.port = t.TempDir(), freePort(t)
@@ -690,5 +690,87 @@ func TestN29NothingSecretIsLogged(t *testing.T) {
 	state, _ := os.ReadFile(filepath.Join(w.dir, stateFile))
 	if strings.Contains(string(state), code) {
 		t.Error("the code is in the state file")
+	}
+}
+
+func TestHeartbeatRevokesOnlyRemovedFamilies(t *testing.T) {
+	for _, operator := range []string{"yuyu", "sponsor"} {
+		t.Run(operator, func(t *testing.T) {
+			w := newWorld(t, operator)
+			_, stop := w.joined()
+			target := region
+			if operator == "yuyu" {
+				target = ""
+			}
+			removed := w.api.FamilyToken(target, "same", "removed")
+			kept := w.api.FamilyToken(region, "same", "kept")
+			host, peer, upstream := w.pair(removed, kept)
+			survivor, device, downstream := w.pair(kept, removed)
+			w.api.Update(nodeID, func(n *fakeapi.Node) { n.Revoked = []string{"removed"} })
+			if _, err := w.read(host); websocket.CloseStatus(err) != 4401 {
+				t.Fatalf("removed host: %v", err)
+			}
+			if _, err := w.read(peer); websocket.CloseStatus(err) != 4404 {
+				t.Errorf("only the host was revoked: got %v, want offline", err)
+			}
+			if _, err := w.read(device); websocket.CloseStatus(err) != 4403 {
+				t.Fatalf("removed device: %v", err)
+			}
+			if _, _, got := w.host(removed); got != "4401" {
+				t.Fatalf("reused credential: %s", got)
+			}
+			if err := survivor.Write(t.Context(), websocket.MessageText, []byte(relay.Ping)); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := w.read(survivor); err != nil || got != relay.Pong {
+				t.Fatalf("unrelated host: %s %v", got, err)
+			}
+			upstream.CloseNow()
+			downstream.CloseNow()
+			survivor.CloseNow()
+			if err := stop(); err != nil {
+				t.Fatal(err)
+			}
+
+			// Restart while the account service is unavailable, then catch up.
+			w.api.Fail("heartbeat", fakeapi.Failure{Status: 503, Code: "unavailable"})
+			w.start()
+			wait(t, "restart", w.taking)
+			reconnected, _, got := w.host(removed)
+			if got != ready {
+				t.Fatalf("before first update: %s", got)
+			}
+			w.api.Fail("heartbeat", fakeapi.Failure{})
+			if _, err := w.read(reconnected); websocket.CloseStatus(err) != 4401 {
+				t.Fatalf("after restart: %v", err)
+			}
+			w.pair(kept, kept)
+		})
+	}
+}
+
+func TestHeartbeatRevocationsOnKeyRotation(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	_, stop := w.joined()
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.Revoked = []string{"removed"} })
+	// Start with a previous token key and take exactly one heartbeat.
+	n, err := New(Options{Account: w.srv.URL, Dir: w.dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.state.TokenKeys = map[string]string{"previous": relay.Encode(old)}
+	n.applyRole()
+	if err := n.report(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !n.verifier.Revoked("removed") {
+		t.Fatal("missed the first snapshot signed with the new token key")
 	}
 }

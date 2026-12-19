@@ -9,7 +9,9 @@ import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.buildClassSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -73,6 +75,36 @@ private object UsageSourceSerializer : KSerializer<UsageSource> {
     }
 }
 
+/** A flat wire row containing the figures billed in one currency. */
+@Serializable(with = UsageCurrencyPartsSerializer::class)
+data class UsageCurrencyParts(val currency: String, val parts: TokenParts)
+
+private object UsageCurrencyPartsSerializer : KSerializer<UsageCurrencyParts> {
+    override val descriptor = buildClassSerialDescriptor("UsageCurrencyParts")
+
+    override fun serialize(encoder: Encoder, value: UsageCurrencyParts) {
+        val json = encoder as? JsonEncoder ?: throw SerializationException("Expected JSON")
+        json.encodeJsonElement(value.toJson())
+    }
+
+    override fun deserialize(decoder: Decoder): UsageCurrencyParts {
+        val json = decoder as? JsonDecoder ?: throw SerializationException("Expected JSON")
+        return decode(json.decodeJsonElement())
+    }
+
+    fun decode(element: JsonElement): UsageCurrencyParts {
+        val row = element as? JsonObject ?: throw SerializationException("Expected currency row")
+        val code = row.str("currency") ?: throw SerializationException("Missing currency code")
+        return UsageCurrencyParts(code, TokenParts.decodeFromObject(row))
+    }
+
+    fun UsageCurrencyParts.toJson(): JsonObject {
+        val row = linkedMapOf<String, JsonElement>("currency" to JsonPrimitive(currency))
+        TokenParts.putInto(row, parts)
+        return JsonObject(row)
+    }
+}
+
 /** Token counts and attached request/turn/cost/cache-savings metrics (64-bit to avoid 90d/1y/All overflow). */
 @Serializable
 data class TokenParts(
@@ -99,6 +131,7 @@ data class TokenParts(
     val unpricedTokens: Long = 0L,
     /** Estimated USD saved by prompt cache reads. */
     val cacheSaved: Double = 0.0,
+    val currencies: List<UsageCurrencyParts>? = null,
 ) {
     /** Total tokens (including `reasoning` only when reported separately). */
     val total: Long get() = input + output + reasoning + cacheRead + cacheWrite
@@ -119,7 +152,45 @@ data class TokenParts(
         },
         unpricedTokens = unpricedTokens + other.unpricedTokens,
         cacheSaved = cacheSaved + other.cacheSaved,
+        currencies = if (currencies == null && other.currencies == null) {
+            null
+        } else {
+            val sums = sortedMapOf<String, TokenParts>()
+            for (side in listOf(this, other)) {
+                if (side.total == 0L && side.requests == 0L && side.cost == null && side.currencies == null) continue
+                for ((currency, parts) in side.currencyParts) {
+                    sums[currency] = (sums[currency] ?: TokenParts()) + parts
+                }
+            }
+            sums.map { (currency, parts) -> UsageCurrencyParts(currency, parts) }
+        },
     )
+
+    val currencyParts: List<UsageCurrencyParts>
+        get() = currencies ?: listOf(UsageCurrencyParts("USD", this))
+
+    val pricedCurrencies: List<UsageCurrencyParts>
+        get() {
+            val priced = currencyParts.filter { (it.parts.cost ?: 0.0) > 0 }
+            if (priced.isEmpty()) return currencyParts.filter { it.parts.cost != null }.take(1)
+            return priced.sortedWith(
+                compareBy<UsageCurrencyParts> { it.currency != "USD" }
+                    .thenByDescending { it.parts.total }
+                    .thenBy { it.currency },
+            )
+        }
+
+    /** Keeps usage counts and substitutes the amounts billed in the selected currency. */
+    fun selectingCost(currency: String): TokenParts {
+        val split = currencyParts
+        val own = split.firstOrNull { it.currency == currency }?.parts
+        return copy(
+            cost = own?.cost ?: if (split.any { it.parts.cost != null }) 0.0 else null,
+            cacheSaved = own?.cacheSaved ?: 0.0,
+            unpricedTokens = split.sumOf { it.parts.unpricedTokens },
+            currencies = null,
+        )
+    }
 
     internal companion object {
         private fun JsonObject.longValue(key: String): Long =
@@ -136,9 +207,10 @@ data class TokenParts(
             cost = obj.double("cost"),
             unpricedTokens = obj.longValue("unpricedTokens"),
             cacheSaved = obj.double("cacheSaved") ?: 0.0,
+            currencies = (obj["currencies"] as? JsonArray)?.map(UsageCurrencyPartsSerializer::decode),
         )
 
-        fun putInto(builder: MutableMap<String, kotlinx.serialization.json.JsonElement>, parts: TokenParts) {
+        fun putInto(builder: MutableMap<String, JsonElement>, parts: TokenParts) {
             builder["input"] = JsonPrimitive(parts.input)
             builder["output"] = JsonPrimitive(parts.output)
             builder["reasoning"] = JsonPrimitive(parts.reasoning)
@@ -149,6 +221,9 @@ data class TokenParts(
             builder["cost"] = parts.cost?.let { JsonPrimitive(it) } ?: JsonNull
             builder["unpricedTokens"] = JsonPrimitive(parts.unpricedTokens)
             builder["cacheSaved"] = JsonPrimitive(parts.cacheSaved)
+            parts.currencies?.let { currencies ->
+                builder["currencies"] = JsonArray(with(UsageCurrencyPartsSerializer) { currencies.map { it.toJson() } })
+            }
         }
     }
 }
@@ -308,6 +383,16 @@ data class UsageSummary(
     /** 计价表生效日期。 */
     val pricesAsOf: String = "",
 )
+
+fun UsageSummary.selectingCost(currency: String): UsageSummary = copy(
+    days = days.map { it.copy(parts = it.parts.selectingCost(currency)) },
+    clock = clock.map { it.copy(parts = it.parts.selectingCost(currency)) },
+    models = models.map { it.copy(parts = it.parts.selectingCost(currency)) },
+    projects = projects.map { it.copy(parts = it.parts.selectingCost(currency)) },
+)
+
+fun UsageSummary.currencyTotals(agent: String?): TokenParts =
+    days.asSequence().filter { agent == null || it.agentId == agent }.fold(TokenParts()) { total, row -> total + row.parts }
 
 /** Response for `usage.total`: cumulative 64-bit token counts and per-agent breakdown. */
 @Serializable

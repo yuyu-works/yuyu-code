@@ -59,6 +59,7 @@ import {
 } from './model'
 import { PinEditor } from './pin-editor'
 import { readStepAttachments } from './step-attachments'
+import { CancelTaskDialog } from './task-menu'
 import { DocumentChip } from './timeline'
 
 /** A request to the task's host that returns its view, with its state for the card that sent it. */
@@ -672,10 +673,11 @@ function BlockedCard({
   )
 }
 
-/** A step that stopped and waits for you: 6-class standardized escape hatches (reopen, switch model, extend limit). */
+/** A step that stopped and waits for you: 6-class standardized escape hatches (reopen, switch model, extend limit, cancel the task). */
 function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { kind: 'stuck' }> }) {
   const { t } = useTranslation('tasks')
   const [pinning, setPinning] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const { busy, error, run } = useTaskRequest(view.id)
   const round = view.rounds.find((r) => r.id === need.roundId)
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
@@ -706,7 +708,12 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
           view={view}
           stepId={need.stepId}
           extra={(() => {
-            const actions: { id: string; label: string; onSelect: () => void }[] = []
+            const actions: {
+              id: string
+              label: string
+              destructive?: boolean
+              onSelect: () => void
+            }[] = []
             if (need.reason === 'send_back_limit') {
               actions.push({
                 id: 'extendLimit',
@@ -746,7 +753,16 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
                   ),
               })
             }
-            const [primaryAlt, ...moreAlts] = actions
+            const cancel = {
+              id: 'cancelTask',
+              label: t('menu.cancel'),
+              destructive: true,
+              onSelect: () => setCancelling(true),
+            }
+            // A deleted session usually means the step was given up, so ending the task goes
+            // beside Retry, which already does what reopening a stuck round does.
+            const [primaryAlt, ...moreAlts] =
+              need.reason === 'session_gone' ? [cancel, ...actions] : [...actions, cancel]
             return (
               <>
                 {moreAlts.length > 0 && (
@@ -767,7 +783,11 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       {moreAlts.map((item) => (
-                        <DropdownMenuItem key={item.id} onClick={item.onSelect}>
+                        <DropdownMenuItem
+                          key={item.id}
+                          variant={item.destructive ? 'destructive' : 'default'}
+                          onClick={item.onSelect}
+                        >
                           {item.label}
                         </DropdownMenuItem>
                       ))}
@@ -784,6 +804,12 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
           })()}
         />
       )}
+      <CancelTaskDialog
+        task={view}
+        archive="if-no-output"
+        open={cancelling}
+        onOpenChange={setCancelling}
+      />
     </Card>
   )
 }
@@ -866,7 +892,7 @@ function CircuitBreakerCard({
         <div className="flex flex-col gap-1">
           <span>
             {isRounds
-              ? t('circuitBreaker.roundsBody', { rounds: need.rounds, limit: need.limit })
+              ? t('circuitBreaker.roundsBody', { rounds: need.rounds, count: need.limit })
               : t('circuitBreaker.durationBody', {
                   elapsed: runningFor(need.elapsedMs),
                   limit: need.limit,

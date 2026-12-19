@@ -35,8 +35,8 @@ export function presetListsEndpoints(
 }
 
 /**
- * The balance reading, or null when it would take the key to a host the user never named. A preset
- * and a reader bring the vendor's address along, also where the user typed a relay's addresses.
+ * Keep a typed balance address in the settings, but discard a vendor default beside a relay.
+ * Storing the address does not authorize sending credentials there.
  */
 export function ownBalanceSpec(
   spec: ProviderBalanceSpec | null | undefined,
@@ -85,6 +85,17 @@ export function mayGoTo(
   if (!preset || origins.length === 0) return false
   const vendor = [...presetOriginsOf(preset), ...known]
   return origins.every((origin) => vendor.includes(origin)) && isGivenFor(vendor, endpoints)
+}
+
+/** A reader with no fixed URL only queries the provider's own endpoints. */
+export function mayReadBalance(
+  spec: ProviderBalanceSpec | null,
+  endpoints: ProviderEndpoints,
+  preset: PresetAddresses | null,
+  known?: readonly string[],
+): boolean {
+  const url = spec && (spec.url ?? readerBalanceUrl(spec.reader))
+  return !url || mayGoTo(keyOriginsOf(endpoints), { chat: url }, preset, known)
 }
 
 /**

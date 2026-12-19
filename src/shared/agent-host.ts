@@ -1891,6 +1891,16 @@ export interface PreparedInfo {
   openedAt: number
 }
 
+export interface LocalImportResult {
+  needsAgent?: boolean
+  codex: number
+  claude: number
+  imported: number
+  skipped: number
+  cancelled: boolean
+  failures: { source: 'codex' | 'claude-code'; name: string; reason: 'read' | 'save' | 'changed' }[]
+}
+
 export interface ImportableSession {
   acpSessionId: string
   title: string | null
@@ -3060,7 +3070,7 @@ export interface HostContract {
     params: { taskId: string; stepId: string }
     result: TaskView
   }
-  'tasks.cancel': { params: { taskId: string }; result: TaskView }
+  'tasks.cancel': { params: { taskId: string; archive?: 'if-no-output' }; result: TaskView }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
   // A note for the running steps and every later one.
@@ -3104,6 +3114,10 @@ export interface HostContract {
   'sessions.import': {
     params: { agentId: AgentId; projectPath: string; acpSessionId: string; fork?: boolean }
     result: SessionSummary
+  }
+  'sessions.importLocal': {
+    params: { id: string; action: 'scan' | 'import' | 'cancel' }
+    result: LocalImportResult | null
   }
   'sessions.open': {
     params: { sessionId: string }
@@ -4689,6 +4703,7 @@ export const HOST_METHODS = [
   'sessions.prepare',
   'sessions.discard',
   'sessions.import',
+  'sessions.importLocal',
   'sessions.open',
   'sessions.snapshot',
   'sessions.page',
@@ -5182,6 +5197,7 @@ export type SessionViewer = { kind: 'host' } | { kind: 'device'; id: string; nam
 
 export type HostEvent =
   | { type: 'session.patches'; batch: PatchBatch }
+  | { type: 'sessions.importProgress'; id: string; done: number }
   | { type: 'session.summary'; summary: SessionSummary; rev?: number }
   | { type: 'session.removed'; sessionId: string; rev?: number }
   | { type: 'session.returned'; sessionId: string | null }

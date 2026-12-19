@@ -4343,6 +4343,13 @@ export function createValidators(platform: Platform): Validators {
         ...(o.fork === true ? { fork: true } : {}),
       }
     },
+    'sessions.importLocal': (params) => {
+      const o = fields(params)
+      const { action } = o
+      if (action !== 'scan' && action !== 'import' && action !== 'cancel')
+        throw invalidParams('Invalid import action')
+      return { id: string(o, 'id', 64), action }
+    },
     'sessions.open': session,
     'sessions.snapshot': (params) => {
       const o = fields(params)
@@ -5901,7 +5908,12 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { taskId: taskId(o), stepId: stepId(o) }
     },
-    'tasks.cancel': (params) => ({ taskId: taskId(fields(params)) }),
+    'tasks.cancel': (params) => {
+      const o = fields(params)
+      if (o.archive === undefined) return { taskId: taskId(o) }
+      if (o.archive !== 'if-no-output') throw invalidParams('archive must be if-no-output')
+      return { taskId: taskId(o), archive: o.archive }
+    },
     'tasks.delete': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.note': (params) => {
       const o = fields(params)

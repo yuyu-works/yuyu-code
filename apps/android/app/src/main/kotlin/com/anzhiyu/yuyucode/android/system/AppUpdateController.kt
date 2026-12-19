@@ -318,6 +318,7 @@ class AppUpdateController internal constructor(
     private val activePartFile = AtomicReference<File?>(null)
     private val pendingInstallerLaunch = AtomicBoolean(false)
     private var activeJob: Job? = null
+    private var activeCheckJob: Job? = null
     private var restoreInFlight: Boolean = false
 
     init {
@@ -355,69 +356,176 @@ class AppUpdateController internal constructor(
 
     /**
      * Check the official update endpoint for a newer Android release.
-     * - When [manual] is false, respects the 6-hour throttle and skipped versions.
+     * - When [manual] is false, respects the 6-hour throttle and skipped versions, and only shows
+     *   the update dialog when the app is in the foreground.
      * - When [manual] is true, checks immediately and shows the dialog if an update exists.
+     * - Preserves in-flight cold-start APK recovery ([restoreInFlight]) and already-verified
+     *   [AppUpdateState.ReadyToInstall] / [AppUpdateState.NeedsInstallPermission] states unless
+     *   a strictly newer release is confirmed on the update feed.
      */
     fun checkForUpdates(manual: Boolean = false) {
-        val currentState = _state.value
-        if (currentState is AppUpdateState.Downloading || currentState is AppUpdateState.Verifying) {
-            if (manual) _dialogVisible.value = true
-            return
-        }
-        if (currentState is AppUpdateState.Checking) return
+        var prevJob: Job? = null
+        var checkJob: Job? = null
+        synchronized(downloadLock) {
+            if (restoreInFlight) {
+                if (manual) _dialogVisible.value = true
+                return
+            }
+            val currentState = _state.value
+            if (currentState is AppUpdateState.Downloading || currentState is AppUpdateState.Verifying) {
+                if (manual) _dialogVisible.value = true
+                return
+            }
+            if (currentState is AppUpdateState.Checking || activeCheckJob?.isActive == true) {
+                if (manual && (
+                        currentState is AppUpdateState.ReadyToInstall ||
+                            currentState is AppUpdateState.NeedsInstallPermission
+                        )
+                ) {
+                    _dialogVisible.value = true
+                }
+                return
+            }
 
-        val now = clockMs()
-        if (!manual) {
-            val lastCheck = prefs.getLong(KEY_LAST_CHECK_MS, 0L)
-            if (now - lastCheck < AUTO_CHECK_INTERVAL_MS) return
-        }
+            val now = clockMs()
+            if (!manual) {
+                val lastCheck = prefs.getLong(KEY_LAST_CHECK_MS, 0L)
+                if (now - lastCheck < AUTO_CHECK_INTERVAL_MS) return
+            }
 
-        val prevJob = synchronized(downloadLock) {
-            val old = activeJob
+            val preservedReadyRelease = when (currentState) {
+                is AppUpdateState.ReadyToInstall -> currentState.release
+                is AppUpdateState.NeedsInstallPermission -> currentState.release
+                else -> null
+            }
+            val checkGeneration = downloadGeneration.get()
+            prevJob = activeJob
             activeJob = null
-            old
+            if (preservedReadyRelease == null) {
+                _state.value = AppUpdateState.Checking(manual = manual)
+            }
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    if (!isCurrentGeneration(checkGeneration) || !coroutineContext.isActive) return@launch
+                    val result = withContext(ioDispatcher) { fetchLatestRelease() }
+                    if (!isCurrentGeneration(checkGeneration) || !coroutineContext.isActive) return@launch
+                    result.onSuccess { remote ->
+                        val checkedAt = clockMs()
+                        prefs.putLong(KEY_LAST_CHECK_MS, checkedAt)
+                        applyCheckSuccess(
+                            generation = checkGeneration,
+                            manual = manual,
+                            remote = remote,
+                            checkedAt = checkedAt,
+                            preservedReadyRelease = preservedReadyRelease,
+                        )
+                    }.onFailure { err ->
+                        if (err is CancellationException) return@onFailure
+                        applyCheckFailure(
+                            generation = checkGeneration,
+                            manual = manual,
+                            err = err,
+                            preservedReadyRelease = preservedReadyRelease,
+                        )
+                    }
+                } finally {
+                    clearActiveJob(coroutineContext[Job])
+                }
+            }
+            activeJob = job
+            activeCheckJob = job
+            checkJob = job
         }
         prevJob?.cancel()
+        checkJob?.start()
+    }
 
-        val checkJob = scope.launch(start = CoroutineStart.LAZY) {
-            try {
-                _state.value = AppUpdateState.Checking(manual = manual)
-                val result = withContext(ioDispatcher) { fetchLatestRelease() }
-                result.onSuccess { remote ->
-                    prefs.putLong(KEY_LAST_CHECK_MS, clockMs())
-                    if (remote != null && AppUpdateHelper.isNewer(remote.version, currentVersionProvider())) {
-                        _availableRelease.value = remote
-                        _state.value = AppUpdateState.Available(remote)
-                        val skipped = prefs.getString(KEY_SKIPPED_VERSION, null)
-                        if (manual || skipped != remote.version) {
-                            _dialogVisible.value = true
-                        }
-                    } else {
-                        clearPersistedRecord()
-                        _availableRelease.value = null
-                        _state.value = AppUpdateState.UpToDate(clockMs())
-                    }
-                }.onFailure { err ->
-                    if (err is CancellationException) return@onFailure
+    private fun applyCheckSuccess(
+        generation: Long,
+        manual: Boolean,
+        remote: AndroidReleaseInfo?,
+        checkedAt: Long,
+        preservedReadyRelease: AndroidReleaseInfo?,
+    ) {
+        val currentVersion = currentVersionProvider()
+        var cancelSupersededNotification = false
+        synchronized(downloadLock) {
+            if (downloadGeneration.get() != generation) return
+            val currentState = _state.value
+            val currentReadyRelease = when (currentState) {
+                is AppUpdateState.ReadyToInstall -> currentState.release
+                is AppUpdateState.NeedsInstallPermission -> currentState.release
+                else -> null
+            }
+            val activeReadyRelease = currentReadyRelease ?: preservedReadyRelease
+            if (activeReadyRelease != null) {
+                val hasNewerThanReady = remote != null &&
+                    AppUpdateHelper.isNewer(remote.version, currentVersion) &&
+                    AppUpdateHelper.isNewer(remote.version, activeReadyRelease.version)
+                if (!hasNewerThanReady) {
                     if (manual) {
-                        _state.value = AppUpdateState.Failed(
-                            message = err.message ?: defaultCheckFailureMessage(),
-                            release = _availableRelease.value,
-                        )
-                    } else {
-                        // Silent background check failures should not disturb the user.
-                        _state.value = _availableRelease.value?.let { AppUpdateState.Available(it) }
-                            ?: AppUpdateState.Idle
+                        _dialogVisible.value = true
                     }
+                    return
                 }
-            } finally {
-                clearActiveJob(coroutineContext[Job])
+                pendingInstallerLaunch.set(false)
+                clearPersistedRecord()
+                cancelSupersededNotification = true
+                _availableRelease.value = remote
+                _state.value = AppUpdateState.Available(remote)
+                val skipped = prefs.getString(KEY_SKIPPED_VERSION, null)
+                if (manual || (skipped != remote.version && isAppInForeground())) {
+                    _dialogVisible.value = true
+                }
+            } else {
+                if (remote != null && AppUpdateHelper.isNewer(remote.version, currentVersion)) {
+                    _availableRelease.value = remote
+                    _state.value = AppUpdateState.Available(remote)
+                    val skipped = prefs.getString(KEY_SKIPPED_VERSION, null)
+                    if (manual || (skipped != remote.version && isAppInForeground())) {
+                        _dialogVisible.value = true
+                    }
+                } else {
+                    clearPersistedRecord()
+                    _availableRelease.value = null
+                    _state.value = AppUpdateState.UpToDate(checkedAt)
+                }
             }
         }
-        synchronized(downloadLock) {
-            activeJob = checkJob
+        if (cancelSupersededNotification) {
+            foregroundHost.cancelResultNotification()
         }
-        checkJob.start()
+    }
+
+    private fun applyCheckFailure(
+        generation: Long,
+        manual: Boolean,
+        err: Throwable,
+        preservedReadyRelease: AndroidReleaseInfo?,
+    ) {
+        synchronized(downloadLock) {
+            if (downloadGeneration.get() != generation) return
+            val currentState = _state.value
+            if (preservedReadyRelease != null ||
+                currentState is AppUpdateState.ReadyToInstall ||
+                currentState is AppUpdateState.NeedsInstallPermission
+            ) {
+                if (manual) {
+                    _dialogVisible.value = true
+                }
+                return
+            }
+            if (manual) {
+                _state.value = AppUpdateState.Failed(
+                    message = err.message ?: defaultCheckFailureMessage(),
+                    release = _availableRelease.value,
+                )
+            } else {
+                // Silent background check failures should not disturb the user.
+                _state.value = _availableRelease.value?.let { AppUpdateState.Available(it) }
+                    ?: AppUpdateState.Idle
+            }
+        }
     }
 
     /** Open the update dialog (for example from the About screen or a notification tap). */
@@ -480,6 +588,7 @@ class AppUpdateController internal constructor(
         val release = when (current) {
             is AppUpdateState.Failed -> current.release ?: _availableRelease.value
             is AppUpdateState.Available -> current.release
+            is AppUpdateState.Checking -> _availableRelease.value
             AppUpdateState.Idle -> _availableRelease.value
             else -> null
         } ?: return
@@ -845,6 +954,7 @@ class AppUpdateController internal constructor(
             val call = activeDownloadCall.getAndSet(null)
             val job = activeJob
             activeJob = null
+            activeCheckJob = null
             val partFile = activePartFile.getAndSet(null)
             _state.value = AppUpdateState.Failed(message = message, release = release)
             DownloadCancellationSnapshot(
@@ -1009,6 +1119,7 @@ class AppUpdateController internal constructor(
             val call = activeDownloadCall.getAndSet(null)
             val job = activeJob
             activeJob = null
+            activeCheckJob = null
             val partFile = activePartFile.getAndSet(null)
             onLockedStateUpdate?.invoke()
             DownloadCancellationSnapshot(
@@ -1044,6 +1155,9 @@ class AppUpdateController internal constructor(
         synchronized(downloadLock) {
             if (activeJob === job) {
                 activeJob = null
+            }
+            if (activeCheckJob === job) {
+                activeCheckJob = null
             }
         }
     }
@@ -1184,7 +1298,7 @@ class AppUpdateController internal constructor(
         private fun defaultIsAppInForeground(): Boolean =
             runCatching {
                 ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            }.getOrDefault(true)
+            }.getOrDefault(false)
 
         private fun defaultHttpClient(): OkHttpClient =
             OkHttpClient.Builder()

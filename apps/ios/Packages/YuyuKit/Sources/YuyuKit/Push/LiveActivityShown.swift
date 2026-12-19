@@ -40,7 +40,7 @@ public struct LiveActivityShown: Hashable, Sendable {
       kind = .requests
       self.count = count
       title = content.title
-      text = content.body
+      text = content.body.map(YuyuBrand.permissionBody)
       facts = content.facts
       sessionId = content.sessionId
       if let sessionId, let requestId = facts.requestId {

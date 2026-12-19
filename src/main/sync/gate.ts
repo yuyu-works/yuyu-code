@@ -182,14 +182,22 @@ export class ExecutableApprovalGate {
    * - 校验和与已批准记录一致 -> 放行；
    * - 命令/权限/内容校验和发生变更 -> 强制重置为 pending 重新审批。
    */
-  async evaluate(candidate: ExecutableCandidate): Promise<GateEvaluationResult> {
+  async evaluate(
+    candidate: ExecutableCandidate,
+    options?: { reconsiderRejected?: boolean },
+  ): Promise<GateEvaluationResult> {
     await this.load()
     const id = approvalIdFor(candidate.domain, candidate.itemId)
     const checksum = executableCandidateChecksum(candidate)
     const timestamp = this.now()
     const existing = this.entries.get(id)
 
-    if (existing && existing.checksum === checksum) {
+    // Only an explicit conflict choice can ask again after rejection.
+    if (
+      existing &&
+      existing.checksum === checksum &&
+      !(options?.reconsiderRejected && existing.status === 'rejected')
+    ) {
       return {
         allowed: existing.status === 'approved',
         approval: structuredClone(existing),

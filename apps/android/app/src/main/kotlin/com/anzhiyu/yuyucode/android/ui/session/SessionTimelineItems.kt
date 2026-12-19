@@ -143,6 +143,7 @@ import com.anzhiyu.yuyucode.kit.model.ArtifactEntry
 import com.anzhiyu.yuyucode.kit.model.ArtifactKind
 import com.anzhiyu.yuyucode.kit.model.ArtifactSummary
 import com.anzhiyu.yuyucode.kit.model.Attachment
+import com.anzhiyu.yuyucode.kit.model.BotPrompt
 import com.anzhiyu.yuyucode.kit.model.CompactionEntry
 import com.anzhiyu.yuyucode.kit.model.ContentDigest
 import com.anzhiyu.yuyucode.kit.model.ContentRef
@@ -1698,6 +1699,7 @@ private fun MemoryWorkStepItem(
 @Composable
 private fun QuotedInputHeader(
     entry: UserEntry,
+    botTitle: String?,
     host: HostModel,
     onOpenSession: ((String) -> Unit)?,
 ) {
@@ -1709,6 +1711,7 @@ private fun QuotedInputHeader(
         from?.let { hostState.session(it.sessionId) }
     }
     val baseTitle = when {
+        botTitle != null -> botTitle
         channel != null -> buildList {
             add(channel.title.ifBlank { channel.channelKey })
             channel.chatTitle?.takeIf { it.isNotBlank() }?.let(::add)
@@ -1741,7 +1744,7 @@ private fun QuotedInputHeader(
         when {
             channel != null -> YuyuIconView(icon = YuyuIcon.Message, size = 14.dp, tint = colors.threadMuted)
             entry.kettu == true -> YuyuBrandIcon(size = 15.dp)
-            from?.bot != null -> YuyuIconView(icon = YuyuIcon.Bot, size = 14.dp, tint = colors.threadMuted)
+            botTitle != null || from?.bot != null -> YuyuIconView(icon = YuyuIcon.Bot, size = 14.dp, tint = colors.threadMuted)
             sender != null -> AgentMark(agentId = sender.agentId, size = 14.dp)
         }
         Text(
@@ -1857,6 +1860,7 @@ private fun SessionReportLine(
 @Composable
 internal fun UserMessageBubble(
     entry: UserEntry,
+    botPrompt: BotPrompt?,
     sessionId: String,
     host: HostModel,
     highlightQuery: String,
@@ -1882,7 +1886,7 @@ internal fun UserMessageBubble(
     val colors = Palette.colors
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
-    val text = remember(entry.content) { entry.content.plainText().trim() }
+    val text = botPrompt?.text ?: remember(entry.content) { entry.content.plainText().trim() }
     val refs = remember(entry.content) { entry.content.filterIsInstance<UserContent.Ref>().map { it.ref } }
     val imageAttachments = remember(refs) {
         refs.mapNotNull { (it as? ContentRef.AttachmentRef)?.attachment?.takeIf { att -> att.canOpenInImageViewer() } }
@@ -1891,14 +1895,14 @@ internal fun UserMessageBubble(
         refs.filterNot { it is ContentRef.AttachmentRef && it.attachment.canOpenInImageViewer() }
     }
     // Render passive GenUI submission notices as a quiet semantic action row, never a raw JSON bubble.
-    val genUiNotice = remember(text, refs, entry.attached) {
-        if (refs.isEmpty() && entry.attached.isNullOrEmpty()) parseGenUiActionNotice(text) else null
+    val genUiNotice = remember(text, refs, entry.attached, botPrompt) {
+        if (botPrompt == null && refs.isEmpty() && entry.attached.isNullOrEmpty()) parseGenUiActionNotice(text) else null
     }
     if (genUiNotice != null) {
         GenUiActionRow(notice = genUiNotice, onCopied = onCopied)
         return
     }
-    val isQuotedInput = entry.from != null || entry.kettu == true || entry.channel != null
+    val isQuotedInput = botPrompt?.title != null || entry.from != null || entry.kettu == true || entry.channel != null
     var showMenu by remember(entry.id) { mutableStateOf(false) }
     var expandedLong by rememberSaveable(entry.id) { mutableStateOf(false) }
     val isLongMessage = remember(text) { text.count { it == '\n' } >= 6 || text.length > 260 }
@@ -1948,6 +1952,7 @@ internal fun UserMessageBubble(
                 if (isQuotedInput) {
                     QuotedInputHeader(
                         entry = entry,
+                        botTitle = botPrompt?.title,
                         host = host,
                         onOpenSession = onOpenSession,
                     )
@@ -4482,7 +4487,7 @@ internal fun ThreadRequestTimelineCard(
             }
             RequestTimelineCardFrame(
                 icon = YuyuIcon.Bot,
-                title = e.toolTitle.ifBlank { e.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") } },
+                title = McpCall.displayTitle(e.toolTitle).ifBlank { e.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") } },
                 detail = e.reason.orEmpty(),
                 statusText = label,
                 tone = tone,

@@ -953,9 +953,9 @@ private struct BotAccessSettingsContent: View {
       host.sshServers.first { $0.id == serverId }?.endpoint ?? serverId
     case .mcpTool(let server, _, let grantedAt):
       if let grantedAt, grantedAt > 0 {
-        "\(server) · \(String(localized: "Allowed \(BotV2Labels.relativeTime(Double(grantedAt)))"))"
+        "\(server == "kettu" ? YuyuBrand.shownName : server) · \(String(localized: "Allowed \(BotV2Labels.relativeTime(Double(grantedAt)))"))"
       } else {
-        server.isEmpty ? String(localized: "Always allow") : server
+        server.isEmpty ? String(localized: "Always allow") : (server == "kettu" ? YuyuBrand.shownName : server)
       }
     }
   }

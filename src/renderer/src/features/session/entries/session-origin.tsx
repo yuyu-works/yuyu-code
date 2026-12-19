@@ -1,3 +1,5 @@
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import { useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
@@ -21,6 +23,7 @@ import {
   botRequestChatSession,
   type BotAvatar as BotAvatarSpec,
 } from '@shared/bots'
+import { cleanBotLabel } from '@shared/bot-prompts'
 import type {
   FromBot,
   FromYuyuEvent,
@@ -114,11 +117,14 @@ export function FromSessionCard({
 export function FromBotCard({
   bot,
   from,
+  title,
   sessionId,
   children,
 }: {
   bot: FromBot
   from?: FromSession
+  /** The routine or external trigger that started this work. */
+  title?: string
   sessionId?: string
   children: ReactNode
 }) {
@@ -171,13 +177,15 @@ export function FromBotCard({
   const resolvedHostLabel = useResolvedHostLabel(remoteHostId, explicitHostName)
   const hostLabel = explicitHostName || remoteHostId ? resolvedHostLabel || null : null
 
-  const name = known?.name ?? bot.name
+  const name = title ? cleanBotLabel(known?.name ?? bot.name) : (known?.name ?? bot.name)
   const avatar: BotAvatarSpec = known?.avatar ??
     bot.avatar ?? { kind: 'monogram', text: [...(name.trim() || 'B')][0]!, palette: 'slate' }
   const chat = known && chatSessionId ? botChatOfSession(known, chatSessionId) : null
-  const rawChatTitle = chat
-    ? chat.title?.trim() || senderRawTitle || from?.title?.trim() || null
-    : senderRawTitle || from?.title?.trim() || null
+  const rawChatTitle =
+    title?.trim() ||
+    (chat
+      ? chat.title?.trim() || senderRawTitle || from?.title?.trim() || null
+      : senderRawTitle || from?.title?.trim() || null)
   const trimmedName = name.trim()
   const chatTitle =
     rawChatTitle && rawChatTitle.toLowerCase() !== trimmedName.toLowerCase() ? rawChatTitle : null
@@ -469,7 +477,12 @@ export function YuyuEventLine({
     event.ask === 'plan'
       ? t('kettuEvent.workAsks.plan')
       : event.label
-        ? t(`kettuEvent.workAsks.${event.ask}`, { label: event.label })
+        ? t(`kettuEvent.workAsks.${event.ask}`, {
+            label:
+              event.ask === 'permission'
+                ? displayToolTitle(event.label, currentLocale())
+                : event.label,
+          })
         : t(`kettuEvent.workAsks.${event.ask}Bare`)
   return (
     <div className={cn('ks-botevent', className)} data-selectable="">

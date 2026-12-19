@@ -25,6 +25,7 @@ import {
   resolveFreePluginBackendRowState,
   startFreshSync,
   summarizePendingApprovals,
+  unreadPeerConflicts,
   useConfigSyncStore,
   useSyncDialogStore,
   withAccountConfirm,
@@ -77,9 +78,10 @@ export function SyncMasterStatusRow() {
   const isSyncing = state.status === 'syncing' || busy === 'sync-now'
   const isError = state.status === 'error'
   const isWaiting = syncWaitsFor(state) !== null
+  const [notice] = unreadPeerConflicts(state)
   const dotTone = isError
     ? 'danger'
-    : isWaiting
+    : isWaiting || (notice && !isSyncing)
       ? 'warn'
       : isSyncing
         ? 'info'
@@ -92,9 +94,13 @@ export function SyncMasterStatusRow() {
       ? own('sync.waiting.headline')
       : isSyncing
         ? t('sync.status.syncing')
-        : state.relayPushEnabled
-          ? t('sync.status.syncedWithRelay', { age: ageText })
-          : t('sync.status.syncedCloudOnly', { age: ageText })
+        : notice
+          ? own('sync.peerConflict', {
+              device: notice.deviceName || own('sync.anotherComputerSubject'),
+            })
+          : state.relayPushEnabled
+            ? t('sync.status.syncedWithRelay', { age: ageText })
+            : t('sync.status.syncedCloudOnly', { age: ageText })
 
   return (
     <div className="ui-sg-row">
@@ -232,10 +238,12 @@ export function SyncPendingConflictsRow() {
           <Pill>{t('sync.pending.badgeDualCopy')}</Pill>
         </b>
         <small>
-          {t('sync.pending.conflictSummary', {
-            title: first.title,
-            remote: first.remoteDeviceName || t('sync.optional.remoteBotBackups.otherHost'),
-          })}
+          {first.remoteDeviceName
+            ? t('sync.pending.conflictSummary', {
+                title: first.title,
+                remote: first.remoteDeviceName,
+              })
+            : t('sync.pending.conflictSummaryUnnamed', { title: first.title })}
         </small>
       </span>
       <span className="ui-sg-control">
@@ -353,7 +361,7 @@ export function SyncAutoTrustHandoffRow() {
           label={t('sync.crypto.autoTrustHandoffName')}
           checked={state.autoTrustPairedKeyHandoff}
           disabled={busy === 'auto-trust-handoff'}
-          onChange={(next) => void setAutoTrustKeyHandoff(next)}
+          onChange={(next) => void setAutoTrustKeyHandoff(next).catch(() => {})}
         />
       </span>
     </div>
@@ -379,7 +387,7 @@ export function SyncExecutableGateRow() {
           label={t('sync.crypto.executableGateName')}
           checked={state.requireExecutableGate}
           disabled={busy === 'require-executable-gate'}
-          onChange={(next) => void setRequireExecutableGate(next)}
+          onChange={(next) => void setRequireExecutableGate(next).catch(() => {})}
         />
       </span>
     </div>
@@ -483,7 +491,7 @@ export function SyncBackendRow() {
               placeholder={t('sync.free.selectPluginBackend')}
               disabled={busy === 'set-backend'}
               options={options}
-              onChange={(next) => void setBackend(next)}
+              onChange={(next) => void setBackend(next).catch(() => {})}
             />
             <SetButton variant="ghost" size="sm" onClick={() => openSettings('remote')}>
               {t('sync.backend.manageRelay')}
@@ -520,7 +528,7 @@ export function SyncRelayPushRow() {
           label={t('sync.backend.relayPushName')}
           checked={state.relayPushEnabled}
           disabled={busy === 'relay-push'}
-          onChange={(next) => void setRelayPushEnabled(next)}
+          onChange={(next) => void setRelayPushEnabled(next).catch(() => {})}
         />
       </span>
     </div>
@@ -622,6 +630,7 @@ export function SyncFreeHeroCard() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
+  const actionError = useSyncActionError('set-backend:own-relay')
   const setBackend = useConfigSyncStore((s) => s.setBackend)
   const ownRelayBackends =
     state?.availableBackends.filter((item) => item.kind === 'own-relay') ?? []
@@ -653,9 +662,11 @@ export function SyncFreeHeroCard() {
             <SetButton
               variant="secondary"
               size="md"
-              disabled={ownRelayBackend.disabled}
-              loading={busy === 'set-backend'}
-              onClick={() => void setBackend(ownRelayBackend.id)}
+              disabled={
+                ownRelayBackend.disabled || busy === 'set-backend:plugin' || busy === 'set-backend'
+              }
+              loading={busy === 'set-backend:own-relay'}
+              onClick={() => void setBackend(ownRelayBackend.id, 'own-relay').catch(() => {})}
             >
               {ownRelayBackends.length > 1
                 ? t('sync.free.useOwnRelayNamed', { relay: ownRelayBackend.name })
@@ -674,6 +685,7 @@ export function SyncFreeHeroCard() {
         {ownRelayUnavailableReason && (
           <p className="ks-onboard__desc">{ownRelayUnavailableReason}</p>
         )}
+        <ControlError error={actionError} wrap />
       </div>
     </div>
   )
@@ -684,6 +696,7 @@ export function SyncFreeRelayRow() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
+  const actionError = useSyncActionError('relay-push')
   const setRelayPushEnabled = useConfigSyncStore((s) => s.setRelayPushEnabled)
 
   return (
@@ -693,11 +706,12 @@ export function SyncFreeRelayRow() {
         <small>{t('sync.free.relaySyncDesc')}</small>
       </span>
       <span className="ui-sg-control">
+        <ControlError error={actionError} />
         <SettingSwitch
           label={t('sync.free.relaySyncName')}
           checked={state?.relayPushEnabled ?? true}
           disabled={busy === 'relay-push'}
-          onChange={(next) => void setRelayPushEnabled(next)}
+          onChange={(next) => void setRelayPushEnabled(next).catch(() => {})}
         />
       </span>
     </div>
@@ -709,7 +723,7 @@ export function SyncFreePluginBackendRow() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useSyncActionError()
+  const actionError = useSyncActionError('set-backend:plugin')
   const setBackend = useConfigSyncStore((s) => s.setBackend)
 
   const { hasInstalledPlugins, pluginBackends, selectedBackendId } =
@@ -750,9 +764,13 @@ export function SyncFreePluginBackendRow() {
             label={t('sync.free.pluginBackendName')}
             value={selectedBackendId}
             placeholder={t('sync.free.selectPluginBackend')}
-            disabled={busy === 'set-backend'}
+            disabled={
+              busy === 'set-backend' ||
+              busy === 'set-backend:own-relay' ||
+              busy === 'set-backend:plugin'
+            }
             options={pluginOptions}
-            onChange={(next) => void setBackend(next)}
+            onChange={(next) => void setBackend(next, 'plugin').catch(() => {})}
           />
           <SetButton variant="ghost" size="sm" onClick={openSyncPluginsInMarketplace}>
             {t('sync.free.openMarketplace')}

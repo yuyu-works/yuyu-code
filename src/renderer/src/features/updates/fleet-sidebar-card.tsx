@@ -654,10 +654,11 @@ function FleetReviewPopover({
               ) : (
                 <UpdateMark agentId={program.agentId} size={18} />
               )}
-              <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+              {/* The versions go under the name when both do not fit beside the computers. */}
+              <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5">
                 <span className="truncate font-medium text-primary">{program.name}</span>
                 {(program.versionsText ?? program.version) && (
-                  <span className="shrink-0 font-mono text-caption text-tertiary tabular">
+                  <span className="min-w-0 font-mono text-caption wrap-anywhere text-tertiary tabular">
                     {program.versionsText ?? program.version}
                   </span>
                 )}

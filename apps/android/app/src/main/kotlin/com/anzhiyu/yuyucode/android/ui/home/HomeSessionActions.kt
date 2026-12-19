@@ -835,13 +835,17 @@ internal fun ArchiveProjectConfirmDialog(
                                 working = false
                                 onDismiss()
                                 onArchived()
-                                app.showToast(
+                                app.showAsyncToast(
                                     message = YuyuStrings.t("Project archived"),
                                     actionLabel = YuyuStrings.t("Undo"),
                                     onAction = {
-                                        scope.launch {
-                                            ProjectRpcActions.unarchiveProject(host, project.path)
-                                        }
+                                        ProjectRpcActions.unarchiveProject(host, project.path)
+                                            .onFailure { err ->
+                                                app.showToast(
+                                                    err.message?.takeIf { it.isNotBlank() }
+                                                        ?: YuyuStrings.t("Undo failed"),
+                                                )
+                                            }
                                     },
                                 )
                             }
