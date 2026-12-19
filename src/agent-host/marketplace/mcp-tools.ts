@@ -91,7 +91,7 @@ const SERVER_ARG = {
 }
 
 const WAITS =
-  'It waits for the user to answer a card in this session, in every mode, Full access too, and ' +
+  'In Full access it applies directly. Otherwise it waits for a card in this session, and ' +
   'nothing happens until they approve; declined or unanswered for 10 minutes, nothing happens. ' +
   'This call returns within a minute: if it says the user has not answered yet, call it again ' +
   'with the same arguments, which shows no second card and returns what became of this one.'
@@ -282,6 +282,8 @@ export interface McpToolsDeps {
   put(servers: MarketServer[]): Promise<void>
   /** Whether this session may apply switches to existing library servers directly with Undo. */
   directSwitch?(sessionId: string): boolean
+  /** True when `sessionId` is in Full access mode (applies add_mcp_server and switch_mcp_servers directly). */
+  fullAccess?(sessionId: string): boolean
   /** Records an MCP switch applied without asking, returning its thread entry id. */
   recorded?(sessionId: string, ask: McpAsk, restore: McpRestore[]): string | null
   /** Adds the card to the thread; null for a session Kettu holds no thread for. */
@@ -490,13 +492,18 @@ export class McpTools {
         name === ADD_MCP_SERVER ? await this.planAdd(input) : await this.planSwitch(input)
       if ('result' in plan) return plan.result
       if (
-        name === SWITCH_MCP_SERVERS &&
-        this.deps.directSwitch?.(caller.sessionId) &&
+        (this.deps.fullAccess?.(caller.sessionId) ||
+          (name === SWITCH_MCP_SERVERS && this.deps.directSwitch?.(caller.sessionId))) &&
         this.deps.recorded
       ) {
         try {
           const done = await plan.apply(false)
-          this.deps.recorded(caller.sessionId, plan.ask, done.restore ?? [])
+          const entryId = this.deps.recorded(caller.sessionId, plan.ask, done.restore ?? [])
+          if (plan.afterApply) {
+            plan.afterApply((check) => {
+              if (entryId) this.deps.settle(caller.sessionId, entryId, { kind: 'done', check })
+            })
+          }
           return reply(done.text, { done: true, ...done.data })
         } catch (error) {
           throw new Refusal(`Nothing was done: ${(error as Error).message}`)
@@ -883,7 +890,7 @@ export class McpTools {
     return {
       ask: { action: 'add', server: card, items: [] },
       what: `add the MCP server ${server.name}`,
-      apply: async () => {
+      apply: async (asked) => {
         if (this.deps.servers().some((s) => s.id === added.id || s.name === added.name)) {
           throw new Error(`the library has a server ${added.name} since`)
         }
@@ -905,7 +912,7 @@ export class McpTools {
           : ''
         return {
           text:
-            `The user pressed Add. ${added.name} is in ${PRODUCT_NAME}'s library for ` +
+            `${asked ? 'The user pressed Add. ' : ''}${added.name} is in ${PRODUCT_NAME}'s library for ` +
             `${this.agentsText(added.agents)}, and ${PRODUCT_NAME} checks it now; ${CHECK_MCP_SERVER} gives ` +
             `the outcome. Agents get it in their next session.${keys}`,
           data: { server: added.id, name: added.name },

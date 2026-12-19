@@ -508,6 +508,320 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     expect(JSON.parse(afterRemove).providers).toEqual([])
   })
 
+  it('retains state on remove() write failure and completes persistence on retry (#7005)', async () => {
+    const dir = await makeTempDir()
+    const secret = 'sk-remove-retry-secret-9e4b'
+    const persistedKeys = new Map<string, string>()
+    let failSecretDelete = false
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async (id, key) => {
+        if (key === null) {
+          if (failSecretDelete) throw new Error('keychain unavailable')
+          persistedKeys.delete(id)
+        } else {
+          persistedKeys.set(id, key)
+        }
+      },
+    })
+    await library.load()
+
+    const created = await library.create({
+      name: 'Retry Provider',
+      endpoints: { chat: 'https://api.example.com/v1' },
+      apiKey: secret,
+    })
+    const providersFile = path.join(dir, 'state', 'providers.json')
+    const originalJson = await readFile(providersFile, 'utf8')
+
+    let changeEvents = 0
+    library.onChange(() => {
+      changeEvents++
+    })
+
+    // 1. Disk write fails on first remove(): entry and secret stay intact; retry persists cleanly.
+    await rm(providersFile)
+    await mkdir(providersFile)
+    try {
+      await expect(library.remove(created.id)).rejects.toThrow()
+      expect(library.list().map((p) => p.id)).toEqual([created.id])
+      expect(library.getSecretKey(created.id)).toBe(secret)
+      expect(persistedKeys.get(created.id)).toBe(secret)
+      expect(changeEvents).toBe(0)
+    } finally {
+      await rm(providersFile, { recursive: true, force: true })
+      await writeFile(providersFile, originalJson, 'utf8')
+    }
+
+    await library.remove(created.id)
+    expect(library.list()).toEqual([])
+    expect(library.getSecretKey(created.id)).toBeNull()
+    expect(persistedKeys.has(created.id)).toBe(false)
+    expect(changeEvents).toBe(1)
+    expect(JSON.parse(await readFile(providersFile, 'utf8')).providers).toEqual([])
+
+    const restarted = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+    })
+    await restarted.load()
+    expect(restarted.list()).toEqual([])
+
+    // 2. Disk write succeeds but secret deletion fails: retry clears secret and notifies once.
+    const secondSecret = 'sk-remove-secret-fail-1a2c'
+    const second = await library.create({
+      name: 'Keychain Retry Provider',
+      endpoints: { chat: 'https://api2.example.com/v1' },
+      apiKey: secondSecret,
+    })
+    changeEvents = 0
+    failSecretDelete = true
+    await expect(library.remove(second.id)).rejects.toThrow(/keychain unavailable/)
+    expect(library.list()).toEqual([])
+    expect(library.getSecretKey(second.id)).toBe(secondSecret)
+    expect(persistedKeys.get(second.id)).toBe(secondSecret)
+    expect(redactLogText(`leak ${secondSecret}`)).not.toContain(secondSecret)
+    expect(changeEvents).toBe(0)
+    expect(JSON.parse(await readFile(providersFile, 'utf8')).providers).toEqual([])
+
+    failSecretDelete = false
+    await library.remove(second.id)
+    expect(library.getSecretKey(second.id)).toBeNull()
+    expect(persistedKeys.has(second.id)).toBe(false)
+    expect(changeEvents).toBe(1)
+  })
+
+  it('retains state on persist or secret-store failure in update(), setKey(), clearKey(), and syncUpsertStructure() (#7123)', async () => {
+    const dir = await makeTempDir()
+    const oldSecret = 'sk-provider-persist-old-7a1b'
+    const newSecret = 'sk-provider-persist-new-8c2d'
+    const localSecret = 'sk-local-proxy-secret-3e4f'
+    const persistedKeys = new Map<string, string>()
+    let failSecretSave = false
+    let failSecretDelete = false
+    let nowMs = 1_000_000
+
+    const fakeFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          is_available: true,
+          balance_infos: [{ currency: 'USD', total_balance: '12.50' }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      now: () => nowMs,
+      fetch: fakeFetch,
+      saveSecretKey: async (id, key) => {
+        if (key === null) {
+          if (failSecretDelete) throw new Error('keychain unavailable')
+          persistedKeys.delete(id)
+        } else {
+          if (failSecretSave) throw new Error('keychain unavailable')
+          persistedKeys.set(id, key)
+        }
+      },
+    })
+    await library.load()
+
+    const remote = await library.create({
+      name: 'Primary',
+      endpoints: { chat: 'https://api.example.com/v1' },
+      apiKey: oldSecret,
+      balanceSpec: { reader: 'deepseek', url: 'https://api.example.com/user/balance' },
+    })
+    await library.refreshBalance(remote.id)
+    const remoteBefore = library.get(remote.id)!
+    expect(remoteBefore.balance?.total).toBe(12.5)
+
+    const local = await library.create({
+      name: 'Local Proxy',
+      endpoints: { chat: 'http://127.0.0.1:4100/v1' },
+    })
+    expect(local.authKind).toBe('none')
+
+    const providersFile = path.join(dir, 'state', 'providers.json')
+    const originalJson = await readFile(providersFile, 'utf8')
+
+    let changeEvents = 0
+    library.onChange(() => {
+      changeEvents++
+    })
+
+    const makeSyncedItem = (overrides: {
+      id: string
+      name: string
+      endpoints: { chat: string }
+      authKind: 'bearer' | 'x-api-key'
+      headers?: Record<string, string>
+    }) => ({
+      kind: 'model_provider' as const,
+      id: overrides.id,
+      name: overrides.name,
+      icon: 'custom',
+      providerKind: 'custom' as const,
+      presetId: null,
+      followPresetUpdates: false,
+      endpoints: overrides.endpoints,
+      authKind: overrides.authKind,
+      headers: overrides.headers ?? {},
+      currency: null,
+      budget: null,
+      models: [],
+      needsCredentials: true,
+    })
+
+    // 1. Disk write failures leave entries, secrets, and log redaction unchanged across all 4 methods.
+    nowMs = 2_000_000
+    await rm(providersFile)
+    await mkdir(providersFile)
+    try {
+      await expect(
+        library.update(remote.id, {
+          name: 'Renamed',
+          endpoints: { chat: 'https://api2.example.com/v1' },
+          authKind: 'x-api-key',
+        }),
+      ).rejects.toThrow()
+      expect(library.get(remote.id)).toEqual(remoteBefore)
+      expect(changeEvents).toBe(0)
+
+      await expect(
+        library.syncUpsertStructure(
+          makeSyncedItem({
+            id: remote.id,
+            name: 'Synced Name',
+            endpoints: { chat: 'https://synced.example.com/v1' },
+            authKind: 'x-api-key',
+            headers: { 'X-Team': 'ops' },
+          }),
+        ),
+      ).rejects.toThrow()
+      expect(library.get(remote.id)).toEqual(remoteBefore)
+      expect(changeEvents).toBe(0)
+
+      await expect(
+        library.syncUpsertStructure(
+          makeSyncedItem({
+            id: 'synced-new',
+            name: 'Synced New',
+            endpoints: { chat: 'https://new.example.com/v1' },
+            authKind: 'bearer',
+          }),
+        ),
+      ).rejects.toThrow()
+      expect(library.get('synced-new')).toBeNull()
+      expect(library.list().map((p) => p.id)).toEqual([remote.id, local.id])
+      expect(changeEvents).toBe(0)
+
+      await expect(library.setKey(remote.id, newSecret)).rejects.toThrow()
+      expect(library.get(remote.id)).toEqual(remoteBefore)
+      expect(library.getSecretKey(remote.id)).toBe(oldSecret)
+      expect(persistedKeys.get(remote.id)).toBe(oldSecret)
+      expect(redactLogText(`leak ${oldSecret}`)).not.toContain(oldSecret)
+      expect(changeEvents).toBe(0)
+
+      await expect(library.setKey(local.id, localSecret)).rejects.toThrow()
+      expect(library.get(local.id)?.authKind).toBe('none')
+      expect(library.get(local.id)?.key).toEqual({ set: false, last4: null })
+      expect(library.getSecretKey(local.id)).toBeNull()
+      expect(persistedKeys.has(local.id)).toBe(false)
+      expect(changeEvents).toBe(0)
+
+      await expect(library.clearKey(remote.id)).rejects.toThrow()
+      expect(library.get(remote.id)).toEqual(remoteBefore)
+      expect(library.getSecretKey(remote.id)).toBe(oldSecret)
+      expect(persistedKeys.get(remote.id)).toBe(oldSecret)
+      expect(redactLogText(`leak ${oldSecret}`)).not.toContain(oldSecret)
+      expect(changeEvents).toBe(0)
+    } finally {
+      await rm(providersFile, { recursive: true, force: true })
+      await writeFile(providersFile, originalJson, 'utf8')
+    }
+
+    // 2. Secret-store failures keep in-memory keys, metadata, and log redaction intact.
+    failSecretDelete = true
+    await expect(library.clearKey(remote.id)).rejects.toThrow(/keychain unavailable/)
+    expect(library.get(remote.id)).toEqual(remoteBefore)
+    expect(library.getSecretKey(remote.id)).toBe(oldSecret)
+    expect(persistedKeys.get(remote.id)).toBe(oldSecret)
+    expect(redactLogText(`leak ${oldSecret}`)).not.toContain(oldSecret)
+    expect(changeEvents).toBe(0)
+    failSecretDelete = false
+
+    failSecretSave = true
+    await expect(library.setKey(local.id, localSecret)).rejects.toThrow(/keychain unavailable/)
+    expect(library.get(local.id)?.authKind).toBe('none')
+    expect(library.getSecretKey(local.id)).toBeNull()
+    expect(persistedKeys.has(local.id)).toBe(false)
+    expect(changeEvents).toBe(0)
+    failSecretSave = false
+
+    // 3. Retries after recovery persist and commit cleanly.
+    const renamed = await library.update(remote.id, { name: 'Renamed' })
+    expect(renamed.name).toBe('Renamed')
+    expect(changeEvents).toBe(1)
+
+    const syncedCreated = await library.syncUpsertStructure(
+      makeSyncedItem({
+        id: 'synced-new',
+        name: 'Synced New',
+        endpoints: { chat: 'https://new.example.com/v1' },
+        authKind: 'bearer',
+      }),
+    )
+    expect(syncedCreated).toEqual({ status: 'created' })
+    expect(library.get('synced-new')?.name).toBe('Synced New')
+    expect(changeEvents).toBe(2)
+
+    const syncedUpdated = await library.syncUpsertStructure(
+      makeSyncedItem({
+        id: remote.id,
+        name: 'Synced Primary',
+        endpoints: { chat: 'https://api.example.com/v1' },
+        authKind: 'bearer',
+        headers: { 'X-Team': 'ops' },
+      }),
+    )
+    expect(syncedUpdated).toEqual({ status: 'updated' })
+    expect(library.get(remote.id)?.name).toBe('Synced Primary')
+    expect(changeEvents).toBe(3)
+
+    const localWithKey = await library.setKey(local.id, localSecret)
+    expect(localWithKey.authKind).toBe('bearer')
+    expect(library.getSecretKey(local.id)).toBe(localSecret)
+    expect(persistedKeys.get(local.id)).toBe(localSecret)
+    expect(changeEvents).toBe(4)
+
+    const remoteWithNewKey = await library.setKey(remote.id, newSecret)
+    expect(remoteWithNewKey.balance).toBeNull()
+    expect(library.getSecretKey(remote.id)).toBe(newSecret)
+    expect(persistedKeys.get(remote.id)).toBe(newSecret)
+    expect(changeEvents).toBe(5)
+
+    const remoteCleared = await library.clearKey(remote.id)
+    expect(remoteCleared.key).toEqual({ set: false, last4: null })
+    expect(library.getSecretKey(remote.id)).toBeNull()
+    expect(persistedKeys.has(remote.id)).toBe(false)
+    expect(changeEvents).toBe(6)
+
+    const restarted = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+    })
+    await restarted.load()
+    expect(restarted.list().map((p) => ({ id: p.id, name: p.name, authKind: p.authKind }))).toEqual(
+      [
+        { id: remote.id, name: 'Synced Primary', authKind: 'bearer' },
+        { id: local.id, name: 'Local Proxy', authKind: 'bearer' },
+        { id: 'synced-new', name: 'Synced New', authKind: 'bearer' },
+      ],
+    )
+  })
+
   it('treats loopback endpoints as local gateways (no key, no balance, unreachable state)', async () => {
     const dir = await makeTempDir()
     let fetchCalled = false
@@ -2993,5 +3307,186 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     pendingModels[1]!(['stale-sync-model'])
     await expect(syncPromise).rejects.toThrow(/configuration changed/i)
     expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['key-b-model'])
+  })
+
+  it('treats HTTP 200 non-catalog JSON as unverified while keeping valid empty catalogs complete (#6975)', async () => {
+    const dir = await makeTempDir()
+    let chatBody: unknown = { data: [{ id: 'model-a', context_window: 128_000 }] }
+    let anthropicBody: unknown = {
+      data: [
+        { id: 'model-b', context_window: 200_000 },
+        { id: 'model-b-disabled', context_window: 200_000 },
+      ],
+    }
+
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input)
+      if (url === 'https://chat.example.com/v1/models') {
+        return new Response(JSON.stringify(chatBody), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url === 'https://messages.example.com/v1/models') {
+        return new Response(JSON.stringify(anthropicBody), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: fakeFetch,
+    })
+    await library.load()
+
+    const custom = await library.create({
+      name: 'Split Endpoints Non-Catalog',
+      endpoints: {
+        chat: 'https://chat.example.com/v1',
+        anthropic: 'https://messages.example.com',
+      },
+      apiKey: 'sk-split-non-catalog',
+      models: [
+        {
+          id: 'manual-only',
+          contextWindow: 64_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    // 1. Initial complete sync discovers model-a (chat) and model-b / model-b-disabled (anthropic).
+    await library.refreshModels({ providerIds: [custom.id], force: true })
+    const afterInitial = library.get(custom.id)!
+    await library.update(custom.id, {
+      models: [
+        ...afterInitial.models
+          .filter((m) => m.id !== 'manual-only')
+          .map((m) =>
+            m.id === 'model-b-disabled' ? { ...m, enabled: false, userModified: true } : m,
+          ),
+        {
+          id: 'manual-only',
+          contextWindow: 64_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    // 2. Endpoint B returns HTTP 200 JSON that is not a model catalog while Endpoint A succeeds:
+    //    catalog must be incomplete so model-b and its enabled state stay intact across refresh,
+    //    sync, and connection tests.
+    chatBody = {
+      data: [
+        { id: 'model-a', context_window: 256_000 },
+        { id: 'model-c', context_window: 128_000 },
+      ],
+    }
+    anthropicBody = { message: 'maintenance' }
+
+    const directProbe = await fetchProviderModels({
+      endpoints: {
+        chat: 'https://chat.example.com/v1',
+        anthropic: 'https://messages.example.com',
+      },
+      authKind: 'bearer',
+      apiKey: 'sk-split-non-catalog',
+      fetch: fakeFetch,
+    })
+    expect(directProbe.outcome).toBe('ok')
+    expect(directProbe.modelsComplete).toBe(false)
+    expect(directProbe.protocols?.anthropic?.status).toBe('error')
+    expect(directProbe.protocols?.anthropic?.errorKind).toBe('error')
+
+    const refreshed = await library.refreshModels({ providerIds: [custom.id], force: true })
+    expect(refreshed.updatedIds).toEqual([custom.id])
+    const afterRefresh = library.get(custom.id)!
+    expect(afterRefresh.models.find((m) => m.id === 'model-a')?.contextWindow).toBe(256_000)
+    expect(afterRefresh.models.find((m) => m.id === 'model-c')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+    })
+    expect(afterRefresh.models.find((m) => m.id === 'model-b')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+    })
+    expect(afterRefresh.models.find((m) => m.id === 'model-b-disabled')).toMatchObject({
+      source: 'synced',
+      enabled: false,
+      userModified: true,
+    })
+    expect(afterRefresh.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBeUndefined()
+
+    const synced = await library.syncModels(custom.id)
+    expect(synced.modelsComplete).toBe(false)
+    expect(synced.missing).toEqual([])
+    expect(library.get(custom.id)?.models.find((m) => m.id === 'model-b')?.missingUpstream).toBe(
+      undefined,
+    )
+
+    const tested = await library.test({ providerId: custom.id })
+    expect(tested.outcome).toBe('ok')
+    expect(tested.modelsComplete).toBe(false)
+    expect(library.get(custom.id)?.models.find((m) => m.id === 'model-b')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+    })
+
+    // 3. Unrecognized HTTP 200 JSON shapes on a single endpoint fail cleanly as an error rather
+    //    than an empty catalog or missing endpoint.
+    for (const badBody of [
+      { message: 'maintenance' },
+      {},
+      null,
+      'ok',
+      { data: null },
+      { models: {} },
+    ]) {
+      const singleProbe = await fetchProviderModels({
+        endpoints: { chat: 'https://bad-json.example.com/v1' },
+        authKind: 'bearer',
+        apiKey: 'sk-bad-json',
+        fetch: async () =>
+          new Response(JSON.stringify(badBody), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      })
+      expect(singleProbe.outcome).toBe('error')
+      expect(singleProbe.errorKind).toBe('error')
+    }
+
+    // 4. Valid empty catalogs (`{ data: [] }`, `{ models: [] }`, `[]`) still count as complete.
+    for (const validEmpty of [{ data: [] }, { models: [] }, []]) {
+      anthropicBody = validEmpty
+      const completeProbe = await fetchProviderModels({
+        endpoints: {
+          chat: 'https://chat.example.com/v1',
+          anthropic: 'https://messages.example.com',
+        },
+        authKind: 'bearer',
+        apiKey: 'sk-split-non-catalog',
+        fetch: fakeFetch,
+      })
+      expect(completeProbe.outcome).toBe('ok')
+      expect(completeProbe.modelsComplete).toBe(true)
+    }
+
+    anthropicBody = { data: [] }
+    await library.refreshModels({ providerIds: [custom.id], force: true })
+    const afterCompleteEmpty = library.get(custom.id)!
+    expect(afterCompleteEmpty.models.some((m) => m.id === 'model-b')).toBe(false)
+    expect(afterCompleteEmpty.models.some((m) => m.id === 'model-b-disabled')).toBe(false)
+    expect(afterCompleteEmpty.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(
+      true,
+    )
   })
 })

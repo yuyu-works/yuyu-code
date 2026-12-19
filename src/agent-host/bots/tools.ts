@@ -124,6 +124,9 @@ export const BOT_CHANGE_WAIT_MS = 10 * 60_000
 
 const NAMES = new Set<string>(BOT_TOOL_NAMES)
 
+/** Bot tools exposed to derived or child user sessions: only card-confirmed Bot creation. */
+const DERIVED_USER_BOT_TOOLS: ReadonlySet<string> = new Set([CREATE_BOT])
+
 /** A top-level session's Bot tools: listing, inspection, hand-off and card-confirmed changes. */
 const USER_SESSION_BOT_TOOLS: ReadonlySet<string> = new Set([
   LIST_BOTS,
@@ -179,9 +182,10 @@ export function isBotToolName(name: string): boolean {
 export function botToolsForRole(params: {
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | null
   isDerived: boolean
+  isSubsession?: boolean
   hasWorktree?: boolean
 }): Tool[] {
-  const { origin, isDerived, hasWorktree } = params
+  const { origin, isDerived, isSubsession, hasWorktree } = params
   if (origin === null) {
     // Without a session, as on the Marketplace's tool list: the public tools.
     return BOT_TOOLS.filter(
@@ -198,8 +202,11 @@ export function botToolsForRole(params: {
         (tool.name !== REPORT_DELIVERY || hasWorktree !== false),
     )
   }
-  if (isDerived || origin === 'subagent' || origin === 'routine' || origin === 'task') {
+  if (origin === 'subagent' || origin === 'routine' || origin === 'task') {
     return []
+  }
+  if (isDerived || isSubsession) {
+    return BOT_TOOLS.filter((tool) => DERIVED_USER_BOT_TOOLS.has(tool.name))
   }
   return BOT_TOOLS.filter((tool) => USER_SESSION_BOT_TOOLS.has(tool.name))
 }
@@ -210,6 +217,7 @@ export function isBotToolAllowedForRole(
   params: {
     origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | null
     isDerived: boolean
+    isSubsession?: boolean
     hasWorktree?: boolean
   },
 ): boolean {
@@ -219,11 +227,10 @@ export function isBotToolAllowedForRole(
 }
 
 const WAITS =
-  'This action ALWAYS waits for the user to approve an interactive confirmation card in this ' +
-  'session, even in Full access mode; nothing changes until they click confirm (declined or ' +
-  'unanswered for 10 minutes cancels it). Propose at most one Bot change at a time. If this ' +
-  'call returns saying the user has not answered yet, call it again with the same arguments to ' +
-  'wait for the same card.'
+  'Full access applies changes directly, except that creating a Bot in a child or derived ' +
+  'session requires confirmation. When a card appears, nothing changes until the user ' +
+  'confirms. A decline or a 10-minute timeout cancels the change. If the call returns while ' +
+  'the card is pending, repeat it with the same arguments to wait for the same card.'
 
 const GRANT_SCHEMA = {
   type: 'object',
@@ -430,8 +437,7 @@ export const BOT_TOOLS: Tool[] = [
     description:
       'Proposes adding an existing unregistered local folder (such as a newly cloned or created ' +
       'repository) to Kettu sidebar projects and granting this Bot project-level access (or ' +
-      'inheriting its existing computer-level grant). ALWAYS waits for an explicit interactive ' +
-      'confirmation card from the user even in Full access mode — never auto-registers. Rejects ' +
+      'inheriting its existing computer-level grant). In Full access it applies directly. Rejects ' +
       'system roots, home/secret directories, Kettu internal directories, and path traversal.',
     inputSchema: {
       type: 'object',
@@ -471,8 +477,7 @@ export const BOT_TOOLS: Tool[] = [
     description:
       'Proposes removing one or more currently registered local projects from Kettu sidebar ' +
       'projects (and optionally removing matching standalone local project grants on this Bot). ' +
-      'ALWAYS waits for an explicit interactive confirmation card from the user even in Full ' +
-      'access mode or when Strict permissions is off — never auto-removes, and NEVER deletes ' +
+      'Full access applies the removal directly. This action never deletes ' +
       'local disk directories or existing session history. Pass either `path` (single project) ' +
       'or `paths` (batch list; the user can check or uncheck individual projects in the card).',
     inputSchema: {
@@ -741,11 +746,8 @@ export const BOT_TOOLS: Tool[] = [
       "Updates or proposes updating an existing Bot's configuration or ROLE.md when the user asks. " +
       'grants replaces the whole list; limits are flat top-level arguments: maxConcurrent, ' +
       'maxDaily and timeLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
-      'no-op updates with no effective changes are refused. In an owner-direct Bot main chat in ' +
-      'Full access mode, non-privilege self-updates (name, handle, description, avatar, roleMarkdown, ' +
-      'model, effort, tightening limits, or showWorkInProjects) apply immediately with an inline ' +
-      'receipt; changing grants, loosening limits, changing agent, updating another Bot, or calling ' +
-      `outside owner-direct Full access always waits for a confirmation card. ${WAITS}`,
+      'no-op updates with no effective changes are refused. ' +
+      `${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -931,6 +933,7 @@ export interface BotToolsDeps {
     botId: string
     paths: readonly string[]
     reason: string
+    cleanupGrants?: boolean
   }): Promise<
     | { kind: 'denied'; reason: string }
     | { kind: 'not_registered'; missingPaths: string[] }
@@ -999,9 +1002,15 @@ export interface BotToolsDeps {
   allowAgentHandoff(): boolean
   /**
    * Whether `sessionId` is currently running a turn started by the user's own message in a
-   * Bot main chat or top-level user session (gates `create_bot`).
+   * Bot main chat or user session (including sub-sessions and derived conversations; gates `create_bot`).
    */
   canCreateBot?(sessionId: string): boolean
+  /**
+   * True when `create_bot` must always show an interactive confirmation card in `sessionId`
+   * (child sub-sessions and derived sessions), even when Strict permissions is off or the
+   * session is in Full access mode.
+   */
+  mustConfirmCreateBot?(sessionId: string): boolean
   /**
    * Whether `sessionId` is currently running a user-initiated turn inside a personal `bot_main`
    * conversation (gates `open_bot_chat`; rejects `bot_work`, routines, webhooks, external channels,
@@ -1037,6 +1046,8 @@ export interface BotToolsDeps {
     waitMs: number,
   ): { entryId: string; answer: Promise<BotAnswer> } | null
   settle(sessionId: string, entryId: string, outcome: BotChangeOutcome): void
+  /** True when `sessionId` is in Full access mode (bypasses all Bot confirmation cards). */
+  fullAccess?(sessionId: string): boolean
   /**
    * True when `sessionId` may create or update any Bot directly without a blocking confirmation
    * card (interactive user session or owner-direct `bot_main` when Strict permissions is off).
@@ -2017,7 +2028,10 @@ export class BotTools {
           }
         : undefined)
 
-    if (this.deps.canAutoApproveTargetAccess?.(caller.sessionId)) {
+    if (
+      this.deps.fullAccess?.(caller.sessionId) ||
+      this.deps.canAutoApproveTargetAccess?.(caller.sessionId)
+    ) {
       const projectMode: BotHostProjectMode =
         cardFolder || card.requestedProjectPath ? 'selected_projects' : 'all_projects'
       const projectPaths = cardFolder
@@ -2175,7 +2189,10 @@ export class BotTools {
       name: card.requestedProjectName ?? targetPath,
     }
     const askedLevel = card.level ?? level ?? 'read'
-    if (this.deps.canAutoApproveTargetAccess?.(caller.sessionId)) {
+    if (
+      this.deps.fullAccess?.(caller.sessionId) ||
+      this.deps.canAutoApproveTargetAccess?.(caller.sessionId)
+    ) {
       const applied = await this.deps.applyTargetAccessGrant({
         botId,
         sessionId: caller.sessionId,
@@ -2310,6 +2327,7 @@ export class BotTools {
       botId,
       paths: rawPaths,
       reason,
+      cleanupGrants,
     })
     if (inspected.kind === 'denied') {
       throw new Refusal(inspected.reason)
@@ -2326,6 +2344,48 @@ export class BotTools {
     }
 
     const { card, notRegistered } = inspected
+    if (this.deps.fullAccess?.(caller.sessionId)) {
+      const targetPaths = card.availableProjects.map((p) => p.path)
+      const applied = await this.deps.applyUnregisterProjects({
+        botId,
+        projectPaths: targetPaths,
+        cleanupGrants,
+      })
+      this.deps.recordTargetAccessApplied?.(caller.sessionId, card, {
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: applied.removedProjects.map((p) => p.path),
+        unregisteredProjects: true,
+      })
+      const removedDesc =
+        applied.removedProjects.map((p) => `${p.name} (${p.path})`).join(', ') || '(none)'
+      const parts = [
+        `Removed ${applied.removedProjects.length} project(s) from ${PRODUCT_NAME} sidebar projects on "${applied.hostName}": ${removedDesc}. Local files on disk and existing session history were preserved.`,
+      ]
+      if (applied.removedGrantCount > 0) {
+        parts.push(
+          `Cleaned up ${applied.removedGrantCount} standalone local project grant(s) on this Bot.`,
+        )
+      }
+      if (notRegistered.length > 0) {
+        parts.push(`Skipped unregistered path(s): ${notRegistered.join(', ')}.`)
+      }
+      if (applied.alreadyGone.length > 0) {
+        parts.push(`Already removed: ${applied.alreadyGone.join(', ')}.`)
+      }
+      return okResult(parts.join(' '), {
+        outcome: 'allow_permanent',
+        appliedDirectly: true,
+        unregisteredProjects: true,
+        hostId: null,
+        hostName: applied.hostName,
+        removedProjects: applied.removedProjects,
+        keptProjects: [],
+        notRegistered,
+        alreadyGone: applied.alreadyGone,
+        removedGrantCount: applied.removedGrantCount,
+      })
+    }
     const sortedKeys = card.availableProjects
       .map((p) => normalizeBotProjectPath(p.path, card.platform))
       .sort()
@@ -2721,8 +2781,8 @@ export class BotTools {
     if (this.deps.canCreateBot && !this.deps.canCreateBot(caller.sessionId)) {
       throw new Refusal(
         "create_bot only works in a turn started by the user's own message in a Bot main chat " +
-          'or a top-level user session; routines, webhooks, external messages, handed-off work ' +
-          'and work sessions cannot call it.',
+          'or a user session; routines, webhooks, external messages, handed-off work, ' +
+          'agent-dispatched turns and work sessions cannot call it.',
       )
     }
     const name = parseNameArg(o.name)
@@ -2790,7 +2850,12 @@ export class BotTools {
       sessions: null,
       ...(proposer ? { proposer } : {}),
     }
-    if (this.deps.canAutoApplyBotChange?.(caller.sessionId)) {
+    const mustConfirmCreate = this.deps.mustConfirmCreateBot?.(caller.sessionId) === true
+    if (
+      !mustConfirmCreate &&
+      (this.deps.fullAccess?.(caller.sessionId) ||
+        this.deps.canAutoApplyBotChange?.(caller.sessionId))
+    ) {
       const created = await this.deps.create(draft)
       this.deps.recordApplied?.(caller.sessionId, ask, {
         kind: 'done',
@@ -2950,6 +3015,7 @@ export class BotTools {
     }
     const callerBotId = this.deps.botIdOfSession(caller.sessionId)
     if (
+      this.deps.fullAccess?.(caller.sessionId) ||
       this.deps.canAutoApplyBotChange?.(caller.sessionId) ||
       (this.deps.canAutoApplySelfUpdate?.(caller.sessionId) &&
         isNonPrivilegeSelfUpdate(callerBotId, existing, changes))
@@ -2985,15 +3051,29 @@ export class BotTools {
     const sessions = this.deps.countSessions(existing.id)
     const fields = toCardFields(existing)
     const proposer = await this.proposerOf(caller)
-    return this.runCard(caller, `delete:${existing.id}`, {
-      ask: {
-        action: 'delete',
+    const ask: BotAsk = {
+      action: 'delete',
+      botId: existing.id,
+      bot: fields,
+      before: null,
+      sessions,
+      ...(proposer ? { proposer } : {}),
+    }
+    if (this.deps.fullAccess?.(caller.sessionId)) {
+      await this.deps.delete(existing.id)
+      this.deps.recordApplied?.(caller.sessionId, ask, {
+        kind: 'done',
         botId: existing.id,
-        bot: fields,
-        before: null,
-        sessions,
-        ...(proposer ? { proposer } : {}),
-      },
+        botName: existing.name,
+      })
+      return okResult(
+        `Deleted Bot "${existing.name}" (@${existing.handle}) directly with its chats, memory, ` +
+          'space and entries. The work sessions it opened in projects stay as ordinary sessions.',
+        { botId: existing.id, appliedDirectly: true },
+      )
+    }
+    return this.runCard(caller, `delete:${existing.id}`, {
+      ask,
       apply: async () => {
         await this.deps.delete(existing.id)
         return {
