@@ -61,6 +61,10 @@ jobs:
           package-manager-cache: false
       - name: Check client branding
         run: node tools/yuyu/check-leaks.mjs
+      # A pull request into dev that leaves the bridge alone must not fail for one that did not.
+      - name: Check the protocol bridge's version
+        if: github.base_ref != 'dev' || steps.changes.outputs.go == 'true'
+        run: node tools/yuyu/check-bridge-version.mjs
       - if: steps.changes.outputs.lint == 'true'
         run: pnpm install --frozen-lockfile --ignore-scripts
       - if: steps.changes.outputs.lint == 'true'
