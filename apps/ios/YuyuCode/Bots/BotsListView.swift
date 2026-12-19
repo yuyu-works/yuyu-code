@@ -107,9 +107,7 @@ struct BotsListView: View {
     for item in orderedBots {
       let bot = item.bot
       let homeHost = item.host
-      let requests = homeHost.requests(forBot: bot.id).filter { $0.archivedAt == nil }
-
-      for req in requests where req.status == .waitingUser {
+      for req in homeHost.requests(forBot: bot.id) where req.isAwaitingApproval {
         let targetHost = req.targetHostId.flatMap { app.host($0) } ?? (req.targetHostId == nil ? homeHost : nil)
         let target = BotWorkApprovalTarget.resolve(bot: bot, request: req)
         let key = target.entryId ?? req.sessionId ?? "req/\(req.id)"

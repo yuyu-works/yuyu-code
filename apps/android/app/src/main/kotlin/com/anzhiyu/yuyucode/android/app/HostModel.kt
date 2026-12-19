@@ -23,6 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import com.anzhiyu.yuyucode.android.ui.bots.isBotRequestAwaitingApproval
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketRouteCache
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketplaceStateHolder
@@ -531,9 +532,12 @@ data class HostUiState(
         }
     }
 
-    /** Number of active waiting Bot work sessions owned by [botId] on this host. */
+    /** Routine runs are absent from the session list, but their approval requests remain. */
     fun waitingBotWorkCount(botId: String): Int =
-        waitingBotWorkSessions.count { it.bot?.botId == botId }
+        maxOf(
+            waitingBotWorkSessions.count { it.bot?.botId == botId },
+            botRequests.count { it.botId == botId && isBotRequestAwaitingApproval(it) },
+        )
 
     /**
      * Count of non-archived sessions waiting for user permission on this host, optionally
