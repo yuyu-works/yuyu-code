@@ -120,6 +120,10 @@ func TestMainRelayRevocations(t *testing.T) {
 			w.Write([]byte(`{"accountId":"account","familyId":"device"}`))
 			return
 		}
+		if r.Header.Get("Authorization") == "Bearer other-token" {
+			w.Write([]byte(`{"accountId":"account","familyId":"other"}`))
+			return
+		}
 		nonce := r.Header.Get("X-Relay-Revocations")
 		if nonce == "" || r.Header.Get("Authorization") != "" {
 			w.WriteHeader(400)
@@ -136,13 +140,16 @@ func TestMainRelayRevocations(t *testing.T) {
 			nonce = previous.Load().(string)
 		}
 		families := []string{"device"}
-		if call == 4 {
+		if call >= 4 {
 			families = []string{}
 		}
-		raw, _ := json.Marshal(families)
-		sig := ed25519.Sign(key, append([]byte("yuyu-relay-revocations/1\n"+region+"\n"+nonce+"\n"), raw...))
+		sig := ed25519.Sign(key, tokencheck.RevocationMessage(region, nonce, families))
 		if call == 2 {
 			sig[0] ^= 1
+		}
+		if call == 5 {
+			// Valid JSON outside the byte budget must not clear the prior snapshot.
+			w.Write([]byte(strings.Repeat(" ", tokencheck.MaxRevocationResponse)))
 		}
 		json.NewEncoder(w).Encode(map[string]any{"revocations": map[string]any{
 			"key": "k1", "families": families, "signature": relay.Encode(sig),
@@ -168,6 +175,7 @@ func TestMainRelayRevocations(t *testing.T) {
 	kr1 := signRelayToken(t, key, tokencheck.RelayTokenPrefix, tokencheck.RelayTokenContext, "")
 	host, _ := dialTestHost(t, srv, kr1, nil)
 	cached, _ := dialTestHost(t, srv, "account-token", nil)
+	survivor, _ := dialTestHost(t, srv, "other-token", nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	hook, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/host?hostId=wh-0123456789abcdef", &websocket.DialOptions{
@@ -196,6 +204,15 @@ func TestMainRelayRevocations(t *testing.T) {
 	}
 	if rt.fetchRevocations(ctx) {
 		t.Fatal("accepted stale nonce")
+	}
+	if rt.fetchRevocations(ctx) || !rt.tokens.Revoked("device") {
+		t.Fatal("accepted oversized response or lost the previous snapshot")
+	}
+	if err := survivor.Write(ctx, websocket.MessageText, []byte(relay.Ping)); err != nil {
+		t.Fatal(err)
+	}
+	if _, pong, err := survivor.Read(ctx); err != nil || string(pong) != relay.Pong {
+		t.Fatalf("other login on the same account: %v", err)
 	}
 	for _, tok := range []string{kr1, "account-token"} {
 		g, err := rt.tokens.Verify(ctx, tok)

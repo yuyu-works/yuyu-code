@@ -11,15 +11,27 @@ import (
 	"github.com/yuyu-works/yuyu-code/services/relay/relay"
 )
 
-func (rt *relayRuntime) watchRevocations(ctx context.Context) {
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
-	for {
-		rt.fetchRevocations(ctx)
+func watchRevocations(ctx context.Context, fetch func(context.Context) bool, logf func(string, ...any)) {
+	var retry time.Duration
+	for ctx.Err() == nil {
+		ok := fetch(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		switch {
+		case ok && retry != 0:
+			logf("relay revocation updates recovered")
+			retry = 0
+		case !ok && retry == 0:
+			logf("relay revocation update failed, keeping the last valid snapshot until expiry")
+			retry = time.Minute
+		case !ok:
+			retry = min(2*retry, 5*time.Minute)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(max(time.Minute, retry)):
 		}
 	}
 }
@@ -44,7 +56,7 @@ func (rt *relayRuntime) fetchRevocations(ctx context.Context) bool {
 	if res.StatusCode != http.StatusOK {
 		return false
 	}
-	const limit = 1 << 20
+	const limit = tokencheck.MaxRevocationResponse
 	body, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	var answer struct {
 		Revocations tokencheck.Revocations `json:"revocations"`

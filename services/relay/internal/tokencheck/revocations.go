@@ -8,7 +8,13 @@ import (
 	"github.com/yuyu-works/yuyu-code/services/relay/relay"
 )
 
-const maxRevocations = 16_384
+const (
+	maxRevocations = 16_384
+	// MaxRevocationResponse bounds the full response, including heartbeat metadata.
+	MaxRevocationResponse = 1 << 20
+	// Account-issued relay and access tokens last one hour.
+	revocationWindow = time.Hour + TokenGrace
+)
 
 // Revocations is a bounded snapshot for one relay, signed over the compact
 // JSON array and bound to this request even on a loopback HTTP connection.
@@ -21,6 +27,12 @@ type Revocations struct {
 type revokedFamilies struct {
 	ids   map[string]struct{}
 	until time.Time
+}
+
+// RevocationMessage binds the exact family array to the audience and request.
+func RevocationMessage(region, nonce string, families []string) []byte {
+	raw, _ := json.Marshal(families)
+	return append([]byte("yuyu-relay-revocations/1\n"+region+"\n"+nonce+"\n"), raw...)
 }
 
 // ApplyRevocations checks against the keys already trusted by this relay.
@@ -39,8 +51,7 @@ func (v *Verifier) ApplyRevocations(core *relay.Relay, nonce string, update Revo
 	if len(key) != ed25519.PublicKeySize || !ok || nonce == "" || update.Families == nil || len(update.Families) > maxRevocations {
 		return false
 	}
-	raw, _ := json.Marshal(update.Families)
-	if !ed25519.Verify(key, append([]byte("yuyu-relay-revocations/1\n"+region+"\n"+nonce+"\n"), raw...), sig) {
+	if !ed25519.Verify(key, RevocationMessage(region, nonce, update.Families), sig) {
 		return false
 	}
 
@@ -48,14 +59,14 @@ func (v *Verifier) ApplyRevocations(core *relay.Relay, nonce string, update Revo
 	// node-specific aliases as in its tokens.
 	ids := make(map[string]struct{}, len(update.Families))
 	for _, id := range update.Families {
-		if !claimID.MatchString(id) {
+		if _, duplicate := ids[id]; duplicate || !claimID.MatchString(id) {
 			return false
 		}
 		ids[id] = struct{}{}
 	}
 	// Publish before walking sockets so new admissions and cached grants are
 	// covered too. Revoke remembers its predicate for checks already in flight.
-	v.revoked.Store(&revokedFamilies{ids: ids, until: time.Now().Add(time.Hour + TokenGrace)})
+	v.revoked.Store(&revokedFamilies{ids: ids, until: time.Now().Add(revocationWindow)})
 	if len(ids) > 0 {
 		core.Revoke(func(g relay.Grant) bool {
 			grant, ok := g.(*Grant)

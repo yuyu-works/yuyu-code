@@ -128,7 +128,7 @@ func (n *Node) post(ctx context.Context, path string, body []byte, header http.H
 	defer res.Body.Close()
 	limit := maxAnswer
 	if path == heartbeatPath {
-		limit = 1 << 20
+		limit = tokencheck.MaxRevocationResponse
 	}
 	answer, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
 	if err != nil {

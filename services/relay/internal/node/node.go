@@ -656,9 +656,6 @@ func (n *Node) report(ctx context.Context) error {
 	if answer.ServerTime <= 0 || answer.Used < 0 || (answer.Limit != nil && *answer.Limit < 0) {
 		return errors.New("the account service's answer is malformed")
 	}
-	if answer.Revocations != nil && !n.verifier.ApplyRevocations(n.relay, nonce, *answer.Revocations) {
-		n.opts.Logf("ignored invalid revocation snapshot")
-	}
 	n.meter.answer(out, in, answer.Used, answer.Limit, answer.ResetsAt, answer.Yield)
 	n.mu.Lock()
 	back := n.distrusted
@@ -674,7 +671,12 @@ func (n *Node) report(ctx context.Context) error {
 	}
 	address := n.state.Address
 	n.mu.Unlock()
+	// Use the token keys from this authenticated heartbeat even on the first
+	// snapshot after a key rotation.
 	n.applyRole()
+	if answer.Revocations != nil && !n.verifier.ApplyRevocations(n.relay, nonce, *answer.Revocations) {
+		n.opts.Logf("ignored invalid revocation snapshot")
+	}
 	if back {
 		n.status("state=online", "address="+address, "port="+strconv.Itoa(n.opts.Port))
 	}

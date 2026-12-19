@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yuyu-works/yuyu-code/services/relay/internal/tokencheck"
 )
 
 const skew = 5 * time.Minute
@@ -405,8 +407,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, req *http.Request, body []byte
 		"operator": n.Operator, "tokenKeys": s.tokenKeys(), "latestVersion": "0.2.0", "serverTime": now.UnixMilli(),
 	}
 	if n.Revoked != nil && in.RevocationNonce != "" {
-		raw, _ := json.Marshal(n.Revoked)
-		sig := ed25519.Sign(s.key, append([]byte("yuyu-relay-revocations/1\n"+n.Region+"\n"+in.RevocationNonce+"\n"), raw...))
+		sig := ed25519.Sign(s.key, tokencheck.RevocationMessage(n.Region, in.RevocationNonce, n.Revoked))
 		response["revocations"] = map[string]any{"key": "k1", "families": n.Revoked, "signature": encode(sig)}
 	}
 	answer(w, 200, response)

@@ -746,3 +746,29 @@ func TestHeartbeatRevokesOnlyRemovedFamilies(t *testing.T) {
 		})
 	}
 }
+
+func TestHeartbeatRevocationsOnKeyRotation(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	_, stop := w.joined()
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.Revoked = []string{"removed"} })
+	// Start with a previous token key and take exactly one heartbeat.
+	n, err := New(Options{Account: w.srv.URL, Dir: w.dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.state.TokenKeys = map[string]string{"previous": relay.Encode(old)}
+	n.applyRole()
+	if err := n.report(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !n.verifier.Revoked("removed") {
+		t.Fatal("missed the first snapshot signed with the new token key")
+	}
+}

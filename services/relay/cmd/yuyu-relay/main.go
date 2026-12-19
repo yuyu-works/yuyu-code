@@ -330,7 +330,7 @@ func run() error {
 		go updater.Run(ctx, 24*time.Hour, logf)
 	}
 	if cfg.VerifySecret != "" && len(cfg.TokenKeys) > 0 {
-		go rt.watchRevocations(ctx)
+		go watchRevocations(ctx, rt.fetchRevocations, logf)
 	}
 	if s.store != nil && rt.access != nil {
 		go s.store.Watch(ctx, 2*time.Second, func() {
