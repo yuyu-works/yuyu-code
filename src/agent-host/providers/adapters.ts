@@ -59,6 +59,7 @@ import {
   validateModelId,
   validateSecretToken,
 } from './backup'
+import { clientDiscovery } from './client-view'
 import type { ProviderPresetHint } from './port'
 import { modelsEndpointUrl } from './probe'
 import { MAX_TURN_RETRIES } from './turn-retry'
@@ -1694,7 +1695,7 @@ export async function discoverConfigProviders(
   ctx: DiscoverContext,
 ): Promise<DiscoveredConfigProvider[]> {
   const entries = await scanDiscoveredProvidersWithSecrets(ctx)
-  return entries.map((entry) => entry.discovered)
+  return entries.map(({ discovered }) => clientDiscovery(discovered))
 }
 
 /** 解析智能体与服务商之间的原生兼容协议；若无兼容端点则抛错。 */

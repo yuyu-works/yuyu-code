@@ -403,6 +403,17 @@ func vectors() []byte {
 		heartbeat("signed for another path", now-minute, now, beat(nodeKey, beatContext, "/api/v1/nodes/join", now, beatBody), beatBody, 401, "invalid_signature"),
 	}
 
+	revocations := func(region string, families []string) map[string]any {
+		nonce := encode(digest("revocation nonce for " + region))
+		raw, _ := json.Marshal(families)
+		return map[string]any{
+			"regionId": region, "nonce": nonce,
+			"snapshot": map[string]any{
+				"key": relayKey.ID, "families": families,
+				"signature": sign(relayKey, "yuyu-relay-revocations/1\n"+region+"\n"+nonce+"\n"+string(raw)),
+			},
+		}
+	}
 	tokenKeys := map[string]string{relayKey.ID: relayKey.PublicKey}
 	out := map[string]any{
 		"comment": "Made by services/relay/internal/node/genvectors; do not edit. Every key here is a public test key. Bytes are base64url without padding unless a name ends in Hex; times are Unix milliseconds.",
@@ -413,6 +424,11 @@ func vectors() []byte {
 			"secretKeyHex":  hex.EncodeToString(secret),
 			"derivedKeyHex": hex.EncodeToString(derived),
 			"cases":         []pseudonym{mine, name(sponsor2)},
+		},
+		"revocations": []map[string]any{
+			revocations("main", []string{"11000000-0000-4000-8000-000000000001", family}),
+			revocations(official, []string{}),
+			revocations(sponsor, []string{mine.F}),
 		},
 		"tokens": tokens,
 		"lists": map[string]any{

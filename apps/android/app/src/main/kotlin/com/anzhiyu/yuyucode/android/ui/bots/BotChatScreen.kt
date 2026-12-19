@@ -414,12 +414,11 @@ fun BotChatScreen(
     val botMainSessionId = bot.mainSessionId?.takeIf { it.isNotBlank() }
     val isViewingBotMainChat = isDefaultChat || (botMainSessionId != null && mainSessionId == botMainSessionId)
 
-    // 收集当前 Bot 下全部 waiting_user 工作项，供底部审批停靠区与主对话同步使用
     val waitingWorkApprovals = remember(botRequests, allHostPairs, bot.id) {
         val out = mutableListOf<BotWorkApprovalItem>()
         val seenSessions = mutableSetOf<String>()
         for (req in botRequests) {
-            if (req.status != BotRequestStatus.WaitingUser) continue
+            if (!isBotRequestAwaitingApproval(req)) continue
             val targetHost = resolveTargetHost(req.targetHostId)
             val sid = req.sessionId
             if (sid != null) seenSessions.add("${targetHost?.id ?: req.targetHostId ?: host.id}/$sid")

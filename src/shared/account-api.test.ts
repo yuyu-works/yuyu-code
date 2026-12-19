@@ -239,6 +239,26 @@ describe('AccountApi client metadata and installation deviceId', () => {
     ).not.toHaveProperty('device_id')
   })
 
+  it('keeps installation IDs distinct from sign-ins and accepts older clients without one', async () => {
+    const client = { kind: 'desktop', name: 'Studio', lastUsedAt: '2026-12-01T00:56:00Z' }
+    const deviceId = 'install-uuid-0123456789abcdef'
+    const api = new AccountApi('https://example.com', async () =>
+      Response.json({
+        clients: [
+          { ...client, id: 'one', deviceId },
+          { ...client, id: 'two' },
+          { ...client, id: 'three', deviceId: 'bad' },
+        ],
+      }),
+    )
+    const clients = await api.clients('access-1')
+    expect(clients.map(({ id, deviceId }) => [id, deviceId])).toEqual([
+      ['one', deviceId],
+      ['two', undefined],
+      ['three', undefined],
+    ])
+  })
+
   it('parses client version from GET /api/v1/me/clients and sends metadata fields in PATCH /api/v1/me/clients/current', async () => {
     const sent: unknown[] = []
     const fetchMock = vi.fn<AccountFetch>(async (url, init) => {

@@ -10,6 +10,7 @@ import {
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { HostParams } from '@shared/agent-host'
 import type { TaskSummary } from '@shared/workflow'
 import {
   AlertDialog,
@@ -129,18 +130,24 @@ export function TaskMenuItems({
 /** Cancels a running task after a confirmation: its steps at work stop, and nothing is removed. */
 export function CancelTaskDialog({
   task,
+  archive,
   open,
   onOpenChange,
 }: {
   task: TaskSummary
+  archive?: HostParams<'tasks.cancel'>['archive']
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
   const { t } = useTranslation(['tasks', 'common'])
+  const mayArchive =
+    archive === 'if-no-output' &&
+    !task.steps.some((step) => step.state === 'done') &&
+    !task.needKinds?.includes('review')
   const cancel = async () => {
     onOpenChange(false)
     try {
-      const view = await host('tasks.cancel', { taskId: task.id })
+      const view = await host('tasks.cancel', { taskId: task.id, ...(archive ? { archive } : {}) })
       useTasksStore.getState().receive(view, useTasksStore.getState().hosts[task.id] ?? null)
     } catch (error) {
       toast(errorMessage(error))
@@ -153,7 +160,13 @@ export function CancelTaskDialog({
           <AlertDialogTitle>{t('menu.cancelTitle', { title: task.title })}</AlertDialogTitle>
         </AlertDialogHeader>
         <AlertDialogDescription className="text-small text-tertiary">
-          {task.branch ? t('menu.cancelBodyBranch') : t('menu.cancelBody')}
+          {mayArchive
+            ? task.branch
+              ? t('menu.cancelArchiveBodyBranch')
+              : t('menu.cancelArchiveBody')
+            : task.branch
+              ? t('menu.cancelBodyBranch')
+              : t('menu.cancelBody')}
         </AlertDialogDescription>
         <AlertDialogFooter className="pt-1">
           <AlertDialogCancel>{t('menu.keepRunning')}</AlertDialogCancel>

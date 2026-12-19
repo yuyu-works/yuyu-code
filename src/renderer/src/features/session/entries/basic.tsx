@@ -84,6 +84,7 @@ import { turnEndTagText } from './turn-end'
 import { TurnEndTag } from './turn-end-tag'
 import { ThoughtSummaryView } from './thought-translation'
 import { RefChip, SentAttachments, UserContentView } from './user-content'
+import { routineRunPrompt } from './user-text'
 
 export interface EntryProps {
   sessionId: string
@@ -119,6 +120,14 @@ export const UserEntry = memo(function UserEntry({
     }),
   )
   const botWorkReadOnly = useBotWorkReadOnly(botWorkSummary)
+  const routineBot = useSessionsStore(
+    useShallow((s) => {
+      const summary = s.byId[sessionId]
+      if (summary?.origin !== 'routine' || !summary.bot) return null
+      const { botId, botName, botHandle } = summary.bot
+      return { id: botId, name: botName ?? botHandle ?? botId }
+    }),
+  )
   // The prompt of a routine's run is the thread's very first entry, once its first page is here.
   const first = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
@@ -132,6 +141,8 @@ export const UserEntry = memo(function UserEntry({
   const only = rest.length === 1 ? rest[0] : undefined
   const command = rest.flatMap((c) => (c.type === 'text' && c.command ? [c.command] : []))[0]
   const runNotice = only?.type === 'text' ? parseReplyRunNotice(only.text) : null
+  // Only a Bot run's opening prompt carries Kettu's block; a later one shows as it was sent.
+  const routinePrompt = first && routineBot ? routineRunPrompt(entry) : null
   const genuiNotice = !runNotice && only?.type === 'text' ? parseGenUiActionNotice(only.text) : null
   // Kettu's report of a turn another session ended is an event, not a message.
   const report = sessionReportFrom(entry)
@@ -171,7 +182,7 @@ export const UserEntry = memo(function UserEntry({
           level: 'commands' as const,
         }
       : null
-  const externalInput = Boolean(entry.from || entry.kettu || fallbackBot)
+  const externalInput = Boolean(entry.from || entry.kettu || fallbackBot || routinePrompt)
   return (
     <div data-kettu-slot="message-user" className={cn('ks-user', animation)}>
       {entry.channel && (
@@ -192,6 +203,18 @@ export const UserEntry = memo(function UserEntry({
         ) : fallbackBot ? (
           <FromBotCard bot={fallbackBot} sessionId={sessionId}>
             <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
+          </FromBotCard>
+        ) : routinePrompt && routineBot ? (
+          <FromBotCard
+            bot={{ ...routineBot, level: 'commands' }}
+            title={routinePrompt.routine}
+            sessionId={sessionId}
+          >
+            <UserContentView
+              content={routinePrompt.content}
+              sessionId={sessionId}
+              entryId={entryId}
+            />
           </FromBotCard>
         ) : entry.kettu ? (
           <YuyuCard>
@@ -220,7 +243,7 @@ export const UserEntry = memo(function UserEntry({
       <UserActions
         sessionId={sessionId}
         entryId={entryId}
-        content={entry.content}
+        content={routinePrompt?.content ?? entry.content}
         at={entry.at}
         device={entry.device}
         steered={entry.steered}

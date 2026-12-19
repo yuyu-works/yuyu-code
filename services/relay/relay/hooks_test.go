@@ -87,6 +87,16 @@ func TestDeviceGrants(t *testing.T) {
 	if _, got, err := read(t, otherAccept); err != nil || len(got) != 1 {
 		t.Fatalf("the other pair: %v %v", got, err)
 	}
+
+	waiting := h.dial("/v1/hosts/" + h.id + "/connect")
+	sendJSON(t, waiting, map[string]any{"type": "connect", "token": "device-c"})
+	if m := readText(t, host); m["type"] != "incoming" {
+		t.Fatalf("device is not waiting: %v", m)
+	}
+	h.relay.Revoke(func(g Grant) bool { return g == keyGrant("secret") })
+	expectClose(t, waiting, CloseOffline)
+	expectClose(t, other, CloseOffline)
+	expectClose(t, otherAccept, CloseNormal)
 }
 
 func TestUndrainAndCloseAll(t *testing.T) {

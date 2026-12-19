@@ -3754,6 +3754,15 @@ describe('worktree requests', () => {
     }
   })
 
+  it('validates the optional archive policy on tasks.cancel', () => {
+    const cancel = posix['tasks.cancel']
+    const taskId = 't-0123456789ab'
+    expect(cancel({ taskId })).toEqual({ taskId })
+    expect(cancel({ taskId, archive: 'if-no-output' })).toEqual({ taskId, archive: 'if-no-output' })
+    rejects(() => cancel({ taskId, archive: true }))
+    rejects(() => cancel({ taskId, archive: 'always' }))
+  })
+
   it('validates permissionMode on tasks.update', () => {
     for (const permissionMode of ['ask', 'accept-edits', 'auto', 'full-access']) {
       expect(

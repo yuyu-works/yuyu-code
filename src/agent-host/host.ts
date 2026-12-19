@@ -457,6 +457,7 @@ import { PortHub, type Handlers, type RequestContext } from './rpc'
 import { Attachments, toArrayBuffer } from './attachments'
 import { RoutinesManager, type RoutineTimings } from './routines/manager'
 import { AutoFixService } from './autofix/service'
+import { cancelTask } from './workflow/cancel'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
 import {
   DEFAULT_WORKFLOW_STEP_AGENT,
@@ -4552,6 +4553,8 @@ export class AgentHost {
       },
       tasks: {
         start: (params, from, given) => this.tasks.start(params, from, given),
+        cancel: (taskId, sessionId) =>
+          this.cancelTask({ taskId, archive: 'if-no-output' }, sessionId),
         pastRuns: (workflowId) => this.tasks.pastRuns(workflowId),
         draftIds: () => this.tasks.draftIds(),
       },
@@ -5034,6 +5037,15 @@ export class AgentHost {
 
   private broadcast(event: HostEvent): void {
     this.hub.broadcast(event)
+  }
+
+  private async cancelTask(
+    { taskId, archive }: HostParams<'tasks.cancel'>,
+    sessionId?: string,
+  ): Promise<TaskView> {
+    const view = await cancelTask(this.tasks, taskId, { archive, sessionId })
+    if (archive && view.archivedAt !== null) this.projects.refreshActivity()
+    return view
   }
 
   /** The workflow settings: suggestions, and which installed agents Auto may pick. */
@@ -11138,7 +11150,7 @@ export class AgentHost {
       'tasks.setAutoPool': ({ taskId, pool }) => this.tasks.setAutoPool(taskId, pool),
       'tasks.allowSharedReview': ({ taskId, stepId }) =>
         this.tasks.allowSharedReview(taskId, stepId),
-      'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),
+      'tasks.cancel': (params) => this.cancelTask(params),
       'tasks.delete': async ({ taskId }) => {
         await this.tasks.delete(taskId)
         this.projects.refreshActivity()
@@ -12044,7 +12056,8 @@ export class AgentHost {
       'providers.get': ({ providerId }) => this.providers.get(providerId),
       'providers.presets': (params) => readVisiblePresets(this.providers, this.settings, params), // yuyu: sponsored presets may be off
       'providers.create': (input) => this.providers.create(input),
-      'providers.update': ({ providerId, patch }) => this.providers.update(providerId, patch),
+      'providers.update': ({ providerId, patch }, { device }) =>
+        this.providers.update(providerId, patch, device === null ? 'desktop' : 'device'),
       'providers.setKey': ({ providerId, apiKey }) => this.providers.setKey(providerId, apiKey),
       'providers.clearKey': ({ providerId }) => this.providers.clearKey(providerId),
       'providers.remove': async ({ providerId }) => {
