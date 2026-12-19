@@ -1,9 +1,10 @@
 import type { McpInstallEntry } from '@shared/mcp-discovery'
 import type { ConfigSyncOnlinePeer } from '@shared/config-sync'
-import type {
-  HostSyncApplyRequest,
-  HostSyncApplyResult,
-  HostSyncSnapshot,
+import {
+  HostSyncWriteError,
+  type HostSyncApplyRequest,
+  type HostSyncApplyResult,
+  type HostSyncSnapshot,
 } from '@shared/config-sync-bridge'
 import type {
   PluginSyncBackendAnswer,
@@ -406,7 +407,7 @@ export class Hosts {
   private pluginSyncBackends: PluginSyncBackendInfo[] = []
   private readonly syncSnapshotRequests = new Map<
     number,
-    (snapshot: HostSyncSnapshot | null) => void
+    (snapshot: HostSyncSnapshot | null, unwritten?: boolean) => void
   >()
   private nextSyncSnapshotId = 1
   private readonly syncApplyRequests = new Map<
@@ -965,14 +966,15 @@ export class Hosts {
   readConfigSyncSnapshot(timeoutMs = 15_000): Promise<HostSyncSnapshot | null> {
     if (this.agent.state !== 'ready') return Promise.resolve(null)
     const requestId = this.nextSyncSnapshotId++
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.syncSnapshotRequests.delete(requestId)
         resolve(null)
       }, timeoutMs)
-      this.syncSnapshotRequests.set(requestId, (snapshot) => {
+      this.syncSnapshotRequests.set(requestId, (snapshot, unwritten) => {
         clearTimeout(timer)
-        resolve(snapshot)
+        if (unwritten) reject(new HostSyncWriteError())
+        else resolve(snapshot)
       })
       if (!this.agent.post({ type: 'host:sync-snapshot-request', requestId })) {
         this.syncSnapshotRequests.get(requestId)?.(null)
@@ -1747,6 +1749,15 @@ export class Hosts {
     return this.remote.post({ type: 'remote-host:host-display-name', id, name })
   }
 
+  /** Whether the known hosts are all on the disk; null when the process cannot tell now. */
+  async hostsWritten(): Promise<boolean | null> {
+    const answer = await this.request(
+      (requestId) => ({ type: 'remote-host:write-hosts', requestId }),
+      10_000,
+    )
+    return answer?.type === 'remote-host:hosts-written' ? answer.written : null
+  }
+
   /** Sets the per-host relay route preference ('auto', 'own', or 'official'); false when unknown. */
   setHostRelayRoute(id: string, route: HostRelayRoute): boolean {
     if (!this.remoteHosts.some((entry) => entry.id === id)) return false
@@ -2439,6 +2450,7 @@ export class Hosts {
         if (message.prompt) this.options.syncHandoffConfirm?.(message.prompt)
         break
       case 'remote-host:sync-handoff-result':
+      case 'remote-host:hosts-written':
         this.requests.get(message.requestId)?.(message)
         break
       case 'remote-host:client-tunnel-result':
@@ -2859,7 +2871,7 @@ export class Hosts {
         const resolve = this.syncSnapshotRequests.get(message.requestId)
         if (resolve) {
           this.syncSnapshotRequests.delete(message.requestId)
-          resolve(message.snapshot ?? null)
+          resolve(message.snapshot ?? null, message.unwritten)
         }
         break
       }

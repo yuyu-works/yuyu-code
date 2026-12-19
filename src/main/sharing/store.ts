@@ -4,6 +4,7 @@
 
 import { join } from 'node:path'
 import { ARTIFACT_ID } from '@shared/artifacts'
+import { stamped } from '@shared/file-stamp'
 import {
   ACCESS_CODE,
   CLOUDFLARE_ACCOUNT_ID,
@@ -230,6 +231,7 @@ export function parseSharingFile(raw: unknown): SharingFile | null {
  */
 export class SharingStore {
   private constructor(
+    private readonly path: string,
     private state: SharingFile,
     private readonly cipher: TokenCipher,
     private readonly writer: JsonFileWriter,
@@ -251,7 +253,7 @@ export class SharingStore {
         log.error('Could not move the invalid published-artifacts.json aside', error)
       }
     }
-    return new SharingStore(state, cipher, new JsonFileWriter(path, log))
+    return new SharingStore(path, state, cipher, new JsonFileWriter(path, log))
   }
 
   account(): StoredAccount | null {
@@ -327,7 +329,7 @@ export class SharingStore {
   }
 
   private save(): void {
-    this.writer.schedule(this.state)
+    this.writer.schedule(stamped(this.path, this.state))
   }
 }
 

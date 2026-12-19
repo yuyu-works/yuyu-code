@@ -1,5 +1,6 @@
 import { mkdir, open, readFile, rename } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
+import { noteStamp } from '@shared/file-stamp'
 import { describeError, type Logger } from './log'
 
 export type JsonReadResult =
@@ -15,7 +16,9 @@ export async function readJsonFile(path: string): Promise<JsonReadResult> {
     return { kind: 'unreadable', reason: describeError(error) }
   }
   try {
-    return { kind: 'ok', value: JSON.parse(text) as unknown }
+    const value = JSON.parse(text) as unknown
+    noteStamp(path, value)
+    return { kind: 'ok', value }
   } catch (error) {
     return { kind: 'unreadable', reason: `Invalid JSON: ${(error as Error).message}` }
   }

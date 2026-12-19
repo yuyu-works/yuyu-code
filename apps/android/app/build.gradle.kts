@@ -18,8 +18,9 @@ android {
         minSdk = 26
         targetSdk = 36
         // Yuyu Code's own version, kept in a sync with upstream: major × 10000 + minor × 100 + patch.
-        versionCode = 200
-        versionName = "0.2.0"
+        // The Release workflow refuses to build a version that differs from this one.
+        versionCode = 201
+        versionName = "0.2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true

@@ -605,8 +605,6 @@ internal fun AboutSettingsSubScreen(
                         style = YuyuType.facts,
                         color = colors.faint,
                     )
-                    Spacer(Modifier.height(10.dp))
-                    YuyuBasedOn(onOpenUrl = { pendingExternalUrl = it })
                 }
             }
 
@@ -813,8 +811,10 @@ internal fun AcknowledgementsSettingsSubScreen(
             .distinct()
             .sortedDescending()
     }
-    val licenses = remember {
+    val licenses = remember(_lang) {
         listOf(
+            // Our license, with the notice of what we modified and since when (AGPL section 5).
+            Triple(YuyuBrand.shownName(YuyuStrings.isChinese()), "AGPL-3.0", YuyuBrand.LICENSE_NOTICE_URL),
             Triple("Jetpack Compose & AndroidX", "Apache-2.0", "https://developer.android.com/jetpack/compose"),
             Triple("Kotlin Coroutines & Serialization", "Apache-2.0", "https://github.com/Kotlin/kotlinx.coroutines"),
             Triple("OkHttp", "Apache-2.0", "https://square.github.io/okhttp/"),
