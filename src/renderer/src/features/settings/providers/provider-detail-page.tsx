@@ -67,7 +67,7 @@ import {
   type ModelPickerFilterTab,
 } from './helpers'
 import { ModelFamilyPicker } from './model-family-picker'
-import { ConvertedProtocolStatus, ProviderErrorAlert } from './provider-alert'
+import { ConvertedProtocolStatus, ProviderErrorAlert, ProviderKeyHeldAlert } from './provider-alert'
 import {
   EditEndpointsDialog,
   ModelMetaDialog,
@@ -183,7 +183,7 @@ function ProviderDetailBody({
       : null
 
   const heroStatusTone: 'ok' | 'warn' | 'bad' | 'idle' =
-    provider.status.state === 'unreachable' && provider.isLocal
+    provider.key.held || (provider.status.state === 'unreachable' && provider.isLocal)
       ? 'warn'
       : provider.status.state === 'auth_error' ||
           provider.status.state === 'error' ||
@@ -194,6 +194,7 @@ function ProviderDetailBody({
           : 'ok'
 
   const heroStatusText = (() => {
+    if (provider.key.held) return t('providers.list.statusKeyHeld')
     if (provider.status.state === 'unreachable' && provider.isLocal) {
       return t('providers.list.statusLocalDown')
     }
@@ -312,7 +313,7 @@ function ProviderDetailBody({
 
   const maskedKey = (() => {
     if (!provider.key.set) {
-      return provider.isLocal
+      return provider.isLocal && !provider.key.held
         ? t('providers.detail.connection.keyNotNeeded')
         : t('providers.detail.connection.keyUnset')
     }
@@ -540,7 +541,12 @@ function ProviderDetailBody({
           </span>
         </div>
 
-        {errorKind && (
+        {provider.key.held && (
+          <div className="kmp-detail-alert">
+            <ProviderKeyHeldAlert onSetKey={() => setKeyDialogOpen(true)} />
+          </div>
+        )}
+        {errorKind && !provider.key.held && (
           <div className="kmp-detail-alert">
             <ProviderErrorAlert
               errorKind={errorKind}

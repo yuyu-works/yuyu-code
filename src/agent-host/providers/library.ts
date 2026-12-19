@@ -7,7 +7,7 @@ import { noteStamp, stamped } from '@shared/file-stamp'
 import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
 import { uniqueAtomicTempPath } from '../settings-file'
 import { corruptName } from '../storage'
-import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
+import type { HostSyncModelProviderItem, HostSyncSnapshot } from '@shared/config-sync-bridge'
 import {
   isSensitiveFieldName,
   keepUrlSecrets,
@@ -38,6 +38,7 @@ import {
   type ProviderKind,
   type ProviderModel,
   type ProviderPreset,
+  type ProviderPresetModel,
   type ProviderPresetManifest,
   type ProviderPresetsState,
   type ProviderProtocol,
@@ -51,13 +52,25 @@ import {
   type ProviderTestResult,
   type ProviderUpdatePatch,
 } from '@shared/providers'
+import { keyOriginsOf } from '@shared/yuyu/key-origins'
 import { orderProviderModels } from '@shared/yuyu/model-order'
+import { hasSameDetails, modelsHere } from '@shared/yuyu/provider-choices'
 import { HostError } from '../errors'
 import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import type { ProviderLibraryService } from './index'
-import { ownBalanceSpec, presetListsEndpoints } from './key-hosts'
 import {
+  holdCredentials,
+  mayGoTo,
+  ownBalanceSpec,
+  parseHeldCredentials,
+  presetListsEndpoints,
+  presetOriginsOf,
+  textsOf,
+  type HeldCredentials,
+} from './key-hosts'
+import {
+  detailsBesidePreset,
   PROVIDERS_MANIFEST_KEYS,
   PROVIDERS_MANIFEST_URL,
   endpointsMatchRoute,
@@ -102,6 +115,10 @@ interface StoredProvider {
   endpoints: ProviderEndpoints
   authKind: ProviderAuthKind
   headers: Record<string, string>
+  /** yuyu: The key and headers here that were given for other addresses than these. */
+  held?: HeldCredentials
+  /** yuyu: Where newer presets on other computers have the vendor. */
+  vendorOrigins?: string[]
   currency: string | null
   balanceSpec: ProviderBalanceSpec | null
   balance: ProviderBalance | null
@@ -285,6 +302,11 @@ function deserializeBalanceSpec(raw: unknown): ProviderBalanceSpec | null {
   return spec
 }
 
+/** yuyu: What stays held once a key is given for the addresses the provider has. */
+function keyGiven({ held }: StoredProvider): HeldCredentials | undefined {
+  return held?.headers && { headers: held.headers }
+}
+
 function cloneProvider(provider: StoredProvider): StoredProvider {
   return structuredClone(provider)
 }
@@ -307,8 +329,11 @@ export function mergeUpstreamModels(
     isLocalPreset?: boolean
     presetId: string | null
     complete?: boolean
+    /** What the preset gives, for a provider that follows it. */
+    presetModels?: readonly ProviderPresetModel[]
   },
 ): { changed: boolean; models: ProviderModel[] } {
+  const presetById = new Map(options.presetModels?.map((model) => [model.id, model]))
   const complete = options.complete !== false
   if (upstream.length === 0) {
     if (!complete || !options.isLocal || currentModels.length === 0) {
@@ -365,12 +390,7 @@ export function mergeUpstreamModels(
     const base: ProviderModel = { ...model }
     if (base.missingUpstream !== undefined) delete base.missingUpstream
     if (!model.userModified) {
-      if (match.name !== undefined) base.name = match.name
-      if (match.contextWindow !== null) base.contextWindow = match.contextWindow
-      if (match.maxOutputTokens !== undefined) base.maxOutputTokens = match.maxOutputTokens
-      if (match.reasoning !== undefined) base.reasoning = match.reasoning
-      if (match.reasoningLevels !== undefined) base.reasoningLevels = [...match.reasoningLevels]
-      if (match.protocols !== undefined) base.protocols = [...match.protocols]
+      Object.assign(base, detailsBesidePreset(match, presetById.get(model.id)))
     }
     nextModels.push(base)
   }
@@ -632,6 +652,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           ...(raw.status.codexCatalog === true ? { codexCatalog: true } : {}),
         }
       : defaultStatus()
+    const held = parseHeldCredentials(raw.held)
 
     return {
       id: raw.id,
@@ -651,6 +672,8 @@ export class ProviderLibrary implements ProviderLibraryService {
       endpoints,
       authKind,
       headers,
+      ...(held ? { held } : {}),
+      ...(raw.vendorOrigins ? { vendorOrigins: textsOf(raw.vendorOrigins) } : {}),
       currency: typeof raw.currency === 'string' ? raw.currency : null,
       balanceSpec: !local ? deserializeBalanceSpec(raw.balanceSpec) : null,
       balance: !local && isRecord(raw.balance) ? (raw.balance as unknown as ProviderBalance) : null,
@@ -727,7 +750,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   private toPublicView(stored: StoredProvider): ModelProvider {
     const isLocal = isLocalEndpoints(stored.endpoints)
-    const secret = this.secretKeys.get(stored.id) ?? null
+    const secret = this.usableKey(stored)
     return {
       id: stored.id,
       name: stored.name,
@@ -744,6 +767,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         set: secret !== null,
         last4: maskKeyLast4(secret),
         ...(secret !== null && this.keysPlainText ? { plainText: true } : {}),
+        ...(secret === null && this.secretKeys.has(stored.id) ? { held: true } : {}),
       },
       currency: stored.currency,
       balanceSpec: isLocal ? null : cloneBalanceSpec(stored.balanceSpec),
@@ -757,9 +781,15 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   /** The providers for sync; throws while the file on disk was not read. */
-  async listForSync(): Promise<ModelProvider[]> {
+  async listForSync(): Promise<HostSyncSnapshot['modelProviders']> {
     if (this.fileProblem) throw new Error(`providers.json: ${this.fileProblem}`)
-    return this.list()
+    return this.list().map((provider) => {
+      const preset = provider.presetId ? this.findPreset(provider.presetId) : null
+      if (!preset) return provider
+      const others = this.entries.get(provider.id)?.vendorOrigins ?? []
+      const presetOrigins = [...new Set([...presetOriginsOf(preset), ...others])]
+      return { ...provider, presetOrigins }
+    })
   }
 
   list(): ModelProvider[] {
@@ -772,7 +802,16 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   getSecretKey(providerId: string): string | null {
-    return this.secretKeys.get(providerId) ?? null
+    const entry = this.entries.get(providerId)
+    return entry ? this.usableKey(entry) : (this.secretKeys.get(providerId) ?? null)
+  }
+
+  /** yuyu: The stored key, unless it was given for other addresses than the provider has. */
+  private usableKey(provider: StoredProvider): string | null {
+    const { id, endpoints, presetId, held, vendorOrigins } = provider
+    const preset = presetId ? this.findPreset(presetId) : null
+    if (held?.keyOrigins && !mayGoTo(held.keyOrigins, endpoints, preset, vendorOrigins)) return null
+    return this.secretKeys.get(id) ?? null
   }
 
   getModelPrice(providerId: string, modelId: string): ModelPrice | null {
@@ -1012,6 +1051,8 @@ export class ProviderLibrary implements ProviderLibraryService {
       // 仅当未提供密钥且未显式指定 authKind 时才默认 none，避免强清本地反代令牌。
       authKind: input.authKind ?? preset?.authKind ?? (isLocal && !apiKey ? 'none' : 'bearer'),
       headers: { ...(preset?.headers ?? {}), ...(input.headers ?? {}) },
+      // A key of a provider that was here before is not for the addresses of this one.
+      ...(!apiKey && this.secretKeys.has(id) ? { held: { keyOrigins: [] } } : {}),
       currency: input.currency !== undefined ? input.currency : (preset?.currency ?? null),
       balanceSpec: isLocal
         ? null
@@ -1091,7 +1132,18 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
 
     const nextAuthKind = patch.authKind ?? current.authKind
-    const nextHeaders = patch.headers !== undefined ? { ...patch.headers } : current.headers
+    // yuyu: whoever changes the addresses of a key in use gives it for the new ones, and headers
+    // held for these addresses come back.
+    const held: HeldCredentials = { ...current.held }
+    if (patch.endpoints && this.usableKey(current) !== null) delete held.keyOrigins
+    const back =
+      patch.endpoints &&
+      held.headers &&
+      mayGoTo(held.headers.origins, nextEndpoints, preset, current.vendorOrigins)
+        ? held.headers.values
+        : undefined
+    if (back) delete held.headers
+    const nextHeaders = { ...back, ...(patch.headers ?? current.headers) }
     const endpointsChanged = !sameEndpoints(current.endpoints, nextEndpoints)
     const authKindChanged = nextAuthKind !== current.authKind
     const headersChanged = !sameHeaders(current.headers, nextHeaders)
@@ -1124,6 +1176,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       status: nextStatus,
       authKind: nextAuthKind,
       headers: { ...nextHeaders },
+      held: Object.keys(held).length > 0 ? held : undefined,
       ...(patch.currency !== undefined ? { currency: patch.currency } : {}),
       ...(patch.budget !== undefined ? { budget: patch.budget ? { ...patch.budget } : null } : {}),
       ...(patch.models !== undefined ? { models: structuredClone([...patch.models]) } : {}),
@@ -1169,6 +1222,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (latest.authKind === 'none') {
       latest.authKind = 'bearer'
     }
+    latest.held = keyGiven(latest)
 
     latest.balance = null
     latest.updatedAt = this.now()
@@ -1190,6 +1244,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const latest = this.entries.get(providerId)
     if (!latest) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+    latest.held = keyGiven(latest)
     latest.balance = null
     latest.updatedAt = this.now()
     this.invalidateConnectionCache(providerId)
@@ -1257,11 +1312,32 @@ export class ProviderLibrary implements ProviderLibraryService {
       if (typeof v !== 'string' || isSensitiveHeader(k, v)) continue
       remoteSafeHeaders[k] = v
     }
-    // Headers that hold keys never upload, so the ones here stay.
+    const presetId =
+      typeof item.presetId === 'string' && PROVIDER_ID_RE.test(item.presetId) ? item.presetId : null
+    const preset = presetId ? this.findPreset(presetId) : null
+    // Headers that hold keys never upload, so the ones here stay, though like the key only for
+    // the addresses they were given for.
     const ownHeaders = Object.entries(own?.headers ?? {}).filter(([k, v]) =>
       isSensitiveHeader(k, v),
     )
-    const headers = { ...remoteSafeHeaders, ...Object.fromEntries(ownHeaders) }
+    const known = current?.presetId === presetId ? (current.vendorOrigins ?? []) : []
+    const vendorOrigins = [...new Set([...known, ...(item.presetOrigins ?? [])])]
+    const { headers: keptHeaders, held } = holdCredentials(
+      {
+        // Nothing here says where a key that outlived its provider may go.
+        endpoints: current?.endpoints ?? {},
+        headers: item.original ? {} : Object.fromEntries(ownHeaders),
+        held: current?.held,
+      },
+      endpoints,
+      preset,
+      vendorOrigins,
+    )
+    const headers = {
+      ...remoteSafeHeaders,
+      ...keptHeaders,
+      ...(item.original ? Object.fromEntries(ownHeaders) : {}),
+    }
 
     const isLocal = isLocalEndpoints(endpoints)
     const authKind: ProviderAuthKind = isProviderAuthKind(item.authKind)
@@ -1269,10 +1345,9 @@ export class ProviderLibrary implements ProviderLibraryService {
       : isLocal
         ? 'none'
         : 'bearer'
-    const presetId =
-      typeof item.presetId === 'string' && PROVIDER_ID_RE.test(item.presetId) ? item.presetId : null
     const icon =
       typeof item.icon === 'string' && PROVIDER_ID_RE.test(item.icon) ? item.icon : 'custom'
+    const editedHere = current?.models.filter((model) => model.userModified) ?? []
     const models: ProviderModel[] = Array.isArray(item.models)
       ? item.models
           .filter((m) => m && typeof m.id === 'string' && m.id.trim().length > 0)
@@ -1287,15 +1362,29 @@ export class ProviderLibrary implements ProviderLibraryService {
             price: m.price ? structuredClone(m.price) : null,
             enabled: Boolean(m.enabled),
             ...(m.recommended !== undefined ? { recommended: Boolean(m.recommended) } : {}),
+            // yuyu: versions before 0.2.2 do not say what their user edited.
+            ...((
+              item.editedModels
+                ? item.editedModels.includes(m.id)
+                : editedHere.some((own) => own.id === m.id && hasSameDetails(own, m))
+            )
+              ? { userModified: true }
+              : {}),
             source:
               m.source === 'preset' || m.source === 'synced' || m.source === 'custom'
                 ? m.source
                 : 'custom',
           }))
       : []
+    // yuyu: what this computer found by itself never uploads, so the item says nothing about it.
+    if (!item.original) {
+      const listed = new Set(models.map(({ id }) => id))
+      const { found } = modelsHere(current?.models ?? [])
+      const own = current?.models.filter(({ id }) => found.has(id) && !listed.has(id)) ?? []
+      models.push(...structuredClone(own.slice(0, PROVIDER_MAX_MODELS - models.length)))
+    }
 
     const now = this.now()
-    const preset = presetId ? this.findPreset(presetId) : null
     // yuyu: the cloud does not say whose addresses these are, so new ones are compared. The same
     // ones keep what is known here, such as that the user removed one of the preset's.
     const origin =
@@ -1334,10 +1423,21 @@ export class ProviderLibrary implements ProviderLibraryService {
         endpoints,
         authKind,
         headers,
+        held,
+        vendorOrigins,
         currency: typeof item.currency === 'string' ? item.currency : null,
         budget: item.budget ? { ...item.budget } : null,
         models,
-        balanceSpec: isLocal ? null : ownBalanceSpec(current.balanceSpec, endpoints, preset),
+        balanceSpec: isLocal
+          ? null
+          : ownBalanceSpec(
+              // yuyu: an address typed for the balance is for the relay that was here.
+              mayGoTo(keyOriginsOf(current.endpoints), endpoints, preset, vendorOrigins)
+                ? current.balanceSpec
+                : preset?.balance,
+              endpoints,
+              preset,
+            ),
         balance: isLocal || connectionConfigChanged ? null : current.balance,
         updatedAt: now,
       }
@@ -1380,6 +1480,8 @@ export class ProviderLibrary implements ProviderLibraryService {
       endpoints,
       authKind,
       headers,
+      held,
+      vendorOrigins,
       currency: typeof item.currency === 'string' ? item.currency : (preset?.currency ?? null),
       balanceSpec: isLocal
         ? null
@@ -1398,6 +1500,16 @@ export class ProviderLibrary implements ProviderLibraryService {
     return { status: 'created' }
   }
 
+  /** yuyu: Sync stored a key that was given for the addresses the provider has here now. */
+  async syncKeyGiven(providerId: string): Promise<void> {
+    const entry = this.entries.get(providerId)
+    if (!entry?.held?.keyOrigins) return
+    this.entries.set(providerId, { ...entry, held: keyGiven(entry) })
+    this.invalidateConnectionCache(providerId)
+    await this.persist()
+    this.notify()
+  }
+
   /** 移除远端同步删除的模型服务商结构，并按安全规范清理对应孤儿密钥与广播刷新。 */
   async syncRemoveStructure(providerId: string): Promise<boolean> {
     if (!this.entries.has(providerId)) return false
@@ -1412,7 +1524,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
     const startGeneration = existing ? this.getConfigGeneration(existing.id) : null
     const startBalanceSpec = existing ? cloneBalanceSpec(existing.balanceSpec) : null
-    const storedApiKey = existing ? (this.secretKeys.get(existing.id) ?? null) : null
+    const storedApiKey = existing ? this.usableKey(existing) : null
     const endpoints = input.endpoints
       ? { ...input.endpoints }
       : existing
@@ -1597,6 +1709,7 @@ export class ProviderLibrary implements ProviderLibraryService {
             isLocalPreset: preset?.category === 'local',
             presetId: current.presetId,
             complete: result.modelsComplete !== false,
+            ...(current.followPresetUpdates && preset ? { presetModels: preset.models } : {}),
           })
           if (merged.changed) {
             current.models = merged.models
@@ -1621,7 +1734,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const generation = this.getConfigGeneration(providerId)
     const balanceSpecSnapshot = cloneBalanceSpec(current.balanceSpec)
-    const apiKey = this.secretKeys.get(providerId) ?? null
+    const apiKey = this.getSecretKey(providerId)
     const now = this.now()
     let balance: ProviderBalance | null
     let detectedSpec: ProviderBalanceSpec | null = null
@@ -1665,7 +1778,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const current = this.entries.get(providerId)
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
     const generation = this.getConfigGeneration(providerId)
-    const apiKey = this.secretKeys.get(providerId) ?? null
+    const apiKey = this.getSecretKey(providerId)
     const probe = await fetchProviderModels({
       endpoints: { ...current.endpoints },
       authKind: current.authKind,
@@ -1763,7 +1876,8 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     for (const model of input.add ?? []) {
       if (!existingIds.has(model.id)) {
-        nextModels.push(structuredClone(model))
+        // yuyu: the user picked it, unlike the ones that a listing adds.
+        nextModels.push({ ...structuredClone(model), isNew: undefined })
         existingIds.add(model.id)
       }
     }
@@ -1861,7 +1975,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (!snapshot || this.getConfigGeneration(providerId) !== generation) return false
     const endpointsSnapshot = { ...snapshot.endpoints }
     const isLocal = isLocalEndpoints(endpointsSnapshot)
-    const apiKey = this.secretKeys.get(providerId) ?? null
+    const apiKey = this.getSecretKey(providerId)
     const authKind = snapshot.authKind
     const headers = { ...snapshot.headers }
 
@@ -1890,6 +2004,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         isLocalPreset: preset?.category === 'local',
         presetId: current.presetId,
         complete: probe.modelsComplete !== false,
+        ...(current.followPresetUpdates && preset ? { presetModels: preset.models } : {}),
       })
       const statusChanged =
         current.status.state !== 'connected' ||

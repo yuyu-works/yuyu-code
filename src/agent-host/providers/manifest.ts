@@ -14,6 +14,7 @@ import {
   type ModelProvider,
   type ProviderBalanceSpec,
   type ProviderCatalogGroup,
+  type ProviderDiscoveredModel,
   type ProviderEndpoints,
   type ProviderModel,
   type ProviderPreset,
@@ -594,6 +595,29 @@ export function inferPresetRoute(
   return null
 }
 
+const MODEL_DETAILS = [
+  'name',
+  'contextWindow',
+  'maxOutputTokens',
+  'reasoning',
+  'reasoningLevels',
+  'protocols',
+] as const
+
+/**
+ * yuyu: what `from` tells about a model that the preset its provider follows leaves open. Starts
+ * and listings both go by it: if either took more, they would change the model back and forth.
+ */
+export function detailsBesidePreset(
+  from: ProviderDiscoveredModel | ProviderModel,
+  preset: ProviderPresetModel | undefined,
+): Partial<Pick<ProviderModel, (typeof MODEL_DETAILS)[number]>> {
+  const open = MODEL_DETAILS.filter(
+    (key) => (preset?.[key] ?? null) === null && (from[key] ?? null) !== null,
+  )
+  return structuredClone(Object.fromEntries(open.map((key) => [key, from[key]])))
+}
+
 /**
  * Merges updated preset definitions into a provider that opted into `followPresetUpdates`.
  * Preserves user-selected preset routes, custom endpoint overrides, user-modified models, and toggles.
@@ -654,11 +678,7 @@ export function mergePresetIntoProvider(
     } else {
       merged.push({
         ...presetModel,
-        // What the provider's own listing told and the preset leaves open.
-        ...(current.reasoningLevels && !presetModel.reasoningLevels
-          ? { reasoningLevels: current.reasoningLevels }
-          : {}),
-        contextWindow: presetModel.contextWindow ?? current.contextWindow,
+        ...detailsBesidePreset(current, presetModel),
         enabled: current.enabled,
         source: current.source,
         ...(current.missingUpstream !== undefined

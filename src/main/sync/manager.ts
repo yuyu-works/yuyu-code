@@ -31,6 +31,14 @@ import {
   type SyncStatusSummary,
   type SyncStorageBackend,
 } from '@shared/config-sync'
+import type { ProviderEndpoints } from '@shared/providers'
+import { isGivenFor, keyOriginsOf } from '@shared/yuyu/key-origins'
+import {
+  isSameProviderChoice,
+  modelsHere,
+  providerChoiceOf,
+  type ModelsHere,
+} from '@shared/yuyu/provider-choices'
 import { readJsonFile } from '../json-file'
 import {
   isUntouchedItem,
@@ -90,6 +98,13 @@ import {
   PORTABLE_SETTINGS_SECTIONS,
 } from './provider'
 import {
+  besideItem,
+  hasSameHosts,
+  providerPairOf,
+  type BesideItem,
+  type ProviderPair,
+} from './provider-pairs'
+import {
   contentOf,
   hasPlaces,
   placeNameOf,
@@ -106,6 +121,9 @@ const STATE_FILE_MODE = 0o600
 const DEFAULT_MAX_ROUNDS = 3
 
 type CollectionDomain = Exclude<ConfigSyncDomain, 'settings'>
+
+/** yuyu: A key given for other addresses than its provider has here. */
+const OTHER_ADDRESSES = 'other_addresses'
 
 /** Deferrals that only another change can end, so they are not tried again every round. */
 const PERMANENT_DEFERRALS: ReadonlySet<string> = new Set([
@@ -208,6 +226,10 @@ interface SyncedCollectionItemPayload {
   updatedAt: number
   deviceId: string
   baseChecksum: string | null
+  /** yuyu: Of a provider or its key, see `BesideItem`. */
+  keyOrigins?: string[]
+  editedModels?: string[]
+  presetOrigins?: string[]
 }
 
 interface StagedExecutableEntry {
@@ -228,7 +250,7 @@ interface PersistedSettingsGroupState {
   fields: ScalarFieldMap
 }
 
-interface PersistedItemState {
+interface PersistedItemState extends BesideItem {
   etag: string | null
   revision: number
   /** 远端实际存储使用的传输层键名（兼容 `_e1_`/`_h1_` 编码键、安全短键与历史插件后端未编码键）。 */
@@ -265,6 +287,8 @@ interface PersistedConflictCopy extends SyncConflictCopy {
    * `secrets` conflict at rest so `state.json` never persists plaintext secret payloads.
    */
   encryptedValues?: string
+  /** yuyu: What stands beside the cloud's version. */
+  beside?: BesideItem
 }
 
 interface PersistedSyncState {
@@ -341,11 +365,21 @@ interface LocalRead {
   /** Client preferences as last synced, which stand in for those unset or held here. */
   knownPrefs: Readonly<Record<string, unknown>>
   originals: LocalOriginals
+  /** yuyu: What this computer's providers do not export, by their item. */
+  providers: ReadonlyMap<string, LocalProvider>
   gaps: SyncGaps
   ranges: SyncRanges
   gapScopes: SyncUnavailableScope[]
   unwrittenScopes: readonly SyncUnavailableScope[]
   owner: LocalBotOwnerScope
+}
+
+interface LocalProvider {
+  endpoints: ProviderEndpoints
+  models: ModelsHere
+  /** Whether the key here was given for other addresses, which keeps it from use and upload. */
+  isKeyHeld: boolean
+  presetOrigins: string[] | undefined
 }
 
 interface IncomingChanges {
@@ -469,6 +503,13 @@ function isAheadOf(state: PersistedSyncState, cursor: number): boolean {
     Object.values(state.items).some((item) => item.revision > cursor)
   )
 }
+
+/** For a version of an item that says nothing beside it, unlike the one it takes the place of. */
+const NOTHING_BESIDE = {
+  keyOrigins: undefined,
+  editedModels: undefined,
+  presetOrigins: undefined,
+} satisfies Partial<PersistedItemState>
 
 function clearPendingApply(entry: PersistedItemState): void {
   delete entry.pendingApply
@@ -860,6 +901,7 @@ export class ConfigSyncManager {
   private publicConflictCopy(conflict: PersistedConflictCopy): SyncConflictCopy {
     const copy = structuredClone(conflict)
     delete copy.encryptedValues
+    delete copy.beside
     return copy
   }
 
@@ -1394,10 +1436,15 @@ export class ConfigSyncManager {
     return this.state.conflicts.filter((c) => !c.resolved).map((c) => this.publicConflictCopy(c))
   }
 
+  /** What this computer last knew of an item, without reading it again. */
+  knownItem({ domain, itemId }: { domain: ConfigSyncDomain; itemId: string }): unknown {
+    return this.state.items[itemKey(domain, itemId)]?.record.value ?? undefined
+  }
+
   /** 解决一条并发冲突（选择保留本地、采纳远端或写入自定义合并值），并自动刷新本地状态。 */
   async resolveConflict(
     conflictId: string,
-    choice: 'local' | 'remote' | 'custom',
+    asked: 'local' | 'remote' | 'custom',
     customValue?: unknown,
   ): Promise<SyncConflictCopy> {
     return this.runSerialized(async () => {
@@ -1405,154 +1452,233 @@ export class ConfigSyncManager {
       await this.ensureLoaded()
       const conflict = this.state.conflicts.find((c) => c.id === conflictId)
       if (!conflict) throw new Error(`Sync conflict not found: ${conflictId}`)
-      if (conflict.domain === 'secrets' && !conflict.resolved && conflict.encryptedValues) {
+      if (conflict.resolved) throw new Error('This conflict is settled already')
+      // yuyu: a provider's addresses and its key are settled together, from the same computer.
+      const pair = asked === 'custom' ? null : providerPairOf(conflict.domain, conflict.itemId)
+      const halves = pair
+        ? [pair.provider, pair.key].flatMap(
+            ({ domain, itemId }) => this.latestUnresolvedConflict(domain, itemId) ?? [],
+          )
+        : []
+      const conflicts = halves.length > 0 ? halves : [conflict]
+      if (conflicts.some((c) => c.domain === 'secrets' && !c.resolved && c.encryptedValues)) {
         const loaded = await this.options.keyStore.loadKey(this.options.accountId).catch(() => null)
         if (loaded) this.hydrateEncryptedSecretState(loaded.masterKey)
       }
 
       // The conflict shows what was here when it was found; what is here now may be newer.
       const local = conflict.domain === 'settings' ? null : await this.readLocal(this.state)
-      const current =
-        local && conflict.domain !== 'settings'
-          ? exportedItem(local.exported, conflict.domain, conflict.itemId)
-          : undefined
-      if (
-        local &&
-        conflict.domain !== 'settings' &&
-        choice !== 'local' &&
-        local.gaps.has(conflict.domain, conflict.itemId)
-      ) {
+      for (const { domain, itemId, encryptedValues } of conflicts) {
+        if (
+          local &&
+          domain !== 'settings' &&
+          (asked !== 'local' || pair) &&
+          local.gaps.has(domain, itemId)
+        ) {
+          throw new Error('This item cannot be read on this computer right now')
+        }
+        if (encryptedValues) throw new Error('The versions of this secret cannot be read right now')
+      }
+      if (pair && local?.gaps.has(pair.provider.domain, pair.provider.itemId)) {
         throw new Error('This item cannot be read on this computer right now')
       }
-      const chosenValue =
-        choice === 'local'
-          ? (current ?? conflict.localValue)
-          : choice === 'remote'
-            ? conflict.remoteValue
-            : customValue
-      if (
-        local &&
-        choice !== 'local' &&
-        conflict.domain !== 'secrets' &&
-        current !== undefined &&
-        checksumOf(current) !== conflict.localChecksum
-      ) {
-        await this.backupStore.createBackup({
-          reason: 'pre-conflict-apply',
-          domains: [conflict.domain],
-          optionalDomains: { ...this.optionalDomains },
-          itemCount: 1,
-          hasDeletions: chosenValue === null || chosenValue === undefined,
-          state: this.backupStateOf(local.exported, local.originals),
-          now: this.now(),
-        })
-      }
-
+      const sides = conflicts.map((c) => {
+        const current =
+          local && c.domain !== 'settings'
+            ? exportedItem(local.exported, c.domain, c.itemId)
+            : undefined
+        const isRemovedHere = current === undefined && c.localChecksum === 'deleted'
+        // A key that is missing or not in use here is none to choose, nor a deletion to pass on.
+        const isUnused =
+          pair !== null &&
+          c.domain === 'secrets' &&
+          !isRemovedHere &&
+          (current === undefined || (local?.providers.get(pair.provider.itemId)?.isKeyHeld ?? true))
+        const isLeftAlone =
+          pair !== null &&
+          asked === 'local' &&
+          (!this.isItemEnabled(c.domain, c.itemId) || (isUnused && c.remoteValue === null))
+        const choice = asked === 'local' && isUnused ? 'remote' : asked
+        // Saved without its values while the keychain was locked, which is not a deletion.
+        const isLost = (value: unknown, checksum: string): boolean =>
+          c.domain === 'secrets' && value === null && checksum !== 'deleted'
+        if (
+          !isLeftAlone &&
+          (choice === 'local'
+            ? current === undefined && isLost(c.localValue, c.localChecksum)
+            : choice === 'remote' && isLost(c.remoteValue, c.remoteChecksum))
+        ) {
+          throw new Error('The versions of this secret cannot be read right now')
+        }
+        return { conflict: c, current, choice, isLeftAlone }
+      })
       const batch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
-      if (conflict.domain !== 'settings') {
-        const key = itemKey(conflict.domain, conflict.itemId)
-        const now = this.now()
-        const nextLamport = this.state.lamport + 1
-        const stillConflicted = this.state.conflicts.some(
-          (c) =>
-            c.id !== conflict.id &&
-            !c.resolved &&
-            c.domain === conflict.domain &&
-            c.itemId === conflict.itemId,
-        )
-        let nextItemState: PersistedItemState
-        if (chosenValue === null || chosenValue === undefined) {
-          const prev = this.state.items[key]
-          const remoteOwnedSingleHost =
-            choice === 'local' &&
-            conflict.domain === 'optional' &&
-            isRemoteOwnedSingleHostBot(conflict.remoteValue, this.localBotOwner())
-          if (remoteOwnedSingleHost && conflict.remoteValue) {
-            // Never upload a cloud DELETE from a non-Home Host for another host's single-host Bot.
-            const remoteChecksum = computeSyncChecksum(conflict.remoteValue)
+      const settled = new Map<string, PersistedItemState | undefined>()
+      let lamport = this.state.lamport
+      for (const { conflict, current, choice, isLeftAlone } of sides) {
+        const isKeyOfProvider = pair !== null && conflict.domain === 'secrets'
+        if (isLeftAlone) {
+          // It stays as it is here, and is compared again once it syncs again.
+          settled.set(itemKey(conflict.domain, conflict.itemId), undefined)
+          continue
+        }
+        const chosenValue =
+          choice === 'local'
+            ? (current ?? conflict.localValue)
+            : choice === 'remote'
+              ? conflict.remoteValue
+              : customValue
+        if (
+          local &&
+          choice !== 'local' &&
+          conflict.domain !== 'secrets' &&
+          current !== undefined &&
+          checksumOf(current) !== conflict.localChecksum
+        ) {
+          await this.backupStore.createBackup({
+            reason: 'pre-conflict-apply',
+            domains: [conflict.domain],
+            optionalDomains: { ...this.optionalDomains },
+            itemCount: 1,
+            hasDeletions: chosenValue === null || chosenValue === undefined,
+            state: this.backupStateOf(local.exported, local.originals),
+            now: this.now(),
+          })
+        }
+
+        if (conflict.domain !== 'settings') {
+          const key = itemKey(conflict.domain, conflict.itemId)
+          const now = this.now()
+          lamport += 1
+          const stillConflicted = this.state.conflicts.some(
+            (c) =>
+              c.id !== conflict.id &&
+              !c.resolved &&
+              c.domain === conflict.domain &&
+              c.itemId === conflict.itemId,
+          )
+          let nextItemState: PersistedItemState
+          if (chosenValue === null || chosenValue === undefined) {
+            const prev = this.state.items[key]
+            const remoteOwnedSingleHost =
+              choice === 'local' &&
+              conflict.domain === 'optional' &&
+              isRemoteOwnedSingleHostBot(conflict.remoteValue, this.localBotOwner())
+            if (remoteOwnedSingleHost && conflict.remoteValue) {
+              // Never upload a cloud DELETE from a non-Home Host for another host's single-host Bot.
+              const remoteChecksum = computeSyncChecksum(conflict.remoteValue)
+              nextItemState = {
+                etag: prev?.etag ?? null,
+                revision: prev?.revision ?? 0,
+                ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
+                ...(stillConflicted ? { conflictHold: true } : {}),
+                pendingApply: 'deferred',
+                pendingApplyReason: 'single_host_remote_owner',
+                record: createActiveRecord({
+                  domain: conflict.domain,
+                  itemId: conflict.itemId,
+                  value: conflict.remoteValue,
+                  lamport,
+                  updatedAt: conflict.remoteUpdatedAt,
+                  deviceId: conflict.remoteDeviceId || 'remote',
+                  baseChecksum: remoteChecksum,
+                }),
+              }
+            } else {
+              const needsUpload = choice !== 'remote' && Boolean(prev?.etag)
+              const remoteBaseChecksum =
+                conflict.remoteChecksum && conflict.remoteChecksum !== 'deleted'
+                  ? conflict.remoteChecksum
+                  : (prev?.record.checksum ?? null)
+              batch.deletes.push({ domain: conflict.domain, itemId: conflict.itemId })
+              nextItemState = {
+                etag: prev?.etag ?? null,
+                revision: prev?.revision ?? 0,
+                ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
+                ...(stillConflicted ? { conflictHold: true } : {}),
+                ...(needsUpload ? { pendingUpload: true } : {}),
+                record: createTombstoneRecord({
+                  domain: conflict.domain,
+                  itemId: conflict.itemId,
+                  lamport,
+                  deletedAt: now,
+                  deviceId: this.options.deviceId,
+                  baseChecksum: choice === 'remote' ? null : remoteBaseChecksum,
+                }),
+              }
+            }
+          } else {
+            const prev = this.state.items[key]
+            const chosenChecksum = computeSyncChecksum(chosenValue)
+            // The key here may be the chosen one, and then is given for the chosen addresses.
+            if (
+              checksumOf(current) !== chosenChecksum ||
+              (isKeyOfProvider && choice === 'remote')
+            ) {
+              batch.upserts.push({
+                domain: conflict.domain,
+                itemId: conflict.itemId,
+                value: structuredClone(chosenValue),
+              })
+            }
+            const theirs = conflicts.find(({ domain }) => domain === 'optional')?.remoteValue
             nextItemState = {
+              // Versions before 0.2.2 do not say where a key may go, but their addresses do.
+              ...(isKeyOfProvider && choice === 'remote' && theirs
+                ? { keyOrigins: keyOriginsOf((theirs as { endpoints?: unknown }).endpoints) }
+                : {}),
+              ...(choice === 'remote' ? conflict.beside : {}),
+              ...(isKeyOfProvider && choice === 'local'
+                ? {
+                    keyOrigins: keyOriginsOf(local!.providers.get(pair.provider.itemId)?.endpoints),
+                  }
+                : {}),
               etag: prev?.etag ?? null,
               revision: prev?.revision ?? 0,
               ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
               ...(stillConflicted ? { conflictHold: true } : {}),
-              pendingApply: 'deferred',
-              pendingApplyReason: 'single_host_remote_owner',
+              ...(choice !== 'remote' ? { pendingUpload: true } : {}),
               record: createActiveRecord({
                 domain: conflict.domain,
                 itemId: conflict.itemId,
-                value: conflict.remoteValue,
-                lamport: nextLamport,
-                updatedAt: conflict.remoteUpdatedAt,
-                deviceId: conflict.remoteDeviceId || 'remote',
-                baseChecksum: remoteChecksum,
-              }),
-            }
-          } else {
-            const needsUpload = choice !== 'remote' && Boolean(prev?.etag)
-            const remoteBaseChecksum =
-              conflict.remoteChecksum && conflict.remoteChecksum !== 'deleted'
-                ? conflict.remoteChecksum
-                : (prev?.record.checksum ?? null)
-            batch.deletes.push({ domain: conflict.domain, itemId: conflict.itemId })
-            nextItemState = {
-              etag: prev?.etag ?? null,
-              revision: prev?.revision ?? 0,
-              ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
-              ...(stillConflicted ? { conflictHold: true } : {}),
-              ...(needsUpload ? { pendingUpload: true } : {}),
-              record: createTombstoneRecord({
-                domain: conflict.domain,
-                itemId: conflict.itemId,
-                lamport: nextLamport,
-                deletedAt: now,
+                value: chosenValue,
+                lamport,
+                updatedAt: now,
                 deviceId: this.options.deviceId,
-                baseChecksum: choice === 'remote' ? null : remoteBaseChecksum,
+                baseChecksum:
+                  choice === 'remote' ? chosenChecksum : (prev?.record.baseChecksum ?? null),
               }),
             }
           }
-        } else {
-          const prev = this.state.items[key]
-          const chosenChecksum = computeSyncChecksum(chosenValue)
-          if (checksumOf(current) !== chosenChecksum) {
-            batch.upserts.push({
-              domain: conflict.domain,
-              itemId: conflict.itemId,
-              value: structuredClone(chosenValue),
-            })
-          }
-          nextItemState = {
-            etag: prev?.etag ?? null,
-            revision: prev?.revision ?? 0,
-            ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
-            ...(stillConflicted ? { conflictHold: true } : {}),
-            ...(choice !== 'remote' ? { pendingUpload: true } : {}),
-            record: createActiveRecord({
-              domain: conflict.domain,
-              itemId: conflict.itemId,
-              value: chosenValue,
-              lamport: nextLamport,
-              updatedAt: now,
-              deviceId: this.options.deviceId,
-              baseChecksum:
-                choice === 'remote' ? chosenChecksum : (prev?.record.baseChecksum ?? null),
-            }),
-          }
+          settled.set(key, nextItemState)
         }
-        const applyResult =
-          batch.upserts.length > 0 || batch.deletes.length > 0
-            ? await this.applyLocally(batch)
-            : undefined
-        this.state.lamport = nextLamport
-        this.state.items[key] = nextItemState
-        this.recordApplyOutcomes(batch.upserts, applyResult)
       }
+      const items = { ...this.state.items }
+      for (const [key, entry] of settled) {
+        if (entry) items[key] = entry
+        else delete items[key]
+      }
+      if (pair && local) this.matchKeys({ ...this.state, items }, local, batch)
+      const applyResult =
+        batch.upserts.length > 0 || batch.deletes.length > 0
+          ? await this.applyLocally({
+              ...batch,
+              upserts: batch.upserts.map((item) =>
+                this.withBeside(item, settled.get(itemKey(item.domain, item.itemId))),
+              ),
+            })
+          : undefined
+      this.state.lamport = lamport
+      this.state.items = items
+      this.recordApplyOutcomes(batch.upserts, applyResult)
 
-      conflict.resolved = true
-      const resolvedCopy = this.publicConflictCopy(conflict)
-      if (conflict.domain === 'secrets') {
-        conflict.localValue = null
-        conflict.remoteValue = null
-        delete conflict.encryptedValues
+      const resolvedCopy = this.publicConflictCopy({ ...conflict, resolved: true })
+      for (const settledConflict of conflicts) {
+        settledConflict.resolved = true
+        if (settledConflict.domain !== 'secrets') continue
+        settledConflict.localValue = null
+        settledConflict.remoteValue = null
+        delete settledConflict.encryptedValues
       }
       await this.saveState()
       return resolvedCopy
@@ -1982,6 +2108,19 @@ export class ConfigSyncManager {
       unset,
       knownPrefs,
       originals: localOriginals(raw),
+      providers: new Map(
+        (raw.optional?.modelProviders ?? []).map(
+          ({ id, endpoints, models, key, presetOrigins }) => [
+            `model-provider:${id}`,
+            {
+              endpoints,
+              models: modelsHere(models),
+              isKeyHeld: key?.held === true,
+              presetOrigins,
+            },
+          ],
+        ),
+      ),
       gaps,
       ranges: new SyncRanges(exported.readRanges),
       gapScopes,
@@ -2331,6 +2470,7 @@ export class ConfigSyncManager {
       revision: fetched.revision,
       remoteItemId: meta.itemId,
     }
+    const beside = besideItem(decrypted)
 
     if (existing?.conflictHold || this.hasUnresolvedConflict(domain, itemId, state)) {
       // Keep existing unresolved conflict intact while tracking latest remote revision and ETag.
@@ -2340,6 +2480,7 @@ export class ConfigSyncManager {
         unresolved.remoteChecksum = remoteRecord.checksum ?? ''
         unresolved.remoteUpdatedAt = remoteRecord.updatedAt
         unresolved.remoteDeviceId = remoteRecord.deviceId
+        unresolved.beside = beside
         delete unresolved.encryptedValues
       }
       state.items[key] = {
@@ -2352,13 +2493,18 @@ export class ConfigSyncManager {
 
     const localValue = exportedItem(local.exported, domain, itemId)
     const localChecksum = localValue === undefined ? null : computeSyncChecksum(localValue)
-    const side = this.localSideOf(round, domain, itemId, existing, localValue)
+    // A key that is not in use here gives way to one that is.
+    const isKeyHeld = this.isKeyHeld(local, domain, itemId)
+    const side = isKeyHeld ? null : this.localSideOf(round, domain, itemId, existing, localValue)
     if (side && !existing && isUntouchedItem(domain, itemId, value)) {
       side.baseChecksum = remoteRecord.checksum
     }
-    const merged = mergeCollectionItem(side, remoteRecord, { now })
+    let merged = mergeCollectionItem(side, remoteRecord, { now })
+    if (merged.conflict && this.isFilledInOnly(local, itemId, side?.value, value)) {
+      merged = mergeCollectionItem(null, remoteRecord, { now })
+    }
     if (merged.conflict) {
-      state.conflicts.push(merged.conflict)
+      state.conflicts.push(Object.assign(merged.conflict, { beside }))
       round.conflicts.push(merged.conflict)
       // For local-delete vs remote-modify conflicts, keep the local tombstone in state.items under
       // conflictHold rather than storing an unapplied active record that could trigger a silent DELETE.
@@ -2376,6 +2522,7 @@ export class ConfigSyncManager {
       const needsPush = merged.record.checksum !== remoteRecord.checksum
       state.items[key] = {
         ...remoteMeta,
+        ...(needsPush ? besideItem(existing ?? {}) : beside),
         ...(existing?.pendingApply && !needsPush
           ? {
               pendingApply: existing.pendingApply,
@@ -2423,6 +2570,7 @@ export class ConfigSyncManager {
 
     state.items[key] = {
       ...remoteMeta,
+      ...beside,
       gated: false,
       ...(contentChanged
         ? {
@@ -2431,7 +2579,7 @@ export class ConfigSyncManager {
               ? existing.pendingLocalChecksum
               : this.isElsewhere(state, local, domain, itemId, existing)
                 ? existing!.record.checksum
-                : localChecksum,
+                : this.choiceChecksum(local, itemId, localValue),
           }
         : {}),
       record: merged.record,
@@ -2587,6 +2735,16 @@ export class ConfigSyncManager {
       }
     }
 
+    // yuyu: the key that is gone never came here, and the one here is for other addresses.
+    const isOthersKey =
+      existing?.pendingApplyReason === OTHER_ADDRESSES ||
+      (this.isKeyHeld(local, domain, itemId) &&
+        existing?.record.checksum !== checksumOf(localValue))
+    if (isOthersKey) {
+      delete state.items[key]
+      return 'merged'
+    }
+
     const side = this.localSideOf(round, domain, itemId, existing, localValue)
     if (!side) {
       if (existing) {
@@ -2667,6 +2825,8 @@ export class ConfigSyncManager {
     const { batch } = incoming
     const retries = this.pendingRetries(round, first, batch)
     this.dropUnknownValues(state, first, batch, retries)
+    await this.holdProviderPairs(round, first, incoming, retries)
+    this.matchKeys(state, first, batch, retries)
     const changes = (): number =>
       Object.keys(batch.settings).length + batch.upserts.length + batch.deletes.length
     if (changes() + retries.length === 0) return first
@@ -2680,6 +2840,8 @@ export class ConfigSyncManager {
     batch.upserts = batch.upserts.filter(lands)
     batch.deletes = batch.deletes.filter(lands)
     const retried = retries.filter(lands)
+    await this.holdProviderPairs(round, before, incoming, retried)
+    this.matchKeys(state, before, batch, retried)
     const pulledChanges = changes()
     batch.upserts.push(...retried)
     if (changes() === 0) return before
@@ -2720,7 +2882,12 @@ export class ConfigSyncManager {
 
     // A retry alone often changes nothing, and a backup of nothing would push out a real one.
     if (pulledChanges > 0) await backUp(batch.upserts)
-    const result = await this.applyLocally(batch)
+    const result = await this.applyLocally({
+      ...batch,
+      upserts: batch.upserts.map((item) =>
+        this.withBeside(item, state.items[itemKey(item.domain, item.itemId)]),
+      ),
+    })
     const applied = this.recordApplyOutcomes(batch.upserts, result, state)
     if (pulledChanges === 0) {
       const landed = retried.filter((item) => applied.has(itemKey(item.domain, item.itemId)))
@@ -2977,19 +3144,16 @@ export class ConfigSyncManager {
     const entry = state.items[key]
     if (!entry) return false
     if (before.gaps.has(domain, itemId)) {
-      // Unreadable by now: as if this round had not seen the change.
-      this.holdCursor(round, entry.revision)
-      if (incoming.touched.has(key)) {
-        const previous = incoming.touched.get(key)
-        if (previous) state.items[key] = previous
-        else delete state.items[key]
-      }
+      // Unreadable by now.
+      this.postpone(round, incoming, key, entry)
       return false
     }
     const current = exportedItem(before.exported, domain, itemId)
     const was = checksumOf(exportedItem(first.exported, domain, itemId))
     const now = checksumOf(current)
     if (now === was) return true
+    const known = exportedItem(first.exported, domain, itemId)
+    if (this.isFilledInOnly(before, itemId, current, known)) return true
 
     const remote = entry.record
     if (now === remote.checksum) {
@@ -3025,6 +3189,235 @@ export class ConfigSyncManager {
     return false
   }
 
+  /** Leaves an incoming change for a later round, as if this one had not seen it. */
+  private postpone(
+    round: SyncRound,
+    incoming: IncomingChanges,
+    key: string,
+    entry: PersistedItemState,
+  ): void {
+    const { state } = round
+    this.holdCursor(round, entry.revision)
+    if (!incoming.touched.has(key)) return
+    const previous = incoming.touched.get(key)
+    if (previous) state.items[key] = previous
+    else delete state.items[key]
+  }
+
+  /**
+   * Keeps a provider's addresses and its key together. Once one of them is in conflict, or each was
+   * changed on another computer, the other one is held as well: neither is taken over or uploaded
+   * alone, and the user picks both from one computer. Takes what it holds out of the changes.
+   */
+  private async holdProviderPairs(
+    round: SyncRound,
+    local: LocalRead,
+    incoming: IncomingChanges,
+    retries: SyncUpsert[],
+  ): Promise<void> {
+    const { state } = round
+    const { batch } = incoming
+    const arriving = new Set(
+      [...batch.upserts, ...batch.deletes, ...retries].map((item) =>
+        itemKey(item.domain, item.itemId),
+      ),
+    )
+    const pairs = new Map<string, ProviderPair>()
+    const open = state.conflicts.filter(({ resolved }) => !resolved)
+    for (const { domain, itemId } of [...open, ...batch.upserts, ...batch.deletes, ...retries]) {
+      const pair = providerPairOf(domain, itemId)
+      if (pair) pairs.set(pair.id, pair)
+    }
+
+    const held = new Set<string>()
+    for (const { provider, key } of pairs.values()) {
+      if (!this.isItemEnabled('secrets', key.itemId)) continue
+      const address = this.changedSideOf(round, provider, arriving)
+      const secret = this.changedSideOf(round, key, arriving)
+      if (secret?.side === 'cloud' && local.gaps.has('optional', provider.itemId)) {
+        // The addresses it belongs to may be waiting too, so both are taken in a later round.
+        this.postpone(round, incoming, secret.id, secret.entry)
+        held.add(secret.id)
+        continue
+      }
+      if (!this.isItemEnabled('optional', provider.itemId)) continue
+      if (!address || !secret || address.side === secret.side) continue
+      const isInUse =
+        exportedItem(local.exported, 'secrets', key.itemId) !== undefined &&
+        !this.isKeyHeld(local, 'secrets', key.itemId)
+      // Without a key in use here there is none to choose: the other one waits for its addresses.
+      if (secret.side === 'cloud' && !isInUse) {
+        if (secret.entry.record.deleted || secret.entry.keyOrigins) continue
+      }
+      // Without a key on one side, none can go to the wrong host. A provider that may come back
+      // needs its key all the same.
+      if (address.side !== 'conflict' && secret.side !== 'conflict' && secret.entry.record.deleted)
+        continue
+      const here = exportedItem(local.exported, 'optional', provider.itemId)
+      if (here === undefined && address.side === 'cloud') continue
+      const changedHere = [address, secret].find(({ side }) => side === 'here')
+      const cloud = changedHere && (await this.fetchCloudItem(round, changedHere.entry))
+      if (changedHere && !cloud) continue
+      const theirs =
+        address.side === 'conflict'
+          ? this.latestUnresolvedConflict('optional', provider.itemId, state)?.remoteValue
+          : (address.side === 'here' ? cloud! : address.entry).record.value
+      if (hasSameHosts(here, theirs)) continue
+      if (secret.side === 'cloud' && !isInUse) {
+        // From a version before 0.2.2, which does not say so: it is for the addresses beside it.
+        secret.entry.keyOrigins = keyOriginsOf((theirs as { endpoints?: unknown })?.endpoints)
+        continue
+      }
+
+      for (const { side, id, entry } of [address, secret]) {
+        if (side === 'here') {
+          this.holdConflict(round, { ...entry, ...NOTHING_BESIDE, ...cloud! }, entry.record)
+        }
+        if (side !== 'cloud') continue
+        const { itemId } = entry.record
+        const domain = entry.record.domain as CollectionDomain
+        const value = exportedItem(local.exported, domain, itemId)
+        state.lamport += 1
+        const mine = {
+          domain,
+          itemId,
+          lamport: state.lamport,
+          deviceId: this.options.deviceId,
+          baseChecksum: null,
+        }
+        this.holdConflict(
+          round,
+          entry,
+          value === undefined
+            ? createTombstoneRecord({ ...mine, deletedAt: round.now })
+            : createActiveRecord({ ...mine, value, updatedAt: round.now }),
+        )
+        held.add(id)
+      }
+    }
+    if (held.size === 0) return
+    const stays = ({ domain, itemId }: { domain: ConfigSyncDomain; itemId: string }): boolean =>
+      !held.has(itemKey(domain, itemId))
+    batch.upserts = batch.upserts.filter(stays)
+    batch.deletes = batch.deletes.filter(stays)
+    incoming.gateRemovals = incoming.gateRemovals.filter(stays)
+    retries.splice(0, retries.length, ...retries.filter(stays))
+  }
+
+  /** Where one half of a provider was changed since the last sync, or null if nowhere. */
+  private changedSideOf(
+    { state }: SyncRound,
+    { domain, itemId }: ProviderPair['provider' | 'key'],
+    arriving: ReadonlySet<string>,
+  ): { side: 'here' | 'cloud' | 'conflict'; id: string; entry: PersistedItemState } | null {
+    const id = itemKey(domain, itemId)
+    const entry = state.items[id]
+    if (!entry) return null
+    if (entry.conflictHold || this.hasUnresolvedConflict(domain, itemId, state)) {
+      return { side: 'conflict', id, entry }
+    }
+    if (arriving.has(id)) return { side: 'cloud', id, entry }
+    const { deleted, checksum, baseChecksum } = entry.record
+    const isChanged = entry.pendingUpload && (deleted || checksum !== baseChecksum)
+    return isChanged && entry.etag !== null ? { side: 'here', id, entry } : null
+  }
+
+  /** A provider as the agent host takes it, with what stands beside it. */
+  private withBeside(item: SyncUpsert, beside: BesideItem | undefined): SyncUpsert {
+    const { editedModels, presetOrigins } = item.domain === 'optional' ? (beside ?? {}) : {}
+    if (!editedModels && !presetOrigins) return item
+    return { ...item, value: { ...(item.value as object), editedModels, presetOrigins } }
+  }
+
+  private isKeyHeld(local: LocalRead, domain: CollectionDomain, itemId: string): boolean {
+    const pair = domain === 'secrets' ? providerPairOf(domain, itemId) : null
+    return pair !== null && local.providers.get(pair.provider.itemId)?.isKeyHeld === true
+  }
+
+  /**
+   * Takes a key only for the addresses it was given for: one that arrived before them waits. A key
+   * already here that others gave for the new addresses goes along with them, so it stays in use.
+   */
+  private matchKeys(
+    state: PersistedSyncState,
+    local: LocalRead,
+    batch: SyncApplyBatch,
+    retries: SyncUpsert[] = [],
+  ): void {
+    const writes = [...batch.upserts, ...retries]
+    const valueOf = ({ domain, itemId }: ProviderPair['provider' | 'key']): unknown =>
+      writes.find((item) => item.domain === domain && item.itemId === itemId)?.value
+    const endpointsOf = ({ provider }: ProviderPair): unknown =>
+      (valueOf(provider) as { endpoints?: unknown } | undefined)?.endpoints ??
+      local.providers.get(provider.itemId)?.endpoints
+
+    const waits = (item: SyncUpsert): boolean => {
+      const pair = item.domain === 'secrets' ? providerPairOf(item.domain, item.itemId) : null
+      const entry = state.items[itemKey(item.domain, item.itemId)]
+      // Versions before 0.2.2 do not say where their keys may go.
+      if (!pair || !entry?.keyOrigins) return false
+      const endpoints = endpointsOf(pair)
+      if (endpoints === undefined || isGivenFor(entry.keyOrigins, endpoints)) return false
+      entry.pendingApply = 'deferred'
+      entry.pendingApplyReason = OTHER_ADDRESSES
+      if (entry.pendingLocalChecksum === undefined) {
+        const here = exportedItem(local.exported, 'secrets', item.itemId)
+        entry.pendingLocalChecksum = this.choiceChecksum(local, item.itemId, here)
+      }
+      return true
+    }
+    batch.upserts = batch.upserts.filter((item) => !waits(item))
+    retries.splice(0, retries.length, ...retries.filter((item) => !waits(item)))
+
+    const ids = new Set([...local.providers.keys(), ...writes.map(({ itemId }) => itemId)])
+    for (const itemId of ids) {
+      const pair = providerPairOf('optional', itemId)
+      if (!pair || !this.isItemEnabled('secrets', pair.key.itemId)) continue
+      if (valueOf(pair.provider) === undefined && !local.providers.get(itemId)?.isKeyHeld) continue
+      const entry = state.items[itemKey('secrets', pair.key.itemId)]
+      const key = exportedItem(local.exported, 'secrets', pair.key.itemId)
+      if (key === undefined || valueOf(pair.key) !== undefined) continue
+      if (!entry?.keyOrigins || entry.conflictHold || entry.pendingApply) continue
+      if (entry.record.checksum !== checksumOf(key)) continue
+      if (!isGivenFor(entry.keyOrigins, endpointsOf(pair))) continue
+      batch.upserts.push({ ...pair.key, value: structuredClone(key) })
+    }
+  }
+
+  /** The cloud's version of an item that was changed here. */
+  private async fetchCloudItem(
+    round: SyncRound,
+    entry: PersistedItemState,
+  ): Promise<(Pick<PersistedItemState, 'etag' | 'revision' | 'record'> & BesideItem) | null> {
+    const { itemId } = entry.record
+    const domain = entry.record.domain as CollectionDomain
+    const wireItemId = entry.remoteItemId ?? encodeSyncItemId(itemId)
+    const fetched = await this.fetchRemote(domain, wireItemId)
+    if (fetched === null || fetched === 'blob_missing' || fetched.deleted) return null
+    const payload = this.decryptRemote<SyncedCollectionItemPayload>(
+      round,
+      domain,
+      wireItemId,
+      fetched,
+    )
+    if (!payload) return null
+    const { value, lamport, updatedAt, deviceId, baseChecksum } = payload
+    return {
+      ...besideItem(payload),
+      etag: fetched.etag,
+      revision: fetched.revision,
+      record: createActiveRecord({
+        domain,
+        itemId,
+        value,
+        lamport,
+        updatedAt,
+        deviceId,
+        baseChecksum,
+      }),
+    }
+  }
+
   /** Keeps `mine` here and asks the user between it and the cloud's record in `entry`. */
   private holdConflict(
     round: SyncRound,
@@ -3032,7 +3425,7 @@ export class ConfigSyncManager {
     mine: CollectionItemRecord,
   ): void {
     const { state } = round
-    const conflict: SyncConflictCopy = {
+    const conflict: PersistedConflictCopy = {
       id: `conflict_${randomUUID()}`,
       domain: mine.domain,
       itemId: mine.itemId,
@@ -3046,11 +3439,13 @@ export class ConfigSyncManager {
       localChecksum: mine.checksum ?? 'deleted',
       remoteChecksum: entry.record.checksum ?? 'deleted',
       resolved: false,
+      beside: besideItem(entry),
     }
     state.conflicts.push(conflict)
     round.conflicts.push(conflict)
     state.items[itemKey(mine.domain, mine.itemId)] = {
       ...withoutPending(entry),
+      ...NOTHING_BESIDE,
       conflictHold: true,
       record: mine,
     }
@@ -3137,7 +3532,7 @@ export class ConfigSyncManager {
       for (const [itemId, value] of Object.entries(local.exported[domain])) {
         if (!this.isItemEnabled(domain, itemId, value) || local.gaps.has(domain, itemId)) continue
         seen.add(itemId)
-        this.reconcileItem(round, domain, itemId, value, includeUnknown)
+        this.reconcileItem(round, local, domain, itemId, value, includeUnknown)
       }
       for (const [key, entry] of Object.entries(state.items)) {
         const { itemId } = entry.record
@@ -3348,8 +3743,62 @@ export class ConfigSyncManager {
     return true
   }
 
+  /** Whether a provider here differs from `other` only in what the app filled in, not its user. */
+  private isFilledInOnly(
+    local: LocalRead,
+    itemId: string,
+    value: unknown,
+    other: unknown,
+  ): boolean {
+    return isSameProviderChoice(value, other, local.providers.get(itemId)?.models)
+  }
+
+  /** The checksum of what is here, which stays the same until its user changes it. */
+  private choiceChecksum(local: LocalRead, itemId: string, value: unknown): string | null {
+    const models = local.providers.get(itemId)?.models
+    return value === undefined ? null : computeSyncChecksum(providerChoiceOf(value, models))
+  }
+
+  /**
+   * Ends a conflict over a provider that its user never changed, as 0.2.1 kept them, with the
+   * cloud's copy. Returns whether the item is still in conflict.
+   */
+  private isStillInConflict(
+    round: SyncRound,
+    local: LocalRead,
+    domain: CollectionDomain,
+    itemId: string,
+    value: unknown,
+  ): boolean {
+    const { state } = round
+    const entry = state.items[itemKey(domain, itemId)]
+    const conflict = this.latestUnresolvedConflict(domain, itemId, state)
+    if (!conflict) return entry?.conflictHold === true
+    if (!entry || !this.isFilledInOnly(local, itemId, value, conflict.remoteValue)) return true
+    for (const open of state.conflicts) {
+      if (open.domain === domain && open.itemId === itemId) open.resolved = true
+    }
+    // Its details may be an edit of the other computer's user, so they are written here like a
+    // change that just arrived.
+    delete entry.conflictHold
+    entry.record = createActiveRecord({
+      domain,
+      itemId,
+      value: conflict.remoteValue,
+      lamport: entry.record.lamport,
+      updatedAt: conflict.remoteUpdatedAt,
+      deviceId: conflict.remoteDeviceId || 'remote',
+      baseChecksum: conflict.remoteChecksum,
+    })
+    Object.assign(entry, conflict.beside)
+    entry.pendingApply = 'failed'
+    entry.pendingLocalChecksum = this.choiceChecksum(local, itemId, value)
+    return false
+  }
+
   private reconcileItem(
     round: SyncRound,
+    local: LocalRead,
     domain: CollectionDomain,
     itemId: string,
     value: unknown,
@@ -3357,9 +3806,31 @@ export class ConfigSyncManager {
   ): void {
     const { state, now } = round
     const key = itemKey(domain, itemId)
+    const pair = domain === 'secrets' ? providerPairOf(domain, itemId) : null
+    // Not in use here, so this computer has nothing to say about it.
+    if (this.isKeyHeld(local, domain, itemId)) {
+      const known = state.items[key]
+      const isOther = known?.pendingUpload || known?.record.checksum !== checksumOf(value)
+      const isSettled = known && !known.record.deleted && !known.pendingApply && !known.conflictHold
+      if (!includeUnknown && isSettled && isOther) {
+        // A change that did not upload while it was in use: the cloud's key counts again.
+        if (known.etag !== null) {
+          state.cursor = Math.min(state.cursor, Math.max(0, known.revision - 1))
+        }
+        delete state.items[key]
+      }
+      return
+    }
+    if (this.isStillInConflict(round, local, domain, itemId, value)) return
+    const keyOrigins = pair
+      ? keyOriginsOf(local.providers.get(pair.provider.itemId)?.endpoints)
+      : undefined
     const existing = state.items[key]
-    if (existing?.conflictHold || this.hasUnresolvedConflict(domain, itemId, state)) return
-    const checksum = computeSyncChecksum(value)
+    // What the app filled in is no change of its user's, so it neither uploads nor conflicts.
+    const checksum =
+      existing && this.isFilledInOnly(local, itemId, value, existing.record.value)
+        ? existing.record.checksum
+        : computeSyncChecksum(value)
     const activeRecord = (baseChecksum: string | null): CollectionItemRecord => {
       state.lamport += 1
       return createActiveRecord({
@@ -3379,21 +3850,33 @@ export class ConfigSyncManager {
         etag: null,
         revision: 0,
         pendingUpload: true,
+        ...(keyOrigins ? { keyOrigins } : {}),
         record: activeRecord(null),
       }
       return
     }
 
     if (existing.pendingApply) {
-      if (!existing.record.deleted && existing.record.checksum === checksum) {
+      const choice = this.choiceChecksum(local, itemId, value)
+      const isChangedHere =
+        existing.pendingLocalChecksum !== undefined &&
+        existing.pendingLocalChecksum !== choice &&
+        existing.pendingLocalChecksum !== computeSyncChecksum(value)
+      if (!existing.record.deleted && existing.record.checksum === computeSyncChecksum(value)) {
         clearPendingApply(existing)
         delete existing.encryptedValue
         if (domain === 'secrets' && existing.record.value === null) {
           existing.record.value = structuredClone(value)
         }
+      } else if (isChangedHere && existing.pendingApplyReason === OTHER_ADDRESSES) {
+        // The one that waits is of no use with the addresses here, so there is nothing to ask.
+        clearPendingApply(existing)
+        delete existing.encryptedValue
+        existing.record = activeRecord(existing.record.baseChecksum)
+        existing.keyOrigins = keyOrigins
+        existing.pendingUpload = true
       } else if (
-        existing.pendingLocalChecksum !== undefined &&
-        existing.pendingLocalChecksum !== checksum &&
+        isChangedHere &&
         existing.record.value !== null &&
         !isUntouchedItem(domain, itemId, value) &&
         !BOT_OWNERSHIP_DEFERRALS.has(existing.pendingApplyReason ?? '')
@@ -3406,10 +3889,27 @@ export class ConfigSyncManager {
 
     if (existing.record.deleted || existing.record.checksum !== checksum) {
       existing.record = activeRecord(existing.record.baseChecksum)
+      if (keyOrigins) existing.keyOrigins = keyOrigins
       delete existing.moved
       delete existing.encryptedValue
       existing.pendingUpload = true
       return
+    }
+    if (pair && keyOrigins && existing.keyOrigins === undefined) {
+      // Others do not know either where a key goes that a version before 0.2.2 uploaded. Such a
+      // version took keys along to others' addresses, so this says it only where both are its own.
+      existing.keyOrigins = keyOrigins
+      const address = state.items[itemKey(pair.provider.domain, pair.provider.itemId)]
+      const isOwn = [existing, address].every(
+        (entry) => entry?.record.deviceId === this.options.deviceId,
+      )
+      if (isOwn && keyOrigins.length > 0) existing.pendingUpload = true
+    }
+    const added = keyOrigins?.filter((origin) => !existing.keyOrigins?.includes(origin)) ?? []
+    if (added.length > 0) {
+      // The addresses changed here and the key did not: its user gave it for the new ones too.
+      existing.keyOrigins = [...existing.keyOrigins!, ...added]
+      existing.pendingUpload = true
     }
     // Rehydrate redacted secret payloads in memory from the local store for push/merge use.
     if (domain === 'secrets' && existing.record.value === null) {
@@ -3581,7 +4081,14 @@ export class ConfigSyncManager {
       else (deleted ? deletions : uploads).push(entry)
     }
 
+    // A key goes after the addresses it was given for, and only if they were taken.
+    const keysLast = (a: PersistedItemState, b: PersistedItemState): number =>
+      Number(a.record.domain === 'secrets') - Number(b.record.domain === 'secrets')
+    deletions.sort(keysLast)
+    uploads.sort(keysLast)
+
     for (const entry of deletions) {
+      if (this.isKeyAhead(round, local, entry)) continue
       this.checkLive()
       const stopped = await this.pushDeletion(round, entry)
       if (stopped) return stopped
@@ -3608,6 +4115,8 @@ export class ConfigSyncManager {
     for (const entry of uploads) {
       const { domain, itemId } = entry.record
       if (domain === 'secrets' && entry.record.value === null) continue
+      if (this.isKeyAhead(round, local, entry)) continue
+      const { models, presetOrigins } = local.providers.get(itemId) ?? {}
       this.checkLive()
       const stopped = await this.upload(round, limits, {
         domain,
@@ -3621,10 +4130,16 @@ export class ConfigSyncManager {
           updatedAt: entry.record.updatedAt,
           deviceId: this.options.deviceId,
           baseChecksum: entry.record.baseChecksum,
+          ...(entry.keyOrigins ? { keyOrigins: entry.keyOrigins } : {}),
+          ...(models ? { editedModels: [...models.edited] } : {}),
+          ...(presetOrigins ? { presetOrigins } : {}),
         }),
         isSame: (remote) =>
           computeSyncChecksum((remote as SyncedCollectionItemPayload).value) ===
-          entry.record.checksum,
+            entry.record.checksum &&
+          (entry.keyOrigins ?? []).every((origin) =>
+            besideItem(remote as object).keyOrigins?.includes(origin),
+          ),
         landed: () => {
           entry.record.baseChecksum = entry.record.checksum
         },
@@ -3632,6 +4147,23 @@ export class ConfigSyncManager {
       if (stopped) return stopped
     }
     return null
+  }
+
+  /** Whether a change of a key has to wait for what the cloud or this computer has of its provider. */
+  private isKeyAhead({ state }: SyncRound, local: LocalRead, entry: PersistedItemState): boolean {
+    const { domain, itemId, deleted } = entry.record
+    const pair = domain === 'secrets' ? providerPairOf(domain, itemId) : null
+    if (!pair) return false
+    const { provider } = pair
+    if (local.gaps.has(provider.domain, provider.itemId)) return true
+    if (!deleted && this.isKeyHeld(local, domain as CollectionDomain, itemId)) return true
+    if (!this.isItemEnabled(provider.domain, provider.itemId)) return false
+    const address = state.items[itemKey(provider.domain, provider.itemId)]
+    return (
+      address?.pendingUpload === true ||
+      address?.conflictHold === true ||
+      this.hasUnresolvedConflict(provider.domain, provider.itemId, state)
+    )
   }
 
   /** The write lost to a newer one: the next round, right after this, takes that one first. */
