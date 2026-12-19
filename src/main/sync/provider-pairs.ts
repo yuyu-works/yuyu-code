@@ -3,12 +3,66 @@
 // the two are held, shown and settled as one, and no key is shown in full.
 
 import type { ConfigSyncDomain, SyncConflictCopy } from '@shared/config-sync'
-import { isSensitiveFieldName, LEFT_OUT } from '@shared/left-out-values'
+import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
+import { isSensitiveFieldName, isSensitiveProviderHeader, LEFT_OUT } from '@shared/left-out-values'
 import { keyOriginsOf } from '@shared/yuyu/key-origins'
-import { maskedSecret, withoutKeys } from '@shared/yuyu/provider-secrets'
+import { maskedSecret, providerNameMask, withoutKeys } from '@shared/yuyu/provider-secrets'
+import { computeSyncChecksum, type CollectionItemRecord } from './merge'
 
 const PROVIDER_PREFIX = 'model-provider:'
 const KEY_PREFIX = 'provider-key:'
+
+/** 0.2.1 uploaded newly listed models as edits. Verify both changes against the
+ * common baseline before combining them, including when a rename waited through a restart. */
+export function renameWithLegacyListing(
+  local: CollectionItemRecord,
+  remote: unknown,
+): HostSyncModelProviderItem | null {
+  const mine = local.value as HostSyncModelProviderItem | null
+  const theirs = remote as HostSyncModelProviderItem | null
+  if (
+    !local.baseChecksum ||
+    mine?.kind !== 'model_provider' ||
+    theirs?.kind !== 'model_provider' ||
+    !Array.isArray(mine.models) ||
+    !Array.isArray(theirs.models) ||
+    theirs.models.length <= mine.models.length ||
+    theirs.models.some((model) => !model || typeof model.id !== 'string') ||
+    computeSyncChecksum({ ...mine, name: theirs.name }) !== local.baseChecksum
+  )
+    return null
+
+  const known = new Set(mine.models.map((model) => model.id))
+  const original = theirs.models.filter((model) => known.has(model.id))
+  if (theirs.models.some((model) => !known.has(model.id) && model.source !== 'synced')) return null
+  if (computeSyncChecksum({ ...theirs, models: original }) !== local.baseChecksum) return null
+  return { ...theirs, name: mine.name }
+}
+
+/** Strip private rows from a freshly decoded provider before comparing or saving it. */
+export function omitLegacyHeaders(value: unknown, names?: string[]): boolean {
+  const provider = value as {
+    kind?: unknown
+    name?: unknown
+    headers?: Record<string, unknown>
+  } | null
+  if (
+    provider?.kind !== 'model_provider' ||
+    !provider.headers ||
+    typeof provider.headers !== 'object'
+  )
+    return false
+  const omitted = Object.entries(provider.headers).filter(
+    ([key, row]) => typeof row !== 'string' || isSensitiveProviderHeader(key, row),
+  )
+  if (!omitted.length) return false
+  if (typeof provider.name === 'string') provider.name = providerNameMask(provider)(provider.name)
+  for (const [key] of omitted) {
+    names?.push(key.toLowerCase())
+    delete provider.headers[key]
+  }
+  return true
+}
 
 export interface ProviderPair {
   id: string

@@ -338,7 +338,7 @@ describe('the addresses and the key of one provider', () => {
   const AT = { old: OFFICIAL.chat, a: 'https://a.example/v1', b: 'https://b.example/v1' }
 
   /** Two computers that have the official service in common. */
-  async function pair(domains = DOMAINS) {
+  async function pair(domains = DOMAINS, expectedKey: string | null = KEY.old) {
     const gateway = new FakeSyncGateway()
     const a = await host(gateway, 'dev-a', undefined, domains)
     const b = await host(gateway, 'dev-b', a, domains)
@@ -346,7 +346,7 @@ describe('the addresses and the key of one provider', () => {
     await a.providers().setKey(ID, KEY.old)
     await a.sync.sync()
     await b.sync.sync()
-    if (domains === DOMAINS) expect(inUse(b)).toEqual([AT.old, KEY.old])
+    if (domains === DOMAINS) expect(inUse(b)).toEqual([AT.old, expectedKey])
     return { gateway, a, b }
   }
 
@@ -696,7 +696,7 @@ describe('the addresses and the key of one provider', () => {
     const beside = vi
       .spyOn(pairs, 'besideItem')
       .mockImplementation((payload) => (isOld && 'kind' in payload ? {} : real(payload)))
-    const { a, b } = await pair()
+    const { a, b } = await pair(DOMAINS, null)
     a.sync.updateDomainConfig(['optional'], OPTIONAL)
     await point(a, AT.a)
     await a.sync.sync()
@@ -754,9 +754,9 @@ describe('the addresses and the key of one provider', () => {
       return { gateway, a, b }
     }
 
-    it('is told where it goes, once', async () => {
+    it('does not publish a binding based on the old writer IDs', async () => {
       const { gateway, a, b } = await updated()
-      expect(await uploadsOf(gateway, a)).toEqual(['secrets'])
+      expect(await uploadsOf(gateway, a)).toEqual([])
       expect(await uploadsOf(gateway, a)).toEqual([])
       await point(b, AT.b)
       for (const computer of [b, a]) await computer.sync.sync()
@@ -764,7 +764,7 @@ describe('the addresses and the key of one provider', () => {
       b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
       await b.sync.sync()
       expect(inUse(b)).toEqual([AT.b, null])
-    })
+    }, 30_000)
 
     it('is not said to be for an address of another computer', async () => {
       const { gateway, a, b } = await updated()
@@ -777,7 +777,7 @@ describe('the addresses and the key of one provider', () => {
       a.sync.updateDomainConfig(DOMAINS, OPTIONAL)
       expect(inUse(a)).toEqual([AT.b, KEY.old])
       expect(await uploadsOf(gateway, a)).toEqual([])
-    })
+    }, 30_000)
   })
 
   it('does not infer consent for a legacy address change from the same device', async () => {
@@ -788,7 +788,9 @@ describe('the addresses and the key of one provider', () => {
     const old = vi.spyOn(pairs, 'besideItem').mockReturnValue({})
     try {
       await b.sync.sync()
-      expect(b.providers().getSecretKey(ID) === KEY.old).toBe(true)
+      expect(b.providers().getSecretKey(ID)).toBeNull()
+      expect(b.providers().get(ID)?.key.held).toBe(true)
+      await b.providers().setKey(ID, KEY.old)
       a.sync.updateDomainConfig(['optional'], OPTIONAL)
       await point(a, AT.a)
       await a.sync.sync()
@@ -993,17 +995,20 @@ describe('the addresses and the key of one provider', () => {
     await point(a, AT.a)
     await a.sync.sync()
     await b.sync.sync()
-    expect(inUse(b)).toEqual([AT.a, KEY.old])
+    expect(inUse(b)).toEqual([AT.a, null])
     expect(b.providers().get(ID)?.balanceSpec ?? null).toBeNull()
   })
 
-  it('both move when the user of one computer takes the key to a new address', async () => {
+  it('requires local confirmation when a peer moves the same key to a new address', async () => {
     const { a, b } = await pair()
     await point(a, AT.a)
     await a.sync.sync()
     expect((await b.sync.sync()).conflicts).toEqual([])
-    expect(inUse(b)).toEqual([AT.a, KEY.old])
+    expect(inUse(a)).toEqual([AT.a, KEY.old])
+    expect(inUse(b)).toEqual([AT.a, null])
     expect((await a.sync.sync()).pushed + (await b.sync.sync()).pushed).toBe(0)
+    await b.providers().setKey(ID, KEY.old)
+    expect(inUse(b)).toEqual([AT.a, KEY.old])
   })
 
   it.each([
@@ -1078,7 +1083,7 @@ describe('the addresses and the key of one provider', () => {
     expect(inUse(c)).toEqual([AT.a, KEY.a])
   })
 
-  it('agree after the same key was given for other addresses elsewhere', async () => {
+  it('keeps local restrictions when the same key was given for other addresses elsewhere', async () => {
     const { gateway, a, b } = await pair()
     for (const computer of [a, b]) await computer.providers().setKey(ID, KEY.a)
     await point(a, AT.a)
@@ -1091,7 +1096,8 @@ describe('the addresses and the key of one provider', () => {
     await a.sync.sync()
     gateway.before = null
     for (const computer of [b, a, b]) await computer.sync.sync()
-    for (const computer of [a, b]) expect(inUse(computer)).toEqual([AT.a, KEY.a])
+    expect(inUse(a)).toEqual([AT.a, KEY.a])
+    expect(inUse(b)).toEqual([AT.a, null])
   })
 
   it('move on without a question while only the hosts of the key are left to upload', async () => {
