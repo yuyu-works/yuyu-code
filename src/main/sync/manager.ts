@@ -4672,7 +4672,7 @@ export class ConfigSyncManager {
         domain === 'optional' &&
         (state.legacyProviderHeaders?.[itemId] || omitLegacyHeaders(entry.record.value))
       ) {
-        this.addIssue(round, domain, itemId, 'invalid')
+        this.addIssue(round, domain, itemId, 'legacy_provider_headers')
         continue
       }
       if (domain === 'secrets' && entry.record.value === null) continue

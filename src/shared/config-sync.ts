@@ -325,6 +325,7 @@ export type SyncStateKind =
 export type SyncIssueReason =
   | 'folder_restored'
   | 'awaiting_provider_key'
+  | 'legacy_provider_headers'
   | 'too_large'
   | 'read_failed'
   /** This computer could not save it, so it is not counted as here yet. */
