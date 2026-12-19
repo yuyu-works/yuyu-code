@@ -6277,18 +6277,7 @@ export class BotManager {
     }
   }
 
-  private escalateTrackedPermission(
-    tracked: TrackedWorkPermission,
-    options?: { title?: string; reason?: string },
-  ): Promise<void> {
-    // Remote polling and the Bot can ask for the same card before it has an entry id.
-    tracked.escalating ??= this.postWorkPermissionCard(tracked, options).finally(() => {
-      delete tracked.escalating
-    })
-    return tracked.escalating
-  }
-
-  private async postWorkPermissionCard(
+  private async escalateTrackedPermission(
     tracked: TrackedWorkPermission,
     options?: { title?: string; reason?: string },
   ): Promise<void> {
@@ -9442,14 +9431,6 @@ export class BotManager {
   private async moveChatCardsToMain(botId: string, chatSessionId: string): Promise<void> {
     for (const tracked of [...this.workPermissions.values()]) {
       if (tracked.botId !== botId) continue
-      if (
-        tracked.escalating &&
-        (tracked.chatSessionId === chatSessionId || tracked.escalatedSessionId === chatSessionId)
-      ) {
-        await tracked.escalating
-        const key = workPermissionKey(tracked.workSessionId, tracked.snapshot.requestId)
-        if (this.workPermissions.get(key) !== tracked) continue
-      }
       if (tracked.state === 'escalated' && tracked.escalatedSessionId === chatSessionId) {
         this.deps.sessions.settleBotWorkRequestEntry?.(
           chatSessionId,
@@ -18908,7 +18889,6 @@ interface TrackedWorkPermission {
   projectName: string
   snapshot: BotWorkPermissionSnapshot
   state: 'handling' | 'escalated'
-  escalating?: Promise<void>
   /** The chat that handed the work out, which is woken for it and shows its card. */
   chatSessionId: string | null
   /** Where the card was added, which can be the main chat after its own chat was archived. */

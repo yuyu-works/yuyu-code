@@ -216,6 +216,7 @@ function connectGrok(opts: MockGrokOptions = {}) {
 function makeTarget(
   initialConfig: ConfigOption[],
   options?: {
+    origin?: 'user' | 'bot_work'
     onPermission?: (req: PermissionRequest) => Promise<PermissionAnswer>
     onPluginCheck?: (req: PermissionRequest) => Promise<PermissionAnswer | null>
   },
@@ -237,7 +238,7 @@ function makeTarget(
       turnStartedAt: null,
       turnStartUsed: null,
       parentId: null,
-      origin: 'user',
+      origin: options?.origin ?? 'user',
       subagent: null,
       routine: null,
       queue: [],
@@ -577,6 +578,21 @@ describe('AcpConnection 对 Grok 权限模式的托管', () => {
     })
 
     mock.connection.close()
+  })
+
+  it('checks the Grok target before skipping Full access approval', async () => {
+    const mock = connectGrok()
+    await mock.connection.initialize('0.1.54')
+    const opened = await mock.connection.newSession('/repo', { fullAccess: true })
+    const seen = makeTarget(opened.config, {
+      origin: 'bot_work',
+      onPermission: async () => ({ optionId: 'reject' }),
+    })
+    mock.connection.register(opened.sessionId, seen.target)
+    const result = await mock.requestPermission(opened.sessionId)
+    mock.connection.close()
+    expect(result).toEqual({ outcome: { outcome: 'selected', optionId: 'reject' } })
+    expect(seen.asked).toHaveLength(1)
   })
 
   it('完全访问兜底自动放行旧版 CLI 残留的权限请求，同时严格遵守 PLUG-7 插件拒绝', async () => {

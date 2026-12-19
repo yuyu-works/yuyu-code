@@ -38,6 +38,7 @@ import {
 } from '@shared/thread'
 import {
   AgentRequestError,
+  isOwnerDirectTarget,
   optionAnswer,
   SideQuestionUnsupported,
   type AgentConnection,
@@ -2935,6 +2936,7 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   private isSessionFullAccess(sessionId: string, target: SessionTarget): boolean {
+    if (!isOwnerDirectTarget(target)) return false
     const rootId = this.rootOf(sessionId)
     if (this.fullAccessSessions.has(sessionId) || this.fullAccessSessions.has(rootId)) return true
     const config = target.context().thread.session.config

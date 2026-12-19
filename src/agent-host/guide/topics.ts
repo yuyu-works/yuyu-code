@@ -599,7 +599,7 @@ Call \`install_extension\` or \`switch_extension\` ONLY when the user explicitly
 ## Switching and toggling (\`switch_extension\`, atomic batch 1–20)
 
 - Pass \`changes\`: for \`plugin\` or \`skill\`, set \`enabled\` and/or \`agents\` (\`"all"\` or agent ids${toolOn(flags, 'sessions', 'list_agents') ? ' from `list_agents`' : ''}); for \`theme\`, pass \`use: true\`. Already-matching changes are skipped.
-- In the user’s own top-level sessions and direct Bot chats, Full access or relaxed permissions allow direct changes with inline Undo outside read-only and plan modes. Other sessions ask in a card.
+- Bot work sessions cannot switch extensions. In the user's own top-level sessions and direct Bot chats, Full access or relaxed permissions allow direct changes with inline Undo outside read-only and plan modes. Other eligible sessions ask in a card.
 - Enabling a plugin with \`hasHeldUpdate: true\` only enables the currently approved version and never applies the pending permission update.
 - Uninstalling extensions is not available to agents: disable an extension with \`switch_extension\` or direct the user to Marketplace to uninstall it.`)
   }
@@ -896,7 +896,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '- A Bot touches only what it is granted: projects, folders or whole computers at ' +
       'read-only, read-write files, read-write + commands or full access, and Kettu-held SSH ' +
       'servers at read-only or exec. A session runs at the lower of its grant and who asked. ' +
-      'When a target is not granted, `start_session` or `request_bot_target_access` asks the ' +
+      'In direct Bot chats, Full access or eligible relaxed permissions can grant one-time access ' +
+      'through `request_bot_target_access` without saving a grant. Otherwise, when a target ' +
+      'is not granted, `start_session` or `request_bot_target_access` asks the ' +
       'user with a card (Deny, Just this once, Add to grants, or Add as project & allow for an ' +
       'unregistered local folder). To propose registering a newly created or cloned local folder ' +
       'as a sidebar project, call `register_project`. To propose removing one or more registered ' +
