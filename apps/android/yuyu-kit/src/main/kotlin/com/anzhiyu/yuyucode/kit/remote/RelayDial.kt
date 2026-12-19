@@ -114,7 +114,10 @@ object RelayDial {
         var completedResult: RelayDialResult? = null
         try {
             coroutineScope {
-                val events = Channel<DialEvent>(Channel.UNLIMITED)
+                // A relay that joined is closed too when the dial is given up before it hears of it.
+                val events = Channel<DialEvent>(Channel.UNLIMITED) { undelivered ->
+                    (undelivered as? DialEvent.Joined)?.socket?.close()
+                }
                 val jobs = ArrayList<Job>()
                 var nextIndex = 0
                 var nextTierIdx = 0
