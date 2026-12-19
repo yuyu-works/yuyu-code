@@ -25,12 +25,14 @@ import { RELEASE_WORKFLOW, REPO, requiredParts } from './mac-sign.mjs'
 import {
   artifactName,
   buildParts,
+  checkNames,
   FEEDS,
   hashOf,
   HIGHLIGHTS,
   highlightsFolder,
   joinParts,
   RECORD,
+  releaseFiles,
   SUMS,
   sumsOf,
   versionsOf,
@@ -351,6 +353,18 @@ async function prepare(folder, version) {
 }
 
 /**
+ * Checks what a signed release has for GitHub and for the download service.
+ * @param {string} folder
+ * @param {string} version
+ * @param {string[]} pictures
+ */
+async function checkFiles(folder, version, pictures) {
+  const wanted = [...releaseFiles(versionsOf(version)), ...pictures, SUMS]
+  await checkNames(path.join(folder, 'release'), wanted)
+  await checkNames(path.join(folder, 'site/download', `v${version}`), wanted)
+}
+
+/**
  * The Sign release workflow's jobs, each given only what it has there.
  * @param {string} folder
  * @param {Awaited<ReturnType<typeof prepare>> & { version: string, notes: string, byHand: string }} release
@@ -433,6 +447,13 @@ async function rehearseJobs(
   if (releaseNotes !== notes || !releaseDate || mac.files.length !== 4) {
     throw new Error("the workflow's latest-mac.yml does not read back")
   }
+  await checkFiles(signed, version, HIGHLIGHTS)
+  // The same release without pictures.
+  await rm(path.dirname(highlightsFolder(version, bare)), { recursive: true })
+  await rm(path.join(signed, 'release'), { recursive: true })
+  sign()
+  await checkFiles(signed, version, [])
+  await checkRelease(signed, version)
 }
 
 async function rehearse() {
@@ -458,6 +479,18 @@ async function rehearse() {
       notes: `${'# Rehearsal'}\n\nNothing of this is released.\n`,
       identity: { name: '-' },
     }
+    console.log('\n== With a picture that is not committed ==')
+    const stray = path.join(highlightsFolder('0.1.1', checkout), HIGHLIGHTS[0])
+    await write(stray, 'stray')
+    const unclean = await makeRelease(request, outside).then(
+      () => null,
+      (error) => error,
+    )
+    if (!unclean?.message.includes('this checkout has changes')) {
+      throw unclean ?? new Error('a release was made with a picture that is not committed')
+    }
+    console.log(`Stopped: ${unclean.message}`)
+    await rm(path.dirname(stray), { recursive: true })
     console.log('\n== The first run, whose upload breaks off ==')
     state.uploads = 5
     const broken = await makeRelease(request, outside).then(
@@ -473,6 +506,7 @@ async function rehearse() {
       throw new Error(`Apple was sent ${state.submissions.length} zips over the two runs, not 3`)
     }
     if (state.tags.length > 0) throw new Error('a draft was published')
+    await checkFiles(request.folder, version, HIGHLIGHTS)
     // As install-node.sh checks it.
     const latest = path.join(request.folder, 'site/relay/latest/download', SUMS)
     const nodeKey = path.join(folder, 'node-key.pem')

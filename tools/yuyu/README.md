@@ -239,8 +239,8 @@ show is public once they are pushed. Check them with
 Signing copies them into the release, its `SHA256SUMS` and `site/`. One that is missing stops it, and
 so does any other file in the folder. Without the folder, the release has no pictures: the summary of
 the Sign release run says which before you approve it. That run has the `tools/yuyu` that `main` has as
-it starts, so pictures can still be added or replaced after the Release run. By hand, they are the ones
-in the checkout.
+it starts, so pictures can still be added, replaced or deleted after the Release run. A release made by
+hand has the ones of the commit it was built from, so changing them takes a new Release run.
 
 Do not upload them to the draft or to the published Release yourself: `publish` refuses a draft with
 other files than the folder it was made from, and the download service a Release with other files than

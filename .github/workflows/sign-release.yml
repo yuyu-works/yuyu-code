@@ -172,11 +172,12 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
-      # The release is made from its own commit, by the tools of the main this run started from.
+      # The release is made from its own commit, by the tools of the main this run started from,
+      # without the files that main no longer has.
       - name: Take this run's tools
         run: |
           git fetch -q --depth 1 origin "$GITHUB_SHA"
-          git checkout -q FETCH_HEAD -- tools/yuyu tools/workflow
+          git checkout -q --no-overlay FETCH_HEAD -- tools/yuyu tools/workflow
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -251,11 +252,12 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
-      # The release is made from its own commit, by the tools of the main this run started from.
+      # The release is made from its own commit, by the tools of the main this run started from,
+      # without the files that main no longer has.
       - name: Take this run's tools
         run: |
           git fetch -q --depth 1 origin "$GITHUB_SHA"
-          git checkout -q FETCH_HEAD -- tools/yuyu tools/workflow
+          git checkout -q --no-overlay FETCH_HEAD -- tools/yuyu tools/workflow
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -293,11 +295,12 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
-      # The release is made from its own commit, by the tools of the main this run started from.
+      # The release is made from its own commit, by the tools of the main this run started from,
+      # without the files that main no longer has.
       - name: Take this run's tools
         run: |
           git fetch -q --depth 1 origin "$GITHUB_SHA"
-          git checkout -q FETCH_HEAD -- tools/yuyu tools/workflow
+          git checkout -q --no-overlay FETCH_HEAD -- tools/yuyu tools/workflow
       # From the Release run itself, not from the jobs above.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -361,11 +364,12 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
-      # The release is made from its own commit, by the tools of the main this run started from.
+      # The release is made from its own commit, by the tools of the main this run started from,
+      # without the files that main no longer has.
       - name: Take this run's tools
         run: |
           git fetch -q --depth 1 origin "$GITHUB_SHA"
-          git checkout -q FETCH_HEAD -- tools/yuyu tools/workflow
+          git checkout -q --no-overlay FETCH_HEAD -- tools/yuyu tools/workflow
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: signed-release
