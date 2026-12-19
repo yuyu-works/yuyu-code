@@ -585,6 +585,7 @@ public actor AccountPairing {
   private let continuation: AsyncStream<Step>.Continuation
   private let stream: AsyncStream<Step>
   private var task: Task<Void, Never>?
+  private var review: PairingLinks.ComputerReview?
   private var transport: (any Transport)?
   private var channel: NoiseChannel?
   private var code: String?
@@ -656,26 +657,36 @@ public actor AccountPairing {
   }
 
   /// The pairing's steps; the first call starts it.
-  public nonisolated func steps() -> AsyncStream<Step> {
-    Task { await start() }
+  public nonisolated func steps(review: PairingLinks.ComputerReview? = nil) -> AsyncStream<Step> {
+    Task { await start(review) }
     return stream
   }
 
-  private func start() {
+  private func start(_ review: PairingLinks.ComputerReview?) {
     guard task == nil, !done else { return }
+    self.review = review
     continuation.yield(.connecting)
     task = Task { await run() }
   }
 
   /// Whether this device's user saw the same code as the computer; false ends the pairing.
-  public func match(_ match: Bool) {
+  public func match(_ match: Bool) async {
     guard !done else { return }
     guard match else { return fail(.void) }
-    guard let code, !matched, var channel, let transport else { return }
+    guard let code, !matched, lastClosing == nil, var channel, let transport else { return }
     matched = true
     do {
-      for frame in try channel.seal(.json(Discovery.confirmMessage)) { try transport.send(frame) }
+      let frames = try channel.seal(.json(Discovery.confirmMessage))
       self.channel = channel
+      let send = { @Sendable in
+        for frame in frames { try transport.send(frame) }
+      }
+      if let review {
+        try await review.sendConfirmation(for: host.publicKey, send)
+      } else {
+        try send()
+      }
+      guard !done else { return }
       continuation.yield(.compare(code: code, matched: true))
     } catch {
       fail(.unreachable)
@@ -763,6 +774,7 @@ public actor AccountPairing {
       guard case .json(let value)? = message else { continue }
       if value["type"]?.stringValue == "closing" {
         lastClosing = value["reason"]?.stringValue
+        if let lastClosing, !lastClosing.isEmpty { await review?.resolve(host.publicKey) }
         continue
       }
       guard let welcome = Welcome(json: value) else { continue }

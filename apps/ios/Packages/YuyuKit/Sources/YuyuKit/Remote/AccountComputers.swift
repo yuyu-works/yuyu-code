@@ -36,6 +36,12 @@ public struct AccountComputer: Hashable, Sendable, Identifiable {
   public var host: AccountHost? {
     if case .connect(let host) = state { host } else { nil }
   }
+
+  /// A refresh can reorder relays or replace their tokens. Keep the routes the user reviewed.
+  public func pairingHost(_ selected: AccountHost?) -> AccountHost? {
+    guard let selected, host?.relayId == selected.relayId else { return nil }
+    return selected
+  }
 }
 
 extension AccountComputer {

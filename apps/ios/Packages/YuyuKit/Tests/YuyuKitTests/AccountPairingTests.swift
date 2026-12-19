@@ -95,6 +95,27 @@ struct DiscoveryVectors: Decodable {
   private static let key = Data((0..<32).map { UInt8($0) })
   private static let id = Relay.hostId(publicKey: Data(repeating: 1, count: 32))
 
+  @Test(arguments: [false, true])
+  func reloadKeepsTheSelectedPairingHost(reorder: Bool) {
+    var selected = AccountHost(
+      relayId: Relay.hostId(publicKey: Self.key), publicKey: Self.key, name: "Studio", platform: "darwin",
+      relays: [Relay.main, "https://node.example.com"])
+    selected.relayEndpoints[1].token = "first"
+    var refreshed = selected
+    if reorder {
+      refreshed.relays.reverse()
+      refreshed.relayEndpoints.reverse()
+    } else {
+      refreshed.relayEndpoints[1].token = "refreshed"
+    }
+    let otherKey = NoiseKeyPair().publicKey
+    let other = AccountHost(
+      relayId: Relay.hostId(publicKey: otherKey), publicKey: otherKey, name: selected.name,
+      platform: selected.platform, relays: selected.relays)
+    let rows = AccountComputer.merge(listed: [other, refreshed], clients: [], known: [])
+    #expect(rows.compactMap { $0.pairingHost(selected) } == [selected])
+  }
+
   private static func body(_ hosts: [JSONValue]) -> Data {
     try! JSONEncoder().encode(JSONValue.object(["hosts": .array(hosts)]))
   }
@@ -376,7 +397,7 @@ struct DiscoveryVectors: Decodable {
 /// handshake, the nonce for the commit, the code once the device reveals, then the hello; it adds
 /// the device once its owner says add and the device has confirmed the code.
 private final class DiscoveringHost: Sendable {
-  enum Owner { case add, reject, otherAccount }
+  enum Owner: Equatable { case add, reject, otherAccount, closeAfterConfirm(String?) }
 
   let key = NoiseKeyPair()
   let received = Mutex<[JSONValue]>([])
@@ -417,13 +438,18 @@ private final class DiscoveringHost: Sendable {
     }
     let hello = try await next()
     #expect(hello["type"]?.stringValue == "hello")
-    guard owner == .add else {
+    if owner == .reject || owner == .otherAccount {
       try send(["type": "closing", "reason": owner == .reject ? "rejected" : "other_account"])
       transport.close()
       return
     }
     let confirm = try await next()
     #expect(confirm == ["type": "pair-confirm"])
+    if case .closeAfterConfirm(let reason) = owner {
+      if let reason { try send(["type": "closing", "reason": .string(reason)]) }
+      transport.close()
+      return
+    }
     var welcome: JSONObject = [
       "type": "welcome", "protocol": 3, "host": ["name": "Mac Studio", "platform": "darwin", "version": "0.2.1"],
       "features": [], "terminal": false, "addresses": [["host": "192.168.1.20", "port": 47123]],
@@ -437,18 +463,30 @@ private final class DiscoveringHost: Sendable {
 @Suite struct AccountPairingFlow {
   private static let listedId = Relay.hostId(publicKey: Data(repeating: 3, count: 32))
 
+  private static func listing(_ host: DiscoveringHost) -> AccountHost {
+    AccountHost(
+      relayId: listedId, publicKey: host.key.publicKey,
+      name: "Mac Studio", platform: "darwin", relays: ["https://relay.kettu.sh"])
+  }
+
+  @MainActor private static func beginReview(_ host: DiscoveringHost, links: PairingLinks) throws
+    -> PairingLinks.ComputerReview
+  {
+    let review = try #require(links.computers([listing(host)]))
+    review.confirm()
+    #expect(review.begin())
+    return review
+  }
+
   private static func pairing(
     _ host: DiscoveringHost, owner: DiscoveringHost.Owner, store: KnownHostStore?, account: String? = nil,
     group: PairGroup? = nil
   ) -> (AccountPairing, Task<Void, any Error>) {
     let (device, hostEnd) = MemoryTransport.pair()
     let serving = Task { try await host.serve(hostEnd, owner: owner) }
-    let listed = AccountHost(
-      relayId: listedId, publicKey: host.key.publicKey,
-      name: "Mac Studio", platform: "darwin", relays: ["https://relay.kettu.sh"])
     let key = NoiseKeyPair()
     let pairing = AccountPairing(
-      host: listed, group: group, device: PairingDevice(name: "Amigoer's iPhone", model: "iPhone"),
+      host: listing(host), group: group, device: PairingDevice(name: "Amigoer's iPhone", model: "iPhone"),
       client: ClientInfo(version: "0.0.9", platform: "ios", account: account), deviceKey: { key }, store: store
     ) { (device, "https://relay.kettu.sh") }
     return (pairing, serving)
@@ -479,15 +517,75 @@ private final class DiscoveringHost: Sendable {
     #expect(hello["device"] == ["name": "Amigoer's iPhone", "model": "iPhone"])
   }
 
-  @Test func endsWithTheOwnersNoAndKeepsNothing() async throws {
+  @MainActor
+  @Test(arguments: [
+    "busy", "cooling_down", "rejected", "update_client", "update_host", "other_account", "invalid", nil,
+  ])
+  func onlyAnUnexplainedDropAfterConfirmationNeedsReview(reason: String?) async throws {
     let host = DiscoveringHost()
+    let account = HandoffService().account()
+    let links = PairingLinks(isLocked: { false }, account: { account.pairingAccount })
+    let review = try Self.beginReview(host, links: links)
+    let (pairing, serving) = Self.pairing(host, owner: .closeAfterConfirm(reason), store: nil)
+    var last: AccountPairing.Step?
+    for await step in pairing.steps(review: review) {
+      last = step
+      if case .compare(_, false) = step { await pairing.match(true) }
+    }
+    try await serving.value
+    guard case .failed(let failure) = last else {
+      Issue.record("Missing pairing failure")
+      return
+    }
+    #expect(failure == (reason.map(AccountPairing.failure) ?? .void))
+    #expect(review.failed(failure) == (reason == nil ? nil : failure))
+    review.cancel()
+    #expect(links.needsDeviceReview == (reason == nil))
+  }
+
+  @MainActor @Test func interruptionAfterSendingConfirmationPersistsOnlyTheReminder() async throws {
+    let host = DiscoveringHost()
+    let account = HandoffService().account()
+    let suite = "test-pairing-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    func launch() -> PairingLinks {
+      PairingLinks(isLocked: { false }, account: { account.pairingAccount }, defaults: defaults)
+    }
+    let links = launch()
+    let review = try Self.beginReview(host, links: links)
+    let (pairing, serving) = Self.pairing(host, owner: .closeAfterConfirm(nil), store: nil)
+    for await step in pairing.steps(review: review) {
+      if case .compare(_, false) = step {
+        await pairing.match(true)
+        break
+      }
+    }
+    try await serving.value
+    let restarted = launch()
+    #expect(restarted.needsDeviceReview)
+    #expect(!restarted.hasTarget)
+    links.interrupt()
+    #expect(links.needsDeviceReview)
+    links.needsDeviceReview = false
+    #expect(!launch().needsDeviceReview)
+    await pairing.cancel()
+  }
+
+  @MainActor @Test func endsWithTheOwnersNoAndKeepsNothing() async throws {
+    let host = DiscoveringHost()
+    let account = HandoffService().account()
+    let links = PairingLinks(isLocked: { false }, account: { account.pairingAccount })
+    let review = try Self.beginReview(host, links: links)
     let file = FileManager.default.temporaryDirectory.appending(path: "kettu-\(UUID()).json")
     defer { try? FileManager.default.removeItem(at: file) }
     let (pairing, serving) = Self.pairing(host, owner: .reject, store: KnownHostStore(file: file))
     var last: AccountPairing.Step?
-    for await step in pairing.steps() { last = step }
+    for await step in pairing.steps(review: review) { last = step }
     try await serving.value
     #expect(last == .failed(.rejected))
+    review.cancel()
+    #expect(!links.needsDeviceReview)
     #expect(KnownHostStore(file: file).hosts.isEmpty)
   }
 

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // The onboarding's steps under the stage, and the parts they share.
 
@@ -547,13 +547,14 @@ struct OnboardingComputers: View {
   @ViewBuilder private var rows: some View {
     if let computers {
       ForEach(Array(computers.enumerated()), id: \.element.id) { index, computer in
-        let host = computer.host
+        let pairingHost = computer.pairingHost(pairing)
         VStack(spacing: 0) {
-          OnboardingComputerRow(computer: computer, pairing: host != nil && pairing == host) {
-            if let host { pairing = host }
+          OnboardingComputerRow(computer: computer, pairing: pairingHost != nil) {
+            if let host = computer.host { pairing = host }
           }
-          if let host, pairing == host {
+          if let host = pairingHost {
             OnboardingPairBox(host: host) { failure in
+              guard pairing?.relayId == host.relayId else { return }
               pairing = nil
               if let failure { notAdded = AccountPairingAlert(name: host.name, failure: failure) }
             }
@@ -596,6 +597,8 @@ struct OnboardingComputers: View {
       return
     }
     let first = computers == nil
+    // A partial relay listing can temporarily omit the computer whose code is on screen.
+    if let pairing, !read.rows.contains(where: { $0.pairingHost(pairing) != nil }) { return }
     computers = read.rows
     if first && read.rows.isEmpty { none() }
   }
@@ -652,7 +655,7 @@ private struct OnboardingComputerRow: View {
 /// then Codes match, after which the computer's owner adds this device there.
 private struct OnboardingPairBox: View {
   let host: AccountHost
-  /// The pairing ended without the computer: why, or nil when the user cancelled.
+  /// A failure to show, or nil for cancellation or a separate device review.
   let ended: (AccountPairingFailure?) -> Void
   @Environment(AppModel.self) private var app
   @State private var activeReview: PairingLinks.ComputerReview?
@@ -748,7 +751,7 @@ private struct OnboardingPairBox: View {
     let pairing = app.accountPairing(host)
     self.pairing = pairing
     defer { Task { await pairing.cancel() } }
-    for await next in pairing.steps() {
+    for await next in pairing.steps(review: review) {
       guard !Task.isCancelled, review.current else { return }
       step = next
       switch next {
@@ -763,7 +766,7 @@ private struct OnboardingPairBox: View {
         return
       case .failed(let failure):
         finished = true
-        ended(failure)
+        ended(review.failed(failure))
         return
       default: break
       }

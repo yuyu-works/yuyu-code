@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 extension AccountComputer {
   /// As a computer's mark draws it: by the platform the relay names, else by the account's client.
@@ -178,7 +178,7 @@ final class GroupPairingModel {
         Task { [weak self] in
           guard review.current, !Task.isCancelled else { return }
           defer { Task { await pairing.cancel() } }
-          for await step in pairing.steps() {
+          for await step in pairing.steps(review: review) {
             guard let self, let app = self.app else { return }
             let transcript = await pairing.transcript
             guard !Task.isCancelled, review.current else { return }
