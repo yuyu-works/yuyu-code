@@ -1,7 +1,10 @@
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HostStore } from '../remote-host/hosts'
+import { DeviceStore } from '../remote-host/devices'
+import { loadStoredDevices } from './remote-devices'
 import { DesktopLocalSyncAdapter } from './sync/local-adapter'
 import { FakeSyncGateway } from './sync/fake-gateway'
 import { device, manager, removeDevices } from './sync/test-devices'
@@ -164,7 +167,31 @@ async function flushChanges(host: InstanceType<typeof RemoteHost>): Promise<void
   await (host as unknown as { changes: Promise<void> }).changes
 }
 
-describe('two-way revocation with remote access off', () => {
+describe('two-way pairing with remote access off', () => {
+  it('keeps the local prompt name across a peer rename and a restart', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'paired-desktop-'))
+    try {
+      const log = () => {}
+      const devices = await DeviceStore.load(dir, log)
+      const paired = (await devices.add({
+        publicKey: Buffer.alloc(32, 8).toString('base64'),
+        name: 'Laptop',
+        kind: 'desktop',
+        model: '',
+        platform: 'macOS',
+      }))!
+      const stored = await loadStoredDevices(dir, log)
+      expect(await stored.rename(paired.id, 'Office')).toBe(true)
+      expect(await stored.rename(paired.id, 'Unexpected', 'device')).toBe(true)
+      await stored.flush()
+      const reloaded = await loadStoredDevices(dir, log)
+      expect(reloaded.list()[0]).toMatchObject({ name: 'Unexpected', pairingName: 'Office' })
+      await reloaded.flush()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('clears only the linked device and the revoked host when its peer removes us', async () => {
     const hostId = 'a'.repeat(32)
     const device = {
