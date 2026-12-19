@@ -132,7 +132,7 @@ export interface DesktopLocalSyncAdapterDeps {
   marketKeys?: Pick<MarketKeys, 'contentsForHost' | 'isReadOnly' | 'applySyncSecrets'> &
     Partial<Pick<MarketKeys, 'serversReturned'>>
   /** 可选：本机 SSH 凭据密钥库（用于 `secrets` E2EE 凭据库域）。 */
-  sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete' | 'flushWritten'>
+  sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete' | 'flushWritten' | 'readOnly'>
   /** Legacy single self-hosted relay access key reader/writer (kept for older callers). */
   ownRelayKey?: {
     read(): Promise<string | null>
@@ -714,7 +714,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           if (push.botChannelSecrets) vault.botChannelSecrets = push.botChannelSecrets
         }
       }
-      if (this.deps.sshSecrets) {
+      if (this.deps.sshSecrets?.readOnly) {
+        unavailableScopes.push('secrets.ssh')
+      } else if (this.deps.sshSecrets) {
         try {
           vault.sshSecrets = this.deps.sshSecrets.pushPayload().byId
         } catch {

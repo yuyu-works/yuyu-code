@@ -463,6 +463,38 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     }
   })
 
+  it('keeps an encrypted sign-in through a locked keyring and retries after unlock', async () => {
+    const stored = (await readAccount(file, () => {}))!
+    await writeAccount(file, {
+      ...stored,
+      encrypted: true,
+      plainText: false,
+      token: Buffer.from('refresh-1').toString('base64'),
+    })
+    const before = await readFile(file, 'utf8')
+    let locked = true
+    const fetchMock = vi.fn<AccountFetch>(async () =>
+      json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 }),
+    )
+    const account = await loadAccount(fetchMock, {
+      cipher: {
+        ...plainCipher,
+        available: async () => true,
+        plainText: () => false,
+        decrypt: async (encrypted) => {
+          if (locked) throw new Error('Keyring unavailable')
+          return plainCipher.decrypt(encrypted)
+        },
+      },
+    })
+    expect(await account.currentToken()).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(account.status().state).toBe('signed-in')
+    expect(await readFile(file, 'utf8')).toBe(before)
+    locked = false
+    expect((await account.currentToken())?.token).toBe('access-2')
+  })
+
   it('signs out cleanly and clears saved credentials on explicit invalid_grant and account_disabled', async () => {
     const fetchMock = vi.fn<AccountFetch>(async () =>
       json(

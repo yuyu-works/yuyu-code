@@ -1002,8 +1002,7 @@ export class Account {
       if (error instanceof SignedOut || generation !== this.generation) {
         return { ok: false, reason: 'signed_out' }
       }
-      const ended = error instanceof TokenUnreadable || isRevokedRefreshError(error)
-      if (ended) await this.failed(error)
+      if (error instanceof TokenUnreadable || isRevokedRefreshError(error)) await this.failed(error)
       else this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
       return { ok: false, reason: submitFailure(error) }
     }
@@ -1112,8 +1111,8 @@ export class Account {
     }
     try {
       return await openToken(this.stored, this.options.cipher)
-    } catch (error) {
-      throw new TokenUnreadable((error as Error).message)
+    } catch {
+      throw new TokenUnreadable('System keyring unavailable')
     }
   }
 
@@ -1209,8 +1208,7 @@ export class Account {
   private async failed(error: unknown): Promise<void> {
     if (error instanceof SignedOut) return
     if (error instanceof TokenUnreadable) {
-      this.options.log.error(`The sign-in in ${this.options.file} cannot be decrypted`, error)
-      await this.forget('invalid')
+      this.options.log.warn('System keyring unavailable. Keeping the saved sign-in for a retry.')
       return
     }
     if (isRevokedRefreshError(error)) {

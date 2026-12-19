@@ -205,7 +205,6 @@ import {
   newIdentity,
   newRelayKey,
   setAccessKeyFor,
-  type IdentityCipher,
 } from './remote-identity'
 import { watchPresence } from './presence'
 import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
@@ -222,6 +221,7 @@ import { hasRelayRegionChoice, showSponsorNodes } from '@shared/remote/relay-ui-
 import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
 import { readJsonFile } from './json-file'
+import { canProtectSecrets, desktopCipher } from './secret-storage'
 import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
@@ -1090,13 +1090,7 @@ async function start(): Promise<void> {
         frame: string,
       ) => Promise<{ png: Buffer; width: number; height: number } | null>)
     | null = null
-  const identityCipher: IdentityCipher = {
-    available: () => safeStorage.isAsyncEncryptionAvailable(),
-    encrypt: (text) => safeStorage.encryptStringAsync(text),
-    decrypt: (encrypted) => safeStorage.decryptStringAsync(encrypted),
-    plainText: () =>
-      process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text',
-  }
+  const identityCipher = desktopCipher(safeStorage)
   const marketKeys = await MarketKeys.load({
     file: marketKeysFile(userDataPath),
     cipher: identityCipher,
@@ -2741,13 +2735,12 @@ async function start(): Promise<void> {
     viewerFiles: (type, languages) => artifacts.viewers.forPage(type, languages),
     locale: currentLocale,
     cipher: {
-      encrypt: async (text) => (await safeStorage.encryptStringAsync(text)).toString('base64'),
+      encrypt: async (text) => (await identityCipher.encrypt(text)).toString('base64'),
       decrypt: async (encoded) =>
-        (await safeStorage.decryptStringAsync(Buffer.from(encoded, 'base64'))).result,
+        (await identityCipher.decrypt(Buffer.from(encoded, 'base64'))).result,
     },
-    encryptionAvailable: () => safeStorage.isAsyncEncryptionAvailable(),
-    plainText: () =>
-      process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text',
+    encryptionAvailable: () => canProtectSecrets(identityCipher),
+    plainText: identityCipher.plainText,
     // Kettu's hosts alone: the same session publishes to the user's own Cloudflare account.
     fetch: guardYuyuFetch(
       (url, init) => sharingSession.fetch(url, init) as unknown as Promise<Response>,

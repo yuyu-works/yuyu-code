@@ -977,6 +977,36 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     }
   })
 
+  it('leaves SSH credentials read-only when the login keyring cannot be opened', async () => {
+    const file = sshSecretsFile(dir)
+    const load = (cipher: IdentityCipher) =>
+      SshSecretsStore.load({ file, cipher, changed: () => {}, log: createLogger('ssh-test') })
+    await (await load(fakeCipher())).set('test', { password: 'fake-original' })
+    const before = await readFile(file)
+    const locked = await load({
+      ...fakeCipher(),
+      decrypt: async () => {
+        throw new Error('Keyring locked')
+      },
+    })
+    expect(locked.has('test')).toBe(false)
+    await expect(locked.set('fresh', { password: 'fake-new' })).rejects.toThrow()
+    expect(await readFile(file)).toEqual(before)
+    expect((await load(fakeCipher())).get('test')).toEqual({ password: 'fake-original' })
+  })
+
+  it('refuses to save SSH passwords with basic_text', async () => {
+    const file = sshSecretsFile(dir)
+    const secrets = await SshSecretsStore.load({
+      file,
+      cipher: { ...fakeCipher(), plainText: () => true },
+      changed: () => {},
+      log: createLogger('ssh-test'),
+    })
+    await expect(secrets.set('test', { password: 'fake-new' })).rejects.toThrow()
+    await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('recovers SshSecretsStore write queue after transient encryption and atomic write failures', async () => {
     let failEncrypt = true
     const flakyCipher: IdentityCipher = {

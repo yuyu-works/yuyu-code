@@ -2382,6 +2382,24 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
     expect(changedCount).toBe(2)
   })
 
+  it('does not report missing SSH credentials as deletions while the keyring is locked', async () => {
+    const dir = path.join(root, 'locked-ssh')
+    await mkdir(dir, { recursive: true })
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings: await SettingsStore.load(dir),
+      sshSecrets: {
+        readOnly: true,
+        pushPayload: () => ({ byId: {}, plainText: false }),
+        set: async () => {},
+        delete: async () => {},
+        flushWritten: async () => true,
+      },
+    })
+    const input = await adapter.readLocalInput()
+    expect(input.unavailableScopes).toContain('secrets.ssh')
+  })
+
   it('#5178: ownRelayKey.write(null) 删除磁盘文件防止重启复活，且 cloudflareToken 与 host_alias 全链路接通', async () => {
     const dir = path.join(root, 'secrets-hosts-5178')
     await mkdir(dir, { recursive: true })
