@@ -279,7 +279,7 @@ function dimcode(input: AcpProviderLaunchInput): AcpProviderLaunch {
 
 // ---------------------------------------------------------------------------------------------
 // A fallback to another Kimchi model must not use the user's sign-in.
-const KIMCHI_HOME_FOLDER = 'agent'
+const KIMCHI_HOME_FOLDER = '.config/kimchi/harness'
 const KIMCHI_PROVIDER = 'kettu'
 const KIMCHI_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
 
@@ -351,10 +351,13 @@ function kimchi(input: AcpProviderLaunchInput): AcpProviderLaunch {
     ? moved.startsWith('~')
       ? path.join(user.home, moved.slice(1))
       : moved
-    : path.join(user.home, '.config', 'kimchi', 'harness')
+    : path.join(user.home, KIMCHI_HOME_FOLDER)
   const modelName = `${KIMCHI_PROVIDER}/${input.model}`
   return {
     env: {
+      // Kimchi 1.35.1 sets its agent directory from os.homedir() at startup.
+      HOME: PRIVATE_DIR_TOKEN,
+      ...(user.platform === 'win32' ? { USERPROFILE: PRIVATE_DIR_TOKEN } : {}),
       KIMCHI_CODING_AGENT_DIR: `${PRIVATE_DIR_TOKEN}/${KIMCHI_HOME_FOLDER}`,
       KIMCHI_START_MODEL: modelName,
       [KEY_VARIABLE]: keyOf(input),

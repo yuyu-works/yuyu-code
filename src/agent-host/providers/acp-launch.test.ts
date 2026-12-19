@@ -1002,15 +1002,22 @@ describe('kimchi', () => {
     })
     expect(built.mirrors![0]).toMatchObject({
       source: '/home/user/.config/kimchi/harness',
-      at: 'agent',
+      at: '.config/kimchi/harness',
     })
     expect(built.env).toMatchObject({
-      KIMCHI_CODING_AGENT_DIR: `${PRIVATE_DIR_TOKEN}/agent`,
+      HOME: PRIVATE_DIR_TOKEN,
+      KIMCHI_CODING_AGENT_DIR: `${PRIVATE_DIR_TOKEN}/.config/kimchi/harness`,
       KIMCHI_START_MODEL: 'kettu/example-model',
       KETTU_PROVIDER_KEY: SECRET,
       KIMCHI_TELEMETRY_ENABLED: '0',
     })
     expect(built.acpModel).toBe('kettu/example-model')
+  })
+
+  it('uses the session home for Kimchi on Windows', () => {
+    const built = launch('kimchi', 'chat', { user: { ...USER, platform: 'win32' } })
+    expect(built.env.USERPROFILE).toBe(PRIVATE_DIR_TOKEN)
+    expect(built.env.HOME).toBe(PRIVATE_DIR_TOKEN)
   })
 
   it('isolates the configured provider from other Kimchi accounts', () => {
