@@ -27,6 +27,8 @@ import {
   buildParts,
   FEEDS,
   hashOf,
+  HIGHLIGHTS,
+  highlightsFolder,
   joinParts,
   RECORD,
   SUMS,
@@ -78,8 +80,9 @@ export function throwawayKeys() {
  * @param {string} folder
  * @param {object} keys
  * @param {string} nodePem
+ * @param {string} version
  */
-async function makeCheckout(folder, keys, nodePem) {
+async function makeCheckout(folder, keys, nodePem, version) {
   const checkout = path.join(folder, 'checkout')
   await mkdir(checkout)
   for (const name of [
@@ -101,6 +104,10 @@ async function makeCheckout(folder, keys, nodePem) {
     path.join(checkout, path.relative(ROOT, INSTALL_NODE)),
     withKey(readFileSync(INSTALL_NODE, 'utf8'), nodePem),
   )
+  for (const name of HIGHLIGHTS) {
+    const picture = Buffer.from(`\x89PNG\r\n\x1a\n${name}`, 'latin1')
+    await write(path.join(highlightsFolder(version, checkout), name), picture)
+  }
   const git = (/** @type {string[]} */ ...args) =>
     `${quiet('git', '-C', checkout, '-c', 'user.name=Rehearsal', '-c', 'user.email=rehearsal@example.com', '-c', 'commit.gpgsign=false', ...args)}`.trim()
   git('init', '-q')
@@ -329,7 +336,7 @@ export function makeStandIns({ commit, version, zips }) {
 /** Everything a release is made from, in `folder`. @param {string} folder @param {string} version */
 async function prepare(folder, version) {
   const { pem, nodePem, keys } = throwawayKeys()
-  const { checkout, commit } = await makeCheckout(folder, keys, nodePem)
+  const { checkout, commit } = await makeCheckout(folder, keys, nodePem, version)
   const programs = await makePrograms(path.join(folder, 'programs'))
   const publicKey = keys.release.current
   const { parts, record } = await makeBuild(folder, { version, commit, publicKey, programs })

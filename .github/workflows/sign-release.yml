@@ -85,10 +85,14 @@ jobs:
           node-version: 24
           package-manager-cache: false
       # The notes are signed into the update files, so a mistake in them cannot be put right later.
-      - name: Check the notes
+      # The pictures are optional, so whoever approves the keys has to see whether there are any.
+      - name: Check the notes and their pictures
+        env:
+          VERSION: ${{ steps.run.outputs.version }}
         run: |
           jq -j .inputs.notes "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/notes.md"
           node tools/yuyu/release-notes.mjs "$RUNNER_TEMP/notes.md"
+          node tools/yuyu/release-files.mjs highlights "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Builds with Gradle and its plugins away from the keys.
   build-android:

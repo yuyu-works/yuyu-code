@@ -15,6 +15,7 @@ export const WEB: string
 export const WEB_SUMS: string
 export const PLUGINS: string
 export const DAEMON_TARGETS: string[]
+export const HIGHLIGHTS: string[]
 export const RECORD: string
 export function artifactName(part: string): string
 export function checkVersion(version: string): void
@@ -36,6 +37,9 @@ export function checkNames(folder: string, names: string[]): Promise<void>
 export function versionsOf(app: string, root?: string): Versions
 export function buildParts(versions: Versions): Record<string, string[]>
 export function releaseFiles(versions: Versions): string[]
+export function highlightsFolder(version: string, root?: string): string
+export function highlightsOf(version: string, root?: string): Promise<string[]>
+export function filesOf(folder: string, versions: Versions): Promise<string[]>
 export function extensionNames(version: string): string[]
 export function sumsOf(folder: string, names: string[]): Promise<string>
 export function joinParts(version: string, commit: string, folder: string): Promise<BuildRecord>
