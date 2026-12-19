@@ -19,6 +19,8 @@
 //
 //   node tools/yuyu/release.mjs publish <folder>
 //
+// which makes it a prerelease, and `promote <folder>` later makes it the latest release.
+//
 // tools/yuyu/release-rehearsal.mjs goes through all of it on any Mac, with made-up builds, throwaway
 // keys and a stand-in for GitHub and Apple.
 
@@ -661,7 +663,9 @@ export async function makeRelease({ run: id, folder, pem, notes, identity, nodeP
 }
 
 /**
- * Makes the draft public, once GitHub still has exactly the folder's files, and checks the tag.
+ * Makes the draft public as a prerelease, once GitHub still has exactly the folder's files, and
+ * checks the tag. A prerelease is not GitHub's latest release, so whoever takes that, people who
+ * chose GitHub alone, the daemon's installer and Homebrew, stays on the one before until `promote`.
  * @param {string} folder
  * @param {Outside} outside
  */
@@ -686,15 +690,48 @@ export async function publishRelease(folder, outside) {
         `v${version} already tags ${made.object.sha}, not ${commit}: nothing was published`,
       )
     }
-    const fields = { draft: false, make_latest: 'true' }
+    const fields = { draft: false, prerelease: true, make_latest: 'false' }
     await outside.send('PATCH', `repos/${REPO}/releases/${found.id}`, fields)
   }
-  const tag = await outside.api(`repos/${REPO}/git/ref/tags/v${version}`)
+  await checkTag(version, commit, outside.api)
+  console.log(`Published v${version} at ${commit}, as a prerelease`)
+}
+
+/**
+ * Makes a published prerelease a full release and GitHub's latest, once everyone is to have it.
+ * Running it again changes nothing.
+ * @param {string} folder
+ * @param {Outside} outside
+ */
+export async function promoteRelease(folder, outside) {
+  /** @type {Source} */
+  const { version, commit } = await readJson(path.join(folder, 'release.json'))
+  const found = await findRelease(version, outside.api)
+  if (!found || found.draft) throw new Error(`v${version} is not published: publish it first`)
+  await checkTag(version, commit, outside.api)
+  // GitHub answers 404 while no release is the latest.
+  const latest = async () =>
+    /** @type {string} */ (
+      (await outside.api(`repos/${REPO}/releases/latest`).catch(() => null))?.tag_name ?? 'none'
+    )
+  const before = await latest()
+  if (before.localeCompare(`v${version}`, 'en', { numeric: true }) > 0) {
+    throw new Error(`${before} is the latest release already, and newer than v${version}`)
+  }
+  if (found.prerelease || before !== `v${version}`) {
+    const fields = { prerelease: false, make_latest: 'true' }
+    await outside.send('PATCH', `repos/${REPO}/releases/${found.id}`, fields)
+  }
+  const now = await latest()
+  if (now !== `v${version}`) throw new Error(`the latest Release is ${now}`)
+  console.log(`v${version} is the latest release`)
+}
+
+/** @param {string} version @param {string} commit @param {Outside['api']} api */
+async function checkTag(version, commit, api) {
+  const tag = await api(`repos/${REPO}/git/ref/tags/v${version}`)
   if (tag.object.sha !== commit)
     throw new Error(`v${version} tags ${tag.object.sha}, not ${commit}`)
-  const latest = await outside.api(`repos/${REPO}/releases/latest`)
-  if (latest.tag_name !== `v${version}`) throw new Error(`the latest Release is ${latest.tag_name}`)
-  console.log(`Published v${version} at ${commit}`)
 }
 
 /** GitHub through gh's own sign-in, and Apple through the notarytool profile. @returns {Outside} */
@@ -722,6 +759,7 @@ function outsideWorld() {
 const USAGE = `usage: CSC_NAME=<SHA-1> APPLE_KEYCHAIN_PROFILE=<profile> node tools/yuyu/release.mjs \\
          <run id> <new folder> --key <release-current.pem> --notes <file> [--node-key <pem>]
    or: node tools/yuyu/release.mjs publish <folder>
+   or: node tools/yuyu/release.mjs promote <folder>
    or, in the Sign release workflow:
        CSC_NAME=<SHA-1> APPLE_KEYCHAIN_PROFILE=<profile> node tools/yuyu/release.mjs sign <run id> <folder>
        node tools/yuyu/release.mjs check <run id> <folder>
@@ -759,6 +797,7 @@ async function main() {
   if (!first || !second || rest.length > 0) throw new Error(USAGE)
   const folder = path.resolve(second)
   if (first === 'publish') return publishRelease(folder, outsideWorld())
+  if (first === 'promote') return promoteRelease(folder, outsideWorld())
   if (!/^\d+$/.test(first) || !values.key || !values.notes) throw new Error(USAGE)
   const notes = await readFile(path.resolve(values.notes), 'utf8')
   await checkNotes(notes)

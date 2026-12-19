@@ -135,12 +135,12 @@ node tools/yuyu/sync-upstream.mjs merge
 GitHub builds a release and signs it. The signing keys are environment secrets that only `main` may
 use: Apple's and Android's in `release`, and the update and node keys in `update-keys`, which a
 maintainer approves. One Mac keeps them too and can do the same by hand, as step 2 says.
-`package.json` stays at 0.0.0: the version is written in as the builds are made.
+`package.json` stays at 0.0.0, and so does the Android app's version in its build file: the
+version is written in as the builds are made, the Android app's by the Sign release workflow.
 
-1. Set the Android app's version in `apps/android/app/build.gradle.kts`, which the workflow checks
-   first. If the notes have a highlight with a picture, add [its four files](#pictures-for-the-highlight)
-   in the same pull request. Then run the Release workflow on `main`, and note the run's id and commit
-   once it has passed:
+1. If the notes have a highlight with a picture, add [its four files](#pictures-for-the-highlight)
+   to `main` first. Then run the Release workflow on `main`, and note the run's id and commit once it
+   has passed:
 
    ```bash
    gh workflow run release.yml -f version=0.1.0
@@ -206,20 +206,35 @@ maintainer approves. One Mac keeps them too and can do the same by hand, as step
 3. Open the app from `release/` in another macOS account. Try a terminal, a device, computer use,
    the camera and microphone prompts and the Dock icon after quitting.
 4. Put the contents of `site/` on the download service, without making it the latest version yet.
-5. Publish the draft, which tags the commit and offers the version to everyone, unless
-   [a rollout](#offering-a-version-to-some-people-first) holds them back:
+5. Publish the draft as a prerelease, which tags the commit. GitHub's latest release stays the one
+   before, so the app offers the new one only on the beta channel, through
+   [a rollout](#offering-a-version-to-some-people-first):
 
    ```bash
    node tools/yuyu/release.mjs publish ~/yuyu-code-releases/0.1.0
    ```
 
    Then add the Android app, which must not be in the draft, as `publish` takes only the files it
-   knows: `gh release upload v0.1.0 Yuyu-Code-0.1.0.apk`.
+   knows: `gh release upload v0.1.0 Yuyu-Code-0.1.0.apk`. Write the Android app's update file from it,
+   for step 6:
 
-6. Make it the latest version on the download service, whose large files may lead to the Release on
-   GitHub and so need it public. The commands for this and step 4 are not in this repository.
+   ```bash
+   node tools/yuyu/android-latest.mjs 0.1.0 Yuyu-Code-0.1.0.apk notes.md <published at> > latest.json
+   ```
 
-`node tools/yuyu/release-rehearsal.mjs` goes through steps 2 and 5 on any Mac, with builds that do
+6. To offer it to everyone, make it a full release and GitHub's latest, then the rollout's stable
+   version, the latest version on the download service and its `android/latest.json`, in this order:
+   Homebrew's cask takes a version once the rollout offers it to everyone, and only from a full
+   release.
+
+   ```bash
+   node tools/yuyu/release.mjs promote ~/yuyu-code-releases/0.1.0
+   ```
+
+   The download service's large files lead to the Release on GitHub, so it needs to be public. The
+   commands for the service, here and in step 4, are not in this repository.
+
+`node tools/yuyu/release-rehearsal.mjs` goes through steps 2, 5 and 6 on any Mac, with builds that do
 nothing, throwaway keys and stand-ins for GitHub and Apple. It goes through the Sign release
 workflow's jobs too, and compares what both made.
 
@@ -256,9 +271,10 @@ other files than the folder it was made from, and the download service a Release
 
 The desktop app reads `D/sources.json` before each update check, hourly. While that list has a
 rollout, the app takes the version it names and looks at no latest release. Without one, or with no
-list, it takes the latest release, from `D` or, when `D` has nothing newer, from `G`: so publishing
-in step 5 offers a version to everyone. People who chose GitHub alone, the Android app and the
-daemon never read the list.
+list, it takes the latest release, from `D` or, when `D` has nothing newer, from `G`, and on the beta
+channel a prerelease too. So the prerelease of step 5 goes to the beta channel alone, and step 6
+offers it to everyone. People who chose GitHub alone, the Android app and the daemon never read the
+list: they take the latest release.
 
 [`update-rollout.mjs`](./update-rollout.mjs) makes the next list from the one that is live. Without
 the key it only shows what would change:
@@ -555,7 +571,8 @@ out, and so do the tests that check them and the pairing links in `pairing-codes
 name comes with its text, below. The app namespace matches the application id. The shared `yuyu-kit`
 module uses `com.anzhiyu.yuyucode.kit`. Intent actions and the file provider's authority still
 follow the id. Navigation routes retain their old polymorphic tags. The region list's keys are ours
-too, as on iOS, and so is the app's version in `app/build.gradle.kts`, which a sync keeps.
+too, as on iOS, and so is the app's version in `app/build.gradle.kts`, which a sync keeps and a
+release build is given.
 
 Links from outside the app arrive as `yuyu://…`, which `AppModel.handleIncomingUri` reads as
 upstream's `kettu://…`, the scheme the app's own links between its screens keep. The update check
