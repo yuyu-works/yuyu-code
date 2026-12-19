@@ -520,7 +520,7 @@ export class DeviceStore {
     await this.flushWritten()
   }
 
-  private async flushWritten(): Promise<boolean> {
+  async flushWritten(): Promise<boolean> {
     while (this.pendingAdd) await this.pendingAdd.write
     return this.file.flushWritten()
   }

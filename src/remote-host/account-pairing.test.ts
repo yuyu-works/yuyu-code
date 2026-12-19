@@ -1090,6 +1090,63 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     },
   )
 
+  it('retires old revocations before linking the same desktops again', async () => {
+    const t = await pairedDesktops()
+    const hosts = t.client.options.hosts
+    const studio = hosts.get(t.host.id)!
+    const laptop = await t.studioHosts.add({
+      publicKey: base64(t.laptop.options.staticKey.publicKey),
+      name: 'Laptop',
+      platform: 'darwin',
+      version: '1.0.0',
+      addresses: [],
+      deviceName: 'Studio',
+    })
+    // Both forgets were saved, but neither device removal was acknowledged.
+    expect(await t.studioHosts.remove(laptop!.id, true)).toBe(true)
+    expect(await hosts.remove(studio.id, true)).toBe(true)
+    expect(await hosts.add(studio)).not.toBeNull()
+    expect(hosts.pendingRevocations()).toEqual([studio.id])
+    expect(t.studioHosts.pendingRevocations()).toEqual([laptop!.id])
+
+    const result = t.b.request(t.device)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.a.answer(t.prompts[0]!.requestId, true)
+    expect(await result).toBe('added')
+    const persisted = await HostStore.load(t.hostDir, log)
+    expect(persisted.pendingRevocations()).toEqual([])
+    expect(hosts.pendingRevocations()).toEqual([])
+    await t.b.reconcile(t.server, persisted)
+    await t.a.reconcile()
+    expect(t.server.options.devices.get(t.device.id)?.twoWayHostId).toBe(laptop!.id)
+    expect(t.laptop.options.devices.withKey(t.studioKey.publicKey)?.twoWayHostId).toBe(studio.id)
+  })
+
+  it('delivers queued agent messages only after the return session commits', async () => {
+    const t = await pairedDesktops()
+    const sent = vi.spyOn(Outbox.prototype, 'push')
+    const event = { type: 'event', event: { type: 'session.removed', sessionId: 'queued' } }
+    const received: unknown[] = []
+    t.studioClient.options.dispatchToMain = (_, message) => received.push(message)
+    t.laptop.options.openAgentPort = async () => {
+      const [bridge, agent] = memoryPorts()
+      agent.send(event)
+      return bridge
+    }
+    const result = t.b.request(t.device)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.a.answer(t.prompts[0]!.requestId, true)
+    expect(await result).toBe('added')
+    const messages = sent.mock.calls.flatMap(([m]) => (m.kind === 'json' ? [m.value] : []))
+    expect(
+      messages.filter((m) => {
+        const { type, step } = m as { type?: string; step?: string }
+        return type === 'event' || (type === 'two-way' && step === 'saved')
+      }),
+    ).toEqual([expect.objectContaining({ step: 'saved' }), event])
+    await expect.poll(() => received, POLL).toContainEqual(event)
+  })
+
   it.each(['reset', 'expiry'] as const)(
     'cancels the provisional grant on %s before done',
     async (cause) => {

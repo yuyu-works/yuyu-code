@@ -64,6 +64,7 @@ export class HostStore {
   private readonly byId = new Map<string, KnownHost>()
   private pendingReturn: KnownHost | null = null
   private readonly revoking = new Set<string>()
+  private written = false
   private readonly staging = new Map<string, { host: KnownHost; failed: boolean }>()
 
   private constructor(
@@ -76,6 +77,7 @@ export class HostStore {
     // includes this change until an edit, removal or newer Add supersedes it.
     file.onWrite(({ ok }) => {
       if (!ok) return
+      this.written = true
       for (const [id, pending] of this.staging) {
         if (!pending.failed) continue
         this.byId.set(id, pending.host)
@@ -244,6 +246,19 @@ export class HostStore {
     // The same atomic snapshot removes the dialable host and records the intent.
     if (known && revoke) this.revoking.add(id)
     this.save()
+    return this.file.flushWritten()
+  }
+
+  get hasSnapshot(): boolean {
+    return this.written || this.file.status === 'ok' || this.file.status === 'migrated'
+  }
+
+  /** A first link needs a real snapshot before devices.json can reference it.
+   * Otherwise a crash before staging the host looks like a lost revocation file. */
+  async prepareLink(id: string): Promise<boolean> {
+    if (this.file.readOnly) return false
+    if (this.revoking.delete(id) || !this.hasSnapshot) this.save()
+    // Also wait for a previous failed cleanup to reach disk before reusing the id.
     return this.file.flushWritten()
   }
 

@@ -1267,8 +1267,20 @@ export function startRemoteHost(
     // Revocations must take effect even if the outbound client could not start.
     // Do this before enabling listeners or relays, while no peer can reconnect.
     if (init?.twoWay) {
-      const hosts = client?.options.hosts ?? (await HostStore.load(userDataPath, log))
-      await twoWay.reconcile(server, hosts)
+      const hosts =
+        client?.options.hosts ??
+        (await HostStore.load(userDataPath, log).catch((error: unknown) => {
+          log('warn', `Cannot read host revocations: ${(error as Error).message}`)
+          return null
+        }))
+      if (hosts?.hasSnapshot) await twoWay.reconcile(server, hosts)
+      else {
+        for (const device of devices.list()) {
+          if (device.twoWayHostId) server.suspendedLinks.add(device.id)
+        }
+        if (server.suspendedLinks.size)
+          log('warn', 'Linked devices cannot connect until host revocations can be checked')
+      }
     }
     notifications?.setWaiting(waiting)
     if (liveActivity) notifications?.setActivity(liveActivity)

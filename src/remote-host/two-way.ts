@@ -348,11 +348,30 @@ export class TwoWayPairing {
     }
   }
 
+  private async prepareLink(x: Exchange, server: RemoteServer, id: string): Promise<boolean> {
+    const hosts = this.options.client()?.options.hosts
+    if (!hosts) return false
+    const { devices } = server.options
+    if (hosts.pendingRevocations().includes(id)) {
+      // A failed forget already removed the old device from memory. Its removal
+      // must reach disk before forgetting the intent, even across a crash.
+      if (
+        !(await devices.flushWritten()) ||
+        this.pending !== x ||
+        devices.list().some((d) => d.twoWayHostId === id)
+      )
+        return false
+    }
+    return hosts.prepareLink(id)
+  }
+
   private async commit(x: Exchange, peer: TwoWayPeer, device: PairedDevice): Promise<void> {
     const server = this.options.server()
     if (!server || !server.options.devices.isCurrent(device)) return this.finish(x, 'failed')
     x.phase = 'committing'
     clearTimeout(x.timer)
+    if (!(await this.prepareLink(x, server, x.peer.target.id)) || this.pending !== x)
+      return this.finish(x, 'failed')
     if (!(await server.options.devices.commitReturn(device))) return this.finish(x, 'failed')
     if (this.pending !== x) return
     x.rollback = undefined
@@ -383,6 +402,7 @@ export class TwoWayPairing {
     const kept = await client.keepTwoWayHost(local, x.id, x.abort.signal, async (session) => {
       if (!this.active(x)) return null
       this.transfer(x, session)
+      if (!(await this.prepareLink(x, server, id)) || !this.active(x)) return null
       if (!(await server.options.devices.linkHost(device, id))) return null
       // A write failure must undo the association before closing the channel.
       // A simultaneous cancellation awaits the same write.
@@ -414,14 +434,21 @@ export class TwoWayPairing {
   ): Promise<void> {
     if (!server || !hosts) return
     const revoked = new Set(hosts.pendingRevocations())
+    const finished = new Set(revoked)
     for (const device of server.options.devices.list()) {
       const id = device.twoWayHostId
       if (!id) continue
       const host = hosts.get(id)
       if (revoked.has(id) || host?.removed) {
         // A later pairing can already have replaced the old host. Only revoke the old device.
-        if (!(await server.removeDevice(device.id, 'owner', false))) {
-          throw new Error('Could not persist a pending device revocation')
+        const removed = await server.removeDevice(device.id, 'owner', false).catch(() => false)
+        if (!removed) {
+          // A failed write normally leaves the key gone in memory. If removal
+          // stopped even earlier, suspend the grant until the next startup.
+          if (server.options.devices.isCurrent(device)) server.suspendedLinks.add(device.id)
+          finished.delete(id)
+          server.options.log('warn', 'Pending device revocation will be retried')
+          continue
         }
         if (host?.removed && hosts.get(id) === host) await this.dropRemovedHost(hosts, id)
       } else if (!host) {
@@ -429,7 +456,7 @@ export class TwoWayPairing {
         await server.options.devices.unlinkHost(device, id)
       }
     }
-    await hosts.finishRevocations(revoked)
+    await hosts.finishRevocations(finished)
   }
 
   private async dropRemovedHost(hosts: HostStore, id: string): Promise<void> {

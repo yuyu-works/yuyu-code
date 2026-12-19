@@ -341,6 +341,8 @@ export function isRemoteDesktopBlockedVia(via: AcceptVia): boolean {
 
 /** The host's side of every device connection. */
 export class RemoteServer {
+  /** Inbound links whose revocation state could not be established at startup. */
+  readonly suspendedLinks = new Set<string>()
   /** Connections that have no session yet: in their handshake, hello or pairing. */
   private readonly connections = new Set<DeviceConnection>()
   private readonly sessions = new Set<DeviceSession>()
@@ -588,6 +590,7 @@ export class RemoteServer {
     const removed = await removing
     await Promise.all(closing)
     if (removed && !this.options.devices.get(id)) {
+      this.suspendedLinks.delete(id)
       if (by === 'owner' && linked && !provisional && device?.twoWayHostId)
         await this.options.twoWay?.forgetLinkedHost(device.twoWayHostId)
       this.focusedByDevice.delete(id)
@@ -1233,7 +1236,11 @@ class DeviceConnection {
         })
       return this.sayClosing(reason)
     }
-    if (!this.server.options.devices.isCurrent(device)) return this.close('unavailable')
+    if (
+      !devices.isCurrent(device) ||
+      (device.twoWayHostId && this.server.suspendedLinks.has(device.id))
+    )
+      return this.close('unavailable')
     this.device = device
     if (!joining) {
       this.server.options.devices.noteAccount(device.id, account)
@@ -1687,8 +1694,15 @@ class DeviceSession {
       send: (value) => this.send(value),
       log: server.options.log,
     })
-    port.onMessage((data) => {
-      if (this.server.options.devices.isProvisional(this.device.id)) return
+    port.onClose(() => void this.close('unavailable'))
+    if (!this.server.options.devices.isProvisional(this.device.id)) this.startAgentMessages()
+  }
+
+  private startAgentMessages(): void {
+    // PortChannel queues broadcasts until a listener is installed. Closing an
+    // uncommitted session discards them without ever exposing owner traffic.
+    if (!this.live || !this.port) return
+    this.port.onMessage((data) => {
       // Only the pairing coordinator can request or acknowledge mutual access.
       if ((data as { type?: unknown } | null)?.type === 'two-way') return
       if (this.answered(data)) return
@@ -1696,8 +1710,7 @@ class DeviceSession {
       this.fromHost(data)
       this.toDevice(data)
     })
-    port.onClose(() => void this.close('unavailable'))
-    if (!this.server.options.devices.isProvisional(this.device.id)) this.welcomed()
+    this.welcomed()
   }
 
   /**
@@ -1999,7 +2012,7 @@ class DeviceSession {
       addedAt: device.addedAt,
       current: () => this.connected && this.connection === connection && devices.isCurrent(device),
       send: (value) => this.send(value),
-      committed: () => this.welcomed(),
+      committed: () => this.startAgentMessages(),
     }
   }
 
