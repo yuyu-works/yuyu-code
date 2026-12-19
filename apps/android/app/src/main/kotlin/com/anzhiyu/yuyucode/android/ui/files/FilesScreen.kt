@@ -252,10 +252,12 @@ fun FilesPanelScreen(
             filePath = openNewFile,
             initialText = "",
             initialVersion = null,
-            onSaved = { _, _ ->
-                editingNewFile = null
+            onSaved = { _, _, closeEditor ->
                 scope.launch { loadFiles() }
-                onNavigate(AppRoute.FileViewer(host.id, projectPath, openNewFile, null))
+                if (closeEditor) {
+                    editingNewFile = null
+                    onNavigate(AppRoute.FileViewer(host.id, projectPath, openNewFile, null))
+                }
             },
             onDismiss = {
                 editingNewFile = null
@@ -1658,6 +1660,7 @@ fun FileViewerScreen(
         }
     }
 
+    var savedWhileEditing by remember(host.id, projectPath, filePath, editing) { mutableStateOf(false) }
     val textContent = content as? FileContent.Text
     if (editing && textContent != null) {
         FileEditorScreen(
@@ -1668,16 +1671,27 @@ fun FileViewerScreen(
             initialText = textContent.text,
             initialVersion = textContent.version,
             codeChanges = codeChanges,
-            onSaved = { updatedText, newVersion ->
-                content = textContent.copy(
+            onSaved = { updatedText, newVersion, closeEditor ->
+                val currentText = content as? FileContent.Text ?: textContent
+                content = currentText.copy(
                     text = updatedText,
                     version = newVersion,
                     size = updatedText.toByteArray(Charsets.UTF_8).size,
                 )
-                editing = false
-                scope.launch { loadFile(silent = true) }
+                if (closeEditor) {
+                    editing = false
+                    scope.launch { loadFile(silent = true) }
+                } else {
+                    savedWhileEditing = true
+                }
             },
-            onDismiss = { editing = false },
+            onDismiss = {
+                val needsRefresh = savedWhileEditing
+                editing = false
+                if (needsRefresh) {
+                    scope.launch { loadFile(silent = true) }
+                }
+            },
         )
         return
     }

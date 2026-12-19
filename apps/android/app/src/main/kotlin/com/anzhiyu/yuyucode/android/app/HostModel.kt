@@ -11,10 +11,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -967,6 +971,14 @@ class HostModel(
     )
     val state: StateFlow<HostUiState> = _state.asStateFlow()
 
+    private val _terminalsRestarted = MutableSharedFlow<List<String>>(
+        replay = 0,
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    /** Emits affected terminal IDs whenever the host sends `terminals.restarted`. */
+    val terminalsRestarted: SharedFlow<List<String>> = _terminalsRestarted.asSharedFlow()
+
     /** Answers to this computer's requests, the same whether given in a session, on Home or on a notification. */
     val answers = RequestAnswerer(
         client = client,
@@ -1435,6 +1447,9 @@ class HostModel(
                 }
             }
             is ChannelMessage.Terminal -> _state.update { it.copy(terminalAllowed = msg.allowed) }
+            is ChannelMessage.TerminalsRestarted -> {
+                _terminalsRestarted.tryEmit(msg.ids)
+            }
             is ChannelMessage.Waiting -> _state.update {
                 it.copy(retryAttempt = msg.attempt, retryUntilMs = msg.untilEpochMs)
             }
@@ -2018,41 +2033,63 @@ class HostModel(
      * differently. An answer that does not get through is said in a notification of its own.
      */
     /** Sends an inline notification question reply or concise option choice to this computer. */
-    fun answerQuestionFromNotification(sessionId: String, requestId: String, answer: QuestionAnswer) {
+    fun answerQuestionFromNotification(
+        sessionId: String,
+        requestId: String,
+        answer: QuestionAnswer,
+        onAccepted: () -> Unit = {},
+        onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
+    ): Boolean {
         val computerName = _state.value.name
-        answers.send(
+        val didNotGet = {
+            onNotSent(YuyuStrings.tf("%@ didn't get your answer. Open the request to answer it.", computerName))
+        }
+        val accepted = answers.send(
             sessionId = sessionId,
             requestId = requestId,
             allows = false,
             call = { it.respondToQuestions(sessionId, requestId, listOf(answer)) },
-            onFailed = {
-                app?.notifications?.showAnswerNotSent(
-                    hostId = id,
-                    sessionId = sessionId,
-                    text = YuyuStrings.tf("%@ didn't get your answer. Open the request to answer it.", computerName),
-                )
-            },
+            onAccepted = onAccepted,
+            onFailed = { didNotGet() },
         )
+        if (!accepted) {
+            didNotGet()
+        }
+        return accepted
     }
 
-    fun answerFromNotification(sessionId: String, requestId: String, allowOptionId: String?, allow: Boolean) {
-        val notSent = { words: String -> app?.notifications?.showAnswerNotSent(id, sessionId, words) }
+    fun answerFromNotification(
+        sessionId: String,
+        requestId: String,
+        allowOptionId: String?,
+        allow: Boolean,
+        onAccepted: () -> Unit = {},
+        onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
+    ) {
         // A notification posted before verification was turned on may still offer Allow.
         if (allow && app?.lock?.confirmApprovals?.value == true) {
-            notSent(YuyuStrings.t("Open Kettu to allow this request."))
+            onNotSent(YuyuStrings.t("Open Kettu to allow this request."))
             return
         }
         val didNotGet = {
-            notSent(YuyuStrings.tf("%@ didn't get your answer. Open the request to answer it.", _state.value.name))
+            onNotSent(YuyuStrings.tf("%@ didn't get your answer. Open the request to answer it.", _state.value.name))
         }
         if (allow && allowOptionId != null) {
-            answers.send(
+            val accepted = answers.send(
                 sessionId = sessionId,
                 requestId = requestId,
                 allows = true,
                 call = { it.respondToPermission(sessionId, requestId, allowOptionId) },
+                onAccepted = onAccepted,
                 onFailed = { didNotGet() },
             )
+            if (!accepted) {
+                didNotGet()
+            }
+            return
+        }
+        if (answers.isSending(sessionId, requestId)) {
+            didNotGet()
             return
         }
         scope.launch {
@@ -2063,13 +2100,26 @@ class HostModel(
             } catch (e: Throwable) {
                 didNotGet()
                 return@launch
-            } ?: return@launch
+            }
+            if (request == null) {
+                onAccepted()
+                return@launch
+            }
             val decision = if (allow) "allow_once" else "reject_once"
             if (answerCall(sessionId, request, decision, emptyMap()) == null) {
                 didNotGet()
                 return@launch
             }
-            answers.answer(sessionId, request, decision, onFailed = { didNotGet() })
+            val accepted = answers.answer(
+                sessionId = sessionId,
+                request = request,
+                decision = decision,
+                onAccepted = onAccepted,
+                onFailed = { didNotGet() },
+            )
+            if (!accepted) {
+                didNotGet()
+            }
         }
     }
 

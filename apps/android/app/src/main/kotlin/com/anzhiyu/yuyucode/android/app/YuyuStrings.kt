@@ -5931,7 +5931,7 @@ object YuyuStrings {
         m["Includes"] = "包含内容"
         m["Includes definition, ROLE.md, chats, memory, and workspace files."] = "包含定义、ROLE.md、对话、记忆与工作区文件。"
         m["Includes desktop CSS"] = "包含桌面端 CSS"
-        m["Includes production servers. Every production command will still ask for approval, even in Full Access mode."] = "包含生产环境服务器。所有生产命令仍需逐条弹窗审批（即使处于 Full Access 模式）。"
+        m["Includes production servers. Production commands require approval outside Full access mode."] = "包含生产环境服务器。非完全访问模式下，所有生产命令都需要逐条弹窗审批。"
         m["Includes structured messages, tool summaries, and recorded decisions as JSON."] = "以 JSON 格式包含结构化消息、工具摘要和决策记录。"
         m["Incoming requests to this endpoint will stop immediately."] = "发往此端点的外部请求将立即停止。"
         m["Incoming requests to this URL will be rejected immediately."] = "发往该 URL 的传入请求将被立即拒绝。"

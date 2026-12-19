@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.app
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -108,6 +109,9 @@ class PairingRequestsController(
     private val waitingList = ArrayList<WaitingDiscoveryRequest>()
     private val dismissed = HashSet<String>()
     private val answered = HashMap<String, Boolean>()
+    private val finished = HashMap<String, Long>()
+    private val hostGenerations = HashMap<String, Long>()
+    private val pendingFetchJobs = HashMap<String, Job>()
     private val notifiedAddedKeys = HashSet<String>()
     private val added = ArrayList<AddedRecord>()
     private val joins = ArrayList<JoinRecord>()
@@ -129,15 +133,35 @@ class PairingRequestsController(
 
     /** Fetches any currently pending discovery request as soon as a host comes online. */
     fun onHostConnected(host: PairingHostHandle) {
-        scope.launch {
-            val pending = runCatching { host.pendingDiscovery() }.getOrNull() ?: return@launch
-            if (!host.isOnline) return@launch
-            receiveDiscovery(pending, host)
+        val generation = nextHostGeneration(host.id)
+        pendingFetchJobs.remove(host.id)?.cancel()
+        val job = scope.launch {
+            try {
+                val pending = try {
+                    host.pendingDiscovery()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                } ?: return@launch
+                if (hostGenerations[host.id] != generation || !host.isOnline) return@launch
+                receiveDiscovery(pending, host)
+            } finally {
+                val self = coroutineContext[Job]
+                if (self != null && pendingFetchJobs[host.id] === self) {
+                    pendingFetchJobs.remove(host.id)
+                }
+            }
+        }
+        if (job.isActive) {
+            pendingFetchJobs[host.id] = job
         }
     }
 
     /** Clears pending discovery requests belonging to a disconnected or removed host. */
     fun onHostDropped(hostId: String) {
+        nextHostGeneration(hostId)
+        pendingFetchJobs.remove(hostId)?.cancel()
         val prefix = "$hostId:"
         val removedDismissed = dismissed.removeAll { it.startsWith(prefix) }
         val removed = waitingList.filter { it.hostId == hostId }
@@ -161,6 +185,7 @@ class PairingRequestsController(
 
     /** Expires waiting requests whose `expiresAt` deadline has passed. */
     fun expire(now: Long = nowMs()) {
+        pruneFinished(now)
         val expired = waitingList.filter { it.confirm.expiresAt <= now.toDouble() }
         if (expired.isEmpty()) {
             scheduleExpiration()
@@ -171,6 +196,7 @@ class PairingRequestsController(
             answered.remove(req.key)
             notifiedAddedKeys.remove(req.key)
             dismissed.remove(req.key)
+            markFinished(req.key, expiresAtMs = req.confirm.expiresAt.toLong(), now = now)
             onCancelDiscoveryNotice?.invoke(req.hostId, req.requestId)
         }
         if (forwardHostId != null && waitingList.none { it.hostId == forwardHostId }) {
@@ -297,6 +323,7 @@ class PairingRequestsController(
                     answered.remove(req.key)
                     if (addedEntry != null) added.remove(addedEntry)
                 }
+                markFinished(req.key, expiresAtMs = req.confirm.expiresAt.toLong())
                 if (notifiedAddedKeys.remove(req.key)) {
                     alreadyNotifiedAdded = true
                 }
@@ -345,8 +372,12 @@ class PairingRequestsController(
         val key = "${host.id}:${event.requestId}"
         when (val state = event.state) {
             is DiscoveryRequestEvent.State.Confirm -> {
+                val now = nowMs()
+                pruneFinished(now)
                 val confirm = state.confirm
-                if (confirm.expiresAt <= nowMs().toDouble()) return
+                if (confirm.expiresAt <= now.toDouble()) return
+                val finishedUntil = finished[key]
+                if (finishedUntil != null && finishedUntil > now) return
                 val next = WaitingDiscoveryRequest(
                     hostId = host.id,
                     requestId = event.requestId,
@@ -373,8 +404,9 @@ class PairingRequestsController(
             is DiscoveryRequestEvent.State.Closed -> {
                 dismissed.remove(key)
                 val idx = waitingList.indexOfFirst { it.key == key }
-                if (idx < 0) return
-                val closed = waitingList.removeAt(idx)
+                val closed = if (idx >= 0) waitingList.removeAt(idx) else null
+                markFinished(key, expiresAtMs = closed?.confirm?.expiresAt?.toLong())
+                if (closed == null) return
                 onCancelDiscoveryNotice?.invoke(closed.hostId, closed.requestId)
                 val mine = answered.remove(key)
                 if (forwardHostId == closed.hostId && waitingList.none { it.hostId == closed.hostId }) {
@@ -452,6 +484,25 @@ class PairingRequestsController(
         onToast(message)
     }
 
+    private fun nextHostGeneration(hostId: String): Long {
+        val next = (hostGenerations[hostId] ?: 0L) + 1L
+        hostGenerations[hostId] = next
+        return next
+    }
+
+    private fun pruneFinished(now: Long = nowMs()) {
+        finished.entries.removeAll { it.value <= now }
+    }
+
+    private fun markFinished(key: String, expiresAtMs: Long? = null, now: Long = nowMs()) {
+        pruneFinished(now)
+        val deadline = maxOf(expiresAtMs ?: 0L, now + FINISHED_TOMBSTONE_TTL_MS)
+        val existing = finished[key] ?: 0L
+        if (deadline > existing) {
+            finished[key] = deadline
+        }
+    }
+
     private fun removeWaitingKey(key: String, hostId: String, requestId: Int) {
         waitingList.removeAll { it.key == key }
         dismissed.remove(key)
@@ -515,6 +566,7 @@ class PairingRequestsController(
 
     companion object {
         private const val JOIN_DEDUP_WINDOW_MS: Long = 30_000L
+        private const val FINISHED_TOMBSTONE_TTL_MS: Long = 180_000L
 
         /** User-facing message when a request was closed elsewhere or ended unanswered. */
         fun closedNote(reason: String, name: String, place: String): String? = when (reason) {

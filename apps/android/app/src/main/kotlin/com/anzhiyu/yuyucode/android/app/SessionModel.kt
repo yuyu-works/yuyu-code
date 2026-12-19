@@ -1144,6 +1144,46 @@ class SessionModel(
         maybeAttachEarly(text)
     }
 
+    /**
+     * Merges draft text, uploaded attachments, and any failed pre-session unsent items from the
+     * pre-session Bot composer into this session's persisted draft.
+     */
+    fun adoptPreSessionDraft(
+        text: String,
+        attachments: List<Attachment>,
+        unsent: List<UnsentMessage> = emptyList(),
+        prepend: Boolean = true,
+    ) {
+        if (text.isEmpty() && attachments.isEmpty() && unsent.isEmpty()) return
+        editDraft { cur ->
+            val nextDraft = when {
+                text.isEmpty() -> cur.draft
+                cur.draft.isEmpty() -> text
+                prepend -> text + "\n" + cur.draft
+                else -> cur.draft + "\n" + text
+            }
+            val nextAttachments = when {
+                attachments.isEmpty() -> cur.attachments
+                prepend -> (attachments + cur.attachments).distinctBy { it.id }
+                else -> (cur.attachments + attachments).distinctBy { it.id }
+            }
+            val nextUnsent = if (unsent.isEmpty()) {
+                cur.unsent
+            } else {
+                val incomingIds = unsent.mapTo(HashSet()) { it.id }
+                (cur.unsent.filterNot { it.id in incomingIds } + unsent).sortedBy { it.createdAt }
+            }
+            cur.copy(
+                draft = nextDraft,
+                attachments = nextAttachments,
+                unsent = nextUnsent,
+            )
+        }
+        if (text.isNotBlank()) {
+            maybeAttachEarly(text)
+        }
+    }
+
     fun addAnnotation(quote: String, note: String) {
         editDraft { it.copy(annotations = it.annotations + ReplyAnnotation(quote = quote, note = note)) }
     }
@@ -1665,7 +1705,9 @@ class SessionModel(
 
     /**
      * Hands off a regular session message starting with `@<handle>` directly to [bot] via
-     * `bots.handoff`, stripping the leading `@<handle>` prefix and restoring the draft on failure.
+     * `bots.handoff`, stripping the leading `@<handle>` prefix. On failure, restores the draft
+     * when the composer is still empty, or keeps a retryable unsent handoff item when the user
+     * has already started typing a new draft.
      */
     private fun sendLeadingBotHandoff(
         cur: SessionUiState,
@@ -1692,6 +1734,32 @@ class SessionModel(
         val savedPages = cur.pendingPages
         val contextSummary = cur.sessionView?.title?.takeIf { it.isNotBlank() }
             ?: cur.summary?.title?.takeIf { it.isNotBlank() }
+        val editableText = if (savedAnnotations.isEmpty()) {
+            composedBody(cur)
+        } else {
+            "@${bot.handle} $withAnnotations"
+        }
+        val unsentContent = buildList {
+            if (editableText.isNotEmpty()) add(UserContent.Text(editableText))
+            savedAttachments.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
+            savedPendingFiles.forEach { filePath ->
+                add(UserContent.Ref(ContentRef.Link(uri = filePath, name = filePath.substringAfterLast('/'))))
+            }
+            savedPluginMentions.forEach { mention ->
+                add(UserContent.Ref(ContentRef.Plugin(mention)))
+            }
+            savedPages.forEach { page ->
+                add(UserContent.Ref(page))
+            }
+        }
+        val unsentMessage = UnsentMessage(
+            text = editableText,
+            content = unsentContent,
+            createdAt = nowMs(),
+            handoffBotId = bot.id,
+            handoffText = handoffText,
+            handoffContextSummary = contextSummary,
+        )
         val suggestionHold = promptSuggestion.beginSend()
 
         editDraft {
@@ -1741,6 +1809,8 @@ class SessionModel(
                             pendingPages = savedPages,
                         )
                     }
+                } else {
+                    keepUnsent(unsentMessage, e)
                 }
                 val errText = e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Failed to hand off to Bot")
                 host.reportActionError(errText)
@@ -1837,13 +1907,27 @@ class SessionModel(
     }
 
     /**
-     * Sends an unsent message through the queue, which sends at once when no turn runs and keeps
-     * the order; one that does not go back on the list.
+     * Resends an unsent message: Bot handoffs use `bots.handoff`, staged agent switches use
+     * `sessions.switchAgent`, and regular messages go through `sessions.queue` (which sends at
+     * once when idle and keeps order); anything that fails stays on the unsent list.
      */
     private suspend fun resendKeeping(message: UnsentMessage) {
         try {
+            val handoffBotId = message.handoffBotId
             val switchTo = message.switchAgentId
-            if (switchTo != null) {
+            if (handoffBotId != null) {
+                val handoffText = message.handoffText?.takeIf { it.isNotBlank() } ?: message.text
+                host.handoffToBot(
+                    botId = handoffBotId,
+                    sessionId = ref.sessionId,
+                    text = handoffText,
+                    contextSummary = message.handoffContextSummary,
+                ).getOrThrow()
+                val targetBot = host.state.value.bots.firstOrNull { it.id == handoffBotId }
+                if (targetBot != null) {
+                    host.app?.showToast(YuyuStrings.tf("Handed off to %@ (@%@)", targetBot.name, targetBot.handle))
+                }
+            } else if (switchTo != null) {
                 host.client.switchAgent(
                     sessionId = ref.sessionId,
                     agentId = switchTo,
