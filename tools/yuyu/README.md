@@ -138,8 +138,9 @@ maintainer approves. One Mac keeps them too and can do the same by hand, as step
 `package.json` stays at 0.0.0: the version is written in as the builds are made.
 
 1. Set the Android app's version in `apps/android/app/build.gradle.kts`, which the workflow checks
-   first. Then run the Release workflow on `main`, and note the run's id and commit once it has
-   passed:
+   first. If the notes have a highlight with a picture, add [its four files](#pictures-for-the-highlight)
+   in the same pull request. Then run the Release workflow on `main`, and note the run's id and commit
+   once it has passed:
 
    ```bash
    gh workflow run release.yml -f version=0.1.0
@@ -221,6 +222,29 @@ In the workflow, npm packages and what was built run only where the update and n
 SHA-256 that the Release run or Apple's job recorded. `release-draft.mjs` writes the draft, in the
 only job that may write to GitHub, which has no keys. This keeps the keys from a package that was
 tampered with. It does not show that what such a package built is sound.
+
+### Pictures for the highlight
+
+The app's update window shows a picture with the notes' `### Highlight`, in the app's language and
+theme. They are optional. To have them, commit all four to `tools/yuyu/highlights/<version>/`, such as
+`tools/yuyu/highlights/0.1.0/`, before step 1's Release run:
+
+- `highlight-en-light.png` and `highlight-en-dark.png`
+- `highlight-zh-light.png` and `highlight-zh-dark.png`
+
+Each is a PNG of at most 2 MiB, which is what the app takes. This repository is public, so what they
+show is public once they are pushed. Check them with
+`node tools/yuyu/release-files.mjs highlights <version>`, as the tests do for every version there.
+
+Signing copies them into the release, its `SHA256SUMS` and `site/`. One that is missing stops it, and
+so does any other file in the folder. Without the folder, the release has no pictures: the summary of
+the Sign release run says which before you approve it. That run has the `tools/yuyu` that `main` has as
+it starts, so pictures can still be added, replaced or deleted after the Release run. A release made by
+hand has the ones of the commit it was built from, so changing them takes a new Release run.
+
+Do not upload them to the draft or to the published Release yourself: `publish` refuses a draft with
+other files than the folder it was made from, and the download service a Release with other files than
+`site/`. The folder can be deleted after the release.
 
 ### Offering a version to some people first
 
@@ -336,6 +360,7 @@ checks. `<v>` is the app's version, which the daemon and the relay share. "Updat
 | `yuyu-relay-<v>-{linux,darwin}-{amd64,arm64}.tar.gz`                                                     | `services/relay/install.sh`                                              | `relay` job                       | nobody; its hash is in `SHA256SUMS`        |
 | `yuyu-relay-<v>-windows-{amd64,arm64}.zip`                                                               | people, by the relay's guide                                             | `relay` job                       | nobody; its hash is in `SHA256SUMS`        |
 | `SHA256SUMS`                                                                                             | `services/relay/install.sh`, which reads the version from it, and people | `release.mjs`                     | nobody                                     |
+| `highlight-{en,zh}-{dark,light}.png`                                                                     | the app's update window, if the release has them                         | hand, in `tools/yuyu/highlights/` | nobody; their hash is in `SHA256SUMS`      |
 | `yuyu-web-relay.tar.gz`, `yuyu-web-sha256sums.txt`                                                       | a self-hosted relay, for its web client                                  | `web` job, `release.mjs`          | nobody                                     |
 | `yuyu-code-browser-connector-<extension>-{chrome,edge}.zip`                                              | people, from the site                                                    | `extension` job                   | nobody                                     |
 
