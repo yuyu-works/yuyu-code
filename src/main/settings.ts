@@ -1,6 +1,7 @@
 import { randomInt } from 'node:crypto'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { stamped, stampOf } from '@shared/file-stamp'
 import { FIGMA_LOCAL_MCP_URL, FIGMA_MCP_ID, FIGMA_REMOTE_MCP_URL } from '@shared/marketplace'
 import {
   DEFAULT_SETTINGS,
@@ -42,8 +43,8 @@ import {
   withRelayOrder,
   withRelayMode,
 } from './settings-schema'
-import { PORTABLE_SETTINGS_KEYS } from './sync/provider'
-import { noteLostFiles } from './sync/synced-files'
+import { PORTABLE_SETTINGS_KEYS, PORTABLE_SETTINGS_SECTIONS } from './sync/provider'
+import { noteLostFiles, noteSetAside } from './sync/synced-files'
 
 const log = createLogger('settings')
 
@@ -134,17 +135,28 @@ function valueAt(settings: object, key: string): unknown {
   return isRecord(value) ? value[field] : undefined
 }
 
+/** Every synced setting, a section by each of its fields, so that one added later is told apart. */
+const CHOICES: readonly string[] = PORTABLE_SETTINGS_KEYS.flatMap((key) =>
+  PORTABLE_SETTINGS_SECTIONS.has(key)
+    ? Object.keys(valueAt(DEFAULT_SETTINGS, key) as object).map((field) => `${key}.${field}`)
+    : [key],
+)
+
 /**
  * The synced settings `raw` has no value for, such as those a newer version added. A value read
- * from an older place of the file is not the default and so counts as one.
+ * from an older place of the file is not the default and so counts as one. In a damaged file, a
+ * value that was not taken over is none either.
  */
-function unsetIn(raw: object, settings: SettingsFile): Set<string> {
+function unsetIn(raw: object, settings: SettingsFile, isDamaged = false): Set<string> {
   const isDefault = (key: string): boolean =>
     isDeepStrictEqual(valueAt(settings, key), valueAt(DEFAULT_SETTINGS, key))
+  const isMissing = (key: string): boolean => {
+    const value = valueAt(raw, key)
+    return value === undefined || (isDamaged && !isDeepStrictEqual(value, valueAt(settings, key)))
+  }
   return new Set(
-    PORTABLE_SETTINGS_KEYS.filter(
-      (key) =>
-        valueAt(raw, key) === undefined && valueAt(settings, key) !== undefined && isDefault(key),
+    CHOICES.filter(
+      (key) => isMissing(key) && valueAt(settings, key) !== undefined && isDefault(key),
     ),
   )
 }
@@ -174,6 +186,7 @@ export class SettingsStore {
    * them out, so that this outlives a restart.
    */
   private constructor(
+    private readonly path: string,
     private current: SettingsFile,
     private readonly writer: JsonFileWriter | null,
     private readonly unset: Set<string>,
@@ -186,7 +199,7 @@ export class SettingsStore {
     const read = await readJsonFile(path)
     if (read.kind === 'missing') {
       const { settings } = parseSettingsFile({ version: SETTINGS_VERSION })
-      return new SettingsStore(settings, writer(), unsetIn({}, settings))
+      return new SettingsStore(path, settings, writer(), unsetIn({}, settings))
     }
     const loaded =
       read.kind === 'ok'
@@ -220,7 +233,7 @@ export class SettingsStore {
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
       log.warn('settings.json comes from a newer version; changes this run are not saved')
-      return new SettingsStore(settings, null, new Set())
+      return new SettingsStore(path, settings, null, new Set())
     }
     const savedMarker =
       read.kind === 'ok' && isRecord(read.value) ? read.value.agentRegistrationVersion : undefined
@@ -286,19 +299,21 @@ export class SettingsStore {
       settings.general.defaultAgent !== null && isRetiredHarness(settings.general.defaultAgent)
     if (clearedRetiredDefault) settings.general.defaultAgent = null
     const raw = read.kind === 'ok' && isRecord(read.value) ? read.value : {}
-    const unset = unsetIn(raw, settings)
-    const store = new SettingsStore(settings, writer(), unset)
+    const unset = unsetIn(raw, settings, loaded.problems.length > 0)
+    const store = new SettingsStore(path, settings, writer(), unset)
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
+      await noteSetAside(userDataPath, 'settings.json')
       try {
         log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
       } catch (error) {
         log.error('Could not move the invalid settings.json aside', error)
-        return new SettingsStore(settings, null, unset)
+        return new SettingsStore(path, settings, null, unset)
       }
       store.save()
     } else if (
       settings !== loaded.settings ||
+      stampOf(raw) === 0 ||
       needsRegistration ||
       needsDirect ||
       clearedHide ||
@@ -474,6 +489,6 @@ export class SettingsStore {
   }
 
   private save(): void {
-    this.writer?.schedule(without(this.current, this.unset))
+    this.writer?.schedule(stamped(this.path, without(this.current, this.unset)))
   }
 }

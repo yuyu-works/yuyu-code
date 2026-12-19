@@ -825,6 +825,8 @@ export type HostToMain =
       requestId: number
       snapshot: HostSyncSnapshot | null
       error?: string
+      /** The content is there, but not all of it is on the disk. */
+      unwritten?: true
     }
   // agent-host 回传 5 个配置同步域的应用结果与非致命告警给主进程。
   | {
@@ -1233,6 +1235,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:rename-on-host'; id: string; name: string }
   // Sets or clears the local custom display name (alias) for a known host.
   | { type: 'remote-host:host-display-name'; id: string; name: string | null }
+  // Writes the known hosts now; answered by remote-host:hosts-written.
+  | { type: 'remote-host:write-hosts'; requestId: number }
   // The addresses a known host is tried at, as the owner edited them here.
   | { type: 'remote-host:host-addresses'; id: string; addresses: DirectAddress[] }
   // Per-host relay route preference ('auto', 'own', or 'official') for a known host.
@@ -1577,6 +1581,8 @@ export type RemoteHostToMain =
   | { type: 'remote-host:reverse-host'; requestId: number; grant: ReverseGrant | null }
   // The known hosts, their connections, and client relay node snapshots, whenever they change.
   | { type: 'remote-host:hosts'; hosts: HostStatus[]; relayNodes?: ClientRelayNodes }
+  // Whether the file holds every known host as it is in memory.
+  | { type: 'remote-host:hosts-written'; requestId: number; written: boolean }
   | { type: 'remote-host:host-pairing'; pairId: number; pairing: HostPairingState }
   // A port for a host's device session, which carries the host protocol; answered by
   // remote-host:host-port.

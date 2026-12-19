@@ -104,6 +104,22 @@ describe("our installers' names", () => {
   })
 })
 
+describe('the license', () => {
+  it('ships beside the app with the notice that it is modified and since when', () => {
+    const { extraResources } = parse(read('electron-builder.yml')) as {
+      extraResources: { from: string; to: string }[]
+    }
+    expect(extraResources).toContainEqual({ from: 'LICENSE', to: 'LICENSE.txt' })
+    expect(extraResources).toContainEqual({
+      from: 'LICENSE-EXCEPTION',
+      to: 'LICENSE-EXCEPTION.txt',
+    })
+    expect(read('LICENSE-EXCEPTION')).toMatch(
+      /modified version of Kettu\.\nModifications began on December 15, 2026\./,
+    )
+  })
+})
+
 describe("the Mac app's name", () => {
   const config = parse(read('electron-builder.yml')) as {
     productName: string
