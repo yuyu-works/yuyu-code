@@ -163,25 +163,6 @@ internal fun computeHeatLevels(
 )
 
 /**
- * Resolves the overview card cost estimate without borrowing unfiltered global totals when a
- * filtered view or already-loaded summary has no pricing data.
- */
-internal fun resolveOverviewCost(
-    partsCost: Double?,
-    figuresTokens: Long,
-    rangeTotalCost: Double?,
-    hasAgentFilter: Boolean,
-    scope: UsageScope,
-): Double? {
-    val canFallbackToRangeTotal = !hasAgentFilter && scope == UsageScope.COMPUTER && figuresTokens == 0L
-    return if (canFallbackToRangeTotal) {
-        partsCost ?: rangeTotalCost
-    } else {
-        partsCost
-    }
-}
-
-/**
  * Formats a breakdown percentage share, showing "<1%" for tiny non-zero shares and "—" when
  * the row is unpriced or has no computable denominator.
  */
@@ -199,10 +180,11 @@ internal fun formatBreakdownPrimaryValue(
     entry: BreakdownEntryMetrics,
     metric: UsageMetric,
     scope: UsageScope,
+    currency: String = "USD",
 ): String = if (entry.isUnpriced) {
     YuyuStrings.t("Unpriced")
 } else {
-    formatMetricValue(entry.metricValue ?: 0.0, metric, scope)
+    formatMetricValue(entry.metricValue ?: 0.0, metric, scope, currency)
 }
 
 /**
@@ -212,8 +194,9 @@ internal fun formatBreakdownRestValue(
     rest: RestRow,
     metric: UsageMetric,
     scope: UsageScope,
+    currency: String = "USD",
 ): String = when (metric.kind(scope)) {
-    UsageMetric.Kind.COST -> rest.value?.takeIf { it.isFinite() }?.let { formatUsd(it) }
+    UsageMetric.Kind.COST -> rest.value?.takeIf { it.isFinite() }?.let { formatUsageCost(it, currency) }
         ?: YuyuStrings.t("Unpriced")
     UsageMetric.Kind.TOKENS -> formatCompactNumber(rest.total.toDouble())
     UsageMetric.Kind.REQUESTS, UsageMetric.Kind.TURNS ->

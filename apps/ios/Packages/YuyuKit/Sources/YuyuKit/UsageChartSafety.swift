@@ -43,6 +43,15 @@ public struct UsagePage: Sendable {
     self.clock = clock
   }
 
+  public func selectingCost(_ currency: String) -> UsagePage {
+    var projected = self
+    projected.summary = summary.selectingCost(currency)
+    if let hours {
+      projected.hours?.summary = hours.summary.selectingCost(currency)
+    }
+    return projected
+  }
+
   public func days(agent: String?) -> [DayTotal] {
     calendar.dayTotals(summary, starts: starts, agent: agent)
   }
