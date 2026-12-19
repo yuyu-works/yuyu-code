@@ -1041,6 +1041,7 @@ function AddAgentDialog({
                             <span className="k-end k-shrink">
                               {picked && <PathText path={picked} />}
                               <SetButton
+                                className="shrink-0"
                                 icon={<Icon icon={FolderOpenIcon} size={14} />}
                                 onClick={() => void pick()}
                               >
