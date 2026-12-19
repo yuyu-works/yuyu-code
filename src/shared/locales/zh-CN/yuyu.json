@@ -266,6 +266,10 @@
       "agree": "设为公开"
     }
   },
+  "steps": {
+    "approval": "等你授权",
+    "question": "等你回答"
+  },
   "transfers": {
     "reconnecting": "连接断了，正在重连…",
     "verifying": "正在核对文件…",

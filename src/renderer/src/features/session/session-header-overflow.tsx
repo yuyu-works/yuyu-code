@@ -373,7 +373,7 @@ export function SessionHeaderOverflow({
                       onClick={() => setSubView('plan')}
                     >
                       <span className="ks-overflow-row__icon">
-                        <PlanRing items={planState.items} />
+                        <PlanRing items={planState.items} tone={planState.tone} />
                       </span>
                       <span className="ks-overflow-row__main">
                         <span className="ks-overflow-row__label">{t('planChip.title')}</span>

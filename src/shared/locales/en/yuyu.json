@@ -266,6 +266,10 @@
       "agree": "Make public"
     }
   },
+  "steps": {
+    "approval": "Needs approval",
+    "question": "Needs an answer"
+  },
   "transfers": {
     "reconnecting": "Connection lost. Reconnecting…",
     "verifying": "Checking the file…",
