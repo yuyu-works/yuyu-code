@@ -3,6 +3,8 @@
 // over or taken by the direct listener; in the desktop app it also connects to other hosts as a
 // device. index.ts runs it in Electron's utility process, node-main.ts under Node.js.
 
+import { TwoWayPairing } from './two-way'
+import { isTwoWayTarget, type TwoWayResult } from '@shared/remote/two-way'
 import { DAEMON_GRANT_TIMEOUT_MS, PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
 import os from 'node:os'
 import path from 'node:path'
@@ -572,6 +574,13 @@ export function startRemoteHost(
   let regions: RemoteRegions | null = null
   // What serves devices now, for the regions to reach.
   let live: Serving | null = null
+  const twoWay = new TwoWayPairing({
+    client: () => client,
+    server: () => live?.server ?? null,
+    own: () => live?.ownHost() ?? null,
+    prompt: (prompt) => send({ type: 'remote-host:two-way-prompt', prompt }),
+    revokedWhileDisabled: (hostId) => send({ type: 'remote-host:two-way-revoked', hostId }),
+  })
   let hostRelayId: string | null = null
   // Serialized snapshot last sent in `remote-host:hosts`, to skip no-op relay-node broadcasts.
   let lastRelayNodesKey = ''
@@ -1161,6 +1170,7 @@ export function startRemoteHost(
       relay: onRelay,
       relayId: () => relayId,
       peers: peerSystem,
+      ...(init?.twoWay && client ? { twoWay } : {}),
       reverseHosts: () => init?.reverseHosts === true && client !== null,
       ...(daemonInfo
         ? {
@@ -1473,6 +1483,13 @@ export function startRemoteHost(
       report,
     }
     live = started
+    if (init?.twoWay && client) {
+      for (const device of devices.list()) {
+        if (device.twoWayHostId && client.statusOf(device.twoWayHostId)?.removed) {
+          await server.removeDevice(device.id)
+        }
+      }
+    }
     applyDiscovery(started)
     return started
   }
@@ -1623,6 +1640,7 @@ export function startRemoteHost(
   ): Promise<null> {
     liveActivity = null
     if (!current) return null
+    twoWay.cancel()
     if (live === current) live = null
     userForwards.dropActive('Remote access stopped')
     current.notifications?.stop()
@@ -1687,6 +1705,7 @@ export function startRemoteHost(
         }
       },
       pairing: (pairId, pairing) => send({ type: 'remote-host:host-pairing', pairId, pairing }),
+      ...(init?.twoWay ? { twoWay } : {}),
       reverse: {
         own: () => live?.ownHost() ?? null,
         grant: async (grant) => {
@@ -2070,6 +2089,30 @@ export function startRemoteHost(
         if (!answered) reply(false)
         break
       }
+      case 'remote-host:two-way': {
+        const { requestId, target } = message
+        const reply = (result: TwoWayResult) =>
+          send({ type: 'remote-host:two-way-result', requestId, result })
+        if (!init?.twoWay || !isTwoWayTarget(target)) reply('unsupported')
+        else if (
+          !withServing(
+            () => twoWay.request(target).then(reply, () => reply('failed')),
+            () => reply('disabled'),
+          )
+        )
+          reply('disabled')
+        break
+      }
+      case 'remote-host:two-way-answer': {
+        const { requestId, allow } = message
+        if (allow === true)
+          withServing(
+            () => twoWay.answer(requestId, true),
+            () => twoWay.answer(requestId, false),
+          )
+        else twoWay.answer(requestId, false)
+        break
+      }
       case 'remote-host:add-reverse-host': {
         const { requestId } = message
         if (!Number.isSafeInteger(requestId)) break
@@ -2137,6 +2180,7 @@ export function startRemoteHost(
         const next = isAccountId(message.account) ? message.account : null
         const epoch = message.daemonEpoch ?? null
         if (next === account && epoch === daemonEpoch) break
+        twoWay.cancel()
         daemonEpoch = epoch
         if (next === account) break
         account = next

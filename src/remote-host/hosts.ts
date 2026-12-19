@@ -109,11 +109,13 @@ export class HostStore {
    */
   async add(
     host: Omit<KnownHost, 'id' | 'addedAt' | 'lastOnlineAt' | 'removed'>,
+    newOnly = false,
   ): Promise<KnownHost | null> {
     const key = publicKeyBytes(host.publicKey)
     if (!key) return null
     const id = await deviceId(key)
     const existing = this.byId.get(id)
+    if (newOnly && (existing || this.staging.has(id))) return null
     if (!existing && !this.staging.has(id) && this.snapshot().length >= MAX_HOSTS) return null
     const now = this.now()
     const displayName = host.displayName !== undefined ? host.displayName : existing?.displayName
@@ -128,10 +130,10 @@ export class HostStore {
     }
     const checked = parseKnownHost(added)
     if (!checked) return null
-    return this.persistPairing(checked)
+    return this.persistPairing(checked, newOnly)
   }
 
-  private async persistPairing(host: KnownHost): Promise<KnownHost | null> {
+  private async persistPairing(host: KnownHost, newOnly = false): Promise<KnownHost | null> {
     if (this.file.readOnly) return null
     const pending = { host, failed: false }
     this.staging.set(host.id, pending)
@@ -139,7 +141,11 @@ export class HostStore {
     const written = await this.file.flushWritten()
     if (this.staging.get(host.id) !== pending) return null
     if (!written) {
-      pending.failed = true
+      // A failed two-way exchange must never appear after a background retry.
+      if (newOnly) {
+        this.staging.delete(host.id)
+        this.save()
+      } else pending.failed = true
       return null
     }
     this.staging.delete(host.id)

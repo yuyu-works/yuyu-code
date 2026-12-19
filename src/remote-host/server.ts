@@ -6,6 +6,8 @@
 // sessions to the host's parent. From protocol version 2 a session outlives its connection for a
 // while, what it sends waiting in its outbox, and the device's next connection may take it over.
 
+import { TWO_WAY_FEATURE, canPairTwoWay } from '@shared/remote/two-way'
+import type { TwoWayPairing, TwoWayPeer } from './two-way'
 import { addLogSecret, logLevel, writeLog } from '@shared/log/process-log'
 import { randomBytes } from 'node:crypto'
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
@@ -225,6 +227,7 @@ export interface ServerRegions {
 }
 
 export interface RemoteServerOptions {
+  twoWay?: TwoWayPairing
   staticKey: KeyPair
   devices: DeviceStore
   activity: ActivityLog
@@ -496,6 +499,19 @@ export class RemoteServer {
     }
   }
 
+  twoWayPeer(id: string): TwoWayPeer | 'offline' | 'unsupported' {
+    const device = this.options.devices.get(id)
+    if (!device || !canPairTwoWay(device)) return 'unsupported'
+    let online = false
+    for (const session of this.sessions) {
+      if (session.device.id !== id || !session.connected) continue
+      online = true
+      const peer = session.twoWayPeer()
+      if (peer) return peer
+    }
+    return online ? 'unsupported' : 'offline'
+  }
+
   /** The ids of the devices connected to a session now. */
   online(): string[] {
     const ids = new Set<string>()
@@ -540,7 +556,13 @@ export class RemoteServer {
   }
 
   /** Forgets a device and ends its sessions at once. */
-  async removeDevice(id: string, by: 'owner' | 'unseen' | 'reset' = 'owner'): Promise<boolean> {
+  async removeDevice(
+    id: string,
+    by: 'owner' | 'unseen' | 'reset' = 'owner',
+    linked = true,
+  ): Promise<boolean> {
+    const device = this.options.devices.get(id)
+    if (device && linked) this.options.twoWay?.deviceRemoved(device)
     // The store forgets the device before its write, so a handshake meanwhile finds it removed.
     const removing = this.options.devices.remove(id)
     // Stop serving the old sessions immediately, but only acknowledge a durable removal.
@@ -836,6 +858,7 @@ class DeviceConnection {
   private pairingOwner?: symbol
   device: PairedDevice | null = null
   /** Whether the device's hello said it reads `relay.regions`. */
+  twoWay = false
   readsRegions = false
   /** Whether it said it reads `relay.sponsors` too. */
   readsSponsors = false
@@ -1139,6 +1162,11 @@ class DeviceConnection {
     const hello = parseHello(value)
     if (!hello) return this.failPairing('invalid')
     clearTimeout(this.timer)
+    this.twoWay =
+      !!this.server.options.twoWay &&
+      this.acceptVia !== 'ssh' &&
+      canPairTwoWay(hello.client) &&
+      hello.features?.includes(TWO_WAY_FEATURE) === true
     this.readsRegions = hello.features?.includes(REGIONS_CHANNEL_FEATURE) === true
     this.readsSponsors = hello.features?.includes(SPONSORS_CHANNEL_FEATURE) === true
     this.responseStream = hello.features?.includes(RESPONSE_STREAM_FEATURE) === true
@@ -1823,6 +1851,7 @@ class DeviceSession {
     }
     if (connection !== this.connection) return
     const wasForeground = this.foreground
+    this.server.options.twoWay?.disconnected(connection)
     this.connection = null
     this.outbox.detach()
     if (this.state !== 'open') return
@@ -1850,6 +1879,7 @@ class DeviceSession {
       return this.closing ?? Promise.resolve()
     }
     const wasForeground = this.foreground
+    if (this.connection) this.server.options.twoWay?.disconnected(this.connection)
     this.state = 'closing'
     if (wasForeground && !this.foreground) {
       this.server.options.notifications?.()?.deviceChanged()
@@ -1871,6 +1901,7 @@ class DeviceSession {
   end(): void {
     if (this.state === 'closed') return
     const wasForeground = this.foreground
+    if (this.connection) this.server.options.twoWay?.disconnected(this.connection)
     this.state = 'closed'
     this.finishPairing()
     if (wasForeground && !this.foreground) {
@@ -1931,6 +1962,20 @@ class DeviceSession {
     if (!allowed) this.terminal?.close(notAllowed())
   }
 
+  twoWayPeer(): TwoWayPeer | null {
+    const connection = this.connection
+    const { devices } = this.server.options
+    const device = devices.get(this.device.id)
+    if (!connection?.twoWay || !device || !canPairTwoWay(device)) return null
+    return {
+      session: connection,
+      target: { kind: 'device', id: device.id },
+      name: device.name,
+      current: () => this.connected && this.connection === connection && devices.isCurrent(device),
+      send: (value) => this.send(value),
+    }
+  }
+
   /** Something of the host its owner hears, beside the agent host's events. */
   adminEvent(event: HostAdminEvent): void {
     if (this.live && this.role === 'owner') this.send({ type: 'event', event })
@@ -1979,6 +2024,12 @@ class DeviceSession {
       if (this.forwards.bytes(message.stream, message.data)) return
       return this.uploads.bytes(message.stream, message.data)
     }
+    const raw = message.value as Record<string, unknown> | null
+    if (raw?.type === 'two-way') {
+      const peer = this.twoWayPeer()
+      if (peer) this.server.options.twoWay?.receive(peer, raw)
+      return
+    }
     this.fromDevice(message.value)
   }
 
@@ -2020,6 +2071,7 @@ class DeviceSession {
         ...(sponsorsOffered ? [SPONSORS_CHANNEL_FEATURE] : []),
         ...(this.standbys ? [STANDBY_FEATURE] : []),
         ...(this.offersP2p ? [P2P_FEATURE, P2P_DATA_FEATURE] : []),
+        ...(connection.twoWay && canPairTwoWay(this.device) ? [TWO_WAY_FEATURE] : []),
         ...(this.server.options.reverseHosts?.() ? [REVERSE_HOST_FEATURE] : []),
         ...(daemon ? [ACCOUNT_ATTACH_FEATURE] : []),
       ],

@@ -917,6 +917,8 @@ export class HostAdmin {
         return counted ? null : 'gone'
       }
       case 'remote.addReverseHost': {
+        // Desktop peers must negotiate two-way pairing on the authenticated session.
+        if (!this.deps.remoteAlwaysOn) return 'unsupported'
         const host = parseReverseHost(params)
         if (!host) throw invalid("params must be the calling computer's own host")
         const grant = await remote.addReverseHost(host)

@@ -54,6 +54,7 @@ import {
 } from './own-relay'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RemoteStatus } from '@shared/remote/status'
+import { isTwoWayTarget } from '@shared/remote/two-way'
 import type { HostInboxStatus } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
 import {
@@ -1892,6 +1893,22 @@ export function registerIpcHandlers({
   if (configSync) registerConfigSyncIpc(handle, configSync)
 
   handle('hosts:status', 0, () => hostsStatus())
+  handle('hosts:request-two-way', 1, ({ deferred }, target) => {
+    if (deferred || !isTwoWayTarget(target)) throw new Error('Invalid two-way pairing target')
+    return remoteHost.requestTwoWay({ kind: target.kind, id: target.id })
+  })
+  handle('hosts:pending-two-way', 0, () => remoteHost.pendingTwoWay())
+  handle('hosts:answer-two-way', 2, ({ deferred }, requestId, allow) => {
+    if (
+      deferred ||
+      typeof requestId !== 'string' ||
+      requestId.length !== 36 ||
+      typeof allow !== 'boolean'
+    ) {
+      throw new Error('Invalid two-way pairing answer')
+    }
+    return remoteHost.answerTwoWay(requestId, allow)
+  })
   // Each pairing belongs to the page that pasted its link or typed the SSH address, which alone
   // hears it.
   const pairFor = async (
@@ -2048,10 +2065,8 @@ export function registerIpcHandlers({
       throw new Error('"hosts:pair-match" takes whether they match and whether to let it in here')
     }
     const pairId = pairingCode(value)
-    // Only a computer that serves devices itself can let the host it connects to in.
-    const letIn = reverse && settings.get().remote.enabled
-    if (pairingPage(event.sender).pairs.has(pairId))
-      remoteHost.matchHostPairing(pairId, match, letIn)
+    // Desktop reverse access requires a separate local decision on the paired channel.
+    if (pairingPage(event.sender).pairs.has(pairId)) remoteHost.matchHostPairing(pairId, match)
   })
   handle('hosts:pair-close', 1, ({ event }, value) => {
     const pairId = pairingCode(value)

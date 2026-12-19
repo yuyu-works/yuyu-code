@@ -62,6 +62,7 @@ import type {
   PluginSyncBackendInfo,
 } from './plugin-sync'
 import type { ClientForwardTunnel, RemoteTransferItem } from './remote/transfers'
+import type { TwoWayPrompt, TwoWayResult, TwoWayTarget } from './remote/two-way'
 import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from './remote/user-forwards'
 import type { InboxRecentItem } from './remote/inbox'
 import type { PairingState } from './remote/pairing'
@@ -1070,11 +1071,10 @@ export type MainToRemoteHost =
        */
       account?: string | null
       daemonEpoch?: number | null
-      /**
-       * The desktop app's client takes another computer as a host when a device asks, so
-       * welcomes offer `remote.addReverseHost`. Absent, as under the daemon, they do not.
-       */
+      /** Legacy reverse pairing for the daemon CLI. */
       reverseHosts?: boolean
+      /** Only a desktop with a local owner prompt can negotiate mutual access. */
+      twoWay?: boolean
       /** Initial outbound patch pace (ms) for connected remote hosts; 0 for foreground streaming. */
       clientPaceMs?: number
       /** 启用桌面窗口直连事件 MessagePort（高频事件直接从 remote-host 发往窗口，不再经主进程中转）。 */
@@ -1191,6 +1191,8 @@ export type MainToRemoteHost =
   // A device that added this computer keeps the device's own host as a host here; answered by
   // remote-host:reverse-host under the same id.
   | { type: 'remote-host:add-reverse-host'; requestId: number; host: ReverseHost }
+  | { type: 'remote-host:two-way'; requestId: number; target: TwoWayTarget }
+  | { type: 'remote-host:two-way-answer'; requestId: string; allow: boolean }
   // This computer's user saw the same code on both screens, or not, which ends the pairing;
   // `reverse`: once added, that host is let use this computer too.
   | { type: 'remote-host:pair-match'; pairId: number; match: boolean; reverse?: boolean }
@@ -1579,6 +1581,9 @@ export type RemoteHostToMain =
   | { type: 'remote-host:device-joined'; device: JoinedDevice; via: JoinedVia }
   // The answer to remote-host:add-reverse-host: this computer's device, or null when it could not.
   | { type: 'remote-host:reverse-host'; requestId: number; grant: ReverseGrant | null }
+  | { type: 'remote-host:two-way-result'; requestId: number; result: TwoWayResult }
+  | { type: 'remote-host:two-way-prompt'; prompt: TwoWayPrompt | null }
+  | { type: 'remote-host:two-way-revoked'; hostId: string }
   // The known hosts, their connections, and client relay node snapshots, whenever they change.
   | { type: 'remote-host:hosts'; hosts: HostStatus[]; relayNodes?: ClientRelayNodes }
   // Whether the file holds every known host as it is in memory.

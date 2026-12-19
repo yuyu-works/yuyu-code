@@ -29,6 +29,12 @@ import type { InboxRecentItem } from '@shared/remote/inbox'
 import type { RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import type { ClientForwardTunnel, RemoteTransferItem } from '@shared/remote/transfers'
+import {
+  isTwoWayResult,
+  type TwoWayPrompt,
+  type TwoWayResult,
+  type TwoWayTarget,
+} from '@shared/remote/two-way'
 import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from '@shared/remote/user-forwards'
 import { pushedAttention } from '@shared/attention'
 import type { BrowserForward } from '@shared/browser'
@@ -45,7 +51,9 @@ import {
   type ReverseHost,
 } from '@shared/remote/discovery'
 import {
+  DEVICE_ID,
   deviceId as derivePublicKeyDeviceId,
+  isDeviceName,
   normalizeDeviceName,
   parsePortDevice,
   type NewDevice,
@@ -111,6 +119,8 @@ const MANAGE_SSH_TIMEOUT_MS = 13 * 60_000
 
 /** How long listing the account's hosts may take: the relay's regions, then each relay's list. */
 const DISCOVER_TIMEOUT_MS = 20_000
+/** Includes the other owner's confirmation window and delivery of the answer. */
+const TWO_WAY_TIMEOUT_MS = 80_000
 /** How long probing latency to every official relay region may take. */
 const MEASURE_TIMEOUT_MS = 20_000
 /** 插件常规远程数据原语调用超时（毫秒）。 */
@@ -172,6 +182,7 @@ export interface RemoteHostDeps {
   account?(): string | null
   /** A device of the account asks to be added, or that request ended. */
   discoveryChanged?(event: DiscoveryRequestEvent): void
+  twoWayPrompt?(prompt: TwoWayPrompt | null): void
   /** A device that was not paired was added, by any path. */
   deviceJoined?(device: JoinedDevice, via: JoinedVia): void
   /** A pairing is about to start: resolves once the relay's token was handed on, or none can be. */
@@ -359,6 +370,7 @@ export class RemoteHost {
   private measuring = 0
   /** The discovery request the owner is asked about now. */
   private discoveryRequest: DiscoveryRequestEvent | null = null
+  private twoWayRequest: TwoWayPrompt | null = null
   /** The account's access token, which the process signs in to the relay and other hosts with. */
   private token: string | null = null
   /** The relay token the relays get in its place, once the main relay takes them. */
@@ -472,6 +484,53 @@ export class RemoteHost {
     return this.discoveryRequest
   }
 
+  pendingTwoWay(): TwoWayPrompt | null {
+    const pending = this.twoWayRequest
+    return pending && Date.now() < pending.expiresAt ? pending : null
+  }
+
+  async requestTwoWay(target: TwoWayTarget): Promise<TwoWayResult> {
+    // The local owner may just have turned remote access on in the pairing dialog.
+    const generation = this.processGeneration
+    const epoch = this.epoch
+    await this.changes
+    if (!this.enabled || !this.serving) return 'disabled'
+    if (
+      !this.host ||
+      this.quitting ||
+      generation !== this.processGeneration ||
+      epoch !== this.epoch
+    ) {
+      return 'offline'
+    }
+    if (!this.device || this.deviceFailed) return 'failed'
+    const answer = await this.request(
+      (requestId) => ({ type: 'remote-host:two-way', requestId, target }),
+      TWO_WAY_TIMEOUT_MS,
+    )
+    if (!answer) return generation === this.processGeneration ? 'timeout' : 'offline'
+    return answer.type === 'remote-host:two-way-result' && isTwoWayResult(answer.result)
+      ? answer.result
+      : 'failed'
+  }
+
+  async answerTwoWay(requestId: string, allow: boolean): Promise<void> {
+    if (allow) await this.changes
+    if (this.pendingTwoWay()?.requestId !== requestId) return
+    this.setTwoWayPrompt(null)
+    this.host?.post({
+      type: 'remote-host:two-way-answer',
+      requestId,
+      allow: allow && this.enabled && this.serving && !this.quitting,
+    })
+  }
+
+  private setTwoWayPrompt(prompt: TwoWayPrompt | null): void {
+    if (prompt === null && !this.twoWayRequest) return
+    this.twoWayRequest = prompt
+    this.deps.twoWayPrompt?.(prompt)
+  }
+
   /**
    * The known hosts, or null while the remote host has not reported them yet; those of another
    * account than the one signed in to now are folded away and left out.
@@ -530,8 +589,19 @@ export class RemoteHost {
 
   /** Forgets a device and ends its sessions; false when it could not. */
   removeDevice(id: string): Promise<boolean> {
+    return this.removePairedDevice({ kind: 'device', id })
+  }
+
+  private removePairedDevice(target: TwoWayTarget): Promise<boolean> {
+    // Resolve the link after any handover of the device file to or from the worker.
+    const find = (devices: PairedDevice[]) =>
+      target.kind === 'device'
+        ? target.id
+        : devices.find((device) => device.twoWayHostId === target.id)?.id
     return this.withDevices(
       async () => {
+        const id = find(this.devices)
+        if (!id) return false
         const reply = await this.request((requestId) => ({
           type: 'remote-host:remove-device',
           requestId,
@@ -539,7 +609,16 @@ export class RemoteHost {
         }))
         return reply?.type === 'remote-host:device-removed' && reply.removed === true
       },
-      (stored) => stored.remove(id),
+      async (stored) => {
+        const devices = stored.list()
+        const id = find(devices)
+        if (!id) return false
+        const hostId = devices.find((device) => device.id === id)?.twoWayHostId
+        if (target.kind === 'device' && hostId) {
+          this.host?.post({ type: 'remote-host:remove-host', id: hostId })
+        }
+        return stored.remove(id)
+      },
     )
   }
 
@@ -876,6 +955,7 @@ export class RemoteHost {
     this.accountOn = account
     this.daemonLoginOn = login
     this.epoch++
+    this.setTwoWayPrompt(null)
     for (const pending of this.reapprovals.values()) pending.answer(false)
     this.host?.post({ type: 'remote-host:account', account, daemonEpoch: this.daemonEpoch })
     if (!switched) return
@@ -1744,7 +1824,7 @@ export class RemoteHost {
       discoverable: this.initDiscoverable(),
       account: this.initAccount(),
       daemonEpoch: this.daemonEpoch,
-      reverseHosts: true,
+      twoWay: true,
       directWindowEvents: true,
       ...(this.clientPaceMs > 0 ? { clientPaceMs: this.clientPaceMs } : {}),
       ...(this.device
@@ -1883,6 +1963,7 @@ export class RemoteHost {
   }
 
   private voidCodes(): void {
+    this.setTwoWayPrompt(null)
     for (const listener of this.askers.values()) listener({ state: 'void', reason: 'stopped' })
     this.askers.clear()
     const request = this.discoveryRequest
@@ -2321,6 +2402,31 @@ export class RemoteHost {
         listener(pairing)
         break
       }
+      case 'remote-host:two-way-prompt': {
+        if (this.host !== host) break
+        const { prompt } = message
+        if (
+          prompt !== null &&
+          (!prompt ||
+            typeof prompt.requestId !== 'string' ||
+            !/^[0-9a-f-]{36}$/.test(prompt.requestId) ||
+            (prompt.kind !== 'host' && prompt.kind !== 'device') ||
+            !isDeviceName(prompt.name) ||
+            !Number.isSafeInteger(prompt.expiresAt) ||
+            prompt.expiresAt <= Date.now())
+        )
+          break
+        this.setTwoWayPrompt(prompt)
+        break
+      }
+      case 'remote-host:two-way-revoked': {
+        const { hostId } = message
+        if (this.host !== host || typeof hostId !== 'string' || !DEVICE_ID.test(hostId)) break
+        void this.removePairedDevice({ kind: 'host', id: hostId }).catch((error: unknown) => {
+          log.error('Could not remove a revoked two-way device', error)
+        })
+        break
+      }
       case 'remote-host:discovery': {
         const event = parseDiscoveryEvent(message.event)
         if (this.host !== host || !this.serving || !event) break
@@ -2379,6 +2485,7 @@ export class RemoteHost {
         break
       case 'remote-host:activity':
       case 'remote-host:discovery-answer':
+      case 'remote-host:two-way-result':
       case 'remote-host:device-renamed':
       case 'remote-host:reverse-host':
       case 'remote-host:events-flushed':

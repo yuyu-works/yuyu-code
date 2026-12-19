@@ -36,11 +36,13 @@ export interface PairedDevice {
    * set and differs from the host's own cannot connect until the host signs in to it again.
    */
   account: string | null
+  /** The outbound host paired with this device by a confirmed two-way connection. */
+  twoWayHostId?: string
 }
 
 /** What pairing learns of a device; the host derives its id and the times. */
 export type NewDevice = Pick<PairedDevice, 'publicKey' | 'name' | 'kind' | 'platform' | 'model'> &
-  Partial<Pick<PairedDevice, 'account'>>
+  Partial<Pick<PairedDevice, 'account' | 'twoWayHostId'>>
 
 /** Whether a device belongs to another account than the host's: both set, and not the same. */
 export function otherAccount(device: Pick<PairedDevice, 'account'>, host: string | null): boolean {

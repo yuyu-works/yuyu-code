@@ -887,7 +887,7 @@ async function pairedDesktops(options: { legacy?: boolean; timeoutMs?: number } 
     expect(laptop.options.devices.list()).toEqual([])
   }
   oneWay()
-  return { ...t, a, b, laptop, host, device, prompts, oneWay }
+  return { ...t, a, b, laptop, host, device, prompts, oneWay, reverseRelay: relay }
 }
 
 describe('two-way desktop authorization', { timeout: 60_000 }, () => {
@@ -929,6 +929,34 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
         .toEqual([[], [], [], [], [], []])
     },
   )
+
+  it('rolls back only the new grant when the reverse route is offline', async () => {
+    const t = await pairedDesktops()
+    t.reverseRelay.stop()
+    const result = t.a.request(t.host)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.b.answer(t.prompts[0]!.requestId, true)
+    expect(await result).toBe('offline')
+    t.oneWay()
+  })
+
+  it('ignores unsolicited grants and replies from a different session', async () => {
+    const t = await pairedDesktops()
+    const peer = t.client.twoWayPeer(t.host.id)
+    if (typeof peer === 'string') throw new Error('Expected a desktop session')
+    const id = '12345678-1234-4123-8123-123456789012'
+    const grant = { deviceKey: base64(t.studioKey.publicKey), name: 'Studio', platform: 'macOS' }
+    t.a.receive(peer, { id, step: 'accept', grant })
+    t.a.receive(peer, { id, step: 'done' })
+    t.a.receive(peer, { id, step: 'ask', grant })
+    expect(t.prompts).toHaveLength(1)
+    t.a.receive({ ...peer, session: {} }, { id, step: 'end', result: 'rejected' })
+    expect(await t.a.request(t.host)).toBe('busy')
+    t.a.answer(id, true)
+    expect(await t.a.request(t.host)).toBe('busy')
+    t.a.answer(t.prompts[0]!.requestId, false)
+    t.oneWay()
+  })
 
   it('refuses a declined upgrade and ignores a later approval', async () => {
     const t = await pairedDesktops()
