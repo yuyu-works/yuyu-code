@@ -99,7 +99,7 @@ async function createService(
   return service
 }
 
-/** 构造原始 HTTP Upgrade 请求连接 `/bridge/kettu`，返回状态头与升级后的 socket。 */
+/** Return the response and the upgraded socket for the built-in MCP bridge. */
 function connectBridge(
   port: number,
   headers: Record<string, string>,
@@ -281,7 +281,7 @@ describe('外部 MCP 双通道服务（Streamable HTTP + stdio 桥接）', () =>
     await transport.close().catch(() => {})
   })
 
-  it('开启后支持 `/bridge/kettu` 协议升级并处理 JSON-RPC 请求与断连回收', async () => {
+  it('upgrades /bridge/yuyu, handles JSON-RPC and cleans up after disconnect', async () => {
     const disconnected: string[] = []
     const service = await createService({
       terminal: { key: () => 'term-key', caller: () => null },
@@ -816,7 +816,7 @@ describe('external MCP connection cleanup on stateless requests and handshake er
         const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
           socket.write(
             [
-              'GET /bridge/kettu HTTP/1.1',
+              'GET /bridge/yuyu HTTP/1.1',
               `Host: 127.0.0.1:${port}`,
               'Connection: Upgrade',
               'Upgrade: kettu-mcp',
@@ -827,10 +827,12 @@ describe('external MCP connection cleanup on stateless requests and handshake er
             ].join('\r\n'),
           )
         })
+        socket.resume()
         socket.once('close', () => resolve())
         socket.once('error', () => resolve())
       })
       await closed
+      expect(spy).toHaveBeenCalledOnce()
     } finally {
       spy.mockRestore()
     }

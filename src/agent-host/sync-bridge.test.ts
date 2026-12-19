@@ -1165,7 +1165,7 @@ describe('AgentHostSyncBridge', () => {
     }
   })
 
-  it('gives sync no provider that is only in memory, and writes it once it can', async () => {
+  it('keeps a failed provider write out of sync until the caller retries', async () => {
     const h = await createTestHarness()
     try {
       const bridge = new AgentHostSyncBridge({
@@ -1179,27 +1179,28 @@ describe('AgentHostSyncBridge', () => {
       })
       const file = path.join(h.userDataPath, 'state', 'providers.json')
       await mkdir(file, { recursive: true })
-      await h.providers
-        .syncUpsertStructure({
-          kind: 'model_provider',
-          id: 'synced',
-          name: 'Synced',
-          icon: 'custom',
-          providerKind: 'custom',
-          presetId: null,
-          followPresetUpdates: false,
-          endpoints: { chat: 'https://api.example.com/v1' },
-          authKind: 'bearer',
-          headers: {},
-          currency: null,
-          budget: null,
-          models: [],
-          needsCredentials: true,
-        })
-        .catch(() => {})
-      expect(h.providers.list().map((provider) => provider.id)).toEqual(['synced'])
+      const item: HostSyncModelProviderItem = {
+        kind: 'model_provider',
+        id: 'synced',
+        name: 'Synced',
+        icon: 'custom',
+        providerKind: 'custom',
+        presetId: null,
+        followPresetUpdates: false,
+        endpoints: { chat: 'https://api.example.com/v1' },
+        authKind: 'bearer',
+        headers: {},
+        currency: null,
+        budget: null,
+        models: [],
+        needsCredentials: true,
+      }
+      await expect(h.providers.syncUpsertStructure(item)).rejects.toThrow()
+      expect(h.providers.list()).toEqual([])
       await expect(bridge.readSnapshot()).rejects.toThrow('could not be written')
       await rm(file, { recursive: true })
+      expect((await bridge.readSnapshot()).modelProviders).toEqual([])
+      await expect(h.providers.syncUpsertStructure(item)).resolves.toEqual({ status: 'created' })
       expect((await bridge.readSnapshot()).modelProviders.map((provider) => provider.id)).toEqual([
         'synced',
       ])
