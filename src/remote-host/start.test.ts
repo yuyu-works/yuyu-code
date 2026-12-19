@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MainToRemoteHost, RemoteHostStatus, RemoteHostToMain } from '@shared/host-control'
 import type { ControlChannel } from '@shared/port-channel'
 import { FakeRelays } from '@shared/remote/fake-relay'
+import { generateKeyPair, importKeyPair } from '@shared/remote/noise'
 import {
   HOSTS_FEATURE,
   REGIONS_FEATURE,
@@ -26,6 +27,10 @@ import {
   verifyRegionList,
 } from '@shared/remote/relay-regions'
 import vectors from '@shared/remote/relay-vectors.json'
+import { DeviceStore } from './devices'
+import { HostStore } from './hosts'
+import { connectDevice } from './testing/device'
+import { memoryPorts, memoryTransports } from './testing/memory'
 
 vi.mock(import('@shared/yuyu/features'), async (original) => ({
   ...(await original()),
@@ -172,6 +177,7 @@ afterEach(async () => {
 })
 
 interface Harness {
+  accept: ReturnType<typeof startRemoteHost>['accept']
   relays: FakeRelays
   relayId: string
   messages: RemoteHostToMain[]
@@ -216,19 +222,27 @@ async function createHarness(options?: {
     },
   }
 
-  startRemoteHost(control, {
-    openAgentPort: async () => null,
+  // A real worker has its own process. Test workers share this one.
+  const listeners = new Set(process.listeners('unhandledRejection'))
+  const worker = startRemoteHost(control, {
+    openAgentPort: async () => memoryPorts()[0],
     openTerminalPort: async () => null,
   })
 
-  let initialized = false
+  for (const handler of process.listeners('unhandledRejection')) {
+    if (!listeners.has(handler)) {
+      cleanups.push(() => {
+        process.off('unhandledRejection', handler)
+      })
+    }
+  }
+
   let nextStopId = 1
   const send = (message: MainToRemoteHost): void => {
-    if (message.type === 'remote-host:init') initialized = true
     listener?.(message)
   }
   const stop = async (): Promise<void> => {
-    if (!initialized) return
+    if (!messages.some((msg) => msg.type === 'remote-host:ready')) return
     // Halt regions timers and close serving switches without calling process.exit().
     send({ type: 'remote-host:token', token: null, relay: null })
     const requestId = nextStopId++
@@ -271,6 +285,7 @@ async function createHarness(options?: {
   }
 
   const harness: Harness = {
+    accept: worker.accept,
     relays,
     relayId,
     messages,
@@ -297,6 +312,90 @@ async function createHarness(options?: {
 
   return { harness, initMessage }
 }
+
+describe('two-way revocation on startup', () => {
+  it.each([
+    'device write fails',
+    'hosts file is unreadable',
+    'hosts file is newer',
+    'hosts file is corrupt',
+    'hosts file is missing',
+  ])('keeps the worker alive and refuses linked access when %s', async (failure) => {
+    const { harness, initMessage } = await createHarness({ deferInit: true })
+    const dir = initMessage.userDataPath
+    const hostId = 'a'.repeat(32)
+    const devices = await DeviceStore.load(dir, () => {})
+    const linked = await generateKeyPair()
+    const ordinary = await generateKeyPair()
+    for (const key of [linked, ordinary]) {
+      expect(
+        await devices.add({
+          publicKey: Buffer.from(key.publicKey).toString('base64'),
+          name: key === linked ? 'Laptop' : 'Studio',
+          kind: 'desktop',
+          platform: 'macOS',
+          model: '',
+          ...(key === linked ? { twoWayHostId: hostId } : {}),
+        }),
+      ).not.toBeNull()
+    }
+
+    const hosts = path.join(dir, 'remote', 'hosts.json')
+    if (failure === 'device write fails') {
+      writeFileSync(hosts, JSON.stringify({ version: 1, hosts: [], revoking: [hostId] }))
+      // Refuse the atomic writer's temporary file even when running as root.
+      const tmp = path.join(dir, 'remote', 'devices.json.tmp')
+      mkdirSync(tmp)
+      cleanups.push(() => rmSync(tmp, { recursive: true, force: true }))
+    } else if (failure === 'hosts file is unreadable') mkdirSync(hosts)
+    else if (failure !== 'hosts file is missing')
+      writeFileSync(hosts, failure === 'hosts file is newer' ? '{"version":2}' : '{')
+
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+    try {
+      harness.send({ ...initMessage, twoWay: true })
+      await expect
+        .poll(
+          () =>
+            exit.mock.calls.length > 0 ||
+            harness.messages.some((m) => m.type === 'remote-host:ready'),
+          { timeout: 10_000 },
+        )
+        .toBe(true)
+      expect(exit).not.toHaveBeenCalled()
+    } finally {
+      exit.mockRestore()
+    }
+    const { publicKey: hostKey } = await importKeyPair(
+      Buffer.from(initMessage.privateKey!, 'base64'),
+    )
+    const hello = async (key: typeof linked, role: 'control' | 'data' = 'control') => {
+      const [transport, incoming] = memoryTransports()
+      harness.accept(incoming)
+      const device = await connectDevice({
+        transport,
+        hostKey,
+        key,
+        hello: { role, client: { kind: 'desktop', version: '1.0.0', platform: 'macOS' } },
+      })
+      try {
+        return await device.first
+      } finally {
+        device.close()
+      }
+    }
+    expect(await hello(linked)).toEqual({ type: 'closing', reason: 'unavailable' })
+    expect(await hello(linked, 'data')).toEqual({ type: 'closing', reason: 'unavailable' })
+    expect(await hello(ordinary)).toMatchObject({ type: 'welcome' })
+    if (failure === 'device write fails') {
+      expect((await HostStore.load(dir, () => {})).pendingRevocations()).toEqual([hostId])
+    } else {
+      expect((await DeviceStore.load(dir, () => {})).withKey(linked.publicKey)?.twoWayHostId).toBe(
+        hostId,
+      )
+    }
+  })
+})
 
 describe('startRemoteHost relay switch cold start and token transitions', () => {
   it('returns a correlated failure if removal cannot reach a running store', async () => {

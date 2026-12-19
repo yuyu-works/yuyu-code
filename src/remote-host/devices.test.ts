@@ -19,6 +19,116 @@ async function folder(): Promise<string> {
   return dir
 }
 
+describe('two-way desktop grants', () => {
+  const host = '1'.repeat(32)
+  const other = '2'.repeat(32)
+  const desktop = async () => ({
+    publicKey: Buffer.from((await generateKeyPair()).publicKey).toString('base64'),
+    name: 'Laptop',
+    kind: 'desktop',
+    platform: 'macOS',
+    model: '',
+  })
+
+  it('links and rolls back only the matching grant without changing the paired device', async () => {
+    const dir = await folder()
+    const store = await DeviceStore.load(dir, log)
+    const device = (await store.add(await desktop()))!
+    expect(device.twoWayHostId).toBeUndefined()
+    expect(await store.linkHost(device, host)).toBe(true)
+    expect(store.isCurrent(device)).toBe(true)
+    expect((await DeviceStore.load(dir, log)).get(device.id)?.twoWayHostId).toBe(host)
+    expect(await store.linkHost(device, other)).toBe(false)
+    expect(await store.unlinkHost(device, other)).toBe(false)
+    expect(await store.unlinkHost(device, host)).toBe(true)
+    expect((await DeviceStore.load(dir, log)).get(device.id)).toEqual(device)
+  })
+
+  it('persists a reverse grant without replacing an existing pairing or sharing a host', async () => {
+    const dir = await folder()
+    const store = await DeviceStore.load(dir, log)
+    const laptop = await desktop()
+    const device = (await store.add({ ...laptop, twoWayHostId: host }))!
+    expect((await DeviceStore.load(dir, log)).get(device.id)?.twoWayHostId).toBe(host)
+    expect(await store.add({ ...laptop, twoWayHostId: other })).toBeNull()
+    expect(store.isCurrent(device)).toBe(true)
+    const second = await desktop()
+    expect(await store.add({ ...second, twoWayHostId: host })).toBeNull()
+    const paired = (await store.add(second))!
+    expect(await store.linkHost(paired, host)).toBe(false)
+    expect(await store.add({ ...second, twoWayHostId: other })).toBeNull()
+    expect(store.isCurrent(paired)).toBe(true)
+  })
+
+  it('remembers automatic expiry separately from owner removal across restarts', async () => {
+    const dir = await folder()
+    const store = await DeviceStore.load(dir, log)
+    const laptop = await desktop()
+    const device = (await store.add({ ...laptop, twoWayHostId: host }))!
+    const key = Buffer.from(laptop.publicKey, 'base64')
+    expect(await store.remove(device.id, true)).toBe(true)
+    const loaded = await DeviceStore.load(dir, log)
+    expect(loaded.removedWithKey(key)?.expired).toBe(true)
+    await loaded.add(laptop)
+    expect(await loaded.remove(device.id)).toBe(true)
+    expect(loaded.removedWithKey(key)?.expired).toBeUndefined()
+  })
+
+  it('does not publish the staged grant through another write or grant change', async () => {
+    const dir = await folder()
+    const store = await DeviceStore.load(dir, log)
+    const laptop = await desktop()
+    const device = (await store.stageReturn({ ...laptop, twoWayHostId: host }))!
+    const key = Buffer.from(laptop.publicKey, 'base64')
+    expect(store.withKey(key)).toBeNull()
+    expect(await store.unlinkHost(device, host)).toBe(false)
+    expect(await store.add(laptop)).toBeNull()
+    const unrelated = await store.add(await desktop())
+    expect((await DeviceStore.load(dir, log)).list()).toEqual([unrelated])
+    expect(await store.remove(device.id)).toBe(true)
+    expect(await store.commitReturn(device)).toBe(false)
+    expect(store.removedWithKey(key)).toBeNull()
+  })
+
+  it('rejects non-desktops and malformed host ids', async () => {
+    const store = await DeviceStore.load(await folder(), log)
+    const phone = { ...(await desktop()), kind: 'ios' }
+    expect(await store.add({ ...phone, twoWayHostId: host })).toBeNull()
+    expect(await store.linkHost((await store.add(phone))!, host)).toBe(false)
+    expect(await store.add({ ...(await desktop()), twoWayHostId: 'bad' })).toBeNull()
+    expect(await store.linkHost((await store.add(await desktop()))!, 'bad')).toBe(false)
+  })
+
+  it('serializes competing links and keeps concurrent changes to the original device', async () => {
+    const dir = await folder()
+    const store = await DeviceStore.load(dir, log)
+    const first = (await store.add(await desktop()))!
+    const second = (await store.add(await desktop()))!
+    const linking = store.linkHost(first, host)
+    const competing = store.linkHost(second, host)
+    await store.rename(first.id, 'Work')
+    expect(await linking).toBe(true)
+    expect(await competing).toBe(false)
+    const loaded = await DeviceStore.load(dir, log)
+    expect(loaded.get(first.id)).toMatchObject({ name: 'Work', twoWayHostId: host })
+    expect(loaded.get(second.id)?.twoWayHostId).toBeUndefined()
+  })
+
+  it('does not restore a revoked grant or link a later pairing with the same key', async () => {
+    const dir = await folder()
+    const store = await DeviceStore.load(dir, log)
+    const laptop = await desktop()
+    const device = (await store.add(laptop))!
+    const linking = store.linkHost(device, host)
+    expect(await store.remove(device.id)).toBe(true)
+    expect(await linking).toBe(false)
+    expect((await DeviceStore.load(dir, log)).get(device.id)).toBeNull()
+    const next = await store.add(laptop)
+    expect(await store.linkHost(device, host)).toBe(false)
+    expect(store.get(device.id)).toEqual(next)
+  })
+})
+
 describe("a paired device's account", () => {
   it('reads as none from a file kept before accounts, and is kept as its hellos name it', async () => {
     const dir = await folder()
