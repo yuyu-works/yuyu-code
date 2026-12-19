@@ -154,6 +154,7 @@ import type {
   RemoteToolStopResult,
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
+import type { HostShortageState, ShortageStopResult } from './yuyu/host-shortage' // yuyu: ours
 import type { IdleReleaseState } from './idle-release'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { ProjectGroup } from './project-groups'
@@ -3229,6 +3230,16 @@ export interface HostContract {
   // of LOAD_LEASE_MS ends; asking again renews it. The host reads its load only while watched.
   'host.load.watch': { params: void; result: HostLoadWatch }
   'host.load.unwatch': { params: void; result: void }
+  // yuyu: whether the host's computer is short of memory or disk space, then `host.shortage` while
+  // it is and once it no longer is, until the watch's lease of SHORTAGE_LEASE_MS ends; asking again
+  // renews it. With `list` the news names what uses the most.
+  'host.shortage.watch': { params: { list: boolean }; result: HostShortageState }
+  'host.shortage.unwatch': { params: void; result: void }
+  // yuyu: stops one row of that list; a row that is not the app's own only once `confirmed`
+  'host.shortage.stop': {
+    params: { id: string; confirmed: boolean }
+    result: ShortageStopResult
+  }
   // Stops one background task of the session, as the session board's Stop does.
   'sessions.stopTask': { params: { sessionId: string; taskId: string }; result: void }
   // The end of a background task's output, at most 8 KiB, for the session board.
@@ -4704,6 +4715,9 @@ export const HOST_METHODS = [
   'sessions.idleRelease',
   'host.load.watch',
   'host.load.unwatch',
+  'host.shortage.watch', // yuyu: ours
+  'host.shortage.unwatch', // yuyu: ours
+  'host.shortage.stop', // yuyu: ours
   'sessions.stopTask',
   'sessions.taskOutput',
   'sessions.taskLog',
@@ -5231,6 +5245,8 @@ export type HostEvent =
   | { type: 'idleRelease.changed'; state: IdleReleaseState }
   // To a port watching the host's load: the reading.
   | { type: 'host.load'; load: HostLoad }
+  // yuyu: to a port watching for a shortage; null once there is room again
+  | ({ type: 'host.shortage' } & HostShortageState)
   | { type: 'artifacts.changed' } // the list changed; a page showing it reads again
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.
