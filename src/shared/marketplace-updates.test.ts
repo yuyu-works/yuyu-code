@@ -7,6 +7,7 @@ import {
   executeBatchUpdates,
   mapThemeMarketplaceUpdateOutcome,
   marketplaceSummaryItems,
+  marketplaceSummaryNames,
   selectBatchUpdateSummaryToast,
   summarizeBatchUpdateOutcomes,
 } from './marketplace-updates'
@@ -470,6 +471,45 @@ describe('marketplace summary items', () => {
       { key: 'wf:wf-b', name: 'Review PR', versions: null },
       { key: 'wf:wf-c', name: 'Review PR', versions: null },
     ])
+  })
+
+  it('shows the first three of four updates, all four after Show all and three after Show fewer', () => {
+    const summary = {
+      updates: [
+        { key: 'mcp:linear', name: 'Linear MCP', versions: 'v1.0.0 → v1.1.0' },
+        { key: 'skill:acme/skills:pdf', name: 'PDF', versions: '1a2b3c4 → 5d6e7f8' },
+        { key: 'skill:acme/skills:design', name: 'Frontend design', versions: '9f8e7d6 → c5b4a39' },
+        { key: 'plugin:p1234567890ab', name: 'Linear', versions: 'v1.0.0 → v1.1.0' },
+      ],
+      attention: [],
+    }
+    const firstThree = [
+      'Linear MCP v1.0.0 → v1.1.0',
+      'PDF 1a2b3c4 → 5d6e7f8',
+      'Frontend design 9f8e7d6 → c5b4a39',
+    ]
+
+    // As the row first shows, then after Show all, then after Show fewer.
+    expect(marketplaceSummaryNames(summary, false)).toEqual({
+      shown: firstThree,
+      hidden: 1,
+      foldable: true,
+    })
+    expect(marketplaceSummaryNames(summary, true)).toEqual({
+      shown: [...firstThree, 'Linear v1.0.0 → v1.1.0'],
+      hidden: 0,
+      foldable: true,
+    })
+    expect(marketplaceSummaryNames(summary, false)).toEqual({
+      shown: firstThree,
+      hidden: 1,
+      foldable: true,
+    })
+
+    // Three updates all fit, so the row has nothing to show or fold.
+    expect(
+      marketplaceSummaryNames({ ...summary, updates: summary.updates.slice(0, 3) }, false),
+    ).toEqual({ shown: firstThree, hidden: 0, foldable: false })
   })
 })
 

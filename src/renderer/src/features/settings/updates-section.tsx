@@ -15,7 +15,7 @@ import {
   type FleetHarnessItem,
 } from '@shared/fleet-harness-updates'
 import { DAEMON_UPDATE_COMMAND, type FleetNodeSnapshot } from '@shared/fleet-updates'
-import { marketplaceSummaryItems } from '@shared/marketplace-updates'
+import { marketplaceSummaryNames } from '@shared/marketplace-updates'
 import { shouldShowUpdatesHeroActions } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { CommandLine } from '@renderer/components/command-line'
@@ -564,9 +564,6 @@ function BrowserExtensionUpdatesGroup() {
   )
 }
 
-/** How many items the Marketplace summary names before it offers to show the rest. */
-const MARKETPLACE_NAMES_SHOWN = 3
-
 /** Quiet summary card cross-linking to Marketplace › Installed without duplicating extension management. */
 function MarketplaceExtensionsGroup() {
   const { t } = useTranslation('updates')
@@ -575,16 +572,9 @@ function MarketplaceExtensionsGroup() {
   const [allShown, setAllShown] = useState(false)
 
   // Each item once, told apart by what it is rather than by its name; updates with their versions.
-  const labels = marketplaceSummaryItems(summary).map(({ name, versions }) =>
-    versions ? `${name} ${versions}` : name,
-  )
-  const cut = labels.length > MARKETPLACE_NAMES_SHOWN
+  const names = marketplaceSummaryNames(summary, allShown)
   const namesList =
-    labels.length === 0
-      ? null
-      : cut && !allShown
-        ? `${labels.slice(0, MARKETPLACE_NAMES_SHOWN).join(', ')}…`
-        : labels.join(', ')
+    names.shown.length === 0 ? null : `${names.shown.join(', ')}${names.hidden > 0 ? '…' : ''}`
 
   let title: string
   let dotTone: 'warn' | 'new' | null = null
@@ -638,7 +628,7 @@ function MarketplaceExtensionsGroup() {
               )}
             </div>
             <div className="ui-sg-control">
-              {cut && (
+              {names.foldable && (
                 <SetButton
                   variant="ghost"
                   size="sm"

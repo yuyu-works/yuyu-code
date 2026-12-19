@@ -199,6 +199,32 @@ export function marketplaceSummaryItems(
   return [...summary.updates, ...summary.attention.filter((item) => !listed.has(item.key))]
 }
 
+/** How many items a compact summary row names before it offers to show the rest. */
+const SUMMARY_NAMES_SHOWN = 3
+
+/** What a compact summary row names, folded to its first few items until all are shown. */
+export interface MarketplaceSummaryNames {
+  /** Each item it shows, in order: its name, with its versions when they are known. */
+  shown: string[]
+  /** How many of its items it leaves out while folded. */
+  hidden: number
+  /** Whether it has more items than it shows folded, and so offers to show all or fewer. */
+  foldable: boolean
+}
+
+/** The names a compact summary row shows: every item once `allShown`, else its first few. */
+export function marketplaceSummaryNames(
+  summary: Pick<MarketplaceUpdateSummary, 'updates' | 'attention'>,
+  allShown: boolean,
+): MarketplaceSummaryNames {
+  const names = marketplaceSummaryItems(summary).map(({ name, versions }) =>
+    versions ? `${name} ${versions}` : name,
+  )
+  const foldable = names.length > SUMMARY_NAMES_SHOWN
+  const shown = foldable && !allShown ? names.slice(0, SUMMARY_NAMES_SHOWN) : names
+  return { shown, hidden: names.length - shown.length, foldable }
+}
+
 /**
  * Classifies a workflow security diff as `'review'` (high-risk: requires explicit pre-update
  * review dialog and holds the current version) vs `'low'` (safe 1-step update & approve).
