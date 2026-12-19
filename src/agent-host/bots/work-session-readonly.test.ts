@@ -2021,6 +2021,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
         userOnly: true,
       })
       await vi.waitFor(async () => expect((await stored()).status).toBe('approval_timeout'))
+      expect((await h.manager.get(bot.id)).needsYouCount).toBe(1)
       await h.manager.setPaused(bot.id, true)
 
       const answer = { optionId: 'allow-once' }
@@ -2035,6 +2036,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       ])
       expect(h.settledCards).toMatchObject([{ requestId: 'req-late', result: answer }])
       expect((await stored()).status).toBe('running')
+      expect((await h.manager.get(bot.id)).needsYouCount).toBe(0)
     },
   )
 

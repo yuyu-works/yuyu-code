@@ -578,6 +578,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     return resumed
   }
 
+  providerKeyForMasking(id: string): string | undefined {
+    return this.deps.marketKeys?.contentsForHost().providerKeys?.[id]
+  }
+
   async readLocalInput(): Promise<LocalSyncInput> {
     if (this.deps.settings.readOnly) {
       throw new Error('settings.json is from a newer version, so this computer does not sync')
