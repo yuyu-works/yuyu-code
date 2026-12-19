@@ -4487,7 +4487,7 @@ internal fun ThreadRequestTimelineCard(
             }
             RequestTimelineCardFrame(
                 icon = YuyuIcon.Bot,
-                title = e.toolTitle.ifBlank { e.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") } },
+                title = McpCall.displayTitle(e.toolTitle).ifBlank { e.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") } },
                 detail = e.reason.orEmpty(),
                 statusText = label,
                 tone = tone,

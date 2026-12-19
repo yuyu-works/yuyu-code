@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -385,7 +386,7 @@ object BotV2Labels {
         is BotGrant.Folder -> grant.displayName
         is BotGrant.Computer -> YuyuStrings.t("Whole computer")
         is BotGrant.Ssh -> grant.displayName
-        is BotGrant.McpTool -> grant.displayName
+        is BotGrant.McpTool -> if (grant.server == McpCall.KETTU) McpCall.builtinTitle(grant.tool) else grant.displayName
     }
 
     fun grantSubtitle(grant: BotGrant, fallbackHostName: String? = null): String = when (grant) {

@@ -1,6 +1,7 @@
 // Live sessions: the authoritative thread state, prompts, permissions, cancellation, the
 // session lifecycle, sub-sessions, and the session index.
 
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import {
   buildProviderEffortOption,
   classifyProviderSwitch,
@@ -593,7 +594,7 @@ import type { McpTransports } from './marketplace/servers'
 import type { SessionSkill } from './marketplace/skill-tools'
 import { questionsResult } from './question-answers'
 import { HostError, invalidParams, notFound } from './errors'
-import { listOf, t, tYuyu, type HostKey } from './i18n'
+import { currentLocale, listOf, t, tYuyu, type HostKey } from './i18n'
 import type { CommandNeeds } from './commands/format'
 import type { CommandExpansion } from './commands/service'
 import { roleBlock } from './roles/format'
@@ -11949,7 +11950,7 @@ export class SessionManager {
     const body =
       permission.questions && permission.questions.length > 0 && permission.questions[0]!.question
         ? permission.questions[0]!.question
-        : draft.toolTitle || draft.workSessionTitle
+        : displayToolTitle(draft.toolTitle, currentLocale()) || draft.workSessionTitle
     this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, {
       id: requestId,
       ...(allow ? { allow: { optionId: allow.id, name: allow.name } } : {}),
@@ -39341,7 +39342,7 @@ export class SessionManager {
         this.deps.routine?.current?.waiting(
           live.id,
           true,
-          tool ? tool.title : t('attention.permission'),
+          tool ? displayToolTitle(tool.title, currentLocale()) : t('attention.permission'),
         )
         if (live.record.bot) this.askInBotChat(live, requestId, tool)
       } else if (live.record.origin === 'task' && this.deps.task?.current) {

@@ -238,7 +238,9 @@ public struct PushPresentation: Hashable, Sendable {
     if let rawTitle = content.title, let rawBody = content.body {
       self.title = rawTitle
       self.subtitle = Self.buildSubtitle(content: content, notice: notice, isQuestion: isQuestion)
-      self.body = Self.buildBody(rawBody: rawBody, content: content, notice: notice)
+      self.body = Self.buildBody(
+        rawBody: notice.kind == .permission ? YuyuBrand.permissionBody(rawBody) : rawBody, content: content,
+        notice: notice)
     } else {
       let redacted = Self.redactedCopy(kind: notice.kind, isQuestion: isQuestion, hostName: content.hostName)
       self.title = redacted.title

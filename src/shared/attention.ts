@@ -2,6 +2,7 @@
 // replaces, what a click opens, and its text held to what a notification shows. The desktop app's
 // notifications and the web client's both follow it.
 
+import { permissionBody } from './yuyu/tool-labels'
 import type { HostToMain } from './host-control'
 import type { AppCommand } from './ipc'
 import { isNotificationSoundScenario, type NotificationSoundScenario } from './notification-sounds'
@@ -179,7 +180,13 @@ export function attentionNotice(
 
 /** The title and body as a notification shows them. */
 export function attentionText(message: HostAttention): { title: string; body: string } {
-  return { title: clip(message.title, MAX_TITLE), body: clip(message.body, MAX_BODY) }
+  return {
+    title: clip(message.title, MAX_TITLE),
+    body: clip(
+      message.kind === 'permission' ? permissionBody(message.body) : message.body,
+      MAX_BODY,
+    ),
+  }
 }
 
 /** Resolves which notification sound scenario an attention event belongs to. */

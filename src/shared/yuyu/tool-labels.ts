@@ -1,0 +1,42 @@
+import { KETTU_SERVER, mcpCallOf } from '../mcp-call'
+import { productName } from './brand-text'
+
+// Only for display. Permission matching and tool dispatch need the original spelling.
+export function builtinToolName(name: string): string {
+  if (name === 'read_kettu_guide') return 'read_guide'
+  if (name === 'call_kettu_tool') return 'call_tool'
+  return name
+}
+
+export function builtinToolTitle(tool: string, locale: string): string {
+  return productName(locale) + (locale.startsWith('zh') ? '：' : ': ') + builtinToolName(tool)
+}
+
+export function displayToolTitle(title: string, locale: string): string {
+  if (!title.includes(KETTU_SERVER)) return title
+  const parts = title.split(',')
+  const names: string[] = []
+  for (const part of parts) {
+    const name = part.trim()
+    const call = mcpCallOf(name) ?? mcpCallOf(name.replace(/^mcp__?kettu_/, 'kettu: '))
+    if (call?.server === KETTU_SERVER) {
+      names.push(builtinToolTitle(call.tool, locale))
+    } else if (call || builtinToolName(name) !== name) {
+      names.push(builtinToolName(name))
+    } else {
+      return title
+    }
+  }
+  return names.join(', ')
+}
+
+// Older hosts send the already translated notification with the original tool id.
+export function permissionBody(body: string): string {
+  for (const [prefix, locale] of [
+    ['Wants to use ', 'en'],
+    ['想使用 ', 'zh-CN'],
+  ] as const) {
+    if (body.startsWith(prefix)) return prefix + displayToolTitle(body.slice(prefix.length), locale)
+  }
+  return displayToolTitle(body, body.includes('：') ? 'zh-CN' : 'en')
+}

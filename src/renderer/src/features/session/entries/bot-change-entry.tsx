@@ -2,6 +2,9 @@
 // Always waits for explicit user confirmation regardless of permission mode; an update shows only
 // what it changes, and a delete keeps the work sessions the Bot opened in projects.
 
+import { KETTU_SERVER } from '@shared/mcp-call'
+import { builtinToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowRight01Icon,
@@ -439,7 +442,10 @@ function grantName(
   homeHost: string,
   resolveHostName: (hostId: string | null | undefined, fallback?: string | null) => string,
 ): string {
-  if (grant.kind === 'mcp_tool') return `${grant.server} · ${grant.tool}`
+  if (grant.kind === 'mcp_tool')
+    return grant.server === KETTU_SERVER
+      ? builtinToolTitle(grant.tool, currentLocale())
+      : `${grant.server} · ${grant.tool}`
   if (grant.kind === 'ssh') return grant.name ?? grant.serverId
   if (grant.kind === 'computer') return resolveHostName(grant.hostId, grant.hostName ?? homeHost)
   return grant.name ?? botProjectBasename(grant.path, grant.path.includes('\\') ? 'win32' : 'linux')

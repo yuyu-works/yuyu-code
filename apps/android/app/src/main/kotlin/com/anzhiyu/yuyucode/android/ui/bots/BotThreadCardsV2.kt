@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1496,7 +1497,7 @@ fun BotWorkRequestCard(
     var busy by remember(entry.id) { mutableStateOf(false) }
     var error by remember(entry.id) { mutableStateOf<String?>(null) }
 
-    val title = entry.toolTitle.ifBlank {
+    val title = McpCall.displayTitle(entry.toolTitle).ifBlank {
         entry.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") }
     }
 
