@@ -1579,6 +1579,89 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     }
   }
 
+  it.each(['risky', 'destructive', 'outside_scope', 'above_grant'] as const)(
+    'sends %s work to the user even in Full access',
+    async (risk) => {
+      const h = createManagerHarness({ starterRank: () => 4 })
+      await h.manager.load()
+      const bot = await h.manager.create({
+        name: 'Dev',
+        handle: 'dev',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'full' },
+          { kind: 'mcp_tool', server: 'tracker', tool: 'update_issue' },
+        ],
+      })
+      const { sessionId } = await h.manager.sendMain({ botId: bot.id, text: 'Start' })
+      const work = await h.manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Triage',
+        prompt: 'Review the issue',
+        level: 'full',
+      })
+      expect(work.level).toBe('full')
+      const ids = { botId: bot.id, workSessionId: work.sessionId!, requestId: 'permission' }
+      const sentBefore = h.sent.length
+      await h.manager.onWorkPermissionRequested(
+        makePermissionSnapshot({
+          ...ids,
+          reason: risk === 'destructive' ? 'risky' : risk,
+          requiresUser: true,
+          mcpTool: { server: 'tracker', tool: 'update_issue' },
+          permission: {
+            requestId: ids.requestId,
+            options: ALLOW_AND_DENY,
+            risk: risk === 'risky' || risk === 'destructive' ? risk : 'safe',
+          },
+        }),
+      )
+      expect(h.forwardedAnswers).toEqual([])
+      expect(h.sent).toHaveLength(sentBefore)
+      expect(h.addedCards).toMatchObject([{ mainSessionId: sessionId }])
+      await expect(
+        h.manager.answerWorkRequestFromBot({ ...ids, answer: { optionId: 'allow-once' } }),
+      ).rejects.toMatchObject({ code: 'restricted' })
+      await h.manager.answerEscalatedWorkRequest(sessionId, ids.requestId, {
+        optionId: 'allow-once',
+      })
+      expect(h.forwardedAnswers).toHaveLength(1)
+    },
+  )
+
+  it.each(['missing', 'error'])(
+    'declines a work permission when no user card can be posted (%s)',
+    async (failure) => {
+      const h = createManagerHarness({
+        addBotWorkRequestEntry: async () => {
+          if (failure === 'error') throw new Error('Chat unavailable')
+          return null
+        },
+      })
+      await h.manager.load()
+      const bot = await h.manager.create({
+        name: 'Dev',
+        handle: 'dev',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      })
+      const work = await h.manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Triage',
+        prompt: 'Review the issue',
+      })
+      await h.manager.onWorkPermissionRequested(
+        makePermissionSnapshot({ botId: bot.id, workSessionId: work.sessionId! }),
+      )
+      expect(h.forwardedAnswers).toMatchObject([{ answer: { optionId: 'reject-once' } }])
+      expect((await h.manager.get(bot.id)).needsYouCount).toBe(0)
+    },
+  )
+
   it('wakes the Bot for questions, refuses self-approval on requiresUser, escalates and forwards user answers, and auto-escalates when Bot turn ends', async () => {
     const h = createManagerHarness()
     await h.manager.load()
@@ -1642,7 +1725,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       },
     ])
 
-    // 2. Risky permission (requiresUser: true): Bot CANNOT self-approve, CAN reject, or CAN escalate.
+    // 2. A risky permission goes straight to the user.
     const riskySnap = makePermissionSnapshot({
       workSessionId,
       botId: bot.id,
@@ -1663,20 +1746,11 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     ).rejects.toMatchObject({ code: 'restricted' })
     expect(h.forwardedAnswers).toHaveLength(1)
 
-    // Escalate to user: adds bot_work_request card in main chat and sets waiting_user + waitingTitle.
-    const escalated = await h.manager.escalateWorkRequestFromBot({
-      botId: bot.id,
-      workSessionId,
-      requestId: 'req-risk-1',
-      title: 'Force push release branch',
-      reason: 'Rewrites remote history',
-    })
     expect(h.addedCards).toHaveLength(1)
-    expect(escalated.entryId).toBe(h.addedCards[0]!.entryId)
     const waitingReq = (await h.manager.workOf(bot.id)).find((r) => r.id === work.id)!
     expect(waitingReq.status).toBe('waiting_user')
-    expect(waitingReq.waitingTitle).toBe('Force push release branch')
-    expect(waitingReq.escalatedEntryId).toBe(escalated.entryId)
+    expect(waitingReq.waitingTitle).toBe(riskySnap.toolTitle)
+    expect(waitingReq.escalatedEntryId).toBe(h.addedCards[0]!.entryId)
     expect((await h.manager.get(bot.id)).needsYouCount).toBe(1)
 
     // User answers escalated card in main chat -> forwards answer, settles card, returns work to running.
@@ -1698,9 +1772,10 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       workSessionId,
       botId: bot.id,
       requestId: 'req-drop-1',
-      toolTitle: 'Delete staging bucket',
-      reason: 'above_grant',
-      requiresUser: true,
+      toolTitle: 'Check staging bucket',
+      reason: 'other',
+      requiresUser: false,
+      permission: { requestId: 'req-drop-1', options: ALLOW_AND_DENY },
     })
     await h.manager.onWorkPermissionRequested(droppedSnap)
     expect((await h.manager.workOf(bot.id)).find((r) => r.id === work.id)?.status).toBe('running')
@@ -1712,7 +1787,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     await vi.waitFor(() => expect(h.addedCards).toHaveLength(2))
     const autoEscalated = (await h.manager.workOf(bot.id)).find((r) => r.id === work.id)!
     expect(autoEscalated.status).toBe('waiting_user')
-    expect(autoEscalated.waitingTitle).toBe('Delete staging bucket')
+    expect(autoEscalated.waitingTitle).toBe('Check staging bucket')
 
     // 4. Bot rejection is permitted even when requiresUser is true.
     const rejectSnap = makePermissionSnapshot({
@@ -2021,6 +2096,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
         userOnly: true,
       })
       await vi.waitFor(async () => expect((await stored()).status).toBe('approval_timeout'))
+      expect((await h.manager.get(bot.id)).needsYouCount).toBe(1)
       await h.manager.setPaused(bot.id, true)
 
       const answer = { optionId: 'allow-once' }
@@ -2035,6 +2111,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       ])
       expect(h.settledCards).toMatchObject([{ requestId: 'req-late', result: answer }])
       expect((await stored()).status).toBe('running')
+      expect((await h.manager.get(bot.id)).needsYouCount).toBe(0)
     },
   )
 

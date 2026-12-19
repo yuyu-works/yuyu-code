@@ -289,6 +289,7 @@ function makeTarget(
     optionId: 'allow_once',
   }),
   pluginDeny: ((request: PermissionRequest) => Promise<PermissionAnswer | null>) | null = null,
+  origin: 'user' | 'bot_work' = 'user',
 ) {
   let thread: ThreadState = threadFromSnapshot({
     session: {
@@ -307,7 +308,7 @@ function makeTarget(
       turnStartedAt: null,
       turnStartUsed: null,
       parentId: null,
-      origin: 'user',
+      origin,
       subagent: null,
       routine: null,
       queue: [],
@@ -839,6 +840,29 @@ describe('OMP permission helpers', () => {
 })
 
 describe('AcpConnection OMP managed permission modes and elicitations', () => {
+  it('checks the OMP target before skipping Full access approval', async () => {
+    const omp = connectOmp()
+    await omp.connection.initialize('0.1.0')
+    const opened = await omp.connection.newSession('/workspace/app', { fullAccess: true })
+    const seen = makeTarget(
+      opened.sessionId,
+      opened.config,
+      async () => ({ optionId: 'reject_once' }),
+      null,
+      'bot_work',
+    )
+    omp.connection.register(opened.sessionId, seen.target)
+    const result = await omp.askPermission(opened.sessionId, {
+      toolCallId: 'b1',
+      title: 'Run tests',
+      kind: 'execute',
+      rawInput: { command: 'npm test' },
+    })
+    omp.connection.close()
+    expect(result).toEqual({ outcome: { outcome: 'selected', optionId: 'reject_once' } })
+    expect(seen.asked).toHaveLength(1)
+  })
+
   it('synthesizes 4 modes, hot-switches without restarts, gates permissions with PLUG-7, and drives Plan mode', async () => {
     const omp = connectOmp()
     await omp.connection.initialize('0.1.0')

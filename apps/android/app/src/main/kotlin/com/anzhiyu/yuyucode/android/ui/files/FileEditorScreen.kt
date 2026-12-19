@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -80,6 +81,31 @@ import com.anzhiyu.yuyucode.kit.model.FileContent
 import com.anzhiyu.yuyucode.kit.model.FilePath
 import com.anzhiyu.yuyucode.kit.model.FileWriteLimits
 
+/** Result of settling a completed file write against the editor's live text. */
+internal data class FileEditorSaveOutcome(
+    val baseText: String,
+    val fileVersion: String,
+    val stillDirty: Boolean,
+) {
+    val shouldClose: Boolean
+        get() = !stillDirty
+}
+
+/**
+ * Reconciles a successful `files.write` response with the current editor text.
+ * Only the snapshot actually written ([savedText]) becomes the new clean baseline; if the user
+ * edited the buffer while the write was in flight, the editor stays dirty and remains open.
+ */
+internal fun resolveFileEditorSaveOutcome(
+    savedText: String,
+    currentText: String,
+    writtenVersion: String,
+): FileEditorSaveOutcome = FileEditorSaveOutcome(
+    baseText = savedText,
+    fileVersion = writtenVersion,
+    stillDirty = currentText != savedText,
+)
+
 /**
  * Full-screen monospace text editor for project files (D3 / `g6-workbench`).
  *
@@ -96,7 +122,7 @@ fun FileEditorScreen(
     initialText: String,
     initialVersion: String?,
     codeChanges: CodeChanges = CodeChanges(),
-    onSaved: (text: String, version: String) -> Unit,
+    onSaved: (text: String, version: String, closeEditor: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -217,6 +243,8 @@ fun FileEditorScreen(
 
     fun performSave(forceOverwrite: Boolean = false) {
         if (saving || overLimit) return
+        val savedText = editorValue.text
+        val expectedVersion = if (forceOverwrite) null else fileVersion
         saving = true
         saveError = null
         scope.launch {
@@ -224,13 +252,22 @@ fun FileEditorScreen(
                 val written = host.client.writeFile(
                     projectPath = projectPath,
                     path = filePath,
-                    text = editorValue.text,
-                    version = if (forceOverwrite) null else fileVersion,
+                    text = savedText,
+                    version = expectedVersion,
                 )
-                baseText = editorValue.text
-                fileVersion = written.version
-                app.showToast(YuyuStrings.t("Saved"))
-                onSaved(editorValue.text, written.version)
+                val outcome = resolveFileEditorSaveOutcome(
+                    savedText = savedText,
+                    currentText = editorValue.text,
+                    writtenVersion = written.version,
+                )
+                baseText = outcome.baseText
+                fileVersion = outcome.fileVersion
+                if (outcome.shouldClose) {
+                    app.showToast(YuyuStrings.t("Saved"))
+                }
+                onSaved(outcome.baseText, outcome.fileVersion, outcome.shouldClose)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: HostRpcException) {
                 if (e.isFileConflict && !forceOverwrite) {
                     showConflictDialog = true

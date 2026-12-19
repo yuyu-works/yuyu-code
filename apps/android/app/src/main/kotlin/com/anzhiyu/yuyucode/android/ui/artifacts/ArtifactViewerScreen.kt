@@ -716,13 +716,17 @@ fun ArtifactViewerScreen(
                 scope.launch {
                     runCatching { host.client.deleteArtifact(artifactId, permanently = false) }
                         .onSuccess {
-                            app.showToast(
+                            app.showAsyncToast(
                                 message = YuyuStrings.tf("Moved “%@” to Recently deleted", titleText),
                                 actionLabel = YuyuStrings.t("Undo"),
                                 onAction = {
-                                    scope.launch {
-                                        runCatching { host.client.undeleteArtifact(artifactId) }
-                                    }
+                                    runCatching { host.client.undeleteArtifact(artifactId) }
+                                        .onFailure { err ->
+                                            if (err is kotlinx.coroutines.CancellationException) throw err
+                                            app.showToast(
+                                                err.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Undo failed"),
+                                            )
+                                        }
                                 },
                             )
                             onBack()

@@ -302,6 +302,7 @@ import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.UnsentMessage
+import com.anzhiyu.yuyucode.kit.model.botPrompt
 import com.anzhiyu.yuyucode.kit.model.activeSpeed
 import com.anzhiyu.yuyucode.kit.model.shownEffortLabel
 import com.anzhiyu.yuyucode.kit.model.switches
@@ -414,12 +415,11 @@ fun BotChatScreen(
     val botMainSessionId = bot.mainSessionId?.takeIf { it.isNotBlank() }
     val isViewingBotMainChat = isDefaultChat || (botMainSessionId != null && mainSessionId == botMainSessionId)
 
-    // 收集当前 Bot 下全部 waiting_user 工作项，供底部审批停靠区与主对话同步使用
     val waitingWorkApprovals = remember(botRequests, allHostPairs, bot.id) {
         val out = mutableListOf<BotWorkApprovalItem>()
         val seenSessions = mutableSetOf<String>()
         for (req in botRequests) {
-            if (req.status != BotRequestStatus.WaitingUser) continue
+            if (!isBotRequestAwaitingApproval(req)) continue
             val targetHost = resolveTargetHost(req.targetHostId)
             val sid = req.sessionId
             if (sid != null) seenSessions.add("${targetHost?.id ?: req.targetHostId ?: host.id}/$sid")
@@ -639,11 +639,33 @@ fun BotChatScreen(
         }
     }
 
+    // Migrate any pre-session draft, attachments, or failed unsent items once a backing session
+    // appears (e.g. if a host update arrives before the first-message RPC settles or another
+    // device starts the chat).
+    LaunchedEffect(
+        sessionModel,
+        preSessionState.draft,
+        preSessionState.attachments,
+        preSessionState.uploading,
+        preSessionState.unsent,
+    ) {
+        val model = sessionModel ?: return@LaunchedEffect
+        if (
+            preSessionState.draft.isNotEmpty() ||
+            preSessionState.attachments.isNotEmpty() ||
+            preSessionState.uploading > 0 ||
+            preSessionState.unsent.isNotEmpty()
+        ) {
+            botComposer.migrateDraftTo(model, armUploadHandoff = true)
+        }
+    }
+
     val hasMainSession = sessionModel != null && sessionState != null
     val activeDraft = if (hasMainSession) sessionState!!.draft else preSessionState.draft
     val activeAttachments = if (hasMainSession) sessionState!!.attachments else preSessionState.attachments
-    val activeUploading = if (hasMainSession) sessionState!!.uploading else preSessionState.uploading
+    val activeUploading = if (hasMainSession) sessionState!!.uploading + preSessionState.uploading else preSessionState.uploading
     val activeAttachmentErrors = if (hasMainSession) sessionState!!.attachmentErrors else preSessionState.attachmentErrors
+    val activeUnsent = if (hasMainSession) sessionState!!.unsent else preSessionState.unsent
     val hasDraftPayload = if (hasMainSession) sessionState!!.hasDraftPayload else preSessionState.hasPayload
 
     // Session's current agent (for timeline cards, cache, steering) vs composer's effective agent
@@ -1408,6 +1430,8 @@ fun BotChatScreen(
                         val activeSid = mainSessionId
                         val botSessionStatus = sessionState.sessionView?.status ?: sessionState.summary?.status
                         val botSessionOrigin = sessionState.sessionView?.origin ?: sessionState.summary?.origin
+                        val sessionBot = sessionState.sessionView?.bot ?: sessionState.summary?.bot
+                        val firstEntryId = if (sessionState.hasOlder) null else sessionState.entries.firstOrNull()?.id
                         val botNoticeActionsById = remember(
                             sessionState.entries,
                             sessionState.hasOlder,
@@ -1569,6 +1593,9 @@ fun BotChatScreen(
                                             } else {
                                                 UserMessageBubble(
                                                     entry = entry.entry,
+                                                    botPrompt = remember(entry.entry, firstEntryId, botSessionOrigin, sessionBot) {
+                                                        entry.entry.botPrompt(firstEntryId, botSessionOrigin, sessionBot)
+                                                    },
                                                     sessionId = activeSid,
                                                     host = host,
                                                     highlightQuery = "",
@@ -2314,11 +2341,52 @@ fun BotChatScreen(
                         isOnline = host.isOnline,
                         replyInsteadBanner = sessionState?.replyInsteadMode == true && mainPendingRequests.isNotEmpty(),
                         onBackToRequestCard = { sessionModel?.setReplyInstead(false) },
-                        unsentMessages = sessionState?.unsent.orEmpty(),
-                        onSendUnsentNow = { sessionModel?.flushOfflineOutbox() },
-                        onRetryUnsent = { sessionModel?.retryUnsent(it) },
-                        onEditUnsent = { sessionModel?.editUnsent(it) },
-                        onRemoveUnsent = { sessionModel?.removeUnsent(it) },
+                        unsentMessages = activeUnsent,
+                        onSendUnsentNow = {
+                            if (sessionModel != null) {
+                                sessionModel.flushOfflineOutbox()
+                            } else {
+                                botComposer.retryNextUnsent(
+                                    bot = bot,
+                                    agentOptions = hostState.agentOptions,
+                                    onSuccess = { haptics.confirm() },
+                                    onFailure = { msg ->
+                                        haptics.reject()
+                                        app.showToast(msg)
+                                    },
+                                )
+                            }
+                        },
+                        onRetryUnsent = { unsentId ->
+                            if (sessionModel != null) {
+                                sessionModel.retryUnsent(unsentId)
+                            } else {
+                                botComposer.retryUnsent(
+                                    id = unsentId,
+                                    bot = bot,
+                                    agentOptions = hostState.agentOptions,
+                                    onSuccess = { haptics.confirm() },
+                                    onFailure = { msg ->
+                                        haptics.reject()
+                                        app.showToast(msg)
+                                    },
+                                )
+                            }
+                        },
+                        onEditUnsent = { unsentId ->
+                            if (sessionModel != null) {
+                                sessionModel.editUnsent(unsentId)
+                            } else {
+                                botComposer.editUnsent(unsentId)
+                            }
+                        },
+                        onRemoveUnsent = { unsentId ->
+                            if (sessionModel != null) {
+                                sessionModel.removeUnsent(unsentId)
+                            } else {
+                                botComposer.removeUnsent(unsentId)
+                            }
+                        },
                         queuedPrompts = sessionState?.queuedPrompts.orEmpty(),
                         queuePaused = sessionState?.sessionView?.queuePaused == true,
                         queueExpanded = queuePresentation.expanded,
@@ -2665,14 +2733,21 @@ fun BotChatScreen(
                 scope.launch {
                     host.archiveBotChat(bot.id, cid)
                         .onSuccess {
-                            app.showToast(
+                            app.showAsyncToast(
                                 message = if (currentChat.kind == BotChatKind.CHANNEL) {
                                     YuyuStrings.t("Chat closed")
                                 } else {
                                     YuyuStrings.t("Chat archived")
                                 },
                                 actionLabel = YuyuStrings.t("Undo"),
-                                onAction = { scope.launch { host.restoreBotChat(bot.id, cid) } },
+                                onAction = {
+                                    host.restoreBotChat(bot.id, cid)
+                                        .onFailure { err ->
+                                            app.showToast(
+                                                err.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Undo failed"),
+                                            )
+                                        }
+                                },
                             )
                             onBack()
                         }
@@ -3468,7 +3543,7 @@ private fun BotComposerBar(
             }
         }
 
-        // 2. Offline unsent outbox strip (when backing main session exists)
+        // 2. Offline and failed-send unsent outbox strip
         AnimatedVisibility(
             visible = unsentMessages.isNotEmpty(),
             enter = expandVertically() + fadeIn(),

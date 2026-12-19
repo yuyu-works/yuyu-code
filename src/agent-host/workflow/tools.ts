@@ -133,9 +133,9 @@ export const WORKFLOW_TOOLS: Tool[] = [
     name: REVOKE_WORKFLOW_SUGGESTION_TOOL,
     title: 'Revoke a workflow suggestion card',
     description:
-      'Invalidates an unstarted workflow suggestion card in this session so its Start button is ' +
-      'locked while keeping a read-only record in the thread. Pass suggestion_id to revoke a ' +
-      'specific card, or omit it to revoke all unstarted workflow suggestion cards in this session.',
+      'Revoke a pending workflow suggestion in this session, or omit suggestion_id to revoke ' +
+      'all unstarted cards. Only when the user asks to cancel a started workflow, pass its ' +
+      'suggestion_id and cancel_task: true. Tasks without output are then archived.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -145,6 +145,10 @@ export const WORKFLOW_TOOLS: Tool[] = [
           description:
             'Optional workflow suggestion card id (e.g. wfs-...). Omit to revoke all unstarted suggestion cards in this session.',
         },
+        cancel_task: {
+          type: 'boolean',
+          description: 'Allow cancellation if this card has started. Requires suggestion_id.',
+        },
         reason: {
           type: 'string',
           maxLength: PICK_REASON_CHARS,
@@ -153,7 +157,7 @@ export const WORKFLOW_TOOLS: Tool[] = [
       },
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
   },
   {
     name: CREATE_WORKFLOW_TOOL,
@@ -509,7 +513,7 @@ async function awaitReportWithGuard(
         new ReportAbortError(
           'cancelled',
           'commit',
-          'report_step was cancelled; the report was not committed.',
+          'report_step was cancelled while committing the step report. Check the step status before retrying.',
         ),
       )
     }
@@ -755,8 +759,14 @@ export class WorkflowTools {
   }
 
   private async revokeSuggestion(sessionId: string, input: unknown): Promise<CallToolResult> {
-    const o = objectOf(input ?? {}, ['suggestion_id', 'reason'])
+    const o = objectOf(input ?? {}, ['suggestion_id', 'reason', 'cancel_task'])
     const suggestionId = text(o, 'suggestion_id', ID_CHARS, false)?.trim() || null
+    if (o.cancel_task !== undefined && typeof o.cancel_task !== 'boolean') {
+      throw new WorkflowToolError('invalid', 'cancel_task must be true or false.')
+    }
+    if (o.cancel_task === true && !suggestionId) {
+      throw new WorkflowToolError('invalid', 'cancel_task requires a suggestion_id.')
+    }
     const reason = text(o, 'reason', PICK_REASON_CHARS, false)?.trim() || null
     if (!this.deps.agentOf(sessionId)) {
       throw new WorkflowToolError('not_found', `${PRODUCT_NAME} does not have this session.`)
@@ -765,11 +775,24 @@ export class WorkflowTools {
       const card = await this.deps.suggestions.revoke(suggestionId, 'agent', {
         reason,
         sessionId,
+        cancelTask: o.cancel_task === true,
       })
-      return result(
-        `Invalidated workflow suggestion card ${card.id} ("${card.workflow.name}"). Its Start button is now locked.`,
-        { revoked: [card.id], count: 1, status: card.answer.kind },
-      )
+      const summary = { revoked: [card.id], count: 1, status: card.answer.kind }
+      if (card.cancellation) {
+        if ('missing' in card.cancellation) {
+          return result(
+            `Revoked workflow suggestion ${card.id}. Task ${card.cancellation.missing} no longer exists.`,
+            summary,
+          )
+        }
+        const { id, archived } = card.cancellation
+        return result(
+          `Revoked workflow suggestion ${card.id} and cancelled task ${id}. ` +
+            (archived ? 'The task is archived.' : 'The task was left unarchived for review.'),
+          { ...summary, cancelled: id, archived },
+        )
+      }
+      return result(`Workflow suggestion ${card.id} is ${card.answer.kind}.`, summary)
     }
     const cards = await this.deps.suggestions.revokeSession(sessionId, 'agent', reason)
     if (cards.length === 0) {

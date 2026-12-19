@@ -38,6 +38,7 @@ import {
   botRequestChatSession,
   isBotDefaultChat,
   isBotPrivate,
+  isBotRequestAwaitingApproval,
   type BotChannelView,
   type BotChat,
   type BotRequest,
@@ -676,6 +677,7 @@ const BotRow = memo(function BotRow({
           botId={bot.id}
           size={avatarSize}
           status={liveState.effectiveStatus}
+          unread={status.unread}
           surface="sidebar"
           className={cn(
             'kettu-bot-card__avatar',
@@ -1109,11 +1111,11 @@ function BotSubChats({
     const working = new Set<string>()
     for (const reply of bot.channelReplies ?? []) waiting.add(reply.chatId)
     for (const req of requests) {
-      if (req.archivedAt !== null) continue
+      if (req.archivedAt !== null || req.supersededBy) continue
       const sid = botRequestChatSession(bot, req)
       const matched = openChats.find((c) => c.sessionId !== null && c.sessionId === sid)
       if (!matched) continue
-      if (req.status === 'waiting_user') waiting.add(matched.id)
+      if (isBotRequestAwaitingApproval(req)) waiting.add(matched.id)
       else if (BOT_WORKING_STATUSES.has(req.status)) working.add(matched.id)
     }
     return { waiting, working }

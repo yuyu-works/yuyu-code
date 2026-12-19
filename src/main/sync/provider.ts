@@ -35,11 +35,14 @@ import {
   isLeftOutValue,
   isPortableAgent,
   isSensitiveFieldName,
+  isSensitiveProviderHeader,
   lacksSpecKey,
   looksLikeSecretValue,
+  sanitizeProviderUrl,
   sanitizeStdioArgs,
   sanitizeUrlSecrets,
 } from '@shared/left-out-values'
+import { providerNameMask } from '@shared/yuyu/provider-secrets'
 import type { MarketServer, MarketSkill, McpRun, McpSpec, McpValue } from '@shared/marketplace'
 import type { McpProjects } from '@shared/mcp-insight'
 import type { InstalledYuyuPlugin, PluginSettingValue } from '@shared/plugins'
@@ -101,6 +104,7 @@ import {
   type ThemeTweak,
 } from '@shared/theme-tweaks'
 import type { WorkflowDefaultStepAgent } from '@shared/workflow'
+import type { FolderIssue } from './synced-files'
 
 /** 单个自定义 Skill 文件的体积上限（128 KB）。 */
 export const MAX_SKILL_FILE_BYTES = 128 * 1024
@@ -754,6 +758,8 @@ export interface LocalSyncInput {
   tasksBoard?: HostSyncProjectMetaItem[]
   /** 当前轮次未能从 agent-host 或本地密钥库成功读取的子域列表（用于阻止误删云端对象）。 */
   unavailableScopes?: readonly SyncUnavailableScope[]
+  /** Local reasons for pausing a stamped folder, never part of the exported content. */
+  folderIssues?: readonly FolderIssue[]
   /** The unavailable parts that are because this computer cannot write their files. */
   unwrittenScopes?: readonly SyncUnavailableScope[]
   /** Parts whose folder is gone: unavailable when something in them synced before. */
@@ -1680,18 +1686,22 @@ export function sanitizeOwnRelay(entry: OwnRelayConfig): PortableOwnRelayItem | 
 }
 
 /** 导出模型服务商结构（仅在用户显式开启可选开关时调用；仅保留端点/模型/价格，绝不携带 API Key）。 */
-export function sanitizeModelProviderStructure(provider: ModelProvider): PortableModelProviderItem {
+export function sanitizeModelProviderStructure(
+  provider: ModelProvider,
+  apiKey?: string,
+): PortableModelProviderItem {
   const endpoints: ProviderEndpoints = {}
   for (const protocol of PROVIDER_PROTOCOLS) {
     const raw = provider.endpoints[protocol]
     if (typeof raw === 'string' && raw.trim()) {
-      endpoints[protocol] = sanitizeUrlSecrets(raw).url
+      const clean = sanitizeProviderUrl(raw)
+      if (clean) endpoints[protocol] = clean.url
     }
   }
 
   const headers: Record<string, string> = {}
   for (const [name, value] of Object.entries(provider.headers ?? {})) {
-    if (isSensitiveFieldName(name) || looksLikeSecretValue(value)) continue
+    if (isSensitiveProviderHeader(name, value)) continue
     headers[name] = value
   }
 
@@ -1712,7 +1722,7 @@ export function sanitizeModelProviderStructure(provider: ModelProvider): Portabl
   return {
     kind: 'model_provider',
     id: provider.id,
-    name: provider.name,
+    name: providerNameMask(provider, { apiKey })(provider.name),
     icon: provider.icon,
     providerKind: provider.kind,
     presetId: provider.presetId,
@@ -2099,7 +2109,10 @@ export function exportPortableWorkspace(
   }
   if (optionalFlags.modelProviders) {
     for (const provider of input.optional?.modelProviders ?? []) {
-      const clean = sanitizeModelProviderStructure(provider)
+      const clean = sanitizeModelProviderStructure(
+        provider,
+        input.secretsVault?.providerKeys?.[provider.id],
+      )
       optional[`model-provider:${clean.id}`] = clean
     }
   }
