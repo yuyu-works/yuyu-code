@@ -142,6 +142,7 @@
     "localizeUpstreamTitles": {
       "name": "Auto-localize upstream English titles",
       "description": "In non-English interfaces, uses the lightweight model on demand to localize English session titles pushed by agents such as Antigravity, Claude Code, or OpenCode without overriding manual renames.",
+      "descriptionDisabled": "Only applies when \"Generate titles for new sessions\" is on above.",
       "keywords": "title localize translate upstream English session light model Antigravity Claude Code OpenCode"
     },
     "sessionTitleConstraints": {
@@ -922,10 +923,12 @@
       }
     },
     "alsoSent": {
-      "description": "Channels plugins add. Which notices each one gets is chosen on its plugin’s page in the Marketplace.",
+      "description": "Channels plugins add. Each channel picks its own notices on its plugin’s page in the Marketplace, independent of the switches above.",
       "keywords": "plugin channel webhook chat",
       "none": "No notices yet",
-      "open": "Open {{plugin}}, which sends to {{channel}}"
+      "open": "Open {{plugin}}, which sends to {{channel}}",
+      "mismatchBadge": "Extra notices on",
+      "mismatchNote": "Still sends {{kinds}}, which are off in system notifications above."
     },
     "footer": "Shows only while no Kettu window is in front. While one is, a session you are not looking at says in the window when its turn ends or it needs you.",
     "groups": {
@@ -4091,6 +4094,8 @@
       "installed": "Installed",
       "notInstalled": "Not installed"
     },
+    "searchPlaceholder": "Search harnesses",
+    "noMatches": "No matching harnesses",
     "keywords": "install update program binary cli node npm",
     "methods": {
       "archive": "Download",
@@ -4804,9 +4809,9 @@
     },
     "tier": {
       "standard": "Standard",
-      "standardDesc": "Dev, test, or staging. Small batches (≤3) can run under an exec lease in Auto / Full Access.",
+      "standardDesc": "Dev, test or staging. Ordinary commands on up to 3 servers run directly in Full access, or with an exec lease in Auto.",
       "production": "Production",
-      "productionDesc": "Always requires explicit command approval — even in Full Access mode — with canary rollout support."
+      "productionDesc": "Every command requires approval, even in Full access. You can try one server first."
     },
     "fields": {
       "alias": "Alias",
@@ -5000,8 +5005,10 @@
     },
     "errors": {
       "keyHeldTitle": "Enter the key again",
-      "keyHeldDetail": "The saved key could not be verified for this address. It will stay on this computer and won’t be sent to this address.",
-      "headersHeldDetail": "Some saved headers may contain credentials for another address. To use them here, select Edit and enter them again.",
+      "keyHeldReason": "The saved key could not be verified for this address.",
+      "keyHeldDetail": "$t(providers.errors.keyHeldReason) It will stay on this computer and won’t be sent to this address.",
+      "headersHeldReason": "Some saved headers may contain credentials for another address.",
+      "headersHeldDetail": "$t(providers.errors.headersHeldReason) To use them here, select Edit and enter them again.",
       "authInvalidTitle": "API key invalid",
       "authInvalidDetail": "Returned 401 Unauthorized. Check that the full key was pasted and has not been revoked in {{console}}.",
       "authForbiddenTitle": "No permission",
@@ -5261,6 +5268,10 @@
       "disableOfficialSignedOutDesc": "Official account is not signed in. Hides all official native models and runs only with Model APIs (your terminal sign-in stays intact and can be turned back on anytime).",
       "disableNativeDesc": "Hide all CLI native models and run only with Model APIs. Your terminal configuration stays intact and can be turned back on anytime.",
       "submitNamed": "Add {{name}}",
+      "retryBind": "Retry binding",
+      "bindFailed": "{{provider}} was created, but binding it to {{agent}} failed: {{error}}. Click Retry binding to finish without creating a duplicate.",
+      "disableOfficialFailed": "{{provider}} was created and enabled for {{agent}}, but turning off {{agent}}’s official account failed: {{error}}. Retry or close this dialog.",
+      "disableNativeFailed": "{{provider}} was created and enabled for {{agent}}, but turning off {{agent}}’s CLI native models failed: {{error}}. Retry or close this dialog.",
       "importLink": {
         "placeholder": "Paste a kettu://provider/import?... link",
         "action": "Import",

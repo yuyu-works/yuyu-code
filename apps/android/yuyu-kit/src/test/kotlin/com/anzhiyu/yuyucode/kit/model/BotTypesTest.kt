@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.kit.model
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -1190,5 +1191,48 @@ class BotTypesTest {
         assertTrue(formatted.startsWith("Check logs\n\nReferenced workspace resources:\n"))
         assertTrue(formatted.contains("- File: `app/build.gradle.kts`"))
         assertTrue(formatted.contains("- Folder: `docs/`"))
+    }
+
+    @Test
+    fun `DraftStore round-trips UnsentMessage bot handoff fields and decodes legacy payloads`() {
+        val dir = java.nio.file.Files.createTempDirectory("kettu-draftstore-handoff").toFile()
+        try {
+            val store = DraftStore(folder = dir, delayMillis = 0L)
+            val handoffMsg = UnsentMessage(
+                id = "u-1",
+                text = "@ops inspect logs",
+                content = listOf(UserContent.Text("@ops inspect logs")),
+                createdAt = 1_700_000_000_000L,
+                handoffBotId = "bot-ops",
+                handoffText = "inspect logs",
+                handoffContextSummary = "CI debug",
+                failure = "Bot busy",
+            )
+            store.save(
+                hostId = "host-1",
+                sessionId = "sess-1",
+                draft = SessionDraft(text = "next draft", unsent = listOf(handoffMsg)),
+            )
+            store.flushNow()
+
+            // Fresh DraftStore instance reads directly from disk to verify JSON round-trip.
+            val reloaded = DraftStore(folder = dir, delayMillis = 0L).read("host-1", "sess-1")
+            assertNotNull(reloaded)
+            val restored = reloaded!!.unsent.single()
+            assertEquals("bot-ops", restored.handoffBotId)
+            assertEquals("inspect logs", restored.handoffText)
+            assertEquals("CI debug", restored.handoffContextSummary)
+            assertEquals("Bot busy", restored.failure)
+
+            // Legacy UnsentMessage JSON without handoff* fields decodes cleanly with nulls.
+            val legacyJson = """{"id":"u-legacy","text":"hello","content":[{"type":"text","text":"hello"}],"createdAt":1700000000001}"""
+            val legacy = ModelJson.decodeFromString<UnsentMessage>(legacyJson)
+            assertEquals("u-legacy", legacy.id)
+            assertNull(legacy.handoffBotId)
+            assertNull(legacy.handoffText)
+            assertNull(legacy.handoffContextSummary)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

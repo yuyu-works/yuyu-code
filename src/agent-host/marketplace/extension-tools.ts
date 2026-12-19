@@ -327,6 +327,8 @@ export interface ExtensionToolsDeps {
   agents(): readonly AgentStatus[]
   /** Whether the session may apply low-risk installs/switches directly with inline Undo. */
   directAccess(sessionId: string): boolean
+  /** True when the session is in Full access mode (applies all extension installs/switches directly). */
+  fullAccess?(sessionId: string): boolean
   /** True when the caller is a Bot work session (write tools are refused). */
   isBotWork?(sessionId: string): boolean
   /** Records a directly applied extension change in the thread with Undo snapshot. */
@@ -570,7 +572,7 @@ export class ExtensionTools {
           return await this.list(input)
       }
       if (!EXTENSION_ASKING_TOOLS.includes(name)) throw new Error(`Unknown tool ${name}`)
-      if (this.deps.isBotWork?.(caller.sessionId)) {
+      if (this.deps.isBotWork?.(caller.sessionId) && !this.deps.fullAccess?.(caller.sessionId)) {
         throw new Refusal(
           'Bot work sessions cannot install or change Marketplace extensions. Report this ' +
             "request to the Bot's main conversation so the user can approve it.",
@@ -1352,7 +1354,9 @@ export class ExtensionTools {
     // - Marketplace Tier 1 content-only, or Official Tier 2 with ALL normal permissions -> direct + Undo when directAccess is true.
     const alwaysAsk =
       isExternal || isNative || hasMcp || (hasScript && (!listingOfficial || hasElevatedPerm))
-    const canDirect = !alwaysAsk && this.deps.directAccess(sessionId)
+    const canDirect =
+      this.deps.fullAccess?.(sessionId) === true ||
+      (!alwaysAsk && this.deps.directAccess(sessionId))
 
     const trust: ExtensionTrust = isExternal
       ? 'external'
@@ -1625,7 +1629,9 @@ export class ExtensionTools {
       }
     }
 
-    const canDirect = !alwaysAsk && this.deps.directAccess(sessionId)
+    const canDirect =
+      this.deps.fullAccess?.(sessionId) === true ||
+      (!alwaysAsk && this.deps.directAccess(sessionId))
     return {
       ask: { action: 'install', install: preview, items: [] },
       what: `install skill "${preview.title}"`,
@@ -1728,7 +1734,8 @@ export class ExtensionTools {
       risk: 'low',
       activate,
     }
-    const canDirect = this.deps.directAccess(sessionId)
+    const canDirect =
+      this.deps.fullAccess?.(sessionId) === true || this.deps.directAccess(sessionId)
 
     return {
       ask: { action: 'install', install: preview, items: [] },
@@ -2007,7 +2014,8 @@ export class ExtensionTools {
       }
     }
 
-    const canDirect = this.deps.directAccess(sessionId)
+    const canDirect =
+      this.deps.fullAccess?.(sessionId) === true || this.deps.directAccess(sessionId)
     return {
       ask: { action: 'switch', install: null, items },
       what:

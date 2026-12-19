@@ -8,7 +8,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.ui.composer.formatAttachmentBatchError
@@ -17,6 +19,7 @@ import com.anzhiyu.yuyucode.android.ui.composer.splitModelChoice
 import com.anzhiyu.yuyucode.android.ui.session.createImageThumbnailDataUrl
 import com.anzhiyu.yuyucode.kit.client.addAttachment
 import com.anzhiyu.yuyucode.kit.client.removeAttachment
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.Attachment
@@ -29,6 +32,7 @@ import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.SessionProviderArg
 import com.anzhiyu.yuyucode.kit.model.SessionProviderView
+import com.anzhiyu.yuyucode.kit.model.UnsentMessage
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.applyConfigOptionPick
 
@@ -228,6 +232,8 @@ data class BotPreSessionState(
     val attachments: List<Attachment> = emptyList(),
     val uploading: Int = 0,
     val attachmentErrors: List<String> = emptyList(),
+    /** Failed first-message attempts preserved when the composer already holds a new draft. */
+    val unsent: List<UnsentMessage> = emptyList(),
     /** Optional per-conversation agent override chosen before the first message; null uses `bot.agentId`. */
     val agentId: String? = null,
     val preSessionPicks: Map<String, ConfigValue> = emptyMap(),
@@ -246,7 +252,8 @@ data class BotPreSessionState(
 /**
  * State controller for a Bot conversation's first-message composer (before `bot.mainSessionId`
  * exists): manages multi-select attachment uploads, per-item removal, validation error notices,
- * temporary per-conversation model overrides, and `bots.sendMain` dispatch.
+ * failed first-message retry items, temporary per-conversation model overrides, and opening
+ * `bots.sendMain` / `bots.sendChat` dispatch.
  *
  * Once `bot.mainSessionId` is created, `BotChatScreen` delegates composer text, attachments, and
  * model selection directly to the backing `SessionModel` so all session semantics match iOS and
@@ -255,13 +262,61 @@ data class BotPreSessionState(
 class BotComposerController(
     val botId: String,
     private val host: HostModel,
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
+    private data class PendingFirstSend(
+        val chatId: String?,
+        val bot: BotView?,
+        val agentOptions: List<AgentOptions>,
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + host.dispatcher)
     private val _state = MutableStateFlow(BotPreSessionState())
     val state: StateFlow<BotPreSessionState> = _state.asStateFlow()
+    private val uploadHandoffLock = Any()
+    private var uploadHandoffSessionId: String? = null
+    private val pendingUnsent = LinkedHashMap<String, PendingFirstSend>()
 
     fun updateDraft(text: String) {
         _state.update { it.copy(draft = text) }
+    }
+
+    /**
+     * Moves any pre-session draft text, uploaded attachments, and failed unsent items into
+     * [sessionModel], clearing them from pre-session state so [dispose] will not delete
+     * transferred attachments on the host. When [armUploadHandoff] is true and pre-session uploads
+     * are still in flight, those completions are forwarded directly to [sessionModel] once they
+     * finish.
+     */
+    fun migrateDraftTo(sessionModel: SessionModel, armUploadHandoff: Boolean = false) {
+        val pending = synchronized(uploadHandoffLock) {
+            val snapshot = _state.getAndUpdate { cur ->
+                if (cur.draft.isEmpty() && cur.attachments.isEmpty() && cur.unsent.isEmpty()) {
+                    cur
+                } else {
+                    cur.copy(
+                        draft = "",
+                        attachments = emptyList(),
+                        attachmentErrors = emptyList(),
+                        unsent = emptyList(),
+                    )
+                }
+            }
+            if (snapshot.unsent.isNotEmpty()) {
+                snapshot.unsent.forEach { pendingUnsent.remove(it.id) }
+            }
+            if (armUploadHandoff && snapshot.uploading > 0) {
+                uploadHandoffSessionId = sessionModel.ref.sessionId
+            }
+            snapshot
+        }
+        if (pending.draft.isNotEmpty() || pending.attachments.isNotEmpty() || pending.unsent.isNotEmpty()) {
+            sessionModel.adoptPreSessionDraft(
+                text = pending.draft,
+                attachments = pending.attachments,
+                unsent = pending.unsent,
+            )
+        }
     }
 
     fun dismissAttachmentErrors() {
@@ -398,11 +453,16 @@ class BotComposerController(
             }
             return
         }
-        _state.update {
-            it.copy(
-                uploading = it.uploading + plan.accepted.size,
-                attachmentErrors = initialErrors,
-            )
+        synchronized(uploadHandoffLock) {
+            if (_state.value.uploading == 0) {
+                uploadHandoffSessionId = null
+            }
+            _state.update {
+                it.copy(
+                    uploading = it.uploading + plan.accepted.size,
+                    attachmentErrors = initialErrors,
+                )
+            }
         }
         scope.launch {
             var left = plan.accepted.size
@@ -420,8 +480,15 @@ class BotComposerController(
                     _state.update { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }
                 }
             } finally {
-                if (left > 0) {
-                    _state.update { it.copy(uploading = (it.uploading - left).coerceAtLeast(0)) }
+                synchronized(uploadHandoffLock) {
+                    val updated = if (left > 0) {
+                        _state.updateAndGet { it.copy(uploading = (it.uploading - left).coerceAtLeast(0)) }
+                    } else {
+                        _state.value
+                    }
+                    if (updated.uploading == 0) {
+                        uploadHandoffSessionId = null
+                    }
                 }
             }
             if (addedCount > 0) {
@@ -444,7 +511,20 @@ class BotComposerController(
                 withContext(Dispatchers.Default) { createImageThumbnailDataUrl(bytes, mimeType) }
             }
             val record = host.client.addAttachment(bytes = bytes, mimeType = mimeType, name = name, thumb = thumb)
-            _state.update { it.copy(attachments = it.attachments + record) }
+            val handoffSessionId = synchronized(uploadHandoffLock) {
+                val target = uploadHandoffSessionId
+                if (target == null) {
+                    _state.update { it.copy(attachments = it.attachments + record) }
+                }
+                target
+            }
+            if (handoffSessionId != null) {
+                host.sessionModel(handoffSessionId).adoptPreSessionDraft(
+                    text = "",
+                    attachments = listOf(record),
+                    prepend = false,
+                )
+            }
             null
         } catch (e: CancellationException) {
             throw e
@@ -454,8 +534,17 @@ class BotComposerController(
 
     /** Removes a single uploaded pre-session attachment locally and on the host. */
     fun removeAttachment(id: String) {
-        _state.update { cur -> cur.copy(attachments = cur.attachments.filterNot { it.id == id }) }
-        scope.launch { runCatching { host.client.removeAttachment(id) } }
+        val shouldDeleteOnHost = synchronized(uploadHandoffLock) {
+            var referencedInUnsent = false
+            _state.update { cur ->
+                referencedInUnsent = cur.unsent.any { msg -> id in msg.attachmentIds() }
+                cur.copy(attachments = cur.attachments.filterNot { it.id == id })
+            }
+            !referencedInUnsent
+        }
+        if (shouldDeleteOnHost) {
+            scope.launch { runCatching { host.client.removeAttachment(id) } }
+        }
     }
 
     /**
@@ -469,92 +558,13 @@ class BotComposerController(
         onSuccess: (sessionId: String) -> Unit = {},
         onFailure: (String) -> Unit = {},
     ) {
-        val cur = _state.value
-        if (!cur.hasPayload || cur.sending || cur.uploading > 0) return
-        if (!host.isOnline) {
-            onFailure(YuyuStrings.t("Computer is offline"))
-            return
-        }
-
-        val trimmed = cur.draft.trim()
-        val savedDraft = cur.draft
-        val savedAttachments = cur.attachments
-        val savedPicks = cur.preSessionPicks
-        val savedProvider = cur.provider
-        val effectiveAgentId = cur.agentId?.takeIf { it.isNotBlank() } ?: bot?.agentId
-        val effectivePreProvider = if (effectiveAgentId != null) {
-            savedProvider?.takeUnless {
-                it is SessionProviderArg.Official && host.isOfficialDisabled(effectiveAgentId)
-            } ?: if (savedProvider == null && host.isOfficialDisabled(effectiveAgentId)) {
-                host.defaultProviderView(effectiveAgentId)?.let { SessionProviderArg.Provider(it) }
-            } else {
-                null
-            }
-        } else {
-            savedProvider
-        }
-        val startPlan = buildBotChatStart(
+        dispatchFirstSend(
+            chatId = null,
             bot = bot,
-            effectiveAgentId = effectiveAgentId,
-            preSessionPicks = savedPicks,
             agentOptions = agentOptions,
-            preSessionProvider = effectivePreProvider,
+            onSuccess = onSuccess,
+            onFailure = onFailure,
         )
-        val content = buildList {
-            if (trimmed.isNotEmpty()) add(UserContent.Text(trimmed))
-            savedAttachments.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
-        }
-
-        _state.update {
-            it.copy(
-                draft = "",
-                attachments = emptyList(),
-                attachmentErrors = emptyList(),
-                sending = true,
-            )
-        }
-
-        scope.launch {
-            host.sendBotMain(
-                botId = botId,
-                text = trimmed,
-                content = content,
-                start = startPlan.start,
-            )
-                .onSuccess { result ->
-                    _state.update {
-                        it.copy(
-                            sending = false,
-                            agentId = null,
-                            preSessionPicks = emptyMap(),
-                            provider = null,
-                        )
-                    }
-                    if (startPlan.extraPostPicks.isNotEmpty()) {
-                        val sessionModel = host.sessionModel(result.sessionId)
-                        startPlan.extraPostPicks.forEach { (optId, value) ->
-                            sessionModel.setConfigOption(optId, value)
-                        }
-                    }
-                    onSuccess(result.sessionId)
-                }
-                .onFailure { err ->
-                    _state.update { latest ->
-                        val restoreDraft = if (latest.draft.isEmpty()) savedDraft else latest.draft
-                        val restoreAttachments = if (latest.attachments.isEmpty()) {
-                            savedAttachments
-                        } else {
-                            (savedAttachments + latest.attachments).distinctBy { it.id }
-                        }
-                        latest.copy(
-                            draft = restoreDraft,
-                            attachments = restoreAttachments,
-                            sending = false,
-                        )
-                    }
-                    onFailure(err.message ?: YuyuStrings.t("Failed to send message"))
-                }
-        }
     }
 
     /**
@@ -568,57 +578,278 @@ class BotComposerController(
         onSuccess: (sessionId: String) -> Unit = {},
         onFailure: (String) -> Unit = {},
     ) {
-        val cur = _state.value
-        if (!cur.hasPayload || cur.sending || cur.uploading > 0) return
-        if (!host.isOnline) {
+        dispatchFirstSend(
+            chatId = chatId,
+            bot = bot,
+            agentOptions = agentOptions,
+            onSuccess = onSuccess,
+            onFailure = onFailure,
+        )
+    }
+
+    /** Retries a failed pre-session opening message via its original `bots.sendMain` / `bots.sendChat` route. */
+    fun retryUnsent(
+        id: String,
+        bot: BotView? = null,
+        agentOptions: List<AgentOptions>? = null,
+        onSuccess: (sessionId: String) -> Unit = {},
+        onFailure: (String) -> Unit = {},
+    ) {
+        var target: UnsentMessage? = null
+        var pending: PendingFirstSend? = null
+        var snapshot: BotPreSessionState? = null
+        var offline = false
+        synchronized(uploadHandoffLock) {
+            val cur = _state.value
+            val found = cur.unsent.firstOrNull { it.id == id } ?: return
+            val request = pendingUnsent[id] ?: return
+            if (cur.sending) return
+            if (!host.isOnline) {
+                offline = true
+            } else {
+                target = found
+                pending = request
+                pendingUnsent.remove(id)
+                _state.update { latest ->
+                    snapshot = latest
+                    latest.copy(
+                        unsent = latest.unsent.filterNot { it.id == id },
+                        sending = true,
+                    )
+                }
+            }
+        }
+        if (offline) {
             onFailure(YuyuStrings.t("Computer is offline"))
             return
         }
+        val message = target ?: return
+        val request = pending ?: return
+        val stateSnapshot = snapshot ?: return
+        val effectiveBot = bot ?: host.state.value.bots.firstOrNull { it.id == botId } ?: request.bot
+        val effectiveAgentOptions = agentOptions?.takeIf { it.isNotEmpty() }
+            ?: host.state.value.agentOptions.takeIf { it.isNotEmpty() }
+            ?: request.agentOptions
+        val startPlan = resolveStartPlan(stateSnapshot, effectiveBot, effectiveAgentOptions)
+        executeFirstSend(
+            chatId = request.chatId,
+            text = message.text,
+            content = message.content,
+            startPlan = startPlan,
+            unsentMessage = message,
+            pendingRequest = request.copy(bot = effectiveBot, agentOptions = effectiveAgentOptions),
+            restoreDraftIfEmpty = null,
+            restoreAttachmentsIfEmpty = emptyList(),
+            onSuccess = onSuccess,
+            onFailure = onFailure,
+        )
+    }
 
-        val trimmed = cur.draft.trim()
-        val savedDraft = cur.draft
-        val savedAttachments = cur.attachments
-        val savedPicks = cur.preSessionPicks
-        val savedProvider = cur.provider
-        val effectiveAgentId = cur.effectiveAgentId(bot)
+    /** Retries the oldest pre-session unsent message (used by the strip's Send now action). */
+    fun retryNextUnsent(
+        bot: BotView? = null,
+        agentOptions: List<AgentOptions>? = null,
+        onSuccess: (sessionId: String) -> Unit = {},
+        onFailure: (String) -> Unit = {},
+    ) {
+        val next = _state.value.unsent.firstOrNull { it.failure == null }
+            ?: _state.value.unsent.firstOrNull()
+            ?: return
+        retryUnsent(
+            id = next.id,
+            bot = bot,
+            agentOptions = agentOptions,
+            onSuccess = onSuccess,
+            onFailure = onFailure,
+        )
+    }
+
+    /** Moves a failed pre-session message back into the composer for editing without dropping any current draft. */
+    fun editUnsent(id: String) {
+        synchronized(uploadHandoffLock) {
+            var found = false
+            _state.update { cur ->
+                val message = cur.unsent.firstOrNull { it.id == id }
+                if (message == null) {
+                    found = false
+                    cur
+                } else {
+                    found = true
+                    val records = message.attachmentRefs()
+                    cur.copy(
+                        unsent = cur.unsent.filterNot { it.id == id },
+                        draft = when {
+                            message.text.isEmpty() -> cur.draft
+                            cur.draft.isEmpty() -> message.text
+                            else -> message.text + "\n" + cur.draft
+                        },
+                        attachments = (records + cur.attachments).distinctBy { it.id },
+                    )
+                }
+            }
+            if (found) {
+                pendingUnsent.remove(id)
+            }
+        }
+    }
+
+    /** Discards a failed pre-session message and deletes any host attachments it uniquely owns. */
+    fun removeUnsent(id: String) {
+        val removedAttachmentIds = synchronized(uploadHandoffLock) {
+            var target: UnsentMessage? = null
+            var stillReferenced: Set<String> = emptySet()
+            _state.update { cur ->
+                val found = cur.unsent.firstOrNull { it.id == id }
+                target = found
+                if (found == null) {
+                    cur
+                } else {
+                    val remainingUnsent = cur.unsent.filterNot { it.id == id }
+                    stillReferenced = buildSet {
+                        cur.attachments.forEach { add(it.id) }
+                        remainingUnsent.forEach { msg -> msg.attachmentIds().forEach { add(it) } }
+                    }
+                    cur.copy(unsent = remainingUnsent)
+                }
+            }
+            val found = target ?: return
+            pendingUnsent.remove(id)
+            found.attachmentIds().filterNot { it in stillReferenced }
+        }
+        if (removedAttachmentIds.isNotEmpty()) {
+            scope.launch {
+                removedAttachmentIds.forEach { attId -> runCatching { host.client.removeAttachment(attId) } }
+            }
+        }
+    }
+
+    private fun dispatchFirstSend(
+        chatId: String?,
+        bot: BotView?,
+        agentOptions: List<AgentOptions>,
+        onSuccess: (sessionId: String) -> Unit,
+        onFailure: (String) -> Unit,
+    ) {
+        var captured: BotPreSessionState? = null
+        var offline = false
+        synchronized(uploadHandoffLock) {
+            _state.update { cur ->
+                if (!cur.hasPayload || cur.sending || cur.uploading > 0) {
+                    captured = null
+                    offline = false
+                    cur
+                } else if (!host.isOnline) {
+                    captured = null
+                    offline = true
+                    cur
+                } else {
+                    captured = cur
+                    offline = false
+                    cur.copy(
+                        draft = "",
+                        attachments = emptyList(),
+                        attachmentErrors = emptyList(),
+                        sending = true,
+                    )
+                }
+            }
+        }
+        if (offline) {
+            onFailure(YuyuStrings.t("Computer is offline"))
+            return
+        }
+        val sent = captured ?: return
+        val trimmed = sent.draft.trim()
+        val savedDraft = sent.draft
+        val savedAttachments = sent.attachments
+        val startPlan = resolveStartPlan(sent, bot, agentOptions)
         val content = buildList {
             if (trimmed.isNotEmpty()) add(UserContent.Text(trimmed))
             savedAttachments.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
         }
+        val unsentMessage = UnsentMessage(
+            text = trimmed,
+            content = content,
+            createdAt = nowMs(),
+        )
+        executeFirstSend(
+            chatId = chatId,
+            text = trimmed,
+            content = content,
+            startPlan = startPlan,
+            unsentMessage = unsentMessage,
+            pendingRequest = PendingFirstSend(
+                chatId = chatId,
+                bot = bot,
+                agentOptions = agentOptions,
+            ),
+            restoreDraftIfEmpty = savedDraft,
+            restoreAttachmentsIfEmpty = savedAttachments,
+            onSuccess = onSuccess,
+            onFailure = onFailure,
+        )
+    }
 
-        val effectivePreProvider = savedProvider?.takeUnless {
-            it is SessionProviderArg.Official && host.isOfficialDisabled(effectiveAgentId)
-        } ?: if (savedProvider == null && host.isOfficialDisabled(effectiveAgentId)) {
-            host.defaultProviderView(effectiveAgentId)?.let { SessionProviderArg.Provider(it) }
+    private fun resolveStartPlan(
+        cur: BotPreSessionState,
+        bot: BotView?,
+        agentOptions: List<AgentOptions>,
+    ): BotChatStartPlan {
+        val effectiveAgentId = cur.agentId?.takeIf { it.isNotBlank() } ?: bot?.agentId
+        val savedProvider = cur.provider
+        val effectivePreProvider = if (effectiveAgentId != null) {
+            savedProvider?.takeUnless {
+                it is SessionProviderArg.Official && host.isOfficialDisabled(effectiveAgentId)
+            } ?: if (savedProvider == null && host.isOfficialDisabled(effectiveAgentId)) {
+                host.defaultProviderView(effectiveAgentId)?.let { SessionProviderArg.Provider(it) }
+            } else {
+                null
+            }
         } else {
-            null
+            savedProvider
         }
-        val startPlan = buildBotChatStart(
+        return buildBotChatStart(
             bot = bot,
             effectiveAgentId = effectiveAgentId,
-            preSessionPicks = savedPicks,
+            preSessionPicks = cur.preSessionPicks,
             agentOptions = agentOptions,
             preSessionProvider = effectivePreProvider,
         )
+    }
 
-        _state.update {
-            it.copy(
-                draft = "",
-                attachments = emptyList(),
-                attachmentErrors = emptyList(),
-                sending = true,
-            )
-        }
-
+    private fun executeFirstSend(
+        chatId: String?,
+        text: String,
+        content: List<UserContent>,
+        startPlan: BotChatStartPlan,
+        unsentMessage: UnsentMessage,
+        pendingRequest: PendingFirstSend,
+        restoreDraftIfEmpty: String?,
+        restoreAttachmentsIfEmpty: List<Attachment>,
+        onSuccess: (sessionId: String) -> Unit,
+        onFailure: (String) -> Unit,
+    ) {
         scope.launch {
-            host.sendBotChat(
-                botId = botId,
-                chatId = chatId,
-                text = trimmed,
-                content = content,
-                start = startPlan.start,
-            )
-                .onSuccess { result ->
+            val result = if (chatId != null) {
+                host.sendBotChat(
+                    botId = botId,
+                    chatId = chatId,
+                    text = text,
+                    content = content,
+                    start = startPlan.start,
+                )
+            } else {
+                host.sendBotMain(
+                    botId = botId,
+                    text = text,
+                    content = content,
+                    start = startPlan.start,
+                )
+            }
+            result
+                .onSuccess { sentResult ->
+                    val sessionModel = host.sessionModel(sentResult.sessionId)
+                    migrateDraftTo(sessionModel, armUploadHandoff = true)
                     _state.update {
                         it.copy(
                             sending = false,
@@ -628,36 +859,66 @@ class BotComposerController(
                         )
                     }
                     if (startPlan.extraPostPicks.isNotEmpty()) {
-                        val sessionModel = host.sessionModel(result.sessionId)
                         startPlan.extraPostPicks.forEach { (optId, value) ->
                             sessionModel.setConfigOption(optId, value)
                         }
                     }
-                    onSuccess(result.sessionId)
+                    onSuccess(sentResult.sessionId)
                 }
                 .onFailure { err ->
-                    _state.update { latest ->
-                        val restoreDraft = if (latest.draft.isEmpty()) savedDraft else latest.draft
-                        val restoreAttachments = if (latest.attachments.isEmpty()) {
-                            savedAttachments
-                        } else {
-                            (savedAttachments + latest.attachments).distinctBy { it.id }
+                    if (err is CancellationException) throw err
+                    val failureText = formatFirstSendFailure(err)
+                    synchronized(uploadHandoffLock) {
+                        var keptInUnsent = false
+                        _state.update { latest ->
+                            if (restoreDraftIfEmpty != null && !latest.hasPayload && latest.uploading == 0) {
+                                keptInUnsent = false
+                                latest.copy(
+                                    draft = restoreDraftIfEmpty,
+                                    attachments = restoreAttachmentsIfEmpty,
+                                    sending = false,
+                                )
+                            } else {
+                                keptInUnsent = true
+                                val kept = unsentMessage.copy(failure = failureText)
+                                latest.copy(
+                                    unsent = (latest.unsent.filterNot { it.id == kept.id } + kept)
+                                        .sortedBy { it.createdAt },
+                                    sending = false,
+                                )
+                            }
                         }
-                        latest.copy(
-                            draft = restoreDraft,
-                            attachments = restoreAttachments,
-                            sending = false,
-                        )
+                        if (keptInUnsent) {
+                            pendingUnsent[unsentMessage.id] = pendingRequest
+                        }
                     }
-                    onFailure(err.message ?: YuyuStrings.t("Failed to send message"))
+                    onFailure(failureText)
                 }
+        }
+    }
+
+    private fun formatFirstSendFailure(error: Throwable): String {
+        val code = (error as? HostRpcException)?.code
+        return when (code) {
+            "host_restarted" -> YuyuStrings.t("Connection dropped before this computer responded")
+            "offline" -> error.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Computer is offline")
+            else -> error.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Failed to send message")
         }
     }
 
     /** Cleans up any unsent uploaded attachments on the host and cancels in-flight coroutines. */
     fun dispose() {
-        val unsentIds = _state.value.attachments.map { it.id }
-        _state.update { it.copy(attachments = emptyList()) }
+        val unsentIds = synchronized(uploadHandoffLock) {
+            uploadHandoffSessionId = null
+            pendingUnsent.clear()
+            val snapshot = _state.getAndUpdate {
+                it.copy(attachments = emptyList(), unsent = emptyList())
+            }
+            buildSet {
+                snapshot.attachments.forEach { add(it.id) }
+                snapshot.unsent.forEach { msg -> msg.attachmentIds().forEach { add(it) } }
+            }.toList()
+        }
         if (unsentIds.isNotEmpty()) {
             val cleanupScope = CoroutineScope(SupervisorJob() + host.dispatcher)
             cleanupScope.launch {
@@ -668,3 +929,9 @@ class BotComposerController(
         scope.cancel()
     }
 }
+
+private fun UnsentMessage.attachmentRefs(): List<Attachment> =
+    content.mapNotNull { ((it as? UserContent.Ref)?.ref as? ContentRef.AttachmentRef)?.attachment }
+
+private fun UnsentMessage.attachmentIds(): List<String> =
+    attachmentRefs().map { it.id }

@@ -256,7 +256,8 @@ struct SubSessionRow: View {
 
   /// The reply's inline Markdown on one run of lines.
   private static func plain(_ markdown: String) -> AttributedString {
-    let line = markdown.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+    let line = MarkdownHtmlComments.strip(markdown)
+      .split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
       .filter { !$0.isEmpty }.joined(separator: " ")
     let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
     return (try? AttributedString(markdown: line, options: options)) ?? AttributedString(line)

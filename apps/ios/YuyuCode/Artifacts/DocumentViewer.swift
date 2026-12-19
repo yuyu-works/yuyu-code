@@ -131,11 +131,12 @@ nonisolated struct DocumentBlock: Identifiable, Sendable {
   }
 
   static func parse(_ markdown: String) -> [DocumentBlock] {
-    let prepared = MediaReferences.prepareMarkdown(markdown)
+    let stripped = MarkdownHtmlComments.strip(markdown)
+    let prepared = MediaReferences.prepareMarkdown(stripped)
     let options = AttributedString.MarkdownParsingOptions(
       interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
     guard let parsed = try? AttributedString(markdown: prepared, options: options) else {
-      return [DocumentBlock(id: 0, kind: .text(MarkdownBlock.parse(markdown)))]
+      return [DocumentBlock(id: 0, kind: .text(MarkdownBlock.parse(stripped)))]
     }
     return splitImages(MarkdownBlock.blocks(in: parsed)).enumerated().map {
       DocumentBlock(id: $0.offset, kind: $0.element)
