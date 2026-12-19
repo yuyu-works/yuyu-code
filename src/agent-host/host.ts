@@ -4034,6 +4034,10 @@ export class AgentHost {
         cancelContinue: async (sessionId) => {
           if (this.sessions.has(sessionId)) await this.sessions.cancelContinue(sessionId)
         },
+        dismissInterrupted: (sessionId) => {
+          if (this.sessions.has(sessionId)) this.sessions.dismissInterrupted(sessionId)
+        },
+        interruptedWorkSessions: () => this.sessions.interruptedBotWorkSessions(),
         stopSession: async (sessionId) => {
           await this.sessions.stopFromTool(sessionId)
         },

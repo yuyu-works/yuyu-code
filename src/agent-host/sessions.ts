@@ -47077,6 +47077,22 @@ export class SessionManager {
     this.clearInterrupted(sessionId)
   }
 
+  /** Unarchived Bot work sessions that still carry an interrupted-by-restart marker. */
+  interruptedBotWorkSessions(): string[] {
+    const ids: string[] = []
+    for (const [sessionId, stored] of this.records) {
+      const record = this.live.get(sessionId)?.record ?? stored
+      if (
+        record.origin === 'bot_work' &&
+        record.interrupted !== undefined &&
+        !this.isArchived(record)
+      ) {
+        ids.push(sessionId)
+      }
+    }
+    return ids
+  }
+
   /**
    * Explicitly resumes a session interrupted by a host restart, update, or crash.
    * Bypassing startup auto-resume throttling lets users prioritize any queued session immediately.
