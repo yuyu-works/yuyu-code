@@ -1707,6 +1707,7 @@ class RemoteChannel private constructor(
         val joinedRelayOrigin = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val settledRelay = java.util.concurrent.atomic.AtomicReference<Pair<RelayProblem?, ConnectionFailure?>?>(null)
         val sawRefused = java.util.concurrent.atomic.AtomicBoolean(false)
+        val openedTransport = java.util.concurrent.atomic.AtomicReference<Transport?>(null)
         val attemptResult: AttemptResult = try {
             coroutineScope {
                 val work = async {
@@ -1730,6 +1731,7 @@ class RemoteChannel private constructor(
                             sawRefused.set(true)
                         },
                     )
+                    openedTransport.set(opened.transport)
                     handshakenFlag.set(true)
                     (opened.reach as? HostReach.Relay)?.let { joinedRelayOrigin.set(it.origin) }
                     try {
@@ -1825,6 +1827,8 @@ class RemoteChannel private constructor(
         } catch (_: RefusedException) {
             AttemptResult.Refused
         } catch (e: CancellationException) {
+            // A welcome that came just as this was cancelled is lost with its connection still open.
+            openedTransport.get()?.close()
             val (wasStopped, wasInterrupted) = synchronized(lock) {
                 val interrupted = attemptInterrupted
                 attemptInterrupted = false
