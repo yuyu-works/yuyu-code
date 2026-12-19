@@ -30,6 +30,8 @@ import type {
 
 /** Scopes temporarily or intentionally excluded from sync snapshots so missing items are never tombstoned. */
 export type SyncUnavailableScope =
+  | 'themes'
+  | 'theme-tweaks'
   | 'plugins'
   | 'skills.custom'
   | 'optional.botPersonas'
