@@ -1,6 +1,7 @@
 name: Experiment, onboarding agents on Windows
 
-# Throwaway: shows what the last onboarding step does on Windows when a tool on PATH misbehaves.
+# Throwaway: shows what the last onboarding step does on Windows when a tool on PATH misbehaves, in
+# a release and in an installer the Package workflow built from the fix.
 on:
   push:
     branches: ['exp/onboarding-agents-windows']
@@ -15,30 +16,39 @@ concurrency:
 
 jobs:
   try:
-    name: ${{ matrix.version }} ${{ matrix.scenario }}
+    name: ${{ matrix.build }} ${{ matrix.scenario }}
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        scenario: [plain, node-cmd, node-broken, helper, dead-share]
-        version: ['0.2.1']
+        build: [fixed]
+        scenario: [plain, node-cmd, node-broken, helper, hang, dead-share, dead-shares]
         include:
-          - { scenario: node-cmd, version: '0.2.0' }
+          - { build: '0.2.1', scenario: hang }
+          - { build: '0.2.1', scenario: dead-shares }
     defaults:
       run:
         shell: bash
     env:
       GH_TOKEN: ${{ github.token }}
+      BUILD: ${{ matrix.build }}
+      FIXED_RUN: '50486129667'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           sparse-checkout: tools/yuyu
-      - name: Install the release
+      - name: Install the app
         run: |
-          gh release download "v${{ matrix.version }}" -R "$GITHUB_REPOSITORY" -D app -p 'Yuyu-Code-*-x64-setup.exe'
-          installer="$(cygpath -w "$(ls app/*.exe)")"
+          if [ "$BUILD" = fixed ]; then
+            gh run download "$FIXED_RUN" -R "$GITHUB_REPOSITORY" -D app
+          else
+            gh release download "v$BUILD" -R "$GITHUB_REPOSITORY" -D app -p 'Yuyu-Code-*-x64-setup.exe'
+          fi
+          found="$(find app -name '*-setup.exe' | head -1)"
+          echo "installing $found"
+          installer="$(cygpath -w "$found")"
           powershell -NoProfile -Command "Start-Process -Wait -FilePath '$installer' -ArgumentList '/S','/D=C:\yuyu'"
           ls /c/yuyu | head
       - name: Walk through the onboarding
@@ -46,7 +56,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ matrix.version }}-${{ matrix.scenario }}
+          name: ${{ matrix.build }}-${{ matrix.scenario }}
           path: result/
           retention-days: 3
           if-no-files-found: ignore

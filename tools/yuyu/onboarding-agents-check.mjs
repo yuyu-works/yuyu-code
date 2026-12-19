@@ -50,9 +50,18 @@ const SCENARIOS = {
       `@start "" /b "${node}" "${script}"\r\n@echo opencode 2.0.40\r\n`,
     )
   },
+  // A CLI that never answers.
+  hang() {
+    const script = path.join(tools, 'hang.js')
+    writeFileSync(script, 'setInterval(() => {}, 1000)\n')
+    writeFileSync(path.join(tools, 'opencode.cmd'), `@"${node}" "${script}"\r\n`)
+  },
   // A network folder that is gone, as a share of the office is at home.
   'dead-share'() {
     front.unshift('\\\\192.0.2.1\\tools')
+  },
+  'dead-shares'() {
+    front.unshift('\\\\192.0.2.1\\tools', '\\\\192.0.2.2\\tools', '\\\\192.0.2.3\\tools')
   },
 }
 SCENARIOS[args.scenario]()
@@ -157,7 +166,8 @@ const STEP = `(() => {
   const foot = [...document.querySelectorAll('.kob-foot button')]
   return {
     title,
-    looking: !!document.querySelector('.kob-fine[role=status]'),
+    looking: !!document.querySelector('.kob-fine[role=status], [role=status] .kob-fine'),
+    says: [...document.querySelectorAll('[role=status] .kob-fine')].map((p) => p.textContent),
     notice: document.querySelector('.kob-notice')?.textContent ?? null,
     agents: [...document.querySelectorAll('.kob-agent b')].map((b) => b.textContent),
     buttons: foot.map((b) => b.textContent.trim() + (b.disabled ? ' (disabled)' : '')),
