@@ -108,6 +108,7 @@ struct RequestCard: View {
     case .projectMcp(let e):
       return e.whole
         ? wants(Text("use this project’s own settings")) : wants(Text("start \(e.servers.count) MCP servers"))
+    case .extensionChange(let e): return e.heading
     case .mcpChange(let e):
       return e.action == .add ? wants(Text("add an MCP server")) : wants(Text("change MCP servers"))
     case .botChange(let e):
@@ -269,6 +270,7 @@ struct RequestCard: View {
           }
         }
       }
+    case .extensionChange(let e): ExtensionPreview(entry: e)
     case .mcpChange(let e):
       RequestRows {
         if let server = e.server {

@@ -111,8 +111,13 @@ export interface ProviderBalancePart {
 
 export type ProviderBalanceScope = 'account' | 'key'
 
+/** The error of a balance read whose detection found no balance endpoint at the provider. */
+export const NO_BALANCE_ENDPOINT_ERROR = 'No supported balance endpoint was detected.'
+
 export interface ProviderBalance {
   total: number | null
+  /** The cap of an API key's quota that `total` is left of, when the gateway reports one. */
+  limit?: number
   currency: string
   /** True when the upstream reports unlimited quota for this API key. */
   unlimited?: boolean
@@ -366,6 +371,11 @@ export interface ProviderTestResult {
   balance?: ProviderBalance | null
   /** Populated when automatic balance probing detects a supported gateway reader (e.g. `sub2api`, `new-api`). */
   detectedBalanceSpec?: ProviderBalanceSpec | null
+  /**
+   * True when automatic balance probing could not ask the provider. Unlike a provider that answered
+   * without a balance endpoint, it is worth probing again.
+   */
+  balanceDetectionFailed?: boolean
   /** Whether it serves Codex its own model catalog, as the last listing found. */
   codexCatalog?: boolean
 }
@@ -472,6 +482,15 @@ export interface ProvidersApi {
   discover(input?: ProviderDiscoverInput): Promise<DiscoveredConfigProvider[]>
   import(input: ProviderImportInput): Promise<ProviderImportResult>
   onChanged(listener: () => void): () => void
+}
+
+/** Test the stored connection before reloading the list. A draft null would disable balance detection. */
+export async function testSavedProvider(
+  actions: Pick<ProvidersApi, 'test'> & { refresh(): Promise<void> },
+  provider: ModelProvider,
+): Promise<void> {
+  await actions.test({ providerId: provider.id })
+  await actions.refresh()
 }
 
 export const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/

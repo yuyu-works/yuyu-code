@@ -487,6 +487,7 @@ describe('SystemSshTransport and SSH problem classification', () => {
       }),
     ).rejects.toBeInstanceOf(SshUnverifiedHostError)
     unverifiedTransport.disconnectAll()
+    await unverifiedTransport.flushTeardowns()
 
     const changedTransport = new SystemSshTransport({
       dataPath: dir,
@@ -506,6 +507,7 @@ describe('SystemSshTransport and SSH problem classification', () => {
       }),
     ).rejects.toBeInstanceOf(SshHostKeyMismatchError)
     changedTransport.disconnectAll()
+    await changedTransport.flushTeardowns()
   })
 
   it('probes ready, new host key, host key changed, sign-in failed, unreachable, and git-only states', async () => {

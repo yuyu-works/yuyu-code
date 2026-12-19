@@ -527,6 +527,8 @@ describe('applySyncSecrets store limit parity', () => {
     expect(
       Object.keys(reloaded.contentsForHost().botChannelSecrets?.bcc_0123456789abcdefABCD ?? {}),
     ).toHaveLength(16)
+    // Loading the store prunes unknown servers in the background.
+    await reloaded.flush()
     const names = await readdir(dir)
     expect(names.some((name) => name.startsWith('market-keys.corrupt-'))).toBe(false)
   })

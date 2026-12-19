@@ -1,10 +1,10 @@
 // Pairing with a host of the same Kettu account end to end: the host on the test relay with its
 // profile, this computer's client listing it and pairing with it through the relay.
 
-import { mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   accountComputers,
   attachClientKinds,
@@ -14,7 +14,7 @@ import {
   type ReverseHost,
 } from '@shared/remote/discovery'
 import { FakeRelays } from '@shared/remote/fake-relay'
-import type { HostPairingState } from '@shared/remote/hosts'
+import { hostDisplayName, type HostPairingState } from '@shared/remote/hosts'
 import { generateKeyPair } from '@shared/remote/noise'
 import { BROWSER_FEATURE } from '@shared/remote/protocol'
 import {
@@ -26,11 +26,14 @@ import {
 } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
+import type { TwoWayPrompt } from '@shared/remote/two-way'
+import { TwoWayPairing } from './two-way'
 import { ActivityLog } from './activity'
 import { HostClient } from './client'
 import { DeviceStore } from './devices'
 import { DiscoveryRequests } from './discovery'
 import { HostStore } from './hosts'
+import { Outbox } from './outbox'
 import { PairingCodes } from './pairing'
 import { RemoteServer } from './server'
 import { memoryPorts } from './testing/memory'
@@ -43,6 +46,7 @@ const log = (): void => {}
 const cleanups: (() => Promise<void> | void)[] = []
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
@@ -82,7 +86,7 @@ async function setup(
   const events: DiscoveryRequestEvent[] = []
   const discovery = new DiscoveryRequests({ send: (event) => events.push(event) })
   const studioKey = await generateKeyPair()
-  const studioHosts = await HostStore.load(tempDir(), log)
+  const studioHosts = await HostStore.load(hostDir, log)
   const studioClient = new HostClient({
     key: studioKey,
     hosts: studioHosts,
@@ -101,6 +105,7 @@ async function setup(
     timeoutMs: 15_000,
   })
   cleanups.push(() => studioClient.stop())
+  const agents: ReturnType<typeof memoryPorts>[1][] = []
   const server: RemoteServer = new RemoteServer({
     staticKey: hostKey,
     devices: await DeviceStore.load(hostDir, log),
@@ -114,7 +119,11 @@ async function setup(
       ...(options.systemName ? { systemName: options.systemName } : {}),
     },
     uploads: path.join(hostDir, 'uploads'),
-    openAgentPort: async () => memoryPorts()[0],
+    openAgentPort: async () => {
+      const [bridge, agent] = memoryPorts()
+      agents.push(agent)
+      return bridge
+    },
     account: () => 'account',
     ...(options.hostClientId !== undefined ? { clientId: () => options.hostClientId ?? null } : {}),
     relay: () => ({ id: relayId, urls: [MAIN] }),
@@ -201,7 +210,10 @@ async function setup(
     client,
     states,
     studioKey,
+    hostDir,
     studioHosts,
+    studioClient,
+    agents,
     laptopHost,
     grants,
   }
@@ -210,6 +222,7 @@ async function setup(
 describe('pairing with a host of the account through the relay', { timeout: 60_000 }, () => {
   it('lists the host, shows the same code on both sides, and adds it once both say yes', async () => {
     const t = await setup()
+    t.client.options.account = () => 'account'
     const publicKey = Buffer.from(t.hostKey.publicKey).toString('base64')
     expect(await t.client.discover(null)).toEqual({
       state: 'ok',
@@ -240,6 +253,7 @@ describe('pairing with a host of the account through the relay', { timeout: 60_0
     const added = t.states.at(-1)!
     expect(added).toMatchObject({
       state: 'added',
+      discoveredAccount: 'account',
       host: { publicKey, name: 'Studio', relay: { id: t.relayId, urls: [MAIN] } },
     })
     // Paired now, it is no longer listed.
@@ -807,5 +821,661 @@ describe('pairing with a host of the account through the relay', { timeout: 60_0
     expect(relays.relay(MAIN).sockets).toHaveLength(0)
     expect(unauthorizedCalls).toEqual([])
     expect(clientHosts.list()[0]?.relay?.own).toEqual({ url: OWN })
+    expect(states.at(-1)).not.toHaveProperty('discoveredAccount')
+  })
+})
+
+async function pairedDesktops(options: { legacy?: boolean; timeoutMs?: number } = {}) {
+  const t = await setup('laptop-token', { reverse: true })
+  const dir = tempDir()
+  const key = await generateKeyPair()
+  const relayKey = await importRelayKey(await newRelaySeed())
+  const id = await relayHostId(relayKey.publicKey)
+  const laptop = new RemoteServer({
+    staticKey: key,
+    devices: await DeviceStore.load(dir, log),
+    activity: await ActivityLog.load(dir, log),
+    pairing: new PairingCodes({ hostKey: key.publicKey, addresses: () => [], send: () => {} }),
+    host: { name: 'Laptop', platform: 'darwin', version: '1.0.0' },
+    uploads: path.join(dir, 'uploads'),
+    openAgentPort: async () => memoryPorts()[0],
+    account: () => 'account',
+    relay: () => ({ id, urls: [MAIN] }),
+    relayId: () => id,
+    changed: () => {},
+    log,
+  })
+  const relay = new RelayHost({
+    main: MAIN,
+    id,
+    key: relayKey,
+    openSocket: t.relays.openSocket,
+    fetchInfo: t.relays.fetchInfo,
+    accepted: (socket) =>
+      void webSocketTransport(socket, true).then((transport) =>
+        laptop.accept(transport, 'official-relay'),
+      ),
+    changed: () => {},
+    log,
+  })
+  relay.start()
+  relay.setToken('laptop-token')
+  cleanups.push(async () => {
+    relay.stop()
+    await laptop.stop('stopping')
+  })
+  const prompts: TwoWayPrompt[] = []
+  const prompt = (value: TwoWayPrompt | null) => {
+    if (value) prompts.push(value)
+  }
+  const a = new TwoWayPairing({
+    server: () => laptop,
+    client: () => t.client,
+    prompt,
+    own: () => ({ ...t.laptopHost, publicKey: base64(key.publicKey), relayId: id }),
+    timeoutMs: options.timeoutMs,
+  })
+  const b = new TwoWayPairing({
+    server: () => t.server,
+    client: () => t.studioClient,
+    prompt,
+    own: () => null,
+  })
+  laptop.options.twoWay = t.client.options.twoWay = a
+  if (!options.legacy) t.server.options.twoWay = t.studioClient.options.twoWay = b
+  t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
+  await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
+  t.client.matchPairing(1, true)
+  await expect.poll(() => t.events.length, POLL).toBeGreaterThan(0)
+  expect(t.discovery.answer(1, true, 'Laptop')).toBe(true)
+  await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('added')
+  const host = { kind: 'host', id: t.client.list()[0]!.id } as const
+  const device = { kind: 'device', id: t.server.options.devices.list()[0]!.id } as const
+  const oneWay = () => {
+    expect(t.server.online()).toEqual([device.id])
+    expect(t.server.options.devices.get(device.id)?.twoWayHostId).toBeUndefined()
+    expect(t.client.statusOf(host.id)?.connection.state).toBe('online')
+    expect(t.studioHosts.list()).toEqual([])
+    expect(laptop.options.devices.list()).toEqual([])
+  }
+  oneWay()
+  return { ...t, a, b, laptop, dir, host, device, prompts, oneWay, reverseRelay: relay }
+}
+
+// Copy only the two completed snapshots, not temporary files or subsequent rollback writes.
+function snapshotPairing(from: string, to: string): void {
+  mkdirSync(path.join(to, 'remote'))
+  for (const file of ['devices.json', 'hosts.json']) {
+    copyFileSync(path.join(from, 'remote', file), path.join(to, 'remote', file))
+  }
+}
+
+async function restartStudio(t: Awaited<ReturnType<typeof pairedDesktops>>, dir: string) {
+  const hosts = await HostStore.load(dir, log)
+  const devices = await DeviceStore.load(dir, log)
+  const client = new HostClient({ ...t.studioClient.options, hosts })
+  const server = new RemoteServer({
+    ...t.server.options,
+    devices,
+    activity: await ActivityLog.load(dir, log),
+  })
+  const pairing = new TwoWayPairing({
+    client: () => client,
+    server: () => server,
+    prompt: () => {},
+    own: () => null,
+  })
+  client.options.twoWay = server.options.twoWay = pairing
+  cleanups.push(async () => {
+    await client.stop()
+    await server.stop('stopping')
+  })
+  client.start()
+  await pairing.reconcile()
+  return { client, devices }
+}
+
+describe('two-way desktop authorization', { timeout: 60_000 }, () => {
+  it.each(['host', 'device'] as const)(
+    'requires both local approvals from %s and revokes both grants',
+    async (kind) => {
+      const t = await pairedDesktops()
+      const result = kind === 'host' ? t.a.request(t.host) : t.b.request(t.device)
+      await expect.poll(() => t.prompts.length, POLL).toBe(1)
+      const approving = kind === 'host' ? t.b : t.a
+      const prompt = t.prompts[0]!
+      expect(prompt).toMatchObject(
+        kind === 'host' ? { kind: 'device', name: 'Laptop' } : { kind: 'host', name: 'Studio' },
+      )
+      approving.answer('unrelated', true)
+      t.oneWay()
+      approving.answer(prompt.requestId, true)
+      expect(await result).toBe('added')
+      await expect.poll(() => t.laptop.online().length, POLL).toBe(1)
+      await expect.poll(() => t.studioClient.list()[0]?.connection.state, POLL).toBe('online')
+      expect(t.laptop.options.devices.list()[0]?.twoWayHostId).toBe(t.host.id)
+      expect(t.server.options.devices.get(t.device.id)?.twoWayHostId).toBe(
+        t.studioClient.list()[0]?.id,
+      )
+      const revoking = kind === 'host' ? t.laptop : t.server
+      expect(await revoking.removeDevice(revoking.online()[0]!)).toBe(true)
+      await expect
+        .poll(
+          () => [
+            t.client.list(),
+            t.studioClient.list(),
+            t.server.online(),
+            t.laptop.online(),
+            t.server.options.devices.list(),
+            t.laptop.options.devices.list(),
+          ],
+          POLL,
+        )
+        .toEqual([[], [], [], [], [], []])
+    },
+  )
+
+  it.each(['deadline', 'before done', 'after done'] as const)(
+    'keeps the original grant across the commit boundary (%s)',
+    async (when) => {
+      const t = await pairedDesktops()
+      const peer = t.client.twoWayPeer(t.host.id)
+      const other = t.server.twoWayPeer(t.device.id)
+      if (typeof peer === 'string' || typeof other === 'string') throw new Error('Not paired')
+      const start = Date.now()
+      const now = vi.spyOn(Date, 'now').mockReturnValue(start)
+      const result = t.a.request(t.host)
+      await expect.poll(() => t.prompts.length, POLL).toBe(1)
+      // The owner accepts with one second left. Disk I/O finishes after the original deadline.
+      if (when === 'deadline') now.mockReturnValue(start + 59_000)
+      const add = t.studioHosts.add.bind(t.studioHosts)
+      const interrupt = () => {
+        t.a.disconnected(peer.session)
+        t.b.disconnected(other.session)
+      }
+      vi.spyOn(t.studioHosts, 'add').mockImplementation(async (...args) => {
+        const host = await add(...args)
+        if (when === 'deadline') now.mockReturnValue(start + 61_000)
+        if (when === 'before done') interrupt()
+        return host
+      })
+      let returnSession: object | undefined
+      const receive = t.a.receive.bind(t.a)
+      vi.spyOn(t.a, 'receive').mockImplementation((source, raw) => {
+        receive(source, raw)
+        if (raw.step === 'done') {
+          returnSession = source.session
+          if (when === 'after done') interrupt()
+        }
+      })
+      t.b.answer(t.prompts[0]!.requestId, true)
+      expect(await result).toBe('added')
+      expect(returnSession).toBeDefined()
+      expect(returnSession).not.toBe(peer.session)
+      await expect.poll(() => t.studioClient.list()[0]?.connection.state, POLL).toBe('online')
+      expect(t.server.options.devices.get(t.device.id)?.twoWayHostId).toBe(
+        t.studioClient.list()[0]!.id,
+      )
+      expect(t.laptop.options.devices.removedWithKey(t.studioKey.publicKey)).toBeNull()
+      expect(t.laptop.options.devices.list()[0]?.twoWayHostId).toBe(t.host.id)
+      expect(t.client.statusOf(t.host.id)?.connection.state).toBe('online')
+    },
+  )
+
+  it('drops a host staged before saved on restart despite an old removal on the peer', async () => {
+    const t = await pairedDesktops()
+    const previous = await t.laptop.options.devices.add({
+      publicKey: base64(t.studioKey.publicKey),
+      name: 'Studio',
+      kind: 'desktop',
+      model: '',
+      platform: 'macOS',
+    })
+    expect(await t.laptop.removeDevice(previous!.id)).toBe(true)
+    const crashed = tempDir()
+    const add = t.studioHosts.add.bind(t.studioHosts)
+    let wrote = false
+    vi.spyOn(t.studioHosts, 'add').mockImplementation(async (...args) => {
+      const host = await add(...args)
+      wrote = !!host
+      snapshotPairing(t.hostDir, crashed)
+      t.b.cancel()
+      return host
+    })
+    const result = t.a.request(t.host)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.b.answer(t.prompts[0]!.requestId, true)
+    expect(await result).not.toBe('added')
+    expect(wrote).toBe(true)
+    expect(t.laptop.options.devices.removedWithKey(t.studioKey.publicKey)).not.toBeNull()
+    const restarted = await restartStudio(t, crashed)
+    expect(restarted.client.list()).toEqual([])
+    expect(restarted.devices.withKey(t.client.options.key.publicKey)?.id).toBe(t.device.id)
+    expect(restarted.devices.get(t.device.id)?.twoWayHostId).toBeUndefined()
+    expect(t.client.statusOf(t.host.id)?.connection.state).toBe('online')
+  })
+
+  it.each(['no stored devices', 'interrupted device write'] as const)(
+    'finishes an explicit forget before serving again (%s)',
+    async (failure) => {
+      const t = await pairedDesktops()
+      const result = t.b.request(t.device)
+      await expect.poll(() => t.prompts.length, POLL).toBe(1)
+      t.a.answer(t.prompts[0]!.requestId, true)
+      expect(await result).toBe('added')
+      const host = t.studioHosts.list()[0]!
+      const notify = vi.fn()
+      if (failure === 'no stored devices') {
+        // Sharing is off and main has no file to change, so it never acknowledges.
+        t.studioClient.options.twoWay = new TwoWayPairing({
+          client: () => t.studioClient,
+          server: () => null,
+          prompt: () => {},
+          own: () => null,
+          revokedWhileDisabled: notify,
+        })
+      } else {
+        vi.spyOn(t.server, 'removeDevice').mockResolvedValueOnce(false)
+      }
+      await t.studioClient.remove(host.id)
+      if (failure === 'no stored devices') expect(notify).toHaveBeenCalledWith(host.id)
+      const crashed = tempDir()
+      snapshotPairing(t.hostDir, crashed)
+      const restarted = await restartStudio(t, crashed)
+      expect(restarted.devices.withKey(t.client.options.key.publicKey)).toBeNull()
+      expect(restarted.devices.removedWithKey(t.client.options.key.publicKey)?.id).toBe(t.device.id)
+      expect(restarted.client.list()).toEqual([])
+      expect((await DeviceStore.load(crashed, log)).list()).toEqual([])
+      expect((await HostStore.load(crashed, log)).pendingRevocations()).toEqual([])
+    },
+  )
+
+  it('retires old revocations before linking the same desktops again', async () => {
+    const t = await pairedDesktops()
+    const hosts = t.client.options.hosts
+    const studio = hosts.get(t.host.id)!
+    const laptop = await t.studioHosts.add({
+      publicKey: base64(t.laptop.options.staticKey.publicKey),
+      name: 'Laptop',
+      platform: 'darwin',
+      version: '1.0.0',
+      addresses: [],
+      deviceName: 'Studio',
+    })
+    // Both forgets were saved, but neither device removal was acknowledged.
+    expect(await t.studioHosts.remove(laptop!.id, true)).toBe(true)
+    expect(await hosts.remove(studio.id, true)).toBe(true)
+    expect(await hosts.add(studio)).not.toBeNull()
+    expect(hosts.pendingRevocations()).toEqual([studio.id])
+    expect(t.studioHosts.pendingRevocations()).toEqual([laptop!.id])
+
+    const result = t.b.request(t.device)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.a.answer(t.prompts[0]!.requestId, true)
+    expect(await result).toBe('added')
+    const persisted = await HostStore.load(t.hostDir, log)
+    expect(persisted.pendingRevocations()).toEqual([])
+    expect(hosts.pendingRevocations()).toEqual([])
+    await t.b.reconcile(t.server, persisted)
+    await t.a.reconcile()
+    expect(t.server.options.devices.get(t.device.id)?.twoWayHostId).toBe(laptop!.id)
+    expect(t.laptop.options.devices.withKey(t.studioKey.publicKey)?.twoWayHostId).toBe(studio.id)
+  })
+
+  it('delivers queued agent messages only after the return session commits', async () => {
+    const t = await pairedDesktops()
+    const sent = vi.spyOn(Outbox.prototype, 'push')
+    const event = { type: 'event', event: { type: 'session.removed', sessionId: 'queued' } }
+    const received: unknown[] = []
+    t.studioClient.options.dispatchToMain = (_, message) => received.push(message)
+    t.laptop.options.openAgentPort = async () => {
+      const [bridge, agent] = memoryPorts()
+      agent.send(event)
+      return bridge
+    }
+    const result = t.b.request(t.device)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.a.answer(t.prompts[0]!.requestId, true)
+    expect(await result).toBe('added')
+    const messages = sent.mock.calls.flatMap(([m]) => (m.kind === 'json' ? [m.value] : []))
+    expect(
+      messages.filter((m) => {
+        const { type, step } = m as { type?: string; step?: string }
+        return type === 'event' || (type === 'two-way' && step === 'saved')
+      }),
+    ).toEqual([expect.objectContaining({ step: 'saved' }), event])
+    await expect.poll(() => received, POLL).toContainEqual(event)
+  })
+
+  it.each(['reset', 'expiry'] as const)(
+    'cancels the provisional grant on %s before done',
+    async (cause) => {
+      const t = await pairedDesktops()
+      const add = t.studioHosts.add.bind(t.studioHosts)
+      let interrupted = false
+      vi.spyOn(t.studioHosts, 'add').mockImplementation(async (...args) => {
+        const host = await add(...args)
+        interrupted = true
+        if (cause === 'reset') await t.laptop.reset()
+        else {
+          t.a.hostExpired(t.host.id)
+          await t.client.remove(t.host.id, false)
+        }
+        return host
+      })
+      const result = t.a.request(t.host)
+      await expect.poll(() => t.prompts.length, POLL).toBe(1)
+      t.b.answer(t.prompts[0]!.requestId, true)
+      expect(await result).not.toBe('added')
+      expect(interrupted).toBe(true)
+      await expect
+        .poll(() => t.server.options.devices.get(t.device.id)?.twoWayHostId, POLL)
+        .toBeUndefined()
+      expect(t.laptop.options.devices.list()).toEqual([])
+      expect((await DeviceStore.load(t.dir, log)).list()).toEqual([])
+      expect(t.studioHosts.list()).toEqual([])
+    },
+  )
+
+  it('uses the existing local names for both new entries', async () => {
+    const t = await pairedDesktops()
+    t.client.setDisplayName(t.host.id, 'My Studio')
+    await t.server.renameDevice(t.device.id, 'My Laptop', 'owner')
+    const result = t.b.request(t.device)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.a.answer(t.prompts[0]!.requestId, true)
+    expect(await result).toBe('added')
+    expect(t.laptop.options.devices.list()[0]?.name).toBe('My Studio')
+    expect(t.studioHosts.list()[0]?.pairingName).toBe('My Laptop')
+    expect(hostDisplayName(t.studioClient.list()[0]!)).toBe('My Laptop')
+  })
+
+  it('withholds owner events until the return session commits', async () => {
+    const t = await pairedDesktops()
+    const sent = vi.spyOn(Outbox.prototype, 'push')
+    const event = {
+      type: 'remote.deviceJoined',
+      device: { id: t.device.id, name: 'Marker' },
+      via: 'code',
+    } as const
+    const seen = () =>
+      sent.mock.calls.filter(
+        ([m]) => m.kind === 'json' && (m.value as { event?: unknown })?.event === event,
+      ).length
+    const add = t.studioHosts.add.bind(t.studioHosts)
+    vi.spyOn(t.studioHosts, 'add').mockImplementation(async (...args) => {
+      t.laptop.adminEvent(event, null)
+      return add(...args)
+    })
+    const result = t.b.request(t.device)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.a.answer(t.prompts[0]!.requestId, true)
+    expect(await result).toBe('added')
+    expect(seen()).toBe(0)
+    t.laptop.adminEvent(event, null)
+    expect(seen()).toBe(1)
+  })
+
+  it('honors an explicit forget during the return handshake', async () => {
+    const t = await pairedDesktops()
+    const add = t.studioHosts.add.bind(t.studioHosts)
+    vi.spyOn(t.studioHosts, 'add').mockImplementation(async (...args) => {
+      const host = await add(...args)
+      await t.client.remove(t.host.id)
+      return host
+    })
+    const result = t.a.request(t.host)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.b.answer(t.prompts[0]!.requestId, true)
+    expect(await result).not.toBe('added')
+    await expect.poll(() => t.studioHosts.list(), POLL).toEqual([])
+    expect(t.client.list()).toEqual([])
+    expect(t.laptop.options.devices.list()).toEqual([])
+    expect(t.laptop.options.devices.removedWithKey(t.studioKey.publicKey)).toBeNull()
+  })
+
+  it('never turns an aborted return connection into an owner revocation', async () => {
+    const t = await pairedDesktops()
+    vi.spyOn(t.studioHosts, 'add').mockResolvedValue(null)
+    const result = t.a.request(t.host)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.b.answer(t.prompts[0]!.requestId, true)
+    expect(await result).not.toBe('added')
+    expect(t.laptop.options.devices.removedWithKey(t.studioKey.publicKey)).toBeNull()
+    t.oneWay()
+  })
+
+  it('clears a dangling link without revoking the original device on startup', async () => {
+    const t = await pairedDesktops()
+    const devices = t.server.options.devices
+    const device = devices.get(t.device.id)!
+    expect(await devices.linkHost(device, 'a'.repeat(32))).toBe(true)
+    await t.b.reconcile()
+    t.oneWay()
+    expect(devices.isCurrent(device)).toBe(true)
+  })
+
+  it('does not recover a provisional key after a crash before done', async () => {
+    const t = await pairedDesktops()
+    let recovered = -1
+    let published = false
+    const add = t.studioHosts.add.bind(t.studioHosts)
+    vi.spyOn(t.studioHosts, 'add').mockImplementation(async (...args) => {
+      await t.laptop.options.devices.flush()
+      published =
+        !!t.laptop.options.devices.withKey(t.studioKey.publicKey) || !!t.laptop.online().length
+      recovered = (await DeviceStore.load(t.dir, log)).list().length
+      return add(...args)
+    })
+    const result = t.a.request(t.host)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.b.answer(t.prompts[0]!.requestId, true)
+    expect(await result).toBe('added')
+    expect(published).toBe(false)
+    expect(recovered).toBe(0)
+    expect((await DeviceStore.load(t.dir, log)).list()).toHaveLength(1)
+  })
+
+  it.each(['unseen', 'reset'] as const)('keeps the outbound host on %s cleanup', async (by) => {
+    const t = await pairedDesktops()
+    const result = t.a.request(t.host)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.b.answer(t.prompts[0]!.requestId, true)
+    expect(await result).toBe('added')
+    await expect.poll(() => t.studioClient.list()[0]?.connection.state, POLL).toBe('online')
+    if (by === 'reset') await t.laptop.reset()
+    else await t.laptop.removeDevice(t.laptop.online()[0]!, by)
+    await expect.poll(() => t.studioClient.list(), POLL).toEqual([])
+    await expect
+      .poll(() => t.server.options.devices.get(t.device.id)?.twoWayHostId, POLL)
+      .toBeUndefined()
+    t.oneWay()
+  })
+
+  it.each(['rejected', 'timeout'] as const)(
+    'cools only the peer whose prompt ended as %s',
+    async (reason) => {
+      const t = await pairedDesktops()
+      const peer = t.server.twoWayPeer(t.device.id)
+      if (typeof peer === 'string') throw new Error('Missing peer')
+      const send = vi.fn()
+      const start = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start)
+      const offer = { id: '12345678-1234-4123-8123-123456789012', step: 'offer' }
+      t.b.receive(peer, offer)
+      if (reason === 'timeout') clock.mockReturnValue(start + 60_001)
+      t.b.answer(t.prompts[0]!.requestId, false)
+      t.b.receive({ ...peer, session: {}, send }, offer)
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ result: 'busy' }))
+      expect(t.prompts).toHaveLength(1)
+      t.b.receive({ ...peer, target: { kind: 'device', id: 'd'.repeat(32) }, send }, offer)
+      expect(t.prompts).toHaveLength(2)
+      t.b.answer(t.prompts[1]!.requestId, false)
+      clock.mockReturnValue(start + 11 * 60_000 + 1)
+      t.b.receive(peer, offer)
+      expect(t.prompts).toHaveLength(3)
+      t.b.answer(t.prompts[2]!.requestId, false)
+      t.oneWay()
+    },
+  )
+
+  it('drops two-way messages from the agent port before forwarding normal traffic', async () => {
+    const t = await pairedDesktops()
+    t.agents[0]!.send({
+      type: 'two-way',
+      id: '12345678-1234-4123-8123-123456789012',
+      step: 'ask',
+      grant: { deviceKey: base64(t.studioKey.publicKey), name: 'Studio', platform: 'macOS' },
+    })
+    t.agents[0]!.send({ type: 'renamed', name: 'Marker' })
+    await expect.poll(() => t.client.statusOf(t.host.id)?.deviceName, POLL).toBe('Marker')
+    expect(t.prompts).toEqual([])
+    t.oneWay()
+  })
+
+  it.each([true, false])(
+    'uses the local pairing name and date after a peer rename (alias %s)',
+    async (alias) => {
+      const t = await pairedDesktops()
+      if (alias) t.client.setDisplayName(t.host.id, 'Office')
+      const addedAt = t.client.statusOf(t.host.id)!.addedAt
+      t.server.setHostName('Unexpected name')
+      await expect.poll(() => t.client.statusOf(t.host.id)?.name, POLL).toBe('Unexpected name')
+      const result = t.b.request(t.device)
+      await expect.poll(() => t.prompts.length, POLL).toBe(1)
+      t.a.answer(t.prompts[0]!.requestId, false)
+      expect(await result).toBe('rejected')
+      expect(t.prompts[0]).toMatchObject({ name: alias ? 'Office' : 'Studio', addedAt })
+    },
+  )
+
+  it('keeps the owner-chosen device name when the device renames itself', async () => {
+    const t = await pairedDesktops()
+    const addedAt = t.server.options.devices.get(t.device.id)!.addedAt
+    await t.server.renameDevice(t.device.id, 'Home', 'owner')
+    await t.server.renameDevice(t.device.id, 'Unexpected name', 'device')
+    const result = t.a.request(t.host)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.b.answer(t.prompts[0]!.requestId, false)
+    expect(await result).toBe('rejected')
+    expect(t.prompts[0]).toMatchObject({ name: 'Home', addedAt })
+  })
+
+  it('revokes both grants when forgetting a linked host', async () => {
+    const t = await pairedDesktops()
+    const result = t.a.request(t.host)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.b.answer(t.prompts[0]!.requestId, true)
+    expect(await result).toBe('added')
+    await expect.poll(() => t.studioClient.list()[0]?.connection.state, POLL).toBe('online')
+    expect(await t.client.remove(t.host.id)).toBe(true)
+    await expect
+      .poll(
+        () => [
+          t.client.list(),
+          t.studioClient.list(),
+          t.server.online(),
+          t.laptop.online(),
+          t.server.options.devices.list(),
+          t.laptop.options.devices.list(),
+        ],
+        POLL,
+      )
+      .toEqual([[], [], [], [], [], []])
+  })
+
+  it('rolls back only the new grant when the reverse route is offline', async () => {
+    const t = await pairedDesktops()
+    t.reverseRelay.stop()
+    const published: string[] = []
+    t.laptop.options.changed = () => {
+      for (const device of t.laptop.options.devices.list()) published.push(device.id)
+    }
+    const result = t.a.request(t.host)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.b.answer(t.prompts[0]!.requestId, true)
+    expect(await result).toBe('offline')
+    t.oneWay()
+    expect(published).toEqual([])
+  })
+
+  it('only accepts the approved return key while its original session is live', async () => {
+    const t = await pairedDesktops()
+    const peer = t.client.twoWayPeer(t.host.id)
+    if (typeof peer === 'string') throw new Error('Expected a desktop session')
+    const id = '12345678-1234-4123-8123-123456789012'
+    const grant = { deviceKey: base64(t.studioKey.publicKey), name: 'Studio', platform: 'macOS' }
+    t.a.receive(peer, { id, step: 'ask', grant })
+    expect(t.a.returnApproval(t.studioKey.publicKey)).toBeNull()
+    t.a.answer(t.prompts[0]!.requestId, true)
+    expect(t.a.returnApproval(t.hostKey.publicKey)).toBeNull()
+    const approval = t.a.returnApproval(t.studioKey.publicKey)
+    expect(approval).toBeTypeOf('function')
+    t.a.disconnected(peer.session)
+    expect(await approval!('account', {})).toBeNull()
+    t.oneWay()
+  })
+
+  it('keeps the existing account check on the return connection', async () => {
+    const t = await pairedDesktops()
+    t.studioClient.options.account = () => 'another-account'
+    const result = t.a.request(t.host)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.b.answer(t.prompts[0]!.requestId, true)
+    expect(await result).not.toBe('added')
+    t.oneWay()
+  })
+
+  it('ignores unsolicited grants and replies from a different session', async () => {
+    const t = await pairedDesktops()
+    const peer = t.client.twoWayPeer(t.host.id)
+    if (typeof peer === 'string') throw new Error('Expected a desktop session')
+    const id = '12345678-1234-4123-8123-123456789012'
+    const grant = { deviceKey: base64(t.studioKey.publicKey), name: 'Studio', platform: 'macOS' }
+    t.a.receive(peer, { id, step: 'accept', grant })
+    t.a.receive(peer, { id, step: 'done' })
+    t.a.receive(peer, { id, step: 'ask', grant })
+    expect(t.prompts).toHaveLength(1)
+    t.a.receive({ ...peer, session: {} }, { id, step: 'end', result: 'rejected' })
+    expect(await t.a.request(t.host)).toBe('busy')
+    t.a.answer(id, true)
+    expect(await t.a.request(t.host)).toBe('busy')
+    t.a.answer(t.prompts[0]!.requestId, false)
+    t.oneWay()
+  })
+
+  it('refuses a declined upgrade and ignores a later approval', async () => {
+    const t = await pairedDesktops()
+    const result = t.b.request(t.device)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.a.answer(t.prompts[0]!.requestId, false)
+    expect(await result).toBe('rejected')
+    t.a.answer(t.prompts[0]!.requestId, true)
+    t.oneWay()
+  })
+
+  it('expires an unanswered request without granting access', async () => {
+    const t = await pairedDesktops({ timeoutMs: 100 })
+    expect(await t.a.request(t.host)).toBe('timeout')
+    t.oneWay()
+  })
+
+  it('leaves even a legacy reverse-host peer one-way', async () => {
+    const t = await pairedDesktops({ legacy: true })
+    expect(await t.a.request(t.host)).toBe('unsupported')
+    t.oneWay()
+  })
+
+  it('keeps the original grant when the paired desktop disconnects', async () => {
+    const t = await pairedDesktops()
+    const result = t.b.request(t.device)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    await t.client.stop()
+    expect(await result).toBe('offline')
+    t.a.answer(t.prompts[0]!.requestId, true)
+    expect(await t.b.request(t.device)).toBe('offline')
+    expect(t.server.options.devices.get(t.device.id)).toBeTruthy()
+    expect(t.studioHosts.list()).toEqual([])
+    expect(t.laptop.options.devices.list()).toEqual([])
   })
 })

@@ -287,6 +287,7 @@ ipcRenderer.on('hosts:confirm-add', (_, request: AddConfirmation) => {
   for (const listener of addListeners) listener(request)
 })
 const onHostPairing = subscribe('hosts:pairing')
+const onTwoWayPrompt = subscribe('hosts:two-way-prompt')
 const onBrowserState = subscribe('browser:state')
 const onBrowserExternalState = subscribe('browser:external-state')
 const onBrowserExternalNotice = subscribe('browser:external-notice')
@@ -478,6 +479,25 @@ const api: YuyuApi = {
     },
     answerAdd: (answer) => invoke('hosts:answer-add', answer),
     answerReapproval: (answer) => invoke('hosts:answer-reapproval', answer),
+    requestTwoWay: (target) => invoke('hosts:request-two-way', target),
+    answerTwoWay: (requestId, allow) => invoke('hosts:answer-two-way', requestId, allow),
+    onTwoWay: (listener) => {
+      // A new window may have missed a prompt. Never replay it over a newer event.
+      let replay = true
+      const off = onTwoWayPrompt((prompt) => {
+        replay = false
+        listener(prompt)
+      })
+      void invoke('hosts:pending-two-way')
+        .then((prompt) => {
+          if (replay && prompt) listener(prompt)
+        })
+        .catch(() => {})
+      return () => {
+        replay = false
+        off()
+      }
+    },
     pair: (link, hostId, redemptionId) =>
       redemptionId === undefined
         ? invoke('hosts:pair', link, hostId ?? null)

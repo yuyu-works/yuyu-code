@@ -1,7 +1,12 @@
 // 配置 E2EE 云同步渲染层状态 Store，以及设置页三态推导、格式化与三大原生弹窗交互纯函数。
 
 import { create } from 'zustand'
-import { isReceivingSyncKey, needsSyncKey, syncErrorCodeOf } from '@shared/config-sync'
+import {
+  isSyncMasterKeyExistsError,
+  isReceivingSyncKey,
+  needsSyncKey,
+  syncErrorCodeOf,
+} from '@shared/config-sync'
 import type {
   ConfigSyncBotTakeoverFallback,
   ConfigSyncConflictItem,
@@ -224,6 +229,32 @@ function errorMessageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function retainMatchingRecovery(
+  prevRecovery: ConfigSyncRecoveryCodeResult | null,
+  nextState: ConfigSyncState,
+): ConfigSyncRecoveryCodeResult | null {
+  if (!prevRecovery || !nextState.keyInitialized) return null
+  if (nextState.keyFingerprint && prevRecovery.fingerprint !== nextState.keyFingerprint) {
+    return null
+  }
+  return prevRecovery
+}
+
+function isDialogActionError(action: string | null): boolean {
+  if (!action) return false
+  return (
+    action === 'restore-code' ||
+    action === 'request-handoff' ||
+    action === 'approve-handoff' ||
+    action === 'reject-handoff' ||
+    action === 'get-recovery' ||
+    action === 'resolve-gate' ||
+    action === 'reset-vault' ||
+    action.startsWith('conflict:') ||
+    action.startsWith('snapshot:')
+  )
+}
+
 export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
   const runAction = async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
     set({ busy: name, actionError: null, actionErrorFor: null })
@@ -253,23 +284,47 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
         set((prev) => ({
           state: next,
           loaded: true,
-          latestRecovery: next.keyInitialized ? prev.latestRecovery : null,
+          latestRecovery: retainMatchingRecovery(prev.latestRecovery, next),
         }))
       } catch (error) {
         console.warn('读取配置云同步状态失败', error)
         set({ loaded: true })
       }
     },
-    enableFresh: () =>
-      runAction('enable-fresh', async () => {
+    enableFresh: async () => {
+      set({ busy: 'enable-fresh', actionError: null, actionErrorFor: null })
+      try {
         const { state, recovery } = await window.kettu.configSync.enableFresh()
         set({ state, latestRecovery: recovery, loaded: true })
         return recovery
-      }),
+      } catch (error) {
+        if (isSyncMasterKeyExistsError(error)) {
+          // Concurrent key creation or stale UI state: refresh immediately so the settings page
+          // switches back to the management view and lets the caller display a localized notice.
+          try {
+            const next = await window.kettu.configSync.getState()
+            set((prev) => ({
+              state: next,
+              loaded: true,
+              latestRecovery: retainMatchingRecovery(prev.latestRecovery, next),
+              actionError: null,
+              actionErrorFor: null,
+            }))
+          } catch {
+            set({ actionError: errorMessageOf(error), actionErrorFor: 'enable-fresh' })
+          }
+          throw error
+        }
+        set({ actionError: errorMessageOf(error), actionErrorFor: 'enable-fresh' })
+        throw error
+      } finally {
+        set({ busy: null })
+      }
+    },
     restoreWithRecoveryCode: (code) =>
       runAction('restore-code', async () => {
         const state = await window.kettu.configSync.restoreWithRecoveryCode(code)
-        set({ state, loaded: true })
+        set({ state, latestRecovery: null, loaded: true })
       }),
     requestKeyHandoff: (targetHostId) =>
       runAction('request-handoff', async () => {
@@ -381,7 +436,7 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
               set((prev) => ({
                 state,
                 loaded: true,
-                latestRecovery: state.keyInitialized ? prev.latestRecovery : null,
+                latestRecovery: retainMatchingRecovery(prev.latestRecovery, state),
               }))
             })
             .catch(() => {})
@@ -441,7 +496,10 @@ export async function initConfigSync(): Promise<void> {
     useConfigSyncStore.setState((prev) => ({
       state,
       loaded: true,
-      latestRecovery: state.keyInitialized ? prev.latestRecovery : null,
+      latestRecovery: retainMatchingRecovery(prev.latestRecovery, state),
+      ...(state.keyInitialized && prev.actionErrorFor === 'enable-fresh'
+        ? { actionError: null, actionErrorFor: null }
+        : {}),
     }))
   })
   await useConfigSyncStore.getState().refresh()
@@ -489,7 +547,11 @@ export const useSyncDialogStore = create<SyncDialogStore>()((set) => ({
     useConfigSyncStore.getState().setActionError(null)
     set({ dialog: { kind: 'reset' } })
   },
-  close: () => set({ dialog: null }),
+  close: () => {
+    const store = useConfigSyncStore.getState()
+    if (isDialogActionError(store.actionErrorFor)) store.setActionError(null)
+    set({ dialog: null })
+  },
 }))
 
 /**

@@ -258,6 +258,7 @@ describe('an interrupted cloud reset', () => {
       keyFingerprint: state.keyFingerprint,
     })
     expect(gateway.writes('acc')).toEqual([])
+    expect(resolveSyncPageMode(await restarted.setEnabled(false))).toBe('active')
     restarted.stop()
   })
 
@@ -471,12 +472,14 @@ describe('an interrupted cloud reset', () => {
       const left = await leaving
       expect(left).toMatchObject({ status: 'disabled', enabled: false, keyInitialized: true })
       expect(left.pendingResetId).toBeUndefined()
+      expect(resolveSyncPageMode(left)).toBe('resume')
       await expect(access(marker)).rejects.toMatchObject({ code: 'ENOENT' })
       sync.stop()
 
       const restarted = service(computer, gateway, account)
       await restarted.start()
       expect(await restarted.syncNow()).toMatchObject({ enabled: false, errorCode: null })
+      expect(resolveSyncPageMode(await restarted.getState())).toBe('resume')
       expect((await restarted.getRecoveryCode()).recoveryCode).toBe(recovery.recoveryCode)
       expect(await computer.read('kept')).toBe('local')
       expect(gateway.requests).toEqual([])

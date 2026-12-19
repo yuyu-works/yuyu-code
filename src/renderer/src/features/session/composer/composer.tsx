@@ -77,6 +77,7 @@ import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { showSessionProvider } from '@renderer/stores/shown-provider'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
@@ -1186,6 +1187,9 @@ function ComposerInner({
     localSwitch: providerSwitch,
     sessionProvider: session.provider,
   })
+  // The sidebar ring shows the provider this composer shows, a switch on its way included.
+  const shownProviderId = effectiveProvider?.providerId ?? null
+  useEffect(() => showSessionProvider(sessionId, shownProviderId), [sessionId, shownProviderId])
   const outOfCredit = useOutOfCredit(sessionId)
   const rejected = useThreadsStore((s) => endedOnRejection(s.replicas[sessionId]?.state))
   const asked = useThreadsStore((s) => awaitsAnswer(s.replicas[sessionId]?.state))
@@ -1804,20 +1808,29 @@ function ComposerInner({
   }
 
   // The background work the session's agent would stop by switching, while the user is asked.
-  const [switchWork, setSwitchWork] = useState<WorkItem[] | null>(null)
+  const [switchWork, setSwitchWork] = useState<{ items: WorkItem[]; unverified: boolean } | null>(
+    null,
+  )
   const checkingSwitch = useRef(false)
   const handOver = () => {
     if (!pending || checkingSwitch.current) return
     checkingSwitch.current = true
-    void runningWorkOf([sessionId]).then((work) => {
-      checkingSwitch.current = false
-      // A turn or a request in wait already keeps the message from going; sub-sessions go on.
-      const items = work
-        .filter((item) => item.sessionId === sessionId)
-        .flatMap((item) => workItems(item, true))
-      if (items.length > 0) setSwitchWork(items)
-      else switchNow()
-    })
+    void runningWorkOf([sessionId])
+      .then((work) => {
+        // A turn or a request in wait already keeps the message from going; sub-sessions go on.
+        const items = work.sessions
+          .filter((item) => item.sessionId === sessionId)
+          .flatMap((item) => workItems(item, true))
+        const unverified = work.failures.length > 0
+        if (items.length > 0 || unverified) setSwitchWork({ items, unverified })
+        else switchNow()
+      })
+      .catch(() => {
+        setSwitchWork({ items: [], unverified: true })
+      })
+      .finally(() => {
+        checkingSwitch.current = false
+      })
   }
 
   // Reads the pending switch again: the user may have changed it while the work was read.
@@ -3164,7 +3177,7 @@ function ComposerInner({
         foot={footTray}
       />
       <SwitchConfirm
-        items={switchWork}
+        work={switchWork}
         agentName={agentName}
         currentName={ownName}
         onAnswer={(go) => {

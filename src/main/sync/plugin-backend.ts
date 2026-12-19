@@ -13,6 +13,7 @@ import type {
 } from '@shared/config-sync'
 import {
   isValidSyncCiphertextBase64,
+  parsePluginSyncBackendId,
   parsePluginSyncDeleteItem,
   parsePluginSyncGetItem,
   parsePluginSyncListItems,
@@ -21,6 +22,7 @@ import {
   parsePluginSyncStatus,
   type PluginSyncBackendAnswer,
   type PluginSyncBackendCall,
+  type PluginSyncBackendInfo,
   type PluginSyncListItem,
 } from '@shared/plugin-sync'
 import { SyncBackendError } from './cloud-backend'
@@ -36,6 +38,27 @@ export interface PluginSyncStorageBackendOptions {
   deviceId?: string
   /** 通过 `agent-host` 调度插件同步事件的调用桥。 */
   invoke: (call: PluginSyncBackendCall) => Promise<PluginSyncBackendAnswer>
+}
+
+export interface InstalledPluginSyncBackendOptions extends PluginSyncStorageBackendOptions {
+  availableBackends: readonly Pick<PluginSyncBackendInfo, 'id'>[]
+}
+
+/** Validates that a plugin sync backend is currently installed and enabled before constructing it. */
+export function createInstalledPluginSyncBackend(
+  options: InstalledPluginSyncBackendOptions,
+): PluginSyncStorageBackend {
+  if (!parsePluginSyncBackendId(options.backendId)) {
+    throw new Error(`Unsupported sync storage backend: ${options.backendId}`)
+  }
+  if (!options.availableBackends.some((item) => item.id === options.backendId)) {
+    throw new Error(`Sync backend plugin "${options.backendId}" is not installed or enabled`)
+  }
+  return new PluginSyncStorageBackend({
+    backendId: options.backendId,
+    ...(options.deviceId !== undefined ? { deviceId: options.deviceId } : {}),
+    invoke: options.invoke,
+  })
 }
 
 export class PluginSyncStorageBackend implements SyncStorageBackend {

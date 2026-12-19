@@ -284,6 +284,7 @@ fun RequestDock(
                                 isSettings = current is ThreadRequest.SettingsChange ||
                                     current is ThreadRequest.RoutineChange ||
                                     current is ThreadRequest.BotChange ||
+                                    current is ThreadRequest.ExtensionChange ||
                                     current is ThreadRequest.McpChange,
                             )
                         } else if (allowReplyInstead && supportsReplyInstead(current)) {
@@ -326,6 +327,7 @@ fun RequestDock(
                                     isSettings = current is ThreadRequest.SettingsChange ||
                                         current is ThreadRequest.RoutineChange ||
                                         current is ThreadRequest.BotChange ||
+                                        current is ThreadRequest.ExtensionChange ||
                                         current is ThreadRequest.McpChange,
                                 )
                             } else {
@@ -564,6 +566,19 @@ internal fun RequestInteractiveContent(
             hostState = hostState,
             onOpenRoutine = onOpenRoutine,
         )
+        is ThreadRequest.ExtensionChange -> {
+            val rows = request.entry.previewRows()
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                RequestKeyValueList(rows, maxVisible = rows.size)
+                AdaptiveRequestActionBar(
+                    compact = compact,
+                    secondaryText = YuyuStrings.t("Decline"),
+                    onSecondaryClick = { hapticOnAnswer("decline", emptyMap()) },
+                    primaryText = YuyuStrings.t(if (request.entry.install != null) "Install" else "Apply"),
+                    onPrimaryClick = { hapticOnAnswer("confirm", emptyMap()) },
+                )
+            }
+        }
         is ThreadRequest.McpChange -> McpChangeDock(
             entry = request.entry,
             hostState = hostState,
@@ -3438,6 +3453,7 @@ private fun supportsReplyInstead(request: ThreadRequest): Boolean = when (reques
     is ThreadRequest.BotTargetAccess,
     is ThreadRequest.BotSshAccess,
     is ThreadRequest.RoutineChange,
+    is ThreadRequest.ExtensionChange,
     is ThreadRequest.McpChange,
     is ThreadRequest.GenUi,
     is ThreadRequest.SshAccess,
@@ -3466,6 +3482,7 @@ internal fun requestExpiresAt(request: ThreadRequest): Double? = when (request) 
     is ThreadRequest.BotTargetAccess -> request.entry.expiresAt.takeIf { it > 0.0 }
     is ThreadRequest.BotSshAccess -> request.entry.expiresAt.takeIf { it > 0.0 }
     is ThreadRequest.RoutineChange -> request.entry.expiresAt.takeIf { it > 0.0 }
+    is ThreadRequest.ExtensionChange -> request.entry.expiresAt.takeIf { it > 0.0 }
     is ThreadRequest.McpChange -> request.entry.expiresAt.takeIf { it > 0.0 }
     is ThreadRequest.SshAccess -> request.entry.expiresAt.takeIf { it > 0.0 }
     is ThreadRequest.SshExec -> request.entry.expiresAt?.takeIf { it > 0.0 }
@@ -3489,7 +3506,7 @@ internal fun requestIcon(request: ThreadRequest): YuyuIcon = when (request) {
     is ThreadRequest.ControlStep -> controlSurfaceIcon(request.entry.surface)
     is ThreadRequest.ProjectHooks -> YuyuIcon.Wrench
     is ThreadRequest.ProblemReport -> YuyuIcon.Bug
-    is ThreadRequest.MarketPublish -> YuyuIcon.Marketplace
+    is ThreadRequest.MarketPublish, is ThreadRequest.ExtensionChange -> YuyuIcon.Marketplace
     is ThreadRequest.SettingsChange -> YuyuIcon.Settings
     is ThreadRequest.SurfaceAccess -> if (request.entry.surface == SurfaceAccessEntry.Surface.TERMINAL) YuyuIcon.Terminal else YuyuIcon.Browser
     is ThreadRequest.WorkflowProposal -> YuyuIcon.Workflow
@@ -3631,6 +3648,7 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
         request.entry.projectName.ifBlank { YuyuStrings.t("Code delivery") }
     }
     is ThreadRequest.RoutineChange -> routineChangeActionTitle(request.entry.action)
+    is ThreadRequest.ExtensionChange -> request.entry.heading()
     is ThreadRequest.McpChange -> mcpChangeHeadline(request.entry, computerName)
     is ThreadRequest.GenUi -> request.entry.title.ifBlank { YuyuStrings.t("Interactive UI") }
     is ThreadRequest.SshAccess -> sshAccessHeadline(request.entry, computerName)

@@ -1942,6 +1942,7 @@ fun SessionScreen(
 
                                     // 全部请求条目在对话流中的历史回执 / 未回答待办卡
                                     is ThreadEntry.DeviceAccess,
+                                    is ThreadEntry.ExtensionChange,
                                     is ThreadEntry.ProjectMcp,
                                     is ThreadEntry.HostRequest,
                                     is ThreadEntry.Memory,
@@ -4041,6 +4042,9 @@ private fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
             entry.entry.routine.prompt.contains(query, ignoreCase = true) ||
             (entry.entry.before?.name?.contains(query, ignoreCase = true) == true) ||
             (entry.entry.before?.prompt?.contains(query, ignoreCase = true) == true)
+        is ThreadEntry.ExtensionChange -> entry.entry.install?.let {
+            it.title.contains(query, true) || it.sourceLabel.contains(query, true) || it.version?.contains(query, true) == true
+        } ?: entry.entry.items.any { it.title.contains(query, true) }
         is ThreadEntry.McpChange -> mcpChangeMatchesQuery(entry.entry, query)
         is ThreadEntry.GenUi -> entry.entry.title.contains(query, ignoreCase = true) ||
             (entry.entry.spec?.subtitle?.contains(query, ignoreCase = true) == true) ||
