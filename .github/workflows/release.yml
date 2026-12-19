@@ -42,9 +42,9 @@ jobs:
             echo "::error::A release is built from main, not $GITHUB_REF"
             exit 1
           fi
-          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$ ]] ||
             [ "$VERSION" = 0.0.0 ]; then
-            echo "::error::Version $VERSION is not X.Y.Z"
+            echo "::error::Version $VERSION is not X.Y.Z with a minor and patch below 100"
             exit 1
           fi
           # 2 means no such tag; anything else is a tag already there or a failed lookup.

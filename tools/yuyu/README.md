@@ -272,8 +272,10 @@ The desktop app reads `D/sources.json` before each update check, hourly. While t
 rollout, the app takes the version it names and looks at no latest release. Without one, or with no
 list, it takes the latest release, from `D` or, when `D` has nothing newer, from `G`, and on the beta
 channel a prerelease too. So the prerelease of step 5 goes to the beta channel alone, and step 6
-offers it to everyone. People who chose GitHub alone, the Android app and the daemon never read the
-list: they take the latest release.
+offers it to everyone. People who chose GitHub alone and the daemon never read the list: on the
+stable channel they take the latest release, while on the beta channel they take the newest
+prerelease as soon as it is published. The Android app never reads the list either: it takes
+`D/android/latest.json`.
 
 [`update-rollout.mjs`](./update-rollout.mjs) makes the next list from the one that is live. Without
 the key it only shows what would change:
@@ -284,7 +286,6 @@ node tools/yuyu/update-rollout.mjs stable 0.3.0 --percent 20
 
 | To                                                                                    | Change                                                                 |
 | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| keep everyone on the version that is out                                              | `stable 0.2.0`, before step 5                                          |
 | offer the new one on the beta channel                                                 | `beta 0.3.0`, after step 5                                             |
 | offer it to some, then to all                                                         | `stable 0.3.0 --percent 20`, then `percent 100`; or `stable 0.3.0`     |
 | stop it, and go on                                                                    | `pause`, `resume`; while only beta has it, `pause beta`, `resume beta` |
