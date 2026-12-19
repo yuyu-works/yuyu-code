@@ -3613,9 +3613,10 @@ export class PiConnection implements AgentConnection {
    * before auto-allowing.
    */
   private recheckPendingGates(session: Session): void {
-    if (session.mode === null || session.pendingGates.size === 0) return
+    const activeMode = session.mode ?? this.enforcedModeOf(session.options)
+    if (activeMode === null || session.pendingGates.size === 0) return
     const target = this.targets.get(session.id)
-    const ctx = this.policyContext(session, session.mode, this.homeDir())
+    const ctx = this.policyContext(session, activeMode, this.homeDir())
     for (const gate of [...session.pendingGates.values()]) {
       if (gate.autoAllowed || gate.pluginDenied || gate.rechecking) continue
       const decision = evaluatePiPermission(gate.payload, gate.details, ctx)
@@ -3652,11 +3653,12 @@ export class PiConnection implements AgentConnection {
         return
       }
       gate.pluginChecked = true
-      if (session.mode === null) return
+      const activeMode = session.mode ?? this.enforcedModeOf(session.options)
+      if (activeMode === null) return
       const decision = evaluatePiPermission(
         gate.payload,
         gate.details,
-        this.policyContext(session, session.mode, this.homeDir()),
+        this.policyContext(session, activeMode, this.homeDir()),
       )
       if (decision.action === 'allow') {
         gate.autoAllowed = true
@@ -3673,13 +3675,19 @@ export class PiConnection implements AgentConnection {
     const merged = { ...this.context.env, ...this.context.spec.env }
     const effectiveHome = homeDir ?? os.homedir()
     // Recheck the turn's origin on every evaluation, including plugin and pending gate retries.
-    // Other origins rely on the session's own scope and explicit grants.
     const ownerDirect = isOwnerDirectTarget(this.targets.get(session.id))
+    const enforced = !ownerDirect || session.options.enforcePermissions === true
+    const outerScope =
+      !ownerDirect || (enforced && session.options.enforcedPermissionMode === undefined)
+    const allowSessionGrants =
+      ownerDirect && (!enforced || session.options.enforcedSessionGrants === true)
     return {
       mode: !ownerDirect && mode === 'full-access' ? 'default' : mode,
       cwd: session.cwd,
-      enforced: !ownerDirect || session.options.enforcePermissions === true,
-      ...(ownerDirect ? { grants: session.grants } : {}),
+      enforced,
+      outerScope,
+      allowSessionGrants,
+      ...(allowSessionGrants ? { grants: session.grants } : {}),
       additionalDirectories: session.options.additionalDirectories,
       skillRoots: session.options.skillRoots,
       localPlugins: session.options.localPlugins,

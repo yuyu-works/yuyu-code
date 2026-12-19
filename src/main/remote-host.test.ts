@@ -1,7 +1,10 @@
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HostStore } from '../remote-host/hosts'
+import { DeviceStore } from '../remote-host/devices'
+import { loadStoredDevices } from './remote-devices'
 import { DesktopLocalSyncAdapter } from './sync/local-adapter'
 import { FakeSyncGateway } from './sync/fake-gateway'
 import { device, manager, removeDevices } from './sync/test-devices'
@@ -147,6 +150,7 @@ function sampleRelayNodes(overrides?: Partial<ClientRelayNodes>): ClientRelayNod
 }
 
 function createRemoteHost(options?: {
+  devices?: RemoteHostDeps['devices']
   account?: () => string | null
   relayPreference?: () => string
   hostsKnown?: () => Promise<boolean>
@@ -173,13 +177,15 @@ function createRemoteHost(options?: {
     devicePlatform: vi.fn(async () => 'macOS 27.0'),
     hostsKnown: options?.hostsKnown ?? vi.fn(async () => false),
     hostName: () => 'Test Host',
-    devices: vi.fn(async () => ({
-      list: () => [],
-      remove: async () => false,
-      rename: async () => false,
-      activity: () => [],
-      flush: async () => {},
-    })),
+    devices:
+      options?.devices ??
+      vi.fn(async () => ({
+        list: () => [],
+        remove: async () => false,
+        rename: async () => false,
+        activity: () => [],
+        flush: async () => {},
+      })),
     direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
     terminal: () => true,
     relay: () => ({ enabled: true, own: null }) as never,
@@ -199,6 +205,71 @@ function createRemoteHost(options?: {
 async function flushChanges(host: InstanceType<typeof RemoteHost>): Promise<void> {
   await (host as unknown as { changes: Promise<void> }).changes
 }
+
+describe('two-way pairing with remote access off', () => {
+  it('keeps the local prompt name across a peer rename and a restart', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'paired-desktop-'))
+    try {
+      const log = () => {}
+      const devices = await DeviceStore.load(dir, log)
+      const paired = (await devices.add({
+        publicKey: Buffer.alloc(32, 8).toString('base64'),
+        name: 'Laptop',
+        kind: 'desktop',
+        model: '',
+        platform: 'macOS',
+      }))!
+      const stored = await loadStoredDevices(dir, log)
+      expect(await stored.rename(paired.id, 'Office')).toBe(true)
+      expect(await stored.rename(paired.id, 'Unexpected', 'device')).toBe(true)
+      await stored.flush()
+      const reloaded = await loadStoredDevices(dir, log)
+      expect(reloaded.list()[0]).toMatchObject({ name: 'Unexpected', pairingName: 'Office' })
+      await reloaded.flush()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('clears only the linked device and the revoked host when its peer removes us', async () => {
+    const hostId = 'a'.repeat(32)
+    const device = {
+      id: 'b'.repeat(32),
+      publicKey: Buffer.alloc(32, 1).toString('base64'),
+      name: 'Studio',
+      platform: 'macOS',
+      model: '',
+      kind: 'desktop',
+      account: null,
+      addedAt: 1,
+      lastConnectedAt: null,
+      twoWayHostId: hostId,
+    }
+    const devices = [device]
+    const { host } = createRemoteHost({
+      hostsKnown: async () => true,
+      devices: async () => ({
+        list: () => [...devices],
+        remove: async (id) => id === device.id && !!devices.pop(),
+        rename: async () => false,
+        activity: () => [],
+        flush: async () => {},
+      }),
+    })
+    await host.setEnabled(false)
+    const child = fakeHosts.instances[0]!
+    child.emit({ type: 'remote-host:two-way-revoked', hostId: 'c'.repeat(32) })
+    await flushChanges(host)
+    expect(host.devices).toEqual([device])
+    child.emit({ type: 'remote-host:two-way-revoked', hostId })
+    await flushChanges(host)
+    expect(host.devices).toEqual([])
+    expect(child.posted.filter((m) => m.type === 'remote-host:remove-host')).toEqual([
+      { type: 'remote-host:remove-host', id: hostId, ifRemoved: true },
+    ])
+    await host.stop()
+  })
+})
 
 describe('RemoteHost liveActivity lifecycle', () => {
   it('clears cached liveActivity on setEnabled(false) and drops late updates while disabled', () => {
@@ -1326,6 +1397,93 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
       })
     }
     await expect(probe).resolves.toBe('directory')
+    await host.stop()
+  })
+
+  it('rejects listClientTunnels and closeClientTunnel on IPC failure instead of returning empty snapshots (#6914)', async () => {
+    const host = new RemoteHost({
+      userDataPath: '/tmp/kettu-test',
+      appVersion: '0.1.83',
+      relayUrl: 'https://relay.kettu.test',
+      pushUrl: 'https://push.kettu.test',
+      identity: vi.fn(async () => ({ privateKey: 'host-key', plainText: false })),
+      newIdentity: vi.fn(async () => {}),
+      relayKey: vi.fn(async () => ({ privateKey: 'relay-key', plainText: false })),
+      newRelayKey: vi.fn(async () => {}),
+      deviceKey: vi.fn(async () => ({
+        privateKey: Buffer.alloc(32, 7).toString('base64'),
+        plainText: false,
+      })),
+      devicePlatform: vi.fn(async () => 'macOS 27.0'),
+      hostsKnown: vi.fn(async () => false),
+      hostName: () => 'Test Host',
+      devices: vi.fn(async () => ({
+        list: () => [],
+        remove: async () => false,
+        rename: async () => false,
+        activity: () => [],
+        flush: async () => {},
+      })),
+      direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
+      terminal: () => true,
+      relay: () => ({ enabled: true, own: null }) as never,
+      useOwnRelay: vi.fn(),
+      discoverable: () => false,
+      openPort: () => null,
+      openTerminalPort: () => null,
+    })
+
+    // When remote-host is not running, no client tunnels can exist.
+    await expect(host.listClientTunnels('h1')).resolves.toEqual([])
+    await expect(host.closeClientTunnel('t1')).resolves.toBeUndefined()
+
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+
+    // Normal list reply returns the host's tunnels.
+    const sampleTunnel = {
+      id: 't1',
+      hostId: 'h1',
+      localHost: '127.0.0.1' as const,
+      localPort: 41001,
+      remoteHost: '127.0.0.1',
+      remotePort: 3000,
+      via: 'direct' as const,
+      createdAt: 100,
+    }
+    const listOk = host.listClientTunnels('h1')
+    const listReq = child.posted.find((m) => m.type === 'remote-host:client-tunnel-list')
+    expect(listReq).toMatchObject({ type: 'remote-host:client-tunnel-list', hostId: 'h1' })
+    if (listReq?.type === 'remote-host:client-tunnel-list') {
+      child.emit({
+        type: 'remote-host:client-tunnels-list',
+        requestId: listReq.requestId,
+        tunnels: [sampleTunnel],
+      })
+    }
+    await expect(listOk).resolves.toEqual([sampleTunnel])
+
+    // Failed IPC delivery/timeout rejects instead of fabricating an empty tunnel list.
+    child.nextPostResult = false
+    await expect(host.listClientTunnels('h1')).rejects.toThrow('Timed out listing port tunnels')
+
+    // Failed IPC delivery/timeout on close rejects instead of silently claiming success.
+    child.nextPostResult = false
+    await expect(host.closeClientTunnel('t1')).rejects.toThrow('Timed out closing port tunnel')
+
+    // Explicit error reply on close propagates the remote-host error message.
+    const closeErr = host.closeClientTunnel('t1')
+    const closeReq = child.posted.find((m) => m.type === 'remote-host:client-tunnel-close')
+    if (closeReq?.type === 'remote-host:client-tunnel-close') {
+      child.emit({
+        type: 'remote-host:client-tunnel-result',
+        requestId: closeReq.requestId,
+        ok: false,
+        error: 'Tunnel still busy',
+      })
+    }
+    await expect(closeErr).rejects.toThrow('Tunnel still busy')
+
     await host.stop()
   })
 })

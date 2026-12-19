@@ -4,9 +4,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { LEFT_OUT } from '@shared/left-out-values'
+import { resolveProviderRoute } from '@shared/agent-providers'
 import { redactLogText } from '@shared/log/process-log'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import {
+  NO_BALANCE_ENDPOINT_ERROR,
   testSavedProvider,
   type ProviderEndpoints,
   type ProviderPresetManifest,
@@ -20,7 +22,13 @@ import {
   verifyProviderManifest,
 } from './manifest'
 import { createHostProviderLibraryPort } from './port'
-import { deriveProtocolEndpointsFromBaseUrl, fetchProviderModels } from './probe'
+import {
+  NON_CHAT_MODEL_RE,
+  deriveProtocolEndpointsFromBaseUrl,
+  fetchProviderModels,
+  pickProbeModelForProtocol,
+  pickProbeModelsForProtocol,
+} from './probe'
 import {
   validateProviderCreate,
   validateProviderRefreshModels,
@@ -2641,6 +2649,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       1001,
     )
     expect(sub2Window?.total).toBe(80)
+    expect(sub2Window?.limit).toBe(100)
     expect(sub2Window?.currency).toBe('USD')
 
     // 3. New-API / One-API OpenAI billing pair (subscription hard_limit_usd - usage cents / 100).
@@ -2668,6 +2677,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     )
     expect(newApiBilling).toEqual({
       total: 37.66,
+      limit: 50,
       currency: 'USD',
       scope: 'key',
       parts: [{ kind: 'remaining', amount: 37.66, currency: 'USD' }],
@@ -2705,6 +2715,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       1003,
     )
     expect(newApiTokenFallback?.total).toBe(7.5)
+    expect(newApiTokenFallback?.limit).toBe(10)
     expect(newApiTokenFallback?.currency).toBe('USD')
 
     const newApiUnlimited = await readProviderBalance(
@@ -3032,8 +3043,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       },
       2000,
     )
-    expect(detectedNewApi?.spec).toEqual({ reader: 'new-api' })
-    expect(detectedNewApi?.balance.total).toBe(20)
+    expect(detectedNewApi).toMatchObject({ spec: { reader: 'new-api' }, balance: { total: 20 } })
     expect(seenAuth[0]).toBe('Bearer sk-auto-newapi')
 
     // 2. Auto-detects Sub2API during library.test() and persists detectedBalanceSpec onto existing providers.
@@ -3093,6 +3103,240 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(retested.detectedBalanceSpec).toEqual({ reader: 'sub2api' })
     expect(lib.get(legacy.id)?.balanceSpec).toEqual({ reader: 'sub2api' })
     expect(lib.get(legacy.id)?.balance?.total).toBe(31.25)
+  })
+
+  it('reads Sub2API usage in each mode its gateway reports', async () => {
+    const read = (body: unknown) =>
+      readProviderBalance(
+        {
+          isLocal: false,
+          endpoints: { chat: 'https://sub2-modes.example.com/v1' },
+          authKind: 'bearer',
+          headers: {},
+          currency: null,
+          balanceSpec: { reader: 'sub2api' },
+        },
+        'sk-sub2-modes',
+        async () => new Response(JSON.stringify(body), { status: 200 }),
+        2100,
+      )
+
+    // A key with a quota of its own: the top level repeats what the quota has left.
+    const quota = await read({
+      mode: 'quota_limited',
+      isValid: true,
+      status: 'active',
+      quota: { limit: 100, used: 20, remaining: 80, unit: 'USD' },
+      remaining: 80,
+      unit: 'USD',
+    })
+    expect(quota).toMatchObject({ total: 80, limit: 100, currency: 'USD', scope: 'key' })
+
+    // Less left than the quota, the least of several limits, has no cap of its own.
+    const team = await read({
+      mode: 'quota_limited',
+      quota: { limit: 100, used: 20, remaining: 80, unit: 'USD' },
+      remaining: 30,
+      unit: 'USD',
+    })
+    expect(team).toMatchObject({ total: 30, scope: 'key' })
+    expect(team?.limit).toBeUndefined()
+
+    // A key with only rate limits: the gateway names no amount, or the least that they leave.
+    const rateLimited = {
+      mode: 'quota_limited',
+      unit: 'USD',
+      rate_limits: [
+        { window: '5h', limit: 5, used: 1, remaining: 4 },
+        { window: '1d', limit: 20, used: 18, remaining: 2 },
+      ],
+    }
+    expect(await read(rateLimited)).toMatchObject({ total: 2, limit: 20, scope: 'key' })
+    expect(await read({ ...rateLimited, remaining: 2 })).toMatchObject({ total: 2, limit: 20 })
+
+    // A key without limits spends the account's wallet.
+    const wallet = await read({
+      mode: 'unrestricted',
+      isValid: true,
+      planName: 'Wallet',
+      remaining: 12.5,
+      unit: 'USD',
+      balance: 12.5,
+    })
+    expect(wallet).toMatchObject({ total: 12.5, scope: 'account' })
+    expect(wallet?.limit).toBeUndefined()
+
+    // A subscription without any limit reports -1 left.
+    const unlimited = await read({
+      mode: 'unrestricted',
+      isValid: true,
+      planName: 'Team plan',
+      unit: 'USD',
+      remaining: -1,
+      subscription: {
+        daily_usage_usd: 3,
+        weekly_usage_usd: 9,
+        monthly_usage_usd: 20,
+        daily_limit_usd: null,
+        weekly_limit_usd: null,
+        monthly_limit_usd: null,
+      },
+    })
+    expect(unlimited).toMatchObject({ total: null, unlimited: true, scope: 'key' })
+
+    // A subscription with limits has what its tightest one leaves, of that one's cap.
+    const plan = await read({
+      mode: 'unrestricted',
+      isValid: true,
+      planName: 'Team plan',
+      unit: 'USD',
+      remaining: 7,
+      subscription: {
+        daily_usage_usd: 3,
+        weekly_usage_usd: 9,
+        monthly_usage_usd: 50,
+        daily_limit_usd: 10,
+        weekly_limit_usd: null,
+        monthly_limit_usd: 100,
+      },
+    })
+    expect(plan).toMatchObject({ total: 7, limit: 10, scope: 'key' })
+  })
+
+  it('keeps a failed balance detection apart from a provider without a balance endpoint', async () => {
+    const provider = {
+      isLocal: false,
+      endpoints: { chat: 'https://detect.example.com/v1' },
+      authKind: 'bearer' as const,
+      headers: {},
+      currency: null,
+    }
+    const busy: typeof fetch = async () => new Response('busy', { status: 500 })
+    const missing: typeof fetch = async () => new Response('not found', { status: 404 })
+
+    expect(await detectProviderBalance(provider, 'sk-detect', busy, 2200)).toEqual({
+      spec: null,
+      error: 'Balance request failed (HTTP 500).',
+    })
+    expect(await detectProviderBalance(provider, 'sk-detect', missing, 2201)).toBeNull()
+
+    const auto = { ...provider, balanceSpec: { reader: 'auto' as const } }
+    expect((await readProviderBalance(auto, 'sk-detect', busy, 2202))?.error).toBe(
+      'Balance request failed (HTTP 500).',
+    )
+    expect((await readProviderBalance(auto, 'sk-detect', missing, 2203))?.error).toBe(
+      NO_BALANCE_ENDPOINT_ERROR,
+    )
+
+    const dir = await makeTempDir()
+    let down = true
+    const lib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const url = String(input)
+        if (url.endsWith('/models')) {
+          return new Response(JSON.stringify({ data: [{ id: 'detect-model' }] }), { status: 200 })
+        }
+        if (url.endsWith('/chat/completions')) {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        const balanceUrl = /\/v1\/usage$|\/dashboard\/billing\/|\/api\/usage\/token$/.test(url)
+        return down && balanceUrl ? busy(input, init) : missing(input, init)
+      },
+    })
+    await lib.load()
+    // The add dialog tests a provider before saving it, and saves what the test settled.
+    const unsaved = {
+      endpoints: { chat: 'https://detect.example.com/v1' },
+      apiKey: 'sk-detect',
+      balanceSpec: { reader: 'auto' as const },
+    }
+    const unsavedTest = await lib.test(unsaved)
+    expect(unsavedTest.outcome).toBe('ok')
+    expect(unsavedTest.balanceDetectionFailed).toBe(true)
+    const relay = await lib.create({ name: 'Detect Relay', ...unsaved })
+    expect((await lib.refreshBalance(relay.id))?.error).toBe('Balance request failed (HTTP 500).')
+    // A connection test keeps looking for an endpoint it could not ask.
+    expect((await lib.test({ providerId: relay.id })).outcome).toBe('ok')
+    expect(lib.get(relay.id)?.balanceSpec).toEqual({ reader: 'auto' })
+
+    down = false
+    expect((await lib.test(unsaved)).balanceDetectionFailed).toBeUndefined()
+    expect((await lib.refreshBalance(relay.id))?.error).toBe(NO_BALANCE_ENDPOINT_ERROR)
+    expect((await lib.test({ providerId: relay.id })).outcome).toBe('ok')
+    expect(lib.get(relay.id)?.balanceSpec).toBeNull()
+  })
+
+  it('fails a balance detection when any endpoint that may exist errors', async () => {
+    const provider = {
+      isLocal: false,
+      endpoints: { chat: 'https://detect.example.com/v1' },
+      authKind: 'bearer' as const,
+      headers: {},
+      currency: null,
+    }
+    // Every path not given here has no route on the provider.
+    const serve =
+      (statusOf: Record<string, number>): typeof fetch =>
+      async (input) => {
+        const status = statusOf[new URL(String(input)).pathname] ?? 404
+        return new Response(status === 200 ? '{}' : 'error', { status })
+      }
+    const failed = { spec: null, error: 'Balance request failed (HTTP 500).' }
+
+    // New-API's token endpoint is asked last, after the billing endpoint said it has none.
+    expect(
+      await detectProviderBalance(provider, 'sk-detect', serve({ '/api/usage/token': 500 }), 2300),
+    ).toEqual(failed)
+    expect(
+      await detectProviderBalance(
+        provider,
+        'sk-detect',
+        serve({ '/v1/dashboard/billing/subscription': 500 }),
+        2301,
+      ),
+    ).toEqual(failed)
+    expect(
+      await detectProviderBalance(provider, 'sk-detect', serve({ '/v1/usage': 500 }), 2302),
+    ).toEqual(failed)
+    // An endpoint that answers without a balance is not one.
+    expect(
+      await detectProviderBalance(provider, 'sk-detect', serve({ '/api/usage/token': 200 }), 2303),
+    ).toBeNull()
+  })
+
+  it('takes only the unlimited mark of New-API billing as no limit', async () => {
+    const read = (hardLimit: number) =>
+      readProviderBalance(
+        {
+          isLocal: false,
+          endpoints: { chat: 'https://billing.example.com/v1' },
+          authKind: 'bearer',
+          headers: {},
+          currency: 'USD',
+          balanceSpec: { reader: 'new-api' },
+        },
+        'sk-billing',
+        async (input) => {
+          const url = String(input)
+          if (url.endsWith('/v1/dashboard/billing/subscription')) {
+            return new Response(JSON.stringify({ hard_limit_usd: hardLimit }), { status: 200 })
+          }
+          if (url.includes('/v1/dashboard/billing/usage?')) {
+            return new Response(JSON.stringify({ total_usage: 100 }), { status: 200 })
+          }
+          return new Response('not found', { status: 404 })
+        },
+        2300,
+      )
+
+    expect(await read(100_000_000)).toMatchObject({ total: null, unlimited: true })
+    const raw = await read(120_000_000)
+    expect(raw?.unlimited).toBeUndefined()
+    expect(raw).toMatchObject({ total: 119_999_999, limit: 120_000_000 })
   })
 
   it('does not mark inference ok when /v1/models succeeds but all inference probes fail or time out', async () => {
@@ -4199,5 +4443,289 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(afterCompleteEmpty.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(
       true,
     )
+  })
+
+  it('excludes gpt-image and other non-chat/image-generation models from protocol probes and prefers enabled models (#7295)', async () => {
+    const nonChatIds = [
+      'gpt-image-1',
+      'gpt-image-1-mini',
+      'gpt-image-1.5',
+      'gpt-image-2.5-flare',
+      'openai/gpt-image-1',
+      'openai.gpt-image-1',
+      'chatgpt-image-latest',
+      'imagine-image',
+      'grok-imagine-image',
+      'imagine-video',
+      'grok-imagine-video',
+      'grok-2-image-1212',
+      'image-gen-1',
+      'gemini-2.0-flash-preview-image-generation',
+      'gemini-2.5-flash-image',
+      'imagen-3.0-generate-002',
+      'veo-3.1-generate-preview',
+      'gpt-4o-transcribe',
+      'gpt-realtime-mini',
+      'gpt-audio',
+      'gpt-4o-audio-preview',
+      'gpt-3.5-turbo-instruct',
+    ]
+    for (const id of nonChatIds) {
+      expect(NON_CHAT_MODEL_RE.test(id), `expected ${id} to be excluded`).toBe(true)
+    }
+
+    const chatIds = [
+      'gpt-6.3-astra',
+      'gpt-5.4',
+      'gpt-5.3-codex',
+      'gpt-4-vision-preview',
+      'chatgpt-4o-latest',
+      'o3-mini',
+      'claude-sonnet-4-6',
+      'gemini-2.5-pro',
+      'llama-3.3-70b-instruct',
+      'qwen2.5-vl-72b-instruct',
+      'databricks-inkling',
+    ]
+    for (const id of chatIds) {
+      expect(NON_CHAT_MODEL_RE.test(id), `expected ${id} to remain probeable`).toBe(false)
+    }
+
+    const discovered = [
+      { id: 'gpt-image-2.5-flare', contextWindow: null },
+      { id: 'gpt-image-1.5', contextWindow: null },
+      { id: 'grok-imagine-image', contextWindow: null },
+      { id: 'gpt-4o-transcribe', contextWindow: null },
+      { id: 'gpt-5.4', contextWindow: null },
+      { id: 'gpt-6.3-astra', contextWindow: null },
+      { id: 'claude-sonnet-4-6', contextWindow: null },
+    ]
+    expect(pickProbeModelForProtocol('responses', discovered)).toBe('gpt-6.3-astra')
+    expect(pickProbeModelForProtocol('chat', discovered)).toBe('gpt-6.3-astra')
+    expect(pickProbeModelForProtocol('anthropic', discovered)).toBe('claude-sonnet-4-6')
+
+    // Enabled configured models take precedence over arbitrary `/v1/models` order while
+    // respecting protocol affinity and still filtering out non-chat models even if enabled.
+    expect(
+      pickProbeModelsForProtocol('responses', discovered, {
+        preferredModels: [
+          { id: 'gpt-image-2.5-flare', enabled: true },
+          { id: 'claude-sonnet-4-6', enabled: true },
+          { id: 'gpt-6.3-astra', enabled: true },
+          { id: 'gpt-5.4', enabled: false },
+        ],
+      }),
+    ).toEqual(['gpt-6.3-astra', 'gpt-5.4', 'claude-sonnet-4-6'])
+
+    // When only a Claude model is enabled, responses probing still prefers a GPT model over Claude.
+    expect(
+      pickProbeModelForProtocol('responses', discovered, {
+        preferredModels: [{ id: 'claude-sonnet-4-6', enabled: true }],
+      }),
+    ).toBe('gpt-6.3-astra')
+
+    // Fall back to the catalog when every model is image-only so the probe still sends a valid id.
+    expect(
+      pickProbeModelForProtocol('responses', [{ id: 'gpt-image-1.5', contextWindow: null }]),
+    ).toBe('gpt-image-1.5')
+
+    // End-to-end Case 1: Gateway lists `gpt-image-*` ahead of text models and returns 503 for
+    // image models on `/v1/responses`. Both single-address detection and existing provider tests
+    // must succeed on `/v1/responses` so Codex stays on direct Responses (not protocol-bridge).
+    const responsesProbeModels: string[] = []
+    const dir = await makeTempDir()
+    const gatewayLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const url = String(input)
+        if (url === 'https://cliproxy.example.com/v1/models') {
+          return new Response(
+            JSON.stringify({
+              data: [
+                { id: 'gpt-image-2.5-flare' },
+                { id: 'gpt-image-1.5' },
+                { id: 'imagine-image' },
+                { id: 'gpt-5.4' },
+                { id: 'gpt-6.3-astra' },
+                { id: 'claude-sonnet-4-6' },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        const parsed = init?.body ? (JSON.parse(String(init.body)) as { model?: string }) : {}
+        if (url === 'https://cliproxy.example.com/v1/messages') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        if (url === 'https://cliproxy.example.com/v1/chat/completions') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        if (url === 'https://cliproxy.example.com/v1/responses') {
+          if (parsed.model) responsesProbeModels.push(parsed.model)
+          if (parsed.model?.includes('image')) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  message: `model ${parsed.model} is only supported on /v1/images/generations and /v1/images/edits`,
+                },
+              }),
+              { status: 503 },
+            )
+          }
+          return new Response(
+            JSON.stringify({ error: { message: "Missing required parameter: 'input'." } }),
+            { status: 400 },
+          )
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await gatewayLib.load()
+
+    const singleRes = await gatewayLib.test({
+      baseUrl: 'https://cliproxy.example.com',
+      apiKey: 'sk-cliproxy',
+      authKind: 'bearer',
+    })
+    expect(singleRes.outcome).toBe('ok')
+    expect(singleRes.protocols?.responses?.status).toBe('ok')
+    expect(singleRes.detectedEndpoints?.responses).toBe('https://cliproxy.example.com/v1')
+    expect(responsesProbeModels).toEqual(['gpt-6.3-astra'])
+
+    // Existing provider with `gpt-5.4` enabled prefers it over `gpt-6.3-astra` and keeps Codex direct.
+    responsesProbeModels.length = 0
+    const provider = await gatewayLib.create({
+      name: 'CLIProxy Gateway',
+      endpoints: {
+        chat: 'https://cliproxy.example.com/v1',
+        responses: 'https://cliproxy.example.com/v1',
+      },
+      apiKey: 'sk-cliproxy',
+      models: [
+        {
+          id: 'gpt-5.4',
+          contextWindow: 400_000,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'gpt-image-2.5-flare',
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+      ],
+    })
+    const existingRes = await gatewayLib.test({ providerId: provider.id })
+    expect(existingRes.outcome).toBe('ok')
+    expect(existingRes.protocols?.chat?.status).toBe('ok')
+    expect(existingRes.protocols?.responses?.status).toBe('ok')
+    expect(responsesProbeModels).toEqual(['gpt-5.4'])
+    const storedProvider = gatewayLib.get(provider.id)!
+    expect(resolveProviderRoute('codex', storedProvider)).toEqual({
+      kind: 'direct',
+      protocol: 'responses',
+    })
+
+    // End-to-end Case 2: Unrecognized specialized model returns a model-specific 503 on
+    // `/v1/responses` -> probe retries the next candidate model and succeeds without downgrading.
+    const retrySeen: string[] = []
+    const retryLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const url = String(input)
+        if (url === 'https://retry-gw.example.com/v1/models') {
+          return new Response(
+            JSON.stringify({
+              data: [{ id: 'gpt-canvas-2' }, { id: 'gpt-6.3-astra' }],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        const parsed = init?.body ? (JSON.parse(String(init.body)) as { model?: string }) : {}
+        if (url === 'https://retry-gw.example.com/v1/responses') {
+          if (parsed.model) retrySeen.push(parsed.model)
+          if (parsed.model === 'gpt-canvas-2') {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  message:
+                    'model gpt-canvas-2 is only supported on /v1/images/generations and /v1/images/edits',
+                },
+              }),
+              { status: 503 },
+            )
+          }
+          return new Response(
+            JSON.stringify({ error: { message: "Missing required parameter: 'input'." } }),
+            { status: 400 },
+          )
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await retryLib.load()
+
+    const retryProvider = await retryLib.create({
+      name: 'Retry Gateway',
+      endpoints: {
+        chat: 'https://retry-gw.example.com/v1',
+        responses: 'https://retry-gw.example.com/v1',
+      },
+      apiKey: 'sk-retry',
+    })
+    const retryRes = await retryLib.test({ providerId: retryProvider.id, modelId: 'gpt-canvas-2' })
+    expect(retryRes.outcome).toBe('ok')
+    expect(retryRes.protocols?.responses?.status).toBe('ok')
+    expect(retrySeen).toEqual(['gpt-canvas-2', 'gpt-6.3-astra'])
+    expect(resolveProviderRoute('codex', retryLib.get(retryProvider.id)!)).toEqual({
+      kind: 'direct',
+      protocol: 'responses',
+    })
+
+    // End-to-end Case 3: Generic 503 (server outage, not model-specific) must not retry repeatedly.
+    let generic503Calls = 0
+    const outageLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://outage.example.com/v1/models') {
+          return new Response(
+            JSON.stringify({
+              data: [{ id: 'gpt-5.4' }, { id: 'gpt-6.3-astra' }],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (url === 'https://outage.example.com/v1/responses') {
+          generic503Calls += 1
+          return new Response('Service Unavailable', { status: 503 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await outageLib.load()
+
+    const outageProvider = await outageLib.create({
+      name: 'Outage Gateway',
+      endpoints: {
+        chat: 'https://outage.example.com/v1',
+        responses: 'https://outage.example.com/v1',
+      },
+      apiKey: 'sk-outage',
+    })
+    const outageRes = await outageLib.test({ providerId: outageProvider.id })
+    expect(outageRes.protocols?.responses?.status).toBe('error')
+    expect(outageRes.protocols?.responses?.httpStatus).toBe(503)
+    expect(generic503Calls).toBe(1)
   })
 })

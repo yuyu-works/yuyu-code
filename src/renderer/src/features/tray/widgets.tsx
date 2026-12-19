@@ -137,7 +137,9 @@ function NewSessionWidget({ size, editing }: { size: TrayWidgetSize; editing: bo
         <span className="tray-sw-icon">
           <Glyph icon={PencilEdit02Icon} size={16} />
         </span>
-        <span className="tray-mini-label">{t('widgets.newSessionShort')}</span>
+        <span className="tray-mini-label">
+          <span className="tray-sw-note-txt">{t('widgets.newSessionShort')}</span>
+        </span>
       </button>
     )
   }
@@ -167,7 +169,9 @@ function OpenYuyuWidget({ size, editing }: { size: TrayWidgetSize; editing: bool
         <span className="tray-sw-icon">
           <Glyph icon={ComputerIcon} size={16} />
         </span>
-        <span className="tray-mini-label">{productName(panelI18n.language)}</span>
+        <span className="tray-mini-label">
+          <span className="tray-sw-note-txt">{productName(panelI18n.language)}</span>
+        </span>
       </button>
     )
   }
@@ -286,9 +290,11 @@ function SwitchTile({
         className={cx('tray-tile tray-click tray-tile-1x1', toneClass)}
         {...extraTip}
       >
-        {!view.noDot && view.tone !== 'busy' && <span className="tray-sw-dot" aria-hidden />}
         <span className="tray-sw-icon">{iconNode}</span>
-        <span className="tray-mini-label">{view.short}</span>
+        <span className="tray-mini-label">
+          {!view.noDot && view.tone !== 'busy' && <span className="tray-sw-dot" aria-hidden />}
+          <span className="tray-sw-note-txt">{view.short}</span>
+        </span>
       </button>
     )
   }
@@ -1033,7 +1039,7 @@ function AccountCell({
           </span>
         ) : top.reached && top.limit.resetsAt !== null ? (
           <span className="tray-limit-stat">
-            <span className="tray-limit-pct--bad">
+            <span className="tray-limit-win tray-limit-reset">
               {t('limits.resets', { time: clockTime(top.limit.resetsAt, now) })}
             </span>
           </span>
@@ -1091,7 +1097,7 @@ function AccountBarRow({
               {cell.balance ? amountText(cell.balance.amount, cell.balance.currency) : '—'}
             </span>
           ) : top.reached && top.limit.resetsAt !== null ? (
-            <span className="tray-limit-pct--bad">
+            <span className="tray-limit-win tray-limit-reset">
               {t('limits.resets', { time: clockTime(top.limit.resetsAt, now) })}
             </span>
           ) : (

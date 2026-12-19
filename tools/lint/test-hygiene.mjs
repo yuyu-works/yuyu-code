@@ -40,15 +40,18 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/stores/web-previews.test.ts',
   'src/agent-host/harnesses/sign-in-refresh.test.ts',
   'src/agent-host/model-requests/pages.test.ts',
+  'src/agent-host/vendor-usage/kilo.test.ts',
   'src/agent-host/vendor-usage/stored-sign-in.test.ts',
 ])
 
 const STATIC_RENDER_REGRESSIONS = new Set([
+  'src/renderer/src/features/account/plan-ring.test.ts',
   'src/renderer/src/features/session/new-session/workflow-blueprint.test.ts',
   'src/renderer/src/features/settings/agents-section.test.ts',
 ])
 const FEATURE_REGRESSIONS = new Set([
   ...STATIC_RENDER_REGRESSIONS,
+  'src/renderer/src/features/settings/providers/balance-after-test.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',
 ])
 

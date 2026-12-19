@@ -44,6 +44,7 @@ import {
   type SessionProviderLaunchSpec,
   type TerminalConfigContext,
 } from './adapters'
+import type { ProviderUserContext } from './acp-launch'
 import { managedProviderKey } from './backup'
 import { clientDiscovery, clientProvider } from './client-view'
 import { geminiProviderHome } from './gemini-home'
@@ -1182,17 +1183,22 @@ export class AgentProviderManager {
       route = routeNow(provider)
     }
 
-    if (route.kind === 'direct') {
-      const protocol = route.protocol
-      const endpoint = provider.endpoints[protocol]
-      if (!endpoint) {
-        throw new Error(`${provider.name} has no ${protocol} endpoint`)
-      }
-      const apiKey = await this.port.readProviderKey(provider.id)
-      if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) {
-        throw new Error(`No API key is stored for ${provider.name}`)
-      }
+    const protocol = route.kind === 'direct' ? route.protocol : route.upstreamProtocol
+    const endpoint = provider.endpoints[protocol]
+    if (!endpoint) {
+      throw new Error(`${provider.name} has no ${protocol} endpoint`)
+    }
+    // Gemini always uses x-goog-api-key. For other protocols a saved key stays in storage
+    // when authentication is off, including when the local bridge supplies its own token.
+    const apiKey =
+      protocol !== 'gemini' && provider.authKind === 'none'
+        ? null
+        : await this.port.readProviderKey(provider.id)
+    if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) {
+      throw new Error(`No API key is stored for ${provider.name}`)
+    }
 
+    if (route.kind === 'direct') {
       const launch = await this.withHarnessHome(
         params.agentId,
         harnessId,
@@ -1204,6 +1210,7 @@ export class AgentProviderManager {
           model: resolvedModel,
           baseUrl: endpoint,
           apiKey,
+          user: this.userContext(params.agentId),
         }),
         params.projectTrusted,
       )
@@ -1225,14 +1232,6 @@ export class AgentProviderManager {
       }
     }
 
-    const upstreamEndpoint = provider.endpoints[route.upstreamProtocol]
-    if (!upstreamEndpoint) {
-      throw new Error(`${provider.name} has no ${route.upstreamProtocol} endpoint`)
-    }
-    const apiKey = await this.port.readProviderKey(provider.id)
-    if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) {
-      throw new Error(`No API key is stored for ${provider.name}`)
-    }
     if (!this.deps.bridge) {
       throw new ProtocolConversionError('Protocol conversion sidecar is unavailable on this host', {
         stage: 'startup',
@@ -1241,7 +1240,7 @@ export class AgentProviderManager {
 
     const lease = await this.deps.bridge.acquireLease({
       agentId: params.agentId,
-      upstreamUrl: upstreamEndpoint,
+      upstreamUrl: endpoint,
       agentProtocol: route.agentProtocol,
       upstreamProtocol: route.upstreamProtocol,
       authKind: provider.authKind,
@@ -1250,7 +1249,7 @@ export class AgentProviderManager {
     })
 
     const bridgeBaseUrl =
-      route.agentProtocol === 'responses'
+      route.agentProtocol === 'responses' || route.agentProtocol === 'chat'
         ? `${lease.origin}/v1`
         : route.agentProtocol === 'gemini'
           ? `${lease.origin}/v1beta`
@@ -1275,6 +1274,7 @@ export class AgentProviderManager {
           model: resolvedModel,
           baseUrl: bridgeBaseUrl,
           apiKey: lease.token,
+          user: this.userContext(params.agentId),
         }),
         params.projectTrusted,
       )
@@ -1505,6 +1505,16 @@ export class AgentProviderManager {
       }
     } finally {
       firstLaunch?.bridgeLease?.release()
+    }
+  }
+
+  /** Where the agent's own folders are, for a harness that runs on a mirror of one of them. */
+  private userContext(agentId: AgentId): ProviderUserContext {
+    return {
+      home: this.deps.home ?? os.homedir(),
+      env: this.deps.agents.envOf(agentId),
+      platform: this.deps.platform,
+      configDir: this.deps.agents.configDirOf(agentId),
     }
   }
 

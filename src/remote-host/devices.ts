@@ -7,6 +7,7 @@
 import path from 'node:path'
 import { isAccountId } from '@shared/remote/protocol'
 import {
+  DEVICE_ID,
   deviceId,
   isDeviceField,
   isDeviceModel,
@@ -28,6 +29,8 @@ export interface RemovedDevice {
   /** Its X25519 public key, in base64. */
   publicKey: string
   removedAt: number
+  /** Expiring an inbound grant must not revoke the other direction. */
+  expired?: true
 }
 
 /** A device as the file keeps it: with its notifications once it set any. */
@@ -54,6 +57,9 @@ export function publicKeyBytes(text: unknown): Uint8Array | null {
 const isTime = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
 
+const validLink = (kind: string, hostId: unknown): hostId is string =>
+  kind === 'desktop' && typeof hostId === 'string' && DEVICE_ID.test(hostId)
+
 function parseDevice(value: unknown): StoredDevice | null {
   if (typeof value !== 'object' || value === null) return null
   const { id, publicKey, name, kind, platform, model, addedAt, lastConnectedAt, push, account } =
@@ -67,6 +73,8 @@ function parseDevice(value: unknown): StoredDevice | null {
   // Devices kept before accounts were noted have none until their next hello.
   const accountId = account ?? null
   if (accountId !== null && !isAccountId(accountId)) return null
+  const { twoWayHostId, pairingName } = value as Record<string, unknown>
+  if (twoWayHostId !== undefined && !validLink(kind, twoWayHostId)) return null
   // Notifications that do not read are dropped, not the device: it sets them again.
   const notifications = push === undefined ? null : parseDevicePush(push)
   return {
@@ -79,17 +87,19 @@ function parseDevice(value: unknown): StoredDevice | null {
     addedAt,
     lastConnectedAt,
     account: accountId,
+    ...(twoWayHostId ? { twoWayHostId } : {}),
+    ...(isDeviceName(pairingName) ? { pairingName } : {}),
     ...(notifications ? { push: notifications } : {}),
   }
 }
 
 function parseRemoved(value: unknown): RemovedDevice | null {
   if (typeof value !== 'object' || value === null) return null
-  const { id, publicKey, removedAt } = value as Record<string, unknown>
+  const { id, publicKey, removedAt, expired } = value as Record<string, unknown>
   if (typeof id !== 'string' || publicKeyBytes(publicKey) === null || !isTime(removedAt)) {
     return null
   }
-  return { id, publicKey: publicKey as string, removedAt }
+  return { id, publicKey: publicKey as string, removedAt, ...(expired === true ? { expired } : {}) }
 }
 
 function parseDevicesFile(data: Record<string, unknown>): DevicesFile | string {
@@ -126,6 +136,9 @@ export class DeviceStore {
   // Never include an uncommitted grant in an unrelated snapshot. The store has
   // one writer, so later mutations only need to wait for the current approval.
   private pendingAdd: { device: PairedDevice; write: Promise<boolean> } | null = null
+  // A return connection can finish the handshake, but is neither listed nor
+  // persisted nor reusable for another handshake until its own commit arrives.
+  private provisional: string | null = null
   private deferredSave = false
   // Updating a name or last-seen time keeps the generation. A new approval never does.
   private readonly grants = new WeakMap<PairedDevice, symbol>()
@@ -181,7 +194,7 @@ export class DeviceStore {
   }
 
   list(): PairedDevice[] {
-    return [...this.byId.values()]
+    return [...this.byId.values()].filter((device) => device.id !== this.provisional)
   }
 
   get(id: string): PairedDevice | null {
@@ -211,7 +224,8 @@ export class DeviceStore {
 
   /** The paired device with this public key, or null for a key the host does not know. */
   withKey(publicKey: Uint8Array): PairedDevice | null {
-    return this.byKey.get(Buffer.from(publicKey).toString('base64')) ?? null
+    const device = this.byKey.get(Buffer.from(publicKey).toString('base64'))
+    return device && device.id !== this.provisional ? device : null
   }
 
   /** The removed device with this public key, or null for a key not on the removed list. */
@@ -223,7 +237,19 @@ export class DeviceStore {
    * Pairs a device, replacing the entry of the same key and taking the key off the removed list;
    * null when the device is not valid.
    */
-  async add(device: NewDevice, owner?: symbol): Promise<PairedDevice | null> {
+  add(device: NewDevice, owner?: symbol): Promise<PairedDevice | null> {
+    return this.prepare(device, owner, false)
+  }
+
+  stageReturn(device: NewDevice): Promise<PairedDevice | null> {
+    return this.prepare(device, undefined, true)
+  }
+
+  private async prepare(
+    device: NewDevice,
+    owner: symbol | undefined,
+    provisional: boolean,
+  ): Promise<PairedDevice | null> {
     const key = publicKeyBytes(device.publicKey)
     if (!key || !isDeviceName(device.name)) return null
     if (!isDeviceField(device.kind) || !isDeviceField(device.platform)) return null
@@ -238,6 +264,15 @@ export class DeviceStore {
     if (before && !this.isCurrent(before)) return null
     if (this.removedByKey.get(device.publicKey) !== removedBefore) return null
     if (!this.byId.has(id) && this.byId.size >= MAX_DEVICES) return null
+    const current = this.byId.get(id)
+    if (this.provisional === id || (provisional && (this.provisional || !device.twoWayHostId)))
+      return null
+    if (device.twoWayHostId !== undefined && (current || this.linked(device.twoWayHostId))) {
+      return null
+    }
+    const twoWayHostId =
+      device.twoWayHostId === undefined ? current?.twoWayHostId : device.twoWayHostId
+    if (twoWayHostId !== undefined && !validLink(device.kind, twoWayHostId)) return null
     const added: PairedDevice = {
       id,
       publicKey: device.publicKey,
@@ -248,10 +283,66 @@ export class DeviceStore {
       addedAt: this.now(),
       lastConnectedAt: null,
       account,
+      ...(twoWayHostId ? { twoWayHostId } : {}),
     }
+    if (provisional) {
+      this.provisional = id
+      this.put(added, true)
+      return added
+    }
+    return this.persist(added, owner)
+  }
+
+  isProvisional(id: string): boolean {
+    return this.provisional === id
+  }
+
+  async commitReturn(device: PairedDevice): Promise<boolean> {
+    while (this.pendingAdd) await this.pendingAdd.write
+    if (this.provisional !== device.id || !this.isCurrent(device)) return false
+    const current = this.get(device.id)!
+    return (await this.persist(current, undefined, current)) !== null
+  }
+
+  private linked(hostId: string): boolean {
+    return [...this.byId.values()].some((device) => device.twoWayHostId === hostId)
+  }
+
+  async linkHost(device: PairedDevice, hostId: string): Promise<boolean> {
+    while (this.pendingAdd) await this.pendingAdd.write
+    if (
+      this.file.readOnly ||
+      this.isProvisional(device.id) ||
+      !this.isCurrent(device) ||
+      this.linked(hostId)
+    )
+      return false
+    const current = this.get(device.id)!
+    if (current.twoWayHostId || !validLink(current.kind, hostId)) return false
+    const next = { ...current, twoWayHostId: hostId }
+    return (await this.persist(next, undefined, current)) !== null
+  }
+
+  async unlinkHost(device: PairedDevice, hostId: string): Promise<boolean> {
+    while (this.pendingAdd) await this.pendingAdd.write
+    if (this.file.readOnly || this.isProvisional(device.id) || !this.isCurrent(device)) return false
+    const current = this.get(device.id)!
+    if (!current.twoWayHostId || current.twoWayHostId !== hostId) return false
+    const next = { ...current }
+    delete next.twoWayHostId
+    return (await this.persist(next, undefined, current)) !== null
+  }
+
+  private async persist(
+    added: PairedDevice,
+    owner?: symbol,
+    existingGrant?: PairedDevice,
+  ): Promise<PairedDevice | null> {
+    const { id } = added
     // Approval is not visible to handshakes or the owner until the write commits.
     // A removal can still invalidate the candidate synchronously.
-    this.save(added)
+    const push = existingGrant && this.pushById.get(id)
+    this.save(push ? { ...added, push } : added)
     const write = this.file.flushWritten()
     this.pendingAdd = { device: added, write }
     const written = await write
@@ -262,6 +353,22 @@ export class DeviceStore {
       this.save()
       await this.file.flushWritten()
       return null
+    }
+    if (existingGrant) {
+      // Keep renames and hello updates made while the link was being written.
+      if (!this.isCurrent(existingGrant)) return null
+      const updated = { ...this.get(id)! }
+      if (added.twoWayHostId) updated.twoWayHostId = added.twoWayHostId
+      else delete updated.twoWayHostId
+      this.put(updated)
+      if (this.provisional === id) {
+        this.provisional = null
+        const removed = this.removedByKey.get(updated.publicKey)
+        if (removed) this.removalWrites.delete(removed)
+        this.removedByKey.delete(updated.publicKey)
+      }
+      if (this.deferredSave) this.save()
+      return updated
     }
     const group = this.pairings.get(id)
     if (!owner) this.pairings.delete(id)
@@ -298,7 +405,7 @@ export class DeviceStore {
   }
 
   /** Forgets a device and puts its key on the removed list, dropping the oldest past the cap. */
-  async remove(id: string): Promise<boolean> {
+  async remove(id: string, expired = false): Promise<boolean> {
     const device = this.pendingAdd?.device.id === id ? this.pendingAdd.device : this.byId.get(id)
     if (!device) return false
     if (this.pendingAdd?.device === device) this.pendingAdd = null
@@ -306,8 +413,18 @@ export class DeviceStore {
     this.byId.delete(id)
     this.byKey.delete(device.publicKey)
     this.pushById.delete(id)
+    if (this.provisional === id) {
+      this.provisional = null
+      this.save()
+      return this.flushWritten()
+    }
     const { publicKey } = device
-    const entry = { id, publicKey, removedAt: this.now() }
+    const entry: RemovedDevice = {
+      id,
+      publicKey,
+      removedAt: this.now(),
+      ...(expired ? { expired: true } : {}),
+    }
     const previous = this.removedByKey.get(publicKey)
     if (previous) this.removalWrites.delete(previous)
     this.removedByKey.set(publicKey, entry)
@@ -335,10 +452,20 @@ export class DeviceStore {
   }
 
   /** The device under its new name, or null when there is no such device or the name is not one. */
-  async rename(id: string, name: string): Promise<PairedDevice | null> {
+  async rename(
+    id: string,
+    name: string,
+    by: 'owner' | 'device' = 'owner',
+  ): Promise<PairedDevice | null> {
     const device = this.byId.get(id)
     if (!device || !isDeviceName(name)) return null
-    const renamed = { ...device, name }
+    const renamed = {
+      ...device,
+      name,
+      ...(device.kind === 'desktop'
+        ? { pairingName: by === 'owner' ? name : (device.pairingName ?? device.name) }
+        : {}),
+    }
     this.put(renamed)
     this.save()
     await this.flush()
@@ -393,7 +520,7 @@ export class DeviceStore {
     await this.flushWritten()
   }
 
-  private async flushWritten(): Promise<boolean> {
+  async flushWritten(): Promise<boolean> {
     while (this.pendingAdd) await this.pendingAdd.write
     return this.file.flushWritten()
   }
@@ -408,7 +535,7 @@ export class DeviceStore {
     this.byKey.set(device.publicKey, device)
   }
 
-  private save(adding?: PairedDevice): void {
+  private save(adding?: StoredDevice): void {
     if (this.pendingAdd) {
       this.deferredSave = true
       return
