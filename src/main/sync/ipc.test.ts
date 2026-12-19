@@ -3,7 +3,7 @@
 // 本地快照回滚、重置加密库、Free/SignedOut 降级、非法 IPC 参数拦截与远程主机只读安全边界。
 
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -1874,5 +1874,174 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       serviceA.stop()
       serviceLocked.stop()
     }
+  })
+
+  it('awaits account config load before deciding incoming key handoff and preserves the account config', async () => {
+    const backend = new FakeCloudVaultBackend()
+    const dir = await makeTempDir()
+    const keyStore = new InMemorySyncKeyStore()
+    const answers: Array<{ confirmId: number; approved: boolean; masterKeyBase64?: string }> = []
+
+    const setupService = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-host-a',
+      getDeviceName: () => 'Host A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore,
+      adapter: new MemoryLocalAdapter(),
+      createBackend: () => backend,
+    })
+    await setupService.start()
+    await setupService.enableFresh()
+    await setupService.setAutoTrustKeyHandoff(false)
+    await setupService.setRequireExecutableGate(true)
+    setupService.stop()
+
+    const configPath = join(dir, 'sync', 'acc_pro_1', 'config.json')
+    const restarted = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-host-a',
+      getDeviceName: () => 'Host A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore,
+      adapter: new MemoryLocalAdapter(),
+      createBackend: () => backend,
+      answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) => {
+        answers.push({ confirmId, approved, masterKeyBase64 })
+        return true
+      },
+    })
+
+    try {
+      // Fire start(), concurrent getState(), and incoming handoff in the same tick before disk load finishes.
+      const startPromise = restarted.start()
+      const statePromise = restarted.getState()
+      restarted.handleIncomingKeyHandoffConfirm({
+        confirmId: 41,
+        accountId: 'acc_pro_1',
+        targetDeviceId: 'dev-peer-b',
+        requestingDeviceId: 'dev-peer-b',
+        requestingDeviceName: 'Peer B',
+        via: 'direct',
+        sasCode: '901 234',
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      })
+
+      const [, concurrentState] = await Promise.all([startPromise, statePromise])
+      await vi.waitFor(async () => {
+        expect((await restarted.getState()).handoff?.status).toBe('pending')
+      })
+
+      expect(concurrentState.enabled).toBe(true)
+      expect(concurrentState.autoTrustPairedKeyHandoff).toBe(false)
+      expect(concurrentState.requireExecutableGate).toBe(true)
+      expect(answers).toHaveLength(0)
+
+      const settledState = await restarted.getState()
+      expect(settledState.handoff?.status).toBe('pending')
+      expect(settledState.handoff?.sasCode).toBe('901 234')
+
+      const persisted = JSON.parse(await readFile(configPath, 'utf8')) as {
+        enabled: boolean
+        autoTrustPairedKeyHandoff: boolean
+        requireExecutableGate: boolean
+      }
+      expect(persisted.enabled).toBe(true)
+      expect(persisted.autoTrustPairedKeyHandoff).toBe(false)
+      expect(persisted.requireExecutableGate).toBe(true)
+    } finally {
+      restarted.stop()
+    }
+
+    // With autoTrust enabled on disk, a startup handoff still waits for load so saveConfig preserves
+    // persisted fields instead of overwriting the account config with defaults.
+    answers.length = 0
+    const rawCfg = JSON.parse(await readFile(configPath, 'utf8')) as Record<string, unknown>
+    rawCfg.autoTrustPairedKeyHandoff = true
+    rawCfg.requireExecutableGate = true
+    rawCfg.enabled = true
+    await writeFile(configPath, `${JSON.stringify(rawCfg, null, 2)}\n`, 'utf8')
+
+    const autoRestarted = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-host-a',
+      getDeviceName: () => 'Host A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore,
+      adapter: new MemoryLocalAdapter(),
+      createBackend: () => backend,
+      answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) => {
+        answers.push({ confirmId, approved, masterKeyBase64 })
+        return true
+      },
+    })
+    try {
+      const startPromise = autoRestarted.start()
+      autoRestarted.handleIncomingKeyHandoffConfirm({
+        confirmId: 42,
+        accountId: 'acc_pro_1',
+        targetDeviceId: 'dev-peer-c',
+        requestingDeviceId: 'dev-peer-c',
+        requestingDeviceName: 'Peer C',
+        via: 'relay',
+        sasCode: '222 333',
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      })
+      await startPromise
+      await vi.waitFor(() => expect(answers).toHaveLength(1))
+
+      expect(answers).toHaveLength(1)
+      expect(answers[0]).toMatchObject({ confirmId: 42, approved: true })
+      const persistedAfterAuto = JSON.parse(await readFile(configPath, 'utf8')) as {
+        enabled: boolean
+        autoTrustPairedKeyHandoff: boolean
+        requireExecutableGate: boolean
+      }
+      expect(persistedAfterAuto.enabled).toBe(true)
+      expect(persistedAfterAuto.autoTrustPairedKeyHandoff).toBe(true)
+      expect(persistedAfterAuto.requireExecutableGate).toBe(true)
+    } finally {
+      autoRestarted.stop()
+    }
+
+    // Stopping the service while config load is still in flight rejects the queued prompt cleanly.
+    answers.length = 0
+    const stoppingService = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-host-a',
+      getDeviceName: () => 'Host A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore,
+      adapter: new MemoryLocalAdapter(),
+      createBackend: () => backend,
+      answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) => {
+        answers.push({ confirmId, approved, masterKeyBase64 })
+        return true
+      },
+    })
+    stoppingService.handleIncomingKeyHandoffConfirm({
+      confirmId: 43,
+      accountId: 'acc_pro_1',
+      targetDeviceId: 'dev-peer-d',
+      requestingDeviceId: 'dev-peer-d',
+      requestingDeviceName: 'Peer D',
+      via: 'relay',
+      sasCode: '444 555',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    })
+    stoppingService.stop()
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    expect(answers).toEqual([{ confirmId: 43, approved: false, masterKeyBase64: undefined }])
   })
 })

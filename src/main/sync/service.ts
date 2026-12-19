@@ -700,24 +700,45 @@ export class ConfigSyncService {
 
   /** 源主机收到新设备的 Noise 密钥转交请求：高信任模式下自动放行并记录，关闭时退回 6 位 SAS 人工确认。 */
   handleIncomingKeyHandoffConfirm(prompt: RemoteSyncHandoffConfirmPrompt): void {
-    if (this.stopped) {
+    if (this.stopped || this.storageAccountId() !== prompt.accountId) {
       this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
       return
     }
     const acct = this.loadedAccount()
-    if (!acct || acct.accountId !== prompt.accountId) {
+    if (acct) {
+      this.processIncomingKeyHandoffConfirm(prompt, acct)
+      return
+    }
+    void this.current().then(
+      (loaded) => this.processIncomingKeyHandoffConfirm(prompt, loaded),
+      () => this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false),
+    )
+  }
+
+  private processIncomingKeyHandoffConfirm(
+    prompt: RemoteSyncHandoffConfirmPrompt,
+    acct: AccountSync,
+  ): void {
+    if (this.stopped || acct.accountId !== prompt.accountId || this.loadedAccount() !== acct) {
       this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
       return
     }
     if (acct.config.autoTrustPairedKeyHandoff) {
+      let answered = false
       void this.keyStore
         .loadKey(acct.accountId)
         .then(async (loaded) => {
-          if (this.stopped || !loaded || this.storageAccountId() !== acct.accountId) {
+          if (
+            this.stopped ||
+            !loaded ||
+            !acct.config.autoTrustPairedKeyHandoff ||
+            this.loadedAccount() !== acct
+          ) {
             this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
             return
           }
           const now = this.now()
+          answered = true
           this.deps.answerRemoteKeyHandoffConfirm?.(
             prompt.confirmId,
             true,
@@ -740,7 +761,7 @@ export class ConfigSyncService {
           await this.emitChanged(acct)
         })
         .catch(() => {
-          this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
+          if (!answered) this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
         })
       return
     }

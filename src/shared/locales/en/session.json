@@ -3276,7 +3276,7 @@
       "title": "{{agent}} requests SSH access",
       "subtitle_one": "{{count}} server on {{host}}",
       "subtitle_other": "{{count}} servers on {{host}}",
-      "prodNotice": "Includes production servers. Every production command will still ask for approval, even in Full Access mode.",
+      "prodNotice": "Includes production servers. Every production command requires approval, even in Full access.",
       "durationLabel": "Lease duration",
       "deny": "Deny",
       "allowReadOnly": "Allow read-only",

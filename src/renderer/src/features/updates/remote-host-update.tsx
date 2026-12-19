@@ -8,6 +8,8 @@ import { FLEET_UPDATE_ROW } from '@shared/fleet-harness-updates'
 import {
   canAnswerUpdateConfirmation,
   DAEMON_UPDATE_COMMAND,
+  containerManualUpdateCommand,
+  isManualDaemonSkipReason,
   needsRemoteUpdateCheck,
   type FleetNodeSnapshot,
 } from '@shared/fleet-updates'
@@ -85,16 +87,21 @@ export function PairedHostYuyuRow({
   const isDownloading = phase === 'downloading'
   const isWaitingIdle = phase === 'waiting_idle'
   const isRestarting = phase === 'restarting'
-  const isOldDaemon = skipReason === 'old_daemon'
+  const isManualDaemon = isManualDaemonSkipReason(skipReason)
   const isForeground = phase === 'failed' && node?.error === 'update_foreground'
   const inlineCommand =
-    isOldDaemon || isForeground ? (node?.manualCommand ?? DAEMON_UPDATE_COMMAND) : null
+    isManualDaemon || isForeground
+      ? (node?.manualCommand ??
+        (skipReason === 'container'
+          ? containerManualUpdateCommand(targetVersion)
+          : DAEMON_UPDATE_COMMAND))
+      : null
   const canCheckRemote =
     online &&
     !isDownloading &&
     !isRestarting &&
     !isWaitingIdle &&
-    !isOldDaemon &&
+    !isManualDaemon &&
     skipReason !== 'development' &&
     skipReason !== 'package_manager'
 
@@ -163,7 +170,15 @@ export function PairedHostYuyuRow({
     description = node?.updatedFrom
       ? t('fleet.nodeUpdatedFrom', { from: node.updatedFrom, to: currentVersion })
       : t('fleet.nodeUpdated', { version: currentVersion })
-  } else if (isOldDaemon) {
+  } else if (skipReason === 'container') {
+    description = targetVersion
+      ? `${currentVersion} → ${targetVersion} · ${t('fleet.nodeContainer')}`
+      : `${currentVersion} · ${t('fleet.nodeContainer')}`
+  } else if (skipReason === 'foreground') {
+    description = targetVersion
+      ? `${currentVersion} → ${targetVersion} · ${t('fleet.nodeForeground')}`
+      : `${currentVersion} · ${t('fleet.nodeForeground')}`
+  } else if (skipReason === 'old_daemon') {
     description = targetVersion
       ? `${currentVersion} → ${targetVersion} · ${t('fleet.nodeOldDaemon')}`
       : `${currentVersion} · ${t('fleet.nodeOldDaemon')}`
@@ -193,7 +208,7 @@ export function PairedHostYuyuRow({
       : phase === 'awaiting_confirmation' ||
           phase === 'awaiting_host' ||
           (isRestarting && node?.restartTimedOut) ||
-          isOldDaemon ||
+          isManualDaemon ||
           skipReason === 'link_only'
         ? 'warn'
         : phase === 'ready'
@@ -343,7 +358,7 @@ export function PairedHostYuyuRow({
                     {t('harness.retry')}
                   </SetButton>
                 ))}
-              {online && isOldDaemon && inlineCommand && (
+              {online && isManualDaemon && inlineCommand && (
                 <SetButton
                   variant="secondary"
                   size="sm"

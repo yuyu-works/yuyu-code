@@ -14,6 +14,15 @@ struct YuyuMonsterEye {
   let x: CGFloat
   let y: CGFloat
   let radius: CGFloat
+  var smile: YuyuMonsterSmile?
+}
+
+/// One-eyed figures squint when done, since a lone thin lid reads as a missing eye.
+struct YuyuMonsterSmile {
+  let cheekX: CGFloat
+  let cheekY: CGFloat
+  let cheekRadius: CGFloat
+  let pupilY: CGFloat
 }
 
 extension BotAvatarPreset {
@@ -43,7 +52,7 @@ struct YuyuMonsterView: View {
   private static let ink = Color(hex: 0x18161D)
   private static let ivory = Color(hex: 0xFFFCF4)
   private var scale: CGFloat { size / 512 }
-  private var happy: Bool { done || (unread && (status == .idle || status == nil)) }
+  private var happy: Bool { (status == .idle || status == nil) && (done || unread) }
 
   private var motion: Motion? {
     guard size >= 20, !quiet, !reduceMotion else { return nil }
@@ -62,7 +71,9 @@ struct YuyuMonsterView: View {
       if let mouth = figure.mouth { path(mouth).fill(Self.ink) }
       if let tooth = figure.tooth { path(tooth).fill(Self.ivory) }
       ForEach(figure.eyes, id: \.x) { eye in
-        if status == .paused || happy {
+        if happy, let smile = eye.smile {
+          smileEye(eye, smile)
+        } else if status == .paused || happy {
           lid(eye)
         } else {
           openEye(eye)
@@ -78,10 +89,7 @@ struct YuyuMonsterView: View {
   var body: some View {
     drawing
       .onChange(of: status) { (old: BotStatus?, new: BotStatus?) in
-        done = (old == .running || old == .needsYou) && new == .idle
-      }
-      .onChange(of: unread) { (_, new: Bool) in
-        if new && (status == .idle || status == nil) { done = true }
+        done = old == .running && new == .idle
       }
       .task(id: done) { await endFlourish() }
       .task(id: motion) { await resetMotion() }
@@ -89,7 +97,7 @@ struct YuyuMonsterView: View {
 
   private func endFlourish() async {
     guard done else { return }
-    try? await Task.sleep(for: .milliseconds(950))
+    try? await Task.sleep(for: .milliseconds(1800))
     if !Task.isCancelled { done = false }
   }
 
@@ -117,6 +125,22 @@ struct YuyuMonsterView: View {
     .scaleEffect(
       x: alert ? 1.06 : 1, y: alert ? 1.12 : (blinking ? 0.06 : 1),
       anchor: UnitPoint(x: eye.x / 512, y: eye.y / 512))
+  }
+
+  /// Cutting the eye, rather than painting the cheek over it, leaves no pale fringe.
+  private func smileEye(_ eye: YuyuMonsterEye, _ smile: YuyuMonsterSmile) -> some View {
+    let white = path(eye.white)
+    let r = smile.cheekRadius
+    var outside = Path(CGRect(x: 0, y: 0, width: 512, height: 512))
+    outside.addEllipse(in: CGRect(x: smile.cheekX - r, y: smile.cheekY - r, width: 2 * r, height: 2 * r))
+    return ZStack {
+      white.fill(Self.ivory)
+      path(eye.pupil).fill(Self.ink)
+        .offset(y: smile.pupilY * scale)
+        .clipShape(white)
+    }
+    .frame(width: size, height: size)
+    .clipShape(outside.applying(CGAffineTransform(scaleX: scale, y: scale)), style: FillStyle(eoFill: true))
   }
 
   private func lid(_ eye: YuyuMonsterEye) -> some View {

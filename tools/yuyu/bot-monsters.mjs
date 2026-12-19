@@ -1,4 +1,5 @@
 // Run with Node from the repository root. The renderer reads the paths directly.
+import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 
 const read = (file) => readFileSync(file, 'utf8')
@@ -40,13 +41,43 @@ function swiftPath(d, indent = '        ') {
   return `path(\n${indent}  ${segments.join(`,\n${indent}  `)}\n${indent})`
 }
 
+// One-eyed monsters squint when done, since a lone thin lid reads as a missing
+// eye: a cheek circle rising from below cuts the white and pupil.
+function smileArgs(smile, id, index, assign) {
+  if (smile === undefined) return null
+  const keys = ['cheekX', 'cheekY', 'cheekRadius', 'pupilY']
+  if (
+    smile === null ||
+    typeof smile !== 'object' ||
+    Array.isArray(smile) ||
+    Object.keys(smile).length !== keys.length ||
+    keys.some((key) => !Number.isFinite(smile[key])) ||
+    smile.cheekRadius <= 0
+  ) {
+    throw new Error(`Invalid smile at ${id}.eyes[${index}]: ${JSON.stringify(smile)}`)
+  }
+  return keys.map((key) => assign(key, smile[key])).join(', ')
+}
+
+if (check) {
+  for (const smile of [null, false, 0, '']) {
+    assert.throws(
+      () => smileArgs(smile, 'penguin', 1, String),
+      /Invalid smile at penguin\.eyes\[1\]/,
+    )
+  }
+}
+
 function swiftFigure(id) {
   const { body, mouth, tooth, eyes } = shapes[id]
-  const eye = ({ white, pupil, x, y, radius }) => `      YuyuMonsterEye(
+  const eye = ({ white, pupil, x, y, radius, smile }, index) => {
+    const cheek = smileArgs(smile, id, index, (key, n) => `${key}: ${n}`)
+    return `      YuyuMonsterEye(
         white: ${swiftPath(white)},
         pupil: ${swiftPath(pupil)},
-        x: ${x}, y: ${y}, radius: ${radius}
-      ),`
+        x: ${x}, y: ${y}, radius: ${radius}${cheek ? `,\n        smile: YuyuMonsterSmile(${cheek})` : ''}
+      )${eyes.length > 1 ? ',' : ''}`
+  }
   const path = (d) => swiftPath(d, '    ')
   return `  private static let ${id} = YuyuMonster(
     body: ${path(body)},
@@ -95,11 +126,14 @@ function kotlinFigure(id) {
   const { body, mouth, tooth, eyes } = shapes[id]
   const { en, zh } = names[id]
   const path = (d) => (d ? `path("${d}")` : 'null')
-  const eye = ({ white, pupil, x, y, radius }) => `            YuyuMonsterEye(
+  const eye = ({ white, pupil, x, y, radius, smile }, index) => {
+    const cheek = smileArgs(smile, id, index, (key, n) => `${key} = ${n}f`)
+    return `            YuyuMonsterEye(
                 white = ${path(white)},
                 pupil = ${path(pupil)},
-                x = ${x}f, y = ${y}f, radius = ${radius}f,
+                x = ${x}f, y = ${y}f, radius = ${radius}f,${cheek ? `\n                smile = YuyuMonsterSmile(${cheek}),` : ''}
             ),`
+  }
   return `    "${id}" to YuyuMonster(
         body = ${path(body)},
         mouth = ${path(mouth)},

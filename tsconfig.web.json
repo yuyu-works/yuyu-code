@@ -20,7 +20,12 @@
       "@shared/*": ["./src/shared/*"]
     }
   },
-  "include": ["src/renderer/src/**/*", "src/preload/*.d.ts", "src/shared/**/*"],
+  "include": [
+    "src/renderer/src/**/*",
+    "src/preload/*.d.ts",
+    "src/shared/**/*",
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/Resources/BotPromptTags.json"
+  ],
   // Node.js only: the socket a host listens on outside Electron, and the processes' log files. The
   // shared package's own globals are for its own check alone; the DOM's types replace them here.
   "exclude": [
