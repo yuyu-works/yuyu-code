@@ -389,7 +389,7 @@ extension OpenRequest {
       let subject = mono(PermissionSubject.of(tool, folder: folder))
       // Without a path or a command, the step's own title says it all.
       if tool.toolKind != .execute ? tool.locations.isEmpty : tool.rawInput == nil {
-        return Text(verbatim: tool.title)
+        return Text(verbatim: tool.displayTitle)
       }
       switch tool.toolKind {
       case .execute: return Text("Run \(subject)")
@@ -494,7 +494,7 @@ extension OpenRequest {
     case .fileAccess(let e):
       return Text("Access \(bold(e.shortSummary)) on \(computer)")
     case .questions(let tool):
-      return Text(verbatim: tool.permission?.questions?.first?.question ?? tool.question ?? tool.title)
+      return Text(verbatim: tool.permission?.questions?.first?.question ?? tool.question ?? tool.displayTitle)
     case .plan(let tool):
       let steps = PlanSteps.of(tool.permission?.plan?.markdown ?? "").count
       return steps > 0 ? Text("\(Text("Plan ready")) · \(Text("\(steps) steps"))") : Text("Plan ready")
@@ -502,7 +502,7 @@ extension OpenRequest {
       switch tool.permission?.elicitation {
       case .form(let server, _, _), .url(let server, _, _):
         return Text("\(Text(verbatim: server).fontWeight(.semibold).foregroundStyle(Palette.ink)) asks for input")
-      default: return Text(verbatim: tool.title)
+      default: return Text(verbatim: tool.displayTitle)
       }
     case .publish(let e):
       switch e.action {

@@ -1,5 +1,8 @@
 // One-page Bot settings with a sticky left table of contents (A3 layout, #4661, #3724).
 
+import { KETTU_SERVER } from '@shared/mcp-call'
+import { builtinToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import { CLOUD_SYNC } from '@shared/yuyu/features'
 import {
   useCallback,
@@ -1342,7 +1345,11 @@ function AccessSection({
               <PlainRow
                 key={`${grant.server}:${grant.tool}:${index}`}
                 lead={<Icon icon={Wrench01Icon} size={16} />}
-                name={`${grant.server} · ${grant.tool}`}
+                name={
+                  grant.server === KETTU_SERVER
+                    ? builtinToolTitle(grant.tool, currentLocale())
+                    : `${grant.server} · ${grant.tool}`
+                }
                 line={t('manage.mcpToolGrantedHint')}
               >
                 <SetButton

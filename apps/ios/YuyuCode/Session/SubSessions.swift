@@ -143,7 +143,7 @@ extension PendingAsk {
     case .tool(let tool):
       if let question = tool.permission?.questions?.first?.question { return Text(question) }
       if tool.permission?.plan != nil { return Text("Plan ready") }
-      return Text(tool.question ?? tool.title)
+      return Text(tool.question ?? tool.displayTitle)
     case .device(let access):
       return Text("\(host.agentName(summary.agentId)) wants to use \(Text(access.deviceName).fontWeight(.semibold))")
     case .settings(let change):
@@ -173,7 +173,7 @@ extension PendingAsk {
       let root = projectPath.hasSuffix("/") ? projectPath : projectPath + "/"
       return path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path
     }
-    return tool.rawInput ?? tool.title
+    return tool.rawInput ?? tool.displayTitle
   }
 }
 

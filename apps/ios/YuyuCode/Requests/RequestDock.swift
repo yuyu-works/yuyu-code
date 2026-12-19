@@ -314,14 +314,14 @@ enum PermissionSubject {
   static func of(_ tool: ToolEntry, folder: String?) -> String {
     switch tool.toolKind {
     case .read, .edit, .delete, .move:
-      guard let path = tool.locations.first?.path else { return tool.title }
+      guard let path = tool.locations.first?.path else { return tool.displayTitle }
       // macOS reports /tmp as /private/tmp on one side or the other.
       let unprivate = { (p: String) in p.hasPrefix("/private/") ? String(p.dropFirst(8)) : p }
       let root = unprivate(folder ?? "")
       let file = unprivate(path)
       return !root.isEmpty && file.hasPrefix(root + "/") ? String(file.dropFirst(root.count + 1)) : path
     default:
-      return tool.rawInput ?? tool.title
+      return tool.rawInput ?? tool.displayTitle
     }
   }
 }
