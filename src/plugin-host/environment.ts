@@ -17,7 +17,10 @@ import {
   PLUGIN_PENDING_LIMIT,
   PLUGIN_STACK_LIMIT_BYTES,
   PLUGIN_SYNC_MESSAGE_LIMIT_CHARS,
+  PluginCallError,
+  pluginCallErrorCode,
   PluginRequestError,
+  type PluginCallFailure,
   type PluginCrashReason,
   type PluginDeadline,
   type PluginHookReply,
@@ -112,12 +115,18 @@ const BOOTSTRAP = `(function (native) {
       return new Promise((resolve, reject) => {
         const id = nextId++
         pending.set(id, [resolve, reject])
+        let refused
         try {
-          native.call(id, String(name), json(args))
+          refused = native.call(id, String(name), json(args))
         } catch (error) {
           pending.delete(id)
+          if (!outOfMemory(error) && error instanceof Error) error.code = 'invalid_params'
           reject(error)
+          return
         }
+        if (refused === undefined) return
+        pending.delete(id)
+        reject(failed(refused))
       })
     },
     on(name, listener) {
@@ -140,6 +149,12 @@ const BOOTSTRAP = `(function (native) {
   globalThis.clearTimeout = (id) => {
     if (timers.delete(id)) native.clearTimer(id)
   }
+  const failed = (text) => {
+    const { code, message } = JSON.parse(text)
+    const error = new Error(message)
+    error.code = code
+    return error
+  }
   const fail = (callId, error) => native.settle(callId, 0, describe(error))
   return (kind, a, b, c) => {
     if (kind === 'result') {
@@ -147,7 +162,7 @@ const BOOTSTRAP = `(function (native) {
       if (!entry) return
       pending.delete(a)
       if (b) entry[0](JSON.parse(c))
-      else entry[1](new Error(c))
+      else entry[1](failed(c))
     } else if (kind === 'timer') {
       const run = timers.get(a)
       if (!run) return
@@ -248,6 +263,13 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** A failed host call as the script's side of the engine reads it. */
+function refusal(error: unknown): string {
+  const coded = error instanceof PluginCallError || error instanceof PluginRequestError
+  const code = pluginCallErrorCode(coded ? error.code : null)
+  return JSON.stringify({ code, message: errorText(error) } satisfies PluginCallFailure)
+}
+
 export class PluginEnvironment {
   private readonly limits: EnvironmentLimits
   private readonly calls = new Map<number, PendingCall>()
@@ -284,12 +306,12 @@ export class PluginEnvironment {
     const native = vm.newObject()
     const expose = (
       name: string,
-      run: (env: PluginEnvironment, ...args: QuickJSHandle[]) => void,
+      run: (env: PluginEnvironment, ...args: QuickJSHandle[]) => string | void,
     ) =>
       vm
         .newFunction(name, (...args) => {
-          if (self.current) run(self.current, ...args)
-          return vm.undefined
+          const text = self.current ? run(self.current, ...args) : undefined
+          return typeof text === 'string' ? vm.newString(text) : vm.undefined
         })
         .consume((handle) => vm.setProp(native, name, handle))
     expose('call', (env, id, name, json) =>
@@ -505,11 +527,18 @@ export class PluginEnvironment {
   // The host functions. Each is called from inside the script, so it never enters the script
   // itself, and throws only what the script may see.
 
-  private hostCall(id: number, name: string, json: string): void {
-    if (this.hostCalls >= this.limits.pending) throw new Error('Too many calls wait for an answer')
-    if (json.length > this.limits.messageChars) throw new Error('The arguments are too large')
+  /** Starts a host function for the script; one that cannot start is refused at once. */
+  private hostCall(id: number, name: string, json: string): string | void {
+    if (this.hostCalls >= this.limits.pending) {
+      return refusal(new PluginCallError('busy', 'Too many calls wait for an answer'))
+    }
+    if (json.length > this.limits.messageChars) {
+      return refusal(new PluginCallError('too_large', 'The arguments are too large'))
+    }
     const args: unknown = JSON.parse(json)
-    if (!Array.isArray(args)) throw new Error('The arguments must be a list')
+    if (!Array.isArray(args)) {
+      return refusal(new PluginCallError('invalid_params', 'The arguments must be a list'))
+    }
     this.hostCalls++
     const answer = (ok: boolean, text: string): void => {
       this.hostCalls--
@@ -522,7 +551,7 @@ export class PluginEnvironment {
       .then((value) => this.encode(value ?? null))
       .then(
         (text) => answer(true, text),
-        (error: unknown) => answer(false, errorText(error)),
+        (error: unknown) => answer(false, refusal(error)),
       )
   }
 

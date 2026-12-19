@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto'
 import type { PlanLimit } from '@shared/agent-host'
 import { isAgentId, sortAgentIds, type AgentId } from '@shared/agents'
+import { PluginCallError } from '@shared/plugin-host'
 import type { CachedAgentUsageSnapshot } from '../agents'
 import type { PluginApiCall } from './call'
 
@@ -229,17 +230,17 @@ function sanitizeAccountSnapshot(
 function parseListOptions(input: unknown): { agentId?: AgentId } {
   if (input === undefined) return {}
   if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-    throw new Error('The options must be an object')
+    throw new PluginCallError('invalid_params', 'The options must be an object')
   }
   const obj = input as Record<string, unknown>
   for (const key of Object.keys(obj)) {
     if (key !== 'agentId') {
-      throw new Error(`The options have no option ${key.slice(0, 100)}`)
+      throw new PluginCallError('invalid_params', `The options have no option ${key.slice(0, 100)}`)
     }
   }
   if (obj.agentId === undefined) return {}
   if (!isAgentId(obj.agentId)) {
-    throw new Error('agentId must be a valid agent id')
+    throw new PluginCallError('invalid_params', 'agentId must be a valid agent id')
   }
   return { agentId: obj.agentId }
 }
@@ -252,7 +253,7 @@ export function usageCalls(deps?: PluginUsageDeps): Record<string, PluginApiCall
       run: (_, [input]): PluginUsageLimitsListResult => {
         const { agentId } = parseListOptions(input)
         if (!deps) {
-          throw new Error('usage.limits.list is unavailable in this host')
+          throw new PluginCallError('unavailable', 'usage.limits.list is unavailable in this host')
         }
         const hostId = stableHostId(deps.hostId())
         const raw = deps.cachedLimits(agentId)

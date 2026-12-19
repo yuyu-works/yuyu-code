@@ -23,7 +23,13 @@ import { frontmatter } from '../marketplace/frontmatter'
 import { SKILL_FILE, SKILL_MD_BYTES, skillFields } from '../marketplace/skill-catalog'
 import { parseWorkflow, problemText } from '../workflow/format'
 import { ICON_FILES, iconDataUrl, iconType } from './icon'
-import { mergePluginLocales, parseManifest, refusal, type PluginManifest } from './manifest'
+import {
+  mergePluginLocales,
+  parseManifest,
+  refusal,
+  type PluginAppVersion,
+  type PluginManifest,
+} from './manifest'
 import { parseServers, type PortableServer } from './mcp'
 
 /** A file of a package, by its path inside it with `/` between its parts. */
@@ -251,7 +257,10 @@ function readIcon(files: readonly PackageFile[]): string | null {
  * Reads a package from its files. Throws with the reason when it has no manifest Kettu installs,
  * or a file's path could leave the package.
  */
-export function readPackage(files: readonly PackageFile[], appVersion: string): PluginPackage {
+export function readPackage(
+  files: readonly PackageFile[],
+  appVersion: PluginAppVersion,
+): PluginPackage {
   const seen = new Set<string>()
   for (const file of files) {
     if (!safePackagePath(file.path)) {

@@ -5,6 +5,7 @@
 import type { AgentId } from './agents'
 import type { ArtifactTypeName } from './artifact-types'
 import type { McpSpec } from './marketplace'
+import { PluginCallError } from './plugin-host'
 import type { PluginLinkDecl, PluginMentionDecl } from './plugin-refs'
 import type { PluginChannelDecl, PluginNoticeKind } from './plugin-channels'
 import { customUrlOrigin, type PluginBotChannelDecl } from './plugin-bot-channels'
@@ -20,6 +21,8 @@ export {
 } from './plugin-host'
 
 export const PLUGIN_NAMESPACE = 'sh.kettu'
+/** The entry beside it for what only Yuyu Code has. */
+export const YUYU_PLUGIN_NAMESPACE = 'com.anzhiyu.yuyucode'
 /** The only version of the `sh.kettu` entry this app reads. */
 export const PLUGIN_FORMAT = 1
 /** The plugin API versions a script may ask for. */
@@ -152,6 +155,29 @@ const NETWORK_DOMAIN = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-
 export function isPluginPermission(text: string): boolean {
   if ((PLUGIN_PERMISSIONS as readonly string[]).includes(text)) return true
   return text.startsWith(NETWORK_PREFIX) && NETWORK_DOMAIN.test(text.slice(NETWORK_PREFIX.length))
+}
+
+/**
+ * What a permission also grants. When one is split, the old name keeps all it stood for, since that
+ * is what the user agreed to: list the new names here under it.
+ */
+const PERMISSION_INCLUDES: Readonly<Record<string, readonly string[]>> = {}
+
+/** Whether a plugin that declares `granted` may do what `permission` stands for. */
+export function hasPermission(
+  granted: readonly string[],
+  permission: string,
+  includes = PERMISSION_INCLUDES,
+): boolean {
+  return (
+    granted.includes(permission) ||
+    granted.some((name) => Object.hasOwn(includes, name) && includes[name]!.includes(permission))
+  )
+}
+
+/** The app's own version; null for a build without one, which `package.json` gives as 0.0.0. */
+export function appRelease(version: string): string | null {
+  return version === '' || version === '0.0.0' || version.startsWith('0.0.0-') ? null : version
 }
 
 /** The domain a `network:<domain>` permission names, `*.` included; null for any other. */
@@ -574,6 +600,20 @@ export interface PluginContents {
   warnings: string[]
 }
 
+/**
+ * Why a package is refused, in the data of the error that says so. All but `app_too_new` and
+ * `invalid_manifest` may pass with a newer app.
+ */
+export type PluginRefusalCode =
+  | 'app_too_old'
+  | 'app_too_new'
+  | 'api_unsupported'
+  | 'format_unsupported'
+  | 'schema_unsupported'
+  | 'permission_unsupported'
+  | 'value_unsupported'
+  | 'invalid_manifest'
+
 /** An inspected package waiting for the user's answer; nothing of it is installed or has run. */
 export interface PluginPlan {
   /** Names the held package for plugins.install or plugins.discard. */
@@ -663,8 +703,8 @@ export interface InstalledYuyuPlugin {
   channelKinds?: Record<string, PluginNoticeKind[]>
   /**
    * What its script is doing: `active` while loaded, `idle` until something wakes it, `disabled`
-   * after crashing too often; null without a script or while the plugin is off. Absent from older
-   * hosts.
+   * after crashing too often; null without a script, while the plugin is off, and when the host does
+   * not have the API version the script needs. Absent from older hosts.
    */
   scriptState?: 'idle' | 'active' | 'disabled' | null
   /** The line of plain text its script last set about itself; absent from older hosts. */
@@ -677,8 +717,8 @@ export interface InstalledYuyuPlugin {
 
 /**
  * How an installed plugin stands, as Kettu judges it: `needsSetup` while a required setting is
- * empty, `error` once its script was stopped for crashing too often. A script's own status line
- * never changes it.
+ * empty, `error` once its script was stopped for crashing too often or cannot run on this version of
+ * the app. A script's own status line never changes it.
  */
 export type PluginState = 'ready' | 'needsSetup' | 'off' | 'error'
 
@@ -695,9 +735,16 @@ export function missingSettings(
   })
 }
 
+/** Whether the plugin is on and its script cannot run on the host; its `status` says why. */
+export function pluginScriptUnsupported(
+  plugin: Pick<InstalledYuyuPlugin, 'enabled' | 'contents' | 'scriptState'>,
+): boolean {
+  return plugin.enabled && plugin.contents.script !== null && plugin.scriptState === null
+}
+
 export function pluginState(plugin: InstalledYuyuPlugin): PluginState {
   if (!plugin.enabled) return 'off'
-  if (plugin.scriptState === 'disabled') return 'error'
+  if (plugin.scriptState === 'disabled' || pluginScriptUnsupported(plugin)) return 'error'
   return missingSettings(plugin).length > 0 ? 'needsSetup' : 'ready'
 }
 
@@ -721,11 +768,16 @@ export function pluginViewRevision(
  */
 export function pluginStatusText(value: unknown): string | null {
   if (value === null || value === undefined) return null
-  if (typeof value !== 'string') throw new Error('The status must be a text, or null to clear it')
+  if (typeof value !== 'string') {
+    throw new PluginCallError('invalid_params', 'The status must be a text, or null to clear it')
+  }
   // eslint-disable-next-line no-control-regex
   const line = value.replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim()
   if ([...line].length > PLUGIN_STATUS_CHARS) {
-    throw new Error(`The status takes at most ${PLUGIN_STATUS_CHARS} characters`)
+    throw new PluginCallError(
+      'too_large',
+      `The status takes at most ${PLUGIN_STATUS_CHARS} characters`,
+    )
   }
   return line === '' ? null : line
 }

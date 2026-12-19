@@ -13,9 +13,9 @@ import https from 'node:https'
 import { isIP, type LookupFunction } from 'node:net'
 import { classifyHost, isPublicIpAddress, type ClassifiedHost } from '@shared/network-host'
 import type { Platform } from '@shared/platform'
-import { PLUGIN_DOWNLOAD_TIMEOUT_MS } from '@shared/plugin-host'
+import { PLUGIN_DOWNLOAD_TIMEOUT_MS, PluginCallError } from '@shared/plugin-host'
 import { customUrlOrigin } from '@shared/plugin-bot-channels'
-import { domainCovers } from '@shared/plugins'
+import { domainCovers, hasPermission } from '@shared/plugins'
 import { CLIENT_NAME } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Env } from '../find-command'
@@ -217,19 +217,20 @@ function compactErrorDetail(error: unknown): string {
 
 /**
  * Turns low-level timeout and proxy/connection failures into concise, actionable, credential-free
- * errors while preserving security rejections and explicit non-timeout aborts verbatim.
+ * errors. Refusals and explicit non-timeout aborts keep their own message.
  */
 export function formatPluginNetworkError(
   error: unknown,
   url: URL,
   resolvedProxy: ResolvedProxy,
 ): Error {
+  if (error instanceof PluginCallError) return error
   const host = url.hostname || url.host
   if (isTimeoutError(error)) {
     const message = resolvedProxy.url
       ? t('plugins.network.timeoutProxy', { host, proxy: redactProxyUrl(resolvedProxy.url) })
       : t('plugins.network.timeoutDirect', { host })
-    return new Error(message, { cause: error })
+    return new PluginCallError('timeout', message, { cause: error })
   }
 
   const code =
@@ -240,7 +241,7 @@ export function formatPluginNetworkError(
       proxy: redactProxyUrl(resolvedProxy.url),
       detail: compactErrorDetail(error),
     })
-    return new Error(message, { cause: error })
+    return new PluginCallError('network_error', message, { cause: error })
   }
 
   if (code && DIRECT_UNREACHABLE_CODES.has(code)) {
@@ -248,10 +249,16 @@ export function formatPluginNetworkError(
       host,
       detail: compactErrorDetail(error),
     })
-    return new Error(message, { cause: error })
+    return new PluginCallError('network_error', message, { cause: error })
   }
 
-  return error instanceof Error ? error : new Error(String(error))
+  // `publicLookup` refuses an address with `EACCES`; so does a firewall, as the error of a connect.
+  const refused = code === 'EACCES' && (error as NodeJS.ErrnoException).syscall === undefined
+  return new PluginCallError(
+    refused ? 'restricted' : 'network_error',
+    error instanceof Error ? error.message : String(error),
+    { cause: error },
+  )
 }
 
 function abortReasonToError(reason: unknown, url: URL, resolvedProxy: ResolvedProxy): unknown {
@@ -286,14 +293,20 @@ export function createHttpsTransport(options: HttpsTransportOptions = {}): HttpT
       (classifiedHost.canonicalIp !== null || classifiedHost.kind !== 'loopback') &&
       !isPublicClassifiedHost(classifiedHost)
     ) {
-      throw new Error(`${request.url.hostname} is on this computer or a private network`)
+      throw new PluginCallError(
+        'restricted',
+        `${request.url.hostname} is on this computer or a private network`,
+      )
     }
     if (request.signal.aborted) {
       throw abortReasonToError(request.signal.reason, request.url, { url: null, source: 'direct' })
     }
     const resolvedProxy = await resolveTransportProxy(request.url, options, platform)
     if (resolvedProxy.url && !isPublicClassifiedHost(classifiedHost)) {
-      throw new Error(`${request.url.hostname} is on this computer or a private network`)
+      throw new PluginCallError(
+        'restricted',
+        `${request.url.hostname} is on this computer or a private network`,
+      )
     }
     if (request.signal.aborted) {
       throw abortReasonToError(request.signal.reason, request.url, resolvedProxy)
@@ -333,7 +346,12 @@ export function createHttpsTransport(options: HttpsTransportOptions = {}): HttpT
           const tooLarge = (): void => {
             response.destroy()
             finish(() =>
-              reject(new Error(`The response is larger than ${FETCH_RESPONSE_BYTES / 1024} KB`)),
+              reject(
+                new PluginCallError(
+                  'too_large',
+                  `The response is larger than ${FETCH_RESPONSE_BYTES / 1024} KB`,
+                ),
+              ),
             )
           }
           if (Number(response.headers['content-length']) > FETCH_RESPONSE_BYTES) return tooLarge()
@@ -341,7 +359,12 @@ export function createHttpsTransport(options: HttpsTransportOptions = {}): HttpT
           if (typeof encoding === 'string' && encoding.toLowerCase() !== 'identity') {
             response.destroy()
             return finish(() =>
-              reject(new Error(`The response is encoded as ${encoding.slice(0, 40)}`)),
+              reject(
+                new PluginCallError(
+                  'failed',
+                  `The response is encoded as ${encoding.slice(0, 40)}`,
+                ),
+              ),
             )
           }
           response.on('data', (chunk: Buffer) => {
@@ -426,7 +449,12 @@ export function createCustomHttpTransport(options: HttpsTransportOptions = {}): 
         const tooLarge = (): void => {
           response.destroy()
           finish(() =>
-            reject(new Error(`The response is larger than ${FETCH_RESPONSE_BYTES / 1024} KB`)),
+            reject(
+              new PluginCallError(
+                'too_large',
+                `The response is larger than ${FETCH_RESPONSE_BYTES / 1024} KB`,
+              ),
+            ),
           )
         }
         if (Number(response.headers['content-length']) > FETCH_RESPONSE_BYTES) return tooLarge()
@@ -434,7 +462,9 @@ export function createCustomHttpTransport(options: HttpsTransportOptions = {}): 
         if (typeof encoding === 'string' && encoding.toLowerCase() !== 'identity') {
           response.destroy()
           return finish(() =>
-            reject(new Error(`The response is encoded as ${encoding.slice(0, 40)}`)),
+            reject(
+              new PluginCallError('failed', `The response is encoded as ${encoding.slice(0, 40)}`),
+            ),
           )
         }
         response.on('data', (chunk: Buffer) => {
@@ -512,21 +542,27 @@ export function createBinaryHttpsTransport(
   return async (request) => {
     const isHttps = request.url.protocol === 'https:'
     if (!isHttps && !(allowHttp && request.url.protocol === 'http:')) {
-      throw new Error(`Protocol ${request.url.protocol} is not allowed`)
+      throw new PluginCallError('restricted', `Protocol ${request.url.protocol} is not allowed`)
     }
     const classifiedHost = classifyHost(request.url.hostname)
     if (
       (classifiedHost.canonicalIp !== null || classifiedHost.kind !== 'loopback') &&
       !isPublicClassifiedHost(classifiedHost)
     ) {
-      throw new Error(`${request.url.hostname} is on this computer or a private network`)
+      throw new PluginCallError(
+        'restricted',
+        `${request.url.hostname} is on this computer or a private network`,
+      )
     }
     if (request.signal.aborted) {
       throw abortReasonToError(request.signal.reason, request.url, { url: null, source: 'direct' })
     }
     const resolvedProxy = await resolveTransportProxy(request.url, options, platform)
     if (resolvedProxy.url && !isPublicClassifiedHost(classifiedHost)) {
-      throw new Error(`${request.url.hostname} is on this computer or a private network`)
+      throw new PluginCallError(
+        'restricted',
+        `${request.url.hostname} is on this computer or a private network`,
+      )
     }
     if (request.signal.aborted) {
       throw abortReasonToError(request.signal.reason, request.url, resolvedProxy)
@@ -566,7 +602,10 @@ export function createBinaryHttpsTransport(
           response.destroy()
           finish(() =>
             reject(
-              new Error(`The response is larger than ${Math.ceil(request.maxBytes / 1024)} KB`),
+              new PluginCallError(
+                'too_large',
+                `The response is larger than ${Math.ceil(request.maxBytes / 1024)} KB`,
+              ),
             ),
           )
         }
@@ -657,7 +696,7 @@ export function createCustomBinaryTransport(
     }
     const isHttps = request.url.protocol === 'https:'
     if (!isHttps && request.url.protocol !== 'http:') {
-      throw new Error(`Protocol ${request.url.protocol} is not allowed`)
+      throw new PluginCallError('restricted', `Protocol ${request.url.protocol} is not allowed`)
     }
     const resolvedProxy = await resolveTransportProxy(request.url, options, platform)
     if (request.signal.aborted) {
@@ -698,7 +737,10 @@ export function createCustomBinaryTransport(
           response.destroy()
           finish(() =>
             reject(
-              new Error(`The response is larger than ${Math.ceil(request.maxBytes / 1024)} KB`),
+              new PluginCallError(
+                'too_large',
+                `The response is larger than ${Math.ceil(request.maxBytes / 1024)} KB`,
+              ),
             ),
           )
         }
@@ -786,11 +828,14 @@ export function checkPluginNetworkTarget(
   protocols: { public: string; custom: readonly string[] },
 ): { custom: boolean } {
   if (url.username !== '' || url.password !== '') {
-    throw new Error('An address with a user name or password cannot be reached')
+    throw new PluginCallError(
+      'restricted',
+      'An address with a user name or password cannot be reached',
+    )
   }
   const normalized = customUrlOrigin(url.toString())
   if (
-    permissions.includes('network.custom') &&
+    hasPermission(permissions, 'network.custom') &&
     protocols.custom.includes(url.protocol) &&
     normalized !== null &&
     customOrigins.includes(normalized)
@@ -798,21 +843,28 @@ export function checkPluginNetworkTarget(
     return { custom: true }
   }
   if (url.protocol !== protocols.public) {
-    throw new Error(`Only ${protocols.public.slice(0, -1)} addresses can be reached`)
+    throw new PluginCallError(
+      'restricted',
+      `Only ${protocols.public.slice(0, -1)} addresses can be reached`,
+    )
   }
   if (url.port !== '') {
-    throw new Error(`Only the default ${protocols.public.slice(0, -1)} port can be reached`)
+    throw new PluginCallError(
+      'restricted',
+      `Only the default ${protocols.public.slice(0, -1)} port can be reached`,
+    )
   }
   const host = url.hostname
   const domains = grantedDomains(permissions)
   if (!HOST_NAME.test(host) || !domains.some((domain) => domainCovers(domain, host))) {
-    throw new Error(
+    throw new PluginCallError(
+      'permission_denied',
       `${host} is not among the domains this plugin may reach (${domains.join(', ')}). ` +
         `It needs the permission "network:${host}" or a configured URL setting with "network.custom".`,
     )
   }
   if (!isPublicHost(host)) {
-    throw new Error(`${host} is on this computer or a private network`)
+    throw new PluginCallError('restricted', `${host} is on this computer or a private network`)
   }
   return { custom: false }
 }
@@ -825,14 +877,20 @@ function sentHeaders(value: unknown): Record<string, string> {
   const out: Record<string, string> = {}
   if (value === undefined) return out
   if (!isRecord(value) || Object.keys(value).length > MAX_HEADERS) {
-    throw new Error(`headers must be an object of at most ${MAX_HEADERS} strings`)
+    throw new PluginCallError(
+      'invalid_params',
+      `headers must be an object of at most ${MAX_HEADERS} strings`,
+    )
   }
   for (const [name, text] of Object.entries(value)) {
     if (!HEADER_NAME.test(name) || typeof text !== 'string' || text.length > 8192) {
-      throw new Error(`The header "${name.slice(0, 100)}" is not a name and a string`)
+      throw new PluginCallError(
+        'invalid_params',
+        `The header "${name.slice(0, 100)}" is not a name and a string`,
+      )
     }
     if (FORBIDDEN_HEADERS.has(name.toLowerCase())) {
-      throw new Error(`The header "${name}" is set by ${PRODUCT_NAME}`)
+      throw new PluginCallError('invalid_params', `The header "${name}" is set by ${PRODUCT_NAME}`)
     }
     out[name.toLowerCase()] = text
   }
@@ -847,7 +905,10 @@ function readTimeout(value: unknown, fallback: number): number {
     value < FETCH_MIN_TIMEOUT_MS ||
     value > FETCH_MAX_TIMEOUT_MS
   ) {
-    throw new Error(`timeoutMs must be between ${FETCH_MIN_TIMEOUT_MS} and ${FETCH_MAX_TIMEOUT_MS}`)
+    throw new PluginCallError(
+      'invalid_params',
+      `timeoutMs must be between ${FETCH_MIN_TIMEOUT_MS} and ${FETCH_MAX_TIMEOUT_MS}`,
+    )
   }
   return Math.round(value)
 }
@@ -860,10 +921,13 @@ function pluginTarget(
   customOrigins: ((pluginId: string) => readonly string[]) | undefined,
 ): { url: URL; custom: boolean } {
   if (typeof target !== 'string' || target.length > FETCH_URL_CHARS) {
-    throw new Error(`The address must be text of at most ${FETCH_URL_CHARS} characters`)
+    throw new PluginCallError(
+      'invalid_params',
+      `The address must be text of at most ${FETCH_URL_CHARS} characters`,
+    )
   }
   const url = URL.parse(target)
-  if (url === null) throw new Error('The address is not a valid URL')
+  if (url === null) throw new PluginCallError('invalid_params', 'The address is not a valid URL')
   const { custom } = checkPluginNetworkTarget(url, permissions, customOrigins?.(pluginId) ?? [], {
     public: 'https:',
     custom: ['https:', 'http:'],
@@ -892,22 +956,30 @@ export function networkFetch(
         permissions,
         fetchOptions.customOrigins,
       )
-      if (init !== undefined && !isRecord(init)) throw new Error('The options must be an object')
+      if (init !== undefined && !isRecord(init))
+        throw new PluginCallError('invalid_params', 'The options must be an object')
       const options = init ?? {}
       if (options.method !== undefined && typeof options.method !== 'string') {
-        throw new Error('The method must be text')
+        throw new PluginCallError('invalid_params', 'The method must be text')
       }
       const method = options.method?.toUpperCase() ?? 'GET'
       if (!(METHODS as readonly string[]).includes(method)) {
-        throw new Error(`The method must be one of ${METHODS.join(', ')}`)
+        throw new PluginCallError(
+          'invalid_params',
+          `The method must be one of ${METHODS.join(', ')}`,
+        )
       }
       const body = options.body
-      if (body !== undefined && typeof body !== 'string') throw new Error('The body must be text')
+      if (body !== undefined && typeof body !== 'string')
+        throw new PluginCallError('invalid_params', 'The body must be text')
       if (body !== undefined && (method === 'GET' || method === 'HEAD')) {
-        throw new Error(`A ${method} request has no body`)
+        throw new PluginCallError('invalid_params', `A ${method} request has no body`)
       }
       if (body !== undefined && Buffer.byteLength(body) > FETCH_REQUEST_BYTES) {
-        throw new Error(`The body is larger than ${FETCH_REQUEST_BYTES / 1024} KB`)
+        throw new PluginCallError(
+          'too_large',
+          `The body is larger than ${FETCH_REQUEST_BYTES / 1024} KB`,
+        )
       }
       const timeoutMs = readTimeout(options.timeoutMs, FETCH_TIMEOUT_MS)
       const headers = {
@@ -951,12 +1023,14 @@ export function networkDownload(
     permission: 'network',
     async run({ pluginId, permissions }, [target, init]) {
       const { url, custom } = pluginTarget(target, pluginId, permissions, options.customOrigins)
-      if (init !== undefined && !isRecord(init)) throw new Error('The options must be an object')
+      if (init !== undefined && !isRecord(init))
+        throw new PluginCallError('invalid_params', 'The options must be an object')
       const given = init ?? {}
       if (given.method !== undefined && String(given.method).toUpperCase() !== 'GET') {
-        throw new Error('A download is a GET request')
+        throw new PluginCallError('invalid_params', 'A download is a GET request')
       }
-      if (given.body !== undefined) throw new Error('A download has no body')
+      if (given.body !== undefined)
+        throw new PluginCallError('invalid_params', 'A download has no body')
       const timeoutMs = readTimeout(given.timeoutMs, PLUGIN_DOWNLOAD_TIMEOUT_MS)
       const headers = {
         'user-agent': CLIENT_NAME, // yuyu: ours

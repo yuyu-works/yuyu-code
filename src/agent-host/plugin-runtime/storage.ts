@@ -3,6 +3,7 @@
 
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { PluginCallError } from '@shared/plugin-host'
 import { PLUGIN_STORAGE_LIMITS } from '@shared/plugins'
 import { notifyStorageWrite, renameWithRetry, type LogFn } from '../storage'
 
@@ -36,14 +37,23 @@ export class PluginStorage {
   set(pluginId: string, key: string, value: unknown): Promise<null> {
     return this.write(pluginId, (entries) => {
       if (key.length === 0 || key.length > PLUGIN_STORAGE_LIMITS.keyChars) {
-        throw new Error(`A storage key takes 1 to ${PLUGIN_STORAGE_LIMITS.keyChars} characters`)
+        throw new PluginCallError(
+          'invalid_params',
+          `A storage key takes 1 to ${PLUGIN_STORAGE_LIMITS.keyChars} characters`,
+        )
       }
       const next = { ...entries, [key]: value ?? null }
       if (Object.keys(next).length > PLUGIN_STORAGE_LIMITS.keys) {
-        throw new Error(`Storage holds at most ${PLUGIN_STORAGE_LIMITS.keys} keys`)
+        throw new PluginCallError(
+          'too_large',
+          `Storage holds at most ${PLUGIN_STORAGE_LIMITS.keys} keys`,
+        )
       }
       if (Buffer.byteLength(JSON.stringify(next)) > PLUGIN_STORAGE_LIMITS.bytes) {
-        throw new Error(`Storage is full: it holds at most ${PLUGIN_STORAGE_LIMITS.bytes} bytes`)
+        throw new PluginCallError(
+          'too_large',
+          `Storage is full: it holds at most ${PLUGIN_STORAGE_LIMITS.bytes} bytes`,
+        )
       }
       return next
     })

@@ -3,6 +3,8 @@
 // does not fit refuses the whole package, with the reason.
 
 import satisfies from 'semver/functions/satisfies'
+import validVersion from 'semver/functions/valid'
+import gtr from 'semver/ranges/gtr'
 import validRange from 'semver/ranges/valid'
 import {
   PLUGIN_API_VERSIONS,
@@ -15,10 +17,14 @@ import {
   PLUGIN_TOOL_LIMITS,
   PLUGIN_TOOL_NAME,
   isPluginHookEvent,
+  appRelease,
+  hasPermission,
   isPluginPermission,
+  YUYU_PLUGIN_NAMESPACE,
   type PluginLocaleEntry,
   type PluginLocales,
   type PluginNativeDecl,
+  type PluginRefusalCode,
   type PluginSetting,
   type PluginTexts,
   type PluginTool,
@@ -118,6 +124,7 @@ const KETTU_FIELDS = new Set([
   'syncBackend',
   'memoryBackend',
 ])
+const YUYU_FIELDS = new Set(['app'])
 const MAX_TEXT = 2_000
 const MAX_ABOUT = 4_000
 const MAX_LIST = 64
@@ -225,9 +232,39 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+// The names of permissions, which a later app may have more of. A bad domain is only a mistake.
+const PERMISSION_SHAPE = /^(?!network:)[a-z][\w.:*-]{0,199}$/i
+
+// The reason for a format this app does not read says to update by itself.
+const UPDATE_MAY_HELP: ReadonlySet<PluginRefusalCode> = new Set([
+  'app_too_old',
+  'api_unsupported',
+  'schema_unsupported',
+  'permission_unsupported',
+  'value_unsupported',
+])
+
 /** Why a package is not installed, as the request's error. */
-export function refusal(reason: string): HostError {
-  return new HostError('invalid_params', t('plugins.invalid', { reason }))
+export function refusal(
+  reason: string,
+  code: PluginRefusalCode = 'invalid_manifest',
+  updateMayHelp = UPDATE_MAY_HELP.has(code),
+): HostError {
+  const text = updateMayHelp ? 'plugins.invalidUpdate' : 'plugins.invalid'
+  return new HostError('invalid_params', t(text, { reason }), { refused: code })
+}
+
+/** A value of a later version of the format, where this app must know each one. */
+function unknownValue(field: string, value: unknown): HostError {
+  return typeof value === 'string'
+    ? refusal(t('plugins.value', { field, value: value.slice(0, 100) }), 'value_unsupported')
+    : badField(field)
+}
+
+/** Refuses a version of the app outside the range a manifest names. */
+function checkRange(range: string, version: string, reason: string): void {
+  if (satisfies(version, range, { includePrerelease: true })) return
+  throw refusal(reason, gtr(version, range) ? 'app_too_new' : 'app_too_old')
 }
 
 function badField(field: string): HostError {
@@ -420,7 +457,9 @@ function settings(
       throw badField(`${at}.key`)
     }
     keys.add(key)
-    if (!(SETTING_TYPES as readonly unknown[]).includes(type)) throw badField(`${at}.type`)
+    if (!(SETTING_TYPES as readonly unknown[]).includes(type)) {
+      throw unknownValue(`${at}.type`, type)
+    }
     for (const name of Object.keys(raw)) {
       if (!SETTING_FIELDS.has(name)) {
         warnings.push(t('plugins.warn.settingField', { setting: key, field: name.slice(0, 100) }))
@@ -499,6 +538,7 @@ export function parseViews(value: unknown, where: string, warnings: string[]): P
           kind: String(kind).slice(0, 40),
           kinds: PLUGIN_VIEW_KINDS.join(', '),
         }),
+        'value_unsupported',
       )
     }
     for (const key of Object.keys(raw)) {
@@ -761,9 +801,8 @@ export function parseMemoryBackend(
   const layers: MemoryLayer[] = []
   const seenLayers = new Set<MemoryLayer>()
   for (const item of value.layers as unknown[]) {
-    if (!isMemoryLayer(item) || seenLayers.has(item)) {
-      throw badField(`${where}.layers`)
-    }
+    if (!isMemoryLayer(item)) throw unknownValue(`${where}.layers`, item)
+    if (seenLayers.has(item)) throw badField(`${where}.layers`)
     seenLayers.add(item)
     layers.push(item)
   }
@@ -857,9 +896,10 @@ export function parseBotChannels(
       }
       if (raw.capabilities.replyModes !== undefined) {
         const modes = raw.capabilities.replyModes
-        if (!Array.isArray(modes) || !modes.every(isBotChannelReplyMode)) {
-          throw badField(`${at}.capabilities.replyModes`)
-        }
+        const where = `${at}.capabilities.replyModes`
+        if (!Array.isArray(modes)) throw badField(where)
+        const unknown = (modes as unknown[]).find((mode) => !isBotChannelReplyMode(mode))
+        if (unknown !== undefined) throw unknownValue(where, unknown)
         caps.replyModes = [...new Set(modes as BotChannelReplyMode[])]
       }
       decl.capabilities = caps
@@ -895,7 +935,7 @@ function parseBotChannelConnection(
   if (fields.length === 0) throw badField(`${at}.fields`)
   fields.forEach((field, index) => {
     if (!(PLUGIN_BOT_CONNECTION_FIELD_TYPES as readonly string[]).includes(field.type)) {
-      throw badField(`${at}.fields[${index}].type`)
+      throw unknownValue(`${at}.fields[${index}].type`, field.type)
     }
   })
   if (raw.ownerIdentity !== 'platform' && raw.ownerIdentity !== 'connection') {
@@ -916,7 +956,7 @@ function toolArgument(raw: unknown, at: string): PluginToolArgument {
   const type = (TOOL_ARGUMENT_TYPES as readonly unknown[]).includes(raw.type)
     ? (raw.type as PluginToolArgument['type'])
     : null
-  if (type === null) throw badField(`${at}.type`)
+  if (type === null) throw unknownValue(`${at}.type`, raw.type)
   for (const key of Object.keys(raw)) {
     if (!['type', 'description', 'enum', 'minimum', 'maximum'].includes(key)) {
       throw badField(`${at}.${key.slice(0, 100)}`)
@@ -1034,7 +1074,10 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
     throw badField(`${where}.format`)
   }
   if (format !== PLUGIN_FORMAT) {
-    throw refusal(t('plugins.format', { version: format, reads: PLUGIN_FORMAT }))
+    throw refusal(
+      t('plugins.format', { version: format, reads: PLUGIN_FORMAT }),
+      'format_unsupported',
+    )
   }
   // A version of the format only ever adds fields, so one this app does not know is passed over.
   for (const key of Object.keys(raw)) {
@@ -1043,9 +1086,7 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   const range = optionalText(raw, 'kettu', `${where}.kettu`)
   if (range !== null) {
     if (validRange(range) === null) throw badField(`${where}.kettu`)
-    if (!satisfies(appVersion, range, { includePrerelease: true })) {
-      throw refusal(t('plugins.kettuVersion', { range, version: appVersion }))
-    }
+    checkRange(range, appVersion, t('plugins.kettuVersion', { range, version: appVersion }))
   }
   const category = parseCategory(raw, 'category', `${where}.category`)
   const tags = parseTags(raw.tags, `${where}.tags`)
@@ -1063,7 +1104,12 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   }
   if (script !== null) {
     if (api === null) throw badField(`${where}.api`)
-    if (!PLUGIN_API_VERSIONS.includes(api)) throw refusal(t('plugins.api', { version: api }))
+    if (!PLUGIN_API_VERSIONS.includes(api))
+      throw refusal(
+        t('plugins.api', { version: api }),
+        'api_unsupported',
+        api > Math.max(...PLUGIN_API_VERSIONS),
+      )
   }
   const permissions: string[] = []
   if (raw.permissions !== undefined) {
@@ -1073,7 +1119,11 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
     for (const permission of raw.permissions as unknown[]) {
       if (typeof permission !== 'string') throw badField(`${where}.permissions`)
       if (!isPluginPermission(permission)) {
-        throw refusal(t('plugins.permission', { permission: permission.slice(0, 200) }))
+        if (!PERMISSION_SHAPE.test(permission)) throw badField(`${where}.permissions`)
+        throw refusal(
+          t('plugins.permission', { permission: permission.slice(0, 200) }),
+          'permission_unsupported',
+        )
       }
       if (!permissions.includes(permission)) permissions.push(permission)
     }
@@ -1088,7 +1138,7 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
       // A later Kettu may know more events; this one passes over them.
       if (!isPluginHookEvent(event)) {
         warnings.push(t('plugins.warn.event', { event: event.slice(0, 100) }))
-      } else if (!permissions.includes(PLUGIN_HOOK_EVENTS[event])) {
+      } else if (!hasPermission(permissions, PLUGIN_HOOK_EVENTS[event])) {
         warnings.push(
           t('plugins.warn.eventPermission', { event, permission: PLUGIN_HOOK_EVENTS[event] }),
         )
@@ -1102,14 +1152,14 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
     throw refusal(t('plugins.viewsNeedScript', { view: views[0]!.id }))
   }
   let toolList = tools(raw.tools, `${where}.tools`)
-  if (toolList.length > 0 && !permissions.includes('tools')) {
+  if (toolList.length > 0 && !hasPermission(permissions, 'tools')) {
     warnings.push(t('plugins.warn.toolsPermission'))
     toolList = []
   }
   if (toolList.length > 0 && script === null) throw badField(`${where}.script`)
   const actions = parseActions(raw.actions, `${where}.actions`, warnings)
   let mentionList = parseMentions(raw.mentions, `${where}.mentions`, warnings)
-  if (mentionList.length > 0 && !permissions.includes('prompt.attach')) {
+  if (mentionList.length > 0 && !hasPermission(permissions, 'prompt.attach')) {
     warnings.push(t('plugins.warn.mentionsPermission'))
     mentionList = []
   }
@@ -1125,7 +1175,7 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
     throw refusal(t('plugins.channelsNeedScript', { channel: channels[0]!.id }))
   }
   let botChannels = parseBotChannels(raw.botChannels, `${where}.botChannels`, warnings)
-  if (botChannels.length > 0 && !permissions.includes('bots.bridge')) {
+  if (botChannels.length > 0 && !hasPermission(permissions, 'bots.bridge')) {
     warnings.push(
       `botChannels ignored because plugin does not declare the "bots.bridge" permission`,
     )
@@ -1168,11 +1218,35 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   return entry
 }
 
+/** Reads what only Yuyu Code has, which is nothing yet but the versions of it a plugin runs on. */
+function yuyuEntry(raw: Record<string, unknown>, version: string | null, warnings: string[]) {
+  const where = `extensions["${YUYU_PLUGIN_NAMESPACE}"]`
+  for (const key of Object.keys(raw)) {
+    if (!YUYU_FIELDS.has(key))
+      warnings.push(t('plugins.warn.yuyuField', { field: key.slice(0, 100) }))
+  }
+  const range = optionalText(raw, 'app', `${where}.app`)
+  if (range === null) return
+  if (validRange(range) === null) throw badField(`${where}.app`)
+  // A build may have no version to compare; that says nothing of what the plugin needs.
+  const release = appRelease(version ?? '')
+  if (release !== null && validVersion(release) !== null) {
+    checkRange(range, release, t('plugins.appVersion', { range, version: release }))
+  }
+}
+
+/**
+ * The versions a manifest's ranges are checked against: the Kettu release the app is built on and
+ * the app's own. A plain text is the first alone, where no installed app stands behind the check.
+ */
+export type PluginAppVersion = string | { kettu: string; app: string }
+
 /**
  * Reads a `plugin.json`. Throws with the reason when the manifest, or Kettu's entry in it, is
- * not one this app installs; `appVersion` is checked against the Kettu versions the entry names.
+ * not one this app installs; `appVersion` is checked against the versions its entries name.
  */
-export function parseManifest(text: string, appVersion: string): PluginManifest {
+export function parseManifest(text: string, appVersion: PluginAppVersion): PluginManifest {
+  const versions = typeof appVersion === 'string' ? { kettu: appVersion, app: null } : appVersion
   let raw: unknown
   try {
     raw = JSON.parse(text.replace(/^\uFEFF/, ''))
@@ -1189,7 +1263,8 @@ export function parseManifest(text: string, appVersion: string): PluginManifest 
   const schema = raw.$schema
   if (typeof schema !== 'string') throw badField('$schema')
   const spec = SCHEMAS[schema]
-  if (spec === undefined) throw refusal(t('plugins.schema', { schema: schema.slice(0, 200) }))
+  if (spec === undefined)
+    throw refusal(t('plugins.schema', { schema: schema.slice(0, 200) }), 'schema_unsupported')
   const { name } = raw
   if (typeof name !== 'string' || !PLUGIN_NAME.test(name)) throw badField('name')
   // `displayName` came with 1.1.0; in a 1.0.0 manifest it is an unknown field.
@@ -1225,10 +1300,15 @@ export function parseManifest(text: string, appVersion: string): PluginManifest 
     if (!isRecord(raw.extensions)) {
       warnings.push(t('plugins.warn.extensions'))
     } else {
+      const yuyu = raw.extensions[YUYU_PLUGIN_NAMESPACE]
+      if (yuyu !== undefined) {
+        if (!isRecord(yuyu)) throw badField(`extensions["${YUYU_PLUGIN_NAMESPACE}"]`)
+        yuyuEntry(yuyu, versions.app, warnings)
+      }
       const own = raw.extensions[PLUGIN_NAMESPACE]
       if (own !== undefined) {
         if (!isRecord(own)) throw badField(`extensions["${PLUGIN_NAMESPACE}"]`)
-        kettu = kettuEntry(own, appVersion, warnings)
+        kettu = kettuEntry(own, versions.kettu, warnings)
       }
     }
   }
@@ -1259,6 +1339,7 @@ export const MANIFEST_SURFACE = {
   fields: {
     plugin: TOP_LEVEL,
     'sh.kettu': KETTU_FIELDS,
+    [YUYU_PLUGIN_NAMESPACE]: YUYU_FIELDS,
     settings: SETTING_FIELDS,
     views: VIEW_FIELDS,
     actions: ACTION_FIELDS,

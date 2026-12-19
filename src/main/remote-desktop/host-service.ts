@@ -21,6 +21,7 @@ import type {
 import { CONTROL_WAIT_MS, ControlWait, SurfaceControls } from '@shared/control'
 import { portError } from '@shared/hosts-text'
 import { REMOTE_DESKTOP_PLUGIN_ID, type NativePluginRunState } from '@shared/native-plugins'
+import { hasPermission } from '@shared/plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError, type PortError, type ToPort } from '@shared/port-rpc'
 import type { MuxStream } from '@shared/remote/stream-mux'
@@ -2603,7 +2604,7 @@ export class RemoteDesktopHostService {
     }
     const plugin = this.deps.getInstalledBinary()
     if (plugin.permissions !== undefined) {
-      return plugin.permissions.includes('desktop.control')
+      return hasPermission(plugin.permissions, 'desktop.control')
     }
     return true
   }

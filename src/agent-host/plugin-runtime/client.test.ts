@@ -7,6 +7,9 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
+  PLUGIN_MESSAGE_LIMIT_CHARS,
+  PLUGIN_PENDING_LIMIT,
+  PluginCallError,
   PluginRequestError,
   type AgentToPluginHost,
   type PluginHostToAgent,
@@ -20,7 +23,9 @@ import { PLUGIN_REF_EVENTS } from '@shared/plugin-refs'
 import { PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
 import { PLUGIN_VIEW_EVENTS } from '@shared/plugin-views'
 import type { PortChannel } from '@shared/port-channel'
+import { KETTU_VERSION } from '@shared/yuyu/kettu-version'
 import { loadEngine, type Engine } from '../../plugin-host/engine'
+import { HostError } from '../errors'
 import { readPackage, readPackageFolder } from '../plugins/package'
 import { createPluginService, type PluginService } from '../../plugin-host/start'
 import type { PluginApiCall } from './call'
@@ -31,6 +36,7 @@ import { InstalledScripts } from './installed'
 import type { HttpTransport } from './network'
 import { PluginStorage } from './storage'
 import { PluginWebSockets } from './ws'
+import { ALL_PLUGIN_EVENTS } from './yuyu-api'
 import { tempFolder } from '../testing/temp'
 
 let engine: Engine
@@ -209,6 +215,63 @@ describe('the plugin host over its port', () => {
     ]) {
       expect(await client.call('counter', 'reach', [name])).toBe(`No host function "${name}"`)
     }
+  })
+
+  it('gives a script the code of each call that fails', async () => {
+    const fails = (error: unknown): PluginApiCall => ({
+      permission: null,
+      run: () => Promise.reject(error as Error),
+    })
+    const { client, add } = setup({
+      'a.gone': fails(new PluginCallError('not_found', 'It is gone')),
+      'a.host': fails(new HostError('host_offline', 'It is not connected')),
+      'a.alias': fails(new HostError('forbidden', 'Only a window may')),
+      'a.other': fails(new HostError('git_error', 'git says no')),
+      'a.plain': fails(new Error('Something broke')),
+      'a.foreign': fails(Object.assign(new Error('No such file'), { code: 'ENOENT' })),
+      'a.granted': { permission: 'sessions.summary', run: () => 1 },
+      'a.large': { permission: null, run: () => 'x'.repeat(PLUGIN_MESSAGE_LIMIT_CHARS) },
+      'a.never': { permission: null, run: () => new Promise(() => {}) },
+    })
+    add(
+      'codes',
+      `const read = (error) => [error instanceof Error, error.code, error.message]
+       exports.call = (name, ...args) => kettu.call(name, ...args).then(() => 'ok', read)
+       exports.cycle = () => {
+         const loop = {}
+         loop.loop = loop
+         return kettu.call('a.gone', loop).catch((error) => [error.name, error.code])
+       }
+       exports.list = () => {
+         const { stringify } = JSON
+         JSON.stringify = () => '5'
+         const call = exports.call('a.gone')
+         JSON.stringify = stringify
+         return call
+       }
+       exports.huge = () => exports.call('a.gone', 'x'.repeat(${PLUGIN_MESSAGE_LIMIT_CHARS}))
+       exports.flood = () => {
+         for (let i = 0; i < ${PLUGIN_PENDING_LIMIT}; i++) kettu.call('a.never').catch(() => {})
+         return exports.call('a.gone')
+       }`,
+    )
+    await client.activate('codes', 'command:run')
+    const failed = (name: string) => client.call('codes', 'call', [name]) as Promise<unknown[]>
+    const code = async (name: string) => (await failed(name))[1]
+    expect(await failed('a.gone')).toEqual([true, 'not_found', 'It is gone'])
+    expect(await failed('a.host')).toEqual([true, 'host_offline', 'It is not connected'])
+    expect(await failed('a.alias')).toEqual([true, 'unavailable', 'Only a window may'])
+    expect(await failed('a.other')).toEqual([true, 'failed', 'git says no'])
+    expect(await failed('a.plain')).toEqual([true, 'failed', 'Something broke'])
+    expect(await failed('a.foreign')).toEqual([true, 'failed', 'No such file'])
+    expect(await code('a.nothing')).toBe('unknown_function')
+    expect(await code('a.granted')).toBe('permission_denied')
+    expect(await code('a.large')).toBe('too_large')
+    expect(await code('crypto.sha256')).toBe('invalid_params')
+    expect(await client.call('codes', 'cycle', [])).toEqual(['TypeError', 'invalid_params'])
+    expect(await client.call('codes', 'list', [])).toContain('invalid_params')
+    expect(await client.call('codes', 'huge', [])).toContain('too_large')
+    expect(await client.call('codes', 'flood', [])).toContain('busy')
   })
 
   it('refuses malformed requests', async () => {
@@ -810,6 +873,27 @@ describe('the plugin API', () => {
         error: `No host function "${name}"`,
       })
     }
+  })
+
+  it('tells a script what the app has and what the plugin holds', async () => {
+    const { deps } = apiDeps()
+    const api = createPluginApi({
+      ...deps,
+      info: { appVersion: () => '0.2.2', api: (id) => (id === 'asks' ? 1 : null) },
+    })
+    const { client, add } = setup(api)
+    add('asks', `exports.info = () => kettu.call('yuyu.api.info')`, undefined, ['tools'])
+    await client.activate('asks', 'command:run')
+    expect(await client.call('asks', 'info', [])).toEqual({
+      app: 'yuyu-code',
+      appVersion: '0.2.2',
+      kettuVersion: KETTU_VERSION,
+      api: 1,
+      apiVersions: [1],
+      calls: Object.keys(api).sort(),
+      events: ALL_PLUGIN_EVENTS,
+      granted: ['tools'],
+    })
   })
 
   it('only adds calls within a version', () => {

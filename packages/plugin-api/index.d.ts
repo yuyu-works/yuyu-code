@@ -936,6 +936,77 @@ export interface KettuCalls {
     args: [options: ProjectAddInput]
     result: ProjectAddResult
   }
+  /**
+   * What this app is and has. An app before 0.2.2, and upstream Kettu, has no such call:
+   *
+   *     // null: not told, so use only what 0.2.1 has
+   *     const info = await kettu.call('yuyu.api.info').catch(() => null)
+   *     if (info?.calls.includes('some.newCall')) ...
+   */
+  'yuyu.api.info': {
+    args: []
+    result: YuyuApiInfo
+  }
+}
+
+export interface YuyuApiInfo {
+  app: 'yuyu-code' | (string & {})
+  /** The app's own version; null where a build has none. */
+  appVersion: string | null
+  /** The Kettu release the app is built on, which `kettu` in the manifest is compared with. */
+  kettuVersion: string
+  /** The API version this plugin runs on. */
+  api: number
+  /** Every API version the app runs. */
+  apiVersions: number[]
+  /**
+   * The calls the app has. An option added to one later is listed as `call.name#option`. One that
+   * needs a part this computer does not have still fails with `unavailable`.
+   */
+  calls: string[]
+  /** The events the app may send. */
+  events: string[]
+  /** The permissions this plugin holds. */
+  granted: string[]
+}
+
+/**
+ * Why a call failed. A later app may have more; take one you do not know for `failed`.
+ *
+ * - `unknown_function`: this app has no call of that name.
+ * - `permission_denied`: the manifest does not name the permission, or the domain, it needs.
+ * - `invalid_params`: the arguments do not fit.
+ * - `not_found`: the session, computer, file or request they name is not there.
+ * - `busy`: too much at once, or too often. Try again later.
+ * - `timeout`: no answer in time.
+ * - `too_large`: a value is past a limit.
+ * - `network_error`: the address could not be reached.
+ * - `restricted`: no plugin may do this, such as reach an address in a private network.
+ * - `host_offline`: the other computer is not connected.
+ * - `unavailable`: this or the other computer does not have it or allow it, or not now.
+ * - `failed`: anything else.
+ */
+export type KettuErrorCode =
+  | 'unknown_function'
+  | 'permission_denied'
+  | 'invalid_params'
+  | 'not_found'
+  | 'busy'
+  | 'timeout'
+  | 'too_large'
+  | 'network_error'
+  | 'restricted'
+  | 'host_offline'
+  | 'unavailable'
+  | 'failed'
+  | (string & {})
+
+/**
+ * What a failed `kettu.call` rejects with. `message` is for people and may change; an app before
+ * 0.2.2, and upstream Kettu, gives no `code`.
+ */
+export interface KettuCallError extends Error {
+  code?: KettuErrorCode
 }
 
 export type NoticeKind = 'permission' | 'turnEnded' | 'error' | 'routines' | 'planLimits'
@@ -1564,6 +1635,7 @@ export interface KettuHookResults {
  *     exports.lookup = async ({ query }) => `Nothing found for ${query}`
  */
 export interface Kettu {
+  /** Rejects with a `KettuCallError`. */
   call<N extends keyof KettuCalls>(
     name: N,
     ...args: KettuCalls[N]['args']
@@ -1816,6 +1888,15 @@ export interface KettuPluginExtension {
   memoryBackend?: PluginManifestMemoryBackend
 }
 
+/** The `extensions["com.anzhiyu.yuyucode"]` entry, for what upstream Kettu does not have. */
+export interface YuyuPluginExtension {
+  /**
+   * The Yuyu Code versions it supports, as a semver range such as `>=0.2.2`. An app before 0.2.2
+   * passes over it.
+   */
+  app?: string
+}
+
 /** A whole `plugin.json`, in the Agent Plugins format. */
 export interface PluginManifest {
   $schema:
@@ -1843,6 +1924,7 @@ export interface PluginManifest {
   i18n?: PluginManifestLocales
   extensions?: {
     'sh.kettu'?: KettuPluginExtension
+    'com.anzhiyu.yuyucode'?: YuyuPluginExtension
     [namespace: string]: unknown
   }
 }

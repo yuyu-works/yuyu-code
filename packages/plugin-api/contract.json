@@ -2,60 +2,248 @@
   "api": 1,
   "format": 1,
   "permissions": {
-    "network:<domain>": { "since": "0.1.0", "stability": "stable", "risk": "normal" },
-    "sessions.summary": { "since": "0.1.0", "stability": "stable", "risk": "normal" },
-    "tools": { "since": "0.1.0", "stability": "stable", "risk": "normal" },
-    "prompt.attach": { "since": "0.1.0", "stability": "stable", "risk": "caution" },
-    "requests.check": { "since": "0.1.0", "stability": "stable", "risk": "caution" },
-    "sessions.content": { "since": "0.1.0", "stability": "stable", "risk": "high" },
-    "requests.answer": { "since": "0.1.0", "stability": "stable", "risk": "high" },
-    "sessions.start": { "since": "0.1.0", "stability": "trial", "risk": "high" },
-    "bots.bridge": { "since": "0.1.0", "stability": "stable", "risk": "high" },
-    "network.custom": { "since": "0.1.0", "stability": "stable", "risk": "high" },
-    "kettu.connector": { "since": "0.1.0", "stability": "trial", "risk": "high" },
-    "remote.hosts": { "since": "0.1.0", "stability": "trial", "risk": "normal" },
-    "remote.stream": { "since": "0.1.0", "stability": "trial", "risk": "high" },
-    "remote.forward": { "since": "0.1.0", "stability": "trial", "risk": "high" },
-    "desktop.control": { "since": "0.1.0", "stability": "trial", "risk": "high" },
-    "usage.read": { "since": "0.1.0", "stability": "trial", "risk": "normal" },
-    "projects.add": { "since": "0.2.1", "stability": "trial", "risk": "caution" }
+    "network:<domain>": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "risk": "normal"
+    },
+    "sessions.summary": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "risk": "normal"
+    },
+    "tools": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "risk": "normal"
+    },
+    "prompt.attach": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "risk": "caution"
+    },
+    "requests.check": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "risk": "caution"
+    },
+    "sessions.content": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "risk": "high"
+    },
+    "requests.answer": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "risk": "high"
+    },
+    "sessions.start": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "bots.bridge": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "risk": "high"
+    },
+    "network.custom": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "risk": "high"
+    },
+    "kettu.connector": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "remote.hosts": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "risk": "normal"
+    },
+    "remote.stream": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "remote.forward": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "desktop.control": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "risk": "high"
+    },
+    "usage.read": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "risk": "normal"
+    },
+    "projects.add": {
+      "since": "0.2.1",
+      "stability": "trial",
+      "risk": "caution"
+    }
   },
   "calls": {
-    "api.version": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "app.locale": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "app.colorMode": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "settings.get": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "settings.secret": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "random.bytes": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "crypto.sha256": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "crypto.hmacSha256": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "encoding.base64Encode": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "encoding.base64Decode": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "status.set": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "storage.get": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "storage.set": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "storage.delete": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "storage.keys": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "network.fetch": { "since": "0.1.0", "stability": "stable", "permission": "network" },
-    "network.download": { "since": "0.1.0", "stability": "stable", "permission": "network" },
-    "sessions.list": { "since": "0.1.0", "stability": "stable", "permission": "sessions.summary" },
-    "sessions.read": { "since": "0.1.0", "stability": "trial", "permission": "sessions.content" },
-    "sessions.start": { "since": "0.1.0", "stability": "trial", "permission": "sessions.start" },
-    "sessions.send": { "since": "0.1.0", "stability": "trial", "permission": "sessions.start" },
-    "requests.answer": { "since": "0.1.0", "stability": "stable", "permission": "requests.answer" },
-    "network.ws.open": { "since": "0.1.0", "stability": "stable", "permission": "network" },
-    "network.ws.send": { "since": "0.1.0", "stability": "stable", "permission": "network" },
-    "network.ws.close": { "since": "0.1.0", "stability": "stable", "permission": "network" },
-    "bots.list": { "since": "0.1.0", "stability": "stable", "permission": "bots.bridge" },
-    "bots.inbound": { "since": "0.1.0", "stability": "stable", "permission": "bots.bridge" },
-    "bots.channelStatus": { "since": "0.1.0", "stability": "stable", "permission": "bots.bridge" },
-    "bots.credentials": { "since": "0.1.0", "stability": "stable", "permission": "bots.bridge" },
+    "api.version": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "app.locale": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "app.colorMode": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "settings.get": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "settings.secret": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "random.bytes": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "crypto.sha256": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "crypto.hmacSha256": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "encoding.base64Encode": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "encoding.base64Decode": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "status.set": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "storage.get": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "storage.set": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "storage.delete": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "storage.keys": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "network.fetch": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "network"
+    },
+    "network.download": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "network"
+    },
+    "sessions.list": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "sessions.summary"
+    },
+    "sessions.read": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": "sessions.content"
+    },
+    "sessions.start": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": "sessions.start"
+    },
+    "sessions.send": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": "sessions.start"
+    },
+    "requests.answer": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "requests.answer"
+    },
+    "network.ws.open": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "network"
+    },
+    "network.ws.send": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "network"
+    },
+    "network.ws.close": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "network"
+    },
+    "bots.list": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "bots.bridge"
+    },
+    "bots.inbound": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "bots.bridge"
+    },
+    "bots.channelStatus": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "bots.bridge"
+    },
+    "bots.credentials": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "bots.bridge"
+    },
     "connector.session": {
       "since": "0.1.0",
       "stability": "trial",
       "permission": "kettu.connector"
     },
-    "remote.hosts.list": { "since": "0.1.0", "stability": "trial", "permission": "remote.hosts" },
+    "remote.hosts.list": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": "remote.hosts"
+    },
     "remote.forward.listPorts": {
       "since": "0.1.0",
       "stability": "trial",
@@ -81,15 +269,48 @@
       "stability": "trial",
       "permission": "remote.stream"
     },
-    "remote.inbox.send": { "since": "0.1.0", "stability": "trial", "permission": "remote.stream" },
-    "remote.stream.send": { "since": "0.1.0", "stability": "trial", "permission": "remote.stream" },
-    "usage.limits.list": { "since": "0.1.0", "stability": "trial", "permission": "usage.read" },
-    "projects.add": { "since": "0.2.1", "stability": "trial", "permission": "projects.add" }
+    "remote.inbox.send": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": "remote.stream"
+    },
+    "remote.stream.send": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": "remote.stream"
+    },
+    "usage.limits.list": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": "usage.read"
+    },
+    "projects.add": {
+      "since": "0.2.1",
+      "stability": "trial",
+      "permission": "projects.add"
+    },
+    "yuyu.api.info": {
+      "since": "0.2.2",
+      "stability": "trial",
+      "permission": null
+    }
   },
   "events": {
-    "app.locale": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "app.colorMode": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "settings.changed": { "since": "0.1.0", "stability": "stable", "permission": null },
+    "app.locale": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "app.colorMode": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "settings.changed": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
     "session.started": {
       "since": "0.1.0",
       "stability": "stable",
@@ -130,151 +351,542 @@
       "stability": "trial",
       "permission": "sessions.summary"
     },
-    "task.stepEnded": { "since": "0.1.0", "stability": "trial", "permission": "sessions.summary" },
-    "autofix.changed": { "since": "0.1.0", "stability": "trial", "permission": "sessions.summary" },
-    "channel.notice": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "view.data": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "view.action": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "action.run": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "mention.search": { "since": "0.1.0", "stability": "stable", "permission": "prompt.attach" },
-    "mention.content": { "since": "0.1.0", "stability": "stable", "permission": "prompt.attach" },
-    "link.card": { "since": "0.1.0", "stability": "stable", "permission": "network" },
-    "botChannel.start": { "since": "0.1.0", "stability": "stable", "permission": "bots.bridge" },
-    "botChannel.stop": { "since": "0.1.0", "stability": "stable", "permission": "bots.bridge" },
-    "botChannel.reply": { "since": "0.1.0", "stability": "stable", "permission": "bots.bridge" },
-    "botChannel.test": { "since": "0.1.0", "stability": "stable", "permission": "bots.bridge" },
-    "network.ws.open": { "since": "0.1.0", "stability": "stable", "permission": "network" },
-    "network.ws.message": { "since": "0.1.0", "stability": "stable", "permission": "network" },
-    "network.ws.close": { "since": "0.1.0", "stability": "stable", "permission": "network" },
-    "network.ws.error": { "since": "0.1.0", "stability": "stable", "permission": "network" },
-    "remote.message": { "since": "0.1.0", "stability": "trial", "permission": "remote.stream" },
-    "sync.getStatus": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "sync.listItems": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "sync.getItem": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "sync.putItem": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "sync.deleteItem": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "sync.resetVault": { "since": "0.1.0", "stability": "stable", "permission": null },
-    "memory.getStatus": { "since": "0.1.0", "stability": "trial", "permission": null },
-    "memory.getSessionContext": { "since": "0.1.0", "stability": "trial", "permission": null },
-    "memory.list": { "since": "0.1.0", "stability": "trial", "permission": null },
-    "memory.get": { "since": "0.1.0", "stability": "trial", "permission": null },
-    "memory.create": { "since": "0.1.0", "stability": "trial", "permission": null },
-    "memory.update": { "since": "0.1.0", "stability": "trial", "permission": null },
-    "memory.delete": { "since": "0.1.0", "stability": "trial", "permission": null }
+    "task.stepEnded": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": "sessions.summary"
+    },
+    "autofix.changed": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": "sessions.summary"
+    },
+    "channel.notice": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "view.data": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "view.action": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "action.run": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "mention.search": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "prompt.attach"
+    },
+    "mention.content": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "prompt.attach"
+    },
+    "link.card": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "network"
+    },
+    "botChannel.start": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "bots.bridge"
+    },
+    "botChannel.stop": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "bots.bridge"
+    },
+    "botChannel.reply": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "bots.bridge"
+    },
+    "botChannel.test": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "bots.bridge"
+    },
+    "network.ws.open": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "network"
+    },
+    "network.ws.message": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "network"
+    },
+    "network.ws.close": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "network"
+    },
+    "network.ws.error": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": "network"
+    },
+    "remote.message": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": "remote.stream"
+    },
+    "sync.getStatus": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "sync.listItems": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "sync.getItem": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "sync.putItem": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "sync.deleteItem": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "sync.resetVault": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "permission": null
+    },
+    "memory.getStatus": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": null
+    },
+    "memory.getSessionContext": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": null
+    },
+    "memory.list": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": null
+    },
+    "memory.get": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": null
+    },
+    "memory.create": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": null
+    },
+    "memory.update": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": null
+    },
+    "memory.delete": {
+      "since": "0.1.0",
+      "stability": "trial",
+      "permission": null
+    }
   },
   "fields": {
     "plugin": {
-      "$schema": { "since": "0.1.0", "stability": "stable" },
-      "name": { "since": "0.1.0", "stability": "stable" },
-      "displayName": { "since": "0.1.0", "stability": "stable" },
-      "version": { "since": "0.1.0", "stability": "stable" },
-      "description": { "since": "0.1.0", "stability": "stable" },
-      "author": { "since": "0.1.0", "stability": "stable" },
-      "homepage": { "since": "0.1.0", "stability": "stable" },
-      "repository": { "since": "0.1.0", "stability": "stable" },
-      "license": { "since": "0.1.0", "stability": "stable" },
-      "keywords": { "since": "0.1.0", "stability": "stable" },
-      "category": { "since": "0.1.0", "stability": "stable" },
-      "locales": { "since": "0.1.0", "stability": "stable" },
-      "i18n": { "since": "0.1.0", "stability": "stable" },
-      "extensions": { "since": "0.1.0", "stability": "stable" }
+      "$schema": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "name": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "displayName": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "version": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "description": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "author": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "homepage": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "repository": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "license": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "keywords": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "category": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "locales": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "i18n": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "extensions": {
+        "since": "0.1.0",
+        "stability": "stable"
+      }
     },
     "sh.kettu": {
-      "format": { "since": "0.1.0", "stability": "stable" },
-      "kettu": { "since": "0.1.0", "stability": "stable" },
-      "category": { "since": "0.1.0", "stability": "stable" },
-      "tags": { "since": "0.1.0", "stability": "stable" },
-      "locales": { "since": "0.1.0", "stability": "stable" },
-      "native": { "since": "0.1.0", "stability": "trial" },
-      "title": { "since": "0.1.0", "stability": "stable" },
-      "description": { "since": "0.1.0", "stability": "stable" },
-      "settings": { "since": "0.1.0", "stability": "stable" },
-      "tools": { "since": "0.1.0", "stability": "stable" },
-      "views": { "since": "0.1.0", "stability": "stable" },
-      "actions": { "since": "0.1.0", "stability": "stable" },
-      "script": { "since": "0.1.0", "stability": "stable" },
-      "api": { "since": "0.1.0", "stability": "stable" },
-      "permissions": { "since": "0.1.0", "stability": "stable" },
-      "events": { "since": "0.1.0", "stability": "stable" },
-      "mentions": { "since": "0.1.0", "stability": "stable" },
-      "links": { "since": "0.1.0", "stability": "stable" },
-      "channels": { "since": "0.1.0", "stability": "stable" },
-      "botChannels": { "since": "0.1.0", "stability": "stable" },
-      "syncBackend": { "since": "0.1.0", "stability": "stable" },
-      "memoryBackend": { "since": "0.1.0", "stability": "trial" }
+      "format": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "kettu": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "category": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "tags": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "locales": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "native": {
+        "since": "0.1.0",
+        "stability": "trial"
+      },
+      "title": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "description": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "settings": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "tools": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "views": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "actions": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "script": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "api": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "permissions": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "events": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "mentions": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "links": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "channels": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "botChannels": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "syncBackend": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "memoryBackend": {
+        "since": "0.1.0",
+        "stability": "trial"
+      }
+    },
+    "com.anzhiyu.yuyucode": {
+      "app": {
+        "since": "0.2.2",
+        "stability": "trial"
+      }
     },
     "settings": {
-      "key": { "since": "0.1.0", "stability": "stable" },
-      "type": { "since": "0.1.0", "stability": "stable" },
-      "title": { "since": "0.1.0", "stability": "stable" },
-      "description": { "since": "0.1.0", "stability": "stable" },
-      "default": { "since": "0.1.0", "stability": "stable" },
-      "options": { "since": "0.1.0", "stability": "stable" },
-      "required": { "since": "0.1.0", "stability": "stable" }
+      "key": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "type": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "title": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "description": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "default": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "options": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "required": {
+        "since": "0.1.0",
+        "stability": "stable"
+      }
     },
     "views": {
-      "id": { "since": "0.1.0", "stability": "stable" },
-      "kind": { "since": "0.1.0", "stability": "stable" },
-      "title": { "since": "0.1.0", "stability": "stable" },
-      "description": { "since": "0.1.0", "stability": "stable" },
-      "icon": { "since": "0.1.0", "stability": "stable" },
-      "pane": { "since": "0.1.0", "stability": "stable" },
-      "page": { "since": "0.1.0", "stability": "stable" }
+      "id": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "kind": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "title": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "description": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "icon": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "pane": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "page": {
+        "since": "0.1.0",
+        "stability": "stable"
+      }
     },
     "actions": {
-      "id": { "since": "0.1.0", "stability": "stable" },
-      "title": { "since": "0.1.0", "stability": "stable" },
-      "description": { "since": "0.1.0", "stability": "stable" },
-      "icon": { "since": "0.1.0", "stability": "stable" }
+      "id": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "title": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "description": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "icon": {
+        "since": "0.1.0",
+        "stability": "stable"
+      }
     },
     "mentions": {
-      "id": { "since": "0.1.0", "stability": "stable" },
-      "title": { "since": "0.1.0", "stability": "stable" },
-      "icon": { "since": "0.1.0", "stability": "stable" }
+      "id": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "title": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "icon": {
+        "since": "0.1.0",
+        "stability": "stable"
+      }
     },
     "links": {
-      "id": { "since": "0.1.0", "stability": "stable" },
-      "patterns": { "since": "0.1.0", "stability": "stable" },
-      "icon": { "since": "0.1.0", "stability": "stable" }
+      "id": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "patterns": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "icon": {
+        "since": "0.1.0",
+        "stability": "stable"
+      }
     },
     "channels": {
-      "id": { "since": "0.1.0", "stability": "stable" },
-      "title": { "since": "0.1.0", "stability": "stable" },
-      "description": { "since": "0.1.0", "stability": "stable" }
+      "id": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "title": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "description": {
+        "since": "0.1.0",
+        "stability": "stable"
+      }
     },
     "botChannels": {
-      "id": { "since": "0.1.0", "stability": "stable" },
-      "title": { "since": "0.1.0", "stability": "stable" },
-      "description": { "since": "0.1.0", "stability": "stable" },
-      "shortLabel": { "since": "0.1.0", "stability": "stable" },
-      "capabilities": { "since": "0.1.0", "stability": "stable" },
-      "howToAsk": { "since": "0.1.0", "stability": "stable" },
-      "connection": { "since": "0.1.0", "stability": "stable" }
+      "id": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "title": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "description": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "shortLabel": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "capabilities": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "howToAsk": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "connection": {
+        "since": "0.1.0",
+        "stability": "stable"
+      }
     },
     "botChannels.connection": {
-      "noun": { "since": "0.1.0", "stability": "stable" },
-      "help": { "since": "0.1.0", "stability": "stable" },
-      "fields": { "since": "0.1.0", "stability": "stable" },
-      "ownerIdentity": { "since": "0.1.0", "stability": "stable" }
+      "noun": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "help": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "fields": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "ownerIdentity": {
+        "since": "0.1.0",
+        "stability": "stable"
+      }
     },
     "syncBackend": {
-      "id": { "since": "0.1.0", "stability": "stable" },
-      "title": { "since": "0.1.0", "stability": "stable" },
-      "description": { "since": "0.1.0", "stability": "stable" }
+      "id": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "title": {
+        "since": "0.1.0",
+        "stability": "stable"
+      },
+      "description": {
+        "since": "0.1.0",
+        "stability": "stable"
+      }
     },
     "memoryBackend": {
-      "id": { "since": "0.1.0", "stability": "trial" },
-      "title": { "since": "0.1.0", "stability": "trial" },
-      "description": { "since": "0.1.0", "stability": "trial" },
-      "layers": { "since": "0.1.0", "stability": "trial" },
-      "capabilities": { "since": "0.1.0", "stability": "trial" }
+      "id": {
+        "since": "0.1.0",
+        "stability": "trial"
+      },
+      "title": {
+        "since": "0.1.0",
+        "stability": "trial"
+      },
+      "description": {
+        "since": "0.1.0",
+        "stability": "trial"
+      },
+      "layers": {
+        "since": "0.1.0",
+        "stability": "trial"
+      },
+      "capabilities": {
+        "since": "0.1.0",
+        "stability": "trial"
+      }
     },
     "memoryBackend.capabilities": {
-      "semanticSearch": { "since": "0.1.0", "stability": "trial" },
-      "write": { "since": "0.1.0", "stability": "trial" },
-      "update": { "since": "0.1.0", "stability": "trial" },
-      "delete": { "since": "0.1.0", "stability": "trial" },
-      "sessionContext": { "since": "0.1.0", "stability": "trial" }
+      "semanticSearch": {
+        "since": "0.1.0",
+        "stability": "trial"
+      },
+      "write": {
+        "since": "0.1.0",
+        "stability": "trial"
+      },
+      "update": {
+        "since": "0.1.0",
+        "stability": "trial"
+      },
+      "delete": {
+        "since": "0.1.0",
+        "stability": "trial"
+      },
+      "sessionContext": {
+        "since": "0.1.0",
+        "stability": "trial"
+      }
     }
   },
   "values": {
@@ -295,7 +907,12 @@
       "integer": "0.1.0",
       "boolean": "0.1.0"
     },
-    "view.kind": { "list": "0.1.0", "detail": "0.1.0", "form": "0.1.0", "actions": "0.1.0" },
+    "view.kind": {
+      "list": "0.1.0",
+      "detail": "0.1.0",
+      "form": "0.1.0",
+      "actions": "0.1.0"
+    },
     "view.icon": {
       "alert": "0.1.0",
       "bell": "0.1.0",
@@ -361,6 +978,20 @@
       "DELETE": "0.1.0",
       "MKCOL": "0.1.0",
       "PROPFIND": "0.1.0"
+    },
+    "error.code": {
+      "unknown_function": "0.2.2",
+      "permission_denied": "0.2.2",
+      "invalid_params": "0.2.2",
+      "not_found": "0.2.2",
+      "busy": "0.2.2",
+      "timeout": "0.2.2",
+      "too_large": "0.2.2",
+      "network_error": "0.2.2",
+      "restricted": "0.2.2",
+      "host_offline": "0.2.2",
+      "unavailable": "0.2.2",
+      "failed": "0.2.2"
     }
   },
   "limits": {
