@@ -174,13 +174,14 @@ function DeviceAccess({ device, online }: { device: PairedDevice; online: boolea
   const { result, waiting, send } = useTwoWayRequest({ kind: 'device', id: device.id })
   const linked = !!device.twoWayHostId
   const status = waiting || online ? result : 'offline'
+  const name = t(linked ? 'hosts.twoWay.active' : 'hosts.twoWay.oneWay')
   return (
-    <section className="k-group">
+    <section aria-label={name} className="k-group">
       <RowGroup>
         <RowFrame
           text={
             <RowText
-              name={t(linked ? 'hosts.twoWay.active' : 'hosts.twoWay.oneWay')}
+              name={name}
               description={
                 linked
                   ? t('hosts.twoWay.both', { self, target: device.name })
@@ -200,14 +201,17 @@ function DeviceAccess({ device, online }: { device: PairedDevice; online: boolea
           )}
         </RowFrame>
       </RowGroup>
-      <GroupNote>
-        {t('hosts.twoWay.permissions')}
-        {!linked && status && (
-          <span className="block" role="status">
-            {t(`hosts.twoWay.result.${status}`, { name: device.name })}
-          </span>
-        )}
-      </GroupNote>
+      {/* The note tells what confirming grants, which is past once the two are linked. */}
+      {!linked && (
+        <GroupNote>
+          {t('hosts.twoWay.permissions')}
+          {status && (
+            <span className="block" role="status">
+              {t(`hosts.twoWay.result.${status}`, { name: device.name })}
+            </span>
+          )}
+        </GroupNote>
+      )}
     </section>
   )
 }

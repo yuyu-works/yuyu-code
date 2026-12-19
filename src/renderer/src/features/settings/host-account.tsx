@@ -796,12 +796,13 @@ function BatchAccess({
   const { t } = useTranslation('settings')
   const access = useHostAccess(host, false, discoveredAccount)
   if (!access.eligible) return null
+  // Each computer's request sits in its own choice, so it is clear which one it asks.
   return (
-    <div className="kettu-sd__stack">
-      <HostAccessChoice access={access} disabled={requesting} />
-      {access.checked && (
+    <HostAccessChoice
+      access={access}
+      disabled={requesting}
+      action={
         <SetButton
-          className="justify-self-end"
           disabled={requesting || !access.ready}
           onClick={() => {
             setRequesting(true)
@@ -810,8 +811,8 @@ function BatchAccess({
         >
           {t('hosts.twoWay.request')}
         </SetButton>
-      )}
-    </div>
+      }
+    />
   )
 }
 

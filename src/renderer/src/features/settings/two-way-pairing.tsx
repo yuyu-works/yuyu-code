@@ -1,7 +1,10 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
+import { Shield01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { hostDisplayName } from '@shared/remote/hosts'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { Checkbox } from '@renderer/components/ui/checkbox'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { SetButton } from './controls'
@@ -48,26 +51,43 @@ export function EnableRemote() {
   )
 }
 
+/**
+ * The offer to let the host just added access this computer too: one checkbox, not a picked tile,
+ * and once asked, how it went in the callout the one-way note uses.
+ */
 export function HostAccessChoice({
   access,
   disabled,
+  action,
 }: {
   access: ReturnType<typeof useHostAccess>
   disabled: boolean
+  /** Shown under the text while checked and remote access is on. */
+  action?: ReactNode
 }) {
   const { t } = useTranslation('settings')
   const { host, checked, setChoice, result } = access
   const self = useComputerName()
   const target = hostDisplayName(host)
-  if (result) {
+  if (result === 'waiting') {
     return (
-      <p className="kettu-sd__text" role="status">
-        {t(`hosts.twoWay.result.${result}`, { name: target })}
+      <p role="status" className="kettu-sd__status">
+        <TurnDots phase="working" className="size-3" />
+        {t('hosts.twoWay.result.waiting', { name: target })}
       </p>
     )
   }
+  if (result) {
+    return (
+      <div role="status" className="k-inset k-inset--callout k-inset--info">
+        <Icon icon={Shield01Icon} size={16} />
+        <span>{t(`hosts.twoWay.result.${result}`, { name: target })}</span>
+      </div>
+    )
+  }
+  const extra = checked && (access.ready ? action : <EnableRemote />)
   return (
-    <div className="kettu-sd__choice" data-checked={checked || undefined}>
+    <div className="kettu-sd__choice">
       <label>
         <Checkbox
           className="mt-0.5"
@@ -77,11 +97,10 @@ export function HostAccessChoice({
         />
         <span className="ui-sg-label">
           <b>{t('hosts.twoWay.choice')}</b>
-          <small>{t('hosts.twoWay.offer', { self, target })}</small>
-          {checked && <small>{t('hosts.twoWay.permissions')}</small>}
+          <small>{t('hosts.twoWay.choiceHint', { self, target })}</small>
         </span>
       </label>
-      {checked && !access.ready && <EnableRemote />}
+      {extra && <div className="kettu-sd__choice-extra">{extra}</div>}
     </div>
   )
 }

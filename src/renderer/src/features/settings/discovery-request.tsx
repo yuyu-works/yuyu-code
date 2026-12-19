@@ -261,13 +261,14 @@ function TwoWayConfirm({
   const { t } = useTranslation('settings')
   const self = useComputerName()
   const ready = useRemoteStore((s) => s.status?.state === 'on')
-  const [answering, setAnswering] = useState(false)
+  // Which answer is on its way, so only Allow shows that it is working.
+  const [answering, setAnswering] = useState<'allow' | 'decline' | null>(null)
   const [failed, setFailed] = useState(false)
   const answer = (allow: boolean): void => {
     if (answering || (allow && (!ready || Date.now() >= prompt.expiresAt))) return
-    setAnswering(true)
+    setAnswering(allow ? 'allow' : 'decline')
     void window.kettu.hosts.answerTwoWay(prompt.requestId, allow).catch(() => {
-      setAnswering(false)
+      setAnswering(null)
       setFailed(true)
     })
   }
@@ -280,11 +281,9 @@ function TwoWayConfirm({
   return (
     <>
       <SettingsDialogHeader title={t('hosts.twoWay.confirm', { name: prompt.name })}>
-        {t(prompt.kind === 'host' ? 'hosts.twoWay.offer' : 'hosts.twoWay.upgrade', {
+        {t(prompt.kind === 'host' ? 'hosts.twoWay.since' : 'hosts.twoWay.sinceDevice', {
           self,
           target: prompt.name,
-        })}{' '}
-        {t('hosts.twoWay.addedOn', {
           date: new Intl.DateTimeFormat(currentLocale(), { dateStyle: 'medium' }).format(
             prompt.addedAt,
           ),
@@ -300,10 +299,15 @@ function TwoWayConfirm({
         )}
       </SettingsDialogBody>
       <SettingsDialogFooter start={<ExpiresIn expiresAt={prompt.expiresAt} />}>
-        <SetButton variant="ghost" disabled={answering} onClick={() => answer(false)}>
+        <SetButton variant="ghost" disabled={answering !== null} onClick={() => answer(false)}>
           {t('hosts.twoWay.decline')}
         </SetButton>
-        <SetButton variant="primary" disabled={answering || !ready} onClick={() => answer(true)}>
+        <SetButton
+          variant="primary"
+          loading={answering === 'allow'}
+          disabled={answering !== null || !ready}
+          onClick={() => answer(true)}
+        >
           {t('hosts.twoWay.allow')}
         </SetButton>
       </SettingsDialogFooter>
