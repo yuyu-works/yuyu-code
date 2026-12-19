@@ -2709,6 +2709,16 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
     expect(
       resolveBotWorkPermissionDisplay({
         workSessionId: 'work-1',
+        workRequest: { ...oldDelivered, escalatedSessionId: 'main-1' },
+        botsLoaded: true,
+        workHostId: 'host-b',
+        escalatedHostId: 'host-a',
+      }),
+    ).toEqual({ mode: 'inline', respondSessionId: 'work-1' })
+
+    expect(
+      resolveBotWorkPermissionDisplay({
+        workSessionId: 'work-1',
         workRequest: waitingReq,
         botsLoaded: true,
         workHostId: null,
