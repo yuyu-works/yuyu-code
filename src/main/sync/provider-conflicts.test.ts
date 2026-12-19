@@ -572,6 +572,50 @@ describe('the addresses and the key of one provider', () => {
     expect(inUse(a)).toEqual([AT.a, KEY.a])
   })
 
+  it('keep a waiting key from 0.2.1 to the addresses its computer has by then', async () => {
+    const { gateway, a, b } = await pair(['optional'])
+    await point(b, AT.b)
+    await point(a, AT.a)
+    await a.providers().setKey(ID, KEY.a)
+    a.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    await a.sync.sync()
+    b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    const beside = vi.spyOn(pairs, 'besideItem').mockReturnValue({})
+    await b.sync.sync()
+    await point(a, 'https://c.example/v1')
+    gateway.fault = (request) => (isPutOf(request, 'secrets') ? { status: 500 } : null)
+    await a.sync.sync()
+    gateway.fault = null
+    await b.sync.sync()
+    beside.mockRestore()
+    const [conflict] = await b.sync.listConflicts()
+    await b.sync.resolveConflict(conflict!.id, 'remote')
+    await b.sync.sync()
+    expect(inUse(b)).toEqual(['https://c.example/v1', KEY.a])
+  })
+
+  it('do not take the addresses of the key here for those of one from 0.2.1', async () => {
+    const real = pairs.besideItem
+    let isOld = true
+    const beside = vi
+      .spyOn(pairs, 'besideItem')
+      .mockImplementation((payload) => (isOld && 'kind' in payload ? {} : real(payload)))
+    const { a, b } = await pair()
+    a.sync.updateDomainConfig(['optional'], OPTIONAL)
+    await point(a, AT.a)
+    await a.sync.sync()
+    await point(b, AT.b)
+    await b.providers().setKey(ID, KEY.b)
+    await b.sync.sync()
+    isOld = false
+    beside.mockRestore()
+    const [conflict] = await b.sync.listConflicts()
+    await b.providers().clearKey(ID)
+    await b.sync.resolveConflict(conflict!.id, 'local')
+    for (const computer of [b, b]) await computer.sync.sync()
+    expect(inUse(b)).toEqual([AT.b, null])
+  })
+
   it('keep a key from 0.2.1, which says no addresses, to those of its provider', async () => {
     const { a, b } = await pair()
     b.sync.updateDomainConfig(['optional'], OPTIONAL)
