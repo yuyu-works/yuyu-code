@@ -78,21 +78,25 @@ function maskedSecret(value: string, showsEnd = true): string {
 }
 
 const KEYS =
-  /\b(?:sk-|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|AIza|AKIA|ASIA|eyJ)[A-Za-z0-9_.-]{10,}/g
+  /\b(?:sk[-_]|[pr]k_|gsk_|hf_|npm_|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|AIza|AKIA|ASIA|eyJ)[A-Za-z0-9_.-]{10,}/g
+// The first group stays: looked behind for instead, a long run of blanks takes minutes.
 const SECRETS: readonly RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
+  /()-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[^]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g,
+  /(authorization["'`]?\s{0,9}[=:]\s{0,9}["'`]?(?:[a-z]+\s{1,9})?)[^\s"'`]+/gi,
   // What follows a scheme, unless it is an ordinary word.
-  /(?<=\b(?:[Bb]earer|[Bb]asic)\s+)(?=\S*(?:\d|[a-z][A-Z]|\S{20}))[A-Za-z0-9._~+/=-]{8,}/g,
-  /(?<=--?[a-z_-]*(?:key|token|secret|password|passwd)\s+["'`]?)[^\s"'`]{8,}/gi,
-  /(?<=:\/\/[^\s/@:]*:)[^\s/@]+(?=@)/g,
-  /(?<=(?:[?&]key|api[_-]?key|access[_-]?key|private[_-]?key|token|secret|passw(?:or)?d|passphrase|credential|authorization)["'`]?\s*[=:]\s*["'`]?)(?!(?:bearer|basic)\s)[^\s"'`,;&)}\]]+/gi,
+  /(\b(?:bearer|basic)\s{1,9})(?=\S*\d|\S{20})[^\s"'`]{8,}/gi,
+  /((?:^|[\s"'`])--?[a-z_-]{0,40}(?:key|token|secret|password|passwd)\s{1,9}["'`]?)[^\s"'`]{8,}/gi,
+  /(:\/\/[^\s/@:]*:)[^\s/]+(?=@)/g,
+  /((?:[?&]key|(?:api|access|private|secret)key|[_-]key|token|secret|passw(?:or)?d|passphrase|credential)["'`]?\s{0,9}[=:]\s{0,9}["'`]?)(?!(?:await|undefined|null|true|false|none)\b)[^\s"'`,;&)}\]=][^\s"'`,;&)}\]]*/gi,
 ]
 
 /** A text of the user's without the keys in it. */
 function withoutKeys(text: string): string {
   return SECRETS.reduce(
     (rest, pattern) =>
-      rest.replace(pattern, (found) => (found.startsWith('••••') ? found : '••••')),
+      rest.replace(pattern, (found: string, kept: string) =>
+        found.startsWith('••••', kept.length) ? found : `${kept}••••`,
+      ),
     text.replace(KEYS, (key) => maskedSecret(key)),
   )
 }

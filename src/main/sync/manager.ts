@@ -1470,39 +1470,52 @@ export class ConfigSyncManager {
         }
         if (encryptedValues) throw new Error('The versions of this secret cannot be read right now')
       }
-      for (const c of conflicts) {
-        // Saved without its values while the keychain was locked, which is not a deletion.
-        const isLost = (value: unknown, checksum: string): boolean =>
-          c.domain === 'secrets' && value === null && checksum !== 'deleted'
-        if (isLost(c.localValue, c.localChecksum) || isLost(c.remoteValue, c.remoteChecksum)) {
-          throw new Error('The versions of this secret cannot be read right now')
-        }
-      }
       if (pair && local?.gaps.has(pair.provider.domain, pair.provider.itemId)) {
         throw new Error('This item cannot be read on this computer right now')
       }
+      const sides = conflicts.map((c) => {
+        const current =
+          local && c.domain !== 'settings'
+            ? exportedItem(local.exported, c.domain, c.itemId)
+            : undefined
+        const isRemovedHere = current === undefined && c.localChecksum === 'deleted'
+        // A key that is missing or not in use here is none to choose, nor a deletion to pass on.
+        const isUnused =
+          pair !== null &&
+          c.domain === 'secrets' &&
+          !isRemovedHere &&
+          (current === undefined || (local?.providers.get(pair.provider.itemId)?.isKeyHeld ?? true))
+        const isLeftAlone =
+          pair !== null &&
+          asked === 'local' &&
+          (!this.isItemEnabled(c.domain, c.itemId) || (isUnused && c.remoteValue === null))
+        const choice = asked === 'local' && isUnused ? 'remote' : asked
+        // Saved without its values while the keychain was locked, which is not a deletion.
+        const isLost = (value: unknown, checksum: string): boolean =>
+          c.domain === 'secrets' && value === null && checksum !== 'deleted'
+        if (
+          !isLeftAlone &&
+          (choice === 'local'
+            ? current === undefined && isLost(c.localValue, c.localChecksum)
+            : choice === 'remote' && isLost(c.remoteValue, c.remoteChecksum))
+        ) {
+          throw new Error('The versions of this secret cannot be read right now')
+        }
+        return { conflict: c, current, choice, isLeftAlone }
+      })
       const batch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
       const settled = new Map<string, PersistedItemState | undefined>()
       let lamport = this.state.lamport
-      for (const conflict of conflicts) {
+      for (const { conflict, current, choice, isLeftAlone } of sides) {
         const isKeyOfProvider = pair !== null && conflict.domain === 'secrets'
-        if (pair && asked === 'local' && !this.isItemEnabled(conflict.domain, conflict.itemId)) {
+        if (isLeftAlone) {
           // It stays as it is here, and is compared again once it syncs again.
           settled.set(itemKey(conflict.domain, conflict.itemId), undefined)
           continue
         }
-        // A key that is not in use here is none to choose, so the other computer's counts.
-        const isUnused =
-          isKeyOfProvider && (local?.providers.get(pair.provider.itemId)?.isKeyHeld ?? true)
-        const choice = asked === 'local' && isUnused ? 'remote' : asked
-        const current =
-          local && conflict.domain !== 'settings'
-            ? exportedItem(local.exported, conflict.domain, conflict.itemId)
-            : undefined
         const chosenValue =
           choice === 'local'
-            ? // The half of a provider that was removed here since stays removed.
-              (current ?? (pair ? null : conflict.localValue))
+            ? (current ?? conflict.localValue)
             : choice === 'remote'
               ? conflict.remoteValue
               : customValue
@@ -1599,7 +1612,12 @@ export class ConfigSyncManager {
                 value: structuredClone(chosenValue),
               })
             }
+            const theirs = conflicts.find(({ domain }) => domain === 'optional')?.remoteValue
             nextItemState = {
+              // Versions before 0.2.2 do not say where a key may go, but their addresses do.
+              ...(isKeyOfProvider && choice === 'remote' && theirs
+                ? { keyOrigins: keyOriginsOf((theirs as { endpoints?: unknown }).endpoints) }
+                : {}),
               ...(choice === 'remote' ? conflict.beside : {}),
               ...(isKeyOfProvider && choice === 'local'
                 ? {
