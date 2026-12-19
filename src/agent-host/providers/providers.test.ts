@@ -538,6 +538,29 @@ describe('provider test credentials', () => {
     })
   })
 
+  it('uses only the configured destinations for saved probes and balance refresh', async () => {
+    const { library, providerId, requests } = await setup()
+    const billingUrl = home + '/billing'
+    await library.update(providerId, {
+      endpoints: { chat: home + '/v1' },
+      balanceSpec: { reader: 'custom', url: billingUrl, jsonPath: 'x' },
+    })
+
+    const authHeaders = { auth: 'Bearer stored-key', custom: 'stored-header' }
+    const billingRequest = { url: billingUrl, ...authHeaders }
+    expect(await library.test({ providerId })).toMatchObject({
+      outcome: 'ok',
+      balance: { total: 5, error: null },
+    })
+    expect(requests).toEqual([{ url: home + '/v1/models', ...authHeaders }, billingRequest])
+
+    requests.length = 0
+    const balance = await library.refreshBalance(providerId)
+    expect(balance).toMatchObject({ total: 5, error: null })
+    expect(requests).toEqual([billingRequest])
+    expect(library.get(providerId)?.balance).toEqual(balance)
+  })
+
   it('restores same-origin URL credentials before comparing and testing a saved form', async () => {
     const { library, providerId, requests } = await setup()
     const chat = home + '/v1?key=fake-model-key'
@@ -1060,14 +1083,16 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
   })
 
   it('masks credentials from headers in logs and provider errors', async () => {
-    const secret = 'opaque-custom-credential'
+    const secret = 'fictional-provider-header'
+    const balanceUrl = 'https://relay.example.test/balance'
     const sent: (string | null)[] = []
     const library = new ProviderLibrary({
       userDataPath: await makeTempDir(),
       saveSecretKey: async () => {},
-      fetch: async (_url, init) => {
+      fetch: async (url, init) => {
         const authorization = new Headers(init?.headers).get('Authorization')
         sent.push(authorization)
+        if (String(url) === balanceUrl) throw new Error(`Could not read balance: ${authorization}`)
         return new Response(`Rejected ${authorization}`, { status: 401 })
       },
     })
@@ -1077,20 +1102,25 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
       endpoints: { chat: 'https://relay.example.test' },
       authKind: 'none',
       headers: { Authorization: secret },
-      balanceSpec: { reader: 'deepseek', url: 'https://relay.example.test/balance' },
+      balanceSpec: { reader: 'deepseek', url: balanceUrl },
     })
     expect.soft(redactLogText(`Rejected ${secret}`)).not.toContain(secret)
     const result = await library.test({ providerId: id, headers })
-    expect(result.outcome).toBe('auth_error')
+    expect(result).toMatchObject({ outcome: 'auth_error', httpStatus: 401 })
+    expect(result.message).toContain('Rejected')
     expect(sent).toContain(secret)
     expect.soft(JSON.stringify(result)).not.toContain(secret)
-    expect.soft(JSON.stringify(library.get(id)?.status)).not.toContain(secret)
-    const provider = await createHostProviderLibraryPort(library).getProvider(id)
-    const balance = await readProviderBalance(provider!, null, async () => {
-      throw new Error(`Rejected ${secret}`)
-    })
-    expect(balance?.error).toContain('Rejected')
+    const status = library.get(id)?.status
+    expect(status).toMatchObject({ state: 'auth_error', httpStatus: 401, error: result.message })
+    expect.soft(JSON.stringify(status)).not.toContain(secret)
+
+    expect(headers).toEqual({ Authorization: LEFT_OUT })
+    sent.length = 0
+    const balance = await library.refreshBalance(id)
+    expect(sent).toEqual([secret])
+    expect(balance?.error).toContain('Could not read balance:')
     expect(balance?.error).not.toContain(secret)
+    expect(library.get(id)?.balance).toEqual(balance)
   })
 
   it('masks repeated short header credentials without expanding the error', async () => {
