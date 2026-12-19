@@ -2203,17 +2203,30 @@ export interface BotSessionRef {
   visibility?: BotWorkVisibility
 }
 
+/** The display label for a scheduled Bot prompt. Names in the header are not XML-escaped. */
+export function botRoutineTitle(text: string): string | null {
+  const header =
+    /^<kettu-bot-routine bot="(.*?)" handle="@([^"]+)" routine="(.*)">(?:\r?\n|$)/.exec(text)
+  if (!header) return null
+  const name = header[1]!.trim() || `@${header[2]}`
+  const routine = header[3]!.trim()
+  return routine ? botSessionTitle({ botName: name }, routine) : null
+}
+
 /**
  * A Bot's session as it reads outside the Bot's own page, "Dev · title"; `name` is the Bot's
  * current name when known, since the one the session keeps is from when it started.
  */
 export function botSessionTitle(
-  bot: Pick<BotSessionRef, 'botName'> | null | undefined,
+  bot: Pick<BotSessionRef, 'botName' | 'sourceKind'> | null | undefined,
   title: string,
   name?: string,
 ): string {
   const label = name || bot?.botName
   if (!bot || !label) return title
+  if (bot.sourceKind === 'routine' && bot.botName && title.startsWith(`${bot.botName} · `)) {
+    return label + title.slice(bot.botName.length)
+  }
   return title ? `${label} · ${title}` : label
 }
 
