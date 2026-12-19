@@ -167,6 +167,16 @@ export class NotSignedIn extends Error {
   }
 }
 
+interface AvatarState {
+  source: number
+  id: string
+  url: string
+  picture: string | null
+  loading: boolean
+  failedAt: number | null
+  retry?: ReturnType<typeof setTimeout>
+}
+
 export class Account {
   private access: { token: string; expiresAt: number } | null = null
   private refreshing: Promise<string> | null = null
@@ -195,15 +205,7 @@ export class Account {
     failure: null,
   }
   private avatarSequence = 0
-  private avatar: {
-    source: number
-    id: string
-    url: string
-    picture: string | null
-    loading: boolean
-    failedAt: number | null
-    retry?: ReturnType<typeof setTimeout>
-  } | null = null
+  private avatar: AvatarState | null = null
   /** 上一次账号信息检查是否因网络/服务异常失败，用于恢复连通时自动清理头像失败缓存并重试。 */
   private lastCheckFailed = false
   /** From the last read of the account; not written down, since it changes on the service. */
@@ -1467,7 +1469,7 @@ export class Account {
     if (force) this.options.resetAvatarRetry?.()
     this.clearAvatar()
     const generation = this.generation
-    const entry: NonNullable<typeof this.avatar> = {
+    const entry: AvatarState = {
       id: profile.id,
       source: previous?.source ?? ++this.avatarSequence,
       url: profile.avatarUrl,
