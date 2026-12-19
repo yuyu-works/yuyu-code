@@ -235,6 +235,12 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     this.stopOwn(connection)
   }
 
+  /** yuyu: the session an own connection runs, by the agent's id for it; empty until it has one. */
+  sessionOn(connection: C): string {
+    for (const [id, on] of this.on) if (on === connection) return id
+    return ''
+  }
+
   protected of(sessionId: string): C {
     const known = this.on.get(sessionId)
     if (known) return known
