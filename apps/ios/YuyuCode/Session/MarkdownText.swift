@@ -45,6 +45,7 @@ struct MarkdownText: View {
   @Environment(\.openPullRequest) private var openPullRequest
   @Environment(\.openPluginLink) private var openPluginLink
   @Environment(\.openFileLink) private var openFileLink
+  @Environment(\.artifactLinkHost) private var artifactLinkHost
   @Environment(\.githubReferences) private var references
   @Environment(\.threadMarks) private var marks
 
@@ -647,7 +648,11 @@ struct MarkdownText: View {
   /// A pull request, plugin link, or local file-path link opens in its viewer/sheet; web links ask
   /// before leaving the app.
   private var linkAction: OpenURLAction {
-    OpenURLAction { [openPullRequest, openPluginLink, openFileLink] url in
+    OpenURLAction { [openPullRequest, openPluginLink, openFileLink, artifactLinkHost] url in
+      if let link = ArtifactLink(url), let host = artifactLinkHost, let app = host.app {
+        app.openArtifact(link, on: host)
+        return .handled
+      }
       if openPullRequest?(url) == true || openPluginLink?(url) == true { return .handled }
       if openFileLink?(url) == true { return .handled }
       if LinkConfirmation.shared.ask(url) { return .handled }

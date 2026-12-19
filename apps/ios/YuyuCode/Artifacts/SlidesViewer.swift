@@ -13,7 +13,28 @@ struct SlidesViewer: View {
   let files: ArtifactSchemeHandler
   /// The bars over the top, kept clear.
   let top: CGFloat
-  @State private var index = 0
+  @State private var index: Int
+
+  init(deck: SlideDeck, version: Int, files: ArtifactSchemeHandler, top: CGFloat, initialPlace: ArtifactLink.Place?) {
+    self.deck = deck
+    self.version = version
+    self.files = files
+    self.top = top
+    if case .slide(let ref) = initialPlace {
+      _index = State(
+        initialValue: ref.index(
+          in: deck.slides.map { slide in
+            switch slide.layout {
+            case .title(let title, _), .section(let title, _), .bullets(let title, _, _, _): return title
+            case .twoColumn(let title, _, _), .image(let title, _, _, _), .stats(let title, _), .table(let title, _, _):
+              return title
+            case .quote, .blank: return nil
+            }
+          }) ?? 0)
+    } else {
+      _index = State(initialValue: 0)
+    }
+  }
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var at: Int { min(index, max(0, deck.slides.count - 1)) }
@@ -110,6 +131,7 @@ struct SlidesViewer: View {
       }
       .scrollIndicators(.hidden)
       .frame(height: thumbWidth * deck.size.height / max(deck.size.width, 1) + 4)
+      .onAppear { if at != 0 { proxy.scrollTo(at, anchor: .center) } }
       .onChange(of: at) { withAnimation { proxy.scrollTo(at, anchor: .center) } }
     }
   }
