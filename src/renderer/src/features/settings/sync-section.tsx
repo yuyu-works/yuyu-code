@@ -25,6 +25,7 @@ import {
   resolveFreePluginBackendRowState,
   startFreshSync,
   summarizePendingApprovals,
+  unreadPeerConflicts,
   useConfigSyncStore,
   useSyncDialogStore,
   withAccountConfirm,
@@ -77,9 +78,10 @@ export function SyncMasterStatusRow() {
   const isSyncing = state.status === 'syncing' || busy === 'sync-now'
   const isError = state.status === 'error'
   const isWaiting = syncWaitsFor(state) !== null
+  const [notice] = unreadPeerConflicts(state)
   const dotTone = isError
     ? 'danger'
-    : isWaiting
+    : isWaiting || notice
       ? 'warn'
       : isSyncing
         ? 'info'
@@ -92,9 +94,11 @@ export function SyncMasterStatusRow() {
       ? own('sync.waiting.headline')
       : isSyncing
         ? t('sync.status.syncing')
-        : state.relayPushEnabled
-          ? t('sync.status.syncedWithRelay', { age: ageText })
-          : t('sync.status.syncedCloudOnly', { age: ageText })
+        : notice
+          ? own('sync.peerConflict', { device: notice.deviceName || own('sync.anotherComputer') })
+          : state.relayPushEnabled
+            ? t('sync.status.syncedWithRelay', { age: ageText })
+            : t('sync.status.syncedCloudOnly', { age: ageText })
 
   return (
     <div className="ui-sg-row">
@@ -218,6 +222,7 @@ export function SyncPendingGateRow() {
 /** 待本机确认分组中的并发冲突汇总行。 */
 export function SyncPendingConflictsRow() {
   const { t } = useTranslation('settings')
+  const { t: own } = useTranslation('yuyu')
   const state = useConfigSyncStore((s) => s.state)
   const openConflict = useSyncDialogStore((s) => s.openConflict)
   const conflicts = state?.conflicts ?? []
@@ -234,7 +239,7 @@ export function SyncPendingConflictsRow() {
         <small>
           {t('sync.pending.conflictSummary', {
             title: first.title,
-            remote: first.remoteDeviceName || t('sync.optional.remoteBotBackups.otherHost'),
+            remote: first.remoteDeviceName || own('sync.anotherComputer'),
           })}
         </small>
       </span>

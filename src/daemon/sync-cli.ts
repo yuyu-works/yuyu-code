@@ -84,6 +84,12 @@ export function syncStatusReport(state: ConfigSyncState): string {
   }
   if (state.conflicts.length > 0) {
     lines.push(`Conflicts:  ${state.conflicts.length}`)
+    for (const conflict of state.conflicts) {
+      lines.push(`  Also changed on ${conflict.remoteDeviceName || 'another computer'}.`)
+    }
+  }
+  for (const notice of state.peerConflictNotices ?? []) {
+    lines.push(`Sync conflict detected on ${notice.deviceName || 'another computer'}.`)
   }
   if (state.onlinePeers.length > 0) {
     lines.push(

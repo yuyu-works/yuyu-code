@@ -13,6 +13,7 @@ import {
   decodeSyncItemId,
   DEFAULT_SYNC_OPTIONAL_DOMAINS,
   encodeSyncItemId,
+  isConflictNoticeGroup,
   SYNC_MAX_BACKUPS,
   type ConfigSyncBotTakeoverFallback,
   type ConfigSyncDomain,
@@ -212,7 +213,19 @@ export interface LocalSyncAdapter {
   restoreBackupState(snapshotState: ExportedSyncItems, context?: SyncRestoreContext): Promise<void>
 }
 
+interface ConflictNotice {
+  id: string
+  sourceDeviceId: string
+  targetDeviceId: string
+}
+
+// One slot per writer and recipient. Repeated conflicts never grow the vault by one item each.
+function noticeGroupId(source: string, target: string): string {
+  return 'conflict-notice-' + computeSyncChecksum([source, target])
+}
+
 interface SyncedSettingsGroupPayload {
+  conflictNotice?: ConflictNotice
   kind: 'settings_group'
   groupId: string
   fields: ScalarFieldMap
@@ -284,6 +297,7 @@ interface PersistedItemState extends BesideItem {
 }
 
 interface PersistedConflictCopy extends SyncConflictCopy {
+  notifiedDeviceId?: string
   /**
    * AES-256-GCM ciphertext (base64) holding `{ localValue, remoteValue }` for an unresolved
    * `secrets` conflict at rest so `state.json` never persists plaintext secret payloads.
@@ -313,6 +327,7 @@ interface PersistedSyncState {
   settingsGroups: Record<string, PersistedSettingsGroupState>
   items: Record<string, PersistedItemState>
   conflicts: PersistedConflictCopy[]
+  noticeGroups: Record<string, UploadItem['entry'] & { notice: ConflictNotice }>
   stagedExecutables: Record<string, StagedExecutableEntry>
   /** What the last round could not sync from here. */
   issues: SyncIssue[]
@@ -501,6 +516,7 @@ function isSameRevision(
 function isAheadOf(state: PersistedSyncState, cursor: number): boolean {
   return (
     state.cursor > cursor ||
+    Object.values(state.noticeGroups).some((group) => group.revision > cursor) ||
     Object.values(state.settingsGroups).some((group) => group.revision > cursor) ||
     Object.values(state.items).some((item) => item.revision > cursor)
   )
@@ -579,6 +595,7 @@ function emptyPersistedState(): PersistedSyncState {
     settingsGroups: {},
     items: {},
     conflicts: [],
+    noticeGroups: {},
     stagedExecutables: {},
     issues: [],
     remoteIssues: [],
@@ -916,6 +933,7 @@ export class ConfigSyncManager {
     const copy = structuredClone(conflict)
     delete copy.encryptedValues
     delete copy.beside
+    delete copy.notifiedDeviceId
     return copy
   }
 
@@ -1155,10 +1173,12 @@ export class ConfigSyncManager {
   }
 
   /** 开启对在线对端热推通知的订阅（由外部中继流式通道驱动）。 */
-  startPeerListening(onSyncError?: (error: unknown) => void): void {
+  startPeerListening(onSyncError?: (error: unknown) => void, onSynced?: () => Promise<void>): void {
     if (this.disposed || !this.options.peerNotifier || this.peerUnsubscribe) return
     this.peerUnsubscribe = this.options.peerNotifier.subscribe((notification) => {
-      void this.handlePeerNotification(notification).catch((err) => onSyncError?.(err))
+      void this.handlePeerNotification(notification)
+        .then((result) => result && onSynced?.())
+        .catch((err) => onSyncError?.(err))
     })
   }
 
@@ -1243,6 +1263,7 @@ export class ConfigSyncManager {
 
   /** 判断指定同步域及可选子域条目当前是否处于开启状态。 */
   private isItemEnabled(domain: ConfigSyncDomain, itemId: string, value?: unknown): boolean {
+    if (isConflictNoticeGroup(domain, itemId)) return true
     if (!this.enabledDomains.has(domain)) return false
     if (domain === 'optional') {
       const optKey = optionalDomainKeyOf(itemId, value)
@@ -1448,6 +1469,23 @@ export class ConfigSyncManager {
       if (loaded) this.hydrateEncryptedSecretState(loaded.masterKey)
     }
     return this.state.conflicts.filter((c) => !c.resolved).map((c) => this.publicConflictCopy(c))
+  }
+
+  async needsPeerNames(): Promise<boolean> {
+    await this.ensureLoaded()
+    return (
+      this.state.conflicts.some((c) => !c.resolved && c.remoteDeviceId) ||
+      Object.values(this.state.noticeGroups).some(
+        ({ notice }) => notice.targetDeviceId === this.options.deviceId,
+      )
+    )
+  }
+
+  async listPeerConflictNotices(): Promise<{ id: string; sourceDeviceId: string; slot: string }[]> {
+    await this.ensureLoaded()
+    return Object.entries(this.state.noticeGroups)
+      .filter(([, { notice }]) => notice.targetDeviceId === this.options.deviceId)
+      .map(([slot, { notice }]) => ({ slot, id: notice.id, sourceDeviceId: notice.sourceDeviceId }))
   }
 
   /** What this computer last knew of an item, without reading it again. */
@@ -1770,6 +1808,7 @@ export class ConfigSyncManager {
 
   private resetLocalMetadataForGeneration(state: PersistedSyncState, newGeneration: number): void {
     state.vaultGeneration = newGeneration
+    state.noticeGroups = {}
     state.cursor = 0
     for (const group of Object.values(state.settingsGroups)) {
       group.etag = null
@@ -1913,6 +1952,7 @@ export class ConfigSyncManager {
       committed = true
 
       this.reconcileLocal(round, latest, { includeUnknown: true })
+      this.queueConflictNotices(round.state)
       const pushStopped = await this.pushChanges(round, latest)
       this.collectIssues(round, latest)
       if (pushStopped) {
@@ -1967,7 +2007,7 @@ export class ConfigSyncManager {
       pulled: round?.pulled ?? 0,
       pushed: round?.pushed ?? 0,
       deleted: round?.deleted ?? 0,
-      conflicts: round?.conflicts ?? [],
+      conflicts: round?.conflicts.map((conflict) => this.publicConflictCopy(conflict)) ?? [],
       pendingApprovals: this.gate.listPending(),
       backupCreated: round?.backup ?? null,
     }
@@ -2267,7 +2307,13 @@ export class ConfigSyncManager {
       this.checkLive()
       const logical =
         wireToLogical.get(itemKey(meta.domain, meta.itemId)) ?? decodeSyncItemId(meta.itemId)
-      if (!this.isItemEnabled(meta.domain, logical ?? meta.itemId)) continue
+      if (
+        !this.isItemEnabled(
+          meta.domain,
+          meta.domain === 'settings' ? meta.itemId : (logical ?? meta.itemId),
+        )
+      )
+        continue
       const outcome =
         meta.domain === 'settings'
           ? await this.pullSettingsGroup(round, incoming, meta, logical)
@@ -2278,7 +2324,8 @@ export class ConfigSyncManager {
               meta as SyncRemoteItemMeta & { domain: CollectionDomain },
               logical,
             )
-      if (outcome === 'merged') round.pulled += 1
+      if (outcome === 'merged' && !isConflictNoticeGroup(meta.domain, meta.itemId))
+        round.pulled += 1
       if (outcome === 'undecryptable') undecryptable += 1
       if (outcome !== 'skipped') {
         if (outcome !== 'merged') this.noteRemoteIssue(round, meta, logical, outcome)
@@ -2298,11 +2345,19 @@ export class ConfigSyncManager {
   ): Promise<PullOutcome> {
     const { state } = round
     if (meta.deleted) return 'skipped'
-    const known = state.settingsGroups[knownLogical ?? meta.itemId]
+    const isNotice = isConflictNoticeGroup('settings', meta.itemId)
+    const known = isNotice
+      ? state.noticeGroups[meta.itemId]
+      : state.settingsGroups[knownLogical ?? meta.itemId]
     if (known && isSameRevision(known, meta)) return 'skipped'
     const fetched = await this.fetchRemote('settings', meta.itemId)
     if (fetched === 'blob_missing') {
-      if (!known) return 'blob_missing'
+      if (
+        !known ||
+        (isNotice &&
+          state.noticeGroups[meta.itemId]?.notice.sourceDeviceId !== this.options.deviceId)
+      )
+        return 'blob_missing'
       known.etag = meta.etag
       known.revision = meta.revision
       known.remoteItemId = meta.itemId
@@ -2328,6 +2383,37 @@ export class ConfigSyncManager {
       return 'invalid'
     }
     const groupId = payloadGroupId ?? knownLogical ?? meta.itemId
+    if (isNotice) {
+      const notice = payload.conflictNotice
+      if (
+        payload.kind !== 'settings_group' ||
+        payloadGroupId !== meta.itemId ||
+        Object.keys(payload.fields).length !== 0 ||
+        !notice ||
+        typeof notice.id !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(notice.id) ||
+        typeof notice.sourceDeviceId !== 'string' ||
+        !notice.sourceDeviceId.trim() ||
+        typeof notice.targetDeviceId !== 'string' ||
+        !notice.targetDeviceId.trim() ||
+        notice.sourceDeviceId === notice.targetDeviceId ||
+        noticeGroupId(notice.sourceDeviceId, notice.targetDeviceId) !== groupId
+      )
+        return 'invalid'
+      const { sourceDeviceId, targetDeviceId, id } = notice
+      if (sourceDeviceId === this.options.deviceId || targetDeviceId === this.options.deviceId) {
+        const pending = state.noticeGroups[groupId]
+        // A previous PUT may have landed without a reply. Keep a newer unsent event on re-read.
+        const retry = pending?.pendingUpload && pending.notice.id !== id
+        state.noticeGroups[groupId] = {
+          etag: fetched.etag,
+          revision: fetched.revision,
+          notice: retry ? pending.notice : { sourceDeviceId, targetDeviceId, id },
+          ...(retry ? { pendingUpload: true } : {}),
+        }
+      }
+      return 'merged'
+    }
     const localFields = state.settingsGroups[groupId]?.fields ?? {}
     const merged = mergeScalarFields(localFields, payload.fields, state.lamport)
     state.lamport = Math.max(state.lamport, merged.nextLamport)
@@ -4109,6 +4195,35 @@ export class ConfigSyncManager {
     this.state.issues = [...round.issues.values()]
   }
 
+  private queueConflictNotices(state: PersistedSyncState): void {
+    const sourceDeviceId = this.options.deviceId
+    for (const conflict of state.conflicts) {
+      const targetDeviceId = conflict.remoteDeviceId
+      if (
+        conflict.resolved ||
+        typeof targetDeviceId !== 'string' ||
+        !targetDeviceId.trim() ||
+        targetDeviceId === 'remote' ||
+        targetDeviceId === sourceDeviceId ||
+        targetDeviceId === conflict.notifiedDeviceId
+      )
+        continue
+      const groupId = noticeGroupId(sourceDeviceId, targetDeviceId)
+      const previous = state.noticeGroups[groupId]
+      state.noticeGroups[groupId] = {
+        etag: previous?.etag ?? null,
+        revision: previous?.revision ?? 0,
+        notice: {
+          id: computeSyncChecksum([conflict.id, targetDeviceId]),
+          sourceDeviceId,
+          targetDeviceId,
+        },
+        pendingUpload: true,
+      }
+      conflict.notifiedDeviceId = targetDeviceId
+    }
+  }
+
   /**
    * Uploads what changed here: deletions first, since they free space, then settings and items.
    * Returns a result only when the round has to stop.
@@ -4188,6 +4303,25 @@ export class ConfigSyncManager {
         landed: () => {
           entry.record.baseChecksum = entry.record.checksum
         },
+      })
+      if (stopped) return stopped
+    }
+    for (const [groupId, entry] of Object.entries(state.noticeGroups)) {
+      if (!entry.pendingUpload || entry.notice.sourceDeviceId !== this.options.deviceId) continue
+      this.checkLive()
+      const stopped = await this.upload(round, limits, {
+        domain: 'settings',
+        itemId: groupId,
+        entry,
+        payload: () => ({
+          kind: 'settings_group',
+          groupId,
+          fields: {},
+          conflictNotice: entry.notice,
+        }),
+        isSame: (remote) =>
+          (remote as SyncedSettingsGroupPayload).conflictNotice?.id === entry.notice.id,
+        landed: () => undefined,
       })
       if (stopped) return stopped
     }
@@ -4332,7 +4466,7 @@ export class ConfigSyncManager {
         state.keyConfirmed = true
         if (result.usedBytes !== undefined) state.usedBytes = result.usedBytes
         this.clearRemoteIssue(state, domain, wireItemId)
-        round.pushed += 1
+        if (!isConflictNoticeGroup(domain, itemId)) round.pushed += 1
         round.peerChanges.push({
           domain,
           itemId: wireItemId,

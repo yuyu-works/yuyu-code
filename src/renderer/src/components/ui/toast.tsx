@@ -273,6 +273,7 @@ export function noticeToast(
   })
   open.add(id)
   changed()
+  return id
 }
 
 // What toasts are centred over: the main area, or its part beside the side panel while one shows.

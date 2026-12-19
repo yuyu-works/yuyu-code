@@ -2514,6 +2514,7 @@ async function start(): Promise<void> {
       return bytes && bytes.length === 32 ? deviceId(bytes) : null
     },
     getAccountStatus: () => account.status(),
+    getAccountClients: () => account.clients(),
     isCloudEnabled: cloudOn,
     getAccessToken: configSyncAccessToken,
     accountBaseUrl: accountBase,

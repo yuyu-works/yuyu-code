@@ -219,6 +219,10 @@
       "optional": "Extra content",
       "role": "Role"
     },
+    "anotherComputer": "another computer",
+    "noticeTitle": "Sync conflict notice",
+    "peerConflict": "Sync conflict detected on {{device}}.",
+    "dismissNotice": "Got it",
     "conflictBadge": "{{domain}} conflict",
     "quotaFull": "Cloud storage is full: {{size}} is available to sync. On an account, shared pages use the same space. New content waits until you delete some synced content, reset it, or unpublish pages.",
     "errors": {
