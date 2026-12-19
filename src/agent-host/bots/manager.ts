@@ -674,6 +674,10 @@ export interface BotSessionBridge {
   cancelSession?(sessionId: string): Promise<void>
   /** Cancels any planned plan-limit continuation on a local session. */
   cancelContinue?(sessionId: string): Promise<void> | void
+  /** Clears a local session's interrupted-by-restart mark without prompting its agent. */
+  dismissInterrupted?(sessionId: string): void
+  /** Local Bot work sessions that still carry an interrupted-by-restart mark. */
+  interruptedWorkSessions?(): string[]
   /** Stops a local session's turn with the sessions it started and its subagents. */
   stopSession?(sessionId: string): Promise<void>
   /**
@@ -1871,6 +1875,7 @@ export class BotManager {
     this.markCutAtStart()
     for (const request of this.requests.values()) this.syncClock(request)
     this.cancelSupersededContinuations()
+    this.clearReplacedInterruptions()
     this.armWaitExpiry()
     this.armApprovalTimer()
     this.startTempSweep()
@@ -3257,6 +3262,56 @@ export class BotManager {
       if (this.isWorkSessionSuperseded(req.sessionId)) {
         void Promise.resolve(this.deps.sessions.cancelContinue(req.sessionId)).catch(() => {})
       }
+    }
+  }
+
+  /** Whether any local request still reads `sessionId`'s updates as its own work session. */
+  private isLocalRequestSession(sessionId: string): boolean {
+    for (const req of this.requests.values()) {
+      if (req.targetHostId === null && req.sessionId === sessionId) return true
+    }
+    return false
+  }
+
+  /**
+   * Whether a local work session is one a retry moved its request away from: no request points at
+   * it anymore, while the request it was started for runs in another session now.
+   */
+  private isWorkSessionReplaced(sessionId: string): boolean {
+    if (this.isLocalRequestSession(sessionId)) return false
+    const ref = this.deps.sessions.botRefOf?.(sessionId)
+    const current = ref?.requestId ? this.requests.get(ref.requestId) : null
+    return Boolean(
+      current &&
+      current.botId === ref?.botId &&
+      current.targetHostId === null &&
+      current.sessionId &&
+      current.sessionId !== sessionId,
+    )
+  }
+
+  /**
+   * Clears restart marks that earlier versions left on local work sessions a retry already
+   * replaced; nothing else would ever clear them, and the Bot's row warns about them. Sessions a
+   * superseded attempt still points at keep theirs: that request reads their updates, and losing
+   * the mark would let it resume or settle as delivered.
+   */
+  private clearReplacedInterruptions(): void {
+    for (const sessionId of this.deps.sessions.interruptedWorkSessions?.() ?? []) {
+      if (this.isWorkSessionReplaced(sessionId)) this.dismissReplacedInterruption(sessionId)
+    }
+  }
+
+  /**
+   * A replaced work session's restart mark asks for nothing: its work goes on in another session,
+   * and no request reads its updates. The session is private to the Bot, so the user has no place
+   * to dismiss it.
+   */
+  private dismissReplacedInterruption(sessionId: string): void {
+    try {
+      this.deps.sessions.dismissInterrupted?.(sessionId)
+    } catch (error) {
+      this.deps.log('warn', `Could not clear the restart mark of ${sessionId}: ${String(error)}`)
     }
   }
 
@@ -11428,6 +11483,9 @@ export class BotManager {
         if (previousSession && previousSession !== created.sessionId) {
           this.deps.sessions.refreshRelease?.(previousSession)
           void Promise.resolve(this.deps.sessions.cancelContinue?.(previousSession)).catch(() => {})
+          if (!this.isLocalRequestSession(previousSession)) {
+            this.dismissReplacedInterruption(previousSession)
+          }
         }
         request.branch = created.branch
         request.worktree = useWorktree && (created.worktree ?? created.branch !== null)
