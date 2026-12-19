@@ -81,9 +81,14 @@ import {
   checkVersion,
   dmgName,
   FEEDS,
+  filesOf,
   hashOf,
+  HIGHLIGHTS,
+  highlightsFolder,
+  highlightsOf,
   RECORD,
   SUMS,
+  sumsOf,
   versionsOf,
 } from './release-files.mjs'
 import {
@@ -617,8 +622,10 @@ export async function makeRelease({ run: id, folder, pem, notes, identity, nodeP
   if ((await findRelease(source.version, outside.api))?.draft === false) {
     throw new Error(`v${source.version} is already published`)
   }
+  const pictures = await highlightsOf(source.version)
   await claimFolder(folder, source)
   console.log(`Releasing ${source.version} from run ${id} at ${commit}`)
+  console.log(`Pictures for its highlight: ${pictures.length || 'none'}`)
   const build = await takeBuild(folder, source, outside.api)
 
   const { mac, programs } = await makeMac(folder, build, source, publicKey, identity, outside)
@@ -642,6 +649,15 @@ export async function makeRelease({ run: id, folder, pem, notes, identity, nodeP
     await rename(partial, done)
   } else if ((await readFile(path.join(folder, 'notes.md'), 'utf8')) !== notes) {
     throw new Error(`the notes changed since ${done} was signed: delete that folder to redo it`)
+  } else {
+    const names = await filesOf(done, versionsOf(source.version, ROOT))
+    const signed = names.filter((name) => HIGHLIGHTS.includes(name))
+    const now = await sumsOf(highlightsFolder(source.version), pictures)
+    if ((await sumsOf(done, signed)) !== now) {
+      throw new Error(
+        `the pictures changed since ${done} was signed: delete that folder to redo it`,
+      )
+    }
   }
   const files = await checkRelease(folder, source.version)
   const site = await layOutSite(folder, source.version, nodePem)
