@@ -45,7 +45,13 @@ import {
   withRelayMode,
 } from './settings-schema'
 import { PORTABLE_SETTINGS_KEYS, PORTABLE_SETTINGS_SECTIONS } from './sync/provider'
-import { noteLostFiles, noteSetAside, rememberSettings, savedChoices } from './sync/synced-files'
+import {
+  discardInvalidChoices,
+  noteLostFiles,
+  noteSetAside,
+  rememberSettings,
+  savedChoices,
+} from './sync/synced-files'
 
 const log = createLogger('settings')
 
@@ -396,19 +402,34 @@ export class SettingsStore {
   }
 
   /** Restore only when sync rejoins, so an older file is still usable with sync switched off. */
-  recoverSyncedSettings(): boolean {
+  async recoverSyncedSettings(): Promise<boolean> {
     if (!this.recovery) return false
     const patch: Record<string, unknown> = {}
+    const rejected: Record<string, unknown> = {}
     for (const key of RECOVERABLE) {
       if (!Object.hasOwn(this.recovery, key)) continue
       const parts = key.split('.')
+      const value = this.recovery[key]
+      // Different versions can disagree about a single setting. Let only that setting
+      // fall back to the cloud, without treating the old file as a new local edit.
+      try {
+        validateSettingsPatch(
+          parts.reduceRight<unknown>((field, name) => ({ [name]: field }), value),
+        )
+      } catch (error) {
+        if (!(error instanceof SettingsError)) throw error
+        rejected[key] = value
+        delete this.recovery[key]
+        if (CHOICES.includes(key)) this.unset.add(key)
+        continue
+      }
       const field = parts.pop()!
       let target = patch
       for (const name of parts) {
         target[name] ??= {}
         target = target[name] as Record<string, unknown>
       }
-      target[field] = this.recovery[key]
+      target[field] = structuredClone(value)
     }
     // A startModes patch merges entries. Explicitly clear any left only in the old file.
     if (isRecord(patch.startModes)) {
@@ -418,13 +439,7 @@ export class SettingsStore {
     }
     const remote = patch.remote as
       { relayOrder?: string[]; webhookRelayId?: string | null } | undefined
-    try {
-      this.update(patch)
-    } catch (error) {
-      if (!(error instanceof SettingsError)) throw error
-      // A newer version may have saved a value this version cannot take.
-      return false
-    }
+    this.update(patch)
     // A failed pull retries the loss with the same store. Keep the fact that we restored it.
     this.recovery = {}
     // A file without the relays cannot represent their order or webhook choice yet.
@@ -433,6 +448,7 @@ export class SettingsStore {
     if (remote?.webhookRelayId && remote.webhookRelayId !== this.current.remote.webhookRelayId)
       this.recovery['remote.webhookRelayId'] = remote.webhookRelayId
     if (Object.keys(this.recovery).length > 0) this.save()
+    if (Object.keys(rejected).length > 0) await discardInvalidChoices(dirname(this.path), rejected)
     return true
   }
 
@@ -472,9 +488,25 @@ export class SettingsStore {
     let edited = false
     if (this.recovery) {
       for (const key of Object.keys(this.recovery)) {
-        if (valueAt(checked, key) === undefined) continue
-        delete this.recovery[key]
+        const input = valueAt(checked, key)
+        if (input === undefined) continue
         edited = true
+        const saved = this.recovery[key]
+        // These two settings are patched one entry at a time. Even a choice equal to
+        // the old file is intentional, while its untouched siblings are still stale.
+        if (
+          (key === 'startModes' || key === 'notifications.sounds') &&
+          isRecord(input) &&
+          isRecord(saved)
+        ) {
+          // An earlier save can still be holding the previous object.
+          const updated = { ...saved }
+          for (const [id, value] of Object.entries(input)) {
+            if (value === null) delete updated[id]
+            else updated[id] = value
+          }
+          this.recovery[key] = updated
+        } else delete this.recovery[key]
       }
     }
     const before = this.current
@@ -512,7 +544,13 @@ export class SettingsStore {
   }
 
   removeAgent(agentId: AgentId): SettingsFile {
-    return this.replace(withoutAgent(this.current, agentId))
+    const next = withoutAgent(this.current, agentId)
+    if (this.recovery && isRecord(this.recovery.startModes)) {
+      const modes = { ...this.recovery.startModes }
+      delete modes[agentId]
+      this.recovery.startModes = modes
+    }
+    return this.replace(next)
   }
 
   moveAgent(agentId: AgentId, configDir: string): SettingsFile {
