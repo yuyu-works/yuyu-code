@@ -1,0 +1,142 @@
+{
+  "suggestions": [
+    {
+      "id": "wfs-aaaaaaaaaaaa",
+      "sessionId": "s-1",
+      "purpose": "start",
+      "source": { "kind": "library", "workflowId": "plan" },
+      "workflow": {
+        "format": 2,
+        "name": "Plan",
+        "description": "Plan the change.",
+        "locales": {},
+        "sendBackLimit": 3,
+        "steps": [
+          {
+            "id": "plan",
+            "name": "Plan",
+            "mode": "auto",
+            "prompt": "Write the plan.",
+            "by": "agent",
+            "handIn": "note",
+            "outcomes": [{ "name": "Done", "to": [], "end": "done", "limit": null }],
+            "youReview": false,
+            "hint": null,
+            "reviewOf": [],
+            "tools": { "mcp": [], "skills": [] }
+          }
+        ]
+      },
+      "hash": "abc",
+      "approves": false,
+      "task": "Plan export support.",
+      "title": null,
+      "agentId": "codex",
+      "tools": [],
+      "facts": { "pastMs": null, "runs": 0, "worktree": false },
+      "answer": { "kind": "waiting" },
+      "createdAt": 1000
+    },
+    {
+      "id": "wfs-bbbbbbbbbbbb",
+      "sessionId": "s-1",
+      "purpose": "start",
+      "source": { "kind": "draft", "draftId": "d-1" },
+      "workflow": {
+        "format": 2,
+        "name": "Plan",
+        "description": "Plan the change.",
+        "locales": {},
+        "sendBackLimit": 3,
+        "steps": [
+          {
+            "id": "plan",
+            "name": "Plan",
+            "mode": "auto",
+            "prompt": "Write the plan.",
+            "by": "agent",
+            "handIn": "note",
+            "outcomes": [{ "name": "Done", "to": [], "end": "done", "limit": null }],
+            "youReview": false,
+            "hint": null,
+            "reviewOf": [],
+            "tools": { "mcp": [], "skills": [] }
+          }
+        ]
+      },
+      "hash": "abc",
+      "approves": true,
+      "task": "Plan export support.",
+      "title": null,
+      "agentId": "codex",
+      "tools": [],
+      "facts": { "pastMs": null, "runs": 0, "worktree": false },
+      "answer": { "kind": "revoked", "by": "agent", "at": 1500 },
+      "createdAt": 1000
+    }
+  ],
+  "task": {
+    "id": "t-1",
+    "projectPath": "/work/app",
+    "title": "Export",
+    "workflowId": "plan",
+    "workflowName": "Plan",
+    "status": "running",
+    "end": null,
+    "steps": [
+      {
+        "id": "plan",
+        "name": "Plan",
+        "state": "waiting",
+        "rounds": 0,
+        "agentId": null,
+        "sessionId": null,
+        "startedAt": null,
+        "endedAt": null
+      }
+    ],
+    "at": null,
+    "needsYou": false,
+    "error": false,
+    "running": false,
+    "branch": null,
+    "worktreePath": null,
+    "agents": [],
+    "pinnedAt": null,
+    "archivedAt": null,
+    "unread": false,
+    "createdAt": 2000,
+    "updatedAt": 2000,
+    "text": "Plan export support.",
+    "workflow": {
+      "format": 2,
+      "name": "Plan",
+      "description": "Plan the change.",
+      "locales": {},
+      "sendBackLimit": 3,
+      "steps": [
+        {
+          "id": "plan",
+          "name": "Plan",
+          "mode": "auto",
+          "prompt": "Write the plan.",
+          "by": "agent",
+          "handIn": "note",
+          "outcomes": [{ "name": "Done", "to": [], "end": "done", "limit": null }],
+          "youReview": false,
+          "hint": null,
+          "reviewOf": [],
+          "tools": { "mcp": [], "skills": [] }
+        }
+      ]
+    },
+    "workflowHash": "abc",
+    "pins": {},
+    "notes": [],
+    "rounds": [],
+    "waiting": [{ "stepId": "plan", "since": 2000, "blocked": null, "pick": null }],
+    "arrows": [],
+    "needs": [],
+    "from": { "sessionId": "s-1" }
+  }
+}
