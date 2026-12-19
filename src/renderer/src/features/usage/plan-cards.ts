@@ -3,6 +3,7 @@ import type { AgentId, HarnessId } from '@shared/thread'
 import {
   collectAccountPlaces,
   mergedAccountTitle,
+  paysPerRequest,
   type PlanAccountPlace,
 } from '@shared/plan-accounts'
 import { windowParts } from '@shared/plan-limits'
@@ -252,7 +253,7 @@ export function usageCards(
       const shown = limits.length > 0 || balances.length > 0 || usedHere.includes(agent.id)
       if (!shown) continue
       // An API key or a gateway pays per request: with nothing read, it has no plan to wait for.
-      const perRequest = agent.account?.kind === 'api_key' || agent.account?.kind === 'gateway'
+      const perRequest = paysPerRequest(agent)
       if (
         limits.length === 0 &&
         balances.length === 0 &&

@@ -1984,6 +1984,9 @@
       "modelOptional": "Model (optional)",
       "envSet": "Set. Kettu keeps it and passes it only to {{name}} when it starts."
     },
+    "geminiSignedIn": "Signed in",
+    "geminiKeyConfigured": "Gemini API key configured",
+    "geminiCheckSignIn": "Open Gemini CLI to check sign-in",
     "needsSignInLine": "Needs you to sign in",
     "needsProviderLine": "Needs a model provider",
     "signInPill": "Sign in",
