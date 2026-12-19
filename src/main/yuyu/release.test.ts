@@ -38,6 +38,8 @@ import {
   checkKeys,
   notarize,
   once,
+  promoteRelease,
+  publishRelease,
   takeBuild,
   takeRun,
 } from '../../../tools/yuyu/release.mjs'
@@ -530,6 +532,57 @@ describe("the highlight's pictures", () => {
     await expect(check()).rejects.toThrow('has no highlight-en-light.png')
     for (const name of HIGHLIGHTS) rmSync(path.join(release, name), { force: true })
     await expect(check()).rejects.toThrow(`is not as its ${SUMS} lists it`)
+  })
+})
+
+describe('a release that is published', () => {
+  async function drafted() {
+    const folder = tempDir()
+    const release = path.join(folder, 'release')
+    mkdirSync(release)
+    const names = releaseFiles(versionsOf(VERSION))
+    for (const name of names) writeFileSync(path.join(release, name), `${name} of a release`)
+    writeFileSync(path.join(release, SUMS), await sumsOf(release, names.toSorted()))
+    writeFileSync(path.join(folder, 'release.json'), JSON.stringify(SOURCE))
+    const { state, outside } = makeStandIns({ commit: COMMIT, version: VERSION, zips: {} })
+    state.releases.push({
+      id: 9,
+      tag_name: 'v0.0.9',
+      draft: false,
+      prerelease: false,
+      latest: true,
+    })
+    await draftRelease(SOURCE, await checkRelease(folder, VERSION), 'Notes', outside)
+    const ours = state.releases.find((one) => one.tag_name === `v${VERSION}`)!
+    return { folder, state, outside, ours, older: state.releases[0]! }
+  }
+
+  it('is a prerelease first, so the latest release stays the one before', async () => {
+    const { folder, outside, ours, older } = await drafted()
+    for (let time = 0; time < 2; time++) await publishRelease(folder, outside)
+    expect(ours).toMatchObject({ draft: false, prerelease: true })
+    expect(ours.latest).toBeFalsy()
+    expect(older.latest).toBe(true)
+  })
+
+  it('becomes the latest release once promoted, and again changes nothing', async () => {
+    const { folder, state, outside, ours, older } = await drafted()
+    await expect(promoteRelease(folder, outside)).rejects.toThrow('is not published')
+    await publishRelease(folder, outside)
+    const sent: unknown[] = []
+    const send = outside.send
+    outside.send = (...args) => (sent.push(args[2]), send(...args))
+    for (let time = 0; time < 2; time++) await promoteRelease(folder, outside)
+    expect(sent).toEqual([{ prerelease: false, make_latest: 'true' }])
+    expect(ours).toMatchObject({ prerelease: false, latest: true })
+    expect(older.latest).toBe(false)
+
+    // A newer release that everyone has is not taken back.
+    older.tag_name = 'v0.2.0'
+    ours.latest = false
+    older.latest = true
+    await expect(promoteRelease(folder, outside)).rejects.toThrow('newer than v0.1.0')
+    expect(state.releases.filter((one) => one.latest)).toEqual([older])
   })
 })
 

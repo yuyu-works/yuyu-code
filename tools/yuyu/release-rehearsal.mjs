@@ -5,8 +5,8 @@
 //
 // It makes a checkout of its own with throwaway update keys, builds that do nothing in place of a
 // workflow run's, and stand-ins for GitHub and Apple, then runs tools/yuyu/release.mjs there: once
-// until the upload breaks, again to the end, and the publishing. Then it goes through the jobs of
-// the Sign release workflow, with the keys in a checkout that has no node_modules, and compares what
+// until the upload breaks, again to the end, the publishing and the promoting. Then it goes through
+// the jobs of the Sign release workflow, with the keys in a checkout that has no node_modules, and compares what
 // both made. Apps and programs are signed ad hoc, so nothing it makes can be released, and all of it is removed. It reaches no network, no
 // keychain and no key of ours.
 
@@ -306,8 +306,11 @@ export function makeStandIns({ commit, version, zips }) {
       }
       const release = state.releases.find((one) => one.id === id)
       Object.assign(release, body)
+      // As on GitHub, where a prerelease is never the latest release.
+      if (body.make_latest === 'true' && !release.prerelease) {
+        for (const one of state.releases) one.latest = one === release
+      }
       if (body.draft === false) {
-        release.latest = true
         const ref = `refs/tags/${release.tag_name}`
         const object = { sha: release.target_commitish }
         if (!state.tags.some((tag) => tag.ref === ref)) state.tags.push({ ref, object })
@@ -470,7 +473,7 @@ async function rehearse() {
     const { checkout, pem, nodePem, state, outside } = prepared
     const script = pathToFileURL(path.join(checkout, 'tools/yuyu/release.mjs')).href
     /** @type {typeof import('./release.mjs')} */
-    const { makeRelease, publishRelease } = await import(script)
+    const { makeRelease, publishRelease, promoteRelease } = await import(script)
     const request = {
       run: RUN,
       folder: path.join(folder, 'release-0.1.0'),
@@ -526,6 +529,13 @@ async function rehearse() {
     state.tags = []
     console.log('\n== Publishing ==')
     await publishRelease(request.folder, outside)
+    const [published] = state.releases
+    if (published.draft || !published.prerelease || published.latest) {
+      throw new Error('the release was not published as a prerelease')
+    }
+    console.log('\n== Promoting, twice ==')
+    for (let time = 0; time < 2; time++) await promoteRelease(request.folder, outside)
+    if (published.prerelease || !published.latest) throw new Error('the release is not the latest')
     console.log("\n== The Sign release workflow's jobs ==")
     Object.assign(state, { tags: [], releases: [], assets: {} })
     await rehearseJobs(folder, {
