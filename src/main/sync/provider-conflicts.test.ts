@@ -572,28 +572,6 @@ describe('the addresses and the key of one provider', () => {
     expect(inUse(a)).toEqual([AT.a, KEY.a])
   })
 
-  it('keep a waiting key from 0.2.1 to the addresses its computer has by then', async () => {
-    const { gateway, a, b } = await pair(['optional'])
-    await point(b, AT.b)
-    await point(a, AT.a)
-    await a.providers().setKey(ID, KEY.a)
-    a.sync.updateDomainConfig(DOMAINS, OPTIONAL)
-    await a.sync.sync()
-    b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
-    const beside = vi.spyOn(pairs, 'besideItem').mockReturnValue({})
-    await b.sync.sync()
-    await point(a, 'https://c.example/v1')
-    gateway.fault = (request) => (isPutOf(request, 'secrets') ? { status: 500 } : null)
-    await a.sync.sync()
-    gateway.fault = null
-    await b.sync.sync()
-    beside.mockRestore()
-    const [conflict] = await b.sync.listConflicts()
-    await b.sync.resolveConflict(conflict!.id, 'remote')
-    await b.sync.sync()
-    expect(inUse(b)).toEqual(['https://c.example/v1', KEY.a])
-  })
-
   it('do not take the addresses of the key here for those of one from 0.2.1', async () => {
     const real = pairs.besideItem
     let isOld = true
@@ -633,6 +611,33 @@ describe('the addresses and the key of one provider', () => {
     beside.mockRestore()
     const [conflict] = await b.sync.listConflicts()
     await b.sync.resolveConflict(conflict!.id, 'local')
+    await b.sync.sync()
+    expect(inUse(b)).toEqual([AT.b, null])
+  })
+
+  it('keep a key that 0.2.1 uploaded once every computer has this version', async () => {
+    const { gateway, a, b } = await pair(['optional'])
+    a.sync.updateDomainConfig(DOMAINS, OPTIONAL)
+    type Upload = (round: object, limits: object, options: { payload: () => object }) => unknown
+    const old = a.sync as unknown as {
+      upload: Upload
+      state: { items: Record<string, pairs.BesideItem> }
+    }
+    const { upload } = old
+    const bare = vi.spyOn(old, 'upload').mockImplementation((round, limits, options) => {
+      const payload = () => ({ ...options.payload(), keyOrigins: undefined })
+      return upload.call(a.sync, round, limits, { ...options, payload })
+    })
+    await a.sync.sync()
+    bare.mockRestore()
+    for (const item of Object.values(old.state.items)) delete item.keyOrigins
+
+    expect(await uploadsOf(gateway, a)).toEqual(['secrets'])
+    expect(await uploadsOf(gateway, a)).toEqual([])
+    await point(b, AT.b)
+    for (const computer of [b, a]) await computer.sync.sync()
+    expect(inUse(a)).toEqual([AT.b, null])
+    b.sync.updateDomainConfig(DOMAINS, OPTIONAL)
     await b.sync.sync()
     expect(inUse(b)).toEqual([AT.b, null])
   })

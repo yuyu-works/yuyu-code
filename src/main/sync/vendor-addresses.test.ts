@@ -147,6 +147,33 @@ describe.each([
     expect(inUse(b, id)).toEqual([trimmed(old), KEY])
   })
 
+  it('when its user leaves a relay for an address of the vendor', async () => {
+    const id = 'deepseek'
+    const old = presetOf(id).endpoints
+    const moved = {
+      chat: 'https://api.moved.example/v1',
+      anthropic: 'https://claude.moved.example',
+    }
+    const relay = { chat: 'https://relay.example/v1' }
+    const { a, b } = await pair(id, old, [...domains])
+    await updatePreset(a, id, moved)
+    for (const of of [a, b]) await of.sync.sync()
+    b.sync.updateDomainConfig(WITHOUT_KEYS, {
+      modelProviders: true,
+      botPersonas: true,
+      routines: true,
+      sshBookmarks: true,
+    })
+    await a.providers().update(id, { endpoints: relay })
+    await a.providers().setKey(id, 'sk-fake-relay-1111')
+    for (const of of [a, b]) await of.sync.sync()
+    expect(inUse(b, id)).toEqual([relay, null])
+    await b.providers().update(id, { endpoints: old })
+    await b.sync.sync()
+    await b.restart()
+    expect(inUse(b, id)).toEqual([trimmed(old), KEY])
+  })
+
   it('when the protocols of a provider change places among its hosts', async () => {
     const chat = 'https://chat.relay.example/v1'
     const anthropic = 'https://claude.relay.example'

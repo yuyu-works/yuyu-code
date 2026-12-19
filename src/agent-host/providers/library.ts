@@ -807,9 +807,10 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   /** yuyu: The stored key, unless it was given for other addresses than the provider has. */
-  private usableKey({ id, endpoints, presetId, held }: StoredProvider): string | null {
+  private usableKey(provider: StoredProvider): string | null {
+    const { id, endpoints, presetId, held, vendorOrigins } = provider
     const preset = presetId ? this.findPreset(presetId) : null
-    if (held?.keyOrigins && !mayGoTo(held.keyOrigins, endpoints, preset)) return null
+    if (held?.keyOrigins && !mayGoTo(held.keyOrigins, endpoints, preset, vendorOrigins)) return null
     return this.secretKeys.get(id) ?? null
   }
 
@@ -1136,7 +1137,9 @@ export class ProviderLibrary implements ProviderLibraryService {
     const held: HeldCredentials = { ...current.held }
     if (patch.endpoints && this.usableKey(current) !== null) delete held.keyOrigins
     const back =
-      patch.endpoints && held.headers && mayGoTo(held.headers.origins, nextEndpoints, preset)
+      patch.endpoints &&
+      held.headers &&
+      mayGoTo(held.headers.origins, nextEndpoints, preset, current.vendorOrigins)
         ? held.headers.values
         : undefined
     if (back) delete held.headers
