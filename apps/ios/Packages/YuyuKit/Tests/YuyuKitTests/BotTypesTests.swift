@@ -5,6 +5,28 @@ import Testing
 @testable import YuyuKit
 
 @Suite struct BotTypesTests {
+  @Test func countsOpenRoutineApprovalAfterTimeoutOnce() {
+    var request = BotRequest(
+      id: "run", botId: "bot", title: "Triage", source: .init(kind: .routine),
+      status: .approvalTimeout, escalatedEntryId: "card")
+
+    func count(_ chatCount: Int = 0) -> Int {
+      BotRequest.waitingWorkCount(for: "bot", requests: [request], chatCount: chatCount)
+    }
+
+    #expect(count() == 1)
+    #expect(count(1) == 1)
+    #expect(count(2) == 2)
+    request.escalatedEntryId = nil
+    #expect(count() == 0)
+    request.escalatedEntryId = ""
+    #expect(count() == 0)
+    request.status = .waitingUser
+    #expect(count() == 1)
+    request.archivedAt = 1
+    #expect(count() == 0)
+  }
+
   // MARK: - JSON decoding
 
   @Test func decodesBotListWithPluginChannelsBindingsAndRequests() throws {
