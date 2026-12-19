@@ -7,9 +7,35 @@ import './monster.css'
 export type FigureState = 'idle' | 'working' | 'needs' | 'paused' | 'done'
 type Eye = (typeof monsters)[BotAvatarPreset]['eyes'][number]
 
+/** One-eyed figures squint when done, since a lone thin lid reads as a missing eye. */
+function SmileEye({ eye, clip }: { eye: Extract<Eye, { smile: unknown }>; clip: string }) {
+  const { cheekX: cx, cheekY: cy, cheekRadius: cr, pupilY } = eye.smile
+  const cheek = `M${cx - cr} ${cy}a${cr} ${cr} 0 1 0 ${2 * cr} 0a${cr} ${cr} 0 1 0 ${-2 * cr} 0Z`
+  return (
+    <span className="ym-eye">
+      <svg viewBox="0 0 512 512">
+        <clipPath id={clip}>
+          <path d={eye.white} />
+        </clipPath>
+        <clipPath id={`${clip}-cheek`}>
+          <path d={`M0 0H512V512H0Z${cheek}`} clipRule="evenodd" />
+        </clipPath>
+        {/* Cutting the eye, rather than painting the cheek over it, leaves no pale fringe. */}
+        <g clipPath={`url(#${clip}-cheek)`}>
+          <path d={eye.white} fill="var(--bot-figure-paper)" />
+          <g clipPath={`url(#${clip})`}>
+            <path d={eye.pupil} transform={`translate(0 ${pupilY})`} />
+          </g>
+        </g>
+      </svg>
+    </span>
+  )
+}
+
 function MonsterEye({ eye, state }: { eye: Eye; state: FigureState }) {
   // Instances of the same preset may be looking in different directions.
   const clip = useId()
+  if (state === 'done' && 'smile' in eye) return <SmileEye eye={eye} clip={clip} />
   const { x, y, radius: r } = eye
   const bend = state === 'done' ? -r : r
   const end = y - 0.15 * bend
