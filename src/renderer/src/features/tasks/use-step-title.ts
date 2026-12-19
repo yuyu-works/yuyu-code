@@ -42,7 +42,9 @@ export function useStepTitleParts({
     (summary?.task?.roundId
       ? effectiveView?.rounds.find((r) => r.id === summary.task!.roundId)
       : stepId
-        ? effectiveView?.rounds.findLast((r) => r.stepId === stepId)
+        ? effectiveView?.rounds.findLast(
+            (r) => r.stepId === stepId && (roundNumber == null || roundNumber === r.n),
+          )
         : undefined) ??
     null
 
@@ -57,5 +59,6 @@ export function useStepTitleParts({
     roundNumber,
     workingLabel: t('stepTitle.working'),
     waitingInputLabel: t('stepTitle.waitingInput'),
+    stoppedLabel: t('timeline.stopped'),
   })
 }
