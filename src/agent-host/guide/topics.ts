@@ -591,13 +591,14 @@ Call \`install_extension\` or \`switch_extension\` ONLY when the user explicitly
 
 - Give \`kind\` (\`plugin\` | \`skill\` | \`theme\`) and either \`id\` (a Marketplace listing id or built-in skill catalog id) or \`source\` (a GitHub URL or host folder path, for \`plugin\` or \`skill\` only). Themes also accept \`activate\` (default \`true\`); skills accept \`agents\`.
 - **Direct with Undo** (when **Strict permissions** is off in an interactive user or owner-direct Bot main session outside read-only/plan mode): Marketplace themes, trusted skills (built-in skill repositories or Kettu Marketplace reviewed listings), Tier 1 content-only Marketplace plugins, and official Tier 2 sandbox plugins whose script permissions are all \`normal\` risk.
-- **Always asks in a card** (in every mode): any plugin containing an MCP server, any Tier 2 script plugin with \`caution\`/\`high\` permissions or any community script plugin, any Tier 3 native binary plugin, any external GitHub URL or local folder source, and every install when **Strict permissions** is on or in read-only/plan/delegated/background/external sessions.
+- **Full access** applies installs directly.
+- **Asks in a card outside Full access**: any plugin containing an MCP server, any Tier 2 script plugin with \`caution\`/\`high\` permissions or any community script plugin, any Tier 3 native binary plugin, any external GitHub URL or local folder source, and every install when **Strict permissions** is on or in read-only/plan/delegated/background/external sessions.
 - Plugins are pre-inspected with zero side effects before confirmation; if declined or expired, the staged package is discarded. Never ask the user to paste secrets into chat: when a plugin has missing required settings, tell the user which keys are missing and point them to the plugin's page in Marketplace${toolOn(flags, 'settings', 'open_settings') ? ' (or `open_settings`)' : ''}.
 
 ## Switching and toggling (\`switch_extension\`, atomic batch 1–20)
 
 - Pass \`changes\`: for \`plugin\` or \`skill\`, set \`enabled\` and/or \`agents\` (\`"all"\` or agent ids${toolOn(flags, 'sessions', 'list_agents') ? ' from `list_agents`' : ''}); for \`theme\`, pass \`use: true\`. Already-matching changes are skipped.
-- Applies directly with inline Undo in interactive sessions when **Strict permissions** is off, or asks in a card otherwise.
+- Applies directly with inline Undo in Full access or in eligible interactive sessions when **Strict permissions** is off. Other sessions ask in a card.
 - Enabling a plugin with \`hasHeldUpdate: true\` only enables the currently approved version and never applies the pending permission update.
 - Uninstalling extensions is not available to agents: disable an extension with \`switch_extension\` or direct the user to Marketplace to uninstall it.`)
   }
@@ -641,7 +642,7 @@ The settings tools find the rows of Kettu's Settings page, take the user to one,
 
 1. Say what you will change, from what to what, before you change it.
 2. \`change_settings\` with the rows and their new values as find_settings lists them: true or false for a switch, a choice's value, a whole number or a text. One call changes all of its rows or none, in one card.
-3. Ordinary settings apply at once in interactive user sessions outside read-only or plan mode, and the thread shows a line the user can undo. In read-only/plan mode or delegated, background, or external sessions, the user answers a card in this session (up to 10 minutes). High-risk security boundary rows always ask in a card in every mode: remote access, direct connections, plain HTTP direct web, account device discovery, official/custom relay toggles, computer use, agents typing passwords, external desktop browser engine and tab isolation, an agent's default start mode, Pi permission modes, and the update download source.
+3. Full access and eligible interactive sessions apply ordinary settings directly with Undo. Otherwise, the user has up to 10 minutes to answer a card. High-risk changes require confirmation for the entire batch, even in Full access. Bot work sessions cannot show a settings card and must refer changes that require one to the main chat. High-risk changes include remote access, direct connections, plain HTTP direct web, account device discovery, official/custom relay toggles, computer use, agents typing passwords, external desktop browser engine and tab isolation, an agent's default start mode, Pi permission modes, and the update download source.
 4. The call returns within a minute. When it says the user has not answered yet, call it again with the same changes: it shows no second card and returns what became of this one.
 5. When the user chooses Don't change or does not answer, nothing changed: do not change those rows again unless they ask.
 
@@ -682,7 +683,7 @@ Each takes the Routine's id from list_routines as \`routine\`.
 
 ## The card
 
-In Full access mode, create, update, delete, and run apply directly with an inline record; in other modes, create, update, and run apply directly in interactive sessions when Strict permissions is off, while delete (and restricted sessions) waits for the user's answer in a card. The call returns within a minute: when it says the user has not answered yet, call it again with the same arguments, which shows no second card and creates no second Routine, and returns what became of this one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do. The card has only approve and decline; to change what you proposed, the user edits the Routine on its page afterwards, or tells you and you call again.
+Deleting a Routine always requires confirmation, even in Full access. Creating, changing or running a Routine applies directly in Full access and in eligible interactive sessions with Strict permissions off. Otherwise the user answers a card. The call returns within a minute: when it says the user has not answered yet, call it again with the same arguments, which shows no second card and creates no second Routine, and returns what became of this one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do. The card has only approve and decline; to change what you proposed, the user edits the Routine on its page afterwards, or tells you and you call again.
 
 ## What a Routine is not
 
@@ -717,7 +718,7 @@ These never ask:
 
 ## Confirmation
 
-Adding a server (\`add_mcp_server\`) always waits for the user's answer in a card in every mode, since a new server runs with the user's own permissions and every agent may get it. Switching existing servers or tools (\`switch_mcp_servers\`) applies directly with inline Undo in interactive user sessions outside read-only or plan mode, and asks in a card otherwise. When a card waits, nothing happens until the user approves: the call returns within a minute, and calling it again with the same arguments keeps waiting on the same card without showing a second one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do.
+Full access applies both additions and switches directly. In other modes, adding a server (\`add_mcp_server\`) requires confirmation. Switching existing servers or tools (\`switch_mcp_servers\`) applies directly with inline Undo in interactive user sessions outside read-only or plan mode, and asks in a card otherwise. When a card waits, nothing happens until the user approves: the call returns within a minute, and calling it again with the same arguments keeps waiting on the same card without showing a second one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do.
 
 ## What these tools do not do
 
@@ -946,12 +947,11 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'entries are preserved; ONLY call mutating tools when the user explicitly asks. In an ' +
       'owner-direct Bot main chat outside read-only/plan ' +
       'mode, ordinary Kettu settings (`change_settings`) and existing MCP switches ' +
-      '(`switch_mcp_servers`) apply directly with inline Undo; in Full access mode, all Bot ' +
-      'management, settings, routine, extension, and MCP changes apply directly without confirmation ' +
-      'cards. Outside Full access mode, high-risk security boundary settings, adding MCP ' +
-      'servers, `delete_bot`, or calling from restricted/external sessions shows an ' +
-      'interactive confirmation card. Deleting a Bot keeps ' +
-      'historical sessions as normal sessions by default.',
+      '(`switch_mcp_servers`) apply directly with inline Undo. Full access also allows direct ' +
+      'Bot and Routine updates, extension changes and MCP server additions. High-risk settings, ' +
+      '`delete_bot` and `delete_routine` always need confirmation, even in Full access. Bot work ' +
+      'sessions cannot show settings cards and must refer high-risk changes to the main chat. ' +
+      'Deleting a Bot keeps historical sessions as normal sessions by default.',
   },
   {
     name: 'kettu-genui',
@@ -1082,17 +1082,16 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '## Workflow\n' +
       '1. Call `ssh_list_servers` first to discover server aliases, groups (`group:<name>`), ' +
       'environment tiers (`standard` vs `production`), and whether host fingerprints are verified.\n' +
-      '2. In Full access mode, SSH tools run directly without approval cards. In other modes, ' +
-      'every new session starts with zero SSH access: call `ssh_request_access` with the exact ' +
+      '2. Unattended sessions cannot use managed SSH connections. Attended Full access sessions ' +
+      'can obtain leases directly. To request access, call `ssh_request_access` with the exact ' +
       'target aliases or `group:<name>`, level (`read` or `exec`), and a concise reason. If it ' +
       'returns `status: "pending"`, call it again with the exact same arguments to continue ' +
       'waiting without opening a second card.\n' +
       '3. Prefer `ssh_read_file` (SFTP read-only with `tailLines`) for inspecting remote logs and ' +
       'configs.\n' +
-      '4. Call `ssh_exec` only for non-interactive commands. In Full access mode, all commands ' +
-      'execute directly; in other modes, production servers, high-risk ' +
-      'commands, and batches over 3 servers ask for confirmation and ' +
-      'default to canary-first execution with automatic circuit breaking on error. If it returns ' +
+      '4. Call `ssh_exec` only for non-interactive commands. Production servers, high-risk ' +
+      'commands and batches over 3 servers always require confirmation, even in Full access. ' +
+      'Larger batches default to a canary run on one server first. If the call returns ' +
       '`status: "pending"`, the command has NOT run yet: call `ssh_exec` again with the exact same ' +
       'arguments to keep waiting without opening a second card, or end the turn and Kettu will ' +
       'keep the card open and report the outcome once the user answers.\n' +

@@ -27,8 +27,7 @@ export interface SshExecPolicyDecision {
 
 /**
  * Evaluates whether `ssh_exec` may proceed directly, requires an approval card, or is hard-denied.
- * In Full access mode, allows all commands directly (including production servers, high-risk
- * commands, large batches, and full-access routines).
+ * Never exempts production servers, batches > 3 servers, or high-risk commands in Full Access.
  */
 export function evaluateSshExecPolicy(options: {
   mode: SshSessionMode
@@ -40,29 +39,21 @@ export function evaluateSshExecPolicy(options: {
   const highRiskMatches = detectHighRiskSshCommand(options.command)
   const defaultCanary = options.servers.length > SSH_CANARY_THRESHOLD
 
-  if (options.mode === 'plan') {
-    return {
-      decision: 'deny',
-      reason:
-        'Cannot execute SSH commands in Plan or Read-only mode. Switch to an execution mode first.',
-      hasProduction,
-      highRiskMatches,
-      defaultCanary,
-    }
-  }
-  if (options.mode === 'full_access') {
-    return {
-      decision: 'allow',
-      hasProduction,
-      highRiskMatches,
-      defaultCanary,
-    }
-  }
   if (options.unattended) {
     return {
       decision: 'deny',
       reason:
         'Unattended sessions (Routines and external Bots) cannot execute managed SSH commands in MVP.',
+      hasProduction,
+      highRiskMatches,
+      defaultCanary,
+    }
+  }
+  if (options.mode === 'plan') {
+    return {
+      decision: 'deny',
+      reason:
+        'Cannot execute SSH commands in Plan or Read-only mode. Switch to an execution mode first.',
       hasProduction,
       highRiskMatches,
       defaultCanary,

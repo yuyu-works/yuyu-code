@@ -1,8 +1,7 @@
 // Bot MCP tool group for Kettu's MCP service:
 // 1. list_bots, get_bot, read_bot_work, handoff_to_bot, and request_bot_target_access, which shows
 //    a card for a grant the Bot lacks. Dispatching goes through the unified session tools.
-// 2. Controlled self-management tools: create_bot, update_bot, delete_bot always show a mandatory
-//    bot_change confirmation card in every permission mode (including Full access), at most 1 at a time.
+// 2. Bot management tools. Deletion and creation from child or derived sessions always ask.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentStatus, Project } from '@shared/agent-host'
@@ -109,7 +108,7 @@ export const BOT_TOOL_NAMES = [
   REPORT_DELIVERY,
 ] as const
 
-/** Tools that always show a mandatory confirmation card regardless of permission mode. */
+/** Bot tools that can show a confirmation card. */
 export const BOT_ASKING_TOOLS = [
   REQUEST_BOT_TARGET_ACCESS,
   REGISTER_PROJECT,
@@ -227,8 +226,9 @@ export function isBotToolAllowedForRole(
 }
 
 const WAITS =
-  'Full access applies changes directly, except that creating a Bot in a child or derived ' +
-  'session requires confirmation. When a card appears, nothing changes until the user ' +
+  'Deleting a Bot always requires confirmation, even in Full access. Full access applies other ' +
+  'changes directly except when creating a Bot in a child or derived session. Nothing changes ' +
+  'while a card is pending. The change takes effect only when the user ' +
   'confirms. A decline or a 10-minute timeout cancels the change. If the call returns while ' +
   'the card is pending, repeat it with the same arguments to wait for the same card.'
 
@@ -1046,7 +1046,7 @@ export interface BotToolsDeps {
     waitMs: number,
   ): { entryId: string; answer: Promise<BotAnswer> } | null
   settle(sessionId: string, entryId: string, outcome: BotChangeOutcome): void
-  /** True when `sessionId` is in Full access mode (bypasses all Bot confirmation cards). */
+  /** True when `sessionId` is in Full access mode. */
   fullAccess?(sessionId: string): boolean
   /**
    * True when `sessionId` may create or update any Bot directly without a blocking confirmation
@@ -3058,19 +3058,6 @@ export class BotTools {
       before: null,
       sessions,
       ...(proposer ? { proposer } : {}),
-    }
-    if (this.deps.fullAccess?.(caller.sessionId)) {
-      await this.deps.delete(existing.id)
-      this.deps.recordApplied?.(caller.sessionId, ask, {
-        kind: 'done',
-        botId: existing.id,
-        botName: existing.name,
-      })
-      return okResult(
-        `Deleted Bot "${existing.name}" (@${existing.handle}) directly with its chats, memory, ` +
-          'space and entries. The work sessions it opened in projects stay as ordinary sessions.',
-        { botId: existing.id, appliedDirectly: true },
-      )
     }
     return this.runCard(caller, `delete:${existing.id}`, {
       ask,

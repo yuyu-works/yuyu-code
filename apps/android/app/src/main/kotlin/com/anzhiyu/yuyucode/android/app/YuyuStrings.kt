@@ -92,7 +92,7 @@ object YuyuStrings {
     }
 
     private val enOverrides: Map<String, String> by lazy {
-        HashMap<String, String>(1848).apply {
+        HashMap<String, String>(1850).apply {
             this["%@ · through the Kettu relay"] = "%@ · through the Yuyu Code relay"
             this["%@ belongs to another Kettu account"] = "%@ belongs to another Yuyu Code account"
             this["%@ can't do this yet. Update Kettu on it, then try again."] = "%@ can't do this yet. Update Yuyu Code on it, then try again."
@@ -341,6 +341,7 @@ object YuyuStrings {
             this["Inbox request kind: Question"] = "Question"
             this["Inbox tab: Done"] = "Done"
             this["Inbox tab: Open"] = "Open"
+            this["Includes production servers. Production commands require approval outside Full access mode."] = "Includes production servers. Every production command requires approval, even in Full access."
             this["Initialize E2EE Cloud Sync on %@ (desktop Settings or `kettu sync init`), or transfer the key from an online paired computer."] = "Initialize E2EE Cloud Sync on %@ (desktop Settings or `yuyu sync init`), or transfer the key from an online paired computer."
             this["Install Bot channel plugins from Kettu Marketplace to connect external messaging platforms and bridges."] = "Install Bot channel plugins from Yuyu Code Marketplace to connect external messaging platforms and bridges."
             this["Install Bot channel plugins from the Kettu Marketplace on %@ to connect external messaging or event platforms."] = "Install Bot channel plugins from the Yuyu Code Marketplace on %@ to connect external messaging or event platforms."
@@ -5931,7 +5932,7 @@ object YuyuStrings {
         m["Includes"] = "包含内容"
         m["Includes definition, ROLE.md, chats, memory, and workspace files."] = "包含定义、ROLE.md、对话、记忆与工作区文件。"
         m["Includes desktop CSS"] = "包含桌面端 CSS"
-        m["Includes production servers. Production commands require approval outside Full access mode."] = "包含生产环境服务器。非完全访问模式下，所有生产命令都需要逐条弹窗审批。"
+        m["Includes production servers. Production commands require approval outside Full access mode."] = "包含生产环境服务器。即使在完全访问模式下，每条生产命令也都需要你确认。"
         m["Includes structured messages, tool summaries, and recorded decisions as JSON."] = "以 JSON 格式包含结构化消息、工具摘要和决策记录。"
         m["Incoming requests to this endpoint will stop immediately."] = "发往此端点的外部请求将立即停止。"
         m["Incoming requests to this URL will be rejected immediately."] = "发往该 URL 的传入请求将被立即拒绝。"

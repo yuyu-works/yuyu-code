@@ -1,9 +1,5 @@
-// The settings tools of Kettu's MCP service: an agent finds Kettu's settings with their values,
-// takes the user to a row, and changes rows for them. Interactive user sessions (outside read-only
-// or plan mode) apply ordinary settings at once and leave a line with Undo in the thread; read-only
-// or plan sessions, delegated/background/external sessions, and high-risk security boundary rows
-// always wait for the user's answer in a card. Secrets, paths and actions never change through
-// them, and a secret's value never leaves the host.
+// High-risk changes require confirmation for the whole batch, even in Full access.
+// Bot work sessions cannot show settings cards. Secrets, paths and actions stay off limits.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { CONTROL_WAIT_MS } from '@shared/control'
@@ -106,12 +102,11 @@ export const SETTINGS_TOOLS: Tool[] = [
     title: "Change Kettu's settings",
     description:
       "Changes one or several rows of Kettu's settings, all of them or none, only when the user " +
-      'asked for it. Ordinary settings apply at once in interactive user sessions (outside ' +
-      'read-only or plan mode) and the thread shows a line the user can undo; read-only/plan ' +
-      'sessions, delegated/background/external sessions, and high-risk security boundary rows ' +
-      '(remote access, computer use, passwords, external browser access, default start mode, ' +
-      'update download source) wait for the user to answer a card in this session (up to 10 ' +
-      'minutes). This call returns within a minute: if it says the user has not answered yet, ' +
+      'asked for it. Ordinary settings apply directly in Full access and eligible interactive ' +
+      'sessions. High-risk changes always require confirmation, even in Full access. A Bot work ' +
+      'session cannot show a card and must refer any change requiring one to the main chat. ' +
+      'When a card appears, the user has up to 10 minutes to respond. This call returns within ' +
+      'a minute. If it says the user has not answered yet, ' +
       'call it again with the same changes, which shows no second card and returns what became of ' +
       'this one. A value the row does not take is an error that lists the values it does. Secrets, ' +
       'paths and actions never change here: use open_settings so the user does them.',
@@ -193,7 +188,7 @@ export interface SettingsToolsDeps {
    * user session or personal Bot main chat not in read-only or plan mode.
    */
   directAccess(sessionId: string): boolean
-  /** True when the session is in Full access mode (applies all settings directly, including asksAlways). */
+  /** True when the session is in Full access mode. */
   fullAccess?(sessionId: string): boolean
   /** True when the caller is a Bot work session (which cannot present settings confirmation cards). */
   isBotWork?(sessionId: string): boolean
@@ -726,7 +721,8 @@ export class SettingsTools {
   }
 
   private async change(caller: Caller, input: unknown, deadline: number): Promise<CallToolResult> {
-    if (this.deps.isBotWork?.(caller.sessionId) && !this.deps.fullAccess?.(caller.sessionId)) {
+    const botWork = this.deps.isBotWork?.(caller.sessionId)
+    if (botWork && !this.deps.fullAccess?.(caller.sessionId)) {
       throw new Refusal(
         `A Bot work session cannot change ${PRODUCT_NAME} settings or show settings confirmation cards. ` +
           'Report the requested setting change back to the Bot main conversation so it can handle it with the user.',
@@ -825,9 +821,15 @@ export class SettingsTools {
     }
     const already = unchanged.length > 0 ? ` ${unchanged.join(', ')} already had that value.` : ''
     const askAlways = items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
+    if (botWork && askAlways) {
+      throw new Refusal(
+        'A Bot work session cannot change high-risk settings or show settings confirmation cards. ' +
+          'Report the requested setting change back to the Bot main conversation so it can handle it with the user.',
+      )
+    }
     if (
-      this.deps.fullAccess?.(caller.sessionId) ||
-      (this.deps.directAccess(caller.sessionId) && !askAlways)
+      !askAlways &&
+      (this.deps.fullAccess?.(caller.sessionId) || this.deps.directAccess(caller.sessionId))
     ) {
       try {
         await this.applyItems(items, snapshot)

@@ -428,18 +428,42 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
     expect(first && 'text' in first ? first.text : '').toMatch(/main conversation/i)
   })
 
-  it('applies asksAlways settings directly in Full access even when directAccess is false or isBotWork is true', async () => {
-    const h = makeBotSettingsTools({ directAccess: false, fullAccess: true, isBotWork: true })
-    const res = await h.tools.call({ sessionId: 'full-1', project: '/repo' }, CHANGE_SETTINGS, {
-      changes: [{ id: 'memory.defaultBackend', value: 'plugin:p0123456789ab:mem0' }],
+  it('asks for the entire batch when Full access includes an always-confirm setting', async () => {
+    const h = makeBotSettingsTools({ directAccess: true, fullAccess: true, askDecision: 'keep' })
+    const res = await h.tools.call(caller, CHANGE_SETTINGS, {
+      changes: [
+        { id: 'general.session-titles', value: false },
+        { id: 'general.agent-passwords', value: true },
+      ],
     })
-    expect(res.isError).toBeUndefined()
+    expect(h.askSpy).toHaveBeenCalledTimes(1)
+    expect(h.applySpy).not.toHaveBeenCalled()
+    expect(h.recordedSpy).not.toHaveBeenCalled()
+    expect(res.structuredContent).toMatchObject({ changed: false })
+  })
+
+  it('refuses high-risk settings in Full access Bot work without opening a card', async () => {
+    const h = makeBotSettingsTools({ directAccess: false, fullAccess: true, isBotWork: true })
+    const res = await h.tools.call({ sessionId: 'bot-work-1', project: '/repo' }, CHANGE_SETTINGS, {
+      changes: [
+        { id: 'general.session-titles', value: false },
+        { id: 'memory.defaultBackend', value: 'plugin:p0123456789ab:mem0' },
+      ],
+    })
+    expect(res.isError).toBe(true)
     expect(h.askSpy).not.toHaveBeenCalled()
-    expect(h.setMemorySpy).toHaveBeenCalledWith(
-      'memory.defaultBackend',
-      'plugin:p0123456789ab:mem0',
-    )
-    expect(h.recordedSpy).toHaveBeenCalledTimes(1)
+    expect(h.setMemorySpy).not.toHaveBeenCalled()
+    expect(h.applySpy).not.toHaveBeenCalled()
+    expect(h.recordedSpy).not.toHaveBeenCalled()
+  })
+
+  it('keeps ordinary settings direct in Full access Bot work', async () => {
+    const h = makeBotSettingsTools({ directAccess: false, fullAccess: true, isBotWork: true })
+    const res = await h.tools.call({ sessionId: 'bot-work-1', project: '/repo' }, CHANGE_SETTINGS, {
+      changes: [{ id: 'general.session-titles', value: false }],
+    })
     expect(res.structuredContent).toMatchObject({ changed: true })
+    expect(h.askSpy).not.toHaveBeenCalled()
+    expect(h.applySpy).toHaveBeenCalledTimes(1)
   })
 })

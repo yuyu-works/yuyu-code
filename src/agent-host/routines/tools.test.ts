@@ -400,11 +400,11 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
     expect(store.get(createdId)?.inheritBotAgent).toBeUndefined()
   })
 
-  it('applies delete_routine directly without confirmation card in Full access', async () => {
+  it('requires confirmation to delete a Routine in Full access', async () => {
     const existing = makeRoutine({ id: 'r-0123456789cd', name: 'Cleanup Job' })
     const deleted: string[] = []
     const ask = vi.fn(() => ({
-      entryId: 'should-not-ask',
+      entryId: 'delete-approval',
       answer: Promise.resolve<RoutineAnswer>({ decision: 'decline' }),
     }))
     const recordApplied = vi.fn(() => 'rec-delete-1')
@@ -425,7 +425,7 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
       project: async (p) => p,
       ask,
       settle: () => {},
-      directApply: () => false,
+      directApply: () => true,
       fullAccess: () => true,
       recordApplied,
     })
@@ -434,8 +434,9 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
       routine: 'r-0123456789cd',
     })
     expect(res.isError).toBeUndefined()
-    expect(ask).not.toHaveBeenCalled()
-    expect(deleted).toEqual(['r-0123456789cd'])
-    expect(recordApplied).toHaveBeenCalledTimes(1)
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(res.structuredContent).toMatchObject({ done: false })
+    expect(deleted).toEqual([])
+    expect(recordApplied).not.toHaveBeenCalled()
   })
 })

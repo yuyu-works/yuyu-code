@@ -4809,9 +4809,9 @@
     },
     "tier": {
       "standard": "Standard",
-      "standardDesc": "Dev, test, or staging. Small batches (≤3) run directly under an exec lease in Auto; Full access runs everything directly.",
+      "standardDesc": "Dev, test or staging. Ordinary commands on up to 3 servers run directly in Full access, or with an exec lease in Auto.",
       "production": "Production",
-      "productionDesc": "Requires explicit command approval with canary rollout support outside Full access mode."
+      "productionDesc": "Every command requires approval, even in Full access. You can try one server first."
     },
     "fields": {
       "alias": "Alias",

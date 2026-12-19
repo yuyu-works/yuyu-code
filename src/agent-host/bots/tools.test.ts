@@ -2211,9 +2211,8 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(properties.steps?.description).toMatch(/Leave empty when rule is null/i)
   })
 
-  it('applies delete_bot and unregister_project directly without confirmation cards in Full access', async () => {
+  it('applies unregister_project directly in Full access', async () => {
     const h = createHarness()
-    const recordedBotChanges: Array<{ action: string; outcome: string }> = []
     const recordedTargetAccess: Array<{ decision: string; unregisteredProjects?: boolean }> = []
     const applyUnregisterSpy = vi.fn(async () => ({
       hostName: 'This Mac',
@@ -2222,7 +2221,6 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
       removedGrantCount: 1,
     }))
     const askTargetSpy = vi.fn()
-    const askSpy = vi.fn()
 
     const tools = new BotTools({
       ...h.deps,
@@ -2230,11 +2228,7 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
       fullAccess: () => true,
       canAutoApplyBotChange: () => false,
       canAutoApproveTargetAccess: () => false,
-      ask: askSpy,
       askTargetAccess: askTargetSpy,
-      recordApplied: (_sid, ask, outcome) => {
-        recordedBotChanges.push({ action: ask.action, outcome: outcome.kind })
-      },
       recordTargetAccessApplied: (_sid, _ask, outcome) => {
         if ('decision' in outcome) {
           recordedTargetAccess.push({
@@ -2279,13 +2273,25 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(recordedTargetAccess).toEqual([
       { decision: 'allow_permanent', unregisteredProjects: true },
     ])
+  })
 
-    const deleteRes = await tools.call({ sessionId: 'main-1', project: '' }, DELETE_BOT, {
-      bot: 'dev',
+  it('requires confirmation to delete a Bot in Full access', async () => {
+    const h = createHarness()
+    const recordApplied = vi.fn()
+    const tools = new BotTools({
+      ...h.deps,
+      fullAccess: () => true,
+      canAutoApplyBotChange: () => true,
+      recordApplied,
     })
-    expect(deleteRes.isError).toBeUndefined()
-    expect(askSpy).not.toHaveBeenCalled()
-    expect(recordedBotChanges).toEqual([{ action: 'delete', outcome: 'done' }])
+    const pending = tools.call(h.caller, DELETE_BOT, { bot: 'dev' })
+    await vi.waitFor(() => expect(h.asks).toHaveLength(1))
+    expect(h.asks[0]).toMatchObject({ action: 'delete', botId: 'bot-dev-1' })
+    expect(h.deleteSpy).not.toHaveBeenCalled()
+    h.resolveCard({ decision: 'decline' })
+    expect((await pending).structuredContent).toMatchObject({ outcome: 'decline' })
+    expect(h.deleteSpy).not.toHaveBeenCalled()
+    expect(recordApplied).not.toHaveBeenCalled()
   })
 
   it('always shows a create_bot confirmation card when mustConfirmCreateBot is true, even with Strict permissions off or Full access (#5226)', async () => {

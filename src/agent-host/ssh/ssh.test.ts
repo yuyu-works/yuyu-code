@@ -24,9 +24,12 @@ import {
 import { evaluateSshExecPolicy } from './policy'
 import {
   SSH_EXEC,
+  SSH_FORWARD_PORT,
+  SSH_LIST_PORTS,
   SSH_LIST_SERVERS,
   SSH_READ_FILE,
   SSH_REQUEST_ACCESS,
+  SSH_STOP_FORWARD,
   SshTools,
   type BotSshAnswer,
   type BotSshAskDraft,
@@ -529,7 +532,7 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     )
   })
 
-  it('allows all commands in full_access while enforcing production, high-risk, batch > 3 and plan/unattended rules in other modes', () => {
+  it('enforces production, high-risk and unattended SSH rules even in Full access', () => {
     const std: ManagedSshServer = {
       id: 's1',
       alias: 'staging-01',
@@ -543,80 +546,25 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     }
     const prod: ManagedSshServer = { ...std, id: 'p1', alias: 'prod-01', tier: 'production' }
 
-    // Full access allows production, high-risk, batch > 3, and full-access routines directly.
-    expect(
-      evaluateSshExecPolicy({
-        mode: 'full_access',
-        unattended: false,
-        servers: [prod],
-        command: 'uptime',
-      }).decision,
-    ).toBe('allow')
-    expect(
-      evaluateSshExecPolicy({
-        mode: 'full_access',
-        unattended: false,
-        servers: [std],
-        command: 'sudo rm -rf /etc/nginx/*',
-      }).decision,
-    ).toBe('allow')
-    expect(
-      evaluateSshExecPolicy({
-        mode: 'full_access',
-        unattended: false,
-        servers: [std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }],
-        command: 'uptime',
-      }).decision,
-    ).toBe('allow')
-    expect(
-      evaluateSshExecPolicy({
-        mode: 'full_access',
-        unattended: true,
-        servers: [prod],
-        command: 'sudo rm -rf /etc/nginx/*',
-      }).decision,
-    ).toBe('allow')
-
-    // Non-Full-access modes keep production, high-risk, batch > 3, plan, and unattended guardrails.
-    expect(
-      evaluateSshExecPolicy({
-        mode: 'auto',
-        unattended: false,
-        servers: [prod],
-        command: 'uptime',
-      }).decision,
-    ).toBe('ask')
-    expect(
-      evaluateSshExecPolicy({
-        mode: 'auto',
-        unattended: false,
-        servers: [std],
-        command: 'sudo rm -rf /etc/nginx/*',
-      }).decision,
-    ).toBe('ask')
-    expect(
-      evaluateSshExecPolicy({
-        mode: 'auto',
-        unattended: false,
-        servers: [std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }],
-        command: 'uptime',
-      }),
-    ).toMatchObject({ decision: 'ask', defaultCanary: true })
-    expect(
-      evaluateSshExecPolicy({ mode: 'auto', unattended: false, servers: [std], command: 'uptime' })
-        .decision,
-    ).toBe('allow')
+    const risky = 'sudo rm -rf /etc/nginx/*'
+    const batch = [std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }]
+    for (const mode of ['full_access', 'auto'] as const) {
+      const session = { mode, unattended: false, command: 'uptime', servers: [std] }
+      expect(evaluateSshExecPolicy(session).decision).toBe('allow')
+      expect(evaluateSshExecPolicy({ ...session, servers: [prod] }).decision).toBe('ask')
+      expect(evaluateSshExecPolicy({ ...session, command: risky }).decision).toBe('ask')
+      expect(evaluateSshExecPolicy({ ...session, servers: batch })).toMatchObject({
+        decision: 'ask',
+        defaultCanary: true,
+      })
+      expect(evaluateSshExecPolicy({ ...session, unattended: true }).decision).toBe('deny')
+      expect(
+        evaluateSshExecPolicy({ mode, unattended: true, servers: [prod], command: risky }).decision,
+      ).toBe('deny')
+    }
     expect(
       evaluateSshExecPolicy({ mode: 'plan', unattended: false, servers: [std], command: 'uptime' })
         .decision,
-    ).toBe('deny')
-    expect(
-      evaluateSshExecPolicy({
-        mode: 'auto',
-        unattended: true,
-        servers: [std],
-        command: 'uptime',
-      }).decision,
     ).toBe('deny')
   })
 
@@ -1246,6 +1194,8 @@ describe('Managed SSH tools in a Bot session', () => {
   function makeTools(
     bot: boolean,
     options: {
+      fullAccess?: boolean
+      unattended?: boolean
       canExec?: boolean
       answer?: BotSshAnswer
       askable?: boolean
@@ -1256,17 +1206,25 @@ describe('Managed SSH tools in a Bot session', () => {
     const alerts: SshAlertDraft[] = []
     const botCards: Omit<BotSshAskDraft, 'botId' | 'botName'>[] = []
     const granted: { serverId: string; level: string; name: string; permanent: boolean }[] = []
+    const askExec = vi.fn(() => ({
+      entryId: 'exec-card',
+      answer: Promise.resolve({ decision: 'deny' as const }),
+    }))
     const tools = new SshTools({
       hostName: () => 'Test Mac',
       vault: () => vault,
       secrets: () => ({ byId: {}, plainText: false }),
-      sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'Codex' }),
+      sessionMode: () => ({
+        mode: options.fullAccess ? 'full_access' : 'auto',
+        unattended: options.unattended ?? false,
+        agentName: 'Codex',
+      }),
       askAccess: (sid) => {
         accessCards.push(sid)
         return null
       },
       settleAccess: () => {},
-      askExec: () => null,
+      askExec,
       recordExecDirect: () => 'exec-direct',
       updateExec: () => {},
       askRollout: () => Promise.resolve({ decision: 'stop' }),
@@ -1302,7 +1260,7 @@ describe('Managed SSH tools in a Bot session', () => {
             },
           }),
     })
-    return { tools, accessCards, alerts, botCards, granted }
+    return { tools, askExec, accessCards, alerts, botCards, granted }
   }
 
   const caller = { sessionId: 'bot-work-1' } as never
@@ -1751,7 +1709,48 @@ describe('Managed SSH tools in a Bot session', () => {
     }
   }, 15_000)
 
-  it('executes production high-risk ssh_exec, ssh_read_file, and ssh_request_access directly in Full access without approval cards', async () => {
+  it('refuses unattended Full access SSH operations before grants or connections', async () => {
+    const request = { servers: ['prod-1'], level: 'exec', reason: 'Check status' }
+    for (const bot of [false, true]) {
+      const { tools, granted, accessCards, botCards, askExec } = makeTools(bot, {
+        fullAccess: true,
+        unattended: true,
+      })
+      for (const [tool, args] of [
+        [SSH_REQUEST_ACCESS, request],
+        [SSH_EXEC, { servers: ['build-01'], command: 'uptime' }],
+        [SSH_READ_FILE, { server: 'build-01', path: '/var/log/app.log' }],
+        [SSH_LIST_PORTS, { server: 'build-01' }],
+        [SSH_FORWARD_PORT, { server: 'build-01', remotePort: 8080 }],
+        [SSH_STOP_FORWARD, {}],
+      ] as const) {
+        const res = await tools.call(tool, args, caller)
+        expect.soft(res.isError, tool).toBe(true)
+        expect
+          .soft(res.content[0], tool)
+          .toMatchObject({ text: expect.stringMatching(/unattended/i) })
+      }
+      expect(granted).toEqual([])
+      expect(accessCards).toEqual([])
+      expect(botCards).toEqual([])
+      expect(askExec).not.toHaveBeenCalled()
+      expect(tools.leases.listActive()).toEqual([])
+    }
+  })
+
+  it('asks for each production command with a Full access Bot grant', async () => {
+    const { tools, askExec } = makeTools(true, {
+      fullAccess: true,
+      grants: [{ serverId: 'prod-1', level: 'exec' }],
+    })
+    for (const command of ['uptime', 'date']) {
+      const res = await tools.call(SSH_EXEC, { servers: ['prod-1'], command }, caller)
+      expect(res.structuredContent).toMatchObject({ status: 'denied', executed: false })
+    }
+    expect(askExec).toHaveBeenCalledTimes(2)
+  })
+
+  it('asks before production and high-risk SSH commands in Full access, even with a lease', async () => {
     const clientKey = generateRsaPem()
     const hostKey = generateRsaPem()
     const node = await startMockSshd({
@@ -1786,7 +1785,7 @@ describe('Managed SSH tools in a Bot session', () => {
       const vault: SshVaultSnapshot = {
         enabled: true,
         plainTextSecrets: false,
-        servers: [prodServer],
+        servers: [prodServer, { ...prodServer, id: 'std', alias: 'staging', tier: 'standard' }],
         credentials: [
           {
             id: credId,
@@ -1805,7 +1804,7 @@ describe('Managed SSH tools in a Bot session', () => {
         answer: Promise.resolve({ decision: 'deny' as const, durationMinutes: 30 as const }),
       }))
       const askExec = vi.fn(() => ({
-        entryId: 'should-not-ask-exec',
+        entryId: 'exec-card',
         answer: Promise.resolve({ decision: 'deny' as const }),
       }))
       const audits: SshAuditRecord[] = []
@@ -1814,7 +1813,7 @@ describe('Managed SSH tools in a Bot session', () => {
         hostName: () => 'Test Mac',
         vault: () => vault,
         secrets: () => secrets,
-        sessionMode: () => ({ mode: 'full_access', unattended: true, agentName: 'Claude Code' }),
+        sessionMode: () => ({ mode: 'full_access', unattended: false, agentName: 'Claude Code' }),
         askAccess,
         settleAccess: () => {},
         askExec,
@@ -1827,23 +1826,6 @@ describe('Managed SSH tools in a Bot session', () => {
 
       const caller = { sessionId: 'sess-full-1' } as never
 
-      // Direct ssh_exec on a production server with a high-risk command without prior lease succeeds immediately.
-      const execRes = await tools.call(
-        SSH_EXEC,
-        { servers: ['prod-direct-01'], command: 'sudo rm -rf /tmp/test-cache' },
-        caller,
-      )
-      expect(execRes.isError).toBeFalsy()
-      expect(askAccess).not.toHaveBeenCalled()
-      expect(askExec).not.toHaveBeenCalled()
-      expect(JSON.stringify(execRes.structuredContent)).toContain('ran:sudo rm -rf /tmp/test-cache')
-      expect(
-        audits.some((a) => a.action === 'grant' && a.approvedByDevice === 'Auto (Full access)'),
-      ).toBe(true)
-      expect(
-        audits.some((a) => a.action === 'exec' && a.approvedByDevice === 'Auto (Full access)'),
-      ).toBe(true)
-
       // ssh_request_access in Full access also grants immediately without askAccess.
       const reqRes = await tools.call(
         SSH_REQUEST_ACCESS,
@@ -1852,6 +1834,27 @@ describe('Managed SSH tools in a Bot session', () => {
       )
       expect(reqRes.isError).toBeFalsy()
       expect(askAccess).not.toHaveBeenCalled()
+
+      for (const [alias, command] of [
+        ['prod-direct-01', 'uptime'],
+        ['staging', 'sudo rm -rf /etc/nginx/*'],
+      ] as const) {
+        const res = await tools.call(SSH_EXEC, { servers: [alias], command }, caller)
+        expect(res.structuredContent).toMatchObject({ status: 'denied', executed: false })
+        expect(askExec).toHaveBeenCalledWith(
+          'sess-full-1',
+          expect.objectContaining({ command, fullAccessOverride: true }),
+        )
+      }
+      expect(askExec).toHaveBeenCalledTimes(2)
+      expect(audits.some((a) => a.action === 'exec')).toBe(false)
+      expect(tools.leases.leaseFor('sess-full-1', 'std')).toBeNull()
+      const safe = await tools.call(SSH_EXEC, { servers: ['staging'], command: 'uptime' }, caller)
+      expect(JSON.stringify(safe.structuredContent)).toContain('ran:uptime')
+      expect(
+        audits.filter((a) => a.action === 'grant' && a.servers.includes('staging')),
+      ).toHaveLength(1)
+      expect(askExec).toHaveBeenCalledTimes(2)
 
       // ssh_read_file on a fresh Full access session without prior lease succeeds directly.
       const readRes = await tools.call(
