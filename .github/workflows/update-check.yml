@@ -1,0 +1,254 @@
+name: Update check (steps)
+
+# Installs a release, gives it sessions, projects and settings, moves it to a newer version and
+# checks that all of them come through: tools/yuyu/update-check.mjs, on macOS, Windows and Linux.
+#
+# Between two published releases the old app updates itself, as a user's does, from a local copy
+# of the newer release's signed update files. A Release run's build is not signed yet, so no update
+# file the old app would take exists for it: it is installed over the old app instead. The Release
+# workflow runs this on what it built, and a failure fails that run, which Sign release refuses.
+# update-check-run.yml starts it by hand and on pull requests that change it.
+#
+# Each of `to` and `from` is a version, the id of a Release run or empty: `to` empty is this run,
+# and `from` empty is the newest published release before `to`. Needs `actions: read` from its
+# caller for another run's build; this run's and published releases need only `contents: read`.
+on:
+  workflow_call:
+    inputs:
+      to:
+        type: string
+        required: false
+        default: ''
+      from:
+        type: string
+        required: false
+        default: ''
+      fault:
+        description: none, or lose-session or wrong-package to see the check fail
+        type: string
+        required: false
+        default: none
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The fake agent the check starts its sessions with, as one file the app's own Node.js runs.
+  agent:
+    name: Fake agent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Bundle the fake agent
+        run: |
+          rolldown="$(ls -d node_modules/.pnpm/rolldown@*/node_modules/rolldown | sort -V | tail -1)"
+          node "$rolldown/bin/cli.mjs" tools/fake-agent/main.ts --format cjs --platform node \
+            --no-code-splitting --file agent/fake-agent.cjs
+          ls -l agent
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: update-check-agent
+          path: agent/
+          retention-days: 1
+          if-no-files-found: error
+
+  check:
+    name: ${{ matrix.target }}
+    needs: agent
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: mac-arm64
+            runner: macos-latest
+            installer: Yuyu-Code-*-arm64.dmg
+            feed: latest-mac.yml Yuyu-Code-*-arm64-mac.zip*
+          - target: win-x64
+            runner: windows-latest
+            installer: Yuyu-Code-*-x64-setup.exe
+            feed: latest.yml
+          - target: linux-x64
+            runner: ubuntu-24.04
+            installer: Yuyu-Code-x86_64.AppImage
+            feed: latest-linux.yml
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET: ${{ matrix.target }}
+      INSTALLER: ${{ matrix.installer }}
+      FEED: ${{ matrix.feed }}
+      TO: ${{ inputs.to || github.run_id }}
+      FROM: ${{ inputs.from }}
+      FAULT: ${{ inputs.fault }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/yuyu
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: update-check-agent
+          path: agent
+      - name: Read the inputs
+        id: inputs
+        run: |
+          kind() { # <name> <value>
+            if [[ "$2" =~ ^[0-9]+$ ]]; then echo run
+            elif [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [ "$2" = latest ]; then echo release
+            elif [ "$1" = from ] && [ -z "$2" ]; then echo previous
+            else
+              echo "::error::$1 is a version, the id of a Release run, latest or empty, not '$2'" >&2
+              return 1
+            fi
+          }
+          to="$(kind to "$TO")"
+          from="$(kind from "$FROM")"
+          { echo "to=$to"; echo "from=$from"; } >> "$GITHUB_OUTPUT"
+          if [ "$to" = run ] && [ "$TO" = "$GITHUB_RUN_ID" ]; then echo 'this=1' >> "$GITHUB_OUTPUT"; fi
+      # A Release run's build; this run's own needs no token.
+      - if: steps.inputs.outputs.this
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-${{ matrix.target }}
+          path: new
+      - if: steps.inputs.outputs.to == 'run' && !steps.inputs.outputs.this
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-${{ matrix.target }}
+          path: new
+          run-id: ${{ env.TO }}
+          github-token: ${{ github.token }}
+      - if: steps.inputs.outputs.from == 'run'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-${{ matrix.target }}
+          path: old
+          run-id: ${{ env.FROM }}
+          github-token: ${{ github.token }}
+      - name: Fetch the releases
+        id: fetch
+        env:
+          TO_KIND: ${{ steps.inputs.outputs.to }}
+          FROM_KIND: ${{ steps.inputs.outputs.from }}
+        run: |
+          mkdir -p old new feed
+          # A build names its version in its update file; the Mac's has none before signing.
+          built() {
+            local file
+            file="$(compgen -G "$1/$INSTALLER" | head -1)"
+            if [[ "$(basename "$file")" =~ ^Yuyu-Code-([0-9]+\.[0-9]+\.[0-9]+)- ]]; then
+              echo "${BASH_REMATCH[1]}"
+            else
+              sed -n 's/^version: *//p' "$1"/latest*.yml | head -1
+            fi
+          }
+          fetch() { # <version> <folder> <pattern>...
+            local version="$1" folder="$2"
+            shift 2
+            local patterns=()
+            for pattern in "$@"; do patterns+=(-p "$pattern"); done
+            gh release download "v$version" -R "$GITHUB_REPOSITORY" -D "$folder" --clobber "${patterns[@]}"
+          }
+          if [ "$TO_KIND" = run ]; then
+            to="$(built new)"
+          elif [ "$TO" = latest ]; then
+            to="$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq '.tagName | ltrimstr("v")')"
+          else
+            to="$TO"
+          fi
+          [[ "$to" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::No version to update to"; exit 1; }
+          if [ "$FROM_KIND" = run ]; then
+            from="$(built old)"
+          elif [ "$FROM_KIND" = previous ]; then
+            from="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | select(.draft or .prerelease | not) | .tag_name | ltrimstr("v")' |
+              grep -xE '[0-9]+\.[0-9]+\.[0-9]+' | { cat; echo "$to"; } | sort -uV |
+              grep -xF -B1 "$to" | head -1)"
+            [ "$from" != "$to" ] || from=''
+          else
+            from="$FROM"
+          fi
+          [[ "$from" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::No published release before $to"; exit 1; }
+          if [ "$FROM_KIND" != run ]; then fetch "$from" old "$INSTALLER"; fi
+          if [ "$TO_KIND" != run ]; then
+            fetch "$to" new "$INSTALLER"
+            # The old app takes a published release's update files: it updates itself.
+            if [ "$FROM_KIND" != run ]; then
+              read -ra files <<< "$FEED"
+              names=()
+              for file in "${files[@]}"; do names+=("$file"); [[ "$file" == *.yml ]] && names+=("$file.sig"); done
+              fetch "$to" feed "${names[@]}" "$INSTALLER"
+              echo 'feed=1' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          old="$(compgen -G "old/$INSTALLER" | head -1)"
+          new="$(compgen -G "new/$INSTALLER" | head -1)"
+          [ -f "$old" ] && [ -f "$new" ] || { echo "::error::Missing an installer: '$old', '$new'"; exit 1; }
+          ls -l old new feed
+          { echo "from=$from"; echo "to=$to"; echo "old=$old"; echo "new=$new"; } >> "$GITHUB_OUTPUT"
+      # An unsigned build cannot read the keychain item a signed one made without a dialog nobody
+      # answers here. Made up front in a keychain of its own, the item lets every app read it.
+      - name: Prepare the keychain
+        if: runner.os == 'macOS' && !steps.fetch.outputs.feed
+        run: |
+          keychain="$RUNNER_TEMP/update-check.keychain-db"
+          security create-keychain -p update-check "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p update-check "$keychain"
+          read -ra others <<< "$(security list-keychains -d user | tr -d '"' | xargs)"
+          security list-keychains -d user -s "$keychain" "${others[@]}"
+          security default-keychain -d user -s "$keychain"
+          for account in 'Yuyu Code' 'Yuyu Code Key'; do
+            security add-generic-password -A -s 'Yuyu Code Safe Storage' -a "$account" \
+              -w "$(openssl rand -base64 24)" "$keychain"
+          done
+      - name: Prepare Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb dbus-x11 fuse3 libfuse2t64 libgtk-3-0t64 libnss3 \
+            libasound2t64 libgbm1
+          # As on a desktop, where the app opens again by itself without --no-sandbox.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Check the update
+        env:
+          OLD: ${{ steps.fetch.outputs.old }}
+          NEW: ${{ steps.fetch.outputs.new }}
+          FROM_VERSION: ${{ steps.fetch.outputs.from }}
+          TO_VERSION: ${{ steps.fetch.outputs.to }}
+          WITH_FEED: ${{ steps.fetch.outputs.feed }}
+        run: |
+          command=(node tools/yuyu/update-check.mjs --old "$OLD" --new "$NEW" --from "$FROM_VERSION"
+            --to "$TO_VERSION" --agent agent/fake-agent.cjs --out result --fault "${FAULT:-none}")
+          if [ -n "$WITH_FEED" ]; then command+=(--feed feed); fi
+          if [ "$RUNNER_OS" = Linux ]; then command=(xvfb-run -a dbus-run-session -- "${command[@]}"); fi
+          code=0
+          "${command[@]}" || code=$?
+          if [ -f result/summary.md ]; then
+            cat result/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Failed: $TARGET, $FROM_VERSION to $TO_VERSION, before any check" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$code"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: update-check-${{ matrix.target }}
+          path: result/
+          retention-days: 7
+          if-no-files-found: ignore
