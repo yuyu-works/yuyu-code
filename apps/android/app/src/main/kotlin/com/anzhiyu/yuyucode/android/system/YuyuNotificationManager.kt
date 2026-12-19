@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.system
 
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import android.Manifest
 import android.app.KeyguardManager
 import android.app.Notification
@@ -286,6 +287,7 @@ class YuyuNotificationManager(
         questionSpec: QuestionNotificationSpec? = null,
         soundScenario: YuyuNotificationSoundScenario = YuyuNotificationSoundScenario.APPROVAL,
     ) {
+        val shownSummary = McpCall.permissionBody(summary)
         val resolvedDenyId = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId
         if (resolvedDenyId != null) {
             PendingWidgetApprovalCache.put(
@@ -294,7 +296,7 @@ class YuyuNotificationManager(
                     sessionId = sessionId,
                     requestId = resolvedDenyId,
                     allowOptionId = if (isDestructive) null else allowOnce?.optionId,
-                    summary = summary.trim(),
+                    summary = shownSummary.trim(),
                     isDestructive = isDestructive,
                     requireBiometricForAllow = requireBiometricForAllow,
                 ),
@@ -313,7 +315,7 @@ class YuyuNotificationManager(
         val showsDetails = details && showLockScreenDetails
         val waiting = YuyuStrings.t("Waiting for your answer")
         val title = if (showsDetails) sessionTitle.ifBlank { hostName } else hostName
-        val body = if (showsDetails) summary else waiting
+        val body = if (showsDetails) shownSummary else waiting
         val subText = if (showsDetails) buildHeaderSubText(agentName, hostName) else null
 
         val attentionChannelId = resolveChannelForScenario(

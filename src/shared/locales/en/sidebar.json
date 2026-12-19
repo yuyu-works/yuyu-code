@@ -564,6 +564,26 @@
     "unknown": "Status unknown"
   },
   "import": {
+    "local": {
+      "menu": "Import all from Codex and Claude Code…",
+      "title": "Import local sessions",
+      "preview": "Import unarchived sessions from this computer. Each session keeps its project. Missing folders go under No project. The original files stay unchanged.",
+      "noNew": "No new sessions to import.",
+      "scanning": "Looking for sessions…",
+      "scanned": "Checked {{done}} files…",
+      "progress": "Importing {{done}} of {{total}}…",
+      "stopping": "Stopping…",
+      "finished": "Import complete",
+      "cancelled": "Import cancelled",
+      "summary": "Imported {{imported}} · Skipped {{skipped}} · Failed {{failed}}",
+      "duplicates": "Already imported or duplicate · {{skipped}}",
+      "failures": "Could not import · {{failed}}",
+      "more": "Show more",
+      "read": "Could not read the file",
+      "save": "Could not save the session",
+      "changed": "The source changed",
+      "disabled": "Enable the corresponding agent to open its sessions."
+    },
     "title": "Import sessions into {{project}}",
     "description": "Sessions your agents already have for this folder or other paths, such as moved repos and worktrees.",
     "targetProject": "Target project",

@@ -442,7 +442,9 @@
     "updateCount_other": "{{count}} updates available",
     "reviewAndUpdates": "{{review}} · {{updates}}",
     "deferredOnly_one": "1 update queued after disconnect",
-    "deferredOnly_other": "{{count}} updates queued after disconnect"
+    "deferredOnly_other": "{{count}} updates queued after disconnect",
+    "showAll": "Show all",
+    "showFewer": "Show fewer"
   },
   "browserExtension": {
     "name": "Browser extension",

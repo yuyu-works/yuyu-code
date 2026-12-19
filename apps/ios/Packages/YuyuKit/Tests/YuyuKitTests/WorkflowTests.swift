@@ -133,6 +133,39 @@ private func session(origin: String, task: JSONValue? = nil) -> JSONValue {
 }
 
 @Suite struct WorkflowDecoding {
+  @Test func readsSuggestionsWithoutLegacyPace() async throws {
+    let fixtures = try JSONDecoder().decode(JSONObject.self, from: resource("workflow-fixtures"))
+    let list = try #require(fixtures["suggestions"])
+    let client = HostClient(channel: RecordingChannel(["workflows.suggestions": list]))
+    let cards = try await client.workflowSuggestions("s-1")
+    try #require(cards.count == 2)
+    #expect(cards[0].source == .library(workflowId: "plan"))
+    #expect(cards[0].answer == .waiting)
+    #expect(cards[0].pace == .balanced && cards[0].paceReason == nil)
+    #expect(cards[1].source == .draft(draftId: "d-1"))
+    #expect(cards[1].answer == .revoked(by: "agent", reason: nil, at: 1500))
+  }
+
+  @Test func readsSupersededSuggestionEventWithLegacyPace() throws {
+    let fixtures = try JSONDecoder().decode(JSONObject.self, from: resource("workflow-fixtures"))
+    let list: [JSONObject] = try #require(fixtures["suggestions"]).decode()
+    var card = try #require(list.first)
+    card["pace"] = "quick"
+    card["paceReason"] = "Small change"
+    card["answer"] = ["kind": "superseded", "replacedBy": "wfs-bbbbbbbbbbbb", "at": 1200]
+    let event: JSONValue = ["type": "workflows.suggestion", "suggestion": .object(card)]
+    let updated = try #require(WorkflowSuggestion(event: event))
+    #expect(updated.answer == .superseded(replacedBy: "wfs-bbbbbbbbbbbb", at: 1200))
+    #expect(updated.pace == .quick && updated.paceReason == "Small change")
+  }
+
+  @Test func readsTaskWithoutLegacyPace() throws {
+    let fixtures = try JSONDecoder().decode(JSONObject.self, from: resource("workflow-fixtures"))
+    let task: TaskView = try #require(fixtures["task"]).decode()
+    #expect(task.pace == .balanced && task.paceReason == nil)
+    #expect(task.workflow.steps.first?.id == "plan")
+  }
+
   @Test func readsATaskWithItsRoundsWaitingStepsAndNeeds() throws {
     let task: TaskView = try taskView().decode()
     #expect(task.id == "t-0123456789ab" && task.title == "Export shortcut" && task.at == 2)

@@ -418,6 +418,7 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
       }),
     resetCloudVault: () =>
       runAction('reset-vault', async () => {
+        set({ latestRecovery: null })
         try {
           const state = await window.kettu.configSync.resetCloudVault()
           set({ state, latestRecovery: null, loaded: true })

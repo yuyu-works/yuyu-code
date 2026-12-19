@@ -1,3 +1,4 @@
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { singleLineCommandPreview } from '@shared/command-preview'
 import {
@@ -112,7 +113,7 @@ export function toolLabel(
     const target = entry.rawInput ?? entry.title.replace(/^run\s+/i, '')
     return { verb: i18n.t(`${verbs}.run`), target, kind: 'command' }
   }
-  return { verb: null, target: entry.title, kind: 'title' }
+  return { verb: null, target: displayToolTitle(entry.title, i18n.language), kind: 'title' }
 }
 
 /** A label as one line, as a card or a list names the call: "Read a.ts", "Find settings · proxy". */

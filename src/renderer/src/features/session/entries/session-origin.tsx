@@ -1,3 +1,5 @@
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import { useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
@@ -475,7 +477,12 @@ export function YuyuEventLine({
     event.ask === 'plan'
       ? t('kettuEvent.workAsks.plan')
       : event.label
-        ? t(`kettuEvent.workAsks.${event.ask}`, { label: event.label })
+        ? t(`kettuEvent.workAsks.${event.ask}`, {
+            label:
+              event.ask === 'permission'
+                ? displayToolTitle(event.label, currentLocale())
+                : event.label,
+          })
         : t(`kettuEvent.workAsks.${event.ask}Bare`)
   return (
     <div className={cn('ks-botevent', className)} data-selectable="">

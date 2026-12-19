@@ -22,6 +22,10 @@ tasks.processResources {
     from(rootProject.file("../ios/Packages/YuyuKit/Sources/YuyuKit/Resources/BotPromptTags.json"))
 }
 
+tasks.processTestResources {
+    from(rootProject.file("../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/workflow-fixtures.json"))
+}
+
 tasks.test {
     useJUnitPlatform()
 }

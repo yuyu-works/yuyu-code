@@ -17,6 +17,7 @@ import {
   isConflictNoticeGroup,
   SYNC_MAX_BACKUPS,
   type ConfigSyncBotTakeoverFallback,
+  type ConfigSyncConflictStrategy,
   type ConfigSyncDomain,
   type PendingExecutableApproval,
   type SyncBackupSnapshot,
@@ -64,8 +65,9 @@ import {
   syncKeyId,
   type SyncKeyStore,
 } from './crypto'
-import { ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
+import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
+  canCopyConflictValue,
   computeSyncChecksum,
   createActiveRecord,
   createTombstoneRecord,
@@ -210,10 +212,18 @@ export interface LocalSyncAdapter {
   providerKeyForMasking?(id: string): string | undefined
   /** 读取当前本机待导出的数据源（由同步 provider 负责白名单提取与脱敏）。 */
   readLocalInput(canReloadFolder?: (name: string) => boolean): Promise<LocalSyncInput>
+  /** Read only the workflows in question without flushing stores or advancing sync state. */
+  readConflictWorkflows?(ids: ReadonlySet<string>): Promise<LocalSyncInput>
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
   applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
   /** Every time a file this adapter reads was lost, replaced by an older copy or moved aside. */
   losses?(): Promise<SyncedFilesLoss[]>
+  writeConflictBothCopy?: (params: {
+    domain: ConfigSyncDomain
+    itemId: string
+    remoteValue: unknown
+    remoteDeviceLabel: string
+  }) => Promise<void>
   recoverSyncedSettings?(): Promise<boolean>
   resumeRestoredFolders?(issues: readonly FolderIssue[]): Promise<boolean>
   /**
@@ -347,6 +357,8 @@ interface PersistedItemState extends BesideItem {
 }
 
 interface PersistedConflictCopy extends SyncConflictCopy {
+  /** Keep both sides under the conflict hold until this computer approves the remote one. */
+  pendingChoice?: { id: string; strategy: 'remote' | 'both' }
   /**
    * AES-256-GCM ciphertext (base64) holding `{ localValue, remoteValue }` for an unresolved
    * `secrets` conflict at rest so `state.json` never persists plaintext secret payloads.
@@ -704,6 +716,7 @@ export class ConfigSyncManager {
   private pendingCursorReset = false
   private cursorResetVersion = 0
   private runState: SyncStateKind = 'idle'
+  private resetRetryGeneration?: number
   private lastError: string | null = null
   private lastErrorCode: SyncBackendErrorCode | null = null
   private keyInitialized = false
@@ -795,7 +808,7 @@ export class ConfigSyncManager {
       pushed: 0,
       deleted: 0,
       conflicts: [],
-      pendingApprovals: this.loaded ? this.gate.listPending() : [],
+      pendingApprovals: this.loaded ? this.pendingApprovals() : [],
       backupCreated: null,
     }
   }
@@ -1023,6 +1036,7 @@ export class ConfigSyncManager {
     const copy = structuredClone(conflict)
     delete copy.encryptedValues
     delete copy.beside
+    delete copy.pendingChoice
     return copy
   }
 
@@ -1449,8 +1463,8 @@ export class ConfigSyncManager {
       lastSyncAt: this.state.lastSyncAt,
       usedBytes: this.state.usedBytes,
       quotaBytes: this.state.quotaBytes,
-      pendingApprovals: this.gate.listPending().length,
-      unresolvedConflicts: this.state.conflicts.filter((c) => !c.resolved).length,
+      pendingApprovals: this.pendingApprovals().length,
+      unresolvedConflicts: this.visibleConflicts().length,
       backupCount: backups.length,
       enabledDomains: [...this.enabledDomains],
       optionalDomains: { ...this.optionalDomains },
@@ -1470,10 +1484,27 @@ export class ConfigSyncManager {
     }
   }
 
+  private pendingApprovals(): PendingExecutableApproval[] {
+    return this.gate.listPending().flatMap((item) => {
+      const conflict = this.latestUnresolvedConflict(item.domain, item.itemId)
+      if (!conflict) return [item]
+      // A conflict supersedes a staged pull. Only show the choice the user made for this version.
+      return conflict.pendingChoice ? [{ ...item, id: conflict.pendingChoice.id }] : []
+    })
+  }
+
+  private selectedApprovalIds(ids: readonly string[]): string[] {
+    // The gate remembers decisions by item. An old prompt must never decide a newer choice.
+    const selected = new Set(ids)
+    return this.pendingApprovals()
+      .filter((item) => selected.has(item.id))
+      .map((item) => approvalIdFor(item.domain, item.itemId))
+  }
+
   /** 列出全部待本机确认的可执行同步资产。 */
   async listPendingApprovals(): Promise<PendingExecutableApproval[]> {
     await this.ensureLoaded()
-    return this.gate.listPending()
+    return this.pendingApprovals()
   }
 
   /** 批准指定可执行资产并立即将暂存的远端条目应用到本机（应用前自动留本地快照）。 */
@@ -1481,9 +1512,23 @@ export class ConfigSyncManager {
     return this.runSerialized(async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
       await this.ensureLoaded()
-      const approved = await this.gate.approve(ids)
-      if (approved.length === 0) return []
-
+      // Settle each conflict separately. A failed copy must leave the remaining items pending.
+      const settled: PendingExecutableApproval[] = []
+      const pulls: string[] = []
+      for (const id of this.selectedApprovalIds(ids)) {
+        const item = this.gate.get(id)
+        if (!item) continue
+        const conflict = this.latestUnresolvedConflict(item.domain, item.itemId)
+        if (!conflict) {
+          pulls.push(id)
+        } else if (conflict.pendingChoice) {
+          const resolve = this.conflictResolution(conflict.id, conflict.pendingChoice.strategy)
+          settled.push(...(await this.gate.approve([id])))
+          await resolve()
+        }
+      }
+      if (pulls.length === 0) return settled
+      const approved = await this.gate.approve(pulls)
       const batch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
       const stagedList: StagedExecutableEntry[] = []
       for (const item of approved) {
@@ -1529,7 +1574,7 @@ export class ConfigSyncManager {
         await this.saveState()
       }
 
-      return approved
+      return [...settled, ...approved]
     })
   }
 
@@ -1538,8 +1583,10 @@ export class ConfigSyncManager {
     return this.runSerialized(async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
       await this.ensureLoaded()
-      const rejected = await this.gate.reject(ids)
+      const rejected = await this.gate.reject(this.selectedApprovalIds(ids))
       for (const item of rejected) {
+        const conflict = this.latestUnresolvedConflict(item.domain, item.itemId)
+        if (conflict) delete conflict.pendingChoice
         const staged = this.state.stagedExecutables[item.id]
         if (staged) {
           const key = itemKey(staged.domain, staged.itemId)
@@ -1551,6 +1598,16 @@ export class ConfigSyncManager {
       if (rejected.length > 0) await this.saveState()
       return rejected
     })
+  }
+
+  private visibleConflicts(): PersistedConflictCopy[] {
+    // The gate is saved separately. If a write failed after approval, allow a retry here.
+    return this.state.conflicts.filter(
+      (c) =>
+        !c.resolved &&
+        (!c.pendingChoice ||
+          this.gate.get(approvalIdFor(c.domain, c.itemId))?.status !== 'pending'),
+    )
   }
 
   /** 列出所有尚未解决的并发冲突副本。 */
@@ -1565,7 +1622,7 @@ export class ConfigSyncManager {
       const loaded = await this.options.keyStore.loadKey(this.options.accountId).catch(() => null)
       if (loaded) this.hydrateEncryptedSecretState(loaded.masterKey)
     }
-    return this.state.conflicts.filter((c) => !c.resolved).map((c) => this.publicConflictCopy(c))
+    return this.visibleConflicts().map((c) => this.publicConflictCopy(c))
   }
 
   async needsPeerNames(): Promise<boolean> {
@@ -1599,18 +1656,80 @@ export class ConfigSyncManager {
     )
   }
 
-  /** 解决一条并发冲突（选择保留本地、采纳远端或写入自定义合并值），并自动刷新本地状态。 */
+  private async evaluateRemote(
+    domain: ConfigSyncDomain,
+    itemId: string,
+    value: unknown,
+    source: string | null,
+    options?: { reconsiderRejected: boolean },
+  ) {
+    if (!this.requireExecutableGate || source === this.options.deviceId) return null
+    const candidate = inspectExecutableCandidate(domain, itemId, value, source)
+    return candidate ? this.gate.evaluate(candidate, options) : null
+  }
+
+  private supportsBoth(conflict: SyncConflictCopy): boolean {
+    return (
+      this.options.adapter.writeConflictBothCopy !== undefined &&
+      canCopyConflictValue(conflict.domain, conflict.localValue) &&
+      canCopyConflictValue(conflict.domain, conflict.remoteValue)
+    )
+  }
+
+  private canKeepBoth(
+    conflict: SyncConflictCopy,
+    local: Pick<LocalRead, 'exported' | 'gaps'> | null,
+  ): boolean {
+    if (!this.supportsBoth(conflict)) return false
+    const { domain, itemId } = conflict
+    if (domain !== 'workflows') return true
+    if (!local || local.gaps.has(domain, itemId)) return false
+    return canCopyConflictValue(domain, exportedItem(local.exported, domain, itemId))
+  }
+
+  async copyableConflictIds(conflicts: readonly SyncConflictCopy[]): Promise<Set<string>> {
+    const workflows = new Set(
+      conflicts
+        .filter((c) => c.domain === 'workflows' && this.supportsBoth(c))
+        .map((c) => c.itemId),
+    )
+    let local: Pick<LocalRead, 'exported' | 'gaps'> | null = null
+    if (workflows.size) {
+      const { adapter } = this.options
+      try {
+        const input = adapter.readConflictWorkflows
+          ? await adapter.readConflictWorkflows(workflows)
+          : await adapter.readLocalInput()
+        const exported = exportPortableWorkspace(input, this.providerOptions)
+        local = { exported, gaps: new SyncGaps(exported) }
+      } catch {
+        // Keep the conflicts visible when the local originals cannot be verified.
+      }
+    }
+    return new Set(conflicts.filter((c) => this.canKeepBoth(c, local)).map((c) => c.id))
+  }
+
   async resolveConflict(
     conflictId: string,
-    asked: 'local' | 'remote' | 'custom',
+    strategy: ConfigSyncConflictStrategy | 'custom',
     customValue?: unknown,
   ): Promise<SyncConflictCopy> {
-    return this.runSerialized(async () => {
+    return this.runSerialized(this.conflictResolution(conflictId, strategy, customValue))
+  }
+
+  /** Run in the same serialized operation as the user choice or the subsequent approval. */
+  private conflictResolution(
+    conflictId: string,
+    strategy: ConfigSyncConflictStrategy | 'custom',
+    customValue?: unknown,
+  ): () => Promise<SyncConflictCopy> {
+    return async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
       await this.ensureLoaded()
       const conflict = this.state.conflicts.find((c) => c.id === conflictId)
       if (!conflict) throw new Error(`Sync conflict not found: ${conflictId}`)
       if (conflict.resolved) throw new Error('This conflict is settled already')
+      const asked = strategy === 'both' ? 'local' : strategy
       // yuyu: a provider's addresses and its key are settled together, from the same computer.
       const pair = asked === 'custom' ? null : providerPairOf(conflict.domain, conflict.itemId)
       const halves = pair
@@ -1640,6 +1759,33 @@ export class ConfigSyncManager {
       if (pair && local?.gaps.has(pair.provider.domain, pair.provider.itemId)) {
         throw new Error('This item cannot be read on this computer right now')
       }
+      const { domain, itemId, remoteValue, remoteDeviceId } = conflict
+      if (strategy === 'both' && !this.canKeepBoth(conflict, local)) {
+        // Do not recreate an original that disappeared while its copy waited for approval.
+        throw new Error('This item cannot be kept twice')
+      }
+      const approvalId = approvalIdFor(domain, itemId)
+      if (strategy === 'remote' || strategy === 'both') {
+        const decision = await this.evaluateRemote(domain, itemId, remoteValue, remoteDeviceId, {
+          reconsiderRejected: true,
+        })
+        if (decision && !decision.allowed) {
+          // The conflict already holds the value. Do not release it for upload while waiting.
+          delete this.state.stagedExecutables[approvalId]
+          conflict.pendingChoice = { id: randomUUID(), strategy }
+          await this.saveState()
+          return this.publicConflictCopy(conflict)
+        }
+      }
+      if (strategy === 'both') {
+        await this.options.adapter.writeConflictBothCopy!({
+          domain,
+          itemId,
+          remoteValue: structuredClone(remoteValue),
+          remoteDeviceLabel: remoteDeviceId ?? 'remote',
+        })
+      }
+
       const sides = conflicts.map((c) => {
         const current =
           local && c.domain !== 'settings'
@@ -1821,6 +1967,9 @@ export class ConfigSyncManager {
       this.state.items = items
       this.recordApplyOutcomes(batch.upserts, applyResult)
 
+      if (this.gate.get(approvalId)?.status === 'pending') await this.gate.remove(domain, itemId)
+      delete this.state.stagedExecutables[approvalId]
+      delete conflict.pendingChoice
       const resolvedCopy = this.publicConflictCopy({ ...conflict, resolved: true })
       for (const settledConflict of conflicts) {
         settledConflict.resolved = true
@@ -1835,7 +1984,7 @@ export class ConfigSyncManager {
       )
       await this.saveState()
       return resolvedCopy
-    })
+    }
   }
 
   /** 列出本地增量回滚快照列表。 */
@@ -1858,23 +2007,67 @@ export class ConfigSyncManager {
     })
   }
 
+  /** A service reset discards the key and the entire local index. Never pair the new
+   * generation with the old key on disk, even briefly. */
+  async eraseVault(beforeErase: (generation: number) => Promise<void>): Promise<number> {
+    const target = this.takeResetGeneration()
+    return this.runSerialized(async () => {
+      const result = await this.resetRemote(target, beforeErase)
+      this.abort()
+      return result.vaultGeneration
+    })
+  }
+
+  /** A lost response can be checked without issuing a second destructive request. */
+  async checkReset(generation: number): Promise<'erased' | 'unchanged' | 'unknown'> {
+    if (!Number.isSafeInteger(generation) || generation < 1) return 'unknown'
+    const status = await this.backend.status()
+    if (!status.enabled || status.proRequired || !Number.isSafeInteger(status.vaultGeneration))
+      return 'unknown'
+    if (status.vaultGeneration === generation) return 'unchanged'
+    // Another device may already have set a key and written to the new generation.
+    return status.vaultGeneration > generation ? 'erased' : 'unknown'
+  }
+
+  // Pin the target before queuing. Only a refused reset can offer a new target for
+  // the next confirmation. A background sync or peer notification cannot do that.
+  private takeResetGeneration(): number {
+    const retry = this.resetRetryGeneration
+    this.resetRetryGeneration = undefined
+    return this.runState === 'generation_mismatch' && retry ? retry : this.state.vaultGeneration
+  }
+
+  private async resetRemote(target: number, beforeErase?: (generation: number) => Promise<void>) {
+    this.checkLive()
+    await this.ensureLoaded()
+    const vaultGeneration =
+      target ||
+      this.state.vaultGeneration ||
+      Math.max(1, (await this.backend.status()).vaultGeneration)
+    if (beforeErase) await beforeErase(vaultGeneration)
+    this.checkLive()
+    return this.backend.reset({ vaultGeneration }).catch((error: unknown) => {
+      if (error instanceof SyncBackendError && error.code === 'vault_generation_mismatch') {
+        const next = error.serverGeneration
+        if (error.status === 409 && next && Number.isSafeInteger(next) && next > 0) {
+          this.resetRetryGeneration = next
+        }
+        this.runState = 'generation_mismatch'
+        this.lastError = error.message
+      }
+      throw error
+    })
+  }
+
   /** 清空远端密文库并重置本地同步游标与代次（常用于更换主密钥或彻底重置）。 */
   async resetVault(options: { rotateKey?: boolean } = {}): Promise<{
     vaultGeneration: number
     usedBytes: number
     recoveryCode?: string
   }> {
+    const target = this.takeResetGeneration()
     return this.runSerialized(async () => {
-      if (this.disposed) throw new Error('Config sync manager has been disposed')
-      await this.ensureLoaded()
-      const vaultGeneration = await this.generationToReset()
-      const result = await this.backend.reset({ vaultGeneration }).catch((error: unknown) => {
-        if (error instanceof SyncBackendError && error.code === 'vault_generation_mismatch') {
-          this.runState = 'generation_mismatch'
-          this.lastError = error.message
-        }
-        throw error
-      })
+      const result = await this.resetRemote(target)
       this.state = {
         ...emptyPersistedState(),
         vaultGeneration: result.vaultGeneration,
@@ -1896,15 +2089,6 @@ export class ConfigSyncManager {
         ...(recoveryCode ? { recoveryCode } : {}),
       }
     })
-  }
-
-  /**
-   * The vault the user saw when choosing to reset: the one this computer syncs with, unless it was
-   * told that another one took its place or never synced at all.
-   */
-  private async generationToReset(): Promise<number> {
-    if (this.state.vaultGeneration > 0 && !this.waitsForUser) return this.state.vaultGeneration
-    return Math.max(1, (await this.backend.status()).vaultGeneration)
   }
 
   private resetLocalMetadataForGeneration(state: PersistedSyncState, newGeneration: number): void {
@@ -2123,7 +2307,7 @@ export class ConfigSyncManager {
       pushed: round?.pushed ?? 0,
       deleted: round?.deleted ?? 0,
       conflicts: round?.conflicts.map((conflict) => this.publicConflictCopy(conflict)) ?? [],
-      pendingApprovals: this.gate.listPending(),
+      pendingApprovals: this.pendingApprovals(),
       backupCreated: round?.backup ?? null,
     }
   }
@@ -2752,6 +2936,10 @@ export class ConfigSyncManager {
       // Keep existing unresolved conflict intact while tracking latest remote revision and ETag.
       const unresolved = this.latestUnresolvedConflict(domain, itemId, state)
       if (unresolved) {
+        if (unresolved.pendingChoice && unresolved.remoteChecksum !== remoteRecord.checksum) {
+          delete unresolved.pendingChoice
+          incoming.gateRemovals.push({ domain, itemId })
+        }
         unresolved.remoteValue = structuredClone(value)
         unresolved.remoteChecksum = remoteRecord.checksum ?? ''
         unresolved.remoteUpdatedAt = remoteRecord.updatedAt
@@ -2840,12 +3028,8 @@ export class ConfigSyncManager {
       existing?.gated === true ||
       existing?.pendingApply !== undefined ||
       localChecksum !== merged.record.checksum
-    if (contentChanged && this.requireExecutableGate) {
-      const candidate =
-        decrypted.deviceId !== this.options.deviceId
-          ? inspectExecutableCandidate(domain, itemId, value, decrypted.deviceId)
-          : null
-      const decision = candidate ? await this.gate.evaluate(candidate) : null
+    if (contentChanged) {
+      const decision = await this.evaluateRemote(domain, itemId, value, decrypted.deviceId)
       if (decision && !decision.allowed) {
         // Not approved here yet: held back unwritten, and marked so it does not look deleted.
         state.items[key] = {
@@ -3000,6 +3184,10 @@ export class ConfigSyncManager {
       // Hold conflicted items until explicit user resolution; refresh remote side metadata only.
       const unresolved = this.latestUnresolvedConflict(domain, itemId, state)
       if (unresolved) {
+        if (unresolved.pendingChoice) {
+          delete unresolved.pendingChoice
+          incoming.gateRemovals.push({ domain, itemId })
+        }
         unresolved.remoteValue = null
         unresolved.remoteChecksum = 'deleted'
         unresolved.remoteUpdatedAt = tombstone.updatedAt

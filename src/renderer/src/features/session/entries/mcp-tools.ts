@@ -4,6 +4,7 @@
 
 import type session from '@shared/locales/en/session.json'
 import { KETTU_SERVER, mcpCallsOf, type McpCall } from '@shared/mcp-call'
+import { builtinToolName } from '@shared/yuyu/tool-labels'
 import { isPluginToolName } from '@shared/plugins'
 import type { ToolEntry } from '@shared/thread'
 import { relativePath } from '@renderer/lib/format'
@@ -299,5 +300,6 @@ export function mcpLabel(
     target = targetOf(spec, args, projectPath, names)
     if (target) break
   }
+  if (tool === 'call_kettu_tool' && target) target = builtinToolName(target)
   return { verb: nameOf({ ...call!, tool }, names), target, kind: 'tool' }
 }

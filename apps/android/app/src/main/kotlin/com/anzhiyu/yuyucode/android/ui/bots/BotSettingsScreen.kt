@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.bots
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -1833,7 +1834,7 @@ private fun BotAccessSettingsBlock(
                         YuyuIconView(icon = YuyuIcon.Mcp, size = 16.dp, tint = colors.control)
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = grant.displayName,
+                                text = BotV2Labels.grantTitle(grant),
                                 style = YuyuType.rowTitle.copy(fontSize = 14.sp),
                                 color = colors.ink,
                                 maxLines = 1,

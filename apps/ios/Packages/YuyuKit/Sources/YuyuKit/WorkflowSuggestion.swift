@@ -134,11 +134,13 @@ public struct WorkflowSuggestion: Decodable, Hashable, Sendable, Identifiable {
     case started(taskId: String, items: [Progress])
     /// Do it here.
     case declined
+    case superseded(replacedBy: String, at: Double)
+    case revoked(by: String, reason: String?, at: Double)
     case saved(workflowId: String)
     case notSaved
     case unknown
 
-    private enum Keys: String, CodingKey { case kind, items, taskId, workflowId }
+    private enum Keys: String, CodingKey { case kind, items, taskId, workflowId, replacedBy, by, reason, at }
 
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: Keys.self)
@@ -149,6 +151,13 @@ public struct WorkflowSuggestion: Decodable, Hashable, Sendable, Identifiable {
       case "failed": self = .failed(try items())
       case "started": self = .started(taskId: try c.decode(String.self, forKey: .taskId), items: try items())
       case "declined": self = .declined
+      case "superseded":
+        self = .superseded(
+          replacedBy: try c.decode(String.self, forKey: .replacedBy), at: try c.decode(Double.self, forKey: .at))
+      case "revoked":
+        self = .revoked(
+          by: try c.decode(String.self, forKey: .by), reason: try c.decodeIfPresent(String.self, forKey: .reason),
+          at: try c.decode(Double.self, forKey: .at))
       case "saved": self = .saved(workflowId: try c.decode(String.self, forKey: .workflowId))
       case "not_saved": self = .notSaved
       default: self = .unknown
@@ -184,6 +193,32 @@ public struct WorkflowSuggestion: Decodable, Hashable, Sendable, Identifiable {
   /// The paired device that answered; nil when one of the host's own windows did.
   public var device: FromDevice?
   public var createdAt: Double
+
+  private enum Keys: String, CodingKey {
+    case id, sessionId, purpose, source, workflow, hash, approves, task, title, pace, paceReason
+    case agentId, tools, facts, answer, device, createdAt
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: Keys.self)
+    id = try c.decode(String.self, forKey: .id)
+    sessionId = try c.decode(String.self, forKey: .sessionId)
+    purpose = try c.decode(Purpose.self, forKey: .purpose)
+    source = try c.decode(Source.self, forKey: .source)
+    workflow = try c.decode(Workflow.self, forKey: .workflow)
+    hash = try c.decode(String.self, forKey: .hash)
+    approves = try c.decode(Bool.self, forKey: .approves)
+    task = try c.decode(String.self, forKey: .task)
+    title = try c.decodeIfPresent(String.self, forKey: .title)
+    pace = try c.decodeIfPresent(Pace.self, forKey: .pace) ?? .balanced
+    paceReason = try c.decodeIfPresent(String.self, forKey: .paceReason)
+    agentId = try c.decode(String.self, forKey: .agentId)
+    tools = try c.decode([Tool].self, forKey: .tools)
+    facts = try c.decode(Facts.self, forKey: .facts)
+    answer = try c.decode(Answer.self, forKey: .answer)
+    device = try c.decodeIfPresent(FromDevice.self, forKey: .device)
+    createdAt = try c.decode(Double.self, forKey: .createdAt)
+  }
 
   /// The card a `workflows.suggestion` event carries: an answer, or Start's progress.
   public init?(event json: JSONValue) {

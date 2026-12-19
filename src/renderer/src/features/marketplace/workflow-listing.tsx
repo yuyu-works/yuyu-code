@@ -855,13 +855,12 @@ function Problems({ entry }: { entry: WireWorkflowEntry }) {
     const found = step && entry.workflow?.steps[Number(step[1])]
     return found ? `${at} · ${stepName(entry.workflow!, found.id, i18n.language)}` : at
   }
+  const title = entry.workflow
+    ? t('workflow.problems.title', { count: entry.problems.length })
+    : t('workflow.problems.unreadable')
   return (
-    <div className="k-workflow-problems" role="group" aria-label={t('workflow.problems.title')}>
-      <b>
-        {entry.workflow
-          ? t('workflow.problems.title', { count: entry.problems.length })
-          : t('workflow.problems.unreadable')}
-      </b>
+    <div className="k-workflow-problems" role="group" aria-label={title}>
+      <b>{title}</b>
       <ul>
         {entry.problems.map((problem, i) => (
           <li key={i}>

@@ -3,6 +3,7 @@ import { appName } from '@renderer/lib/yuyu-name'
 // switches, expandable individual tool controls, Preset menu, agent toggles, up-front vs on-demand
 // context readout, and external MCP client access.
 
+import { builtinToolName } from '@shared/yuyu/tool-labels'
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import {
   ArrowDown01Icon,
@@ -622,7 +623,7 @@ function BuiltinGroupRow({
                 <div key={tool.name} className="mx-bi-tool" data-off={off ? '' : undefined}>
                   {!isPlugins ? (
                     <SettingSwitch
-                      label={t('mcp.page.toolSwitch', { name: tool.name })}
+                      label={t('mcp.page.toolSwitch', { name: builtinToolName(tool.name) })}
                       checked={!off}
                       onChange={(checked) =>
                         void setBuiltinMcpToolOn(scope, id, toolNames, tool.name, checked)
@@ -632,7 +633,7 @@ function BuiltinGroupRow({
                     <span aria-hidden="true" />
                   )}
                   <div className="mx-bi-tool__main">
-                    <span className="mx-bi-tool__name">{tool.name}</span>
+                    <span className="mx-bi-tool__name">{builtinToolName(tool.name)}</span>
                     {desc && <span className="mx-bi-tool__desc">{desc}</span>}
                   </div>
                   <span className="mx-bi-tool__cost">~{tokens(tokensOf(size), tokenUnit)}</span>

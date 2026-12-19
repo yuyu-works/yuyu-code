@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
@@ -3542,8 +3543,8 @@ private fun setupStepLabel(step: HostRequestEntry.SetupStep): String = when (ste
 }
 
 internal fun requestHeadline(request: ThreadRequest, computerName: String? = null): String = when (request) {
-    is ThreadRequest.Permission -> request.tool.label?.trim()?.takeIf { it.isNotEmpty() }
-        ?: request.tool.title.trim().takeIf { it.isNotEmpty() }
+    is ThreadRequest.Permission -> request.tool.label?.let { McpCall.displayTitle(it) }?.trim()?.takeIf { it.isNotEmpty() }
+        ?: McpCall.displayTitle(request.tool.title).trim().takeIf { it.isNotEmpty() }
         ?: YuyuStrings.t(permissionActionTagKey(request.tool.toolKind))
     is ThreadRequest.Questions -> request.questions.firstOrNull()?.header?.takeIf { it.isNotBlank() }
         ?: YuyuStrings.t("Questions")
@@ -3623,7 +3624,7 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
     }
     is ThreadRequest.BotChannelReply -> request.entry.chatTitle?.takeIf { it.isNotBlank() }
         ?: request.entry.channelTitle.ifBlank { YuyuStrings.t("Channel reply") }
-    is ThreadRequest.BotWorkRequest -> request.entry.toolTitle.ifBlank {
+    is ThreadRequest.BotWorkRequest -> McpCall.displayTitle(request.entry.toolTitle).ifBlank {
         request.entry.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") }
     }
     is ThreadRequest.BotDelivery -> request.entry.title.ifBlank {

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A labelled part of a workflow card: a small gray label, a note after it, what may end the line,
 /// and what it holds.
@@ -74,7 +74,11 @@ struct WorkflowSuggestionCard: View {
   var body: some View {
     let cards = SuggestionCards.of(model.host, session: model.id)
     if let id = SuggestionCards.cardId(of: tool) {
-      if let card = cards.card(id) { SuggestionCard(tool: tool, card: card, model: model, cards: cards) }
+      if let card = cards.card(id) {
+        SuggestionCard(tool: tool, card: card, model: model, cards: cards)
+      } else if cards.loaded {
+        WorkLine(steps: [.tool(tool)], model: model)
+      }
     } else if let suggestion = SuggestedWorkflowCall(tool) {
       LegacySuggestionCard(tool: tool, model: model, suggestion: suggestion)
     }

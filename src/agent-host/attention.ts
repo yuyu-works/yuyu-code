@@ -2,6 +2,7 @@
 // turn's reply says and changed.
 
 import path from 'node:path'
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { diffHunkStats } from '@shared/diff-hunks'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type { LiveQuickOptions } from '@shared/remote/push'
@@ -14,7 +15,7 @@ import {
   type ThreadState,
   type ToolEntry,
 } from '@shared/thread'
-import { t } from './i18n'
+import { currentLocale, t } from './i18n'
 
 /** A path inside the project as relative to it; one elsewhere as it is. */
 function shown(file: string, projectPath: string): string {
@@ -27,7 +28,8 @@ export function requestText(tool: ToolEntry | undefined, projectPath: string): s
   if (!tool) return t('attention.permission')
   if (tool.question !== undefined) return t('attention.asks', { question: tool.question })
   const location = tool.locations[0]?.path
-  const target = location ? shown(location, projectPath) : tool.title
+  const title = displayToolTitle(tool.title, currentLocale())
+  const target = location ? shown(location, projectPath) : title
   switch (tool.toolKind) {
     case 'execute':
       return t('attention.wantsToRun', { command: (tool.rawInput ?? tool.title).split('\n')[0] })
@@ -38,7 +40,7 @@ export function requestText(tool: ToolEntry | undefined, projectPath: string): s
     case 'move':
       return t('attention.wantsToMove', { target })
     default:
-      return t('attention.wantsToUse', { tool: tool.title })
+      return t('attention.wantsToUse', { tool: title })
   }
 }
 

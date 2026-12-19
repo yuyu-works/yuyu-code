@@ -1,3 +1,5 @@
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import {
   lazy,
   Suspense,
@@ -2006,7 +2008,8 @@ function AllChatsMenu({
       })
     }
     if (!state) return t('chats.idle')
-    if (state.waitingTitle) return t('chats.waiting', { title: state.waitingTitle })
+    if (state.waitingTitle)
+      return t('chats.waiting', { title: displayToolTitle(state.waitingTitle, currentLocale()) })
     if (state.waiting) return t('chats.waitingAny')
     if (state.running || state.working > 0) {
       return state.queued > 0

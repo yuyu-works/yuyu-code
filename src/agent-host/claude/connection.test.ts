@@ -4144,6 +4144,25 @@ describe('permissions', () => {
 })
 
 describe('sessions', () => {
+  it('finds imported history outside the new scratch folder', async () => {
+    const s = await setup()
+    s.sdk.history.set('original', [
+      {
+        type: 'user',
+        uuid: 'u',
+        session_id: 'original',
+        parent_tool_use_id: null,
+        message: { role: 'user', content: 'A question' },
+      },
+    ])
+    const target = new Target()
+    target.replaying = true
+    s.connection.register('original', target)
+    await s.connection.loadSession('original', '/scratch', { searchAllProjects: true })
+    expect(s.sdk.calls.find((call) => call.method === 'getSessionMessages')?.args[1]).toEqual({})
+    expect(target.entries()[0]).toMatchObject({ kind: 'user', id: 'm:u' })
+  })
+
   it('replays a history into the thread, images and file links included', async () => {
     const s = await setup()
     const history: StoredMessage[] = [

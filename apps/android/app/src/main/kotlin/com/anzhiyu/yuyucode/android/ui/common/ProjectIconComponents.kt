@@ -569,7 +569,7 @@ fun ProjectIconMark(
 ) {
     val colors = Palette.colors
     when (icon) {
-        null -> {
+        null, is ProjectIcon.Image -> {
             if (useTwoToneFolder && (fallbackIcon == YuyuIcon.Folder || fallbackIcon == YuyuIcon.Branch)) {
                 ProjectFolderMark(
                     size = size,

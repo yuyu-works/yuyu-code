@@ -543,11 +543,11 @@ export interface ClaudeSdk {
   query(params: { prompt: AsyncIterable<UserInput>; options: QueryOptions }): Query
   listSessions(options: { dir: string; limit?: number; offset?: number }): Promise<SessionInfo[]>
   getSessionInfo(sessionId: string, options: { dir: string }): Promise<SessionInfo | undefined>
-  getSessionMessages(sessionId: string, options: { dir: string }): Promise<StoredMessage[]>
+  getSessionMessages(sessionId: string, options: { dir?: string }): Promise<StoredMessage[]>
   getSubagentMessages(
     sessionId: string,
     agentId: string,
-    options: { dir: string },
+    options: { dir?: string },
   ): Promise<StoredMessage[]>
   deleteSession(sessionId: string, options: { dir?: string }): Promise<void>
   forkSession(

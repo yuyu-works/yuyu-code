@@ -675,6 +675,10 @@ export type CliProbe = (
   options?: CliProbeOptions,
 ) => Promise<CliVersion>
 
+// yuyu: a CLI has said its version by the time it ends; a helper it left running may hold its
+// output on.
+const LINGER_MS = 1_000
+
 type TransientFailure = 'timeout' | 'start' | 'signal' | null
 
 function transientOf(result: ProgramRun): TransientFailure {
@@ -770,6 +774,7 @@ export class CliVersions {
       env,
       platform: this.options.platform,
       timeoutMs,
+      lingerMs: LINGER_MS,
     })
     const failure = programFailure(name, result, timeoutMs)
     const transient = transientOf(result)
@@ -800,6 +805,7 @@ export class CliVersions {
       env,
       platform: this.options.platform,
       timeoutMs,
+      lingerMs: LINGER_MS,
     })
     const flagFailure = programFailure(name, flagResult, timeoutMs)
     const flagTransient = transientOf(flagResult)
@@ -822,6 +828,7 @@ export class CliVersions {
         env,
         platform: this.options.platform,
         timeoutMs,
+        lingerMs: LINGER_MS,
       })
       if (!programFailure(name, cliResult, timeoutMs)) {
         const forwarded = parseClaudeCodeVersion(cliResult.stdout)
@@ -879,6 +886,7 @@ export class CliVersions {
       env,
       platform: this.options.platform,
       timeoutMs,
+      lingerMs: LINGER_MS,
       signal: abort.signal,
       input: CLAUDE_INIT_REQUEST,
       keepStdinOpen: true,
