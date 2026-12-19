@@ -8665,6 +8665,9 @@ export class BotManager {
     this.memoryCountCache.delete(botId)
     this.memoryCountInFlight.delete(botId)
     const previousMainSessionId = bot.mainSessionId
+    const retirePrevious =
+      previousMainSessionId !== null &&
+      this.deps.sessions.isBotMainNonEmpty?.(previousMainSessionId) === false
     let updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
     if (previousMainSessionId) {
       const currentDefault = botDefaultChat(bot)
@@ -8675,10 +8678,7 @@ export class BotManager {
         delete clearedDefault.titleManuallySet
         updated = this.withChat(updated, clearedDefault)
       }
-      if (this.deps.sessions.isBotMainNonEmpty?.(previousMainSessionId) === false) {
-        this.clearTemporaryGrantsForSession(previousMainSessionId)
-        await this.retireMainSession(previousMainSessionId)
-      } else {
+      if (!retirePrevious) {
         const now = this.now()
         const main = currentDefault ?? botChats(bot)[0]!
         updated = this.withChat(updated, {
@@ -8703,10 +8703,15 @@ export class BotManager {
     updated.mainSessionId = null
     delete updated.unread
     this.bots.set(botId, this.capChats(updated))
+    await this.persistBot(botId)
+    if (retirePrevious) {
+      this.clearTemporaryGrantsForSession(previousMainSessionId)
+      await this.moveChatCardsToMain(botId, previousMainSessionId)
+      await this.retireMainSession(previousMainSessionId)
+    }
     if (previousMainSessionId) {
       this.deps.sessions.shownChanged?.(previousMainSessionId)
     }
-    await this.persistBot(botId)
     this.unattendedRounds.delete(botId)
     this.unattendedLimitNoticed.delete(botId)
     await this.handleMainSessionResetForHandoffs(botId)
