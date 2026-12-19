@@ -274,10 +274,16 @@ describe('provider test credentials', () => {
   const foreign = 'https://other.example'
   const masked = { 'X-Api-Key': LEFT_OUT }
 
-  async function setup() {
+  async function setup(presetId?: string) {
     const requests: { url: string; auth: string | null; custom: string | null }[] = []
     const library = new ProviderLibrary({
       userDataPath: await makeTempDir(),
+      bundledManifest: {
+        ...SAMPLE_MANIFEST,
+        presets: [
+          { ...SAMPLE_MANIFEST.presets[0]!, endpoints: { chat: home, responses: foreign } },
+        ],
+      },
       saveSecretKey: async () => {},
       fetch: async (input, init) => {
         const headers = new Headers(init?.headers)
@@ -286,18 +292,136 @@ describe('provider test credentials', () => {
           auth: headers.get('Authorization'),
           custom: headers.get('X-Api-Key'),
         })
-        return Response.json({ data: [{ id: 'example' }] })
+        return Response.json({ data: [{ id: 'example' }], x: 5 })
       },
     })
     await library.load()
     const { id } = await library.create({
       name: 'Relay',
+      presetId,
       endpoints: { chat: home },
       apiKey: 'stored-key',
       headers: { 'X-Api-Key': 'stored-header' },
     })
     return { library, providerId: id, requests }
   }
+
+  it.each([undefined, masked])(
+    'holds credentials after a device changes origin with headers %j',
+    async (headers) => {
+      const { library, providerId, requests } = await setup()
+      const moved = await library.update(
+        providerId,
+        { endpoints: { chat: foreign }, headers },
+        'device',
+      )
+      await library.test({ providerId })
+      expect(requests.length).toBeGreaterThan(0)
+      for (const request of requests) {
+        expect(request.auth).toBeNull()
+        expect(request.custom).toBeNull()
+      }
+      expect(moved.key).toMatchObject({ set: false, held: true, headersHeld: true })
+      expect(library.getSecretKey(providerId)).toBeNull()
+      await library.setKey(providerId, 'replacement-key')
+      requests.length = 0
+      await library.test({ providerId })
+      expect(requests[0]).toMatchObject({ auth: 'Bearer replacement-key', custom: null })
+    },
+  )
+
+  it('keeps the original origins across device edits and restores the headers only there', async () => {
+    const { library, providerId } = await setup()
+    await library.update(providerId, { headers: { ...masked, Accept: 'application/json' } })
+    for (const chat of [foreign, home + ':8443']) {
+      const moved = await library.update(providerId, { endpoints: { chat } }, 'device')
+      expect(moved.key.held).toBe(true)
+      expect(library.getForHost(providerId)?.headers).toEqual({ Accept: 'application/json' })
+    }
+    await library.update(providerId, { endpoints: { chat: home + '/v2' } }, 'device')
+    expect(library.getSecretKey(providerId)).toBe('stored-key')
+    expect(library.getForHost(providerId)?.headers['X-Api-Key']).toBe('stored-header')
+  })
+
+  it('holds a key when a device moves the provider during its save', async () => {
+    const saving = Promise.withResolvers<void>()
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: () => saving.promise,
+    })
+    await library.load()
+    const { id } = await library.create({ name: 'Relay', endpoints: { chat: home } })
+    const pending = library.setKey(id, 'key-for-home')
+    await library.update(id, { endpoints: { chat: foreign } }, 'device')
+    saving.resolve()
+    expect((await pending).key.held).toBe(true)
+    expect(library.getSecretKey(id)).toBeNull()
+    await library.update(id, { endpoints: { chat: home } }, 'device')
+    expect(library.getSecretKey(id)).toBe('key-for-home')
+  })
+
+  it.each(['desktop', 'device'] as const)('allows an authorized %s move', async (source) => {
+    const { library, providerId, requests } = await setup(
+      source === 'device' ? 'deepseek' : undefined,
+    )
+    await library.update(providerId, { endpoints: { chat: foreign }, headers: masked }, source)
+    await library.test({ providerId })
+    expect(requests[0]).toMatchObject({ auth: 'Bearer stored-key', custom: 'stored-header' })
+  })
+
+  it.each(['desktop', 'device'] as const)(
+    'skips a foreign balance saved by a %s on test and refresh',
+    async (source) => {
+      const { library, providerId, requests } = await setup()
+      const balanceSpec = { reader: 'custom', url: foreign + '/b', jsonPath: 'x' }
+      await library.update(providerId, { balanceSpec }, source)
+      await library.test({ providerId })
+      await library.refreshBalance(providerId)
+      expect(requests.length).toBeGreaterThan(0)
+      expect(requests.every((r) => new URL(r.url).origin === home)).toBe(true)
+      expect(requests[0]).toMatchObject({ auth: 'Bearer stored-key', custom: 'stored-header' })
+    },
+  )
+
+  it('does not grant a caller-selected preset authority over probes or balances', async () => {
+    const { library, providerId, requests } = await setup()
+    const presetId = 'deepseek'
+    await library.test({ providerId, presetId, endpoints: { chat: foreign } })
+    expect(requests[0]).toMatchObject({ auth: null, custom: null })
+    requests.length = 0
+    const balanceSpec = { reader: 'custom', url: foreign + '/b', jsonPath: 'x' }
+    await library.test({ providerId, presetId, balanceSpec })
+    expect(requests[0]).toMatchObject({ auth: 'Bearer stored-key', custom: 'stored-header' })
+    expect(requests.every((r) => new URL(r.url).origin === home)).toBe(true)
+    expect(library.get(providerId)?.status.state).toBe('connected')
+  })
+
+  it('uses a stored preset for trusted balance origins', async () => {
+    const { library, providerId, requests } = await setup('deepseek')
+    const balanceSpec = { reader: 'custom', url: foreign + '/b', jsonPath: 'x' }
+    await library.update(providerId, { balanceSpec }, 'device')
+    expect((await library.refreshBalance(providerId))?.total).toBe(5)
+    expect(requests[0]).toMatchObject({
+      url: balanceSpec.url,
+      auth: 'Bearer stored-key',
+      custom: 'stored-header',
+    })
+  })
+
+  it('restores same-origin URL credentials before comparing and testing a saved form', async () => {
+    const { library, providerId, requests } = await setup()
+    const chat = home + '/v1?key=fake-model-key'
+    const url = home + '/billing?key=fake-billing-key'
+    const { endpoints, balanceSpec } = await library.update(providerId, {
+      endpoints: { chat },
+      balanceSpec: { reader: 'custom', url, jsonPath: 'x' },
+    })
+    await library.test({ providerId, endpoints, balanceSpec, headers: masked })
+    expect(requests.some((r) => r.url.includes('fake-model-key'))).toBe(true)
+    expect(requests.some((r) => r.url === url)).toBe(true)
+    expect(library.get(providerId)?.status.state).toBe('connected')
+    expect(library.get(providerId)?.balance?.total).toBe(5)
+  })
 
   it.each([
     { endpoints: { chat: foreign } },
@@ -522,7 +646,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
       await library.refreshBalance(custom.id)
       expect(new Set(asked)).toEqual(new Set(['relay.example']))
 
-      // An address the user typed is asked, and so is the vendor's over its own addresses.
+      // A typed address alone cannot authorize another origin to receive stored credentials.
       const url = 'https://billing.example/balance'
       const typed = await library.create({
         ...preset,
@@ -530,7 +654,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
         balanceSpec: { reader: 'deepseek', url },
       })
       await library.refreshBalance(typed.id)
-      expect(asked.at(-1)).toBe('billing.example')
+      expect(asked).not.toContain('billing.example')
       const vendor = await library.create({ ...preset, endpoints: official })
       await library.refreshBalance(vendor.id)
       expect(asked.at(-1)).toBe('api.deepseek.com')

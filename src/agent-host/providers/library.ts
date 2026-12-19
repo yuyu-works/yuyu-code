@@ -52,13 +52,14 @@ import { orderProviderModels } from '@shared/yuyu/model-order'
 import { hasSameDetails, modelsHere } from '@shared/yuyu/provider-choices'
 import { HostError } from '../errors'
 import type { Fetch } from '../proxy-fetch'
-import { detectProviderBalance, readerBalanceUrl, readProviderBalance } from './balance'
+import { detectProviderBalance, readProviderBalance } from './balance'
 import { clientProvider, clientTestResult, resolveProviderUrl } from './client-view'
 import { maskHeaderSecretsInLogs, providerErrorRedactor, resolveHeaders } from './headers'
 import type { ProviderLibraryService } from './index'
 import {
   holdCredentials,
   mayGoTo,
+  mayReadBalance,
   ownBalanceSpec,
   parseHeldCredentials,
   presetListsEndpoints,
@@ -236,6 +237,24 @@ function cloneBalanceSpec(
     ...(spec.currency !== undefined ? { currency: spec.currency } : {}),
     ...(spec.scale !== undefined ? { scale: spec.scale } : {}),
   }
+}
+
+function resolveBalanceSpec(
+  input: ProviderBalanceSpec | null | undefined,
+  stored: ProviderBalanceSpec | null | undefined,
+): ProviderBalanceSpec | null {
+  const spec = cloneBalanceSpec(input === undefined ? stored : input)
+  if (input && spec?.url) spec.url = resolveProviderUrl(spec.url, stored?.url)
+  return spec
+}
+
+function resolveEndpoints(input: ProviderEndpoints, stored?: ProviderEndpoints): ProviderEndpoints {
+  const next = { ...input }
+  for (const protocol of PROVIDER_PROTOCOLS) {
+    const url = input[protocol]
+    if (url) next[protocol] = resolveProviderUrl(url, stored?.[protocol])
+  }
+  return next
 }
 
 function sameBalanceSpec(
@@ -1129,17 +1148,17 @@ export class ProviderLibrary implements ProviderLibraryService {
     return this.toPublicView(stored)
   }
 
-  async update(providerId: string, patch: ProviderUpdatePatch): Promise<ModelProvider> {
+  async update(
+    providerId: string,
+    patch: ProviderUpdatePatch,
+    source: 'desktop' | 'device' = 'desktop',
+  ): Promise<ModelProvider> {
     const current = this.entries.get(providerId)
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
 
-    const nextEndpoints = patch.endpoints ? { ...patch.endpoints } : current.endpoints
-    if (patch.endpoints) {
-      for (const protocol of PROVIDER_PROTOCOLS) {
-        const url = patch.endpoints[protocol]
-        if (url) nextEndpoints[protocol] = resolveProviderUrl(url, current.endpoints[protocol])
-      }
-    }
+    const nextEndpoints = patch.endpoints
+      ? resolveEndpoints(patch.endpoints, current.endpoints)
+      : current.endpoints
     const isLocal = isLocalEndpoints(nextEndpoints)
     const preset = current.presetId ? this.findPreset(current.presetId) : null
     const inferredRoute = preset
@@ -1178,32 +1197,45 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
 
     const nextAuthKind = patch.authKind ?? current.authKind
-    // yuyu: whoever changes the addresses of a key in use gives it for the new ones, and headers
-    // held for these addresses come back.
-    const held: HeldCredentials = { ...current.held }
-    if (patch.endpoints && this.usableKey(current) !== null) delete held.keyOrigins
-    const back =
-      patch.endpoints &&
-      held.headers &&
-      mayGoTo(held.headers.origins, nextEndpoints, preset, current.vendorOrigins)
-        ? held.headers.values
-        : undefined
-    if (back) delete held.headers
-    const nextHeaders = {
-      ...back,
-      ...(patch.headers ? resolveHeaders(patch.headers, current.headers) : current.headers),
+    let held = current.held
+    let nextHeaders = patch.headers
+      ? resolveHeaders(patch.headers, current.headers)
+      : current.headers
+    if (patch.endpoints && source === 'device') {
+      // A paired device can supply its own values, but cannot authorize moving saved ones.
+      const rows = Object.entries(nextHeaders)
+      const retained = ([name, value]: [string, string]) =>
+        current.headers[name] === value && isSensitiveProviderHeader(name, value)
+      const moved = holdCredentials(
+        { ...current, headers: Object.fromEntries(rows.filter(retained)) },
+        nextEndpoints,
+        preset,
+        current.vendorOrigins,
+      )
+      held = moved.held
+      nextHeaders = {
+        ...moved.headers,
+        ...Object.fromEntries(rows.filter((row) => !retained(row))),
+      }
+    } else if (patch.endpoints) {
+      // The desktop user authorizes taking the active key to the new addresses.
+      held = { ...current.held }
+      if (this.usableKey(current) !== null) delete held.keyOrigins
+      if (
+        held.headers &&
+        mayGoTo(held.headers.origins, nextEndpoints, preset, current.vendorOrigins)
+      ) {
+        nextHeaders = { ...held.headers.values, ...nextHeaders }
+        delete held.headers
+      }
+      if (Object.keys(held).length === 0) held = undefined
     }
     const endpointsChanged = !sameEndpoints(current.endpoints, nextEndpoints)
     const authKindChanged = nextAuthKind !== current.authKind
     const headersChanged = !sameHeaders(current.headers, nextHeaders)
     const connectionConfigChanged = endpointsChanged || authKindChanged || headersChanged
 
-    const balanceSpec = cloneBalanceSpec(
-      patch.balanceSpec !== undefined ? patch.balanceSpec : current.balanceSpec,
-    )
-    if (patch.balanceSpec && balanceSpec?.url) {
-      balanceSpec.url = resolveProviderUrl(balanceSpec.url, current.balanceSpec?.url)
-    }
+    const balanceSpec = resolveBalanceSpec(patch.balanceSpec, current.balanceSpec)
     const nextBalanceSpec = isLocal ? null : ownBalanceSpec(balanceSpec, nextEndpoints, preset)
     const balanceSpecChanged = !sameBalanceSpec(current.balanceSpec, nextBalanceSpec)
 
@@ -1223,7 +1255,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       status: nextStatus,
       authKind: nextAuthKind,
       headers: { ...nextHeaders },
-      held: Object.keys(held).length > 0 ? held : undefined,
+      held,
       ...(patch.currency !== undefined ? { currency: patch.currency } : {}),
       ...(patch.budget !== undefined ? { budget: patch.budget ? { ...patch.budget } : null } : {}),
       ...(patch.models !== undefined
@@ -1258,6 +1290,8 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
 
     const trimmed = apiKey.trim()
+    const origins = keyOriginsOf(current.endpoints)
+    const preset = current.presetId ? this.findPreset(current.presetId) : null
     const prevBeforeSave = this.secretKeys.get(providerId)
     addLogSecret(trimmed)
     await this.deps.saveSecretKey(providerId, trimmed)
@@ -1275,7 +1309,10 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (latest.authKind === 'none') {
       latest.authKind = 'bearer'
     }
-    latest.held = keyGiven(latest)
+    // A device can change addresses while the key store is writing.
+    latest.held = mayGoTo(origins, latest.endpoints, preset, current.vendorOrigins)
+      ? keyGiven(latest)
+      : { ...latest.held, keyOrigins: origins }
 
     latest.balance = null
     latest.updatedAt = this.now()
@@ -1572,16 +1609,16 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   // A test can probe several addresses with the same credentials. Only the stored preset
   // can authorize another origin, never a preset selected by the caller for this test.
-  private canReuseTestCredentials(stored: StoredProvider, input: ProviderTestInput): boolean {
+  private canReuseTestCredentials(
+    stored: StoredProvider,
+    input: ProviderTestInput,
+    preset: ProviderPreset | null,
+  ): boolean {
     const origins = keyOriginsOf(stored.endpoints)
-    const preset = stored.presetId ? this.findPreset(stored.presetId) : null
     const allowed = (targets: ProviderEndpoints) =>
       mayGoTo(origins, targets, preset, stored.vendorOrigins)
     if (input.endpoints && !allowed(input.endpoints)) return false
-    if (input.baseUrl && !allowed({ chat: input.baseUrl })) return false
-    const balance = input.balanceSpec
-    const url = balance && (balance.url ?? readerBalanceUrl(balance.reader))
-    return !url || url === stored.balanceSpec?.url || allowed({ chat: url })
+    return !input.baseUrl || allowed({ chat: input.baseUrl })
   }
 
   async test(input: ProviderTestInput): Promise<ProviderTestResult> {
@@ -1591,10 +1628,20 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
     const startGeneration = existing ? this.getConfigGeneration(existing.id) : null
     const startBalanceSpec = existing ? cloneBalanceSpec(existing.balanceSpec) : null
+    const presetId = existing ? existing.presetId : input.presetId
+    const preset = presetId ? this.findPreset(presetId) : null
     const reusable =
-      existing && this.canReuseTestCredentials(existing, input) ? existing : undefined
+      existing && this.canReuseTestCredentials(existing, input, preset) ? existing : undefined
     const storedApiKey = reusable ? this.usableKey(reusable) : null
-    const endpoints = input.endpoints ?? (input.baseUrl ? {} : (existing?.endpoints ?? {}))
+    const endpoints = input.endpoints
+      ? resolveEndpoints(input.endpoints, reusable?.endpoints)
+      : input.baseUrl
+        ? {}
+        : (existing?.endpoints ?? {})
+    const balanceSpec = resolveBalanceSpec(
+      input.balanceSpec,
+      existing ? reusable?.balanceSpec : preset?.balance,
+    )
     const isLocal = input.baseUrl ? isLoopbackUrl(input.baseUrl) : isLocalEndpoints(endpoints)
     const apiKey = input.apiKey !== undefined ? input.apiKey?.trim() || null : storedApiKey
     const authKind =
@@ -1607,7 +1654,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       existing &&
       (!reusable ||
         input.baseUrl !== undefined ||
-        (input.endpoints !== undefined && !sameEndpoints(input.endpoints, existing.endpoints)) ||
+        (input.endpoints !== undefined && !sameEndpoints(endpoints, existing.endpoints)) ||
         (input.authKind !== undefined && input.authKind !== existing.authKind) ||
         (input.headers !== undefined && !sameHeaders(headers, existing.headers)) ||
         (input.apiKey !== undefined && apiKey !== storedApiKey)),
@@ -1615,7 +1662,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const overridesBalanceSpec = Boolean(
       existing &&
       input.balanceSpec !== undefined &&
-      !sameBalanceSpec(input.balanceSpec, existing.balanceSpec),
+      !sameBalanceSpec(balanceSpec, existing.balanceSpec),
     )
 
     if (apiKey) addLogSecret(apiKey)
@@ -1631,24 +1678,10 @@ export class ProviderLibrary implements ProviderLibraryService {
     })
 
     // Optionally read balance on a passing non-local connection test so Add dialog / Detail view show it immediately.
-    const preset = input.presetId
-      ? this.findPreset(input.presetId)
-      : existing?.presetId
-        ? this.findPreset(existing.presetId)
-        : null
     const balanceEndpoints: ProviderEndpoints =
       Object.keys(endpoints).length > 0
         ? endpoints
         : (result.detectedEndpoints ?? (input.baseUrl ? { chat: input.baseUrl } : {}))
-    const balanceSpec = ownBalanceSpec(
-      input.balanceSpec !== undefined
-        ? input.balanceSpec
-        : existing
-          ? reusable?.balanceSpec
-          : preset?.balance,
-      balanceEndpoints,
-      preset,
-    )
     const hasNonGeminiEndpoint = Boolean(
       endpoints.anthropic || endpoints.chat || endpoints.responses || input.baseUrl,
     )
@@ -1672,6 +1705,12 @@ export class ProviderLibrary implements ProviderLibraryService {
       (result.outcome === 'ok' || result.outcome === 'no_models_endpoint') &&
       !result.isLocal &&
       (balanceSpec || shouldAutoDetectBalance) &&
+      mayReadBalance(
+        balanceSpec,
+        reusable?.endpoints ?? balanceEndpoints,
+        preset,
+        reusable?.vendorOrigins,
+      ) &&
       (apiKey || authKind === 'none')
     ) {
       try {
@@ -1798,8 +1837,8 @@ export class ProviderLibrary implements ProviderLibraryService {
     const view = this.toHostView(current)
     const preset = current.presetId ? this.findPreset(current.presetId) : null
     if (view.isLocal || !view.balanceSpec) return null
-    // yuyu: what 0.2.0 stored may still name the vendor's address beside a relay's.
-    if (!ownBalanceSpec(view.balanceSpec, view.endpoints, preset)) return null
+    if (!mayReadBalance(view.balanceSpec, view.endpoints, preset, current.vendorOrigins))
+      return null
 
     const generation = this.getConfigGeneration(providerId)
     const balanceSpecSnapshot = cloneBalanceSpec(current.balanceSpec)
