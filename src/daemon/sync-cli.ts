@@ -4,6 +4,7 @@ import {
   CONFIG_SYNC_CORE_DOMAINS,
   CONFIG_SYNC_OPTIONAL_KEYS,
   isConflictNoticeGroup,
+  isConfiguredSyncBackendAvailable,
   type ConfigSyncRecoveryCodeResult,
   type ConfigSyncState,
   type SyncIssueReason,
@@ -35,7 +36,11 @@ export function formatSyncBytes(bytes: number): string {
 export function syncStatusReport(state: ConfigSyncState): string {
   const lines: string[] = []
   const backend = state.availableBackends.find((item) => item.id === state.backendId)
-  const backendLabel = backend ? `${backend.name} (${backend.id})` : state.backendId
+  const backendLabel = backend
+    ? backend.disabled
+      ? `${backend.name} (${backend.id}, unavailable${backend.unavailableReason ? `: ${backend.unavailableReason}` : ''})`
+      : `${backend.name} (${backend.id})`
+    : `${state.backendId} (unavailable)`
   const quotaText =
     state.quotaBytes !== null && state.quotaBytes > 0
       ? `${formatSyncBytes(state.usedBytes)} / ${formatSyncBytes(state.quotaBytes)}`
@@ -146,6 +151,12 @@ export function syncStatusReport(state: ConfigSyncState): string {
     lines.push('The cloud content was reset. Everything on this computer is still here.')
     lines.push('Next steps:')
     lines.push('  kettu sync confirm generation  Fill the vault from this computer again')
+  } else if (!isConfiguredSyncBackendAvailable(state)) {
+    lines.push('')
+    lines.push('Next steps:')
+    lines.push(
+      '  kettu sync backend <id>        Switch to an available sync storage backend or re-enable the plugin',
+    )
   }
 
   return `${lines.join('\n')}\n`

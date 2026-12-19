@@ -160,6 +160,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.alwaysOnTop',
   'appearance.sidebarHover',
   'appearance.sidebarAutoFollow',
+  'appearance.sidebarActivityTime',
   'appearance.closeSidePanelWithLastTab',
   'appearance.sidebarPins',
   'appearance.projectSort',
@@ -614,6 +615,7 @@ export const CLIENT_PREFS_KEYS = [
   'appearance.conversationWidth',
   'appearance.zoom',
   'appearance.reduceMotion',
+  'appearance.sidebarActivityTime',
   'usage.tokenUnit',
   'usage.indicators',
 ] as const

@@ -3607,9 +3607,10 @@ export class PiConnection implements AgentConnection {
    * before auto-allowing.
    */
   private recheckPendingGates(session: Session): void {
-    if (session.mode === null || session.pendingGates.size === 0) return
+    const activeMode = session.mode ?? this.enforcedModeOf(session.options)
+    if (activeMode === null || session.pendingGates.size === 0) return
     const target = this.targets.get(session.id)
-    const ctx = this.policyContext(session, session.mode, this.homeDir())
+    const ctx = this.policyContext(session, activeMode, this.homeDir())
     for (const gate of [...session.pendingGates.values()]) {
       if (gate.autoAllowed || gate.pluginDenied || gate.rechecking) continue
       const decision = evaluatePiPermission(gate.payload, gate.details, ctx)
@@ -3646,11 +3647,12 @@ export class PiConnection implements AgentConnection {
         return
       }
       gate.pluginChecked = true
-      if (session.mode === null) return
+      const activeMode = session.mode ?? this.enforcedModeOf(session.options)
+      if (activeMode === null) return
       const decision = evaluatePiPermission(
         gate.payload,
         gate.details,
-        this.policyContext(session, session.mode, this.homeDir()),
+        this.policyContext(session, activeMode, this.homeDir()),
       )
       if (decision.action === 'allow') {
         gate.autoAllowed = true
@@ -3666,10 +3668,15 @@ export class PiConnection implements AgentConnection {
   private policyContext(session: Session, mode: PiMode, homeDir?: string): PiPolicyContext {
     const merged = { ...this.context.env, ...this.context.spec.env }
     const effectiveHome = homeDir ?? os.homedir()
+    const enforced = session.options.enforcePermissions === true
+    const outerScope = enforced && session.options.enforcedPermissionMode === undefined
+    const allowSessionGrants = !enforced || session.options.enforcedSessionGrants === true
     return {
       mode,
       cwd: session.cwd,
-      enforced: session.options.enforcePermissions === true,
+      enforced,
+      outerScope,
+      allowSessionGrants,
       grants: session.grants,
       additionalDirectories: session.options.additionalDirectories,
       skillRoots: session.options.skillRoots,
