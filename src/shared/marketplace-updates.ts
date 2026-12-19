@@ -87,6 +87,13 @@ export interface MarketplaceUpdateSummaryInput {
   includeLocalThemes?: boolean
 }
 
+/** One routine available update, as a compact summary row names it. */
+export interface MarketplaceUpdateItem {
+  name: string
+  /** Installed and new version, the new one alone when the installed one is unknown, else null. */
+  versions: string | null
+}
+
 export interface MarketplaceUpdateSummary {
   /** Blocking items requiring explicit user review or repair (fox-orange count). */
   attentionCount: number
@@ -94,8 +101,8 @@ export interface MarketplaceUpdateSummary {
   updateCount: number
   /** Native plugin updates queued to run automatically after active sessions end. */
   deferredUpdateCount: number
-  /** Display names of items with routine available updates (for compact summary rows). */
-  updateNames: string[]
+  /** Items with routine available updates and their versions (for compact summary rows). */
+  updates: MarketplaceUpdateItem[]
   /** Display names of items requiring review or attention. */
   attentionNames: string[]
   /** Per-category breakdown for Marketplace › Installed filter chip indicators. */
@@ -134,6 +141,15 @@ export function communityUpdateVersion(
     : null
 }
 
+/** An update named with its versions as Marketplace > Installed writes them, never guessed. */
+function updateItem(
+  name: string,
+  from: string | null | undefined,
+  to: string | null | undefined,
+): MarketplaceUpdateItem {
+  return { name, versions: !to ? null : from ? `v${from} → v${to}` : `v${to}` }
+}
+
 /**
  * Classifies a workflow security diff as `'review'` (high-risk: requires explicit pre-update
  * review dialog and holds the current version) vs `'low'` (safe 1-step update & approve).
@@ -170,7 +186,7 @@ export function deriveMarketplaceUpdateSummary(
   const workflowUpdateRisks = input.workflowUpdateRisks ?? {}
   const installedThemes = input.includeLocalThemes ? (input.installedThemes ?? []) : []
 
-  const updateNames: string[] = []
+  const updates: MarketplaceUpdateItem[] = []
   const attentionNames: string[] = []
 
   let mcpSignIn = 0
@@ -199,7 +215,7 @@ export function deriveMarketplaceUpdateSummary(
         : null
       if (nextVer) {
         mcpUpdates++
-        updateNames.push(server.title)
+        updates.push(updateItem(server.title, server.version, nextVer))
       }
     }
   }
@@ -219,7 +235,7 @@ export function deriveMarketplaceUpdateSummary(
       : null
     if (hasSkillUpdate || communityVer) {
       skillsUpdates++
-      updateNames.push(displayTitle(skill.name))
+      updates.push(updateItem(displayTitle(skill.name), skill.version, communityVer))
     }
   }
 
@@ -243,7 +259,7 @@ export function deriveMarketplaceUpdateSummary(
       attentionNames.push(title)
     } else if (plugin.availableUpdate) {
       pluginsAvailableUpdates++
-      updateNames.push(title)
+      updates.push(updateItem(title, plugin.contents.version, plugin.availableUpdate.version))
     }
   }
 
@@ -262,7 +278,7 @@ export function deriveMarketplaceUpdateSummary(
         deferredUpdateCount++
       } else {
         nativePluginsUpdates++
-        updateNames.push(title)
+        updates.push(updateItem(title, native.installedVersion, native.latestVersion))
       }
     }
   }
@@ -292,7 +308,7 @@ export function deriveMarketplaceUpdateSummary(
           attentionNames.push(name)
         } else {
           workflowsUpdates++
-          updateNames.push(name)
+          updates.push(updateItem(name, entry.origin.version, nextVer))
         }
       }
     }
@@ -306,7 +322,7 @@ export function deriveMarketplaceUpdateSummary(
     const nextVer = communityUpdateVersion(standings?.[listingId], theme.marketplace?.version)
     if (nextVer) {
       themesUpdates++
-      updateNames.push(theme.name)
+      updates.push(updateItem(theme.name, theme.marketplace?.version, nextVer))
     }
   }
 
@@ -351,7 +367,7 @@ export function deriveMarketplaceUpdateSummary(
     attentionCount,
     updateCount,
     deferredUpdateCount,
-    updateNames,
+    updates,
     attentionNames,
     byKind,
     mcpSignIn,
