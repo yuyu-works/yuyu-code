@@ -57,5 +57,6 @@ export function useStepTitleParts({
     roundNumber,
     workingLabel: t('stepTitle.working'),
     waitingInputLabel: t('stepTitle.waitingInput'),
+    stoppedLabel: t('timeline.stopped'),
   })
 }

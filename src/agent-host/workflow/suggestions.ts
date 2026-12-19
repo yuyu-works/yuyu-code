@@ -382,6 +382,7 @@ export interface SuggestionsDeps {
       from: { sessionId: string },
       given?: ResolvedWorkflow,
     ): Promise<TaskView>
+    cancel(taskId: string, sessionId: string): Promise<TaskView>
     pastRuns(workflowId: string): { runs: number; medianMs: number | null }
     /** The drafts tasks ran on, which are kept with their texts as long as those tasks. */
     draftIds?(): ReadonlySet<string>
@@ -955,25 +956,32 @@ export class WorkflowSuggestions {
     }
   }
 
-  /**
-   * Manually or programmatically revokes an unstarted suggestion card, locking its Start/Save
-   * action while keeping a read-only summary in the conversation history.
-   */
+  /** Only an explicit agent request from the originating session can revoke a started card. */
   async revoke(
     id: string,
     by: 'user' | 'agent',
     options?: { reason?: string | null; device?: Device; sessionId?: string },
-  ): Promise<WorkflowSuggestion> {
+  ): Promise<WorkflowSuggestion & { cancelledTask?: { id: string; archived: boolean } }> {
     const record = this.record(id)
     if (options?.sessionId !== undefined && record.sessionId !== options.sessionId) {
       throw notFound(t('workflow.cardNotFound'))
     }
     if (this.running.has(id)) throw new HostError('conflict', t('workflow.cardBusy'))
-    const kind = record.answer.kind
-    if (kind === 'superseded' || kind === 'revoked') {
+    const answer = record.answer
+    if (answer.kind === 'superseded' || answer.kind === 'revoked') {
       return this.view(id)
     }
-    if (kind !== 'waiting' && kind !== 'failed') {
+    let cancelledTask: { id: string; archived: boolean } | undefined
+    if (answer.kind === 'started' && by === 'agent' && options?.sessionId) {
+      this.running.add(id)
+      try {
+        const task = await this.deps.tasks.cancel(answer.taskId, options.sessionId)
+        if (task.status !== 'cancelled') throw new HostError('conflict', t('tasks.ended'))
+        cancelledTask = { id: task.id, archived: task.archivedAt !== null }
+      } finally {
+        this.running.delete(id)
+      }
+    } else if (answer.kind !== 'waiting' && answer.kind !== 'failed') {
       throw new HostError('conflict', t('workflow.cardAnswered'))
     }
     const cleanReason = options?.reason?.trim().slice(0, PICK_REASON_CHARS) || null
@@ -984,7 +992,8 @@ export class WorkflowSuggestions {
       at: this.now(),
     }
     this.answered(record, options?.device)
-    return this.publish(id)
+    const card = await this.publish(id)
+    return cancelledTask ? { ...card, cancelledTask } : card
   }
 
   /**

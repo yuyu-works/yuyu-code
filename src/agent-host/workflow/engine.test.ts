@@ -17,6 +17,7 @@ import type { AgentId } from '@shared/thread'
 import { createExec } from '../git/exec'
 import { agentInboxFile, AgentInboxStore } from '../inbox/store'
 import { createWorktreeGit } from '../worktrees/git'
+import { cancelTask } from './cancel'
 import { formatWorkflowCompletionReport } from './completion-report'
 import {
   ReportAbortError,
@@ -1389,6 +1390,43 @@ steps:
     const bad = structuredClone(stored)
     bad.rounds[0]!.deliverables = [{ kind: 'link', title: 'x', detail: null, url: 'file:///etc' }]
     expect(taskRecordOf(bad)).toBeNull()
+  })
+
+  it('archives a cancelled task only before its first completed step', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    h.engine.sessionGone(h.sessionOf(task.id, 'split'))
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]?.state).toBe('stuck')
+    const cancelled = await cancelTask(h.engine, task.id)
+    expect(cancelled).toMatchObject({ status: 'cancelled', needsYou: false })
+    expect(cancelled.archivedAt).not.toBeNull()
+    expect(h.engine.get(task.id).archivedAt).toBe(cancelled.archivedAt)
+
+    const next = await h.start('parallel')
+    const split = h.sessionOf(next.id, 'split')
+    await h.engine.report(split, done)
+    await h.engine.pick(split, [
+      { step: 'front', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'a' },
+      { step: 'back', agent: 'codex', model: 'gpt', effort: null, reason: 'b' },
+    ])
+    await h.settle()
+    expect(h.engine.get(next.id).steps[0]?.state).toBe('done')
+    expect(await cancelTask(h.engine, next.id)).toMatchObject({
+      status: 'cancelled',
+      archivedAt: null,
+    })
+  })
+
+  it('checks the task origin before cancelling a started suggestion', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel', {}, { sessionId: 'chat' })
+    await expect(cancelTask(h.engine, task.id, 'other')).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    expect(h.engine.get(task.id).status).toBe('running')
+    expect(h.cancelled).toEqual([])
+    expect((await cancelTask(h.engine, task.id, 'chat')).archivedAt).not.toBeNull()
   })
 
   it('tells only a task that started from a conversation when it is cancelled', async () => {

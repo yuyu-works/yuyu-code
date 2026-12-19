@@ -35,6 +35,23 @@ describe('workflow-step-title', () => {
     expect(res.hasDynamicTitle).toBe(false)
   })
 
+  it('labels stuck rounds and error steps as stopped until they have a title', () => {
+    const labels = {
+      density: 'tree' as const,
+      workingLabel: 'Working…',
+      waitingInputLabel: 'Waiting for input…',
+      stoppedLabel: 'Stopped',
+    }
+    const round = { stepId: 'build', n: 1, state: 'stuck' as const }
+    const step = { id: 'build', name: 'Build', state: 'error' as const }
+    expect(resolveStepTitleParts({ ...labels, density: 'flat', round }).suffix).toBe('Stopped')
+    expect(resolveStepTitleParts({ ...labels, step }).suffix).toBe('Stopped')
+    expect(
+      resolveStepTitleParts({ ...labels, step, round: { ...round, generatedTitle: 'Build API' } })
+        .suffix,
+    ).toBe('Build API')
+  })
+
   it('uses waitingInputLabel for input steps before dynamic title arrives', () => {
     const res = resolveStepTitleParts({
       density: 'tree',

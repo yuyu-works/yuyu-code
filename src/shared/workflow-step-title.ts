@@ -32,6 +32,7 @@ export interface ResolveStepTitleInput {
   roundNumber?: number | null
   workingLabel: string
   waitingInputLabel: string
+  stoppedLabel?: string
 }
 
 export interface ResolvedStepTitle extends FormattedStepTitle {
@@ -201,7 +202,9 @@ export function resolveStepTitleParts(input: ResolveStepTitleInput): ResolvedSte
   // from the prefix) or an empty suffix so completed steps never claim "Working...".
   const wfStep = view?.workflow?.steps.find((candidate) => candidate.id === stepId)
   const mode: StepMode = ref?.stepMode ?? step?.mode ?? (wfStep ? stepModeOf(wfStep) : 'auto')
-  const isTerminal = step?.state === 'done' || round?.state === 'done' || round?.state === 'stopped'
+  const isStopped =
+    round?.state === 'stuck' || round?.state === 'stopped' || (!round && step?.state === 'error')
+  const isTerminal = isStopped || step?.state === 'done' || round?.state === 'done'
   const isInactive = step?.state === 'not_reached' || (step?.state === 'waiting' && !round)
   const isWaitingInput =
     !isTerminal &&
@@ -213,9 +216,11 @@ export function resolveStepTitleParts(input: ResolveStepTitleInput): ResolvedSte
     displayStepName && !prefix.endsWith(displayStepName) ? displayStepName : ''
   const fallbackStatus = isWaitingInput
     ? waitingInputLabel
-    : isTerminal || isInactive
-      ? distinctStepName
-      : workingLabel
+    : isStopped
+      ? (input.stoppedLabel ?? distinctStepName)
+      : isTerminal || isInactive
+        ? distinctStepName
+        : workingLabel
 
   // 5. Dynamic title (prefer user-locked title, then structured generatedTitle, then non-legacy session title)
   const titleLocked = Boolean(ref?.titleLocked || round?.titleLocked)

@@ -48,7 +48,7 @@ steps:
         end: done
 `
 
-async function setupSuggestions() {
+async function setupSuggestions(archivedAt: number | null = 1200) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-suggestions-'))
   dirs.push(dir)
   const libFile = emptyWorkflowsFile()
@@ -66,6 +66,7 @@ async function setupSuggestions() {
   const changed: WorkflowSuggestion[] = []
   const startedCalls: TaskStart[] = []
 
+  const cancellations: { taskId: string; sessionId: string }[] = []
   const suggestions = new WorkflowSuggestions({
     file: {
       load: async () => structuredClone(savedFile),
@@ -93,6 +94,10 @@ async function setupSuggestions() {
       start: async (params) => {
         startedCalls.push(params)
         return { id: `t-${String(startedCalls.length).padStart(12, '0')}` } as TaskView
+      },
+      cancel: async (taskId, sessionId) => {
+        cancellations.push({ taskId, sessionId })
+        return { id: taskId, status: 'cancelled', archivedAt } as TaskView
       },
       pastRuns: () => ({ runs: 0, medianMs: null }),
     },
@@ -140,6 +145,7 @@ async function setupSuggestions() {
     tools,
     changed,
     startedCalls,
+    cancellations,
     getSavedFile: () => savedFile,
   }
 }
@@ -227,6 +233,53 @@ describe('workflow suggestion card invalidation and revocation (#4410)', () => {
     expect((await done3).answer.kind).toBe('started')
     expect(ctx.startedCalls[1]!.permissionMode).toBe('auto')
   })
+
+  it.each([1200, null])(
+    'revokes only an explicitly named started card in its own session (archivedAt %s)',
+    async (archivedAt) => {
+      const ctx = await setupSuggestions(archivedAt)
+      const draft = await ctx.suggestions.draft('s-1', FLOW_V1)
+      if (!('draftId' in draft)) throw new Error('Draft should parse')
+      const card = await ctx.suggestions.suggest('s-1', {
+        workflowId: draft.draftId,
+        task: 'Build',
+        title: null,
+        pace: 'balanced',
+        paceReason: null,
+      })
+      const started = await (await ctx.suggestions.start(card.id, {})).done
+      if (started.answer.kind !== 'started') throw new Error('Card should start')
+      const { taskId } = started.answer
+      const revoke = (sessionId: string, input: Record<string, string>) =>
+        ctx.tools.call(
+          { sessionId, project: '/repo', subagent: false },
+          REVOKE_WORKFLOW_SUGGESTION_TOOL,
+          input,
+        )
+      expect((await revoke('s-2', { suggestion_id: card.id })).isError).toBe(true)
+      expect((await revoke('s-1', {})).structuredContent).toMatchObject({ count: 0 })
+      expect(ctx.cancellations).toEqual([])
+
+      const reply = await revoke('s-1', { suggestion_id: card.id, reason: 'Continue here' })
+      expect(reply.isError).toBeFalsy()
+      expect(reply.content[0]).toMatchObject({
+        text: expect.stringContaining(archivedAt !== null ? 'is archived' : 'left unarchived'),
+      })
+      expect(reply.structuredContent).toMatchObject({
+        status: 'revoked',
+        cancelled: taskId,
+        archived: archivedAt !== null,
+      })
+      expect(ctx.cancellations).toEqual([{ taskId, sessionId: 's-1' }])
+      expect(ctx.getSavedFile().suggestions[card.id]?.answer).toMatchObject({
+        kind: 'revoked',
+        by: 'agent',
+        reason: 'Continue here',
+      })
+      await revoke('s-1', { suggestion_id: card.id })
+      expect(ctx.cancellations).toHaveLength(1)
+    },
+  )
 
   it('supports manual user revocation, MCP revoke_workflow_suggestion with session isolation, and file persistence round-trip', async () => {
     const ctx = await setupSuggestions()
@@ -379,6 +432,9 @@ describe('workflow suggestion card invalidation and revocation (#4410)', () => {
             throw new Error('13 Git repositories found, exceeding the default limit of 8')
           }
           return { id: `t-${String(startedCalls.length).padStart(12, '0')}` } as TaskView
+        },
+        cancel: async () => {
+          throw new Error('Unexpected cancellation')
         },
         pastRuns: () => ({ runs: 0, medianMs: null }),
       },

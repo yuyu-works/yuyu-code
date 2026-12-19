@@ -133,9 +133,9 @@ export const WORKFLOW_TOOLS: Tool[] = [
     name: REVOKE_WORKFLOW_SUGGESTION_TOOL,
     title: 'Revoke a workflow suggestion card',
     description:
-      'Invalidates an unstarted workflow suggestion card in this session so its Start button is ' +
-      'locked while keeping a read-only record in the thread. Pass suggestion_id to revoke a ' +
-      'specific card, or omit it to revoke all unstarted workflow suggestion cards in this session.',
+      'Revoke a workflow suggestion in this session. If the user wants to stop a workflow ' +
+      'that already started, pass its suggestion_id to cancel the task. This also archives it ' +
+      'if no step finished. Omit suggestion_id to revoke only unstarted cards.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -153,7 +153,7 @@ export const WORKFLOW_TOOLS: Tool[] = [
       },
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
   },
   {
     name: CREATE_WORKFLOW_TOOL,
@@ -766,6 +766,14 @@ export class WorkflowTools {
         reason,
         sessionId,
       })
+      if (card.cancelledTask) {
+        const { id, archived } = card.cancelledTask
+        return result(
+          `Revoked workflow suggestion ${card.id} and cancelled task ${id}. ` +
+            (archived ? 'The task is archived.' : 'The task was left unarchived for review.'),
+          { revoked: [card.id], count: 1, status: card.answer.kind, cancelled: id, archived },
+        )
+      }
       return result(
         `Invalidated workflow suggestion card ${card.id} ("${card.workflow.name}"). Its Start button is now locked.`,
         { revoked: [card.id], count: 1, status: card.answer.kind },
