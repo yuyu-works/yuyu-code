@@ -804,7 +804,12 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
           })()}
         />
       )}
-      <CancelTaskDialog task={view} open={cancelling} onOpenChange={setCancelling} />
+      <CancelTaskDialog
+        task={view}
+        archive="if-no-output"
+        open={cancelling}
+        onOpenChange={setCancelling}
+      />
     </Card>
   )
 }
