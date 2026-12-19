@@ -5,9 +5,10 @@
 
 import { randomBytes, randomUUID } from 'node:crypto'
 import { realpathSync, type Stats } from 'node:fs'
-import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import {
   ALREADY_ANSWERED,
   type AgentOptions,
@@ -2470,6 +2471,14 @@ export class BotManager {
       }
     }
     const fresh = await this.storage.readRole(botId)
+    // Losing the entire Bot folder is different from deliberately removing just ROLE.md.
+    // Keep the live role until sync can put the missing Bot back.
+    if (
+      cached &&
+      !fresh.exists &&
+      !(await this.botFileStat(path.join(this.storage.botDir(botId), 'bot.json')))
+    )
+      return cached
     if (this.bots.has(botId)) {
       this.applyExternalRoleSnapshot(botId, fresh)
     }
@@ -4864,6 +4873,62 @@ export class BotManager {
     await this.removeBotRecord(botId, { kind: 'delete', keepSessions })
   }
 
+  private async botFileStat(file: string): Promise<Stats | null> {
+    try {
+      return await lstat(file)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
+  }
+
+  /** Reconcile the restored folder without restarting channels, chats or running work. */
+  async restoreSyncedBots(): Promise<void> {
+    await this.load()
+    const restored = await this.storage.loadAllBots()
+    const disk = new Map(restored.map(({ bot }) => [bot.id, bot]))
+    for (const { bot, roleSnapshot } of restored) {
+      if (this.bots.has(bot.id)) continue
+      this.bots.set(bot.id, bot)
+      this.roles.set(bot.id, roleSnapshot)
+      await this.emitBotChanged(bot)
+    }
+    for (const id of this.bots.keys()) {
+      await this.writeBot(id, async () => {
+        const dir = this.storage.botDir(id)
+        const folder = await this.botFileStat(dir)
+        if (folder && !folder.isDirectory()) return
+        const config = await this.botFileStat(path.join(dir, 'bot.json'))
+        const previous = disk.get(id)
+        const current = this.bots.get(id)
+        if (!current || current.relocatedTo) return
+        if (config) {
+          // Never overwrite unreadable files or links. An older config for a live Bot
+          // must not bring back superseded grants or session IDs at the next start.
+          if (
+            !config.isFile() ||
+            !previous ||
+            previous.updatedAt > current.updatedAt ||
+            isDeepStrictEqual(previous, current)
+          )
+            return
+        } else {
+          // A previous attempt may have saved ROLE.md before bot.json failed. Preserve
+          // any role on disk, including edits made between the two attempts.
+          const role = this.roles.get(id)
+          if (role && !(await this.botFileStat(this.storage.roleFilePath(id)))) {
+            const saved = await this.storage.saveRole(id, role.markdown, {
+              expectedHash: hashRoleMarkdown(''),
+            })
+            this.roles.set(id, saved)
+          }
+        }
+        const latest = this.bots.get(id)
+        if (latest && !latest.relocatedTo) await this.storage.saveBotConfig(latest)
+      })
+    }
+  }
+
   /** Whether `botId` is an active (non-relocated) Bot owned by this host for config sync. */
   async hasSyncableBot(botId: string): Promise<boolean> {
     await this.load()
@@ -5161,11 +5226,20 @@ export class BotManager {
     }
     const syncedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
     await this.writeBot(created.id, async () => {
+      // An in-flight replay can arrive after a partial restore. Only complete
+      // the missing config when the surviving role is exactly the one sent.
+      const disk = await this.storage.readRole(created.id)
+      if (disk.exists && disk.hash !== hashRoleMarkdown(roleMarkdown)) return
       await this.storage.saveBotConfig(created)
-      syncedRole.snapshot = await this.storage.saveRole(created.id, roleMarkdown)
+      syncedRole.snapshot = disk.exists
+        ? disk
+        : await this.storage.saveRole(created.id, roleMarkdown, { expectedHash: disk.hash })
     })
+    if (!syncedRole.snapshot) {
+      return { status: 'skipped', warning: 'Preserved locally modified ROLE.md during Bot sync.' }
+    }
     this.bots.set(created.id, created)
-    if (syncedRole.snapshot) this.roles.set(created.id, syncedRole.snapshot)
+    this.roles.set(created.id, syncedRole.snapshot)
     await this.emitBotChanged(created)
     return { status: 'created' }
   }

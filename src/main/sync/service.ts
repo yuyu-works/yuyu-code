@@ -1774,6 +1774,9 @@ export class ConfigSyncService {
         backend,
         adapter: this.deps.adapter,
         peerNotifier: this.createPeerNotifier(acct),
+        onFolderRestore: async () => {
+          await this.emitChanged(acct)
+        },
         enabledDomains: enabledDomainsFromConfig(acct.config),
         optionalDomains: acct.config.optionalDomains,
         requireExecutableGate: acct.config.requireExecutableGate,

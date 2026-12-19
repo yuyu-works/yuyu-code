@@ -7,6 +7,7 @@
 
 import { lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { botSyncMode, isBlankBotClone } from '@shared/bots'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
@@ -56,7 +57,9 @@ import { hasPlaces, placeNameOf, SyncRanges } from './read-ranges'
 import { SyncBackendError, syncErrorKind } from './cloud-backend'
 import {
   lossesOf,
+  noteRestoredFolder,
   noteReturned,
+  type FolderIssue,
   rememberFiles,
   writeForSync,
   type SyncedFilesLoss,
@@ -426,6 +429,13 @@ function buildPortableSettingsPatch(
     if (!portableSet.has(key) || key === 'memory.providers') continue
     const dot = key.indexOf('.')
     if (dot < 0) {
+      // Sync sends a complete map, but settings patches merge modes by agent. A missing
+      // mode revokes it. applyPortableSettings already retained the local accounts.
+      if (key === 'startModes' && isRecord(current.startModes) && isRecord(next.startModes)) {
+        for (const id of Object.keys(current.startModes)) {
+          if (!Object.hasOwn(next.startModes, id)) next.startModes[id] = null
+        }
+      }
       patch[key] = next[key]
       continue
     }
@@ -490,6 +500,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
   private readonly workflowsDir: string
   private readonly workflowsStateFile: string
   private botSyncContext: DesktopBotSyncContext | null = null
+  private readonly unstampedFolders = new Set<string>()
+  private themeDigests = new Map<
+    string,
+    { item: LocalThemeInput | LocalThemeTweakInput; checksum: string }
+  >()
 
   constructor(private readonly deps: DesktopLocalSyncAdapterDeps) {
     this.commandsDir = join(deps.userDataPath, USER_COMMANDS_DIR)
@@ -525,13 +540,72 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
   }
 
+  /** Exports have fresh objects on every read, including base64 for each package asset.
+   * Compare their contents and retain only the most recent set of packages. */
+  private themeChecksums(themes: LocalThemeInput[], tweaks: LocalThemeTweakInput[]) {
+    const previous = this.themeDigests
+    this.themeDigests = new Map()
+    const digest = (item: LocalThemeInput | LocalThemeTweakInput): string => {
+      const id = 'themeId' in item ? `tweak:${item.themeId}` : item.id
+      const cached = previous.get(id)
+      const entry =
+        cached && isDeepStrictEqual(cached.item, item)
+          ? cached
+          : { item, checksum: computeSyncChecksum(item) }
+      this.themeDigests.set(id, entry)
+      return entry.checksum
+    }
+    return {
+      themes: computeSyncChecksum(themes.map(digest)),
+      'theme-tweaks': computeSyncChecksum(tweaks.map(digest)),
+    }
+  }
+
+  private async reloadFolder(name: string): Promise<boolean> {
+    if (name === 'bots') {
+      const result = await this.deps.agentHost?.applyChanges({ restoreBotPersonas: true })
+      return result?.botPersonasRestored === true
+    }
+    if (!this.deps.themes || (name !== 'themes' && name !== 'theme-tweaks')) return false
+    await this.deps.themes.reloadSyncedFolder(name)
+    return true
+  }
+
+  /** Keep the affected folders paused for this round. Only the next pull can forget old metadata
+   * before comparing the newly read contents, including after a failed pull. */
+  async resumeRestoredFolders(issues: readonly FolderIssue[]): Promise<boolean> {
+    let resumed = false
+    for (const issue of issues) {
+      if (issue.reason !== 'folder_restored') continue
+      try {
+        if (!(await this.reloadFolder(issue.name))) continue
+        if (await noteRestoredFolder(this.deps.userDataPath, issue.name, issue.stamp))
+          resumed = true
+      } catch (error) {
+        // Keep the old marker as evidence and retry just this folder next round.
+        this.deps.log?.warn(`Could not reload ${issue.name}: ${syncErrorKind(error)}`)
+      }
+    }
+    return resumed
+  }
+
   providerKeyForMasking(id: string): string | undefined {
     return this.deps.marketKeys?.contentsForHost().providerKeys?.[id]
   }
 
-  async readLocalInput(): Promise<LocalSyncInput> {
+  async readLocalInput(canReloadFolder?: (name: string) => boolean): Promise<LocalSyncInput> {
     if (this.deps.settings.readOnly) {
       throw new Error('settings.json is from a newer version, so this computer does not sync')
+    }
+    // A backup can replace the folder without changing its stamp while a write is
+    // pending. Do not certify cached contents as the contents of that backup.
+    for (const name of this.unstampedFolders) {
+      if (!canReloadFolder?.(name)) continue
+      try {
+        if (await this.reloadFolder(name)) this.unstampedFolders.delete(name)
+      } catch (error) {
+        this.deps.log?.warn(`Could not reload ${name}: ${syncErrorKind(error)}`)
+      }
     }
     const file = this.deps.settings.get()
     const themes: LocalThemeInput[] = this.deps.themes ? await this.deps.themes.syncInputs() : []
@@ -695,20 +769,22 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     const botOwner = await this.resolveHostIdentity()
     await this.settle()
-    const stale = await rememberFiles(this.deps.userDataPath, this.deps.settings.syncChoices(), {
-      ...(this.deps.themes
-        ? {
-            themes: computeSyncChecksum(themes),
-            'theme-tweaks': computeSyncChecksum(themeTweaks),
-          }
-        : {}),
-      ...(hostSnapshot && !unavailableScopes.includes('optional.botPersonas')
-        ? { bots: computeSyncChecksum(hostSnapshot.botPersonas) }
-        : {}),
-    }).catch((error: unknown) => {
+    const folderIssues = await rememberFiles(
+      this.deps.userDataPath,
+      this.deps.settings.syncChoices(),
+      {
+        ...(this.deps.themes ? this.themeChecksums(themes, themeTweaks) : {}),
+        ...(hostSnapshot && !unavailableScopes.includes('optional.botPersonas')
+          ? { bots: computeSyncChecksum(hostSnapshot.botPersonas) }
+          : {}),
+      },
+      this.unstampedFolders,
+    ).catch((error: unknown) => {
       throw new SyncBackendError('write_failed', `sync/files.json: ${errorMessage(error)}`)
     })
-    for (const name of stale) {
+    for (const { name, reason } of folderIssues) {
+      if (reason === 'write_failed' && (name === 'bots' ? hostSnapshot : this.deps.themes))
+        this.unstampedFolders.add(name)
       const scope = folderScope(name)
       if (scope) unavailableScopes.push(scope)
     }
@@ -756,6 +832,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       hostsNetwork,
       ...(hostSnapshot?.projectMetas ? { tasksBoard: hostSnapshot.projectMetas } : {}),
       ...(unavailableScopes.length > 0 ? { unavailableScopes } : {}),
+      ...(folderIssues.length ? { folderIssues } : {}),
       ...(hostUnwritten ? { unwrittenScopes: ALL_HOST_SYNC_SCOPES } : {}),
       ...(missingScopes.length > 0 ? { missingScopes } : {}),
       ...(unavailableItems.length > 0 ? { unavailableItems } : {}),
@@ -777,7 +854,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     return field === undefined ? next : isRecord(next) ? next[field] : undefined
   }
 
-  recoverSyncedSettings(): boolean {
+  recoverSyncedSettings(): Promise<boolean> {
     return this.deps.settings.recoverSyncedSettings()
   }
 
