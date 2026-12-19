@@ -1502,7 +1502,7 @@ describe('the addresses and the key of one provider', () => {
       await of.sync.sync()
       await b.sync.sync()
       const isBack = from === AT.old
-      expect(b.providers().get(ID)?.headers).toEqual(isBack ? headers : { 'X-Team': 'blue' })
+      expect(b.providers().getForHost(ID)?.headers).toEqual(isBack ? headers : { 'X-Team': 'blue' })
     }
   })
 

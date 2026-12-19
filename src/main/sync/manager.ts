@@ -42,6 +42,7 @@ import {
 } from '@shared/yuyu/provider-choices'
 import { readJsonFile } from '../json-file'
 import {
+  folderScope,
   isUntouchedItem,
   optionalDomainKeyOf,
   scopeOfItem,
@@ -144,6 +145,8 @@ const BOT_OWNERSHIP_DEFERRALS: ReadonlySet<string> = new Set([
 
 /** Folders the user can repair, by the domain the settings page names them with. */
 const FOLDER_SCOPES: Partial<Record<SyncUnavailableScope, ConfigSyncDomain>> = {
+  themes: 'themes',
+  'theme-tweaks': 'themes',
   'commandsRoles.commands': 'commands-roles',
   'commandsRoles.roles': 'commands-roles',
   workflows: 'workflows',
@@ -202,6 +205,7 @@ export interface LocalSyncAdapter {
   applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
   /** Every time a file this adapter reads was lost, replaced by an older copy or moved aside. */
   losses?(): Promise<SyncedFilesLoss[]>
+  recoverSyncedSettings?(): boolean
   /**
    * A value from the cloud as it would read back here once taken over, or undefined when this
    * version does not accept it. `key` is a setting, or `section.field` for one field of a section.
@@ -2106,9 +2110,8 @@ export class ConfigSyncManager {
 
   /**
    * A file that is gone, older than before or moved aside as corrupt leaves its content looking
-   * deleted. The metadata of all items is dropped, so this computer joins as a new one and takes
-   * that content back from the cloud. Settings stay as they are: one changed here since the last
-   * sync is still the newest, and one whose file is gone is known to be unset.
+   * deleted. Forget the affected items so they can come back from the cloud. Keep the baseline
+   * of settings we can recover, so concurrent edits can still be compared.
    */
   private async forgetLostContent(state: PersistedSyncState): Promise<boolean> {
     const losses = await this.options.adapter.losses?.()
@@ -2124,17 +2127,37 @@ export class ConfigSyncManager {
     const gone = new Set(fresh.flatMap(({ files }) => files?.gone ?? []))
     const replaced = new Set(fresh.flatMap(({ files }) => files?.replaced ?? []))
 
+    // A folder loss does not change other items' baselines or pending deletions.
+    const scopes = [...gone, ...replaced].map(folderScope)
+    if (!isUnknown && scopes.length > 0 && !scopes.includes(undefined)) {
+      for (const [key, { record }] of Object.entries(state.items)) {
+        if (record.domain === 'settings') continue
+        const scope = scopeOfItem(record.domain, record.itemId)
+        if (scope && scopes.includes(scope)) delete state.items[key]
+      }
+      state.cursor = 0
+      return true
+    }
+
+    // A saved local choice still has its common ancestor. Keep that baseline so simultaneous
+    // edits meet as a conflict, just as they would without the loss.
+    const recovered =
+      !isUnknown &&
+      (gone.has('settings.json') || replaced.has('settings.json')) &&
+      this.options.adapter.recoverSyncedSettings?.()
     const { settingsGroups } = state
     for (const groupId of Object.keys(settingsGroups)) {
       // In an older copy nothing tells an old value from a new choice, so the cloud's counts.
       const file = groupId === 'memory' ? MEMORY_SETTINGS : 'settings.json'
-      if (isUnknown || replaced.has(file)) delete settingsGroups[groupId]
+      if (isUnknown || (replaced.has(file) && !(recovered && file === 'settings.json')))
+        delete settingsGroups[groupId]
     }
-    if (gone.has('settings.json')) state.retaken = [...FIRST_START_SETTINGS]
+    if (!recovered && gone.has('settings.json')) state.retaken = [...FIRST_START_SETTINGS]
     state.cursor = 0
     // Only the settings are in that file.
     if (!isUnknown && [...gone, ...replaced].every((file) => file === MEMORY_SETTINGS)) return true
     const isKept = (itemId: string): boolean => {
+      if (recovered) return SINGLETON_ITEM_IDS.has(itemId)
       if (isUnknown || replaced.has('settings.json')) return false
       return gone.has('settings.json') ? itemId === PREFS_ITEM : SINGLETON_ITEM_IDS.has(itemId)
     }

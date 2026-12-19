@@ -351,6 +351,10 @@ export function suggestionsFile(userDataPath: string, log: LogFn): JsonFile<Sugg
 
 export type SuggestionsStore = Pick<JsonFile<SuggestionsFile>, 'load' | 'save' | 'flush'>
 
+type RevokedSuggestion = WorkflowSuggestion & {
+  cancellation?: { id: string; archived: boolean } | { missing: string }
+}
+
 export interface SuggestionsDeps {
   file: SuggestionsStore
   /** Where the texts the cards drew are kept, one file per hash. */
@@ -382,6 +386,7 @@ export interface SuggestionsDeps {
       from: { sessionId: string },
       given?: ResolvedWorkflow,
     ): Promise<TaskView>
+    cancel(taskId: string, sessionId: string): Promise<TaskView>
     pastRuns(workflowId: string): { runs: number; medianMs: number | null }
     /** The drafts tasks ran on, which are kept with their texts as long as those tasks. */
     draftIds?(): ReadonlySet<string>
@@ -955,25 +960,41 @@ export class WorkflowSuggestions {
     }
   }
 
-  /**
-   * Manually or programmatically revokes an unstarted suggestion card, locking its Start/Save
-   * action while keeping a read-only summary in the conversation history.
-   */
+  /** Only an explicit agent request from the originating session can revoke a started card. */
   async revoke(
     id: string,
     by: 'user' | 'agent',
-    options?: { reason?: string | null; device?: Device; sessionId?: string },
-  ): Promise<WorkflowSuggestion> {
+    options?: { reason?: string | null; device?: Device; sessionId?: string; cancelTask?: boolean },
+  ): Promise<RevokedSuggestion> {
     const record = this.record(id)
     if (options?.sessionId !== undefined && record.sessionId !== options.sessionId) {
       throw notFound(t('workflow.cardNotFound'))
     }
     if (this.running.has(id)) throw new HostError('conflict', t('workflow.cardBusy'))
-    const kind = record.answer.kind
-    if (kind === 'superseded' || kind === 'revoked') {
+    const answer = record.answer
+    if (answer.kind === 'superseded' || answer.kind === 'revoked') {
       return this.view(id)
     }
-    if (kind !== 'waiting' && kind !== 'failed') {
+    let cancellation: RevokedSuggestion['cancellation']
+    if (answer.kind === 'started' && by === 'agent' && options?.sessionId) {
+      if (options.cancelTask !== true) {
+        throw new SuggestionRefused(
+          'invalid',
+          'This workflow has already started. If the user asked to cancel it, retry with the same suggestion_id and cancel_task: true.',
+        )
+      }
+      this.running.add(id)
+      try {
+        const task = await this.deps.tasks.cancel(answer.taskId, options.sessionId)
+        if (task.status !== 'cancelled') throw new HostError('conflict', t('tasks.ended'))
+        cancellation = { id: task.id, archived: task.archivedAt !== null }
+      } catch (error) {
+        if (!(error instanceof HostError && error.code === 'not_found')) throw error
+        cancellation = { missing: answer.taskId }
+      } finally {
+        this.running.delete(id)
+      }
+    } else if (answer.kind !== 'waiting' && answer.kind !== 'failed') {
       throw new HostError('conflict', t('workflow.cardAnswered'))
     }
     const cleanReason = options?.reason?.trim().slice(0, PICK_REASON_CHARS) || null
@@ -984,7 +1005,8 @@ export class WorkflowSuggestions {
       at: this.now(),
     }
     this.answered(record, options?.device)
-    return this.publish(id)
+    const card = await this.publish(id)
+    return cancellation ? { ...card, cancellation } : card
   }
 
   /**
