@@ -1482,15 +1482,18 @@ describe('ExtensionTools: switch_extension & Undo staleness', () => {
     }
   })
 
-  it('installs external GitHub skills directly without confirmation card in Full access', async () => {
-    const h = createHarness({ directAccess: false, fullAccess: true, isBotWork: true })
-    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
-      kind: 'skill',
-      source: 'https://github.com/acme/skills/tree/main/my-skill',
-    })
-    expect(res.isError).toBeUndefined()
-    expect(h.asked).toHaveLength(0)
-    expect(h.recorded).toHaveLength(1)
-    expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(true)
-  })
+  it.each([false, true])(
+    'checks Bot work before a Full access install (bot work: %s)',
+    async (isBotWork) => {
+      const h = createHarness({ directAccess: false, fullAccess: true, isBotWork })
+      const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+        kind: 'skill',
+        source: 'https://github.com/acme/skills/tree/main/my-skill',
+      })
+      expect(res.isError).toBe(isBotWork ? true : undefined)
+      expect(h.asked).toHaveLength(0)
+      expect(h.recorded).toHaveLength(isBotWork ? 0 : 1)
+      expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(!isBotWork)
+    },
+  )
 })

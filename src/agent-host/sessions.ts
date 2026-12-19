@@ -38861,9 +38861,8 @@ export class SessionManager {
       !request.questions &&
       !request.nonBlocking &&
       !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
-    // Full access auto-approves every plain tool permission request across all harnesses without
-    // blocking on risk/destructive heuristics (questions, plans, and MCP elicitations still wait).
-    if (isPlainToolGate && this.surfaceAccessOf(live.id).fullAccess) {
+    // A delegated session must reach its own scope and permission checks below.
+    if (isPlainToolGate && this.isSessionFullAccess(live.id)) {
       const allowOption =
         request.options.find((option) => option.kind === 'allow_once') ??
         request.options.find((option) => option.kind === 'allow_always')
@@ -41703,27 +41702,27 @@ export class SessionManager {
     return planning || (rawMode !== undefined && isReadOnlyModeValue(rawMode))
   }
 
-  /**
-   * Whether the session's agent may apply non-sensitive Kettu configuration directly (leaving an
-   * inline Undo record instead of a confirmation card): a top-level user session or an
-   * owner-direct `bot_main` chat whose current mode is not read-only or plan, and not running an
-   * external channel or inter-session turn. Derived sessions, `bot_work`, external channels,
-   * workflow steps, routines, and read-only/plan sessions always ask in a card.
-   */
-  directConfigAccess(sessionId: string): boolean {
-    if (this.deps.settings().strictPermissions === true) return false
+  /** A top-level user session or a personal Bot chat, outside channel and inter-session turns. */
+  private isOwnerDirectSession(sessionId: string): boolean {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
-    if (!record) return false
-    const allowed =
+    if (!record || live?.channelTurn || live?.turn?.interSession) return false
+    return (
       (record.origin === 'user' &&
         !record.parentId &&
         !record.startedBy &&
         !record.remoteStartedBy) ||
       this.isOwnerDirectBotMain(sessionId)
-    if (!allowed) return false
-    if (live?.channelTurn || live?.turn?.interSession) return false
-    return !this.isReadOnlyOrPlanMode(sessionId)
+    )
+  }
+
+  /** Whether relaxed permissions allow direct non-sensitive changes with inline Undo. */
+  directConfigAccess(sessionId: string): boolean {
+    return (
+      this.deps.settings().strictPermissions !== true &&
+      this.isOwnerDirectSession(sessionId) &&
+      !this.isReadOnlyOrPlanMode(sessionId)
+    )
   }
 
   /**
@@ -41829,10 +41828,9 @@ export class SessionManager {
     return { fullAccess: policy?.level === 'full-access', planning: false }
   }
 
-  /** Whether `sessionId` is currently running in Full access mode (never throws for unknown ids). */
+  /** Whether Full access may skip a confirmation card, independently of Strict permissions. */
   isSessionFullAccess(sessionId: string): boolean {
-    if (!this.live.has(sessionId) && !this.records.has(sessionId)) return false
-    return this.surfaceAccessOf(sessionId).fullAccess
+    return this.isOwnerDirectSession(sessionId) && this.surfaceAccessOf(sessionId).fullAccess
   }
 
   /** A session's options, from memory or its stored thread (falling back to `record.config`). */

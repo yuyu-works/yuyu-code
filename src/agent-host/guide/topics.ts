@@ -415,7 +415,7 @@ Kettu's browser tools (\`browser_*\`) drive whichever browser engine the session
 ## Targets and profiles
 
 - Call \`browser_targets\` (read-only) to inspect this session's effective browser engine, currently bound target, whether it is an isolated Bot work session restricted to the built-in browser, and all connected external browser profiles (with their stable IDs, profile names, browser types, connection modes, extension versions, online status, default external flag, and active tab counts).
-- Call \`browser_select_target\` to switch this session's bound browser target by target ID, connected profile name or display name (for example \`"test2"\` or \`"Google Chrome · test2"\`), \`"builtin"\` (Kettu built-in browser), \`"default"\` (global default external target), or \`"autoconnect"\` (Chrome direct). The first switch to another external browser profile in a session asks the user to confirm in an approval card unless the session is in Full access; isolated Bot work sessions are always refused from switching to external targets.
+- Call \`browser_select_target\` to switch this session's bound browser target by target ID, connected profile name or display name (for example \`"test2"\` or \`"Google Chrome · test2"\`), \`"builtin"\` (Kettu built-in browser), \`"default"\` (global default external target), or \`"autoconnect"\` (Chrome direct). The first switch to another external browser profile in a session asks for confirmation unless direct access is allowed. Isolated Bot work sessions are always refused from switching to external targets.
 
 If the user asks whether you can control their Chrome or Edge browser, yes: use these \`browser_*\` tools directly (do not use Computer use for desktop browsers). Call \`browser_targets\` when you need to check which browser engine or connected profiles are available, \`browser_select_target\` to bind a specific profile, and \`browser_tabs\` or \`browser_navigate\` to work in it—if not connected yet, the tool error tells you what the user needs to enable or switch.
 
@@ -428,7 +428,7 @@ A page you use already lays out at desktop width (at least 1280 px wide) and aut
 ## Reading and acting
 
 - \`browser_snapshot\` gives the page as an outline with a ref on each element you can act on. Act by ref with \`browser_click\`, \`browser_type\`, \`browser_select_option\`, \`browser_press_key\` and \`browser_scroll\`; they return the page with a fresh snapshot.
-- \`browser_upload_file\` attaches one or more local files on this computer to an \`<input type="file">\` element (located by snapshot \`ref\` or CSS \`selector\`, including hidden inputs) in Kettu's built-in browser or Chrome direct (\`autoconnect\`). In Full access mode uploads proceed directly; otherwise each upload asks the user to confirm in an approval card showing the target site and local file list. Desktop extension mode and cross-host browser sessions do not support direct file upload—call \`browser_ask_user\` there or switch targets with \`browser_select_target\`.
+- \`browser_upload_file\` attaches one or more local files on this computer to an \`<input type="file">\` element (located by snapshot \`ref\` or CSS \`selector\`, including hidden inputs) in Kettu's built-in browser or Chrome direct (\`autoconnect\`). Uploads proceed directly only in Full access in the user’s own top-level session or direct Bot chat. Otherwise each upload asks the user to confirm in an approval card showing the target site and local file list. Desktop extension mode and cross-host browser sessions do not support direct file upload—call \`browser_ask_user\` there or switch targets with \`browser_select_target\`.
 - \`browser_take_screenshot\` shows how the page looks: use it to check layout, colors and images, not to find elements.
 - \`browser_wait_for\` waits for text to show or to go.
 - \`browser_console_messages\` and \`browser_network_requests\` show errors and failed requests; \`since_navigation\` keeps those of the current page.
@@ -592,14 +592,14 @@ Call \`install_extension\` or \`switch_extension\` ONLY when the user explicitly
 
 - Give \`kind\` (\`plugin\` | \`skill\` | \`theme\`) and either \`id\` (a Marketplace listing id or built-in skill catalog id) or \`source\` (a GitHub URL or host folder path, for \`plugin\` or \`skill\` only). Themes also accept \`activate\` (default \`true\`); skills accept \`agents\`.
 - **Direct with Undo** (when **Strict permissions** is off in an interactive user or owner-direct Bot main session outside read-only/plan mode): Marketplace themes, trusted skills (built-in skill repositories or Kettu Marketplace reviewed listings), Tier 1 content-only Marketplace plugins, and official Tier 2 sandbox plugins whose script permissions are all \`normal\` risk.
-- **Full access** applies installs directly.
-- **Asks in a card outside Full access**: any plugin containing an MCP server, any Tier 2 script plugin with \`caution\`/\`high\` permissions or any community script plugin, any Tier 3 native binary plugin, any external GitHub URL or local folder source, and every install when **Strict permissions** is on or in read-only/plan/delegated/background/external sessions.
+- **Full access** skips confirmation only in top-level sessions the user started and direct Bot chats. Bot work sessions cannot install or change extensions.
+- **Otherwise requires a card**: any plugin containing an MCP server, any Tier 2 script plugin with \`caution\`/\`high\` permissions or any community script plugin, any Tier 3 native binary plugin, any external GitHub URL or local folder source, and every install when **Strict permissions** is on or in read-only/plan/delegated/background/external sessions.
 - Plugins are pre-inspected with zero side effects before confirmation; if declined or expired, the staged package is discarded. Never ask the user to paste secrets into chat: when a plugin has missing required settings, tell the user which keys are missing and point them to the plugin's page in Marketplace${toolOn(flags, 'settings', 'open_settings') ? ' (or `open_settings`)' : ''}.
 
 ## Switching and toggling (\`switch_extension\`, atomic batch 1–20)
 
 - Pass \`changes\`: for \`plugin\` or \`skill\`, set \`enabled\` and/or \`agents\` (\`"all"\` or agent ids${toolOn(flags, 'sessions', 'list_agents') ? ' from `list_agents`' : ''}); for \`theme\`, pass \`use: true\`. Already-matching changes are skipped.
-- Applies directly with inline Undo in Full access or in eligible interactive sessions when **Strict permissions** is off. Other sessions ask in a card.
+- In the user’s own top-level sessions and direct Bot chats, Full access or relaxed permissions allow direct changes with inline Undo outside read-only and plan modes. Other sessions ask in a card.
 - Enabling a plugin with \`hasHeldUpdate: true\` only enables the currently approved version and never applies the pending permission update.
 - Uninstalling extensions is not available to agents: disable an extension with \`switch_extension\` or direct the user to Marketplace to uninstall it.`)
   }
@@ -642,8 +642,8 @@ The settings tools find the rows of Kettu's Settings page, take the user to one,
 ## Changing rows
 
 1. Say what you will change, from what to what, before you change it.
-2. \`change_settings\` with the rows and their new values as find_settings lists them: true or false for a switch, a choice's value, a whole number or a text. One call changes all of its rows or none, in one card.
-3. Full access and eligible interactive sessions apply ordinary settings directly with Undo. Otherwise, the user has up to 10 minutes to answer a card. High-risk changes require confirmation for the entire batch, even in Full access. Bot work sessions cannot show a settings card and must refer changes that require one to the main chat. High-risk changes include remote access, direct connections, plain HTTP direct web, account device discovery, official/custom relay toggles, computer use, agents typing passwords, external desktop browser engine and tab isolation, an agent's default start mode, Pi permission modes, and the update download source.
+2. \`change_settings\` with the rows and their new values as find_settings lists them: true or false for a switch, a choice's value, a whole number or a text. One call changes all of its rows or none.
+3. Only the user’s own top-level sessions and direct Bot chats can apply ordinary settings directly with Undo, in Full access or when direct changes are allowed. Otherwise, the user has up to 10 minutes to answer a card. High-risk changes require confirmation for the entire batch, even in Full access. Bot work sessions must refer all settings changes to the main chat. High-risk changes include remote access, direct connections, plain HTTP direct web, account device discovery, official/custom relay toggles, computer use, agents typing passwords, external desktop browser engine and tab isolation, an agent's default start mode, Pi permission modes, and the update download source.
 4. The call returns within a minute. When it says the user has not answered yet, call it again with the same changes: it shows no second card and returns what became of this one.
 5. When the user chooses Don't change or does not answer, nothing changed: do not change those rows again unless they ask.
 
@@ -684,7 +684,7 @@ Each takes the Routine's id from list_routines as \`routine\`.
 
 ## The card
 
-Deleting a Routine always requires confirmation, even in Full access. Creating, changing or running a Routine applies directly in Full access and in eligible interactive sessions with Strict permissions off. Otherwise the user answers a card. The call returns within a minute: when it says the user has not answered yet, call it again with the same arguments, which shows no second card and creates no second Routine, and returns what became of this one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do. The card has only approve and decline; to change what you proposed, the user edits the Routine on its page afterwards, or tells you and you call again.
+Deleting a Routine always requires confirmation, even in Full access. Only the user’s own top-level sessions and direct Bot chats can create, change or run a Routine without a card, in Full access or when direct changes are allowed. Otherwise the user answers a card. The call returns within a minute: when it says the user has not answered yet, call it again with the same arguments, which shows no second card and creates no second Routine, and returns what became of this one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do. The card has only approve and decline; to change what you proposed, the user edits the Routine on its page afterwards, or tells you and you call again.
 
 ## What a Routine is not
 
@@ -719,7 +719,7 @@ These never ask:
 
 ## Confirmation
 
-Full access applies both additions and switches directly. In other modes, adding a server (\`add_mcp_server\`) requires confirmation. Switching existing servers or tools (\`switch_mcp_servers\`) applies directly with inline Undo in interactive user sessions outside read-only or plan mode, and asks in a card otherwise. When a card waits, nothing happens until the user approves: the call returns within a minute, and calling it again with the same arguments keeps waiting on the same card without showing a second one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do.
+Full access applies both additions and switches directly only in the user’s own top-level sessions and direct Bot chats. Otherwise, adding a server (\`add_mcp_server\`) requires confirmation. Switching existing servers or tools (\`switch_mcp_servers\`) also applies directly when direct changes are allowed. All other switches require a card. When a card waits, nothing happens until the user approves: the call returns within a minute, and calling it again with the same arguments keeps waiting on the same card without showing a second one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do.
 
 ## What these tools do not do
 
@@ -901,7 +901,7 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'unregistered local folder). To propose registering a newly created or cloned local folder ' +
       'as a sidebar project, call `register_project`. To propose removing one or more registered ' +
       'local projects from the sidebar (`path` or `paths`, without deleting local disk files or ' +
-      'existing session history), call `unregister_project`, which applies directly in Full access ' +
+      'existing session history), call `unregister_project`, which applies directly in owner-direct Full access ' +
       'mode and otherwise waits for an interactive confirmation card ' +
       'where the user can check or uncheck individual projects.\n' +
       '- A Bot work session with write access in a registered project automatically isolates in a ' +
@@ -946,12 +946,12 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '- Self-management (`get_bot`, `create_bot`, `update_bot`, `delete_bot`) & Kettu settings: ' +
       'call `get_bot` before `update_bot` when changing `grants` or `roleMarkdown` so existing ' +
       'entries are preserved; ONLY call mutating tools when the user explicitly asks. In an ' +
-      'owner-direct Bot main chat outside read-only/plan ' +
+      'owner-direct Bot main chat with relaxed permissions outside read-only/plan ' +
       'mode, ordinary Kettu settings (`change_settings`) and existing MCP switches ' +
       '(`switch_mcp_servers`) apply directly with inline Undo. Full access also allows direct ' +
       'Bot and Routine updates, extension changes and MCP server additions. High-risk settings, ' +
       '`delete_bot` and `delete_routine` always need confirmation, even in Full access. Bot work ' +
-      'sessions cannot show settings cards and must refer high-risk changes to the main chat. ' +
+      'sessions must refer all settings and extension changes to the main chat. ' +
       'Deleting a Bot keeps historical sessions as normal sessions by default.',
   },
   {

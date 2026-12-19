@@ -205,8 +205,9 @@ const ROUTINE_ARG: Record<string, object> = {
 }
 
 const WAITS =
-  'Deleting a Routine always requires confirmation, even in Full access. Creating, changing ' +
-  'and running a Routine apply directly in Full access or when direct changes are allowed. ' +
+  'Deleting a Routine always requires confirmation, even in Full access. Only a top-level ' +
+  'session the user started or a direct chat with their Bot can create, change or run a ' +
+  'Routine without a card, in Full access or when direct changes are allowed. ' +
   'If a card appears, declining or leaving it unanswered for 10 minutes cancels the request. ' +
   'This call returns within a minute: if it says the user has not answered yet, call it again ' +
   'with the same arguments, which shows no second card and returns what became of this one.'
@@ -362,7 +363,7 @@ export interface RoutineToolsDeps {
    * (interactive / owner-direct session when Strict permissions is off). Never applies to delete.
    */
   directApply?(sessionId: string): boolean
-  /** True when `sessionId` is in Full access mode (applies create, update and run directly). */
+  /** Whether Full access lets this caller create, update or run a Routine directly. */
   fullAccess?(sessionId: string): boolean
   /** Records an inline receipt entry for a Routine action applied directly without a card. */
   recordApplied?(sessionId: string, ask: RoutineAsk, outcome: RoutineChangeOutcome): string | null

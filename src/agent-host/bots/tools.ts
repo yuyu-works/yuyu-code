@@ -226,8 +226,8 @@ export function isBotToolAllowedForRole(
 }
 
 const WAITS =
-  'Deleting a Bot always requires confirmation, even in Full access. Full access applies other ' +
-  'changes directly except when creating a Bot in a child or derived session. Nothing changes ' +
+  'Deleting a Bot always requires confirmation, even in Full access. Only the user’s own ' +
+  'top-level sessions and direct Bot chats can apply other changes without a card. Nothing changes ' +
   'while a card is pending. The change takes effect only when the user ' +
   'confirms. A decline or a 10-minute timeout cancels the change. If the call returns while ' +
   'the card is pending, repeat it with the same arguments to wait for the same card.'
@@ -389,13 +389,10 @@ export const BOT_TOOLS: Tool[] = [
     name: REQUEST_BOT_TARGET_ACCESS,
     title: 'Request a grant for a Bot',
     description:
-      'Shows a card asking the user to grant this Bot a project or a whole computer at a level, ' +
-      'just this once (until this work is done) or added to its grants; the user may lower the ' +
-      'level. Use it when the work needs a project, computer or level the Bot is not granted; ' +
-      'start_session to an ungranted target asks with the same card. Nothing is disclosed or ' +
-      'changed until the user answers. If this call returns saying the user has not answered ' +
-      'yet, call it again with the exact same arguments to keep waiting for the same card, or ' +
-      'end your turn and wait for Kettu to report the answer.',
+      'Requests access to a project or computer, or a higher grant for this Bot. A direct Bot ' +
+      'chat can apply a grant without a card when direct access is allowed. Otherwise the user ' +
+      'can lower the level, grant access once or add it to the Bot’s grants. If the card is ' +
+      'pending, repeat the call with the same arguments or wait for Kettu to report the answer.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -437,7 +434,7 @@ export const BOT_TOOLS: Tool[] = [
     description:
       'Proposes adding an existing unregistered local folder (such as a newly cloned or created ' +
       'repository) to Kettu sidebar projects and granting this Bot project-level access (or ' +
-      'inheriting its existing computer-level grant). In Full access it applies directly. Rejects ' +
+      'inheriting its existing computer-level grant). Bot work sessions need confirmation. Rejects ' +
       'system roots, home/secret directories, Kettu internal directories, and path traversal.',
     inputSchema: {
       type: 'object',
@@ -477,8 +474,8 @@ export const BOT_TOOLS: Tool[] = [
     description:
       'Proposes removing one or more currently registered local projects from Kettu sidebar ' +
       'projects (and optionally removing matching standalone local project grants on this Bot). ' +
-      'Full access applies the removal directly. This action never deletes ' +
-      'local disk directories or existing session history. Pass either `path` (single project) ' +
+      'Only Full access in a direct Bot chat or the user’s own top-level session skips confirmation. ' +
+      'This action keeps local files and session history. Pass either `path` (single project) ' +
       'or `paths` (batch list; the user can check or uncheck individual projects in the card).',
     inputSchema: {
       type: 'object',
@@ -564,8 +561,7 @@ export const BOT_TOOLS: Tool[] = [
     description:
       "Answers a pending question or plan review from one of this Bot's work sessions, or " +
       'rejects a pending permission request. You cannot approve tool permission requests that are ' +
-      'risky, outside scope, above your grant, or MCP elicitations — write one brief sentence ' +
-      'explaining why and call escalate_work_request instead so the user can decide.',
+      'risky, outside scope, above your grant, or MCP elicitations. These go straight to the user.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2138,10 +2134,7 @@ export class BotTools {
     })
   }
 
-  /**
-   * Proposes registering an existing local folder as a sidebar project via a mandatory user
-   * confirmation card. Never auto-approves or silently registers projects even in Full access mode.
-   */
+  /** Proposes registering a local folder as a sidebar project. */
   private async registerProject(
     caller: Caller,
     o: Record<string, unknown>,
@@ -2271,11 +2264,7 @@ export class BotTools {
     })
   }
 
-  /**
-   * Proposes removing one or more registered local sidebar projects via a mandatory user
-   * confirmation card. Never auto-approves even when Strict permissions is off or in Full access,
-   * and never deletes local disk files or existing session history.
-   */
+  /** Removes sidebar projects while keeping local files and existing session history. */
   private async unregisterProject(
     caller: Caller,
     o: Record<string, unknown>,

@@ -457,21 +457,85 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(setConfigCalls).toContainEqual({ optionId: 'mode', value: 'accept-edits' })
   })
 
+  const claudeMode: ConfigOption = {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    value: 'default',
+    choices: [
+      { value: 'default', name: 'Ask' },
+      { value: 'plan', name: 'Plan' },
+      { value: 'acceptEdits', name: 'Accept edits' },
+      { value: 'auto', name: 'Auto' },
+      { value: 'bypassPermissions', name: 'Full access' },
+    ],
+  }
+
+  it.each(['channel', 'webhook', 'main', 'routine'] as const)(
+    'keeps confirmation cards for Full access work from %s',
+    async (sourceKind) => {
+      let strict = true
+      const { sessions, getTarget } = createHarness({
+        initialConfig: [claudeMode],
+        strictPermissions: () => strict,
+      })
+      await sessions.load()
+      const bot = makeBot()
+      const start = { agentId: bot.agentId, projectPath: projectDir, prompt: 'Check the build' }
+      let id: string
+      if (sourceKind === 'routine') {
+        const run = await sessions.createRun({
+          ...start,
+          options: {},
+          routine: { routineId: 'r-1', runId: 'run-1', trigger: 'schedule', scheduledFor: 1 },
+          scope: { level: 'commands', web: false },
+          mode: null,
+          permissionMode: 'full-access',
+        })
+        id = run.id
+      } else {
+        const work = await sessions.createBotWorkSession({
+          ...start,
+          model: null,
+          title: 'Build',
+          level: 'full',
+          worktree: false,
+          bot: {
+            botId: bot.id,
+            role: 'work',
+            botName: bot.name,
+            botHandle: bot.handle,
+            sourceKind,
+          },
+        })
+        id = work.sessionId
+      }
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
+      expect.soft(sessions.isSessionFullAccess(id)).toBe(false)
+      strict = false
+      expect.soft(sessions.isSessionFullAccess(id)).toBe(false)
+      expect(sessions.directConfigAccess(id)).toBe(false)
+
+      const abort = new AbortController()
+      const pending = getTarget()!.requestPermission(
+        { ...makeToolPermissionRequest('delete', 'delete', [projectDir]), risk: 'destructive' },
+        abort.signal,
+      )
+      try {
+        expect(sessions.summary(id).permissionCount).toBe(1)
+        if (sourceKind !== 'routine') {
+          expect(sessions.pendingWorkPermissions(id)).toMatchObject([{ requiresUser: true }])
+        }
+      } finally {
+        abort.abort()
+        await pending.catch(() => {})
+      }
+    },
+  )
+
   it('enables directConfigAccess for owner-direct non-read-only/non-plan sessions and blocks plan, read-only, external chats, derived sessions, and bot_work', async () => {
-    const claudeMode: ConfigOption = {
-      id: 'mode',
-      name: 'Mode',
-      category: 'mode',
-      type: 'select',
-      value: 'default',
-      choices: [
-        { value: 'default', name: 'Ask' },
-        { value: 'plan', name: 'Plan' },
-        { value: 'acceptEdits', name: 'Accept edits' },
-        { value: 'auto', name: 'Auto' },
-        { value: 'bypassPermissions', name: 'Full access' },
-      ],
-    }
     const { sessions } = createHarness({
       agentId: 'claude-code',
       initialConfig: [claudeMode],
@@ -498,10 +562,12 @@ describe("A Bot main chat's permissions in its workspace", () => {
 
     await sessions.setConfigOption(ownerMain, 'mode', 'bypassPermissions')
     expect(sessions.directConfigAccess(ownerMain)).toBe(true)
+    expect(sessions.isSessionFullAccess(ownerMain)).toBe(true)
 
     // Plan mode still requires a confirmation card.
     await sessions.setConfigOption(ownerMain, 'mode', 'plan')
     expect(sessions.directConfigAccess(ownerMain)).toBe(false)
+    expect(sessions.isSessionFullAccess(ownerMain)).toBe(false)
 
     // Top-level user session follows the same non-read-only/non-plan rule.
     await sessions.setConfigOption(ownerMain, 'mode', 'default')
@@ -553,6 +619,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
     })
     expect(sessions.isOwnerDirectBotMain(channelMain)).toBe(false)
     expect(sessions.directConfigAccess(channelMain)).toBe(false)
+    expect(sessions.isSessionFullAccess(channelMain)).toBe(false)
     expect(sessions.relaxedSurfaceAccess(ownerMain)).toBe(true)
     expect(sessions.relaxedSurfaceAccess(userSession)).toBe(true)
     expect(sessions.relaxedSurfaceAccess(channelMain)).toBe(false)
@@ -580,6 +647,15 @@ describe("A Bot main chat's permissions in its workspace", () => {
     strict = true
     expect(toggleSessions.directConfigAccess(toggleBotMain)).toBe(false)
     expect(toggleSessions.relaxedSurfaceAccess(toggleBotMain)).toBe(false)
+    await toggleSessions.setConfigOption(toggleBotMain, 'mode', 'bypassPermissions')
+    expect(toggleSessions.isSessionFullAccess(toggleBotMain)).toBe(true)
+    await sessions.setConfigOption(userSession, 'mode', 'bypassPermissions')
+    expect(sessions.isSessionFullAccess(userSession)).toBe(true)
+    expect(sessions.isSessionFullAccess('missing')).toBe(false)
+    for (const id of [childSession, manualSubsession, remoteDerivedSession]) {
+      await sessions.setConfigOption(id, 'mode', 'bypassPermissions')
+      expect(sessions.isSessionFullAccess(id)).toBe(false)
+    }
 
     const { sessionId: workId } = await sessions.createBotWorkSession({
       projectPath: workspaceDir,

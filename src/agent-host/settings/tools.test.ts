@@ -457,13 +457,13 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
     expect(h.recordedSpy).not.toHaveBeenCalled()
   })
 
-  it('keeps ordinary settings direct in Full access Bot work', async () => {
+  it('refuses ordinary settings in Full access Bot work without a card', async () => {
     const h = makeBotSettingsTools({ directAccess: false, fullAccess: true, isBotWork: true })
     const res = await h.tools.call({ sessionId: 'bot-work-1', project: '/repo' }, CHANGE_SETTINGS, {
       changes: [{ id: 'general.session-titles', value: false }],
     })
-    expect(res.structuredContent).toMatchObject({ changed: true })
+    expect(res.isError).toBe(true)
     expect(h.askSpy).not.toHaveBeenCalled()
-    expect(h.applySpy).toHaveBeenCalledTimes(1)
+    expect(h.applySpy).not.toHaveBeenCalled()
   })
 })
