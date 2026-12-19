@@ -7,6 +7,7 @@ import {
   botSpaceBreadcrumbs,
   botSpaceFolderParent,
   botSyncMode,
+  botRoutineTitle,
   botWorkVisibility,
   canDeleteBotRequest,
   canUserDeleteBotWorkSession,
@@ -599,6 +600,13 @@ describe('splitBotRoutinePrompt', () => {
       routine: 'Check "prod"> staging',
       prompt: 'Go.',
     })
+  })
+
+  it('cleans both names in a Bot routine title even without the rest of the prompt', () => {
+    const text = header.replace('Issues', '\u2066Issues\u0007').replace('Daily', '\u202eDaily')
+    expect(botRoutineTitle(text)).toBe('Issues · Daily triage')
+    expect(botRoutineTitle(header.replace('Daily triage', '\u202e\u0007'))).toBeNull()
+    expect(botRoutineTitle(header.replace('Issues', '\u0007'))).toBe('@issues · Daily triage')
   })
 
   it('drops control and bidirectional characters from the routine name', () => {
