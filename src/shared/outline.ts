@@ -1,6 +1,12 @@
 // The text the message outline shows for a user message, the same in the host and the renderer.
 
-import { stripLegacyBotContextFromContent, type UserContent } from './thread'
+import { botOpeningPrompt } from './bot-prompts'
+import {
+  stripLegacyBotContextFromContent,
+  type UserContent,
+  type ThreadEntry,
+  type SessionView,
+} from './thread'
 
 /** How much of a message's text the outline reads: enough for its summary. */
 export const OUTLINE_TEXT = 500
@@ -25,4 +31,15 @@ export function outlineText(content: readonly UserContent[]): string {
 export function firstLine(text: string): string {
   const line = text.split('\n').find((part) => part.trim() !== '') ?? ''
   return Array.from(line.trim()).slice(0, LINE_CHARS).join('')
+}
+
+/** The first host-authored Bot prompt has its own title, even when its sender is another chat. */
+export function outlineMessage(entry: ThreadEntry, opening?: Pick<SessionView, 'bot' | 'origin'>) {
+  if (entry.kind !== 'user' || entry.approval || entry.kettu) return null
+  const prompt = opening && botOpeningPrompt(entry, opening)
+  if (prompt) {
+    const title = [prompt.name, prompt.title].filter(Boolean).join(' · ')
+    return { title, text: (title + '\n' + prompt.prompt).slice(0, OUTLINE_TEXT) }
+  }
+  return entry.from ? null : { title: null, text: outlineText(entry.content) }
 }

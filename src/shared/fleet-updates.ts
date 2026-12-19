@@ -1,7 +1,7 @@
 // Pure state model and policy rules for orchestrating Kettu client updates across this computer
 // and all paired remote hosts (desktop apps, service daemons, and SSH-managed daemons).
 
-import { CLI_NAME } from './yuyu/brand'
+import { CLI_NAME, GITHUB_REPOSITORY } from './yuyu/brand'
 import type { Platform } from './platform'
 import type { HostInfo } from './remote/host-admin'
 import type { HostStatus, SshManageResult } from './remote/hosts'
@@ -72,7 +72,35 @@ export type FleetNodePhase =
   | 'skipped'
 
 export type FleetSkipReason =
-  'offline' | 'uptodate' | 'development' | 'package_manager' | 'link_only' | 'old_daemon'
+  | 'offline'
+  | 'uptodate'
+  | 'development'
+  | 'package_manager'
+  | 'link_only'
+  | 'old_daemon'
+  | 'foreground'
+  | 'container'
+
+/** Whether a skip reason represents a daemon/container requiring manual CLI update guidance. */
+export function isManualDaemonSkipReason(
+  reason: FleetSkipReason | null | undefined,
+): reason is 'old_daemon' | 'foreground' | 'container' {
+  return reason === 'old_daemon' || reason === 'foreground' || reason === 'container'
+}
+
+/** Whether a skip reason surfaces as an actionable manual update task when trailing a release. */
+export function isActionableManualSkipReason(
+  reason: FleetSkipReason | null | undefined,
+): reason is 'old_daemon' | 'foreground' | 'container' | 'link_only' {
+  return isManualDaemonSkipReason(reason) || reason === 'link_only'
+}
+
+/** Manual image pull command suggested for a containerized daemon trailing `targetVersion`. */
+export function containerManualUpdateCommand(targetVersion: string | null | undefined): string {
+  return targetVersion
+    ? `docker pull ghcr.io/${GITHUB_REPOSITORY}:${targetVersion}`
+    : `docker pull ghcr.io/${GITHUB_REPOSITORY}`
+}
 
 export interface FleetRestartSession {
   fromVersion: string
@@ -556,8 +584,11 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
       ? hostInfo.version
       : currentVersion
   const staleStatus = !isSelf && isStaleRemoteUpdateStatus(status, liveVersion)
+  const staleHostInfo = Boolean(
+    !isSelf && hostInfo?.version && compareFleetVersions(liveVersion, hostInfo.version) > 0,
+  )
   const effectiveStatus = staleStatus ? null : status
-  const effectiveLocalError = staleStatus ? null : localError
+  const effectiveLocalError = staleStatus || staleHostInfo ? null : localError
 
   const nodeUpdateChannel = updateChannelOf(effectiveStatus)
   const effectiveFleetLatest =
@@ -657,7 +688,11 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
   }
 
   // 2. Recently completed batch update (verified after reconnect or self-restart).
-  if (completedToVersion) {
+  // Drop stale completion snapshots once the host advances to a newer version out-of-band.
+  if (
+    completedToVersion &&
+    (!liveVersion || compareFleetVersions(liveVersion, completedToVersion) <= 0)
+  ) {
     return {
       ...base,
       channel: isSelf ? 'local' : hasSsh && hostInfo?.updates === false ? 'ssh' : 'remote-admin',
@@ -678,6 +713,49 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
       channel: 'offline',
       phase: 'skipped',
       skipReason: 'offline',
+      canTrigger: false,
+      inPrimaryList: false,
+    }
+  }
+
+  // 3b. Newer hosts that explicitly report why remote self-update is unavailable
+  //     (container, foreground daemon, development build, or package-manager install) must not
+  //     fall through to legacy SSH fallback or the "old daemon" classification.
+  if (!isSelf && hostInfo && hostInfo.updates === false && hostInfo.updatesUnavailableReason) {
+    const reason = hostInfo.updatesUnavailableReason
+    const trails = Boolean(
+      effectiveFleetLatest && compareFleetVersions(effectiveFleetLatest, effectiveCurrent) > 0,
+    )
+    if (reason === 'container') {
+      return {
+        ...base,
+        channel: 'manual-daemon',
+        phase: trails ? 'skipped' : 'uptodate',
+        targetVersion: trails ? effectiveFleetLatest : null,
+        skipReason: trails ? (batchSkipped ? null : 'container') : 'uptodate',
+        manualCommand: trails ? containerManualUpdateCommand(effectiveFleetLatest) : null,
+        canTrigger: false,
+        inPrimaryList: false,
+      }
+    }
+    if (reason === 'foreground') {
+      return {
+        ...base,
+        channel: 'manual-daemon',
+        phase: trails ? 'skipped' : 'uptodate',
+        targetVersion: trails ? effectiveFleetLatest : null,
+        skipReason: trails ? (batchSkipped ? null : 'foreground') : 'uptodate',
+        manualCommand: trails ? DAEMON_UPDATE_COMMAND : null,
+        canTrigger: false,
+        inPrimaryList: false,
+      }
+    }
+    return {
+      ...base,
+      channel: 'unsupported',
+      phase: 'skipped',
+      targetVersion: trails ? effectiveFleetLatest : null,
+      skipReason: reason === 'development' ? 'development' : 'package_manager',
       canTrigger: false,
       inPrimaryList: false,
     }
@@ -708,13 +786,17 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         inPrimaryList: true,
       }
     }
-    if (sshUpdate?.state === 'failed') {
+    const activeSshFailure =
+      sshUpdate?.state === 'failed' && compareFleetVersions(effectiveCurrent, sshUpdate.version) < 0
+        ? sshUpdate
+        : null
+    if (activeSshFailure) {
       if (batchSkipped) {
         return {
           ...base,
           channel: 'ssh',
           phase: 'skipped',
-          targetVersion: sshUpdate.version,
+          targetVersion: activeSshFailure.version,
           canTrigger: false,
           inPrimaryList: false,
         }
@@ -723,15 +805,15 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         ...base,
         channel: 'ssh',
         phase: 'failed',
-        targetVersion: sshUpdate.version,
-        error: sshUpdate.result?.reason ?? 'ssh_failed',
-        logDetail: sshUpdate.result?.detail ?? null,
+        targetVersion: activeSshFailure.version,
+        error: activeSshFailure.result?.reason ?? 'ssh_failed',
+        logDetail: activeSshFailure.result?.detail ?? null,
         canTrigger: true,
         inPrimaryList: true,
       }
     }
     const sshTarget = effectiveSelfVersion ?? effectiveFleetLatest
-    if (localError) {
+    if (effectiveLocalError) {
       if (batchSkipped) {
         return {
           ...base,
@@ -759,7 +841,7 @@ export function deriveFleetNode(input: FleetNodeInput): FleetNodeSnapshot {
         channel: 'ssh',
         phase: 'failed',
         targetVersion: target,
-        error: localError,
+        error: effectiveLocalError,
         canTrigger: true,
         inPrimaryList: true,
       }
@@ -1187,8 +1269,7 @@ export function deriveFleetSummary(
   const uptodate = skippedNodes.filter((n) => n.skipReason === 'uptodate').length
   const manual = skippedNodes.filter(
     (n) =>
-      n.skipReason === 'old_daemon' ||
-      n.skipReason === 'link_only' ||
+      isActionableManualSkipReason(n.skipReason) ||
       n.skipReason === 'development' ||
       n.skipReason === 'package_manager',
   ).length

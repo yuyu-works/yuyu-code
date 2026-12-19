@@ -172,6 +172,30 @@
 .kmp-chev {
   color: var(--shell-faint);
 }
+/* yuyu: a long status runs into the gap after its column, then is cut short of the model count */
+.kmp-tr .kmp-st {
+  max-width: calc(100% + var(--space-3));
+}
+.kmp-tr .kmp-st > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* yuyu: why a saved key is held, on a line under the row, which has no column wide enough */
+.kmp-tr:has(> .kmp-why) {
+  grid-template-rows: 24px auto;
+  height: auto;
+  padding-block: 8px;
+}
+.kmp-tr:has(> .kmp-why) > .kmp-chev {
+  grid-row: span 2;
+}
+.kmp-why {
+  grid-column: 1 / -2;
+  padding-left: calc(20px + 9px * var(--spacing-scale));
+  font-size: var(--text-small);
+  line-height: 16px;
+  color: var(--shell-muted);
+}
 .kmp-row__r .kmp-num {
   flex: none;
 }

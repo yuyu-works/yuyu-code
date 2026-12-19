@@ -67,8 +67,9 @@ enum YuyuMonsterData {
           [368.2, 220.6, 329.8, 219.1, 304.4, 194.5],
           [279, 169.9, 276.1, 131.7, 298, 109]
         ),
-        x: 295.5, y: 205, radius: 123
-      ),
+        x: 295.5, y: 205, radius: 123,
+        smile: YuyuMonsterSmile(cheekX: 295.3, cheekY: 385.4, cheekRadius: 160.4, pupilY: 0)
+      )
     ]
   )
 
@@ -406,8 +407,9 @@ enum YuyuMonsterData {
           [205.5, 294.7, 228.1, 272.5, 256, 272.5],
           [283.9, 272.5, 306.5, 294.7, 306.5, 322]
         ),
-        x: 256, y: 254, radius: 96
-      ),
+        x: 256, y: 254, radius: 96,
+        smile: YuyuMonsterSmile(cheekX: 256.1, cheekY: 394.2, cheekRadius: 125, pupilY: -110)
+      )
     ]
   )
 

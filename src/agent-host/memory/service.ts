@@ -284,14 +284,18 @@ export class MemoryService {
     return path.join(this.deps.root, 'settings.json')
   }
 
-  private async persistSettings(): Promise<void> {
-    const cleanProviders = cloneProvidersConfig(this.providers)
+  private async persistSettings(next?: {
+    enabled?: boolean
+    botEnabled?: boolean
+    providers?: MemoryProvidersConfig
+  }): Promise<void> {
+    const cleanProviders = cloneProvidersConfig(next?.providers ?? this.providers)
     const payload = {
       version: SETTINGS_VERSION,
-      enabled: this.on,
-      botEnabled: this.botOn,
+      enabled: next?.enabled ?? this.on,
+      botEnabled: next?.botEnabled ?? this.botOn,
       // Left out while nobody chose, so that a later start still knows it.
-      ...(this.providersChosen ? cleanProviders : {}),
+      ...(next?.providers || this.providersChosen ? cleanProviders : {}),
     }
     this.settingsWritten = false
     const content = stamped(this.settingsFile, payload)
@@ -402,16 +406,16 @@ export class MemoryService {
 
   setEnabled(on: boolean): Promise<void> {
     return this.exclusive(async () => {
+      await this.persistSettings({ enabled: on })
       this.on = on
-      await this.persistSettings()
       this.changed()
     })
   }
 
   setBotEnabled(on: boolean): Promise<void> {
     return this.exclusive(async () => {
+      await this.persistSettings({ botEnabled: on })
       this.botOn = on
-      await this.persistSettings()
       this.changed()
     })
   }
@@ -464,9 +468,9 @@ export class MemoryService {
         Object.keys(overrides).length > 0
           ? { defaultBackend: input.defaultBackend, layerOverrides: overrides }
           : { defaultBackend: input.defaultBackend }
+      await this.persistSettings({ providers: next })
       this.providers = next
       this.providersChosen = true
-      await this.persistSettings()
       this.deps.log('info', `Memory routing updated: default=${next.defaultBackend}`)
       this.changed()
       return cloneProvidersConfig(this.providers)
@@ -478,10 +482,10 @@ export class MemoryService {
     return this.exclusive(async () => {
       const normalized = normalizeMemoryProvidersConfig(input)
       if (providersEqual(this.providers, normalized)) return
+      // Do not overwrite an unreadable opt-out.
+      if (!this.settingsUnreadable) await this.persistSettings({ providers: normalized })
       this.providers = normalized
       this.providersChosen = true
-      // The file that cannot be read may say that memory is off, which must not be lost.
-      if (!this.settingsUnreadable) await this.persistSettings()
       this.changed()
     })
   }
@@ -513,12 +517,13 @@ export class MemoryService {
       }
 
       if (!modified) return false
-      this.providers =
+      const next: MemoryProvidersConfig =
         Object.keys(nextOverrides).length > 0
           ? { defaultBackend: nextDefault, layerOverrides: nextOverrides }
           : { defaultBackend: nextDefault }
+      await this.persistSettings({ providers: next })
+      this.providers = next
       this.providersChosen = true
-      await this.persistSettings()
       this.deps.log(
         'info',
         `Memory routing reset layers from uninstalled plugin ${pluginId} back to builtin`,

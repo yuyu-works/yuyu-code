@@ -57,6 +57,9 @@ Keep the saved preset IDs unchanged. Edit the 512-unit paths in
 [monsters.json](../../src/renderer/src/features/bots/yuyu/monsters.json) and the display names in
 [monster-names.json](../../src/shared/yuyu/monster-names.json). Each path is one closed contour
 with absolute `M`, `L`, `C` and `Z` commands. The eye center and radius also place the closed lids.
+A lone thin lid reads as a missing eye, so the one-eyed figures squint instead: their eye's
+`smile` is a cheek circle that cuts the open eye from below, and `pupilY` moves the pupil up when
+the cheek would hide it.
 
 Run `node tools/yuyu/bot-monsters.mjs` to regenerate the Swift and Kotlin data and the entries in
 the iOS Yuyu string table. Use `node tools/yuyu/bot-monsters.mjs --check` to verify the results.

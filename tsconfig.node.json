@@ -31,6 +31,7 @@
     "native/bridge/version.json",
     "src/preload/**/*",
     "src/shared/**/*",
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/Resources/BotPromptTags.json",
     "src/agent-host/**/*",
     "src/terminal-host/**/*",
     "src/device-host/**/*",

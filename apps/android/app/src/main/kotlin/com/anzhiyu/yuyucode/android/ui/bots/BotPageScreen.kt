@@ -309,11 +309,16 @@ fun BotPageScreen(
                     } else {
                         YuyuStrings.t("Chat archived")
                     }
-                    app.showToast(
+                    app.showAsyncToast(
                         message = label,
                         actionLabel = YuyuStrings.t("Undo"),
                         onAction = {
-                            scope.launch { host.restoreBotChat(bot.id, chat.id) }
+                            host.restoreBotChat(bot.id, chat.id)
+                                .onFailure { err ->
+                                    app.showToast(
+                                        err.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Undo failed"),
+                                    )
+                                }
                         },
                     )
                 }

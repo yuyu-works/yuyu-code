@@ -334,6 +334,11 @@ export type SyncIssueReason =
   | 'undecryptable'
   | 'blob_missing'
 
+/** An empty settings group, so earlier clients can read it without applying any fields. */
+export function isConflictNoticeGroup(domain: ConfigSyncDomain, itemId: string): boolean {
+  return domain === 'settings' && /^conflict-notice-[a-f0-9]{64}$/.test(itemId)
+}
+
 /** One item that did not sync, without affecting the others. */
 export interface SyncIssue {
   domain: ConfigSyncDomain
@@ -752,6 +757,8 @@ export interface ConfigSyncState {
   requireExecutableGate: boolean
   pendingApprovals: PendingExecutableApproval[]
   conflicts: ConfigSyncConflictItem[]
+  /** Only the computer that detected the conflict has copies to compare and resolve. */
+  peerConflictNotices?: { id: string; slot: string; deviceName: string }[]
   snapshots: SyncBackupSnapshot[]
   maxSnapshots: number
   handoff: ConfigSyncKeyHandoffRequest | null
