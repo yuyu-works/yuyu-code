@@ -788,6 +788,8 @@ final class ReplyTextView: UIView {
     view.attributedText = text
     view.frame = bounds
     addSubview(view)
+    // This view is created during hit testing. Its links must be laid out for this very touch.
+    view.layoutIfNeeded()
     overlay = view
     Self.overlaid = self
     CATransaction.begin()
