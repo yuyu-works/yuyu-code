@@ -759,7 +759,7 @@
       "models": [
         {
           "id": "qwen3.7-plus",
-          "contextWindow": 262144,
+          "contextWindow": 1000000,
           "reasoning": true,
           "recommended": true,
           "price": null

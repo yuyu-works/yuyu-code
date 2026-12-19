@@ -15,7 +15,6 @@ const CONTEXTS: readonly (readonly [tokens: number, ids: readonly string[]])[] =
     991_808,
     [
       'qwen3.7-max',
-      'qwen3.7-plus',
       'qwen3.8-27b',
       'qwen3.8-flash',
       'qwen3.8-max',
@@ -35,6 +34,7 @@ const CONTEXTS: readonly (readonly [tokens: number, ids: readonly string[]])[] =
       'minimax-m3',
       'minimax-m3.1-flash',
       'minimax-m4',
+      'qwen3.7-plus',
     ],
   ],
   [
