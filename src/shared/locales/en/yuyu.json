@@ -232,6 +232,8 @@
       "invalid_recovery_code": "This is not a complete recovery code. Check for missing parts.",
       "invalid_checksum": "The recovery code has a typo. Check it again.",
       "account_changed": "The account has changed. Try again.",
+      "reset_cleanup_pending": "The cloud copy was erased. Sync is off until this computer finishes cleanup. Restart the app to retry.",
+      "reset_unconfirmed": "The cloud reset has not been confirmed. Sync is paused. Restart the app to check again.",
       "vault_generation_mismatch": "The cloud content was just reset. Try again.",
       "write_failed": "This computer cannot save what it syncs; free some disk space or check the data folder's permissions. It will be tried again"
     },

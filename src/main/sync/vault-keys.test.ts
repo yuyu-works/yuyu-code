@@ -1,7 +1,7 @@
 // Which vault and which key a computer may write with: after a reset, a lost or an older store, and
 // when several computers set sync up.
 
-import { access } from 'node:fs/promises'
+import { access, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SyncPeerChangeNotification, SyncPeerNotifier } from '@shared/config-sync'
@@ -104,6 +104,198 @@ describe('setting up a key', () => {
       expect(await computer.names()).toEqual(['from-0.md', 'from-1.md'])
     }
     for (const sync of services) sync.stop()
+  })
+})
+
+describe('an interrupted cloud reset', () => {
+  it('never uploads after a restart when deleting the old key fails', async () => {
+    const gateway = new FakeSyncGateway()
+    const computer = await device()
+    const account = { id: 'acc' }
+    await computer.write('kept', 'local')
+    const first = service(computer, gateway, account)
+    await first.enableFresh()
+    expect(gateway.live('acc')).toHaveLength(1)
+    const remove = computer.keys.deleteKey.bind(computer.keys)
+    let recorded = false
+    gateway.before = async ({ step }) => {
+      if (step === 'reset') {
+        recorded = await access(join(computer.dir, 'sync', 'acc', 'reset.json')).then(
+          () => true,
+          () => false,
+        )
+      }
+    }
+    let attempts = 0
+    computer.keys.deleteKey = async () => {
+      attempts++
+      throw new Error('Key store unavailable')
+    }
+    const failure = await first.resetCloudVault().catch((error: unknown) => error)
+    const failed = await first.getState()
+    expect(gateway.live('acc')).toEqual([])
+    expect(await computer.keys.hasKey('acc')).toBe(true)
+    first.stop()
+
+    gateway.requests.length = 0
+    const scheduled: (() => Promise<void>)[] = []
+    const restarted = service(computer, gateway, account, {
+      schedule: (run) => {
+        scheduled.push(run)
+        return () => {}
+      },
+    })
+    await restarted.start()
+    await scheduled[0]!()
+    await restarted.syncNow()
+    expect(gateway.requests.map(({ step }) => step)).toEqual([])
+    expect(recorded).toBe(true)
+    expect(failure).toMatchObject({ code: 'reset_cleanup_pending' })
+    expect(failed).toMatchObject({
+      enabled: false,
+      status: 'error',
+      errorCode: 'reset_cleanup_pending',
+    })
+    expect(await restarted.getState()).toMatchObject({
+      enabled: false,
+      status: 'error',
+      errorCode: 'reset_cleanup_pending',
+    })
+    expect(attempts).toBe(2)
+    await expect(restarted.setEnabled(true)).rejects.toMatchObject({
+      code: 'reset_cleanup_pending',
+    })
+    await expect(restarted.getRecoveryCode()).rejects.toMatchObject({
+      code: 'reset_cleanup_pending',
+    })
+    await expect(restarted.enableFresh()).rejects.toMatchObject({ code: 'reset_cleanup_pending' })
+    expect(gateway.requests.map(({ step }) => step)).toEqual([])
+    restarted.stop()
+
+    computer.keys.deleteKey = remove
+    const recovered = service(computer, gateway, account)
+    await recovered.start()
+    expect(await recovered.syncNow()).toMatchObject({
+      enabled: false,
+      status: 'disabled',
+      keyInitialized: false,
+      errorCode: null,
+    })
+    expect(gateway.requests.map(({ step }) => step)).toEqual([])
+    expect(gateway.live('acc')).toEqual([])
+    expect(await computer.read('kept')).toBe('local')
+    await expect(access(join(computer.dir, 'sync', 'acc', 'state.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    await recovered.enableFresh()
+    expect(gateway.live('acc')).toHaveLength(1)
+    recovered.stop()
+  })
+
+  it('does not erase anything if the reset cannot be recorded', async () => {
+    const gateway = new FakeSyncGateway()
+    const computer = await device()
+    await computer.write('kept', 'local')
+    const sync = service(computer, gateway, { id: 'acc' })
+    await sync.enableFresh()
+    const before = gateway.snapshot('acc')
+    gateway.requests.length = 0
+    await mkdir(join(computer.dir, 'sync', 'acc', 'reset.json.tmp'))
+    await expect(sync.resetCloudVault()).rejects.toMatchObject({ code: 'write_failed' })
+    expect(gateway.requests.map(({ step }) => step)).toEqual([])
+    expect(gateway.snapshot('acc')).toEqual(before)
+    expect(await computer.keys.hasKey('acc')).toBe(true)
+    expect((await sync.getState()).enabled).toBe(true)
+    sync.stop()
+  })
+
+  it.each(['config', 'state'])(
+    'retries %s cleanup locally when the account returns',
+    async (step) => {
+      const gateway = new FakeSyncGateway()
+      const computer = await device()
+      const account = { id: 'acc' }
+      const first = service(computer, gateway, account)
+      await computer.write('kept', 'local')
+      await first.enableFresh()
+      const dir = join(computer.dir, 'sync', 'acc')
+      const block =
+        step === 'config'
+          ? join(dir, 'config.json.tmp')
+          : join(dir, 'backends', 'other', 'state.json')
+      gateway.before = async ({ step }) => {
+        if (step === 'reset') await mkdir(block, { recursive: true })
+      }
+      await expect(first.resetCloudVault()).rejects.toMatchObject({ code: 'reset_cleanup_pending' })
+      expect(gateway.live('acc')).toEqual([])
+      first.stop()
+
+      gateway.requests.length = 0
+      await rm(block, { recursive: true })
+      account.id = 'other'
+      await computer.keys.saveKey('other', generateMasterKey())
+      const next = service(computer, gateway, account)
+      await next.start()
+      account.id = 'acc'
+      await next.onAccountChanged()
+      expect(await next.syncNow()).toMatchObject({
+        enabled: false,
+        keyInitialized: false,
+        errorCode: null,
+      })
+      expect(await computer.keys.hasKey('other')).toBe(true)
+      expect(gateway.requests.map(({ step }) => step)).toEqual([])
+      expect(await computer.read('kept')).toBe('local')
+      await expect(access(join(dir, 'reset.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+      next.stop()
+    },
+  )
+
+  it('checks an uncertain reset without repeating the erase or uploading', async () => {
+    const gateway = new FakeSyncGateway()
+    const computer = await device()
+    await computer.write('kept', 'local')
+    const account = { id: 'acc' }
+    const first = service(computer, gateway, account)
+    await first.enableFresh()
+    // A proxy times out after the erase. A second POST would see a different generation.
+    gateway.fault = ({ step }) => {
+      if (step !== 'reset') return null
+      gateway.fault = null
+      return { status: 504, afterApplying: true }
+    }
+    await expect(first.resetCloudVault()).rejects.toMatchObject({ code: 'reset_unconfirmed' })
+    expect(gateway.requests.filter(({ step }) => step === 'reset')).toHaveLength(1)
+    expect(gateway.live('acc')).toEqual([])
+    expect(await computer.keys.hasKey('acc')).toBe(true)
+    first.stop()
+
+    gateway.requests.length = 0
+    gateway.fault = null
+    const restarted = service(computer, gateway, account)
+    await restarted.start()
+    expect(await restarted.syncNow()).toMatchObject({ enabled: false, keyInitialized: false })
+    expect(gateway.requests.map(({ step }) => step)).toEqual(['status'])
+    expect(await computer.read('kept')).toBe('local')
+    restarted.stop()
+  })
+
+  it('keeps the key and vault when the server refuses the reset', async () => {
+    const gateway = new FakeSyncGateway()
+    const computer = await device()
+    await computer.write('kept', 'local')
+    const account = { id: 'acc' }
+    const sync = service(computer, gateway, account)
+    await sync.enableFresh()
+    const before = gateway.snapshot('acc')
+    gateway.fault = ({ step }) => (step === 'reset' ? { status: 403, error: 'pro_required' } : null)
+    await expect(sync.resetCloudVault()).rejects.toMatchObject({ code: 'pro_required' })
+    sync.stop()
+    const next = service(computer, gateway, account)
+    await next.start()
+    expect(await next.getState()).toMatchObject({ enabled: true, keyInitialized: true })
+    expect(gateway.snapshot('acc')).toEqual(before)
+    next.stop()
   })
 })
 

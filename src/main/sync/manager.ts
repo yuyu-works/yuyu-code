@@ -1743,6 +1743,41 @@ export class ConfigSyncManager {
     })
   }
 
+  /** A service reset discards the key and the entire local index. Never pair the new
+   * generation with the old key on disk, even briefly. */
+  async eraseVault(beforeErase: (generation: number) => Promise<void>): Promise<number> {
+    return this.runSerialized(async () => {
+      const result = await this.resetRemote(beforeErase)
+      this.abort()
+      return result.vaultGeneration
+    })
+  }
+
+  /** A lost response can be checked without issuing a second destructive request. */
+  async checkReset(generation: number): Promise<'erased' | 'unchanged' | 'unknown'> {
+    const status = await this.backend.status()
+    if (!status.enabled || status.proRequired) return 'unknown'
+    if (status.vaultGeneration === generation) return 'unchanged'
+    if (status.vaultGeneration > generation && status.itemCount === 0 && !status.keyId)
+      return 'erased'
+    return 'unknown'
+  }
+
+  private async resetRemote(beforeErase?: (generation: number) => Promise<void>) {
+    this.checkLive()
+    await this.ensureLoaded()
+    const vaultGeneration = await this.generationToReset()
+    if (beforeErase) await beforeErase(vaultGeneration)
+    this.checkLive()
+    return this.backend.reset({ vaultGeneration }).catch((error: unknown) => {
+      if (error instanceof SyncBackendError && error.code === 'vault_generation_mismatch') {
+        this.runState = 'generation_mismatch'
+        this.lastError = error.message
+      }
+      throw error
+    })
+  }
+
   /** 清空远端密文库并重置本地同步游标与代次（常用于更换主密钥或彻底重置）。 */
   async resetVault(options: { rotateKey?: boolean } = {}): Promise<{
     vaultGeneration: number
@@ -1750,16 +1785,7 @@ export class ConfigSyncManager {
     recoveryCode?: string
   }> {
     return this.runSerialized(async () => {
-      if (this.disposed) throw new Error('Config sync manager has been disposed')
-      await this.ensureLoaded()
-      const vaultGeneration = await this.generationToReset()
-      const result = await this.backend.reset({ vaultGeneration }).catch((error: unknown) => {
-        if (error instanceof SyncBackendError && error.code === 'vault_generation_mismatch') {
-          this.runState = 'generation_mismatch'
-          this.lastError = error.message
-        }
-        throw error
-      })
+      const result = await this.resetRemote()
       this.state = {
         ...emptyPersistedState(),
         vaultGeneration: result.vaultGeneration,

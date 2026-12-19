@@ -232,6 +232,8 @@
       "invalid_recovery_code": "恢复码的格式不对，请检查有没有漏抄。",
       "invalid_checksum": "恢复码有抄错的地方，请核对一遍。",
       "account_changed": "账号已经换了，请再试一次。",
+      "reset_cleanup_pending": "云端副本已清空，这台电脑还有同步数据需要清理。同步已关闭，重启应用后会重试清理。",
+      "reset_unconfirmed": "暂时无法确认云端副本是否已清空。同步已暂停，重启应用后会再次检查。",
       "vault_generation_mismatch": "云端的同步内容刚被重置过，请再试一次。",
       "write_failed": "同步的内容存不进这台电脑，请腾出磁盘空间，或检查数据文件夹的权限；稍后会自动再试"
     },

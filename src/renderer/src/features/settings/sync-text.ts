@@ -15,6 +15,8 @@ const ERROR_KEYS = [
   'invalid_checksum',
   'account_changed',
   'vault_generation_mismatch',
+  'reset_cleanup_pending',
+  'reset_unconfirmed',
   'write_failed',
 ] as const
 
@@ -28,6 +30,11 @@ function errorKeyOf(code: string | null | undefined): ErrorKey | null {
 export function useSyncActionError(): string | null {
   const { t } = useTranslation('yuyu')
   const error = useConfigSyncStore((s) => s.actionError)
+  // The restart can leave sync off on the setup page, with no action in this renderer.
+  const pending = useConfigSyncStore((s) => s.state?.errorCode)
+  if (pending === 'reset_cleanup_pending' || pending === 'reset_unconfirmed') {
+    return t(`sync.errors.${pending}`)
+  }
   if (!error) return null
   const key = errorKeyOf(syncErrorCodeOf(error))
   return key ? t(`sync.errors.${key}`) : error
