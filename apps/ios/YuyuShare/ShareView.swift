@@ -159,7 +159,7 @@ private struct NewSessionGroup: View {
           Picker("Project", selection: $model.projectPath) {
             ForEach(host.projects) { project in
               switch project.icon {
-              case nil:
+              case nil, .image:
                 Text(verbatim: project.name).tag(Optional(project.path))
               case .icon(let builtIn, _):
                 Label {
