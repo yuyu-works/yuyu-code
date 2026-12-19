@@ -5,12 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DAEMON_GRANT_TIMEOUT_MS, type DaemonTarget } from '@shared/host-control'
 import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
+import { desktopCipher } from '../secret-storage'
 import { beginDaemonPairing } from '../daemon-retry'
 import { Account, AVATAR_RETRY_COOLDOWN_MS, NotSignedIn } from './index'
 import { AccountApi, type AccountFetch } from './service'
 import {
   accountFile,
   readAccount,
+  sealToken,
   withAccountRefreshLock,
   writeAccount,
   type StoredAccount,
@@ -461,6 +463,127 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       expect(account.status().state).toBe('signed-in')
       expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
     }
+  })
+
+  function rotatingSignIn() {
+    const items = new Map<string, string>()
+    const state = { backend: 'ready' }
+    const cipher = desktopCipher(
+      {
+        isAsyncEncryptionAvailable: async () => state.backend !== 'unavailable',
+        getSelectedStorageBackend: () =>
+          state.backend === 'basic_text' ? 'basic_text' : 'gnome_libsecret',
+        encryptStringAsync: async (text) => {
+          if (state.backend === 'locked') throw new Error('Keyring locked')
+          const id = 'item-' + items.size
+          items.set(id, text)
+          return Buffer.from(id)
+        },
+        decryptStringAsync: async (bytes) => {
+          const result = items.get(bytes.toString())
+          if (!result || state.backend === 'locked' || state.backend === 'unreadable') {
+            throw new Error('Keyring locked')
+          }
+          return { result, shouldReEncrypt: false }
+        },
+      },
+      'linux',
+    )
+    const sent: string[] = []
+    let rotatedAt: number | undefined
+    const fetch: AccountFetch = async (_, init) => {
+      const token = new URLSearchParams(String(init.body)).get('refresh_token') ?? ''
+      sent.push(token)
+      if (token === 'refresh-1') {
+        rotatedAt ??= now
+        if (now - rotatedAt <= 120_000) {
+          return json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 })
+        }
+      } else if (token === 'refresh-2' && rotatedAt !== undefined) {
+        return json({ access_token: 'access-3', refresh_token: 'refresh-3', expires_in: 3600 })
+      }
+      return json({ error: 'invalid_grant', reason: 'refresh_token_reused' }, 400)
+    }
+    return { cipher, fetch, sent, state }
+  }
+
+  it.each(['unavailable', 'basic_text', 'locked', 'unreadable'])(
+    'defers legacy token rotation while storage is %s',
+    async (backend) => {
+      const { cipher, fetch, sent, state } = rotatingSignIn()
+      const before = await readFile(file, 'utf8')
+      state.backend = backend
+      const account = await loadAccount(fetch, { cipher })
+      expect(await account.currentToken()).toBeNull()
+      expect.soft(sent).toEqual([])
+      expect(await readFile(file, 'utf8')).toBe(before)
+      account.stop()
+
+      now += 121_000
+      state.backend = 'ready'
+      const restarted = await loadAccount(fetch, { cipher })
+      expect((await restarted.currentToken())?.token).toBe('access-2')
+      expect(restarted.status().state).toBe('signed-in')
+      expect(await readAccount(file, () => {})).toMatchObject({ encrypted: true, plainText: false })
+    },
+  )
+
+  it.each([
+    { backend: 'unavailable', encrypted: false },
+    { backend: 'basic_text', encrypted: false },
+    { backend: 'locked', encrypted: false },
+    { backend: 'locked', encrypted: true },
+  ])(
+    'recovers the rotated token after $backend during refresh (encrypted: $encrypted)',
+    async ({ backend, encrypted }) => {
+      const { cipher, fetch, sent, state } = rotatingSignIn()
+      if (encrypted) {
+        const original = (await readAccount(file, () => {}))!
+        await writeAccount(file, { ...original, ...(await sealToken(original.token, cipher)) })
+      }
+      const account = await loadAccount(
+        async (url, init) => {
+          const response = await fetch(url, init)
+          state.backend = backend
+          return response
+        },
+        { cipher },
+      )
+      await account.currentToken()
+      account.stop()
+      expect(sent).toEqual(['refresh-1'])
+      const saved = await readFile(file, 'utf8')
+      expect(saved).not.toContain('refresh-2')
+      expect(saved).not.toContain('access-2')
+      expect.soft(JSON.parse(saved)).toMatchObject({ encrypted: true, plainText: false })
+
+      now += 121_000
+      const stillLocked = await loadAccount(fetch, { cipher })
+      expect.soft(await stillLocked.currentToken()).toBeNull()
+      expect.soft(sent).toEqual(['refresh-1'])
+      expect.soft(await readFile(file, 'utf8')).toBe(saved)
+      stillLocked.stop()
+      state.backend = 'ready'
+      const restarted = await loadAccount(fetch, { cipher })
+      expect((await restarted.currentToken())?.token).toBe('access-3')
+      expect(sent).toEqual(['refresh-1', 'refresh-2'])
+      expect(restarted.status().state).toBe('signed-in')
+    },
+  )
+
+  it('retries a transient rotated token write without spending the old token again', async () => {
+    const { cipher, fetch, sent } = rotatingSignIn()
+    writeHook = async () => {
+      writeHook = null
+      throw new Error('Temporary write failure')
+    }
+    const account = await loadAccount(fetch, { cipher })
+    await account.currentToken()
+    account.stop()
+    now += 121_000
+    const restarted = await loadAccount(fetch, { cipher })
+    expect((await restarted.currentToken())?.token).toBe('access-3')
+    expect(sent).toEqual(['refresh-1', 'refresh-2'])
   })
 
   it('keeps an encrypted sign-in through a locked keyring and retries after unlock', async () => {

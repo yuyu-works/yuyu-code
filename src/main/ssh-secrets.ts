@@ -227,7 +227,13 @@ export class SshSecretsStore {
           decoded,
           !encrypted || read.value.plainText === true,
         )
-        if (shouldReEncrypt) await store.persist()
+        if (shouldReEncrypt) {
+          try {
+            await store.persist()
+          } catch {
+            options.log.warn('Could not re-encrypt ssh-secrets.json. Keeping the original file.')
+          }
+        }
         return store
       }
     }
@@ -357,12 +363,11 @@ export class SshSecretsStore {
         throw new Error('System keyring unavailable')
       }
       this.landed = false
-      this.plainText = !this.cipher
       const data: SecretsFile = this.cipher
         ? {
             version: VERSION,
             encrypted: true,
-            plainText: this.plainText,
+            plainText: false,
             payload: (await this.cipher.encrypt(JSON.stringify(this.secrets))).toString('base64'),
           }
         : {
@@ -376,6 +381,7 @@ export class SshSecretsStore {
         `${JSON.stringify(stamped(this.file, data), null, 2)}\n`,
         FILE_MODE,
       )
+      this.plainText = data.plainText
       this.landed = true
     })
     // A failed write must not stop the next one, which holds its change too.

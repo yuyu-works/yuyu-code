@@ -995,6 +995,34 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect((await load(fakeCipher())).get('test')).toEqual({ password: 'fake-original' })
   })
 
+  it('keeps SSH credentials when the keyring locks during startup re-encryption', async () => {
+    const file = sshSecretsFile(dir)
+    const cipher = fakeCipher()
+    const options = { file, cipher, changed: () => {}, log: createLogger('ssh-test') }
+    const original = { password: 'fake-original' }
+    await (await SshSecretsStore.load(options)).set('test', original)
+    const before = await readFile(file)
+    let attempts = 0
+    const store = await SshSecretsStore.load({
+      ...options,
+      cipher: {
+        ...cipher,
+        decrypt: async (bytes) => ({ ...(await cipher.decrypt(bytes)), shouldReEncrypt: true }),
+        encrypt: async (plain) => {
+          if (++attempts === 1) throw new Error('Keyring locked')
+          return cipher.encrypt(plain)
+        },
+      },
+    })
+    expect(attempts).toBe(1)
+    expect(store.get('test')).toEqual(original)
+    expect(await readFile(file)).toEqual(before)
+    await store.set('new', { password: 'fake-new' })
+    const reopened = await SshSecretsStore.load(options)
+    expect(reopened.get('test')).toEqual(original)
+    expect(reopened.get('new')).toEqual({ password: 'fake-new' })
+  })
+
   it('refuses to save SSH passwords with basic_text', async () => {
     const file = sshSecretsFile(dir)
     const secrets = await SshSecretsStore.load({
