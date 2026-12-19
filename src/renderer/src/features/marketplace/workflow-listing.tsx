@@ -35,6 +35,7 @@ import {
   type StepPick,
 } from '@shared/workflow'
 import { diffWorkflows } from '@shared/workflow-diff'
+import { builtinSkillName } from '@shared/yuyu-builtin'
 import type { AgentId } from '@shared/thread'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -1303,10 +1304,13 @@ function Needs({ workflow, pending }: { workflow: Workflow; pending: boolean }) 
   const { mcp, skills } = workflowTools(workflow)
 
   const installedMcpNames = new Set(keptMcp.map((s) => s.name.toLowerCase()))
-  const installedSkillNames = new Set([
-    ...keptSkills.map((s) => s.name.toLowerCase()),
-    ...(skillsData?.builtIn ?? []).map((s) => s.name.toLowerCase()),
-  ])
+  const installedSkillNames = new Set(keptSkills.map((s) => s.name.toLowerCase()))
+  const builtins = new Map<string, string>()
+  for (const skill of skillsData?.builtIn ?? []) {
+    const name = builtinSkillName(skill.name)
+    builtins.set(skill.name.toLowerCase(), name)
+    builtins.set(name.toLowerCase(), name)
+  }
 
   const openMissingMcp = (name: string) => {
     const match = catalogServers(catalog).find(
@@ -1376,13 +1380,14 @@ function Needs({ workflow, pending }: { workflow: Workflow; pending: boolean }) 
           )
         })}
         {skills.map((skillName) => {
-          const hasIt = installedSkillNames.has(skillName.toLowerCase())
+          const builtin = builtins.get(skillName.toLowerCase())
+          const hasIt = builtin !== undefined || installedSkillNames.has(skillName.toLowerCase())
           return (
             <div key={`skill:${skillName}`} className="k-mkt-item k-plug-line">
               <Icon icon={SparklesIcon} size={15} />
               <span>
                 <b>
-                  {skillName}
+                  {builtin ?? skillName}
                   <span className="k-v2-tag" data-tone={hasIt ? 'success' : 'attention'}>
                     {hasIt ? t('listing.installed') : t('workflow.needs.missingBadge')}
                   </span>

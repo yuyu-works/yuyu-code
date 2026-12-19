@@ -68,6 +68,7 @@ import {
   textsOf,
   type HeldCredentials,
 } from './key-hosts'
+import { legacyKeysToHold } from './legacy-keys'
 import {
   detailsBesidePreset,
   PROVIDERS_MANIFEST_KEYS,
@@ -113,6 +114,7 @@ interface StoredProvider {
   headers: Record<string, string>
   /** yuyu: The key and headers here that were given for other addresses than these. */
   held?: HeldCredentials
+  waitingForKey?: true
   /** yuyu: Where newer presets on other computers have the vendor. */
   vendorOrigins?: string[]
   currency: string | null
@@ -129,6 +131,7 @@ interface StoredProvider {
 
 interface StoredProvidersFile {
   version: typeof STORE_VERSION
+  checkedProviderKeys: true
   providers: StoredProvider[]
 }
 
@@ -615,6 +618,14 @@ export class ProviderLibrary implements ProviderLibraryService {
         this.bumpConfigGeneration(sanitized.id)
       }
     }
+    if (listed && isRecord(parsed) && parsed.checkedProviderKeys !== true && this.entries.size) {
+      const hold = await legacyKeysToHold(this.deps.userDataPath, this.entries)
+      for (const id of hold) {
+        const entry = this.entries.get(id)!
+        entry.held = { ...entry.held, keyOrigins: [] }
+      }
+      if (!dropped && hold.size) await this.persist()
+    }
     if (!dropped) return
     // The next save would lose what could not be read, so the file is kept beside it. Sync sees
     // the copy and takes the missing providers back from the cloud.
@@ -716,6 +727,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       authKind,
       headers,
       ...(held ? { held } : {}),
+      ...(raw.waitingForKey === true ? { waitingForKey: true } : {}),
       ...(raw.vendorOrigins ? { vendorOrigins: textsOf(raw.vendorOrigins) } : {}),
       currency: typeof raw.currency === 'string' ? raw.currency : null,
       balanceSpec,
@@ -828,7 +840,9 @@ export class ProviderLibrary implements ProviderLibraryService {
         set: secret !== null,
         last4: maskKeyLast4(secret),
         ...(secret !== null && this.keysPlainText ? { plainText: true } : {}),
-        ...(secret === null && this.secretKeys.has(stored.id) ? { held: true } : {}),
+        ...(secret === null && (this.secretKeys.has(stored.id) || stored.waitingForKey)
+          ? { held: true }
+          : {}),
         ...(headersHeld ? { headersHeld: true } : {}),
       },
       currency: stored.currency,
@@ -847,7 +861,9 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (this.fileProblem) throw new Error(`providers.json: ${this.fileProblem}`)
     return this.listForHost().map((provider) => {
       const preset = provider.presetId ? this.findPreset(provider.presetId) : null
-      const { removedModels, vendorOrigins: others = [] } = this.entries.get(provider.id)!
+      const { removedModels, vendorOrigins: others = [], held } = this.entries.get(provider.id)!
+      // Main may have the key before the host's first key-store update.
+      if (!this.secretKeysHydrated && held?.keyOrigins) provider.key.held = true
       const snapshot = removedModels ? { ...provider, removedModels: [...removedModels] } : provider
       if (!preset) return snapshot
       const presetOrigins = [...new Set([...presetOriginsOf(preset), ...others])]
@@ -1352,6 +1368,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           balance: null,
           updatedAt: this.now(),
         }
+        delete nextEntry.waitingForKey
         await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
         const currentSecret = this.secretKeys.get(providerId)
         if (prevSecret && prevSecret !== trimmed) removeLogSecret(prevSecret)
@@ -1416,6 +1433,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           balance: null,
           updatedAt: this.now(),
         }
+        delete nextEntry.waitingForKey
         await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
         const currentSecret = this.secretKeys.get(providerId)
         this.secretKeys.delete(providerId)
@@ -1738,10 +1756,22 @@ export class ProviderLibrary implements ProviderLibraryService {
     return result
   }
 
+  /** Sync has a key but no evidence it belongs here. Only its waiting status reaches the host. */
+  async syncHoldKey(providerId: string, waiting: boolean): Promise<void> {
+    const entry = this.entries.get(providerId)
+    if (!entry || this.secretKeys.has(providerId) || Boolean(entry.waitingForKey) === waiting)
+      return
+    if (waiting) entry.waitingForKey = true
+    else delete entry.waitingForKey
+    await this.persist()
+    this.notify()
+  }
+
   /** yuyu: Sync stored a key that was given for the addresses the provider has here now. */
   async syncKeyGiven(providerId: string): Promise<void> {
     const entry = this.entries.get(providerId)
-    if (!entry?.held?.keyOrigins) return
+    if (!entry?.held?.keyOrigins && !entry?.waitingForKey) return
+    delete entry.waitingForKey
     this.entries.set(providerId, { ...entry, held: keyGiven(entry) })
     this.invalidateConnectionCache(providerId)
     await this.persist()
@@ -2369,6 +2399,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   private async writeEntriesSnapshot(providers: StoredProvider[]): Promise<void> {
     const snapshot: StoredProvidersFile = {
       version: STORE_VERSION,
+      checkedProviderKeys: true,
       providers,
     }
     if (this.fileProblem) throw new Error(`providers.json: ${this.fileProblem}`)

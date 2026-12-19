@@ -2245,6 +2245,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ? normalizeMemoryProvidersConfig(batch.settings['memory.providers'])
       : undefined
     const stage2Request: HostSyncApplyRequest = {
+      ...(batch.providerKeyHolds ? { providerKeyHolds: batch.providerKeyHolds } : {}),
       ...(customSkillDeletes.length > 0 ? { customSkillDeletes } : {}),
       ...(pluginUpserts.length > 0 ? { pluginUpserts } : {}),
       ...(pluginDeletes.length > 0 ? { pluginDeletes } : {}),

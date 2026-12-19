@@ -524,8 +524,40 @@ describe('ExtensionTools: search_marketplace & list_extensions', () => {
     })
     expect(JSON.stringify(res)).not.toContain('secret-value')
     expect(sc.skills).toHaveLength(2)
+    expect(sc.skills[1]).toMatchObject({ id: 'yuyu-marketplace', name: 'yuyu-marketplace' })
+    expect(JSON.stringify(res)).not.toContain('kettu-marketplace')
     expect(sc.themes).toHaveLength(1)
   })
+
+  it.each(['yuyu-sessions', 'kettu-sessions'])(
+    'switches %s and undoes by stored id',
+    async (id) => {
+      const h = createHarness({
+        builtinSkills: [
+          {
+            name: 'kettu-sessions',
+            description: 'Sessions',
+            enabled: true,
+            skillMd: '',
+            files: [],
+          },
+        ],
+        disabledBuiltin: ['kettu-browser'],
+      })
+      const res = await h.tools.call(CALLER, SWITCH_EXTENSION, {
+        changes: [{ kind: 'skill', id, enabled: false }],
+      })
+      expect(res.isError).toBeUndefined()
+      expect(JSON.stringify(res)).not.toContain('kettu-sessions')
+      expect(h.recorded[0]!.ask.items[0]).toMatchObject({
+        id: 'kettu-sessions',
+        title: 'yuyu-sessions',
+      })
+      expect(h.getDisabledBuiltin()).toEqual(['kettu-browser', 'kettu-sessions'])
+      await h.tools.undo(h.recorded[0]!.restore)
+      expect(h.getDisabledBuiltin()).toEqual(['kettu-browser'])
+    },
+  )
 })
 
 describe('ExtensionTools: install_extension security matrix', () => {

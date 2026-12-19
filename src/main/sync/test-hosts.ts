@@ -126,6 +126,7 @@ export async function host(
         providers.syncUpsertStructure(item),
       syncRemoveStructure: (id: string) => providers.syncRemoveStructure(id),
       syncKeyGiven: (id: string) => providers.syncKeyGiven(id),
+      syncHoldKey: (id: string, waiting: boolean) => providers.syncHoldKey(id, waiting),
     },
     get memory() {
       return memory

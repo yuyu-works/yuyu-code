@@ -11,6 +11,7 @@ import {
 
 const noticeFailure: Record<SyncIssueReason, string> = {
   folder_restored: 'waiting for a restored folder to reload',
+  awaiting_provider_key: 'the other computer hasn’t uploaded the new key yet',
   too_large: 'notice too large',
   read_failed: 'could not read the notice',
   write_failed: 'could not save the notice',

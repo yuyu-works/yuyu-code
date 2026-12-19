@@ -197,6 +197,7 @@
         "folder_failed": "文件夹读不了，请检查它的权限",
         "write_failed": "存不进这台电脑，请腾出磁盘空间，或检查数据文件夹的权限",
         "invalid": "内容不符合同步的要求",
+        "awaiting_provider_key": "另一台电脑的新密钥还没传上来",
         "quota": "云端空间满了，先不上传",
         "item_limit": "云端的条目数到上限了",
         "store_full": "云端暂时存不下，稍后会再试",
