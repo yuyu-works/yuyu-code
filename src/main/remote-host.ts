@@ -1198,18 +1198,19 @@ export class RemoteHost {
   }
 
   /** Renames a device, settled once persisted and reported; false when it could not. */
-  renameDevice(id: string, name: string): Promise<boolean> {
+  renameDevice(id: string, name: string, by: 'device' | 'owner' = 'owner'): Promise<boolean> {
     return this.withDevices(
       async () => {
         const answer = await this.request((requestId) => ({
           type: 'remote-host:rename-device',
+          ...(by === 'device' ? { by } : {}),
           requestId,
           id,
           name,
         }))
         return answer?.type === 'remote-host:device-renamed' && answer.renamed === true
       },
-      (stored) => stored.rename(id, name),
+      (stored) => stored.rename(id, name, by),
     )
   }
 
@@ -2417,6 +2418,9 @@ export class RemoteHost {
             !/^[0-9a-f-]{36}$/.test(prompt.requestId) ||
             (prompt.kind !== 'host' && prompt.kind !== 'device') ||
             !isDeviceName(prompt.name) ||
+            !Number.isSafeInteger(prompt.addedAt) ||
+            prompt.addedAt < 0 ||
+            prompt.addedAt > 8.64e15 ||
             !Number.isSafeInteger(prompt.expiresAt) ||
             prompt.expiresAt <= Date.now())
         )

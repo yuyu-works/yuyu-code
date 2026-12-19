@@ -35,7 +35,7 @@ export function useTwoWayRequest(target: TwoWayTarget) {
 }
 
 /** The original pairing has already succeeded. Its approval never covers the other direction. */
-export function useHostAccess(host: HostStatus, updated = false) {
+export function useHostAccess(host: HostStatus, updated = false, discoveredAccount?: string) {
   const account = useAccountStore((s) =>
     s.status?.state === 'signed-in' ? s.status.account.id : null,
   )
@@ -54,7 +54,7 @@ export function useHostAccess(host: HostStatus, updated = false) {
         ? ('unsupported' as const)
         : ('offline' as const)
       : null)
-  const checked = eligible && !result && (choice ?? twoWayDefault(host, account))
+  const checked = eligible && !result && (choice ?? twoWayDefault(host, account, discoveredAccount))
   return {
     ...request,
     host,

@@ -544,6 +544,7 @@ class HostSession {
   private pendingPreCall: ((answer: { result: unknown } | { error: string }) => void) | null = null
   /** 交接给 HostLink 前已在本会话内消费掉的 outbox 消息数，供交接后精确对齐 ack 序号。 */
   private preConsumed = 0
+  private returnCommit: { id: string; resolve(saved: boolean): void } | null = null
 
   constructor(
     readonly channel: DeviceChannel,
@@ -612,6 +613,15 @@ class HostSession {
     const count = this.preConsumed
     this.preConsumed = 0
     return count
+  }
+
+  /** Finish on this authenticated channel before exposing it as a host link. */
+  commitReturn(id: string): Promise<boolean> {
+    if (!this.open || this.returnCommit) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      this.returnCommit = { id, resolve }
+      this.send({ type: 'two-way', step: 'done', id })
+    })
   }
 
   /** One pre-adoption request at a time. Id 0 stays outside the link's request sequence. */
@@ -744,6 +754,15 @@ class HostSession {
   private pass(message: ChannelMessage): void {
     if (this.over || !this.welcome) return
     // 拦截交接前内部 RPC（id=0）的响应并计入已消费 outbox 计数，其他消息保留给 HostLink。
+    if (this.returnCommit && message.kind === 'json') {
+      const raw = message.value as Record<string, unknown> | null
+      if (raw?.type === 'two-way' && raw.step === 'saved' && raw.id === this.returnCommit.id) {
+        this.preConsumed++
+        this.returnCommit.resolve(true)
+        this.returnCommit = null
+        return
+      }
+    }
     if (this.pendingPreCall && message.kind === 'json') {
       const value = message.value as {
         type?: unknown
@@ -772,6 +791,8 @@ class HostSession {
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
     this.waiting.length = 0
+    this.returnCommit?.resolve(false)
+    this.returnCommit = null
     this.pendingPreCall?.({ error: 'closed' })
     this.handlers.ended({ welcomed: this.welcome !== null, reason: this.reason })
   }
@@ -904,7 +925,8 @@ class HostLink {
     return {
       session,
       target: { kind: 'host', id: host.id },
-      name: host.name,
+      name: host.displayName ?? host.pairingName ?? host.name,
+      addedAt: host.addedAt,
       current: () =>
         !this.closed &&
         session.open &&
@@ -2320,6 +2342,12 @@ class HostLink {
     } else if (welcomed || taking) {
       this.lose()
     }
+    if (reason === 'expired') {
+      // This direction expired. The owner did not revoke the other grant.
+      this.client.options.twoWay?.hostExpired(this.id)
+      void this.client.remove(this.id, false)
+      return
+    }
     if (reason === 'removed') {
       hosts.update(this.id, { removed: true })
       this.client.options.twoWay?.hostRemoved(this.id, 'peer')
@@ -3093,6 +3121,7 @@ class DiscoveryPairing {
     const { options } = this.client
     this.say({ state: 'connecting' })
     // Listed again, so the key and relays are the relay's now and not a page's.
+    const account = this.client.account()
     const listed = await this.client.accountHosts(ownKey)
     if (this.done) return
     if (listed.state !== 'ok') {
@@ -3146,7 +3175,7 @@ class DiscoveryPairing {
     this.session = session
     session.start(
       {
-        welcomed: (welcome) => void this.added(session, found, welcome),
+        welcomed: (welcome) => void this.added(session, found, welcome, account),
         addresses: () => {},
         renamed: () => {},
         hostRenamed: () => {},
@@ -3186,7 +3215,12 @@ class DiscoveryPairing {
     this.client.ended(this)
   }
 
-  private async added(session: HostSession, found: AccountHost, welcome: Welcome): Promise<void> {
+  private async added(
+    session: HostSession,
+    found: AccountHost,
+    welcome: Welcome,
+    account: string | null,
+  ): Promise<void> {
     const main = this.client.options.relay?.main
     const ownEntry = found.relays.find((entry) => entry.own === true)
     const officialRelays = found.relays.filter((entry) => !entry.own)
@@ -3216,7 +3250,12 @@ class DiscoveryPairing {
     this.done = true
     this.client.ended(this)
     const { status, updated } = kept
-    const extra = updated ? { updated: true as const } : {}
+    const extra = {
+      ...(updated ? { updated: true as const } : {}),
+      ...(account && account === this.client.account() && officialRelays.length > 0
+        ? { discoveredAccount: account }
+        : {}),
+    }
     if (!this.reverse) return this.say({ state: 'added', host: status, ...extra })
     // The channel was verified by the codes, so the host takes this computer's own host on it.
     const reverse = welcome.features.includes(REVERSE_HOST_FEATURE)
@@ -5401,6 +5440,7 @@ export class HostClient {
         }
         const kept = byId.get(entry.id)
         if (kept) {
+          if (kept.publicKey !== publicKey) continue
           if (!kept.relays.some((item) => item.url === target.url)) kept.relays.push(target)
           if (!kept.clientId && entry.clientId) kept.clientId = entry.clientId
           // 若同时经官方中继发现，则保留官方优先语义，清空仅自建中继标记。
@@ -5743,8 +5783,9 @@ export class HostClient {
   /** Dial the offered key under the normal account and relay policy before publishing it. */
   async keepTwoWayHost(
     host: OfferedHost,
+    exchangeId: string,
     signal: AbortSignal,
-    link: () => Promise<boolean>,
+    link: (session: object) => Promise<(() => Promise<void>) | null>,
   ): Promise<'added' | 'failed' | 'offline' | 'unsupported'> {
     const hostKey = publicKeyBytes(host.publicKey)
     if (this.stopped || !hostKey) return 'offline'
@@ -5763,6 +5804,7 @@ export class HostClient {
     const session = new HostSession(result.channel, result.via, log, keepalive)
     const close = () => session.close()
     signal.addEventListener('abort', close, { once: true })
+    let rollback: (() => Promise<void>) | null = null
     let adopted = false
     try {
       if (signal.aborted) return 'offline'
@@ -5780,7 +5822,8 @@ export class HostClient {
       )
         return 'failed'
       if (this.stopped || signal.aborted) return 'offline'
-      if (!(await link()) || signal.aborted || this.stopped) return 'failed'
+      rollback = await link(session)
+      if (!rollback || signal.aborted || this.stopped) return 'failed'
       const kept = await hosts.add(
         {
           ...host,
@@ -5790,8 +5833,16 @@ export class HostClient {
         true,
       )
       if (!kept) return 'failed'
-      if (this.stopped || !session.open || signal.aborted) {
-        await hosts.remove(kept.id)
+      if (
+        signal.aborted ||
+        this.stopped ||
+        hosts.get(kept.id) !== kept ||
+        !(await session.commitReturn(exchangeId)) ||
+        !session.open ||
+        signal.aborted ||
+        hosts.get(kept.id) !== kept
+      ) {
+        if (hosts.get(kept.id) === kept) await hosts.remove(kept.id)
         return 'offline'
       }
       this.adopt(kept, session)
@@ -5799,7 +5850,13 @@ export class HostClient {
       return 'added'
     } finally {
       signal.removeEventListener('abort', close)
-      if (!adopted) close()
+      if (!adopted) {
+        try {
+          await rollback?.()
+        } finally {
+          close()
+        }
+      }
     }
   }
 
@@ -5870,7 +5927,13 @@ export class HostClient {
     const normalized = displayName === null ? null : normalizeHostDisplayName(displayName)
     const next = normalized && normalized !== host.name ? normalized : undefined
     if (next === host.displayName) return true
-    if (!this.options.hosts.update(id, { displayName: next })) return false
+    if (
+      !this.options.hosts.update(id, {
+        displayName: next,
+        pairingName: next ?? normalizeDeviceName(host.name) ?? undefined,
+      })
+    )
+      return false
     void this.options.hosts.flush()
     this.options.changed()
     return true

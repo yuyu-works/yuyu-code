@@ -60,6 +60,36 @@ describe('two-way desktop grants', () => {
     expect(store.isCurrent(paired)).toBe(true)
   })
 
+  it('remembers automatic expiry separately from owner removal across restarts', async () => {
+    const dir = await folder()
+    const store = await DeviceStore.load(dir, log)
+    const laptop = await desktop()
+    const device = (await store.add({ ...laptop, twoWayHostId: host }))!
+    const key = Buffer.from(laptop.publicKey, 'base64')
+    expect(await store.remove(device.id, true)).toBe(true)
+    const loaded = await DeviceStore.load(dir, log)
+    expect(loaded.removedWithKey(key)?.expired).toBe(true)
+    await loaded.add(laptop)
+    expect(await loaded.remove(device.id)).toBe(true)
+    expect(loaded.removedWithKey(key)?.expired).toBeUndefined()
+  })
+
+  it('does not publish the staged grant through another write or grant change', async () => {
+    const dir = await folder()
+    const store = await DeviceStore.load(dir, log)
+    const laptop = await desktop()
+    const device = (await store.stageReturn({ ...laptop, twoWayHostId: host }))!
+    const key = Buffer.from(laptop.publicKey, 'base64')
+    expect(store.withKey(key)).toBeNull()
+    expect(await store.unlinkHost(device, host)).toBe(false)
+    expect(await store.add(laptop)).toBeNull()
+    const unrelated = await store.add(await desktop())
+    expect((await DeviceStore.load(dir, log)).list()).toEqual([unrelated])
+    expect(await store.remove(device.id)).toBe(true)
+    expect(await store.commitReturn(device)).toBe(false)
+    expect(store.removedWithKey(key)).toBeNull()
+  })
+
   it('rejects non-desktops and malformed host ids', async () => {
     const store = await DeviceStore.load(await folder(), log)
     const phone = { ...(await desktop()), kind: 'ios' }

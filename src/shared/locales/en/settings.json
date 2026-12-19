@@ -2809,6 +2809,7 @@
     "keywords": "hosts host computer computers connect pair pairing link remote other machine ssh",
     "connectedGroup": "Connected computers",
     "twoWay": {
+      "addedOn": "Added on {{date}}.",
       "choice": "Allow both computers to access each other",
       "offer": "{{self}} can already access {{target}}. This lets {{target}} access {{self}} too.",
       "upgrade": "{{target}} can already access {{self}}. This lets {{self}} access {{target}} too.",

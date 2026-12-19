@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto'
 import { deviceId, normalizeDeviceName, type PairedDevice } from '@shared/remote/device'
 import {
+  DISCOVERY_COOLDOWN_MS,
   parseReverseGrant,
   parseReverseHost,
   reverseHostRelay,
@@ -22,12 +23,16 @@ import type { HostClient } from './client'
 import { publicKeyBytes } from './devices'
 import type { RemoteServer } from './server'
 
-export type ReturnApproval = (account: string | null) => Promise<PairedDevice | null>
+export type ReturnApproval = (
+  account: string | null,
+  session: object,
+) => Promise<PairedDevice | null>
 
 export interface TwoWayPeer {
   target: TwoWayTarget
   session: object
   name: string
+  addedAt: number
   current(): boolean
   send(value: unknown): void
 }
@@ -48,7 +53,9 @@ interface Exchange {
   expiresAt: number
   timer: ReturnType<typeof setTimeout>
   resolve(result: TwoWayResult): void
-  phase: 'prompt' | 'accept' | 'commit' | 'return' | 'done' | 'saving'
+  phase: 'prompt' | 'accept' | 'commit' | 'return' | 'done' | 'saving' | 'committing'
+  returnSession?: object
+  provisional?: PairedDevice
   grant?: ReverseGrant
   abort: AbortController
   rollback?: () => Promise<void>
@@ -90,6 +97,7 @@ function offeredHost(raw: Record<string, unknown>): OfferedHost | null {
 
 export class TwoWayPairing {
   private pending: Exchange | null = null
+  private readonly cooldowns = new Map<string, number>()
 
   constructor(private readonly options: Options) {}
 
@@ -132,6 +140,14 @@ export class TwoWayPairing {
           peer.send({ type: 'two-way', id, step: 'end', result: 'busy' })
         return
       }
+      const now = Date.now()
+      for (const [key, until] of this.cooldowns) {
+        if (until <= now) this.cooldowns.delete(key)
+      }
+      if (this.cooldowns.has(peer.target.id)) {
+        peer.send({ type: 'two-way', id, step: 'end', result: 'busy' })
+        return
+      }
       const grant = fromHost ? parseReverseGrant(raw.grant) : null
       const name = normalizeDeviceName(peer.name)
       if (!name || (fromHost && !grant)) return
@@ -143,11 +159,24 @@ export class TwoWayPairing {
         requestId: incoming.promptId,
         kind: peer.target.kind,
         name,
+        addedAt: peer.addedAt,
         expiresAt: incoming.expiresAt,
       })
       return
     }
-    if (!x || x.id !== id || x.peer.session !== peer.session || !this.active(x)) return
+    if (
+      !x ||
+      x.id !== id ||
+      (x.returnSession ?? x.peer.session) !== peer.session ||
+      !this.active(x)
+    )
+      return
+    if (x.returnSession) {
+      if (!fromHost && step === 'done' && x.phase === 'done' && x.provisional) {
+        void this.commit(x, peer, x.provisional).catch(() => this.finish(x, 'failed'))
+      }
+      return
+    }
     if (step === 'end' && isTwoWayResult(raw.result) && raw.result !== 'added') {
       return this.finish(x, raw.result, false)
     }
@@ -160,12 +189,13 @@ export class TwoWayPairing {
       if (!host) return this.finish(x, 'failed')
       x.phase = 'saving'
       void this.keep(x, host).catch(() => this.finish(x, 'failed'))
-    } else if (fromHost && step === 'done' && x.phase === 'done') this.finish(x, 'added')
+    }
   }
 
   disconnected(session: object): void {
     const x = this.pending
-    if (x?.peer.session === session) this.finish(x, 'offline', false)
+    if (x && x.phase !== 'committing' && (x.returnSession ?? x.peer.session) === session)
+      this.finish(x, 'offline', false)
   }
 
   cancel(): void {
@@ -188,9 +218,19 @@ export class TwoWayPairing {
     return x
   }
 
+  // The 60-second timer limits consent. After both owners agree, the verified
+  // return connection owns the commit, even if the original session is replaced.
+  private transfer(x: Exchange, session: object): void {
+    x.returnSession = session
+    clearTimeout(x.timer)
+    const ms = 15_000
+    x.expiresAt = Date.now() + ms
+    x.timer = setTimeout(() => this.finish(x, 'timeout'), ms)
+  }
+
   private active(x: Exchange): boolean {
     if (this.pending !== x) return false
-    if (!x.peer.current()) this.finish(x, 'offline', false)
+    if (!x.returnSession && !x.peer.current()) this.finish(x, 'offline', false)
     else if (Date.now() >= x.expiresAt) this.finish(x, 'timeout')
     return this.pending === x
   }
@@ -203,7 +243,11 @@ export class TwoWayPairing {
     if (this.pending !== x) return
     clearTimeout(x.timer)
     this.pending = null
-    if (x.promptId) this.options.prompt(null)
+    if (x.promptId) {
+      // Key by the authenticated peer, even across replacement sessions and cancelled prompts.
+      this.cooldowns.set(x.peer.target.id, Date.now() + DISCOVERY_COOLDOWN_MS)
+      this.options.prompt(null)
+    }
     if (result !== 'added') {
       x.abort.abort()
       const settled = (reason: TwoWayResult) => {
@@ -267,23 +311,21 @@ export class TwoWayPairing {
       grant.deviceKey !== Buffer.from(publicKey).toString('base64')
     )
       return null
-    return async (account) => {
+    return async (account, session) => {
       const server = this.options.server()
       if (!server || x.phase !== 'return' || !this.active(x)) return null
       x.phase = 'saving'
-      const added = await server
-        .addDevice(
-          {
-            publicKey: grant.deviceKey,
-            name: grant.name,
-            kind: 'desktop',
-            model: '',
-            platform: grant.platform,
-            account,
-            twoWayHostId: x.peer.target.id,
-          },
-          'reverse',
-        )
+      this.transfer(x, session)
+      const added = await server.options.devices
+        .stageReturn({
+          publicKey: grant.deviceKey,
+          name: grant.name,
+          kind: 'desktop',
+          model: '',
+          platform: grant.platform,
+          account,
+          twoWayHostId: x.peer.target.id,
+        })
         .catch(() => null)
       if (!added) {
         this.finish(x, 'failed')
@@ -298,9 +340,26 @@ export class TwoWayPairing {
         return null
       }
       x.rollback = rollback
+      x.provisional = added
       x.phase = 'done'
       return added
     }
+  }
+
+  private async commit(x: Exchange, peer: TwoWayPeer, device: PairedDevice): Promise<void> {
+    const server = this.options.server()
+    if (!server || !server.options.devices.isCurrent(device)) return this.finish(x, 'failed')
+    x.phase = 'committing'
+    clearTimeout(x.timer)
+    if (!(await server.options.devices.commitReturn(device))) return this.finish(x, 'failed')
+    if (this.pending !== x) return
+    x.rollback = undefined
+    server.options.activity.record(device.id, { kind: 'paired', via: 'reverse' })
+    server.options.activity.opened(device.id)
+    server.options.changed()
+    server.options.joined?.(device, 'reverse')
+    peer.send({ type: 'two-way', step: 'saved', id: x.id })
+    this.finish(x, 'added')
   }
 
   private async keep(x: Exchange, host: OfferedHost): Promise<void> {
@@ -317,18 +376,23 @@ export class TwoWayPairing {
       device.twoWayHostId
     )
       return this.finish(x, 'failed')
-    const kept = await client.keepTwoWayHost(host, x.abort.signal, async () => {
-      if (!this.active(x) || !(await server.options.devices.linkHost(device, id))) return false
-      const rollback = async () => {
-        await server.options.devices.unlinkHost(device, id)
-        server.options.changed()
-      }
+    const kept = await client.keepTwoWayHost(host, x.id, x.abort.signal, async (session) => {
+      if (!this.active(x)) return null
+      this.transfer(x, session)
+      if (!(await server.options.devices.linkHost(device, id))) return null
+      // A write failure must undo the association before closing the channel.
+      // A simultaneous cancellation awaits the same write.
+      let reverting: Promise<void> | undefined
+      const rollback = () =>
+        (reverting ??= server.options.devices
+          .unlinkHost(device, id)
+          .then(() => server.options.changed()))
       if (!this.active(x)) {
         await rollback()
-        return false
+        return null
       }
       x.rollback = rollback
-      return true
+      return rollback
     })
     if (kept !== 'added') return this.finish(x, kept)
     if (!this.active(x) || !server.options.devices.isCurrent(device)) {
@@ -336,17 +400,44 @@ export class TwoWayPairing {
       return this.finish(x, 'offline')
     }
     server.options.changed()
-    this.send(x, 'done')
     this.finish(x, 'added')
+  }
+
+  /** Finish peer revocations and undo links interrupted before the host write. */
+  async reconcile(): Promise<void> {
+    const server = this.options.server()
+    const client = this.options.client()
+    if (!server || !client) return
+    for (const device of server.options.devices.list()) {
+      const id = device.twoWayHostId
+      if (!id) continue
+      const host = client.statusOf(id)
+      if (host?.removed) await server.removeDevice(device.id)
+      else if (!host) await server.options.devices.unlinkHost(device, id)
+    }
   }
 
   // The association is local and durable. A removed session reports its
   // authenticated host id, never a device id supplied by its peer.
   deviceRemoved(device: PairedDevice): void {
+    const x = this.pending
+    if (x?.peer.target.kind === 'device' && x.peer.target.id === device.id)
+      this.finish(x, 'offline')
     if (device.twoWayHostId) void this.options.client()?.remove(device.twoWayHostId, false)
   }
 
+  hostExpired(id: string): void {
+    const server = this.options.server()
+    // If disabled, reconcile the missing host the next time serving starts.
+    if (!server) return
+    const device = server.options.devices.list().find((d) => d.twoWayHostId === id)
+    if (device)
+      void server.options.devices.unlinkHost(device, id).then(() => server.options.changed())
+  }
+
   hostRemoved(id: string, by: 'local' | 'peer'): void {
+    const x = this.pending
+    if (x?.peer.target.kind === 'host' && x.peer.target.id === id) this.finish(x, 'offline')
     const server = this.options.server()
     if (!server) return this.options.revokedWhileDisabled?.(id)
     const device = server.options.devices.list().find((d) => d.twoWayHostId === id)

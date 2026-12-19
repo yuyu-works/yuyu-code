@@ -1483,13 +1483,7 @@ export function startRemoteHost(
       report,
     }
     live = started
-    if (init?.twoWay && client) {
-      for (const device of devices.list()) {
-        if (device.twoWayHostId && client.statusOf(device.twoWayHostId)?.removed) {
-          await server.removeDevice(device.id)
-        }
-      }
-    }
+    if (init?.twoWay && client) await twoWay.reconcile()
     applyDiscovery(started)
     return started
   }
@@ -2524,7 +2518,11 @@ export function startRemoteHost(
         const started = withServing(
           async ({ server: s }) => {
             try {
-              const renamed = await s.renameDevice(id, name, 'owner')
+              const renamed = await s.renameDevice(
+                id,
+                name,
+                message.by === 'device' ? 'device' : 'owner',
+              )
               if (!renamed) {
                 log('warn', 'A device to rename was not there or its name was not one')
               }

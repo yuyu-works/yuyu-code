@@ -11,6 +11,7 @@ export interface TwoWayTarget {
 export interface TwoWayPrompt {
   requestId: string
   name: string
+  addedAt: number
   kind: TwoWayTarget['kind']
   expiresAt: number
 }
@@ -44,6 +45,8 @@ export function canPairTwoWay(peer: { kind: string; ssh?: unknown }): boolean {
 export function twoWayDefault(
   host: Pick<KnownHost, 'account' | 'ssh'>,
   account: string | null,
+  discoveredAccount?: string,
 ): boolean {
-  return !host.ssh && !!account && host.account === account
+  // A welcome is a peer assertion. Only our own signed-in relay lookup can opt in.
+  return !host.ssh && !!account && discoveredAccount === account && host.account === account
 }

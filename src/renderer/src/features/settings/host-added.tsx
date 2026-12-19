@@ -24,6 +24,7 @@ import {
 export function Added({
   host,
   updated = false,
+  discoveredAccount,
   title,
   note,
   onDone,
@@ -31,6 +32,7 @@ export function Added({
   host: HostStatus
   /** True when the link updated an already-paired host rather than adding a new one. */
   updated?: boolean
+  discoveredAccount?: string
   /** The dialog's title, when it is not the default connected title. */
   title?: string
   /** Optional supplemental note rendered below the connection callout. */
@@ -40,7 +42,7 @@ export function Added({
   const { t } = useTranslation('settings')
   const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
   const selfName = useComputerName()
-  const access = useHostAccess(host, updated)
+  const access = useHostAccess(host, updated, discoveredAccount)
   const displayName = hostDisplayName(host)
   const dualRelay = hostHasDualRelay(host, mainRelayUrl)
   const [name, setName] = useState(host.deviceName)

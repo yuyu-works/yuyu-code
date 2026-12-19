@@ -657,6 +657,14 @@ describe('host-admin-remote', () => {
       expect(remote.addReverseHost).not.toHaveBeenCalled()
     })
 
+    it('marks remote device renames as peer changes for permission prompts', async () => {
+      const { admin, remote } = createAdmin(await SettingsStore.load(dir))
+      expect(
+        await admin.answer(DESKTOP_ID, 'remote.renameDevice', { id: DESKTOP_ID, name: 'Office' }),
+      ).toEqual({ result: null })
+      expect(remote.renameDevice).toHaveBeenCalledWith(DESKTOP_ID, 'Office', 'device')
+    })
+
     it('allows remote.removeDevice only for the calling device itself and forbids removing other devices', async () => {
       const settings = await SettingsStore.load(dir)
       const { admin, remote } = createAdmin(settings)

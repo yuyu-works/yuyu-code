@@ -281,7 +281,7 @@ type AccountPairFailure = Exclude<HostPairingFailure, `ssh_${string}`> | 'unavai
 type AccountPairStep =
   | { kind: 'connecting' }
   | { kind: 'compare'; code: string; matched: boolean }
-  | { kind: 'added'; host: HostStatus; updated?: true }
+  | { kind: 'added'; host: HostStatus; updated?: true; discoveredAccount?: string }
   | { kind: 'failed'; reason: AccountPairFailure }
 
 const accountFailure = (reason: HostPairingFailure): AccountPairFailure =>
@@ -332,7 +332,12 @@ export function AccountPairFlow({
     if (state.state === 'compare') {
       setStep({ kind: 'compare', code: state.code, matched: state.matched })
     } else if (state.state === 'added') {
-      setStep({ kind: 'added', host: state.host, updated: state.updated })
+      setStep({
+        kind: 'added',
+        host: state.host,
+        updated: state.updated,
+        discoveredAccount: state.discoveredAccount,
+      })
     } else if (state.state === 'failed') {
       setStep({ kind: 'failed', reason: accountFailure(state.reason) })
     } else if (state.state === 'confirm') {
@@ -420,6 +425,7 @@ export function AccountPairFlow({
       <Added
         host={step.host}
         updated={step.updated}
+        discoveredAccount={step.discoveredAccount}
         title={t('hosts.account.pair.title', { name })}
         onDone={() => onDone(step.host)}
       />
@@ -570,7 +576,12 @@ export function AccountPairAllFlow({
           return {
             ...entry,
             pairId: null,
-            step: { kind: 'added', host: state.host, updated: state.updated },
+            step: {
+              kind: 'added',
+              host: state.host,
+              updated: state.updated,
+              discoveredAccount: state.discoveredAccount,
+            },
           }
         }
         if (state.state === 'failed') {
@@ -728,6 +739,7 @@ export function AccountPairAllFlow({
                 <BatchAccess
                   key={step.host.id}
                   host={step.host}
+                  discoveredAccount={step.discoveredAccount}
                   requesting={requesting}
                   setRequesting={setRequesting}
                 />
@@ -772,15 +784,17 @@ export function AccountPairAllFlow({
 
 function BatchAccess({
   host,
+  discoveredAccount,
   requesting,
   setRequesting,
 }: {
   host: HostStatus
+  discoveredAccount?: string
   requesting: boolean
   setRequesting: (value: boolean) => void
 }) {
   const { t } = useTranslation('settings')
-  const access = useHostAccess(host)
+  const access = useHostAccess(host, false, discoveredAccount)
   if (!access.eligible) return null
   return (
     <div className="kettu-sd__stack">

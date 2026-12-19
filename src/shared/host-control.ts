@@ -1265,7 +1265,13 @@ export type MainToRemoteHost =
   // and the hosts not connected are tried at once.
   | { type: 'remote-host:resume' }
   // Renames a paired device; answered by remote-host:device-renamed when requestId is given.
-  | { type: 'remote-host:rename-device'; requestId?: number; id: string; name: string }
+  | {
+      type: 'remote-host:rename-device'
+      requestId?: number
+      id: string
+      name: string
+      by?: 'device'
+    }
   // Opens a pairing code for the asker `codeId` names, voiding any code still open; its progress
   // comes back as remote-host:pairing under the same id.
   | { type: 'remote-host:pair'; codeId: number }

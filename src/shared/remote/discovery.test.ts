@@ -717,8 +717,11 @@ describe('desktop pairing policy', () => {
     expect(canPairTwoWay({ kind: 'desktop', ssh: true })).toBe(false)
     expect(canPairTwoWay({ kind: 'desktop' })).toBe(true)
   })
-  it('only opts in by default for the same known account', () => {
-    expect(twoWayDefault({ account: 'alice' }, 'alice')).toBe(true)
+  it('requires account discovery even if a link or code echoes the local account', () => {
+    expect(twoWayDefault({ account: 'alice' }, 'alice')).toBe(false)
+    expect(twoWayDefault({ account: 'alice' }, 'alice', 'alice')).toBe(true)
+    expect(twoWayDefault({ account: 'alice' }, 'alice', 'bob')).toBe(false)
+    expect(twoWayDefault({ account: 'bob' }, 'alice', 'alice')).toBe(false)
     expect(twoWayDefault({ account: 'alice' }, 'bob')).toBe(false)
     expect(twoWayDefault({ account: null }, null)).toBe(false)
     expect(twoWayDefault({}, 'alice')).toBe(false)

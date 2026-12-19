@@ -2783,6 +2783,7 @@
     "keywords": "主机 电脑 连接 配对 链接 远程 别的电脑 开发机 hosts host computer connect pair link ssh",
     "connectedGroup": "已连接电脑",
     "twoWay": {
+      "addedOn": "添加日期为 {{date}}。",
       "choice": "允许两台电脑互相访问",
       "offer": "{{self}} 已能访问 {{target}}。开启后，{{target}} 也能访问 {{self}}。",
       "upgrade": "{{target}} 已能访问 {{self}}。开启后，{{self}} 也能访问 {{target}}。",

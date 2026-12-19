@@ -4,7 +4,7 @@
 
 import path from 'node:path'
 import { addressKey } from '@shared/remote/address'
-import { deviceId } from '@shared/remote/device'
+import { deviceId, normalizeDeviceName } from '@shared/remote/device'
 import {
   HOSTS_FILE,
   MAX_HOST_ADDRESSES,
@@ -121,6 +121,10 @@ export class HostStore {
     const displayName = host.displayName !== undefined ? host.displayName : existing?.displayName
     const added: KnownHost = {
       ...host,
+      pairingName:
+        existing?.pairingName ??
+        normalizeDeviceName(displayName ?? existing?.name ?? host.name) ??
+        undefined,
       ...(displayName !== undefined ? { displayName } : {}),
       id,
       addresses: uniqueAddresses(host.addresses),
@@ -170,6 +174,9 @@ export class HostStore {
     if (!host) return null
     return parseKnownHost({
       ...host,
+      // Older files have no snapshot. Preserve the last local name before any update.
+      pairingName:
+        host.pairingName ?? normalizeDeviceName(host.displayName ?? host.name) ?? undefined,
       ...change,
       ...(change.addresses ? { addresses: uniqueAddresses(change.addresses) } : {}),
     })

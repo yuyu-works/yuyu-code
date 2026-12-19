@@ -516,7 +516,8 @@ export class RemoteServer {
   online(): string[] {
     const ids = new Set<string>()
     for (const session of this.sessions) {
-      if (session.connected) ids.add(session.device.id)
+      if (session.connected && !this.options.devices.isProvisional(session.device.id))
+        ids.add(session.device.id)
     }
     return [...ids]
   }
@@ -562,11 +563,17 @@ export class RemoteServer {
     linked = true,
   ): Promise<boolean> {
     const device = this.options.devices.get(id)
-    if (device && linked) this.options.twoWay?.deviceRemoved(device)
+    const provisional = this.options.devices.isProvisional(id)
+    if (device && linked && !provisional && by === 'owner')
+      this.options.twoWay?.deviceRemoved(device)
     // The store forgets the device before its write, so a handshake meanwhile finds it removed.
-    const removing = this.options.devices.remove(id)
+    const expired = by !== 'owner' && !!device?.twoWayHostId
+    const removing = this.options.devices.remove(id, expired)
     // Stop serving the old sessions immediately, but only acknowledge a durable removal.
-    const reason = removing.then<ClosingReason>((written) => (written ? 'removed' : 'unavailable'))
+    const reason = removing.then<ClosingReason>((written) => {
+      if (!written || provisional) return 'unavailable'
+      return expired ? 'expired' : 'removed'
+    })
     const closing = [
       ...[...this.connections]
         .filter((connection) => connection.device?.id === id)
@@ -583,7 +590,7 @@ export class RemoteServer {
     if (removed && !this.options.devices.get(id)) {
       this.focusedByDevice.delete(id)
       this.options.notifications?.()?.forget(id)
-      this.options.activity.record(id, { kind: 'removed', by })
+      if (!provisional) this.options.activity.record(id, { kind: 'removed', by })
       this.options.changed()
     }
     return removed
@@ -598,7 +605,7 @@ export class RemoteServer {
     const before = this.options.devices.get(id)
     if (!kept || !before) return null
     if (kept === before.name) return before
-    const renamed = await this.options.devices.rename(id, kept)
+    const renamed = await this.options.devices.rename(id, kept, by)
     if (!renamed) return null
     this.options.activity.record(id, { kind: 'renamed', from: before.name, to: kept, by })
     for (const session of this.sessions) {
@@ -751,7 +758,8 @@ export class RemoteServer {
     this.connections.delete(connection)
     this.sessions.add(session)
     this.options.devices.connected(session.device.id)
-    this.options.activity.opened(session.device.id)
+    if (!this.options.devices.isProvisional(session.device.id))
+      this.options.activity.opened(session.device.id)
     this.options.changed()
   }
 
@@ -1203,10 +1211,10 @@ class DeviceConnection {
       this.state = 'confirming'
       const approve = this.returnApproval
       this.returnApproval = null
-      device = await approve(account)
+      device = await approve(account, this)
     } else if (this.discovery) device = await this.confirmDiscovery(hello)
     else if (this.pairing) device = await this.confirm(hello)
-    else device = known && this.server.options.devices.get(known.id)
+    else device = known && !devices.isProvisional(known.id) ? devices.get(known.id) : null
     if (this.state !== 'hello' && this.state !== 'confirming') return
     if (!device) {
       if (joining) return this.close('invalid')
@@ -1216,7 +1224,7 @@ class DeviceConnection {
         .then<ClosingReason>((written) => {
           if (!written) return 'unavailable'
           this.server.options.log('info', `Told device ${known.id} that it was removed`)
-          return 'removed'
+          return this.removed?.expired ? 'expired' : 'removed'
         })
       return this.sayClosing(reason)
     }
@@ -1675,6 +1683,8 @@ class DeviceSession {
       log: server.options.log,
     })
     port.onMessage((data) => {
+      // Only the pairing coordinator can request or acknowledge mutual access.
+      if ((data as { type?: unknown } | null)?.type === 'two-way') return
       if (this.answered(data)) return
       this.forwards.observe(data)
       this.fromHost(data)
@@ -1979,7 +1989,8 @@ class DeviceSession {
     return {
       session: connection,
       target: { kind: 'device', id: device.id },
-      name: device.name,
+      name: device.pairingName ?? device.name,
+      addedAt: device.addedAt,
       current: () => this.connected && this.connection === connection && devices.isCurrent(device),
       send: (value) => this.send(value),
     }
@@ -2030,6 +2041,7 @@ class DeviceSession {
     }
     if (connection !== this.connection || this.state !== 'open') return
     if (message.kind === 'bytes') {
+      if (this.server.options.devices.isProvisional(this.device.id)) return
       if (this.forwards.bytes(message.stream, message.data)) return
       return this.uploads.bytes(message.stream, message.data)
     }
@@ -2039,6 +2051,8 @@ class DeviceSession {
       if (peer) this.server.options.twoWay?.receive(peer, raw)
       return
     }
+    // The return channel only carries consent until the host has been saved.
+    if (this.server.options.devices.isProvisional(this.device.id)) return
     this.fromDevice(message.value)
   }
 

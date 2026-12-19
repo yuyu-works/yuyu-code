@@ -240,7 +240,7 @@ export interface AdminRemote {
    */
   addReverseHost(host: ReverseHost): Promise<ReverseGrant | 'unsupported' | null>
   /** False when the device could not be renamed. */
-  renameDevice(id: string, name: string): Promise<boolean>
+  renameDevice(id: string, name: string, by: 'device'): Promise<boolean>
   /** False when the device could not be removed. */
   removeDevice(id: string): Promise<boolean>
   activity(id: string): Promise<DeviceActivity[]>
@@ -927,7 +927,9 @@ export class HostAdmin {
       }
       case 'remote.renameDevice': {
         const { id, name } = fields(params)
-        return (await remote.renameDevice(deviceIdArg(id), deviceName(name))) ? null : 'not_renamed'
+        return (await remote.renameDevice(deviceIdArg(id), deviceName(name), 'device'))
+          ? null
+          : 'not_renamed'
       }
       case 'remote.removeDevice': {
         const targetId = deviceIdArg(fields(params).id)

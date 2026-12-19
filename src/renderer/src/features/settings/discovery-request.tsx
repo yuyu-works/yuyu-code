@@ -283,6 +283,11 @@ function TwoWayConfirm({
         {t(prompt.kind === 'host' ? 'hosts.twoWay.offer' : 'hosts.twoWay.upgrade', {
           self,
           target: prompt.name,
+        })}{' '}
+        {t('hosts.twoWay.addedOn', {
+          date: new Intl.DateTimeFormat(currentLocale(), { dateStyle: 'medium' }).format(
+            prompt.addedAt,
+          ),
         })}
       </SettingsDialogHeader>
       <SettingsDialogBody>

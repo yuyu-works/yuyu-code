@@ -38,6 +38,8 @@ export interface PairedDevice {
   account: string | null
   /** The outbound host paired with this device by a confirmed two-way connection. */
   twoWayHostId?: string
+  /** Last name chosen locally, retained when a desktop renames itself. */
+  pairingName?: string
 }
 
 /** What pairing learns of a device; the host derives its id and the times. */
