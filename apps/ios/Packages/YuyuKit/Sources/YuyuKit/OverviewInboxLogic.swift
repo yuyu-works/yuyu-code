@@ -243,6 +243,9 @@ public struct InboxRequestRow: Equatable, Sendable {
     case .deviceAccess(let e) where e.decision == nil:
       return InboxRequestRow(
         entryId: e.id, kind: .other, askedAt: askedAt?[e.id] ?? fallbackAskedAt, isBatchEligible: false)
+    case .extensionChange(let e) where e.waits:
+      return InboxRequestRow(
+        entryId: e.id, kind: .other, askedAt: askedAt?[e.id] ?? fallbackAskedAt, isBatchEligible: false)
     case .mcpChange(let e) where e.outcome == nil:
       return InboxRequestRow(
         entryId: e.id, kind: .other, askedAt: askedAt?[e.id] ?? fallbackAskedAt, isBatchEligible: false)
