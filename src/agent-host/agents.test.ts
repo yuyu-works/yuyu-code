@@ -4,12 +4,12 @@ import { chmod, mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { AgentAccount, AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentOptionsStore, hasModelOption, type AgentOptionsFile } from './agent-options'
-import { agentError, AgentManager } from './agents'
+import { AGENT_TIMINGS, agentError, AgentManager } from './agents'
 import type { ExitInfo, SpawnedAgent } from './agent-process'
 import {
   AgentRequestError,
@@ -5865,5 +5865,69 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     const recovered = agents.status('codex').limits.find((l) => l.window === 'seven_day')
     expect(recovered).toMatchObject({ usedPercent: 3, state: 'ok' })
     expect(recovered?.extraUsage).toBeUndefined()
+  })
+})
+
+describe('a harness that cannot be looked for', () => {
+  const settings = () =>
+    makeSettings({ agents: { omp: { enabled: true }, minimax: { enabled: true } } })
+
+  it('does not keep the other agents from the list', async () => {
+    const { agents, program } = await createManager({
+      catalog: [OMP, MINIMAX],
+      settings,
+      detect: async (def) => {
+        if (def.id === 'minimax') throw new Error('EIO: i/o error, read')
+        return availableBinaryDetection(program)
+      },
+      probeCli: async () => ({ version: '1.0.0' }),
+    })
+    try {
+      const listed = new Map((await agents.list()).map((status) => [status.id, status]))
+      expect(listed.get('omp')?.state).toBe('available')
+      expect(listed.get('minimax')).toMatchObject({
+        state: 'not-installed',
+        reason: { kind: 'cannot-run', why: 'EIO: i/o error, read' },
+      })
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('holds the list up only so long once another is found, and is in it when found', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => void vi.useRealTimers())
+    const find = new Map<string, (detection: Detection) => void>()
+    const { agents, emitted } = await createManager({
+      catalog: [OMP, MINIMAX],
+      settings,
+      detect: (def) => new Promise<Detection>((resolve) => void find.set(def.id, resolve)),
+      probeCli: async () => ({ version: '1.0.0' }),
+    })
+    // A program of the user's own, outside the folder for those the app installs.
+    const found = availableBinaryDetection(process.execPath)
+    try {
+      let listed: AgentStatus[] | null = null
+      const listing = agents.list().then((statuses) => (listed = statuses))
+      await vi.waitFor(() => expect(find.size).toBe(2))
+      await vi.advanceTimersByTimeAsync(AGENT_TIMINGS.firstDetectionMs)
+      // None found yet is not none.
+      expect(listed).toBeNull()
+
+      find.get('omp')!(found)
+      const states = new Map((await listing).map((status) => [status.id, status]))
+      expect(states.get('omp')?.state).toBe('available')
+      expect(states.get('minimax')).toMatchObject({
+        state: 'not-installed',
+        reason: { kind: 'cannot-run' },
+      })
+
+      find.get('minimax')!(found)
+      await vi.waitFor(() =>
+        expect(emitted.findLast((status) => status.id === 'minimax')?.state).toBe('available'),
+      )
+    } finally {
+      await agents.stopAll()
+    }
   })
 })

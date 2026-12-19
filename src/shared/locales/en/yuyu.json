@@ -345,5 +345,9 @@
     },
     "simulator": "{{name}} simulator",
     "simulatorNote": "This shuts it down. Its apps and data stay."
+  },
+  "detect": {
+    "failed": "Could not look for {{agent}} on this computer: {{reason}}",
+    "slow": "no answer after {{seconds}} s. It is still being looked for and shows up here once it is found."
   }
 }

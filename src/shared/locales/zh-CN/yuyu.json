@@ -343,5 +343,9 @@
     },
     "simulator": "模拟器 {{name}}",
     "simulatorNote": "相当于把它关机，装在里面的应用和数据都还在。"
+  },
+  "detect": {
+    "failed": "没能在这台电脑上查找 {{agent}}：{{reason}}",
+    "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。"
   }
 }
