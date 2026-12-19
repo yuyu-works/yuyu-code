@@ -777,6 +777,7 @@ describe('Antigravity CLI update prefers agy update over manifest download', () 
     const def = options.def ?? ANTIGRAVITY
 
     const agents = new AgentManager({
+      fetchRegistry: async () => new Map(),
       catalog: [def],
       platform,
       nodeRuntime,
@@ -959,6 +960,7 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
     const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
 
     const agents = new AgentManager({
+      fetchRegistry: async () => new Map(),
       catalog: [CLAUDE_CODE],
       platform,
       nodeRuntime,
@@ -1089,6 +1091,7 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
         let currentVersion = '0.176.0'
         const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
         const agents = new AgentManager({
+          fetchRegistry: async () => new Map(),
           catalog: [CODEX],
           platform,
           nodeRuntime,
@@ -1188,6 +1191,7 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
     const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
 
     const agents = new AgentManager({
+      fetchRegistry: async () => new Map(),
       catalog: [CODEX],
       platform,
       nodeRuntime,
@@ -1291,6 +1295,7 @@ describe('Legacy ~/.claude/local npm wrapper & no-version-change convergence (#5
     const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
 
     const agents = new AgentManager({
+      fetchRegistry: async () => new Map(),
       catalog: [PI],
       platform,
       nodeRuntime,
@@ -3360,6 +3365,7 @@ describe('Claude Code autoUpdatesChannel alignment and downgrade prevention (#60
     const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
 
     const agents = new AgentManager({
+      fetchRegistry: async () => new Map(),
       catalog: [CLAUDE_CODE],
       platform,
       nodeRuntime,
@@ -4226,6 +4232,7 @@ describe('Claude Code custom launcher detection and update guard (#6311)', () =>
     })
 
     const agents = new AgentManager({
+      fetchRegistry: async () => new Map(),
       catalog: [CLAUDE_CODE],
       platform,
       nodeRuntime,
@@ -4485,6 +4492,7 @@ describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection
     const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
 
     const agents = new AgentManager({
+      fetchRegistry: async () => new Map(),
       catalog: [CODEX],
       platform: 'win32',
       nodeRuntime,
@@ -4566,6 +4574,7 @@ describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection
     let processStopped = false
 
     const agents = new AgentManager({
+      fetchRegistry: async () => new Map(),
       catalog: [CODEX],
       platform: 'win32',
       nodeRuntime,
@@ -4686,6 +4695,7 @@ describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection
     let runCalls = 0
 
     const agents = new AgentManager({
+      fetchRegistry: async () => new Map(),
       catalog: [CODEX],
       platform: 'win32',
       nodeRuntime,
@@ -5910,6 +5920,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     })
 
     const agents = new AgentManager({
+      fetchRegistry: async () => new Map(),
       catalog: [CLAUDE_CODE],
       platform: 'darwin',
       nodeRuntime,
