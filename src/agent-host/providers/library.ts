@@ -766,6 +766,10 @@ export class ProviderLibrary implements ProviderLibraryService {
   private toPublicView(stored: StoredProvider): ModelProvider {
     const isLocal = isLocalEndpoints(stored.endpoints)
     const secret = this.usableKey(stored)
+    const activeHeaders = new Set(Object.keys(stored.headers).map((name) => name.toLowerCase()))
+    const headersHeld = Object.keys(stored.held?.headers?.values ?? {}).some(
+      (name) => !activeHeaders.has(name.toLowerCase()),
+    )
     return {
       id: stored.id,
       name: stored.name,
@@ -783,6 +787,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         last4: maskKeyLast4(secret),
         ...(secret !== null && this.keysPlainText ? { plainText: true } : {}),
         ...(secret === null && this.secretKeys.has(stored.id) ? { held: true } : {}),
+        ...(headersHeld ? { headersHeld: true } : {}),
       },
       currency: stored.currency,
       balanceSpec: isLocal ? null : cloneBalanceSpec(stored.balanceSpec),

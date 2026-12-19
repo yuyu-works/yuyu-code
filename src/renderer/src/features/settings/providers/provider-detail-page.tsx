@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next'
 import { isProviderKeyQuota, resolveConvertedProtocolProbe } from '@shared/agent-providers'
 import {
   PROVIDER_PROTOCOLS,
+  needsHeldKey,
   providerProtocols,
   type ModelProvider,
   type ProviderModel,
@@ -182,8 +183,10 @@ function ProviderDetailBody({
         : t('providers.detail.testedAgo', { ago: mediumAgo(provider.status.checkedAt, now) })
       : null
 
+  const needsKey = needsHeldKey(provider)
+  const headersHeld = provider.key.headersHeld
   const heroStatusTone: 'ok' | 'warn' | 'bad' | 'idle' =
-    provider.key.held || (provider.status.state === 'unreachable' && provider.isLocal)
+    needsKey || headersHeld || (provider.status.state === 'unreachable' && provider.isLocal)
       ? 'warn'
       : provider.status.state === 'auth_error' ||
           provider.status.state === 'error' ||
@@ -194,7 +197,8 @@ function ProviderDetailBody({
           : 'ok'
 
   const heroStatusText = (() => {
-    if (provider.key.held) return t('providers.list.statusKeyHeld')
+    if (needsKey) return t('providers.list.statusKeyHeld')
+    if (headersHeld) return t('providers.list.statusHeadersHeld')
     if (provider.status.state === 'unreachable' && provider.isLocal) {
       return t('providers.list.statusLocalDown')
     }
@@ -313,7 +317,7 @@ function ProviderDetailBody({
 
   const maskedKey = (() => {
     if (!provider.key.set) {
-      return provider.isLocal && !provider.key.held
+      return provider.isLocal && provider.authKind === 'none'
         ? t('providers.detail.connection.keyNotNeeded')
         : t('providers.detail.connection.keyUnset')
     }
@@ -541,12 +545,17 @@ function ProviderDetailBody({
           </span>
         </div>
 
-        {provider.key.held && (
+        {needsKey && (
           <div className="kmp-detail-alert">
-            <ProviderKeyHeldAlert onSetKey={() => setKeyDialogOpen(true)} />
+            <ProviderKeyHeldAlert onEdit={() => setKeyDialogOpen(true)} />
           </div>
         )}
-        {errorKind && !provider.key.held && (
+        {headersHeld && (
+          <div className="kmp-detail-alert">
+            <ProviderKeyHeldAlert headers onEdit={() => setEndpointsDialogOpen(true)} />
+          </div>
+        )}
+        {errorKind && !needsKey && (
           <div className="kmp-detail-alert">
             <ProviderErrorAlert
               errorKind={errorKind}

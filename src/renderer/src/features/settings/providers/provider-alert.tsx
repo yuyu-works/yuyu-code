@@ -179,19 +179,31 @@ export function ProviderErrorAlert({
   )
 }
 
-/** yuyu: Says why the key stored here is not in use, and where to enter it. */
-export function ProviderKeyHeldAlert({ onSetKey }: { onSetKey: () => void }) {
+/** The API key and custom headers are entered separately and may be held independently. */
+export function ProviderKeyHeldAlert({
+  headers,
+  onEdit,
+}: {
+  headers?: boolean
+  onEdit: () => void
+}) {
   const { t } = useTranslation('settings')
   return (
     <div className="k-alert kmp-alert" data-tone="amber" role="status">
       <Icon icon={Alert02Icon} size={18} />
       <span className="k-alert__body">
-        <b>{t('providers.errors.keyHeldTitle')}</b>
-        <small>{t('providers.errors.keyHeldDetail')}</small>
+        <b>
+          {headers ? t('providers.list.statusHeadersHeld') : t('providers.errors.keyHeldTitle')}
+        </b>
+        <small>
+          {headers ? t('providers.errors.headersHeldDetail') : t('providers.errors.keyHeldDetail')}
+        </small>
       </span>
       <span className="kmp-alert__act">
-        <SetButton size="sm" onClick={onSetKey}>
-          {t('providers.detail.connection.setKey')}
+        <SetButton size="sm" onClick={onEdit}>
+          {headers
+            ? t('providers.detail.connection.editEndpoints')
+            : t('providers.detail.connection.setKey')}
         </SetButton>
       </span>
     </div>

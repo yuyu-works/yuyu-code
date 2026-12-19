@@ -796,6 +796,17 @@ export class ConfigSyncManager {
               conflict.remoteValue = null
             }
           }
+          // A locked save may have kept only checksums. Revisit the cloud revision even
+          // when its owner never edits it again, including after a local choice clears the hold.
+          if (
+            !conflict.resolved &&
+            !conflict.encryptedValues &&
+            conflict.remoteValue === null &&
+            conflict.remoteChecksum !== 'deleted'
+          ) {
+            const entry = this.state.items[itemKey(conflict.domain, conflict.itemId)]
+            this.state.cursor = Math.min(this.state.cursor, Math.max(0, (entry?.revision ?? 1) - 1))
+          }
           if (conflict.encryptedValues) {
             if (!conflict.resolved) {
               needsHydrate = true
@@ -2396,7 +2407,11 @@ export class ConfigSyncManager {
       const known = state.items[itemKey(domain, knownLogical)]
       // This computer's own write coming back, or one it has already taken.
       if (known && !known.gated && !known.pendingApply && isSameRevision(known, meta)) {
-        return 'skipped'
+        const needsSecret =
+          domain === 'secrets' &&
+          known.conflictHold &&
+          this.latestUnresolvedConflict(domain, knownLogical, state)?.remoteValue === null
+        if (!needsSecret) return 'skipped'
       }
     }
     if (meta.deleted) {
@@ -3363,10 +3378,28 @@ export class ConfigSyncManager {
     const waits = (item: SyncUpsert): boolean => {
       const pair = item.domain === 'secrets' ? providerPairOf(item.domain, item.itemId) : null
       const entry = state.items[itemKey(item.domain, item.itemId)]
-      // Versions before 0.2.2 do not say where their keys may go.
-      if (!pair || !entry?.keyOrigins) return false
+      if (!pair || !entry) return false
       const endpoints = endpointsOf(pair)
-      if (endpoints === undefined || isGivenFor(entry.keyOrigins, endpoints)) return false
+      // A deletion in this batch happens before the key write. Keep the key pending
+      // until the provider returns with an address it was given for.
+      const removed = batch.deletes.some(
+        (item) => item.domain === 'optional' && item.itemId === pair.provider.itemId,
+      )
+      const knownProvider = state.items[itemKey('optional', pair.provider.itemId)]
+      const missing =
+        endpoints === undefined &&
+        (entry.pendingApplyReason === OTHER_ADDRESSES ||
+          (knownProvider && this.isItemEnabled('optional', pair.provider.itemId)))
+      if (removed || missing) {
+        // A legacy key with no provider says nothing about a future provider of that name.
+        entry.keyOrigins ??= []
+      } else if (
+        !entry.keyOrigins ||
+        endpoints === undefined ||
+        isGivenFor(entry.keyOrigins, endpoints)
+      ) {
+        return false
+      }
       entry.pendingApply = 'deferred'
       entry.pendingApplyReason = OTHER_ADDRESSES
       if (entry.pendingLocalChecksum === undefined) {

@@ -696,6 +696,11 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                           )}
                         </div>
                       </div>
+                      {conflict.mayUseRemoteKey && (
+                        <p className="ks-empty-note">
+                          {t('sync.dialogs.conflict.remoteKeyFallback')}
+                        </p>
+                      )}
                       <div className="ks-diff-actions">
                         <SetButton
                           variant="secondary"

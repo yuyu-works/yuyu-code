@@ -85,7 +85,9 @@ const KEYS =
 // The first group stays: looked behind for instead, a long run of blanks takes minutes.
 const SECRETS: readonly RegExp[] = [
   /()-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[^]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g,
-  /(authorization["'`]?\s{0,9}[=:]\s{0,9}["'`]?(?:[a-z]{1,9}[ \t]{1,9})?)[^\s"'`]+/gi,
+  // An unknown scheme can look like a bare key. Hide both words in that case.
+  /(authorization["'`]?\s{0,9}[=:]\s*["'`]?)(?!(?:bearer|basic|token)\s)[a-z0-9!#$%&'*+.^_`|~-]+\s+[^\s"'`]+/gi,
+  /(authorization["'`]?\s{0,9}[=:]\s*["'`]?(?:(?:bearer|basic|token)\s+)?)[^\s"'`]+/gi,
   // What follows a scheme, unless it is an ordinary word.
   /(\b(?:bearer|basic)\s{1,9})(?=\S*\d|\S{20})[^\s"'`]{8,}/gi,
   /((?:(?:^|[^a-z0-9_-])--?[a-z_-]{0,40}(?:key|token|secret|password|passwd)|\bx-api-key)\s{1,9}["'`]?)[^\s"'`]{8,}/gi,

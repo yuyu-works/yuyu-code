@@ -92,6 +92,14 @@ export interface ProviderKeySummary {
   plainText?: boolean
   /** yuyu: A key is stored that was given for other addresses, so it is not in use. */
   held?: boolean
+  /** Sensitive request headers held separately from the API key. */
+  headersHeld?: boolean
+}
+
+export function needsHeldKey(
+  provider: Pick<ModelProvider, 'key' | 'isLocal' | 'authKind'>,
+): boolean {
+  return provider.key.held === true && !(provider.isLocal && provider.authKind === 'none')
 }
 
 export interface ProviderBalancePart {

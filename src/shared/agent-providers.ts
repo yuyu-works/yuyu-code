@@ -254,6 +254,9 @@ export function resolveConvertedProtocolProbe(
   if (endpoints?.[protocol]?.trim() && (!status || status === 'skipped')) return null
   for (const upstream of PROTOCOL_CONVERSION_PREFERENCE[protocol]) {
     const candidate = results[upstream]
+    // Routing tries a configured but untested address before a lower-priority probe.
+    // No conversion has been verified through that address yet.
+    if (endpoints?.[upstream]?.trim() && (!candidate || candidate.status === 'skipped')) return null
     if (candidate?.status === 'ok') {
       return { upstream, latencyMs: candidate.latencyMs }
     }
