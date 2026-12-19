@@ -1,0 +1,54 @@
+name: Update check
+
+# Checks that a version keeps the data of the release before it, as update-check.yml says. Started
+# by hand with two versions or two ids of Release runs, and on pull requests that change the check,
+# where it updates the release before the latest to the latest.
+#
+#   gh workflow run update-check-run.yml -f from=0.2.0 -f to=0.2.1
+#   gh workflow run update-check-run.yml -f to=<id of a Release run>
+on:
+  workflow_dispatch:
+    inputs:
+      to:
+        description: Version, id of a Release run, or latest
+        type: string
+        required: true
+        default: latest
+      from:
+        description: Version or id of a Release run; empty for the published release before
+        type: string
+        required: false
+        default: ''
+      fault:
+        description: Break the check on purpose, to see it fail
+        type: choice
+        options: [none, lose-session, wrong-package]
+        default: none
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - .github/workflows/update-check.yml
+      - .github/workflows/update-check-run.yml
+      - tools/yuyu/update-check.mjs
+
+run-name: >-
+  Update check ${{ inputs.from || 'previous' }} to ${{ inputs.to || 'latest' }}${{
+  inputs.fault && inputs.fault != 'none' && format(', broken: {0}', inputs.fault) || '' }}
+
+permissions:
+  contents: read
+  # Another run's build.
+  actions: read
+
+concurrency:
+  group: update-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Update check
+    uses: ./.github/workflows/update-check.yml
+    with:
+      to: ${{ inputs.to || 'latest' }}
+      from: ${{ inputs.from }}
+      fault: ${{ inputs.fault || 'none' }}
