@@ -35,10 +35,11 @@ import {
   isArtifactTypeName,
 } from '@shared/artifact-types'
 import type { SheetResults } from '@shared/artifact-sheet'
-import type {
-  HostSyncApplyRequest,
-  HostSyncApplyResult,
-  HostSyncSnapshot,
+import {
+  HostSyncWriteError,
+  type HostSyncApplyRequest,
+  type HostSyncApplyResult,
+  type HostSyncSnapshot,
 } from '@shared/config-sync-bridge'
 import type {
   ArtifactBrief,
@@ -521,7 +522,7 @@ export class AgentHost {
   /** 等待 agent-host 回复的云同步快照读取请求。 */
   private readonly syncSnapshotRequests = new Map<
     number,
-    (snapshot: HostSyncSnapshot | null) => void
+    (snapshot: HostSyncSnapshot | null, unwritten?: boolean) => void
   >()
   private nextSyncSnapshotId = 1
   /** 等待 agent-host 回复的云同步落盘应用请求。 */
@@ -841,15 +842,16 @@ export class AgentHost {
   readConfigSyncSnapshot(timeoutMs = SYNC_SNAPSHOT_TIMEOUT_MS): Promise<HostSyncSnapshot | null> {
     if (this.host.state !== 'ready') return Promise.resolve(null)
     const requestId = this.nextSyncSnapshotId++
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.syncSnapshotRequests.delete(requestId)
         log.warn(`No config sync snapshot answer within ${timeoutMs} ms`)
         resolve(null)
       }, timeoutMs)
-      this.syncSnapshotRequests.set(requestId, (snapshot) => {
+      this.syncSnapshotRequests.set(requestId, (snapshot, unwritten) => {
         clearTimeout(timer)
-        resolve(snapshot)
+        if (unwritten) reject(new HostSyncWriteError())
+        else resolve(snapshot)
       })
       if (!this.host.post({ type: 'host:sync-snapshot-request', requestId })) {
         this.syncSnapshotRequests.get(requestId)?.(null)
@@ -1799,7 +1801,7 @@ export class AgentHost {
         if (message.error) {
           log.warn(`Agent host failed to read config sync snapshot: ${message.error}`)
         }
-        resolve(message.snapshot ?? null)
+        resolve(message.snapshot ?? null, message.unwritten)
         break
       }
       case 'host:sync-apply': {

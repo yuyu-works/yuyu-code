@@ -91,10 +91,6 @@ export const PAIRING_URL = `${ACCOUNT_URL}/pair`
 export const GITHUB_REPOSITORY = 'yuyu-works/yuyu-code'
 /** The code repository's page. */
 export const REPOSITORY_URL = `https://github.com/${GITHUB_REPOSITORY}`
-/** The license, which the About page links to. */
-export const LICENSE_URL = `${REPOSITORY_URL}/blob/main/LICENSE`
-/** Kettu's repository: Yuyu Code is a modified version of it, as the About page says. */
-export const UPSTREAM_URL = 'https://github.com/KettuAI/Kettu'
 /** Where to write to the team. */
 export const CONTACT_EMAIL = 'yu@anzhiyu.com'
 

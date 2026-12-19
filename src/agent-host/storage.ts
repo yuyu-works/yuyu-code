@@ -24,6 +24,7 @@ import {
 } from '@shared/git'
 import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
 import { isBotRequestSourceKind, isBotWorkVisibility, type BotSessionRef } from '@shared/bots'
+import { noteStamp, stamped } from '@shared/file-stamp'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import {
   isTaskPermissionPolicy,
@@ -202,6 +203,8 @@ export interface JsonFileOptions<T> {
   debounceMs?: number
   /** Written without indentation, for a large file that is rewritten often. */
   compact?: boolean
+  /** Writes `stamped` content, for a file that sync reads. */
+  stamp?: boolean
   /** What is written for the data, when the file keeps it in another shape than `parse` gives. */
   serialize?(data: T): unknown
   /** 直接返回完整 JSON 文本（跳过 `JSON.stringify`），用于局部增量序列化；仍由原子写盘补齐末尾换行。 */
@@ -296,6 +299,7 @@ export class JsonFile<T> {
     } catch {
       return this.recover('it is not valid JSON')
     }
+    noteStamp(file, raw)
     const migrated = migrate(raw, this.options.version, this.options.migrations)
     if (migrated.kind === 'newer') {
       this.readOnly = true
@@ -367,11 +371,15 @@ export class JsonFile<T> {
       clearTimeout(this.retryTimer)
       this.retryTimer = null
     }
-    const { serialize, compact } = this.options
+    const { serialize, compact, stamp, file } = this.options
     const serializeRaw = this.serializeRawFn ?? this.options.serializeRaw
+    const content = (): unknown => {
+      const value = serialize ? serialize(data) : data
+      return stamp ? stamped(file, value as object) : value
+    }
     const json = serializeRaw
       ? serializeRaw(data)
-      : JSON.stringify(serialize ? serialize(data) : data, null, compact ? undefined : 2)
+      : JSON.stringify(content(), null, compact ? undefined : 2)
     const contents = `${json}\n`
     const writer = this.options.writeFile ?? writeFileAtomic
     const customWriter = this.options.writeFile !== undefined
@@ -2282,6 +2290,7 @@ export function projectsFile(userDataPath: string, log: LogFn): JsonFile<Project
     parse: parseProjectsFile,
     empty: () => ({ version: 1, projects: [] }),
     log,
+    stamp: true,
   })
 }
 
@@ -2513,6 +2522,7 @@ export function routinesFile(userDataPath: string, log: LogFn): JsonFile<Routine
     parse: parseRoutinesFile,
     empty: () => ({ version: 1, routines: [] }),
     log,
+    stamp: true,
   })
 }
 

@@ -1,4 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { HostStore } from '../remote-host/hosts'
+import { DesktopLocalSyncAdapter } from './sync/local-adapter'
+import { FakeSyncGateway } from './sync/fake-gateway'
+import { device, manager, removeDevices } from './sync/test-devices'
 import { beginDaemonPairing, type DaemonRetry } from './daemon-retry'
 import type { RemoteHostDeps } from './remote-host'
 import { deviceId } from '@shared/remote/device'
@@ -930,5 +936,126 @@ describe('RemoteHost relayNodes lifecycle (#6810)', () => {
     await running.host.stop()
     expect(child2.stops).toEqual([{ type: 'remote-host:shutdown', reason: 'stopping' }])
     expect(running.host.relayNodes).toBeUndefined()
+  })
+})
+
+describe('RemoteHost host names in sync', () => {
+  afterEach(removeDevices)
+
+  const PAIRED = {
+    publicKey: Buffer.alloc(32, 3).toString('base64'),
+    name: 'server',
+    platform: 'linux' as const,
+    version: '0.0.0-test',
+    addresses: [],
+    deviceName: 'Laptop',
+  }
+
+  /** A computer with remote access off, whose remote-host process runs only while it knows hosts. */
+  async function computer(paired: boolean) {
+    const of = await device()
+    const store = await HostStore.load(of.dir, () => {})
+    if (paired) await store.add(PAIRED)
+    const { host: remote } = createRemoteHost({ hostsKnown: async () => store.list().length > 0 })
+    await remote.setEnabled(false)
+    const report = () =>
+      fakeHosts.instances
+        .find((process) => process === running)!
+        .emit({
+          type: 'remote-host:hosts',
+          hosts: store.list().map((entry) => ({ ...entry, connection: { state: 'offline' } })),
+        })
+    const running = paired ? fakeHosts.instances.at(-1) : undefined
+    if (running) {
+      const post = running.post.bind(running)
+      running.post = (message) => {
+        if (message.type === 'remote-host:write-hosts') {
+          void store.flushWritten().then((written) => {
+            const { requestId } = message
+            running.emit({ type: 'remote-host:hosts-written', requestId, written })
+          })
+        }
+        if (message.type === 'remote-host:host-display-name') {
+          store.update(message.id, { displayName: message.name ?? undefined })
+          report()
+        }
+        return post(message)
+      }
+      report()
+    }
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: of.dir,
+      settings: of.settings,
+      hostAliases: {
+        list: () =>
+          remote.hosts &&
+          remote.knownHosts.flatMap(({ id, displayName }) =>
+            displayName === undefined ? [] : [{ hostId: id, displayName }],
+          ),
+        apply: ({ hostId, displayName }) =>
+          void remote.setHostDisplayName(hostId, displayName ?? null),
+        remove: (hostId) => void remote.setHostDisplayName(hostId, null),
+        flushWritten: () => remote.hostsWritten(),
+      },
+    })
+    return {
+      ...of,
+      adapter,
+      remote,
+      store,
+      running,
+      name: () => store.list()[0]?.displayName,
+      rename: (name: string) => {
+        store.update(store.list()[0]!.id, { displayName: name })
+        report()
+      },
+      async forget() {
+        await store.remove(store.list()[0]!.id)
+        report()
+        await flushChanges(remote)
+      },
+    }
+  }
+
+  it('deletes the last name everywhere once the process has stopped', async () => {
+    const gateway = new FakeSyncGateway()
+    const options = { enabledDomains: ['hosts-network' as const] }
+    const [a, b, never] = [await computer(true), await computer(true), await computer(false)]
+    const syncA = manager(a, gateway, 'dev-a', options)
+    await syncA.initializeNewKey()
+    const key = (await a.keys.loadKey('acc'))!.masterKey
+    await b.keys.saveKey('acc', key)
+    await never.keys.saveKey('acc', key)
+    const syncB = manager(b, gateway, 'dev-b', options)
+    const syncNever = manager(never, gateway, 'dev-c', options)
+    const cursor = async (dir: string) =>
+      JSON.parse(await readFile(join(dir, 'sync', 'acc', 'state.json'), 'utf8')).cursor
+
+    a.rename('One')
+    await syncA.sync()
+    await syncB.sync()
+    expect(b.name()).toBe('One')
+    // A computer that never paired has no process to ask, and still moves on.
+    await syncNever.sync()
+    await syncA.sync()
+    expect(await cursor(never.dir)).toBe(await cursor(a.dir))
+
+    await a.forget()
+    expect(a.running!.state).toBe('stopped')
+    expect(await syncA.sync()).toMatchObject({ status: 'ok', deleted: 1 })
+    await syncB.sync()
+    expect(b.name()).toBeUndefined()
+  })
+
+  it('counts nothing as written while the file may still hold hosts', async () => {
+    // Without a process: the file still has the hosts, or cannot be read.
+    for (const hostsKnown of [
+      vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true),
+      vi.fn().mockRejectedValue(new Error('remote/hosts.json cannot be read')),
+    ]) {
+      const { host } = createRemoteHost({ hostsKnown })
+      await host.setEnabled(false)
+      expect(await host.hostsWritten()).toBeNull()
+    }
   })
 })

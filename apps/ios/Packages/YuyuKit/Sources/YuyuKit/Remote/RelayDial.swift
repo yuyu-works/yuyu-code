@@ -116,7 +116,8 @@ extension Relay {
       var healthyByTier: [Int: [RelayEndpoint]] = [:]
       var coolingByTier: [Int: [RelayEndpoint]] = [:]
       for (idx, endpoint) in relays.enumerated() {
-        let key = endpoint.tier ?? idx
+        // A picked relay goes alone, before the rest of its tier.
+        let key = 2 * (endpoint.tier ?? idx) + (endpoint.isPicked && !endpoint.coolingDown ? 0 : 1)
         if endpoint.coolingDown {
           coolingByTier[key, default: []].append(endpoint)
         } else {

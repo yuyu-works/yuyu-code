@@ -3,9 +3,11 @@ package com.anzhiyu.yuyucode.kit.account
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -17,6 +19,8 @@ import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -239,6 +243,75 @@ class AccountPersistenceAndCancellationTest {
             val first = if (failing) null else "at_1"
             assertEquals(listOf(first, "at_2"), withTimeout(5_000L) { tokens.await() })
         }
+    }
+
+    /** Keeps the write of a renamed account waiting until a later change is kept, or half a second. */
+    private class SlowRenameStore(private val inner: SecretStore) : SecretStore by inner {
+        val renaming = CountDownLatch(1)
+        private val later = CountDownLatch(1)
+
+        override fun write(secret: ByteArray, account: String) {
+            if (renaming.count > 0 && "Renamed" in secret.decodeToString()) {
+                renaming.countDown()
+                later.await(500, TimeUnit.MILLISECONDS)
+                inner.write(secret, account)
+            } else {
+                inner.write(secret, account)
+                if (renaming.count == 0L) later.countDown()
+            }
+        }
+
+        override fun delete(account: String) {
+            inner.delete(account)
+            if (renaming.count == 0L) later.countDown()
+        }
+    }
+
+    private suspend fun keptAfter(change: suspend (YuyuAccount) -> Unit): AccountStore.Stored? = coroutineScope {
+        val refreshes = AtomicInteger(0)
+        val service = AccountService(
+            baseUrl = "https://account.test",
+            fetcher = AccountHttpFetcher { req ->
+                when {
+                    req.url.endsWith("/api/oauth/token") -> {
+                        val count = refreshes.incrementAndGet()
+                        AccountHttpResponse(
+                            statusCode = 200,
+                            body = """{"access_token":"at_$count","refresh_token":"rt_$count","expires_in":900}""".toByteArray(),
+                        )
+                    }
+                    req.url.endsWith("/api/v1/me") -> AccountHttpResponse(
+                        statusCode = 200,
+                        body = """{"account":{"id":"u_1","email":"user@kettu.sh","name":"Renamed"},"subscription":{"status":"active"}}""".toByteArray(),
+                    )
+                    else -> AccountHttpResponse(statusCode = 404, body = ByteArray(0))
+                }
+            },
+        )
+        val secrets = SlowRenameStore(MemorySecretStore())
+        val store = seedAccountStore(secrets, refreshToken = "rt_0")
+        val account = YuyuAccount(
+            service = service,
+            store = store,
+            client = AccountClientInfo(name = "Pixel", os = "Android 16", arch = "arm64", version = "0.0.6"),
+        )
+        val checking = launch(Dispatchers.Default) { account.check() }
+        assertTrue(withContext(Dispatchers.IO) { secrets.renaming.await(5, TimeUnit.SECONDS) })
+        change(account)
+        checking.join()
+        store.read()
+    }
+
+    @Test
+    fun `a renewed sign-in is not written over by the account read before it`() = runBlocking {
+        val kept = keptAfter { assertEquals("at_2", it.accessToken(refused = "at_1")) }
+        assertEquals("rt_2", kept?.refreshToken)
+        assertEquals("Renamed", kept?.account?.profile?.name)
+    }
+
+    @Test
+    fun `an account read before signing out is not kept after it`() = runBlocking {
+        assertNull(keptAfter { it.signOut() })
     }
 
     @Test
