@@ -81,16 +81,16 @@ function maskedSecret(value: string, showsEnd = true): string {
 }
 
 const KEYS =
-  /\b(?:sk[-_]|[pr]k_|gsk_|hf_|npm_|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|AIza|AKIA|ASIA|eyJ)[A-Za-z0-9_.-]{10,}/g
+  /\b(?:sk-|(?:[spr]k_|gsk_|hf_|npm_)(?=[A-Za-z0-9_.-]{0,60}\d)|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|AIza|AKIA|ASIA|eyJ)[A-Za-z0-9_.-]{10,}/g
 // The first group stays: looked behind for instead, a long run of blanks takes minutes.
 const SECRETS: readonly RegExp[] = [
   /()-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[^]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g,
-  /(authorization["'`]?\s{0,9}[=:]\s{0,9}["'`]?(?:[a-z]+\s{1,9})?)[^\s"'`]+/gi,
+  /(authorization["'`]?\s{0,9}[=:]\s{0,9}["'`]?(?:[a-z]{1,9}[ \t]{1,9})?)[^\s"'`]+/gi,
   // What follows a scheme, unless it is an ordinary word.
   /(\b(?:bearer|basic)\s{1,9})(?=\S*\d|\S{20})[^\s"'`]{8,}/gi,
-  /((?:^|[\s"'`])--?[a-z_-]{0,40}(?:key|token|secret|password|passwd)\s{1,9}["'`]?)[^\s"'`]{8,}/gi,
+  /((?:(?:^|[^a-z0-9_-])--?[a-z_-]{0,40}(?:key|token|secret|password|passwd)|\bx-api-key)\s{1,9}["'`]?)[^\s"'`]{8,}/gi,
   /(:\/\/[^\s/@:]*:)[^\s/]+(?=@)/g,
-  /((?:[?&]key|(?:api|access|private|secret)key|[_-]key|token|secret|passw(?:or)?d|passphrase|credential)["'`]?\s{0,9}[=:]\s{0,9}["'`]?)(?!(?:await|undefined|null|true|false|none)\b)[^\s"'`,;&)}\]=][^\s"'`,;&)}\]]*/gi,
+  /((?:[?&]key|(?:api|access|private|secret)key|[_-]key|token|secret|passw(?:or)?d|passphrase|credential)["'`]?\s{0,9}[=:]\s{0,9}["'`]?)(?!(?:await|undefined|null|true|false|none)(?:[\s"'`,;&)}\]]|$))[^\s"'`,;&)}\]=][^\s"'`,;&)}\]]*/gi,
 ]
 
 /** A text of the user's without the keys in it. */

@@ -3256,6 +3256,11 @@ export class ConfigSyncManager {
           ? this.latestUnresolvedConflict('optional', provider.itemId, state)?.remoteValue
           : (address.side === 'here' ? cloud! : address.entry).record.value
       if (hasSameHosts(here, theirs)) continue
+      if (secret.side === 'cloud' && !isInUse) {
+        // From a version before 0.2.2, which does not say so: it is for the addresses beside it.
+        secret.entry.keyOrigins = keyOriginsOf((theirs as { endpoints?: unknown })?.endpoints)
+        continue
+      }
 
       for (const { side, id, entry } of [address, secret]) {
         if (side === 'here') this.holdConflict(round, { ...entry, ...cloud! }, entry.record)
