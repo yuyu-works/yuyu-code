@@ -2782,6 +2782,34 @@
     "goToUpdates": "前往更新",
     "keywords": "主机 电脑 连接 配对 链接 远程 别的电脑 开发机 hosts host computer connect pair link ssh",
     "connectedGroup": "已连接电脑",
+    "twoWay": {
+      "choice": "允许两台电脑互相访问",
+      "offer": "{{self}} 已能访问 {{target}}。开启后，{{target}} 也能访问 {{self}}。",
+      "upgrade": "{{target}} 已能访问 {{self}}。开启后，{{self}} 也能访问 {{target}}。",
+      "permissions": "双方确认后，两台电脑都可以读写对方的文件、在对方电脑上运行命令。",
+      "oneWay": "单向连接",
+      "active": "双向连接",
+      "both": "{{self}} 和 {{target}} 可以互相访问。",
+      "request": "请求双向连接",
+      "start": "开启双向连接",
+      "confirm": "允许与 {{name}} 互相访问吗？",
+      "allow": "允许双向连接",
+      "decline": "保持单向",
+      "enableHint": "请先打开本机的远程访问。已配对的其他设备也将可以重新连接。",
+      "enable": "打开远程访问",
+      "remove": "移除后，两台电脑将无法互相访问。要重新连接，需要再次配对。",
+      "result": {
+        "waiting": "正在等待 {{name}} 确认…",
+        "added": "已与 {{name}} 开启双向连接。两台电脑都可以在「设置对象」里选择对方。",
+        "rejected": "{{name}} 拒绝了请求，已保留单向连接。",
+        "timeout": "向 {{name}} 发出的请求已超时，已保留单向连接。",
+        "offline": "{{name}} 已离线，保留单向连接。请在双方都在线时重试。",
+        "unsupported": "{{name}} 的版本不支持双向连接，请更新后重试。已保留单向连接。",
+        "disabled": "远程访问不可用，请检查两台电脑的连接设置。与 {{name}} 的连接仍为单向。",
+        "failed": "无法与 {{name}} 开启双向连接，已保留原有连接。",
+        "busy": "另一个配对请求正在等待确认。与 {{name}} 的连接仍为单向。"
+      }
+    },
     "connectPhone": {
       "button": "连接手机…",
       "title": "连接手机",
@@ -2935,7 +2963,7 @@
       "added": "已添加 {{name}}",
       "connectedTitle": "已连接 {{name}}",
       "connectedPill": "已连通",
-      "oneWayCallout": "<strong>严格单向连接：</strong>现在可以从 <strong>{{self}} → {{target}}</strong> 访问与控制。{{target}} 不会获得任何访问 {{self}} 的权限；如果日后需要反向访问，请在另一台电脑单独发起一次连接与授权。",
+      "oneWayCallout": "<strong>单向连接</strong> · {{self}} 可以访问 {{target}}，{{target}} 无法访问 {{self}}。",
       "updated": "已更新 {{name}}",
       "updatedBody": "{{name}} 之前已经配对过，已更新它的中继和地址并重新连接。",
       "nameLabel": "这台电脑在 {{name}} 上显示的名称",
@@ -3082,7 +3110,7 @@
         "description": "这台电脑不再连 {{name}}；{{name}} 上的会话和项目不受影响，之后要再添加。",
         "button": "移除…",
         "title": "从这台电脑移除“{{name}}”？",
-        "body": "这台电脑马上断开，不再连 {{name}}。{{name}} 上什么都不变，这台电脑仍在它的设备列表里，直到它那边移除。要再用，得重新添加。",
+        "body": "这台电脑将断开与 {{name}} 的连接。如果已开启双向连接，{{name}} 也将失去访问本机的权限。要重新连接，需要再次配对。",
         "confirm": "移除"
       },
       "removed": {

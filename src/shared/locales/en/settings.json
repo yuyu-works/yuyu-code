@@ -2808,6 +2808,34 @@
     "goToUpdates": "Go to Updates",
     "keywords": "hosts host computer computers connect pair pairing link remote other machine ssh",
     "connectedGroup": "Connected computers",
+    "twoWay": {
+      "choice": "Allow both computers to access each other",
+      "offer": "{{self}} can already access {{target}}. This lets {{target}} access {{self}} too.",
+      "upgrade": "{{target}} can already access {{self}}. This lets {{self}} access {{target}} too.",
+      "permissions": "Once both owners confirm, each computer can read and edit files and run commands on the other.",
+      "oneWay": "One-way access",
+      "active": "Two-way access",
+      "both": "{{self}} and {{target}} can access each other.",
+      "request": "Request two-way access",
+      "start": "Enable two-way access",
+      "confirm": "Allow two-way access with {{name}}?",
+      "allow": "Allow two-way access",
+      "decline": "Keep one-way",
+      "enableHint": "First turn on Remote access here. This also lets previously paired devices reconnect.",
+      "enable": "Turn on Remote access",
+      "remove": "Removing this device revokes access in both directions. To reconnect, pair the computers again.",
+      "result": {
+        "waiting": "Waiting for confirmation on {{name}}…",
+        "added": "Two-way access with {{name}} is on. You can select either computer in Settings.",
+        "rejected": "{{name}} declined. Access stays one-way.",
+        "timeout": "The request to {{name}} timed out. Access stays one-way.",
+        "offline": "{{name}} is offline. Access stays one-way until both computers can confirm.",
+        "unsupported": "Update the app on {{name}} to support two-way access. Access stays one-way.",
+        "disabled": "Remote access is unavailable. Check the connection settings on both computers. Access with {{name}} stays one-way.",
+        "failed": "Could not enable two-way access with {{name}}. The original connection stays in place.",
+        "busy": "Another request is pending. The connection with {{name}} stays one-way."
+      }
+    },
     "connectPhone": {
       "button": "Connect phone…",
       "title": "Connect phone",
@@ -2963,7 +2991,7 @@
       "added": "Added {{name}}",
       "connectedTitle": "Connected to {{name}}",
       "connectedPill": "Connected",
-      "oneWayCallout": "<strong>One-way connection:</strong> You can now access and control <strong>{{self}} → {{target}}</strong>. {{target}} receives no permission to access {{self}}. If you want reverse access later, start a separate connection and approval from that computer.",
+      "oneWayCallout": "<strong>One-way connection</strong> · {{self}} can access {{target}}. {{target}} has no access to {{self}}.",
       "updated": "Updated {{name}}",
       "updatedBody": "{{name}} was already paired. Its relay and addresses have been updated and it is connected again.",
       "nameLabel": "Name shown on {{name}}",
@@ -3110,7 +3138,7 @@
         "description": "This computer stops connecting to {{name}}; the sessions and projects on {{name}} stay as they are. To use it again, add it again.",
         "button": "Remove…",
         "title": "Remove “{{name}}” from this computer?",
-        "body": "This computer disconnects from {{name}} at once. Nothing changes on {{name}}, which lists this computer among its devices until it is removed there. To use it again, add it again.",
+        "body": "This computer disconnects from {{name}}. If you enabled two-way access, {{name}} also loses access to this computer. To reconnect, pair again.",
         "confirm": "Remove"
       },
       "removed": {

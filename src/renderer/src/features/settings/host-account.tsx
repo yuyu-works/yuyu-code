@@ -27,6 +27,8 @@ import { connectTo, loadDiscovered, useHostsStore } from '@renderer/stores/hosts
 import { approvals } from '@renderer/stores/pair-approvals'
 import { Pill, SetButton } from './controls'
 import { Added } from './host-added'
+import { HostAccessChoice } from './two-way-pairing'
+import { useHostAccess } from './use-two-way-pairing'
 import { platformName } from './host-text'
 import { closeRequest } from './pair-close'
 import { isOwnFailure } from './pair-failure'
@@ -279,7 +281,7 @@ type AccountPairFailure = Exclude<HostPairingFailure, `ssh_${string}`> | 'unavai
 type AccountPairStep =
   | { kind: 'connecting' }
   | { kind: 'compare'; code: string; matched: boolean }
-  | { kind: 'added'; host: HostStatus }
+  | { kind: 'added'; host: HostStatus; updated?: true }
   | { kind: 'failed'; reason: AccountPairFailure }
 
 const accountFailure = (reason: HostPairingFailure): AccountPairFailure =>
@@ -330,7 +332,7 @@ export function AccountPairFlow({
     if (state.state === 'compare') {
       setStep({ kind: 'compare', code: state.code, matched: state.matched })
     } else if (state.state === 'added') {
-      setStep({ kind: 'added', host: state.host })
+      setStep({ kind: 'added', host: state.host, updated: state.updated })
     } else if (state.state === 'failed') {
       setStep({ kind: 'failed', reason: accountFailure(state.reason) })
     } else if (state.state === 'confirm') {
@@ -386,7 +388,7 @@ export function AccountPairFlow({
     const pairId = pairing.current
     if (pairId === null || step.kind !== 'compare') return
     setStep({ ...step, matched: true })
-    // Pairing requests are strictly one-way; bidirectional access requires an explicit request from each computer.
+    // A separate request on the paired channel asks both owners about two-way access.
     window.kettu.hosts.matchPairing(pairId, true, false).catch(() => {
       if (pairing.current === pairId) setStep({ kind: 'failed', reason: 'unreachable' })
     })
@@ -417,6 +419,7 @@ export function AccountPairFlow({
     return (
       <Added
         host={step.host}
+        updated={step.updated}
         title={t('hosts.account.pair.title', { name })}
         onDone={() => onDone(step.host)}
       />
@@ -542,6 +545,7 @@ export function AccountPairAllFlow({
   onBack?: () => void
 }) {
   const { t } = useTranslation(['settings', 'common'])
+  const [requesting, setRequesting] = useState(false)
   const [batch, setBatch] = useState<BatchHost[]>(() =>
     hosts.map((host) => ({ host, pairId: null, step: { kind: 'connecting' }, transcript: null })),
   )
@@ -563,7 +567,11 @@ export function AccountPairAllFlow({
           }
         }
         if (state.state === 'added') {
-          return { ...entry, pairId: null, step: { kind: 'added', host: state.host } }
+          return {
+            ...entry,
+            pairId: null,
+            step: { kind: 'added', host: state.host, updated: state.updated },
+          }
         }
         if (state.state === 'failed') {
           const reason = accountFailure(state.reason)
@@ -636,7 +644,7 @@ export function AccountPairAllFlow({
     const { pairId, step } = entry
     if (pairId === null || step.kind !== 'compare' || step.matched) return
     update(entry.host.relayId, { state: 'compare', code: step.code, matched: true })
-    // Pairing requests are strictly one-way; bidirectional access requires an explicit request from each computer.
+    // A separate request on the paired channel asks both owners about two-way access.
     window.kettu.hosts.matchPairing(pairId, true, false).catch(() => {
       update(entry.host.relayId, { state: 'failed', reason: 'unreachable' })
     })
@@ -712,6 +720,19 @@ export function AccountPairAllFlow({
             ))}
           </ul>
         </section>
+        {!active &&
+          batch.map(
+            ({ step }) =>
+              step.kind === 'added' &&
+              !step.updated && (
+                <BatchAccess
+                  key={step.host.id}
+                  host={step.host}
+                  requesting={requesting}
+                  setRequesting={setRequesting}
+                />
+              ),
+          )}
       </SettingsDialogBody>
       <SettingsDialogFooter
         start={
@@ -740,12 +761,43 @@ export function AccountPairAllFlow({
             )}
           </>
         ) : (
-          <SetButton size="md" variant="primary" onClick={() => onDone(null)}>
+          <SetButton size="md" variant="primary" disabled={requesting} onClick={() => onDone(null)}>
             {t('hosts.add.done')}
           </SetButton>
         )}
       </SettingsDialogFooter>
     </>
+  )
+}
+
+function BatchAccess({
+  host,
+  requesting,
+  setRequesting,
+}: {
+  host: HostStatus
+  requesting: boolean
+  setRequesting: (value: boolean) => void
+}) {
+  const { t } = useTranslation('settings')
+  const access = useHostAccess(host)
+  if (!access.eligible) return null
+  return (
+    <div className="kettu-sd__stack">
+      <HostAccessChoice access={access} disabled={requesting} />
+      {access.checked && (
+        <SetButton
+          className="justify-self-end"
+          disabled={requesting || !access.ready}
+          onClick={() => {
+            setRequesting(true)
+            void access.send().finally(() => setRequesting(false))
+          }}
+        >
+          {t('hosts.twoWay.request')}
+        </SetButton>
+      )}
+    </div>
   )
 }
 

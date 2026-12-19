@@ -15,6 +15,7 @@ import {
   type PairGroup,
   type PairTranscript,
 } from '@shared/remote/discovery'
+import type { TwoWayPrompt } from '@shared/remote/two-way'
 import type { JoinedDevice } from '@shared/remote/host-admin'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -29,11 +30,14 @@ import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/pe
 import { isWeb } from '@renderer/lib/platform'
 import { useSeconds } from '@renderer/lib/use-now'
 import { useConnectionStore } from '@renderer/stores/connection'
+import { useRemoteStore } from '@renderer/stores/remote'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { LoadingDots, SetButton, WindowRevokedNotice } from './controls'
 import { askRemoveDevice } from './device-remove'
 import { nextShownDiscovery, type DiscoveryEntry, type ShownDiscovery } from './discovery-queue'
 import { PairCode } from './host-account'
+import { EnableRemote } from './two-way-pairing'
+import { useComputerName } from './use-two-way-pairing'
 import { onHostRequests } from './host-requests'
 import { closeRequest } from './pair-close'
 import { DeviceIcon, DeviceTile } from './remote-parts'
@@ -72,6 +76,7 @@ function hostNamed(hostId: string): string | null {
 /** Mounted once for the window: shows local and remote host discovery requests and device-joined toasts. */
 export function DiscoveryRequestDialog() {
   const { t } = useTranslation('settings')
+  const [twoWay, setTwoWay] = useState<TwoWayPrompt | null>(null)
   const [entries, setShownEntries] = useState<DiscoveryEntry[]>([])
   // The same, for the handlers, which read and change it outside a render.
   const held = useRef<DiscoveryEntry[]>([])
@@ -139,6 +144,7 @@ export function DiscoveryRequestDialog() {
       toast(t('remote.joined.toast', { name: device.name, host }), action, { duration: 10_000 })
     }
     // Web clients never approve discovery requests; native desktop windows approve both local and remote hosts.
+    const offTwoWay = isWeb ? () => {} : window.kettu.hosts.onTwoWay(setTwoWay)
     const offOwn = isWeb ? () => {} : window.kettu.remote.onDiscovery((event) => take(null, event))
     if (!isWeb) {
       window.kettu.remote
@@ -179,6 +185,7 @@ export function DiscoveryRequestDialog() {
         })
     return () => {
       live = false
+      offTwoWay()
       offOwn()
       offJoined()
       offHosts()
@@ -199,7 +206,7 @@ export function DiscoveryRequestDialog() {
     <Dialog
       protected
       surface="permission"
-      open={shown !== null}
+      open={shown !== null || twoWay !== null}
       onOpenChange={(next, details) => {
         if (next) return
         // It needs an answer: a click outside keeps it, Esc or the close button is Don't add.
@@ -208,7 +215,10 @@ export function DiscoveryRequestDialog() {
     >
       <SettingsDialogContent ref={popup} initialFocus={popup} className="sm:max-w-110">
         {/* Asked over any screen, so it brings the settings sheets its parts are drawn with. */}
-        {shown && <DiscoveryStyles />}
+        {(shown || twoWay) && <DiscoveryStyles />}
+        {!shown && twoWay && (
+          <TwoWayConfirm key={twoWay.requestId} prompt={twoWay} answerRef={answerRef} />
+        )}
         {shown && (
           <DiscoveryConfirm
             key={shownKey}
@@ -239,6 +249,61 @@ const DISCOVERY_STYLES: readonly PersistentStyleSheet[] = [
 function DiscoveryStyles() {
   usePersistentStyles(DISCOVERY_STYLES)
   return null
+}
+
+function TwoWayConfirm({
+  prompt,
+  answerRef,
+}: {
+  prompt: TwoWayPrompt
+  answerRef: { current: ((add: boolean) => void) | null }
+}) {
+  const { t } = useTranslation('settings')
+  const self = useComputerName()
+  const ready = useRemoteStore((s) => s.status?.state === 'on')
+  const [answering, setAnswering] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const answer = (allow: boolean): void => {
+    if (answering || (allow && (!ready || Date.now() >= prompt.expiresAt))) return
+    setAnswering(true)
+    void window.kettu.hosts.answerTwoWay(prompt.requestId, allow).catch(() => {
+      setAnswering(false)
+      setFailed(true)
+    })
+  }
+  useEffect(() => {
+    answerRef.current = answer
+    return () => {
+      answerRef.current = null
+    }
+  })
+  return (
+    <>
+      <SettingsDialogHeader title={t('hosts.twoWay.confirm', { name: prompt.name })}>
+        {t(prompt.kind === 'host' ? 'hosts.twoWay.offer' : 'hosts.twoWay.upgrade', {
+          self,
+          target: prompt.name,
+        })}
+      </SettingsDialogHeader>
+      <SettingsDialogBody>
+        <p className="kettu-sd__text">{t('hosts.twoWay.permissions')}</p>
+        {!ready && <EnableRemote />}
+        {failed && (
+          <p role="alert" className="kettu-sd__error">
+            {t('hosts.twoWay.result.failed', { name: prompt.name })}
+          </p>
+        )}
+      </SettingsDialogBody>
+      <SettingsDialogFooter start={<ExpiresIn expiresAt={prompt.expiresAt} />}>
+        <SetButton variant="ghost" disabled={answering} onClick={() => answer(false)}>
+          {t('hosts.twoWay.decline')}
+        </SetButton>
+        <SetButton variant="primary" disabled={answering || !ready} onClick={() => answer(true)}>
+          {t('hosts.twoWay.allow')}
+        </SetButton>
+      </SettingsDialogFooter>
+    </>
+  )
 }
 
 function DiscoveryConfirm({
