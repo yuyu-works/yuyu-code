@@ -59,11 +59,13 @@ import {
 } from '@renderer/stores/agents'
 import { botEmptyStartKey, resolveBotEmptyStart, useBotsStore } from '@renderer/stores/bots'
 import { useOverlayPresence } from '@renderer/stores/overlays'
+import { pendingForPane, usePendingSession } from '@renderer/stores/pending-sessions'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useShownProviderStore } from '@renderer/stores/shown-provider'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { planLimitWays, readLimitsThrough } from '@renderer/stores/usage'
-import { ONLINE_HOSTS, openUsage, useViewStore } from '@renderer/stores/view'
+import { newSessionViewHost, ONLINE_HOSTS, openUsage, useViewStore } from '@renderer/stores/view'
 import {
   activeHostId,
   shownHostAgents,
@@ -224,13 +226,28 @@ function useShownPlanTarget(): ShownPlanTarget {
   const draft = useShownProviderStore((s) =>
     main.kind === 'new' ? s.drafts[focusedPaneId] : undefined,
   )
+  // Once sent, New session shows the session it is starting in its composer's place.
+  const starting = usePendingSession((s) =>
+    main.kind === 'new' ? pendingForPane(s, focusedPaneId) : null,
+  )
+  const newPane = useViewStore((s) => {
+    const view = main.kind === 'new' ? focusedPane(s.layout).view : null
+    return view?.kind === 'new' ? view : null
+  })
+  const projects = useProjectsStore((s) => (newPane ? s.projects : null))
+  // The host New session's screen starts on: a project still selected on another host is not it.
+  const newSessionHostId = useMemo(
+    () => (newPane ? newSessionViewHost(newPane, projectPath, projects ?? []) : null),
+    [newPane, projectPath, projects],
+  )
   const botHostId = main.kind === 'bot' ? (botHome ?? botHost(main.botId)) : null
 
   const target = useMemo(
     () =>
       resolveShownAgent({
         main,
-        projectPath,
+        newSessionHostId,
+        startingSession: starting,
         bot,
         botHostId,
         botChat,
@@ -241,7 +258,8 @@ function useShownPlanTarget(): ShownPlanTarget {
       }),
     [
       main,
-      projectPath,
+      newSessionHostId,
+      starting,
       bot,
       botHostId,
       botChat,
@@ -270,7 +288,10 @@ function useShownPlanTarget(): ShownPlanTarget {
     // What the composer shows wins, unless a switch to another agent names its own provider.
     if (composerProviderId !== undefined && !pendingSwitch) return composerProviderId
     if (!target.agent || (main.kind !== 'new' && !unsentBot)) return target.providerId
-    if (draft?.agentId === target.agent.agentId && draft.hostId === target.agent.hostId) {
+    // A session being started runs on the provider its first message named, else the default.
+    if (starting) {
+      if (starting.provider !== undefined) return starting.provider?.providerId ?? null
+    } else if (draft?.agentId === target.agent.agentId && draft.hostId === target.agent.hostId) {
       return draft.providerId
     }
     const route = {
@@ -297,6 +318,7 @@ function useShownPlanTarget(): ShownPlanTarget {
     target.providerId,
     main.kind,
     unsentBot,
+    starting,
     draft,
     providerConfig,
     providers,

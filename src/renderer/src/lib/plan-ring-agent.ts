@@ -4,6 +4,7 @@ import { resolveEffectiveProvider } from '@shared/provider-switch-policy'
 import type { AgentId, SessionView } from '@shared/thread'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import type { PendingSwitch } from '@renderer/stores/agent-switch'
+import type { PendingSession } from '@renderer/stores/pending-sessions'
 import type { MainView } from '@renderer/stores/view'
 
 /** Target agent for the sidebar PlanRing and whether the current view targets an agent. */
@@ -66,7 +67,10 @@ export function resolveShownSessionId(
 
 export interface ResolveShownAgentInput {
   main: MainView
-  projectPath: string | null
+  /** The host New session in focus starts on, as its screen resolves it. */
+  newSessionHostId?: string | null
+  /** The session New session in focus is starting with its first message. */
+  startingSession?: Pick<PendingSession, 'agentId' | 'hostId'> | null
   bot?: Pick<BotView, 'agentId'>
   /** Resolved home host for the active Bot (combining useBotsStore.homes and botHost fallback). */
   botHostId?: string | null
@@ -107,13 +111,14 @@ function sessionProviderId(
  * Resolves the target agent for the sidebar PlanRing from the current main view:
  * 1. Session: prioritizes pending agent switch, then live thread session, then session summary.
  * 2. Bot: uses empty-chat draft agent for unsent chats, else pending switch / live session / bot.
- * 3. New session: uses the selected agent and target host.
+ * 3. New session: uses the session it is starting, else the selected agent and target host.
  * 4. Other pages: returns hasAgent = false so PlanRing falls back to its kept global card.
  */
 export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarget {
   const {
     main,
-    projectPath,
+    newSessionHostId = null,
+    startingSession = null,
     bot,
     botHostId = null,
     botChat,
@@ -179,13 +184,16 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
   }
 
   if (main.kind === 'new') {
+    if (startingSession) {
+      const { hostId = null, agentId } = startingSession
+      return { hasAgent: true, agent: { hostId, agentId }, providerId: null }
+    }
     if (!main.agentId) return { hasAgent: true, agent: null, providerId: null }
-    const hostId = main.noProject
-      ? (main.hostId ?? null)
-      : projectPath
-        ? hostOfPath(projectPath)
-        : (main.hostId ?? null)
-    return { hasAgent: true, agent: { hostId, agentId: main.agentId }, providerId: null }
+    return {
+      hasAgent: true,
+      agent: { hostId: newSessionHostId, agentId: main.agentId },
+      providerId: null,
+    }
   }
 
   return { hasAgent: false, agent: null, providerId: null }

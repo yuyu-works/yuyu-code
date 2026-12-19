@@ -2,7 +2,7 @@ import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentStatus, PlanLimit } from '@shared/agent-host'
+import type { AgentStatus, PlanLimit, Project } from '@shared/agent-host'
 import {
   NO_BALANCE_ENDPOINT_ERROR,
   type ModelProvider,
@@ -12,10 +12,21 @@ import {
 import { i18n } from '@renderer/lib/i18n'
 import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { useAgentsStore } from '@renderer/stores/agents'
+import {
+  addPendingSession,
+  failPendingSession,
+  usePendingSession,
+} from '@renderer/stores/pending-sessions'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useShownProviderStore } from '@renderer/stores/shown-provider'
-import { useViewStore } from '@renderer/stores/view'
+import { showDraftProvider, useShownProviderStore } from '@renderer/stores/shown-provider'
+import {
+  applyDefaultPaneAgent,
+  chooseNewSessionHost,
+  setPaneView,
+  useViewStore,
+} from '@renderer/stores/view'
 import { apiCard } from './model'
 import { PlanPopover, PlanRing } from './plan-ring'
 
@@ -32,15 +43,20 @@ beforeAll(async () => {
 })
 
 const SETTINGS = useSettingsStore.getInitialState().settings
-const FOCUSED_PANE = useViewStore.getInitialState().layout.focus
+const VIEW = { ...useViewStore.getInitialState() }
+const FOCUSED_PANE = VIEW.layout.focus
 
 // Server rendering reads each store's initial state, so the cases set that.
 beforeEach(() => {
-  Object.assign(useViewStore.getInitialState(), { main: { kind: 'session', sessionId: 'chat' } })
+  Object.assign(useViewStore.getInitialState(), VIEW, {
+    main: { kind: 'session', sessionId: 'chat' },
+  })
   Object.assign(useSettingsStore.getInitialState(), { settings: SETTINGS })
   Object.assign(useAgentsStore.getInitialState(), { byId: {}, order: [] })
   Object.assign(useAgentProvidersStore.getInitialState(), { byHost: {} })
   Object.assign(useShownProviderStore.getInitialState(), { sessions: {}, drafts: {} })
+  Object.assign(usePendingSession.getInitialState(), { byId: {}, byPane: {} })
+  Object.assign(useProjectsStore.getInitialState(), { projects: [] })
   Object.assign(useSessionsStore.getInitialState(), {
     byId: {
       chat: {
@@ -59,6 +75,23 @@ function render(element: ReactElement): string {
 
 function renderRing(): string {
   return render(createElement(PlanRing))
+}
+
+/** Starts the stores a case drives with their own actions from what a static case renders. */
+function startLive(): void {
+  useViewStore.setState(useViewStore.getInitialState(), true)
+  useShownProviderStore.setState(useShownProviderStore.getInitialState(), true)
+  usePendingSession.setState(usePendingSession.getInitialState(), true)
+  useProjectsStore.setState(useProjectsStore.getInitialState(), true)
+}
+
+/** The ring as it renders after the actions a case took on the stores. */
+function renderLive(): string {
+  Object.assign(useViewStore.getInitialState(), useViewStore.getState())
+  Object.assign(useShownProviderStore.getInitialState(), useShownProviderStore.getState())
+  Object.assign(usePendingSession.getInitialState(), usePendingSession.getState())
+  Object.assign(useProjectsStore.getInitialState(), useProjectsStore.getState())
+  return renderRing()
 }
 
 /** The ring button's accessible name, which writes out what the ring shows. */
@@ -207,6 +240,82 @@ describe('the plan ring in a session on a custom API', () => {
       drafts: { [FOCUSED_PANE]: { hostId: null, agentId: 'claude-code', providerId: 'home' } },
     })
     expect(renderRing()).toBe('')
+  })
+
+  it('keeps the provider the first message went with while New session starts it', () => {
+    setProviders(provider('home', { total: 45, scope: 'account' }), provider('relay', { total: 0 }))
+    startLive()
+    useViewStore.setState({
+      main: { kind: 'new', agentId: 'codex', noProject: true, hostId: null },
+    })
+    const unmount = showDraftProvider(FOCUSED_PANE, {
+      hostId: null,
+      agentId: 'codex',
+      providerId: 'home',
+    })
+    expect(ringLabel(renderLive())).toBe('Home relay · Balance: $45.00')
+
+    // Sending puts the starting session in the composer's place, which takes its pick with it.
+    const starting = addPendingSession({
+      paneId: FOCUSED_PANE,
+      agentId: 'codex',
+      hostId: null,
+      projectPath: null,
+      parentId: null,
+      prompt: null,
+      options: null,
+      provider: { providerId: 'home', model: 'gpt-6' },
+      startedAt: 1,
+      error: null,
+    })
+    unmount()
+    expect(ringLabel(renderLive())).toBe('Home relay · Balance: $45.00')
+
+    // A session that could not start stays on the screen with what it was sent with.
+    expect(failPendingSession(starting, { message: 'Host went away', code: null })).toBe(true)
+    expect(ringLabel(renderLive())).toBe('Home relay · Balance: $45.00')
+  })
+
+  it('follows New session to another host that has no project yet', () => {
+    const mini = '0123456789abcdef0123456789abcdef'
+    Object.assign(useAgentProvidersStore.getInitialState(), {
+      byHost: {
+        __local__: {
+          loaded: true,
+          loading: false,
+          configs: {},
+          providers: [provider('relay', { total: 0 })],
+        },
+        [mini]: {
+          loaded: true,
+          loading: false,
+          configs: {},
+          providers: [provider('home', { total: 45, scope: 'account' })],
+        },
+      },
+    })
+    startLive()
+    useProjectsStore.setState({ projects: [{ path: '/project', name: 'project' } as Project] })
+    useViewStore.setState({ main: { kind: 'new', agentId: 'codex', noProject: false } })
+    setPaneView(FOCUSED_PANE, {
+      kind: 'new',
+      agentId: 'codex',
+      projectPath: '/project',
+      noProject: false,
+    })
+    const leave = showDraftProvider(FOCUSED_PANE, {
+      hostId: null,
+      agentId: 'codex',
+      providerId: 'relay',
+    })
+    expect(ringLabel(renderLive())).toBe('Work relay · Key quota: $0.00')
+
+    // The other host's composer takes the place of this computer's, then picks its agent.
+    chooseNewSessionHost(mini, null)
+    leave()
+    applyDefaultPaneAgent(FOCUSED_PANE, 'codex')
+    showDraftProvider(FOCUSED_PANE, { hostId: mini, agentId: 'codex', providerId: 'home' })
+    expect(ringLabel(renderLive())).toBe('Home relay · Balance: $45.00')
   })
 })
 
