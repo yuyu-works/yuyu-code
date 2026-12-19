@@ -595,11 +595,12 @@ html[data-theme='dark'] {
   border-radius: calc(var(--radius) * 0.25);
 }
 
-/* The rows share their columns, so tokens and costs line up whatever each value's width. As a
-   subgrid, a row's -6px margin and 6px padding cancel out on the items at its edges. */
+/* The rows share their columns, so tokens and costs line up whatever each value's width. The
+   names keep at least 30% of the width, and a cost too wide for the rest ends in an ellipsis. As
+   a subgrid, a row's -6px margin and 6px padding cancel out on the items at its edges. */
 .tray-agent-rows {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(30%, 1fr) auto minmax(0, max-content);
   column-gap: calc(10px * var(--spacing-scale));
   margin-top: 8px;
 }
@@ -611,6 +612,7 @@ html[data-theme='dark'] {
   display: grid;
   grid-template-columns: subgrid;
   align-items: center;
+  white-space: nowrap;
   height: 24px;
   padding: 0 6px;
   margin: 0 -6px;
@@ -649,6 +651,8 @@ html[data-theme='dark'] {
   color: var(--tray-ink);
   min-width: 38px;
   text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @keyframes trayShimmer {
@@ -820,9 +824,13 @@ html[data-theme='dark'] {
 .tray-limit-cell .tray-limit-win {
   font-size: calc(10.5px * var(--type-scale-caption));
 }
-/* A used-up window's reset time stays neutral: its ring or bar already shows the urgency. */
+/* A used-up window's reset time stays neutral: its ring or bar already shows the urgency. A cell
+   sets it in the panel's 10px size, so the widest English time fits beside the ring. */
 .tray-limit-reset {
   color: var(--tray-ink-2);
+}
+.tray-limit-cell .tray-limit-reset {
+  font-size: calc(10px * var(--type-scale-caption));
 }
 
 .tray-limits-bars {
