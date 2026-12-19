@@ -18,6 +18,7 @@ import {
   PROVIDER_PROTOCOLS,
   needsHeldKey,
   providerProtocols,
+  testSavedProvider,
   type ModelProvider,
   type ProviderModel,
   type ProviderPreset,
@@ -244,10 +245,7 @@ function ProviderDetailBody({
   const runConnectionTest = () => {
     setActionError(null)
     void testRefresh
-      .run(async () => {
-        await actions.test({ providerId: provider.id })
-        await actions.refresh()
-      })
+      .run(() => testSavedProvider(actions, provider))
       .catch((e: unknown) => setActionError(errorMessage(e)))
   }
 
@@ -853,13 +851,8 @@ function ProviderDetailBody({
         presetBalanceReader={preset?.balance?.reader ?? null}
         onOpenChange={setEndpointsDialogOpen}
         onSave={async (patch) => {
-          await actions.updateProvider(provider.id, patch)
-          void actions
-            .test({
-              providerId: provider.id,
-              ...(patch.balanceSpec !== undefined ? { balanceSpec: patch.balanceSpec } : {}),
-            })
-            .then(() => actions.refresh())
+          const updated = await actions.updateProvider(provider.id, patch)
+          void testSavedProvider(actions, updated)
         }}
       />
 

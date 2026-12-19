@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { LEFT_OUT } from '@shared/left-out-values'
 import { redactLogText } from '@shared/log/process-log'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
-import type { ProviderEndpoints, ProviderPresetManifest } from '@shared/providers'
+import {
+  testSavedProvider,
+  type ProviderEndpoints,
+  type ProviderPresetManifest,
+} from '@shared/providers'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import { LOCAL_MODELS_FRESH_MS, ProviderLibrary, REMOTE_MODELS_FRESH_MS } from './library'
 import {
@@ -2939,6 +2943,61 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     })
     await lib2.load()
     expect(lib2.get(created.id)?.balanceSpec).toEqual(validPatch.patch.balanceSpec)
+  })
+
+  it.each([
+    ['sub2api', 0],
+    ['new-api', 20],
+  ] as const)('refreshes the saved %s balance before listing providers', async (reader, total) => {
+    const origins = new Set<string>()
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const { origin, pathname } = new URL(String(input))
+        origins.add(origin)
+        if (new Headers(init?.headers).get('authorization') !== 'Bearer fake-key') {
+          return new Response(null, { status: 401 })
+        }
+        if (pathname === '/v1/models') return Response.json({ data: [{ id: 'example' }] })
+        if (reader === 'sub2api' && pathname === '/v1/usage') {
+          return Response.json({ remaining: 0, unit: 'USD' })
+        }
+        if (reader === 'new-api') {
+          if (pathname === '/v1/dashboard/billing/subscription') {
+            return Response.json({ hard_limit_usd: 25 })
+          }
+          if (pathname === '/v1/dashboard/billing/usage') return Response.json({ total_usage: 500 })
+        }
+        return new Response(null, { status: 404 })
+      },
+    })
+    await library.load()
+    const saved = await library.create({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example/v1' },
+      apiKey: 'fake-key',
+      balanceSpec: null,
+    })
+    let listed = library.list()
+    const actions = {
+      test: library.test.bind(library),
+      refresh: async () => {
+        listed = library.list()
+      },
+    }
+    expect(listed[0]?.balance).toBeNull()
+    await testSavedProvider(actions, saved)
+    expect(listed[0]?.status.state).toBe('connected')
+    expect(listed[0]?.balance).toMatchObject({ total, currency: 'USD' })
+    expect(listed[0]?.balanceSpec).toEqual({ reader })
+
+    const edited = await library.update(saved.id, {
+      balanceSpec: { reader: 'custom', url: 'https://other.example/balance', jsonPath: 'amount' },
+    })
+    await testSavedProvider(actions, edited)
+    expect(listed[0]?.balance).toBeNull()
+    expect(origins).toEqual(new Set(['https://relay.example']))
   })
 
   it('auto-detects Sub2API and New-API balance endpoints on test and respects explicit opt-out', async () => {

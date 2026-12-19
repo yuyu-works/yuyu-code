@@ -31,11 +31,12 @@ import {
   type DiscoveredConfigProvider,
 } from '@shared/agent-providers'
 import { createAndBindAgentProvider } from '@shared/provider-agent-bind'
-import type {
-  ModelProvider,
-  ProviderModel,
-  ProviderProtocol,
-  ProviderSyncModelsResult,
+import {
+  testSavedProvider,
+  type ModelProvider,
+  type ProviderModel,
+  type ProviderProtocol,
+  type ProviderSyncModelsResult,
 } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -1052,13 +1053,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
             },
           )
           toast(t('providers.toast.providerAdded'))
-          void providerActions
-            .test({
-              providerId: added.id,
-              ...(input.balanceSpec !== undefined ? { balanceSpec: input.balanceSpec } : {}),
-            })
-            .then(() => providerActions.refresh())
-            .catch(() => {})
+          void testSavedProvider(providerActions, added).catch(() => {})
           return added
         }}
       />
