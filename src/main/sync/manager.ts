@@ -80,6 +80,7 @@ import {
 import {
   assertNoSensitiveLeak,
   assertSafeSecretsVaultItem,
+  CLIENT_PREFS_KEYS,
   exportPortableWorkspace,
   prepareBotPersonaForApply,
   prepareRoutineForApply,
@@ -304,6 +305,8 @@ interface PersistedSettingsGroupState {
 }
 
 interface PersistedItemState extends BesideItem {
+  /** Before editing client preferences, so a retry can still tell which fields both sides changed. */
+  preferenceBase?: Record<string, unknown>
   etag: string | null
   revision: number
   /** 远端实际存储使用的传输层键名（兼容 `_e1_`/`_h1_` 编码键、安全短键与历史插件后端未编码键）。 */
@@ -412,6 +415,7 @@ interface SyncRound {
   /** The cursor may not move past this revision, since something above it did not land. */
   holdBelow: number | null
   peerChanges: SyncPeerChangeEntry[]
+  deferredSettings: Set<string>
 }
 
 /** One reading of this computer's content, with what could not be read. */
@@ -441,6 +445,7 @@ interface LocalProvider {
 
 interface IncomingChanges {
   batch: SyncApplyBatch
+  remoteSettings: Map<string, ScalarFieldMap>
   /** The entries as they were before this round took the incoming change. */
   touched: Map<string, PersistedItemState | undefined>
   gateRemovals: Array<{ domain: CollectionDomain; itemId: string }>
@@ -1967,6 +1972,7 @@ export class ConfigSyncManager {
       rerun: false,
       holdBelow: null,
       peerChanges: [],
+      deferredSettings: new Set(),
     }
     let committed = false
 
@@ -1996,6 +2002,7 @@ export class ConfigSyncManager {
       const incoming = await this.pullChanges(round, first, list.items)
       if (incoming.wrongKey) return { result: this.keyMismatch(round), rerun: false }
       this.takeUnsetSettings(round.state, first, incoming.batch)
+      this.holdConflictedPreferences(round, incoming)
       const latest = await this.applyIncoming(round, first, incoming)
       delete round.state.retaken
 
@@ -2357,6 +2364,7 @@ export class ConfigSyncManager {
     const incoming: IncomingChanges = {
       batch: { settings: {}, upserts: [], deletes: [] },
       touched: new Map(),
+      remoteSettings: new Map(),
       gateRemovals: [],
       wrongKey: false,
     }
@@ -2504,6 +2512,7 @@ export class ConfigSyncManager {
       return 'invalid'
     }
     const groupId = payloadGroupId ?? knownLogical ?? meta.itemId
+    incoming.remoteSettings.set(groupId, payload.fields)
     const localFields = state.settingsGroups[groupId]?.fields ?? {}
     const merged = mergeScalarFields(localFields, payload.fields, state.lamport)
     state.lamport = Math.max(state.lamport, merged.nextLamport)
@@ -2679,6 +2688,7 @@ export class ConfigSyncManager {
       }
       state.items[key] = {
         ...remoteMeta,
+        ...(existing?.preferenceBase ? { preferenceBase: existing.preferenceBase } : {}),
         conflictHold: true,
         record: existing?.record ?? remoteRecord,
       }
@@ -2704,6 +2714,7 @@ export class ConfigSyncManager {
       // conflictHold rather than storing an unapplied active record that could trigger a silent DELETE.
       state.items[key] = {
         ...remoteMeta,
+        ...(existing?.preferenceBase ? { preferenceBase: existing.preferenceBase } : {}),
         conflictHold: true,
         record: existing?.record.deleted
           ? { ...structuredClone(existing.record), lamport: merged.record.lamport }
@@ -3110,6 +3121,55 @@ export class ConfigSyncManager {
     const after = await this.readLocal(state)
     this.checkLanded(round, before, after, incoming, applied)
     return after
+  }
+
+  private conflictedPreferences(state: PersistedSyncState): Set<string> | undefined {
+    const conflict = this.latestUnresolvedConflict('client-prefs', PREFS_ITEM, state)
+    if (!conflict) return
+    const local = (conflict.localValue as PortableClientPrefsItem | null)?.fields
+    const remote = (conflict.remoteValue as PortableClientPrefsItem | null)?.fields
+    const base = state.items[itemKey('client-prefs', PREFS_ITEM)]?.preferenceBase
+    return new Set(
+      CLIENT_PREFS_KEYS.filter((key) => {
+        const mine = checksumOf(local?.[key])
+        const theirs = checksumOf(remote?.[key])
+        if (mine === theirs) return false
+        // Without a common ancestor either side may be a deliberate choice.
+        if (!base) return true
+        const before = checksumOf(base[key])
+        return mine !== before && theirs !== before
+      }),
+    )
+  }
+
+  /**
+   * Preferences also travel as individual settings. While the user is choosing,
+   * neither side's scalar copy may replace the other and come back as a new edit.
+   * Keep the cloud field in its group so unrelated settings can still go out.
+   */
+  private holdConflictedPreferences(round: SyncRound, incoming: IncomingChanges): void {
+    const held = this.conflictedPreferences(round.state)
+    if (!held) return
+    for (const key of held) {
+      delete incoming.batch.settings[key]
+      const id = settingsGroupOf(key)
+      const group = round.state.settingsGroups[id]
+      if (!group?.pendingUpload) continue
+      const previous = this.state.settingsGroups[id]
+      const pulled = incoming.remoteSettings.get(id)
+      // A failed PUT leaves local values here. Keep the pending group until we
+      // have a confirmed baseline again or the user settles the conflict.
+      if (!pulled && previous?.pendingUpload && group.etag) {
+        round.deferredSettings.add(id)
+        continue
+      }
+      const cloud = pulled ?? (group.etag ? previous?.fields : undefined)
+      if (cloud?.[key]) group.fields[key] = cloud[key]
+      else delete group.fields[key]
+      if (computeSyncChecksum(group.fields) === computeSyncChecksum(cloud ?? {})) {
+        delete group.pendingUpload
+      }
+    }
   }
 
   /**
@@ -3715,7 +3775,9 @@ export class ConfigSyncManager {
     const { state, now } = round
     const { includeUnknown } = options
     this.releaseHeld(state, local)
+    const heldPrefs = this.conflictedPreferences(state)
     for (const fieldKey of Object.keys(local.exported.settings)) {
+      if (heldPrefs?.has(fieldKey)) continue
       const value = this.ownSetting(state, local, fieldKey)
       if (value === undefined) continue
       const groupId = settingsGroupOf(fieldKey)
@@ -4109,6 +4171,9 @@ export class ConfigSyncManager {
     }
 
     if (existing.record.deleted || existing.record.checksum !== checksum) {
+      if (domain === 'client-prefs' && itemId === PREFS_ITEM && !existing.pendingUpload) {
+        existing.preferenceBase = (existing.record.value as PortableClientPrefsItem | null)?.fields
+      }
       existing.record = activeRecord(existing.record.baseChecksum)
       if (keyOrigins) existing.keyOrigins = keyOrigins
       delete existing.moved
@@ -4369,7 +4434,12 @@ export class ConfigSyncManager {
     const limits: UploadLimits = { all: null, added: null }
     if (this.enabledDomains.has('settings')) {
       for (const [groupId, group] of Object.entries(state.settingsGroups)) {
-        if (!group.pendingUpload || isConflictNoticeGroup('settings', groupId)) continue
+        if (
+          !group.pendingUpload ||
+          round.deferredSettings.has(groupId) ||
+          isConflictNoticeGroup('settings', groupId)
+        )
+          continue
         this.checkLive()
         const stopped = await this.upload(round, limits, {
           domain: 'settings',
@@ -4414,6 +4484,7 @@ export class ConfigSyncManager {
           ),
         landed: () => {
           entry.record.baseChecksum = entry.record.checksum
+          delete entry.preferenceBase
         },
       })
       if (stopped) return stopped

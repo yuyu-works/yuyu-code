@@ -1,9 +1,13 @@
 // A conflict stays on the computer that found it. Only a notice goes to the other writer.
 
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AccountClient } from '@shared/account-api'
+import { SettingsStore } from '../settings'
 import { decryptSyncJson, encryptSyncJson } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
+import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncManager } from './manager'
 import { mergeScalarFields, type ScalarFieldMap } from './merge'
 import { device, gatewayBackend, manager, pair, removeDevices, service } from './test-devices'
@@ -154,6 +158,145 @@ describe('peer conflict notices', () => {
     gateway.renew('acc')
     await syncA.sync({ acceptGenerationReset: true })
     expect(await syncA.listPeerConflictNotices()).toEqual([])
+  })
+
+  it.each(['local', 'remote'] as const)(
+    'holds both copies across ordinary syncs until the %s preference is chosen',
+    async (choice) => {
+      const gateway = new FakeSyncGateway()
+      const { a, b } = await pair(gateway)
+      const enabledDomains = ['settings', 'client-prefs'] as const
+      const syncA = manager(a, gateway, 'dev-a', { enabledDomains })
+      const syncB = manager(b, gateway, 'dev-b', { enabledDomains })
+      b.settings.update({ appearance: { theme: 'light' } })
+      await syncB.sync()
+      await syncA.sync()
+      a.settings.update({ appearance: { theme: 'dark' } })
+      b.settings.update({ appearance: { theme: 'system', alwaysOnTop: true } })
+      await syncA.sync()
+      const { conflicts } = await syncB.sync()
+      expect(conflicts).toHaveLength(1)
+      await syncA.sync()
+      expect.soft(a.settings.get().appearance.theme).toBe('dark')
+      expect(a.settings.get().appearance.alwaysOnTop).toBe(true)
+      await syncB.sync()
+      expect.soft(b.settings.get().appearance.theme).toBe('system')
+      expect(await syncB.listConflicts()).toEqual(conflicts)
+      await syncB.resolveConflict(conflicts[0]!.id, choice)
+      await syncB.sync()
+      await syncA.sync()
+      expect(await syncA.listPeerConflictNotices()).toEqual([])
+      for (const computer of [a, b]) {
+        expect(computer.settings.get().appearance.theme).toBe(
+          choice === 'local' ? 'system' : 'dark',
+        )
+      }
+    },
+  )
+
+  it('does not send an unconfirmed setting over a conflict from a preferences-only peer', async () => {
+    const gateway = new FakeSyncGateway()
+    const { a, b } = await pair(gateway)
+    const syncA = manager(a, gateway, 'dev-a', { enabledDomains: ['client-prefs'] })
+    const syncB = manager(b, gateway, 'dev-b', { enabledDomains: ['settings', 'client-prefs'] })
+    b.settings.update({ appearance: { theme: 'light' } })
+    await syncB.sync()
+    await syncA.sync()
+    b.settings.update({ appearance: { theme: 'system', alwaysOnTop: true } })
+    gateway.fault = (r) =>
+      r.step === 'put' && r.path.endsWith('/settings/appearance') ? { status: 503 } : null
+    expect((await syncB.sync()).status).toBe('error')
+    gateway.fault = null
+    a.settings.update({ appearance: { theme: 'dark' } })
+    await syncA.sync()
+    const appearance = gateway.item('acc', 'appearance')
+    const { conflicts } = await syncB.sync()
+    expect(conflicts).toHaveLength(1)
+    await syncB.sync()
+    const latest = gateway.item('acc', 'appearance')
+    const payload = decryptSyncJson<{ fields: ScalarFieldMap }>({
+      masterKey: (await b.keys.loadKey('acc'))!.masterKey,
+      accountId: 'acc',
+      domain: 'settings',
+      itemId: appearance.itemId,
+      schemaVersion: latest.schemaVersion,
+      ciphertext: latest.blob,
+    })
+    expect(payload.fields['appearance.theme']?.value).toBe('light')
+    await syncB.resolveConflict(conflicts[0]!.id, 'remote')
+    await syncB.sync()
+    expect(b.settings.get().appearance.theme).toBe('dark')
+    expect(b.settings.get().appearance.alwaysOnTop).toBe(true)
+  })
+
+  it('keeps the same live notice when restoring an older settings file resets the cursor', async () => {
+    const gateway = new FakeSyncGateway()
+    const { a, b } = await pair(gateway)
+    const enabledDomains = ['settings', 'client-prefs'] as const
+    const syncA = manager(a, gateway, 'dev-a', { enabledDomains })
+    const syncB = manager(b, gateway, 'dev-b', { enabledDomains })
+    const file = join(b.dir, 'settings.json')
+    b.settings.update({ appearance: { theme: 'light' } })
+    await b.settings.flush()
+    const saved = await readFile(file)
+    await syncB.sync()
+    await syncA.sync()
+    a.settings.update({ appearance: { theme: 'dark' } })
+    b.settings.update({ appearance: { theme: 'system' } })
+    await b.settings.flush()
+    await syncA.sync()
+    const { conflicts } = await syncB.sync()
+    expect(conflicts).toHaveLength(1)
+    await syncA.sync()
+    const notices = await syncA.listPeerConflictNotices()
+    expect(notices).toHaveLength(1)
+    const slot = notices[0]!.slot
+
+    await writeFile(file, saved)
+    const settings = await SettingsStore.load(b.dir)
+    const adapter = new DesktopLocalSyncAdapter({ userDataPath: b.dir, settings })
+    const recover = vi.spyOn(adapter, 'recoverSyncedSettings')
+    const backend = gatewayBackend(gateway, 'acc', 'dev-b')
+    const list = vi.spyOn(backend, 'list')
+    const restarted = manager(b, gateway, 'dev-b', { enabledDomains, adapter, backend })
+    expect((await restarted.getStatus()).cursor).toBeGreaterThan(0)
+    gateway.requests.length = 0
+    expect((await restarted.sync()).status).toBe('ok')
+    expect(recover).toHaveReturnedWith(true)
+    expect(list).toHaveBeenCalledWith({ since: 0, includeDeleted: true })
+    await restarted.sync()
+    await syncA.sync()
+    expect(gateway.writes('acc', 'settings').filter((write) => write.endsWith(slot))).toEqual([])
+    expect(await syncA.listPeerConflictNotices()).toEqual(notices)
+    expect(await restarted.listConflicts()).toEqual(conflicts)
+    expect(settings.get().appearance.theme).toBe('system')
+    expect(a.settings.get().appearance.theme).toBe('dark')
+  })
+
+  it('keeps a delivered notice when both computers lose their item baselines', async () => {
+    const { gateway, a, b, syncA, syncB } = await writers()
+    const { conflicts } = await syncB.sync()
+    await syncA.sync()
+    const notices = await syncA.listPeerConflictNotices()
+    expect(notices).toHaveLength(1)
+    gateway.requests.length = 0
+    for (const [computer, id] of [
+      [b, 'dev-b'],
+      [a, 'dev-a'],
+    ] as const) {
+      vi.spyOn(computer.adapter, 'losses').mockResolvedValue([{ at: Date.now(), files: null }])
+      const backend = gatewayBackend(gateway, 'acc', id)
+      const list = vi.spyOn(backend, 'list')
+      const restarted = manager(computer, gateway, id, { backend })
+      expect((await restarted.sync()).status).toBe('ok')
+      expect(list).toHaveBeenCalledWith({ since: 0, includeDeleted: true })
+      await restarted.sync()
+      if (id === 'dev-b') expect(await restarted.listConflicts()).toEqual(conflicts)
+      else expect(await restarted.listPeerConflictNotices()).toEqual(notices)
+    }
+    expect(gateway.writes('acc', 'settings')).toEqual([])
+    expect(await a.read('note')).toBe('first')
+    expect(await b.read('note')).toBe('second')
   })
 
   it('shares one device lookup, retains names offline and respects a later removal', async () => {
