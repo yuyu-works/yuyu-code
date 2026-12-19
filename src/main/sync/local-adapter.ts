@@ -380,6 +380,7 @@ function workflowExtRank(name: string): number {
 async function readWorkflowsDir(
   dir: string,
   pluginWorkflowIds: ReadonlySet<string>,
+  wanted?: ReadonlySet<string>,
 ): Promise<{
   state: FolderState
   entries: LocalWorkflowInput[]
@@ -402,6 +403,7 @@ async function readWorkflowsDir(
     if (pluginWorkflowIds.has(stem) || pluginWorkflowIds.has(lowerStem)) continue
     if (seenStems.has(lowerStem)) continue
     seenStems.add(lowerStem)
+    if (wanted && !wanted.has(stem)) continue
     try {
       const content = await readListedFile(join(dir, name))
       if (content === null) continue
@@ -527,6 +529,21 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
   providerKeyForMasking(id: string): string | undefined {
     return this.deps.marketKeys?.contentsForHost().providerKeys?.[id]
+  }
+
+  async readConflictWorkflows(ids: ReadonlySet<string>): Promise<LocalSyncInput> {
+    if (this.deps.settings.readOnly) return {}
+    const host = await this.deps.agentHost?.readSnapshot().catch(() => null)
+    const plugins = await readPluginWorkflowIdsFromState(
+      this.workflowsStateFile,
+      host?.pluginWorkflowIds,
+    )
+    const workflows = await readWorkflowsDir(this.workflowsDir, plugins, ids)
+    return {
+      workflows: workflows.entries,
+      unavailableScopes: host?.unavailableScopes ?? [],
+      unavailableItems: [...workflows.unreadable, ...(host?.unavailableItems ?? [])],
+    }
   }
 
   async readLocalInput(): Promise<LocalSyncInput> {

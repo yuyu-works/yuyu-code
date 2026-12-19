@@ -1843,6 +1843,7 @@ export class ConfigSyncService {
       : { objectCount: 0, syncedDomainCount: 0 }
     const pendingApprovals = manager ? await manager.listPendingApprovals() : []
     const rawConflicts = manager ? await manager.listConflicts() : []
+    const copyable = await manager?.copyableConflictIds(rawConflicts)
     const snapshots = manager ? await manager.listBackups() : []
     const remoteBotBackups = manager ? await manager.listRemoteBotBackups() : []
     const notices = manager ? await manager.listPeerConflictNotices() : []
@@ -1886,7 +1887,7 @@ export class ConfigSyncService {
         remoteDeviceName: names.get(c.remoteDeviceId ?? '') ?? '',
         localPreview: preview('localValue'),
         remotePreview: preview('remoteValue'),
-        canKeepBoth: manager?.canKeepBoth(c) ?? false,
+        canKeepBoth: copyable?.has(c.id) ?? false,
         ...(halves?.key &&
         halves.key.remoteChecksum !== 'deleted' &&
         halves.key.localChecksum !== 'deleted'

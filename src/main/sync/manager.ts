@@ -207,6 +207,8 @@ export interface LocalSyncAdapter {
   providerKeyForMasking?(id: string): string | undefined
   /** 读取当前本机待导出的数据源（由同步 provider 负责白名单提取与脱敏）。 */
   readLocalInput(): Promise<LocalSyncInput>
+  /** Read only the workflows in question without flushing stores or advancing sync state. */
+  readConflictWorkflows?(ids: ReadonlySet<string>): Promise<LocalSyncInput>
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
   applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
   /** Every time a file this adapter reads was lost, replaced by an older copy or moved aside. */
@@ -1620,12 +1622,45 @@ export class ConfigSyncManager {
     return candidate ? this.gate.evaluate(candidate, options) : null
   }
 
-  canKeepBoth(conflict: SyncConflictCopy): boolean {
+  private supportsBoth(conflict: SyncConflictCopy): boolean {
     return (
       this.options.adapter.writeConflictBothCopy !== undefined &&
       canCopyConflictValue(conflict.domain, conflict.localValue) &&
       canCopyConflictValue(conflict.domain, conflict.remoteValue)
     )
+  }
+
+  private canKeepBoth(
+    conflict: SyncConflictCopy,
+    local: Pick<LocalRead, 'exported' | 'gaps'> | null,
+  ): boolean {
+    if (!this.supportsBoth(conflict)) return false
+    const { domain, itemId } = conflict
+    if (domain !== 'workflows') return true
+    if (!local || local.gaps.has(domain, itemId)) return false
+    return canCopyConflictValue(domain, exportedItem(local.exported, domain, itemId))
+  }
+
+  async copyableConflictIds(conflicts: readonly SyncConflictCopy[]): Promise<Set<string>> {
+    const workflows = new Set(
+      conflicts
+        .filter((c) => c.domain === 'workflows' && this.supportsBoth(c))
+        .map((c) => c.itemId),
+    )
+    let local: Pick<LocalRead, 'exported' | 'gaps'> | null = null
+    if (workflows.size) {
+      const { adapter } = this.options
+      try {
+        const input = adapter.readConflictWorkflows
+          ? await adapter.readConflictWorkflows(workflows)
+          : await adapter.readLocalInput()
+        const exported = exportPortableWorkspace(input, this.providerOptions)
+        local = { exported, gaps: new SyncGaps(exported) }
+      } catch {
+        // Keep the conflicts visible when the local originals cannot be verified.
+      }
+    }
+    return new Set(conflicts.filter((c) => this.canKeepBoth(c, local)).map((c) => c.id))
   }
 
   async resolveConflict(
@@ -1648,9 +1683,6 @@ export class ConfigSyncManager {
       const conflict = this.state.conflicts.find((c) => c.id === conflictId)
       if (!conflict) throw new Error(`Sync conflict not found: ${conflictId}`)
       if (conflict.resolved) throw new Error('This conflict is settled already')
-      if (strategy === 'both' && !this.canKeepBoth(conflict)) {
-        throw new Error('This item cannot be kept twice')
-      }
       const asked = strategy === 'both' ? 'local' : strategy
       // yuyu: a provider's addresses and its key are settled together, from the same computer.
       const pair = asked === 'custom' ? null : providerPairOf(conflict.domain, conflict.itemId)
@@ -1682,13 +1714,7 @@ export class ConfigSyncManager {
         throw new Error('This item cannot be read on this computer right now')
       }
       const { domain, itemId, remoteValue, remoteDeviceId } = conflict
-      if (
-        strategy === 'both' &&
-        domain === 'workflows' &&
-        (!local ||
-          local.gaps.has(domain, itemId) ||
-          !canCopyConflictValue(domain, exportedItem(local.exported, domain, itemId)))
-      ) {
+      if (strategy === 'both' && !this.canKeepBoth(conflict, local)) {
         // Do not recreate an original that disappeared while its copy waited for approval.
         throw new Error('This item cannot be kept twice')
       }

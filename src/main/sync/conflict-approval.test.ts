@@ -176,7 +176,8 @@ describe('approval of executable conflict choices', () => {
   })
 
   it('does not resurrect a workflow removed here while its copy awaited approval', async () => {
-    const { a, syncA, conflict, refreshes } = await clash('workflows')
+    const { a, syncA, conflict, refreshes, start } = await clash('workflows')
+    expect(conflict.canKeepBoth).toBe(true)
     const { pendingApprovals } = await syncA.resolveConflict({ id: conflict.id, strategy: 'both' })
     expect(pendingApprovals).toHaveLength(1)
     await rm(workflow(a))
@@ -185,7 +186,29 @@ describe('approval of executable conflict choices', () => {
     ).rejects.toThrow('cannot be kept twice')
     expect(await contents(a)).toEqual([])
     expect(refreshes()).toBe(0)
-    expect((await syncA.getState()).conflicts).toHaveLength(1)
+    const unavailable = { id: conflict.id, canKeepBoth: false }
+    expect(await syncA.getState()).toMatchObject({ conflicts: [unavailable], pendingApprovals: [] })
+    syncA.stop()
+    const restarted = await start()
+    expect((await restarted.getState()).conflicts).toMatchObject([unavailable])
+    await writeFile(workflow(a), 'new local edit')
+    expect((await restarted.getState()).conflicts).toMatchObject([
+      { id: conflict.id, canKeepBoth: true },
+    ])
+    expect(await contents(a)).toEqual(['new local edit'])
+  })
+
+  it('keeps the conflict but disables a second copy when the workflow cannot be read', async () => {
+    const { a, syncA, conflict, refreshes } = await clash('workflows')
+    await rm(workflow(a))
+    await mkdir(workflow(a))
+    const choice = { id: conflict.id, strategy: 'both' as const }
+    await expect(syncA.resolveConflict(choice)).rejects.toThrow('cannot be kept twice')
+    expect(await syncA.getState()).toMatchObject({
+      conflicts: [{ id: conflict.id, canKeepBoth: false }],
+      pendingApprovals: [],
+    })
+    expect(refreshes()).toBe(0)
   })
 
   it('leaves a failed copy retryable and another approval in the batch pending', async () => {
