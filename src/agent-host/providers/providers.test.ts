@@ -14,6 +14,7 @@ import {
   parseProviderManifest,
   verifyProviderManifest,
 } from './manifest'
+import { createHostProviderLibraryPort } from './port'
 import { deriveProtocolEndpointsFromBaseUrl, fetchProviderModels } from './probe'
 import {
   validateProviderCreate,
@@ -199,6 +200,7 @@ describe('provider preset manifest signing and merging', () => {
 describe('ProviderLibrary security, persistence, local gateways, and sync', () => {
   describe("the key of a user's own relay", () => {
     const relay = { chat: 'https://relay.example/v1' }
+    const apiKey = 'sk-relay-key-1234'
     const official = {
       anthropic: 'https://api.deepseek.com/anthropic',
       chat: 'https://api.deepseek.com/v1',
@@ -223,19 +225,28 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
 
     async function open(userDataPath: string, bundledManifest = loadBundledProviderManifest()) {
       const asked: string[] = []
+      const authenticated: string[] = []
       const library = new ProviderLibrary({
         userDataPath,
         bundledManifest,
         saveSecretKey: async () => {},
-        fetch: async (input) => {
-          asked.push(new URL(String(input)).host)
+        fetch: async (input, init) => {
+          const url = new URL(String(input))
+          asked.push(url.host)
+          const headers = new Headers(init?.headers)
+          if (
+            headers.get('authorization') === `Bearer ${apiKey}` ||
+            headers.get('x-api-key') === apiKey
+          ) {
+            authenticated.push(url.pathname)
+          }
           return String(input).endsWith('/models')
             ? Response.json({ data: [{ id: 'deepseek-v4-pro' }] })
             : new Response('{}', { status: 404 })
         },
       })
       await library.load()
-      return { library, asked }
+      return { library, asked, authenticated }
     }
 
     it('stays with addresses that came from the cloud or from 0.2.0', async () => {
@@ -299,9 +310,35 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
       expect(next.library.get(id)?.endpoints).toEqual(kept)
     })
 
+    it.each(loadBundledProviderManifest().presets)(
+      'only contacts the relay for $id',
+      async (preset) => {
+        const { library, asked, authenticated } = await open(await makeTempDir())
+        const input = { presetId: preset.id, endpoints: relay }
+        const expectKeyedModelRequest = () => {
+          expect(authenticated).toContain('/v1/models')
+          authenticated.length = 0
+        }
+
+        expect((await library.test({ ...input, apiKey })).outcome).toBe('ok')
+        expectKeyedModelRequest()
+
+        const { id } = await library.create({ ...input, name: preset.id })
+        await library.setKey(id, apiKey)
+        await library.refreshBalance(id)
+        expect((await library.test({ providerId: id })).outcome).toBe('ok')
+        expectKeyedModelRequest()
+        await library.syncModels(id)
+        expectKeyedModelRequest()
+        await library.refreshModels({ providerIds: [id], force: true })
+        expectKeyedModelRequest()
+
+        expect(new Set(asked)).toEqual(new Set(['relay.example']))
+      },
+    )
+
     it("does not go to the vendor's balance address", async () => {
       const { library, asked } = await open(await makeTempDir())
-      const apiKey = 'sk-relay-key-1234'
       const preset = { name: 'DeepSeek', presetId: 'deepseek', apiKey }
       const own = await library.create({ ...preset, endpoints: relay })
       await library.refreshBalance(own.id)
@@ -452,6 +489,93 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
         expect(opened.get(id)?.routeId).toBe('route-1')
       }
     })
+  })
+
+  it('keeps credentials in saved headers on the host across edits', async () => {
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+    })
+    await library.load()
+    const port = createHostProviderLibraryPort(library)
+    const headers = {
+      Authorization: 'opaque-authorization',
+      'x-API-key': 'opaque-header-key',
+      'X-Extra': 'Bearer fake-extra-token',
+      'X-Team': 'blue',
+    }
+    const created = await port.importProvider({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example.test' },
+      headers,
+    })
+    const updated = await library.update(created.id, {
+      headers: { ...created.headers, 'X-Team': 'red' },
+    })
+    for (const view of [created, updated, library.get(created.id), ...library.list()]) {
+      expect(view?.headers['X-Team']).toBe(view === created ? 'blue' : 'red')
+      for (const secret of [headers.Authorization, headers['x-API-key'], headers['X-Extra']]) {
+        expect(JSON.stringify(view)).not.toContain(secret)
+      }
+    }
+    const expected = { ...headers, 'X-Team': 'red' }
+    expect((await port.getProvider(created.id))?.headers).toEqual(expected)
+    expect(port.getProviderSync?.(created.id)?.headers).toEqual(expected)
+    await library.update(created.id, { headers: { Authorization: 'replacement-credential' } })
+    expect((await port.getProvider(created.id))?.headers).toEqual({
+      Authorization: 'replacement-credential',
+    })
+  })
+
+  it('masks credentials from headers in logs and provider errors', async () => {
+    const secret = 'opaque-custom-credential'
+    const sent: (string | null)[] = []
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (_url, init) => {
+        const authorization = new Headers(init?.headers).get('Authorization')
+        sent.push(authorization)
+        return new Response(`Rejected ${authorization}`, { status: 401 })
+      },
+    })
+    await library.load()
+    const { id, headers } = await library.create({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example.test' },
+      authKind: 'none',
+      headers: { Authorization: secret },
+      balanceSpec: { reader: 'deepseek', url: 'https://relay.example.test/balance' },
+    })
+    expect.soft(redactLogText(`Rejected ${secret}`)).not.toContain(secret)
+    const result = await library.test({ providerId: id, headers })
+    expect(result.outcome).toBe('auth_error')
+    expect(sent).toContain(secret)
+    expect.soft(JSON.stringify(result)).not.toContain(secret)
+    expect.soft(JSON.stringify(library.get(id)?.status)).not.toContain(secret)
+    const provider = await createHostProviderLibraryPort(library).getProvider(id)
+    const balance = await readProviderBalance(provider!, null, async () => {
+      throw new Error(`Rejected ${secret}`)
+    })
+    expect(balance?.error).toContain('Rejected')
+    expect(balance?.error).not.toContain(secret)
+  })
+
+  it('masks repeated short header credentials without expanding the error', async () => {
+    const balance = await readProviderBalance(
+      {
+        isLocal: false,
+        currency: null,
+        authKind: 'none',
+        headers: { Authorization: 'e', 'X-Api-Key': 'e', 'X-Token': 'e' },
+        balanceSpec: { reader: 'deepseek', url: 'https://relay.example.test/balance' },
+      },
+      null,
+      async () => {
+        throw new Error('Invalid: e')
+      },
+    )
+    expect(balance?.error).toBe('Invalid: *')
   })
 
   it('never writes secrets to providers.json or returns them in client payloads or errors', async () => {

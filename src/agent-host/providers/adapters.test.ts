@@ -394,12 +394,12 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     })
     expect(found).toHaveLength(1)
     expect(found[0].key).toBe('local-claude-code')
+    expect(found[0].headers).toEqual({ 'X-Magpie-Profile': 'work' })
     expect(found[0].discovered).toMatchObject({
       isLocal: true,
       authKind: 'bearer',
       keyFound: true,
       keyLast4: 'code',
-      headers: { 'X-Magpie-Profile': 'work' },
       model: 'claude-sonnet-4-5',
     })
     // 确认只读发现绝不改写原文件。

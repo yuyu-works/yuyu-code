@@ -214,6 +214,8 @@ export interface DiscoverContext extends TerminalConfigContext {
 
 export interface DiscoveredSecret {
   discovered: DiscoveredConfigProvider
+  /** Kept alongside the key for host-side import only. */
+  headers: Record<string, string>
   /** 从配置文件现读的原始密钥/令牌，仅在 Host 导入加密库时使用，绝不下发前端。 */
   key: string | null
 }
@@ -1455,7 +1457,6 @@ export async function scanDiscoveredProvidersWithSecrets(
             authKind,
             keyFound: rawKey !== null,
             keyLast4: redactKeyLast4(rawKey),
-            ...(Object.keys(headers).length > 0 ? { headers } : {}),
             isLocal: local,
             model,
             modelField: model ? 'ANTHROPIC_MODEL' : null,
@@ -1465,6 +1466,7 @@ export async function scanDiscoveredProvidersWithSecrets(
             ...enrichMatch(baseUrl, ctx),
           },
           key: rawKey,
+          headers,
         })
       }
       break
@@ -1530,7 +1532,6 @@ export async function scanDiscoveredProvidersWithSecrets(
             authKind,
             keyFound: rawKey !== null,
             keyLast4: redactKeyLast4(rawKey),
-            ...(Object.keys(extraHeaders).length > 0 ? { headers: extraHeaders } : {}),
             isLocal: local,
             model,
             modelField: model ? 'model' : null,
@@ -1539,6 +1540,7 @@ export async function scanDiscoveredProvidersWithSecrets(
             ...enrichMatch(baseUrl, ctx),
           },
           key: rawKey,
+          headers: extraHeaders,
         })
       }
       break
@@ -1601,7 +1603,6 @@ export async function scanDiscoveredProvidersWithSecrets(
               authKind,
               keyFound: rawKey !== null,
               keyLast4: redactKeyLast4(rawKey),
-              ...(Object.keys(rawHeaders).length > 0 ? { headers: rawHeaders } : {}),
               isLocal: local,
               model: models[0] ?? null,
               modelField: models[0] ? `provider.${key}.models` : null,
@@ -1609,6 +1610,7 @@ export async function scanDiscoveredProvidersWithSecrets(
               ...enrichMatch(baseUrl, ctx),
             },
             key: rawKey,
+            headers: rawHeaders,
           })
         }
       }
@@ -1667,7 +1669,6 @@ export async function scanDiscoveredProvidersWithSecrets(
             authKind,
             keyFound: rawKey !== null,
             keyLast4: redactKeyLast4(rawKey),
-            ...(Object.keys(rawHeaders).length > 0 ? { headers: rawHeaders } : {}),
             isLocal: local,
             model: firstModel,
             modelField: firstModel ? `providers.${key}.models` : null,
@@ -1675,6 +1676,7 @@ export async function scanDiscoveredProvidersWithSecrets(
             ...enrichMatch(baseUrl, ctx),
           },
           key: rawKey,
+          headers: rawHeaders,
         })
       }
       break
