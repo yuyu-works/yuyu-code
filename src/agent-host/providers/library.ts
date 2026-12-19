@@ -1857,7 +1857,8 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     for (const model of input.add ?? []) {
       if (!existingIds.has(model.id)) {
-        nextModels.push(structuredClone(model))
+        // yuyu: the user picked it, unlike the ones that a listing adds.
+        nextModels.push({ ...structuredClone(model), isNew: undefined })
         existingIds.add(model.id)
       }
     }
