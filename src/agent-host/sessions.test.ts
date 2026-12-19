@@ -23493,19 +23493,22 @@ describe('bot_target_access 卡片在关闭、超时与重启加载后的终态�
         title: 'Bot Expiry',
       })
 
-      // 场景 1：真实 setTimeout 到期自动结算为 expired 并写盘。
+      // Finish the turn before letting the access timer expire.
       await sessions.prompt(sessionId, [{ type: 'text', text: 'First turn' }])
       await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('running'))
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       const shortAsked = sessions.botTargetAccessAsked(
         sessionId,
         fixture.makeAsk('bot-exp', repo),
         150,
       )!
       await fixture.finishTurn(sessions.summary(sessionId).acpSessionId!)
-      await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+      await sessions.waitForTurnIdle(sessionId)
+      expect(sessions.summary(sessionId).status).toBe('ready')
       expect(sessions.summary(sessionId).permissionCount).toBe(1)
       expect(needsYou(sessions.summary(sessionId))).toBe(true)
 
+      await vi.advanceTimersByTimeAsync(150)
       await expect(shortAsked.answer).resolves.toEqual({ decision: 'expired' })
       expect(sessions.isSessionWaiting(sessionId)).toBe(false)
       expect(sessions.summary(sessionId).permissionCount).toBe(0)
@@ -23547,6 +23550,7 @@ describe('bot_target_access 卡片在关闭、超时与重启加载后的终态�
         })
       })
     } finally {
+      vi.useRealTimers()
       fixture.db.close()
     }
   })

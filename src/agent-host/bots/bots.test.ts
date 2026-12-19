@@ -7934,16 +7934,22 @@ describe('Bot main-chat work report metadata (#3904)', () => {
       agentId: 'codex',
     })
     clock += 3_000
-    await manager.onLocalSessionUpdate({
-      sessionId: batchA.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-    })
-    await manager.onLocalSessionUpdate({
-      sessionId: batchB.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await manager.onLocalSessionUpdate({
+        sessionId: batchA.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId: batchB.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+      })
+      await vi.advanceTimersByTimeAsync(250)
+    } finally {
+      vi.useRealTimers()
+    }
     await vi.waitFor(
       () => {
         expect(
