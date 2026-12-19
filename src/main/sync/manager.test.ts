@@ -3102,7 +3102,13 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     const syncAfterResolve = await reloadedB.sync()
     expect(syncAfterResolve.status).toBe('ok')
     expect(syncAfterResolve.deleted).toBe(1)
-    expect(deleteCallsB).toEqual([{ domain: 'memory', itemId: encodeSyncItemId('global:p2') }])
+    // Only the chosen deletion counts as content. The other DELETE withdraws B's notice.
+    const [notice] = await managerA.listPeerConflictNotices()
+    expect(notice?.sourceDeviceId).toBe('dev-b')
+    expect(deleteCallsB).toEqual([
+      { domain: 'memory', itemId: encodeSyncItemId('global:p2') },
+      { domain: 'settings', itemId: notice!.slot },
+    ])
     expect(
       (await vault.get('optional', encodeSyncItemId('bot-persona:bot-legacy12')))?.deleted,
     ).toBe(false)
@@ -3122,6 +3128,7 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
 
     const healSyncA = await managerA.sync()
     expect(healSyncA.status).toBe('ok')
+    expect(await managerA.listPeerConflictNotices()).toEqual([])
     expect(adapterA.botPersonas.has('bot-persona:bot-legacy12')).toBe(true)
     expect((await vault.get('optional', botWireId))?.deleted).toBe(false)
   })
