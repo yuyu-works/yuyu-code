@@ -2733,6 +2733,64 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     }
   })
 
+  it('keeps a plugin with new permissions out of the host until the conflict choice is approved', async () => {
+    const backend = new FakeSyncVaultServer('kettu-cloud')
+    const computer = async (deviceId: string) => {
+      const adapter = new InMemoryHostAdapter()
+      const sync = new ConfigSyncManager({
+        accountId: 'acc',
+        deviceId,
+        dataDir: await makeTempDir('sync-plugin-'),
+        keyStore: new InMemorySyncKeyStore(),
+        backend,
+        adapter,
+        enabledDomains: ['plugins'],
+        requireExecutableGate: true,
+      })
+      return { adapter, sync }
+    }
+    const a = await computer('dev-a')
+    const b = await computer('dev-b')
+    const id = 'kettu:notes'
+    await a.adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        {
+          domain: 'plugins',
+          itemId: id,
+          value: {
+            id,
+            source: { kind: 'kettu', id: 'notes' },
+            name: 'notes',
+            title: 'Notes',
+            version: '1.0.0',
+            revision: 'first',
+            origin: id,
+            enabled: true,
+          },
+        },
+      ],
+      deletes: [],
+    })
+    const { recoveryCode } = await a.sync.initializeNewKey()
+    await b.sync.importRecoveryCode(recoveryCode)
+    await a.sync.sync()
+    await b.sync.sync()
+    const other = b.adapter.plugins.get(id)!
+    other.revision = 'theirs'
+    other.contents.permissions = ['sessions.summary']
+    await b.sync.sync()
+    a.adapter.plugins.get(id)!.revision = 'mine'
+    const { conflicts } = await a.sync.sync()
+    expect(conflicts).toHaveLength(1)
+    await a.sync.resolveConflict(conflicts[0]!.id, 'remote')
+    expect(a.adapter.plugins.get(id)?.revision).toBe('mine')
+    const pending = await a.sync.listPendingApprovals()
+    expect(pending).toMatchObject([{ kind: 'plugin_code', permissions: ['sessions.summary'] }])
+    await a.sync.approveExecutables([pending[0]!.id])
+    expect(a.adapter.plugins.get(id)?.revision).toBe('theirs')
+  })
+
   it('serializes concurrent approveExecutables() and resolveConflict() against an in-flight sync()', async () => {
     const dirA = await makeTempDir('kettu-sync-ops-serial-a-')
     const dirB = await makeTempDir('kettu-sync-ops-serial-b-')
