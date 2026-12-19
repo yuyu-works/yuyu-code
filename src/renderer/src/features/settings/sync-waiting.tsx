@@ -2,7 +2,7 @@
 // sync.
 
 import { useTranslation } from 'react-i18next'
-import type { SyncIssue } from '@shared/config-sync'
+import { isConflictNoticeGroup, type SyncIssue } from '@shared/config-sync'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -126,12 +126,14 @@ function SyncIssuesDialog({ open, onClose }: { open: boolean; onClose: () => voi
               <div key={`${issue.domain}:${issue.itemId}:${issue.reason}`} className="ks-peer-row">
                 <div>
                   <div className="ks-peer-row__name">
-                    {t('sync.issues.line', {
-                      domain: t(
-                        `sync.domains.${issue.itemId.startsWith('role:') ? 'role' : issue.domain}`,
-                      ),
-                      title: issue.title,
-                    }).trim()}
+                    {isConflictNoticeGroup(issue.domain, issue.itemId)
+                      ? t('sync.noticeTitle')
+                      : t('sync.issues.line', {
+                          domain: t(
+                            `sync.domains.${issue.itemId.startsWith('role:') ? 'role' : issue.domain}`,
+                          ),
+                          title: issue.title,
+                        }).trim()}
                   </div>
                   <div className="ks-peer-row__meta">
                     {t(`sync.issues.reasons.${reasonKeyOf(issue)}`)}

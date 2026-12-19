@@ -162,6 +162,8 @@ export interface Me {
 export interface AccountClient {
   /** The sign-in's id at the service. */
   id: string
+  /** Stable installation ID, absent for older sign-ins. */
+  deviceId?: string
   kind: 'desktop' | 'daemon' | 'web' | 'ios' | 'android' | 'harmonyos'
   name: string
   /** The system it said it runs, as "macOS 26.1". */
@@ -203,6 +205,7 @@ const CLIENT_KINDS: readonly string[] = ['desktop', 'daemon', 'web', 'ios', 'and
 function clientOf(value: unknown): AccountClient | null {
   const client = record(value)
   if (!client || !isText(client.id) || !CLIENT_KINDS.includes(client.kind as string)) return null
+  const deviceId = normalizeDeviceId(client.deviceId)
   const name = typeof client.name === 'string' ? client.name.slice(0, MAX_NAME) : ''
   const os = typeof client.os === 'string' ? client.os.slice(0, MAX_FIELD) : ''
   const version =
@@ -213,6 +216,7 @@ function clientOf(value: unknown): AccountClient | null {
   if (!Number.isFinite(lastUsedAt)) return null
   return {
     id: client.id,
+    ...(deviceId ? { deviceId } : {}),
     kind: client.kind as AccountClient['kind'],
     name,
     os,

@@ -219,6 +219,13 @@
       "optional": "扩展内容",
       "role": "角色"
     },
+    "anotherComputer": "另一台电脑",
+    "noticeTitle": "同步冲突提示",
+    "anotherComputerSubject": "另一台电脑",
+    "peerConflict": "{{device}} 上有同步冲突，到那台电脑上选保留哪份。",
+    "peerConflictTitle": "{{device}} 上有同步冲突，",
+    "peerConflictAction": "到那台电脑上选保留哪份。",
+    "dismissNotice": "知道了",
     "conflictBadge": "{{domain}}并发修改",
     "quotaFull": "云端空间满了，同步可用 {{size}}。账号的空间由云同步和分享的页面共用。新内容先不上传，删掉一些同步内容、重置，或取消发布页面后会继续。",
     "errors": {
