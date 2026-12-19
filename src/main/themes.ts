@@ -707,7 +707,7 @@ export interface ThemeFolder {
 }
 
 /** Reads every `<id>.json` and `<id>/` package in the folder; a missing folder holds no themes. */
-export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
+export async function readThemeFolder(dir: string, strict = false): Promise<ThemeFolder> {
   const layouts = new Map<string, 'file' | 'package'>()
   const packageRoots = new Map<string, string>()
   const folder: ThemeFolder = { installed: [], failed: new Map(), layouts, packageRoots }
@@ -715,6 +715,7 @@ export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
   try {
     entries = await readdir(dir, { withFileTypes: true })
   } catch (error) {
+    if (strict) throw error
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       log.warn(`Could not read ${dir}: ${describeError(error)}`)
     }
@@ -963,12 +964,14 @@ async function readThemeTweakEntry(
 export async function readThemeTweaksFolder(
   tweaksDir: string,
   baseLookup?: (id: string) => InstalledTheme | null,
+  strict = false,
 ): Promise<ThemeTweaksFolder> {
   const map: ThemeTweaksFolder = new Map()
   let entries
   try {
     entries = await readdir(tweaksDir, { withFileTypes: true })
   } catch (error) {
+    if (strict) throw error
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       log.warn(`Could not read ${tweaksDir}: ${describeError(error)}`)
     }
@@ -1572,6 +1575,26 @@ export class ThemeStore {
     if (!changed) return
     this.logFailure()
     this.publish()
+  }
+
+  /** Reload just the replaced folder, behind any writes that are still in progress.
+   * Failure to read the directory must not look like an empty replacement. */
+  async reloadSyncedFolder(name: 'themes' | 'theme-tweaks'): Promise<void> {
+    await this.serial(async () => {
+      const before = snapshot(this.tweaks, this.folder, this.plugin)
+      if (name === 'themes') this.folder = await readThemeFolder(this.deps.dir, true)
+      else {
+        this.tweaks = await readThemeTweaksFolder(
+          this.tweaksDir,
+          (id) =>
+            this.folder.installed.find((item) => item.id === id) ??
+            this.plugin.installed.find((item) => item.id === id) ??
+            null,
+          true,
+        )
+      }
+      if (snapshot(this.tweaks, this.folder, this.plugin) !== before) this.publish()
+    })
   }
 
   /** `themes:get`: reads the folders again, so a file changed by hand shows. */

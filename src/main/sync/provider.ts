@@ -103,6 +103,7 @@ import {
   type ThemeTweak,
 } from '@shared/theme-tweaks'
 import type { WorkflowDefaultStepAgent } from '@shared/workflow'
+import type { FolderIssue } from './synced-files'
 
 /** 单个自定义 Skill 文件的体积上限（128 KB）。 */
 export const MAX_SKILL_FILE_BYTES = 128 * 1024
@@ -756,6 +757,8 @@ export interface LocalSyncInput {
   tasksBoard?: HostSyncProjectMetaItem[]
   /** 当前轮次未能从 agent-host 或本地密钥库成功读取的子域列表（用于阻止误删云端对象）。 */
   unavailableScopes?: readonly SyncUnavailableScope[]
+  /** Local reasons for pausing a stamped folder, never part of the exported content. */
+  folderIssues?: readonly FolderIssue[]
   /** The unavailable parts that are because this computer cannot write their files. */
   unwrittenScopes?: readonly SyncUnavailableScope[]
   /** Parts whose folder is gone: unavailable when something in them synced before. */

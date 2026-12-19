@@ -49,7 +49,7 @@ export interface AgentHostSyncBridgeDeps {
     'exportCustomSkillsForSync' | 'syncUpsertCustomSkill' | 'syncDeleteCustomSkill' | 'sync'
   >
   bots: Pick<BotManager, 'exportPersonasForSync' | 'syncUpsertPersona' | 'syncDeletePersona'> &
-    Partial<Pick<BotManager, 'hasSyncableBot'>>
+    Partial<Pick<BotManager, 'hasSyncableBot' | 'restoreSyncedBots'>>
   routines: Pick<RoutinesManager, 'listRawForSync' | 'syncUpsertTemplate' | 'syncDeleteTemplate'>
   providers: Pick<
     ProviderLibrary,
@@ -739,6 +739,10 @@ export class AgentHostSyncBridge {
     }
 
     await this.settle()
+    if (request.restoreBotPersonas && this.deps.bots.restoreSyncedBots) {
+      await this.deps.bots.restoreSyncedBots()
+      return { appliedCustomSkills, warnings, outcomes, botPersonasRestored: true }
+    }
     return { appliedCustomSkills, warnings, outcomes }
   }
 

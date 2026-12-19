@@ -14,6 +14,7 @@ import {
   ThemeStore,
 } from '../themes'
 import { FakeSyncGateway } from './fake-gateway'
+import * as merge from './merge'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import {
   FOLDER_STAMP,
@@ -23,7 +24,7 @@ import {
   rememberFiles,
   savedChoices,
 } from './synced-files'
-import { manager, pair, removeDevices, type TestDevice } from './test-devices'
+import { device, manager, pair, removeDevices, service, type TestDevice } from './test-devices'
 import { host } from './test-hosts'
 
 afterEach(removeDevices)
@@ -537,47 +538,244 @@ it('leaves the markers and ledger untouched on idle rounds', async () => {
   expect(await contents()).toEqual(before)
 })
 
-it('counts a live folder replacement once and restores from disk on restart', async () => {
+it.each(['themes', 'theme-tweaks'])(
+  'resumes a restored %s folder on the next round without restarting',
+  async (name) => {
+    const gateway = new FakeSyncGateway()
+    const { a, b } = await pair(gateway)
+    const options = { enabledDomains: ['themes', 'commands-roles'] as const, maxRounds: 1 }
+    const open = async (of: TestDevice) =>
+      manager(await withThemes(of), gateway, of === a ? 'dev-a' : 'dev-b', options)
+    const dir = join(a.dir, name)
+    await mkdir(dir)
+    await (await open(a)).sync()
+    const restore = await backup(a.dir, name)
+    const relative = name === 'themes' ? 'paper.json' : join(BUILTIN_THEME_ID, 'tweak.json')
+    const file = join(dir, relative)
+    if (name === 'theme-tweaks') await mkdir(join(dir, BUILTIN_THEME_ID))
+    const light = { colors: { 'bg-app': '#eeeedd' } }
+    await writeFile(
+      file,
+      JSON.stringify(
+        name === 'themes'
+          ? {
+              kettuTheme: THEME_FORMAT,
+              name: 'Paper',
+              light,
+              dark: { colors: { 'bg-app': '#222222' } },
+            }
+          : { version: 1, light },
+      ),
+    )
+    const live = await open(a)
+    expect((await live.sync()).pushed).toBe(1)
+    const other = await open(b)
+    await other.sync()
+    await restore()
+    await b.write('edit', 'v1')
+    await other.sync()
+    gateway.requests.length = 0
+    expect(await live.sync()).toMatchObject({ status: 'ok', deleted: 0 })
+    expect(await a.read('edit')).toBe('v1')
+    expect((await live.getStatus()).issues).toMatchObject([
+      { domain: 'themes', reason: 'folder_restored' },
+    ])
+    expect(await live.sync()).toMatchObject({ status: 'ok', deleted: 0 })
+    expect((await live.getStatus()).issues).toEqual([])
+    expect(await readFile(file, 'utf8')).toBe(await readFile(join(b.dir, name, relative), 'utf8'))
+    expect(gateway.requests.filter((request) => request.method === 'DELETE')).toEqual([])
+    await noteLostFiles(a.dir)
+    expect(await lossesOf(a.dir)).toMatchObject([{ files: { replaced: [name] } }])
+  },
+)
+
+it('shows a restored Bots folder and resumes it in the running host', async () => {
   const gateway = new FakeSyncGateway()
-  const { a, b } = await pair(gateway)
-  const options = { enabledDomains: ['themes', 'commands-roles'] as const }
-  const open = async (of: TestDevice) =>
-    manager(await withThemes(await restart(of)), gateway, of === a ? 'dev-a' : 'dev-b', options)
+  const a = await host(gateway, 'dev-a')
+  const sync = manager({ ...a.device, adapter: a.adapter }, gateway, 'dev-a', {
+    enabledDomains: ['optional'],
+    optionalDomains: { botPersonas: true },
+    maxRounds: 1,
+  })
+  const dir = join(a.device.dir, 'bots')
+  await mkdir(dir)
+  await sync.sync()
+  await rm(join(dir, FOLDER_STAMP))
+  expect((await sync.sync()).status).toBe('ok')
+  expect((await sync.getStatus()).issues).toMatchObject([
+    { domain: 'optional', reason: 'folder_restored' },
+  ])
+  expect((await sync.sync()).status).toBe('ok')
+  expect((await sync.getStatus()).issues).toEqual([])
+  expect(await lossesOf(a.device.dir)).toMatchObject([{ files: { replaced: ['bots'] } }])
+  expect((await stat(join(dir, FOLDER_STAMP))).isFile()).toBe(true)
+})
+
+it('reports the pause and follows up immediately once a folder is reloaded', async () => {
+  const gateway = new FakeSyncGateway()
+  const a = await withThemes(await device())
   const dir = join(a.dir, 'themes')
   await mkdir(dir)
-  await (await open(a)).sync()
-  const restore = await backup(a.dir, 'themes')
-  const file = join(dir, 'paper.json')
+  const live = service(a, gateway, { id: 'acc' })
+  const notices: string[] = []
+  live.onChange((state) => {
+    for (const issue of state.issues ?? []) notices.push(issue.reason)
+  })
+  await live.start()
+  try {
+    await live.enableFresh()
+    await live.setDomainEnabled('themes', true)
+    await rm(join(dir, FOLDER_STAMP))
+    const done = await live.syncNow()
+    expect(notices).toContain('folder_restored')
+    expect(done.issues).toEqual([])
+    expect((await stat(join(dir, FOLDER_STAMP))).isFile()).toBe(true)
+  } finally {
+    live.stop()
+  }
+})
+
+it('isolates a failed stamp write and retries the folder without losing edits', async () => {
+  const gateway = new FakeSyncGateway()
+  const { a, b, syncB } = await pair(gateway)
+  const dir = join(a.dir, 'themes')
+  const blocked = join(dir, `${FOLDER_STAMP}.tmp`)
+  await mkdir(blocked, { recursive: true })
   await writeFile(
-    file,
+    join(dir, 'paper.json'),
     JSON.stringify({
       kettuTheme: THEME_FORMAT,
       name: 'Paper',
-      light: { colors: { 'bg-app': '#eeeedd' } },
-      dark: { colors: { 'bg-app': '#222222' } },
+      light: { colors: { 'bg-app': '#aaaaaa' } },
+      dark: { colors: { 'bg-app': '#111111' } },
     }),
   )
-  const live = await open(a)
-  expect((await live.sync()).pushed).toBe(1)
-  const other = await open(b)
-  await other.sync()
+  const live = manager(await withThemes(a), gateway, 'dev-a', {
+    enabledDomains: ['themes', 'commands-roles'],
+  })
+  await b.write('hello', 'v1')
+  await syncB.sync()
+  expect(await live.sync()).toMatchObject({ status: 'ok', pushed: 0 })
+  expect(await a.read('hello')).toBe('v1')
+  expect((await live.getStatus()).issues).toMatchObject([
+    { domain: 'themes', reason: 'write_failed' },
+  ])
+  await rm(blocked, { recursive: true })
+  expect(await live.sync()).toMatchObject({ status: 'ok', pushed: 1 })
+  expect((await live.getStatus()).issues).toEqual([])
+})
+
+it.each(['startModes', 'sounds'])(
+  'merges just the edited entry of %s into pending recovery',
+  async (group) => {
+    const { a, b, sync } = await computers()
+    const file = join(b.dir, 'settings.json')
+    b.settings.update({
+      startModes: { codex: 'agent', 'claude-code': 'default' },
+      notifications: { sounds: { approval: 'glass', bot: 'tink' } },
+    })
+    await b.settings.flush()
+    const old = await readFile(file)
+    b.settings.update({
+      startModes: { codex: 'agent-full-access', 'claude-code': 'acceptEdits' },
+      notifications: { sounds: { approval: 'chime', bot: 'pop' } },
+    })
+    await sync(b)
+    await sync(a)
+    await writeFile(file, old)
+    const offline = await restart(b)
+    const pending = offline.settings.syncChoices()
+    offline.settings.update(
+      group === 'startModes'
+        ? { startModes: { codex: null } }
+        : { notifications: { sounds: { approval: 'glass' } } },
+    )
+    await offline.settings.flush()
+    expect(pending.startModes).toMatchObject({ codex: 'agent-full-access' })
+    expect(pending['notifications.sounds']).toMatchObject({ approval: 'chime' })
+    const after = await restart(offline)
+    expect(await sync(after)).toMatchObject({ status: 'ok', conflicts: [] })
+    await sync(a)
+    for (const computer of [a, after]) {
+      expect(computer.settings.get().startModes['claude-code']).toBe('acceptEdits')
+      expect(computer.settings.get().notifications.sounds.bot).toBe('pop')
+      if (group === 'sounds')
+        expect(computer.settings.get().notifications.sounds.approval).toBe('glass')
+    }
+    if (group === 'startModes') expect(after.settings.get().startModes.codex).toBeUndefined()
+  },
+)
+
+it('does not restore a mode for an agent removed during recovery', async () => {
+  const { b, sync } = await computers()
+  b.settings.firstStart(['codex'])
+  await b.settings.flush()
+  const file = join(b.dir, 'settings.json')
+  const old = await readFile(file)
+  b.settings.update({ startModes: { codex: 'agent' } })
+  await b.settings.flush()
+  await writeFile(file, old)
+  const after = await restart(b)
+  after.settings.removeAgent('codex')
+  await after.settings.flush()
+  const again = await restart(after)
+  expect((await sync(again)).status).toBe('ok')
+  expect(again.settings.get().startModes.codex).toBeUndefined()
+})
+
+it('discards an invalid recovery copy after falling back to the cloud', async () => {
+  const { b, sync, restore, gateway } = await computers()
+  const ledger = join(b.dir, 'sync', 'files.json')
+  const read = async () => JSON.parse(await readFile(ledger, 'utf8'))
+  const data = await read()
+  data.settings.choices['terminal.fontFamily'] = 42
+  await writeFile(ledger, JSON.stringify(data))
   await restore()
-  await b.write('edit', 'v1')
-  await other.sync()
-  gateway.requests.length = 0
-  for (let i = 0; i < 2; i++) expect(await live.sync()).toMatchObject({ status: 'ok', deleted: 0 })
-  expect(await a.read('edit')).toBe('v1')
-  expect((await live.getStatus()).issues).toContainEqual(
-    expect.objectContaining({ domain: 'themes', reason: 'read_failed' }),
-  )
-  const fresh = await open(a)
-  expect(await fresh.sync()).toMatchObject({ status: 'ok', deleted: 0 })
-  await fresh.sync()
-  expect(await readFile(file, 'utf8')).toBe(
-    await readFile(join(b.dir, 'themes', 'paper.json'), 'utf8'),
-  )
-  expect(gateway.requests.filter((request) => request.method === 'DELETE')).toEqual([])
-  expect(await lossesOf(a.dir)).toMatchObject([{ files: { replaced: ['themes'] } }])
+  const after = await restart(b)
+  gateway.fault = (request) => (request.step === 'list' ? { status: 500, error: 'internal' } : null)
+  expect((await sync(after)).status).toBe('error')
+  expect(after.settings.syncChoices()['terminal.fontFamily']).not.toBe(42)
+  expect((await read()).settings?.choices['terminal.fontFamily']).not.toBe(42)
+  gateway.fault = null
+  expect((await sync(after)).status).toBe('ok')
+  expect(after.settings.syncChoices()['terminal.fontFamily']).not.toBe(42)
+  expect((await read()).settings?.choices['terminal.fontFamily']).not.toBe(42)
+  after.settings.update({ appearance: { alwaysOnTop: true } })
+  await after.settings.flush()
+  expect((await read()).settings.choices['terminal.fontFamily']).not.toBe(42)
+})
+
+it('skips hashing unchanged packages and notices a same-length CSS edit', async () => {
+  const gateway = new FakeSyncGateway()
+  const { a } = await pair(gateway)
+  const root = join(a.dir, 'themes')
+  for (const name of ['paper', 'ink']) {
+    const dir = join(root, name)
+    await mkdir(dir, { recursive: true })
+    await writeFile(
+      join(dir, 'theme.json'),
+      JSON.stringify({ kettuTheme: 2, name, dark: { colors: { 'bg-app': '#101218' } } }),
+    )
+    await writeFile(join(dir, 'theme.css'), '.surface { color: red; }')
+  }
+  const live = manager(await withThemes(a), gateway, 'dev-a', { enabledDomains: ['themes'] })
+  expect(await live.sync()).toMatchObject({ status: 'ok', pushed: 2 })
+  const hash = vi.spyOn(merge, 'computeSyncChecksum')
+  const packages = () =>
+    hash.mock.calls
+      .flatMap(([value]) => (Array.isArray(value) ? value : [value]))
+      .filter((item) => item?.packageFiles)
+      .map((item) => item.id)
+  try {
+    expect((await live.sync()).pushed).toBe(0)
+    expect(packages()).toEqual([])
+    await writeFile(join(root, 'paper', 'theme.css'), '.surface { color: tan; }')
+    expect((await live.sync()).pushed).toBe(1)
+    expect(packages()).toContain('paper')
+    expect(packages()).not.toContain('ink')
+  } finally {
+    hash.mockRestore()
+  }
 })
 
 it('reports a ledger failure separately and retries without rewriting settings', async () => {

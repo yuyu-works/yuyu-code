@@ -112,6 +112,7 @@ export async function host(
     marketSkills: { exportCustomSkillsForSync: async () => [] },
     bots: {
       exportPersonasForSync: async () => bots,
+      restoreSyncedBots: async () => {},
       hasSyncableBot: async (id: string) => bots.some(({ bot }) => bot.id === id),
     },
     routines: {

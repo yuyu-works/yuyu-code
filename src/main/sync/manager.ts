@@ -3,6 +3,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { DEFAULT_BOT_LIMITS, isBotSyncMode } from '@shared/bots'
 import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
@@ -114,7 +115,7 @@ import {
   valueAt,
   type KnownPlace,
 } from './read-ranges'
-import { writeForSync, type SyncedFilesLoss } from './synced-files'
+import { writeForSync, type FolderIssue, type SyncedFilesLoss } from './synced-files'
 
 const STATE_FILE_VERSION = 1
 const STATE_FILE_MODE = 0o600
@@ -146,6 +147,7 @@ const BOT_OWNERSHIP_DEFERRALS: ReadonlySet<string> = new Set([
 const FOLDER_SCOPES: Partial<Record<SyncUnavailableScope, ConfigSyncDomain>> = {
   themes: 'themes',
   'theme-tweaks': 'themes',
+  'optional.botPersonas': 'optional',
   'commandsRoles.commands': 'commands-roles',
   'commandsRoles.roles': 'commands-roles',
   workflows: 'workflows',
@@ -204,7 +206,8 @@ export interface LocalSyncAdapter {
   applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
   /** Every time a file this adapter reads was lost, replaced by an older copy or moved aside. */
   losses?(): Promise<SyncedFilesLoss[]>
-  recoverSyncedSettings?(): boolean
+  recoverSyncedSettings?(): Promise<boolean>
+  resumeRestoredFolders?(issues: readonly FolderIssue[]): Promise<boolean>
   /**
    * A value from the cloud as it would read back here once taken over, or undefined when this
    * version does not accept it. `key` is a setting, or `section.field` for one field of a section.
@@ -376,6 +379,7 @@ interface LocalRead {
   gaps: SyncGaps
   ranges: SyncRanges
   gapScopes: SyncUnavailableScope[]
+  folderIssues: readonly FolderIssue[]
   unwrittenScopes: readonly SyncUnavailableScope[]
   owner: LocalBotOwnerScope
 }
@@ -428,6 +432,7 @@ export interface ConfigSyncManagerOptions {
   /** Optional guard invoked at unified sync entrypoints; when false, sync and peer notifications are no-ops. */
   isSyncEnabled?: () => boolean
   providerOptions?: Omit<SyncProviderOptions, 'optionalDomains'>
+  onFolderRestore?: () => Promise<void>
   maxRounds?: number
   maxBackups?: number
   now?: () => number
@@ -1945,6 +1950,12 @@ export class ConfigSyncManager {
           record.domain === 'mcp' && !record.deleted && (gated || pendingApply),
       )
       if (!waits) await this.options.adapter.lostContentReturned?.()
+      if (latest.folderIssues.some((issue) => issue.reason === 'folder_restored')) {
+        await this.options.onFolderRestore?.()
+        this.checkLive()
+        if (await this.options.adapter.resumeRestoredFolders?.(latest.folderIssues))
+          round.rerun = true
+      }
       return { result: this.roundResult('ok', round), rerun: round.rerun }
     } catch (error) {
       if (this.disposed) {
@@ -2069,7 +2080,7 @@ export class ConfigSyncManager {
     const recovered =
       !isUnknown &&
       (gone.has('settings.json') || replaced.has('settings.json')) &&
-      this.options.adapter.recoverSyncedSettings?.()
+      (await this.options.adapter.recoverSyncedSettings?.())
     const { settingsGroups } = state
     for (const groupId of Object.keys(settingsGroups)) {
       // In an older copy nothing tells an old value from a new choice, so the cloud's counts.
@@ -2161,6 +2172,11 @@ export class ConfigSyncManager {
       gaps,
       ranges: new SyncRanges(exported.readRanges),
       gapScopes,
+      folderIssues: (raw.folderIssues ?? []).filter(({ name }) =>
+        name === 'bots'
+          ? this.isItemEnabled('optional', 'bot-persona:')
+          : this.enabledDomains.has('themes'),
+      ),
       unwrittenScopes: raw.unwrittenScopes ?? [],
       owner: this.localBotOwner(raw.optional?.botOwner?.hostId),
     }
@@ -3894,7 +3910,9 @@ export class ConfigSyncManager {
     const existing = state.items[key]
     // What the app filled in is no change of its user's, so it neither uploads nor conflicts.
     const checksum =
-      existing && this.isFilledInOnly(local, itemId, value, existing.record.value)
+      existing &&
+      ((domain === 'themes' && isDeepStrictEqual(value, existing.record.value)) ||
+        this.isFilledInOnly(local, itemId, value, existing.record.value))
         ? existing.record.checksum
         : computeSyncChecksum(value)
     const activeRecord = (baseChecksum: string | null): CollectionItemRecord => {
@@ -4115,7 +4133,15 @@ export class ConfigSyncManager {
     for (const scope of local.gapScopes) {
       const domain = FOLDER_SCOPES[scope]
       if (!domain || !this.enabledDomains.has(domain)) continue
-      round.issues.set(`scope\0${scope}`, { domain, itemId: '', title: '', reason: 'read_failed' })
+      const folder = local.folderIssues.find(({ name }) => folderScope(name) === scope)
+      // An absent host snapshot alone says nothing about a restored Bot folder.
+      if (scope === 'optional.botPersonas' && !folder) continue
+      round.issues.set(`scope\0${scope}`, {
+        domain,
+        itemId: scope === 'optional.botPersonas' ? 'bot-persona:' : (folder?.name ?? ''),
+        title: folder?.name ?? '',
+        reason: folder?.reason ?? 'read_failed',
+      })
     }
     for (const scope of local.unwrittenScopes) {
       const part = HOST_SCOPES[scope]

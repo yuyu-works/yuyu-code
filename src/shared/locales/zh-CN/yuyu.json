@@ -193,6 +193,7 @@
         "too_large_workflow": "超过 256 KB",
         "too_large_skill": "单个文件超过 128 KB，或合计超过 512 KB",
         "read_failed": "读不了这个文件，请检查它的权限",
+        "folder_restored": "放回了旧备份，处理完会自动恢复同步。",
         "folder_failed": "文件夹读不了，请检查它的权限",
         "write_failed": "存不进这台电脑，请腾出磁盘空间，或检查数据文件夹的权限",
         "invalid": "内容不符合同步的要求",
