@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.kit.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNames
 
 // Remote raw file download, archive packaging, host-wide file browsing, port tunnels (`forwards.*`),
 // host file inbox (`inbox.status`), and E2EE Cloud Sync (`sync.*`) wire models aligned 1:1 with
@@ -14,21 +15,23 @@ data class RemoteInboxSettings(
 )
 
 @Serializable
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 data class ActiveUserForwardTunnel(
-    val tunnelId: String,
+    @JsonNames("id") val tunnelId: String,
     val deviceId: String = "",
     val deviceName: String = "",
-    val targetHost: String,
-    val targetPort: Int,
+    @JsonNames("host") val targetHost: String,
+    @JsonNames("port") val targetPort: Int,
     val openedAt: Double = 0.0,
     val bytesIn: Long = 0L,
     val bytesOut: Long = 0L,
 )
 
 @Serializable
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 data class DiscoveredLoopbackPort(
     val port: Int,
-    val address: String = "127.0.0.1",
+    @JsonNames("host") val address: String = "127.0.0.1",
     val process: String? = null,
     val label: String? = null,
 ) {
@@ -36,30 +39,34 @@ data class DiscoveredLoopbackPort(
 }
 
 @Serializable
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 data class UserForwardsStatus(
-    val allowed: Boolean = true,
+    @JsonNames("enabled") val allowed: Boolean = true,
     val allowLan: Boolean? = null,
     val activeTunnels: List<ActiveUserForwardTunnel> = emptyList(),
 )
 
 @Serializable
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 data class InboxRecentItem(
     val transferId: String = "",
-    val fileName: String = "",
+    @JsonNames("filename") val fileName: String = "",
     val sizeBytes: Long = 0L,
     val savedPath: String = "",
-    val fromDeviceId: String = "",
-    val fromDeviceName: String = "",
-    val completedAt: Double = 0.0,
+    @JsonNames("deviceId") val fromDeviceId: String = "",
+    @JsonNames("deviceName") val fromDeviceName: String = "",
+    @JsonNames("receivedAt") val completedAt: Double = 0.0,
 )
 
 @Serializable
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 data class HostInboxStatus(
-    val dir: String = "",
-    val isDefaultDir: Boolean = true,
+    @JsonNames("resolvedDir") val dir: String = "",
+    private val isCustomDir: Boolean = false,
+    val isDefaultDir: Boolean = !isCustomDir,
     val requireConfirm: Boolean = false,
     val minFreeBytes: Long = 512L * 1024L * 1024L,
-    val availableBytes: Long? = null,
+    @JsonNames("freeBytes") val availableBytes: Long? = null,
     val activeTransfers: Int = 0,
     val recent: List<InboxRecentItem> = emptyList(),
 )
