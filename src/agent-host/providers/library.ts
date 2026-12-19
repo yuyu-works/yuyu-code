@@ -8,12 +8,7 @@ import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
 import { uniqueAtomicTempPath } from '../settings-file'
 import { corruptName } from '../storage'
 import type { HostSyncModelProviderItem, HostSyncSnapshot } from '@shared/config-sync-bridge'
-import {
-  isSensitiveProviderHeader,
-  keepUrlSecrets,
-  LEFT_OUT,
-  sanitizeUrlSecrets,
-} from '@shared/left-out-values'
+import { isSensitiveProviderHeader, LEFT_OUT, sanitizeProviderUrl } from '@shared/left-out-values'
 import {
   PROVIDER_ID_RE,
   PROVIDER_MAX_BALANCE_SCALE,
@@ -58,12 +53,8 @@ import { hasSameDetails, modelsHere } from '@shared/yuyu/provider-choices'
 import { HostError } from '../errors'
 import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, readerBalanceUrl, readProviderBalance } from './balance'
-import {
-  clientHeaders,
-  maskHeaderSecretsInLogs,
-  providerErrorRedactor,
-  resolveHeaders,
-} from './headers'
+import { clientProvider, clientTestResult, resolveProviderUrl } from './client-view'
+import { maskHeaderSecretsInLogs, providerErrorRedactor, resolveHeaders } from './headers'
 import type { ProviderLibraryService } from './index'
 import {
   holdCredentials,
@@ -671,7 +662,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       : defaultStatus()
     const held = parseHeldCredentials(raw.held)
     maskHeaderSecretsInLogs(headers)
-    // Older versions could cache an upstream error that echoed a header.
+    // Older versions could cache an upstream error that echoed a header or URL.
     const redact = providerErrorRedactor(null, headers)
     if (status.error) status.error = redact(status.error)
     for (const result of Object.values(protocols ?? {})) {
@@ -777,9 +768,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   private toPublicView(stored: StoredProvider): ModelProvider {
-    const view = this.toHostView(stored)
-    view.headers = clientHeaders(stored.headers)
-    return view
+    return clientProvider(this.toHostView(stored))
   }
 
   private toHostView(stored: StoredProvider): ModelProvider {
@@ -998,7 +987,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       if (!stored.followPresetUpdates || !stored.presetId) continue
       const preset = byId.get(stored.presetId)
       if (!preset) continue
-      const view = this.toPublicView(stored)
+      const view = this.toHostView(stored)
       const ownEndpoints = this.hasOwnEndpoints(stored, preset)
       const merged = mergePresetIntoProvider(view, preset, { endpointsModified: ownEndpoints })
       const nextIsLocal = isLocalEndpoints(merged.endpoints)
@@ -1145,6 +1134,12 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
 
     const nextEndpoints = patch.endpoints ? { ...patch.endpoints } : current.endpoints
+    if (patch.endpoints) {
+      for (const protocol of PROVIDER_PROTOCOLS) {
+        const url = patch.endpoints[protocol]
+        if (url) nextEndpoints[protocol] = resolveProviderUrl(url, current.endpoints[protocol])
+      }
+    }
     const isLocal = isLocalEndpoints(nextEndpoints)
     const preset = current.presetId ? this.findPreset(current.presetId) : null
     const inferredRoute = preset
@@ -1203,15 +1198,13 @@ export class ProviderLibrary implements ProviderLibraryService {
     const headersChanged = !sameHeaders(current.headers, nextHeaders)
     const connectionConfigChanged = endpointsChanged || authKindChanged || headersChanged
 
-    const nextBalanceSpec = isLocal
-      ? null
-      : cloneBalanceSpec(
-          ownBalanceSpec(
-            patch.balanceSpec !== undefined ? patch.balanceSpec : current.balanceSpec,
-            nextEndpoints,
-            preset,
-          ),
-        )
+    const balanceSpec = cloneBalanceSpec(
+      patch.balanceSpec !== undefined ? patch.balanceSpec : current.balanceSpec,
+    )
+    if (patch.balanceSpec && balanceSpec?.url) {
+      balanceSpec.url = resolveProviderUrl(balanceSpec.url, current.balanceSpec?.url)
+    }
+    const nextBalanceSpec = isLocal ? null : ownBalanceSpec(balanceSpec, nextEndpoints, preset)
     const balanceSpecChanged = !sameBalanceSpec(current.balanceSpec, nextBalanceSpec)
 
     const updated: StoredProvider = {
@@ -1354,10 +1347,8 @@ export class ProviderLibrary implements ProviderLibraryService {
     for (const protocol of PROVIDER_PROTOCOLS) {
       const raw = item.endpoints?.[protocol]
       if (typeof raw === 'string' && raw.trim().length > 0) {
-        endpoints[protocol] = keepUrlSecrets(
-          sanitizeUrlSecrets(raw.trim()).url,
-          own?.endpoints[protocol],
-        )
+        const clean = sanitizeProviderUrl(raw)
+        if (clean) endpoints[protocol] = resolveProviderUrl(clean.url, own?.endpoints[protocol])
       }
     }
     if (Object.keys(endpoints).length === 0) {
@@ -1798,7 +1789,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         this.notify()
       }
     }
-    return result
+    return clientTestResult(result)
   }
 
   async refreshBalance(providerId: string): Promise<ProviderBalance | null> {

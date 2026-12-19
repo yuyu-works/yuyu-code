@@ -80,6 +80,17 @@ const isSensitiveParam = (name: string, value: string): boolean =>
 export function sanitizeUrlSecrets(rawUrl: string): { url: string; stripped: boolean } {
   const parsed = URL.parse(rawUrl)
   if (!parsed) return { url: rawUrl, stripped: false }
+  return stripUrlSecrets(parsed)
+}
+
+/** Imported provider addresses may be malformed. Never share an unparseable address verbatim. */
+export function sanitizeProviderUrl(raw: string): { url: string; stripped: boolean } | null {
+  const parsed = URL.parse(raw)
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return null
+  return stripUrlSecrets(parsed)
+}
+
+function stripUrlSecrets(parsed: URL): { url: string; stripped: boolean } {
   let stripped = false
   if (parsed.username || parsed.password) {
     parsed.username = ''

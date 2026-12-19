@@ -525,7 +525,10 @@ describe('sync provider whitelist & sanitization', () => {
       presetId: 'deepseek',
       followPresetUpdates: true,
       isLocal: false,
-      endpoints: { chat: 'https://api.deepseek.com/v1?api_key=sk-live-leak12345678901234' },
+      endpoints: {
+        chat: 'https://api.deepseek.com/v1?api_key=sk-live-leak12345678901234',
+        responses: 'https://alice:fake-pass@relay.example:bad-port?key=fake-key',
+      },
       authKind: 'bearer',
       headers: {
         'X-Client': 'kettu',

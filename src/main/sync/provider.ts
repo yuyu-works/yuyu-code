@@ -38,6 +38,7 @@ import {
   isSensitiveProviderHeader,
   lacksSpecKey,
   looksLikeSecretValue,
+  sanitizeProviderUrl,
   sanitizeStdioArgs,
   sanitizeUrlSecrets,
 } from '@shared/left-out-values'
@@ -1686,7 +1687,8 @@ export function sanitizeModelProviderStructure(provider: ModelProvider): Portabl
   for (const protocol of PROVIDER_PROTOCOLS) {
     const raw = provider.endpoints[protocol]
     if (typeof raw === 'string' && raw.trim()) {
-      endpoints[protocol] = sanitizeUrlSecrets(raw).url
+      const clean = sanitizeProviderUrl(raw)
+      if (clean) endpoints[protocol] = clean.url
     }
   }
 

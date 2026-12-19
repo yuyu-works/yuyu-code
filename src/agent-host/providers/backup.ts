@@ -1,5 +1,6 @@
 // 各智能体模型服务商适配器共用的安全校验、脱敏、自定义请求头编解码与端点匹配工具。
 
+import { LEFT_OUT } from '@shared/left-out-values'
 import { maskKeyLast4, type ProviderEndpoints } from '@shared/providers'
 import type { ProviderPresetHint } from './port'
 
@@ -111,13 +112,10 @@ export function redactKeyLast4(secret: string | null | undefined): string | null
 
 /** 将上游地址格式化为无协议头与凭据的 `host/path` 摘要，用于界面提示与默认命名。 */
 export function hostLabelOf(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl.trim())
-    const path = parsed.pathname.replace(/\/+$/, '')
-    return `${parsed.host}${path}`
-  } catch {
-    return rawUrl.trim()
-  }
+  const parsed = URL.parse(rawUrl)
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return LEFT_OUT
+  const path = parsed.pathname.replace(/\/+$/, '')
+  return `${parsed.host}${path}`
 }
 
 /** 规范化地址以便与预设服务商及既有服务商进行主机与路径匹配。 */

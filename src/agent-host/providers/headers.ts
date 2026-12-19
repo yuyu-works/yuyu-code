@@ -1,4 +1,4 @@
-import { isSensitiveProviderHeader, LEFT_OUT } from '@shared/left-out-values'
+import { isSensitiveProviderHeader, LEFT_OUT, sanitizeProviderUrl } from '@shared/left-out-values'
 import { addLogSecret } from '@shared/log/process-log'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import { HostError } from '../errors'
@@ -49,6 +49,9 @@ export function providerErrorRedactor(apiKey: string | null, headers: ProviderHe
     .sort((a, b) => b.length - a.length)
   const redact = createRedactor({ secrets: () => (apiKey ? [apiKey] : []) })
   return (text: string) => {
+    text = text.replace(/https?:\/\/[^\s"']+/gi, (raw) =>
+      sanitizeProviderUrl(raw)?.stripped === false ? raw : REDACTED,
+    )
     for (const secret of secrets) {
       text = text.replaceAll(secret, secret.length < REDACTED.length ? '*' : REDACTED)
     }

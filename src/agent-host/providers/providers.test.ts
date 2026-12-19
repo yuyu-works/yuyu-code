@@ -198,6 +198,77 @@ describe('provider preset manifest signing and merging', () => {
   })
 })
 
+describe('provider URL credentials', () => {
+  const endpoint = 'https://alice:fake-pass@relay.example/v1?region=west&key=fake-key'
+  const balance = 'https://bob:fake-password@billing.example/usage?key=billing-key&region=east'
+  const visible = {
+    endpoints: { chat: 'https://relay.example/v1?region=west' },
+    balanceSpec: { reader: 'deepseek', url: 'https://billing.example/usage?region=east' },
+  }
+
+  async function setup(echo = false) {
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async () =>
+        echo
+          ? new Response('Rejected ' + endpoint, { status: 401 })
+          : Response.json({ data: [{ id: 'example' }] }),
+    })
+    await library.load()
+    const provider = await library.create({
+      name: 'Relay',
+      endpoints: { chat: endpoint },
+      balanceSpec: { reader: 'deepseek', url: balance },
+    })
+    return { library, provider }
+  }
+
+  it('hides userinfo and query keys in provider, protocol and test views', async () => {
+    const { library, provider } = await setup()
+    const tested = await library.test({ providerId: provider.id })
+    expect.soft(provider).toMatchObject(visible)
+    expect.soft(tested.protocols?.chat?.url).toBe(visible.endpoints.chat)
+    for (const view of [library.get(provider.id), ...library.list()]) {
+      expect.soft(view).toMatchObject(visible)
+      expect.soft(view?.status.protocols?.chat?.url).toBe(visible.endpoints.chat)
+    }
+    expect(library.getForHost(provider.id)?.status.protocols?.chat?.url).toBe(endpoint)
+  })
+
+  it('keeps stored URLs on a masked save without moving secrets or overriding replacements', async () => {
+    const { library, provider } = await setup()
+    const saved = await library.update(provider.id, visible)
+    expect(saved).toMatchObject(visible)
+    expect.soft(library.getForHost(provider.id)).toMatchObject({
+      endpoints: { chat: endpoint },
+      balanceSpec: { url: balance },
+    })
+    const changed = {
+      endpoints: { chat: 'https://relay.example:8443/v1' },
+      balanceSpec: { reader: 'deepseek', url: 'https://billing.example/usage?key=new-key' },
+    }
+    await library.update(provider.id, changed)
+    expect(library.getForHost(provider.id)).toMatchObject(changed)
+  })
+
+  it('strips credentials from detected endpoints and protocol URLs', async () => {
+    const { library } = await setup()
+    const result = await library.test({ baseUrl: endpoint })
+    expect(Object.keys(result.detectedEndpoints ?? {})).not.toHaveLength(0)
+    expect(JSON.stringify(result)).not.toMatch(/alice|fake-pass|fake-key/)
+  })
+
+  it('redacts URLs echoed by an upstream error', async () => {
+    const { library, provider } = await setup(true)
+    const result = await library.test({ providerId: provider.id })
+    expect(result.outcome).toBe('auth_error')
+    for (const error of [result.message, library.get(provider.id)?.status.error]) {
+      expect(error).not.toMatch(/alice|fake-pass|fake-key/)
+    }
+  })
+})
+
 describe('provider test credentials', () => {
   const home = 'https://relay.example'
   const foreign = 'https://other.example'
