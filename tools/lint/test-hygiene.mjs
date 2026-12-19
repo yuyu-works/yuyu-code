@@ -44,6 +44,11 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
 
 // The agent list regression checks account and quota signals with a static render.
 const AGENT_LIST_REGRESSION = 'src/renderer/src/features/settings/agents-section.test.ts'
+// Only the agent list needs React DOM. Restart waits exercise request counts and click targets.
+const FEATURE_REGRESSIONS = new Set([
+  AGENT_LIST_REGRESSION,
+  'src/renderer/src/features/updates/restart-wait-note.test.ts',
+])
 
 // Only `src/agent-host/integration/**/*.test.ts` may use a wildcard in INTEGRATION_TESTS; other
 // forked tests must be listed explicitly so pure unit tests are never pulled into cold forks.
@@ -125,7 +130,7 @@ for (const entry of ALLOWED_CORE_EXCEPTIONS) {
 
 for (const rel of files) {
   // 2. Disallow non-core UI, layout, desktop chrome, scraper, installer, inspector, and tool dirs.
-  if (!ALLOWED_CORE_EXCEPTIONS.has(rel) && rel !== AGENT_LIST_REGRESSION) {
+  if (!ALLOWED_CORE_EXCEPTIONS.has(rel) && !FEATURE_REGRESSIONS.has(rel)) {
     const forbidden = FORBIDDEN_TEST_PREFIXES.find((prefix) => rel.startsWith(prefix))
     if (forbidden) {
       errors.push(
