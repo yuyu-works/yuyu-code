@@ -804,6 +804,40 @@
     "derivedKeyHex": "fd6a98d74c38c7cff48e588fbe53b5f2681106d67ab5a8032db179f46b4f9150",
     "secretKeyHex": "57485c9cc6009a5b77e3b7aad346f6307220b689c8cb37402365d0b8d6fd7647"
   },
+  "revocations": [
+    {
+      "nonce": "D_TS7Ulxfy7DKsxl6qenxFsr0XFrXKACsg1VR4LpSVc",
+      "regionId": "main",
+      "snapshot": {
+        "families": [
+          "11000000-0000-4000-8000-000000000001",
+          "c2a4e6f8-1b3d-4f5a-8c7e-9f0b1d3e5a72"
+        ],
+        "key": "k1",
+        "signature": "ZkNHlpBkTlQw5-mMb7W4U1vQCVkxqFKvKeo6SikK932whsurnwJ61TXLWwjOt_2dADi3JZ3X49XzkD8T1KpwBg"
+      }
+    },
+    {
+      "nonce": "CYCdPWL1KESTQjNIKpTI5AmHl3byn_rlrTtRWk0r8AU",
+      "regionId": "jp-1",
+      "snapshot": {
+        "families": [],
+        "key": "k1",
+        "signature": "3fPX7wwg58ulkQpoaucucS1xahqGNsROLUiPA1IiVHcyklxgh7uq1oMTVgHXJz-Y_lpOO-EL48BR2RhEuqm6Cg"
+      }
+    },
+    {
+      "nonce": "utX7snzZXb-IQQ9s0BzWFsdKX3KXN2NossHoFqiK3e8",
+      "regionId": "s-1a2b3c4d",
+      "snapshot": {
+        "families": [
+          "b509d2ba72eb607a7d145da4ac19e069"
+        ],
+        "key": "k1",
+        "signature": "l7C6ksZjIKYFO5nAs_RiLsk82i-35Jm7ax8YCFniqloSDk4_dFu9kEsecdfE2wkRUtTr__tS5R2VneyqvsEHAw"
+      }
+    }
+  ],
   "tokens": [
     {
       "name": "kr1 at the main relay",

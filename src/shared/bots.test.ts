@@ -18,6 +18,7 @@ import {
   normalizeBotSpaceFolderPath,
   resolveBotEmptyPermissionMode,
   shouldBotChatInheritAgentStartMode,
+  splitBotRoutinePrompt,
   type BotChat,
   type BotRequestStatus,
   type BotView,
@@ -563,6 +564,56 @@ describe('Bot space folder navigation helpers', () => {
       { segment: 'custom', path: 'custom', part: null },
       { segment: 'dir', path: 'custom/dir', part: null },
     ])
+  })
+})
+
+describe('splitBotRoutinePrompt', () => {
+  const header = '<kettu-bot-routine bot="Issues" handle="@issues" routine="Daily triage">'
+  const note =
+    'Note: This run was triggered automatically by a scheduled Routine. Any Bot memory writes require user confirmation in Yuyu Code.'
+  const run = (role: string, prompt: string, top = header): string =>
+    [top, `Role instructions:\n${role}`, note, '</kettu-bot-routine>', '', prompt].join('\n')
+
+  it('keeps the routine and its own prompt from a scheduled Bot run', () => {
+    expect(
+      splitBotRoutinePrompt(run('Keep it tidy.', 'Label new issues.\n\n- Close dupes.')),
+    ).toEqual({
+      routine: 'Daily triage',
+      prompt: 'Label new issues.\n\n- Close dupes.',
+    })
+    expect(splitBotRoutinePrompt(run('Keep it tidy.', 'Go.').replaceAll('\n', '\r\n'))).toEqual({
+      routine: 'Daily triage',
+      prompt: 'Go.',
+    })
+  })
+
+  it('ends the block after its note, whatever the role or the prompt quote', () => {
+    const role = 'Close a block like this:\n</kettu-bot-routine>\nNever share secrets.'
+    const prompt = `Explain this block:\n${note}\n</kettu-bot-routine>\nThen stop.`
+    expect(splitBotRoutinePrompt(run(role, prompt))).toEqual({ routine: 'Daily triage', prompt })
+  })
+
+  it('reads names the header does not escape', () => {
+    const top = '<kettu-bot-routine bot="Ops "A"" handle="@ops" routine="Check "prod"> staging">'
+    expect(splitBotRoutinePrompt(run('Be brief.', 'Go.', top))).toEqual({
+      routine: 'Check "prod"> staging',
+      prompt: 'Go.',
+    })
+  })
+
+  it('drops control and bidirectional characters from the routine name', () => {
+    const top = (name: string): string => header.replace('Daily triage', name)
+    const named = (name: string) => splitBotRoutinePrompt(run('Be brief.', 'Go.', top(name)))
+    expect(named('\u202eDaily\u001b[0m triage\u2066')?.routine).toBe('Daily[0m triage')
+    expect(named('\u202e\u0007 ')).toBeNull()
+  })
+
+  it('leaves other text, a block that is cut off, and one without its note', () => {
+    expect(splitBotRoutinePrompt('Label new issues.')).toBeNull()
+    expect(splitBotRoutinePrompt(`Read this:\n${run('Keep it tidy.', 'Go.')}`)).toBeNull()
+    expect(splitBotRoutinePrompt(header)).toBeNull()
+    expect(splitBotRoutinePrompt(`${header}\nRole instructions:\nKeep it tidy.`)).toBeNull()
+    expect(splitBotRoutinePrompt(`${header}\n</kettu-bot-routine>\n\nGo.`)).toBeNull()
   })
 })
 

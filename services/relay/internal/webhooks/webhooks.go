@@ -140,6 +140,7 @@ var strippedHeaderPrefixes = []string{
 
 // Identity describes an authenticated webhook host connection.
 type Identity struct {
+	Family     string
 	Owner      string
 	Generation uint64
 	Deadline   time.Time
@@ -513,7 +514,11 @@ func (g *Gateway) ServeHostWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !g.attachSession(session) {
-		_ = conn.Close(websocket.StatusGoingAway, "shutting_down")
+		if g.auth.IsStale(session.identity) {
+			_ = conn.Close(websocket.StatusCode(CloseUnauthorized), "revoked")
+		} else {
+			_ = conn.Close(websocket.StatusGoingAway, "shutting_down")
+		}
 		return
 	}
 	defer g.detachSession(session)
@@ -585,7 +590,7 @@ func (g *Gateway) keepaliveLoop(ctx context.Context, session *hostSession) {
 
 func (g *Gateway) attachSession(session *hostSession) bool {
 	g.mu.Lock()
-	if g.closed {
+	if g.closed || g.auth.IsStale(session.identity) {
 		g.mu.Unlock()
 		return false
 	}
@@ -953,11 +958,11 @@ func (g *Gateway) RevokeStale() {
 	}
 	g.mu.Unlock()
 	for _, s := range stale {
-		go func(c *websocket.Conn) {
-			_ = c.Close(websocket.StatusCode(CloseUnauthorized), "revoked")
-			_ = c.CloseNow()
-		}(s.conn)
-		s.cancel()
+		// Canceling a pending read first can drop the close frame.
+		go func() {
+			_ = s.conn.Close(websocket.StatusCode(CloseUnauthorized), "revoked")
+			s.cancel()
+		}()
 	}
 }
 

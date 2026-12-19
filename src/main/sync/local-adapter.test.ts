@@ -985,6 +985,7 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
         authKind: 'bearer',
         headers: {
           'X-Team': 'core',
+          Accept: 'application/json',
           Authorization: 'Bearer sk-alice-header-secret-9999999999999999',
         },
         apiKey: 'sk-alice-provider-key-8888888888888888',
@@ -1045,7 +1046,7 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       const providerB = devB.providers.getForHost(providerA.id)
       expect(providerB?.name).toBe('Team Relay')
       expect(providerB?.endpoints.chat).toBe('https://relay.example.com/v1')
-      expect(providerB?.headers).toEqual({ 'X-Team': 'core' })
+      expect(providerB?.headers).toEqual({ Accept: 'application/json' })
       expect(providerB?.key.set).toBe(false)
 
       // 阶段二：B 机填入本机密钥、渠道绑定与 API Key，A 机随后修改配置再次同步，验证绝不覆盖 B 机凭据/渠道/暂停态
@@ -1071,6 +1072,7 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       await devB.providers.update(providerA.id, {
         headers: {
           'X-Team': 'core',
+          Accept: 'application/json',
           Authorization: 'Bearer sk-bob-local-header-777777',
         },
       })

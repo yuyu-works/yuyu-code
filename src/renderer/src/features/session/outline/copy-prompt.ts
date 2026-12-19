@@ -1,11 +1,23 @@
+import type { ThreadEntry } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { userText } from '../entries/user-text'
+import { routineRunPrompt, userText } from '../entries/user-text'
+import { getCachedOutline } from './outline-cache'
 
 /** Whether extracted prompt text contains non-whitespace content worth copying. */
 export function hasCopyablePrompt(text: string): boolean {
   return text.trim().length > 0
+}
+
+/** A prompt's text as its message's Copy takes it: a Bot run's opening one without Kettu's block. */
+function copiedText(sessionId: string, entry: ThreadEntry, opening: boolean): string {
+  if (entry.kind !== 'user') return ''
+  const session = useSessionsStore.getState().byId[sessionId]
+  const run =
+    opening && session?.origin === 'routine' && session.bot ? routineRunPrompt(entry) : null
+  return userText(run?.content ?? entry.content)
 }
 
 /**
@@ -13,9 +25,12 @@ export function hasCopyablePrompt(text: string): boolean {
  * `null` if it lives on an unloaded page and must be fetched from the host.
  */
 export function loadedPromptText(sessionId: string, entryId: string): string | null {
-  const entry = useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId]
-  if (entry?.kind !== 'user') return null
-  return userText(entry.content)
+  const replica = useThreadsStore.getState().replicas[sessionId]
+  const entry = replica?.state?.byId[entryId]
+  if (!replica || entry?.kind !== 'user') return null
+  // The test its message uses: the thread's very first entry, once its first page is here.
+  const first = replica.older === null && replica.state?.order[0] === entryId
+  return copiedText(sessionId, entry, first)
 }
 
 /** Resolves a user prompt's full text from the loaded replica, falling back to `sessions.entry`. */
@@ -23,7 +38,8 @@ export async function resolvePromptText(sessionId: string, entryId: string): Pro
   const loaded = loadedPromptText(sessionId, entryId)
   if (loaded !== null) return loaded
   const entry = await host('sessions.entry', { sessionId, entryId })
-  return entry.kind === 'user' ? userText(entry.content) : ''
+  // On a page not loaded yet, a run's opening prompt is the first message the outline lists.
+  return copiedText(sessionId, entry, getCachedOutline(sessionId)?.[0]?.entryId === entryId)
 }
 
 function writeClipboard(text: string, copiedLabel: string): Promise<boolean> {

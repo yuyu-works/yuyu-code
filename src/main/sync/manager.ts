@@ -34,6 +34,7 @@ import {
 } from '@shared/config-sync'
 import type { ProviderEndpoints } from '@shared/providers'
 import { isGivenFor, keyOriginsOf } from '@shared/yuyu/key-origins'
+import { providerNameMask } from '@shared/yuyu/provider-secrets'
 import {
   isSameProviderChoice,
   modelsHere,
@@ -199,6 +200,8 @@ export interface SyncRestoreContext {
  * 本地工作区数据读写适配器：将主进程/host 的配置存储与配置同步引擎解耦。
  */
 export interface LocalSyncAdapter {
+  /** An unchanged key is absent from sync state after a restart. */
+  providerKeyForMasking?(id: string): string | undefined
   /** 读取当前本机待导出的数据源（由同步 provider 负责白名单提取与脱敏）。 */
   readLocalInput(): Promise<LocalSyncInput>
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
@@ -1403,7 +1406,15 @@ export class ConfigSyncManager {
       optionalDomains: { ...this.optionalDomains },
       issues: [...this.state.issues, ...this.state.remoteIssues]
         .filter((issue) => this.isItemEnabled(issue.domain, issue.itemId))
-        .map(({ domain, itemId, title, reason }) => ({ domain, itemId, title, reason })),
+        .map(({ domain, itemId, title, reason }) => {
+          const pair = providerPairOf(domain, itemId)
+          return {
+            domain,
+            itemId,
+            title: pair ? this.providerNameMask(pair)(title) : title,
+            reason,
+          }
+        }),
       error: this.lastError,
       errorCode: this.lastErrorCode,
     }
@@ -1527,6 +1538,15 @@ export class ConfigSyncManager {
   /** What this computer last knew of an item, without reading it again. */
   knownItem({ domain, itemId }: { domain: ConfigSyncDomain; itemId: string }): unknown {
     return this.state.items[itemKey(domain, itemId)]?.record.value ?? undefined
+  }
+
+  providerNameMask(pair: ProviderPair, ...sides: unknown[]): (name: string) => string {
+    return providerNameMask(
+      this.knownItem(pair.provider),
+      this.knownItem(pair.key),
+      { apiKey: this.options.adapter.providerKeyForMasking?.(pair.id) },
+      ...sides,
+    )
   }
 
   /** 解决一条并发冲突（选择保留本地、采纳远端或写入自定义合并值），并自动刷新本地状态。 */

@@ -185,7 +185,26 @@ function makeTask(id: string, overrides: Partial<TaskSummary> = {}): TaskSummary
 }
 
 describe('aggregateBotNeedsYou', () => {
-  it('aggregates active actionable Needs you sources and excludes failed and approval_timeout requests', () => {
+  it('counts an open approval after timeout even when the routine owns the card', () => {
+    const bot = makeBot()
+    const request = makeRequest('run', {
+      source: { kind: 'routine' },
+      status: 'approval_timeout',
+      escalatedEntryId: 'card',
+      escalatedSessionId: 'chat-main-sess',
+    })
+    const chat = makeSummary('chat-main-sess')
+    const count = () =>
+      aggregateBotNeedsYou({ bot, requests: [request], sessionsById: { [chat.id]: chat } }).total
+
+    expect(count()).toBe(1)
+    chat.permissionCount = 1
+    expect(count()).toBe(2) // The routine's card is excluded from the chat count.
+    request.source = { kind: 'main' }
+    expect(count()).toBe(1)
+  })
+
+  it('aggregates actionable items and excludes failures and timeouts without a card', () => {
     const bot = makeBot({
       channelReplies: [
         {

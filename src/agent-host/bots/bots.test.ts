@@ -17,6 +17,7 @@ import {
   BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
   groupBotAttempts,
+  splitBotRoutinePrompt,
   type Bot,
   type BotChangeOutcome,
   type BotHostTarget,
@@ -8410,6 +8411,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     expect(first.timeLimitMinutes).toBe(30)
     expect(first.botTimeLimitMinutes).toBe(30)
     expect(first.prompt).toContain('Workspace mode')
+    expect(splitBotRoutinePrompt(first.prompt)?.prompt).toBe(baseRoutine.prompt)
 
     // 2. Updating the Bot's agent/model/effort flows immediately to inheritBotAgent routines,
     // while explicit routine overrides stay pinned.
