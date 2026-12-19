@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { LEFT_OUT } from '@shared/left-out-values'
 import { redactLogText } from '@shared/log/process-log'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import type { ProviderEndpoints, ProviderPresetManifest } from '@shared/providers'
@@ -193,6 +194,99 @@ describe('provider preset manifest signing and merging', () => {
       const own = await library.create({ name: 'Own', presetId: 'deepseek', endpoints: { chat } })
       const options = { endpointsModified: !own.isLocal }
       expect(mergePresetIntoProvider(own, gained, options).endpoints).toEqual({ chat })
+    }
+  })
+})
+
+describe('provider test credentials', () => {
+  const home = 'https://relay.example'
+  const foreign = 'https://other.example'
+  const masked = { 'X-Api-Key': LEFT_OUT }
+
+  async function setup() {
+    const requests: { url: string; auth: string | null; custom: string | null }[] = []
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const headers = new Headers(init?.headers)
+        requests.push({
+          url: String(input),
+          auth: headers.get('Authorization'),
+          custom: headers.get('X-Api-Key'),
+        })
+        return Response.json({ data: [{ id: 'example' }] })
+      },
+    })
+    await library.load()
+    const { id } = await library.create({
+      name: 'Relay',
+      endpoints: { chat: home },
+      apiKey: 'stored-key',
+      headers: { 'X-Api-Key': 'stored-header' },
+    })
+    return { library, providerId: id, requests }
+  }
+
+  it.each([
+    { endpoints: { chat: foreign } },
+    { baseUrl: foreign },
+    { endpoints: { chat: home, responses: foreign } },
+    { endpoints: { chat: 'http://relay.example' } },
+    { endpoints: { chat: 'https://relay.example:8443' } },
+  ])('withholds stored credentials for an untrusted destination %j', async (overrides) => {
+    const { library, providerId, requests } = await setup()
+    await library.test({ providerId, ...overrides })
+    expect(requests.length).toBeGreaterThan(0)
+    for (const request of requests) {
+      expect(request.auth).toBeNull()
+      expect(request.custom).toBeNull()
+    }
+  })
+
+  it('rejects a masked header for a different origin before sending requests', async () => {
+    const { library, providerId, requests } = await setup()
+    await expect(
+      library.test({ providerId, endpoints: { chat: foreign }, headers: masked }),
+    ).rejects.toThrow(/masked header/)
+    expect(requests).toEqual([])
+  })
+
+  it('does not send stored credentials to a supplied balance URL', async () => {
+    const { library, providerId, requests } = await setup()
+    await library.test({
+      providerId,
+      balanceSpec: { reader: 'deepseek', url: foreign + '/balance' },
+    })
+    expect(requests.length).toBeGreaterThan(0)
+    for (const request of requests.filter((r) => r.url.startsWith(foreign))) {
+      expect(request.auth).toBeNull()
+      expect(request.custom).toBeNull()
+    }
+  })
+
+  it('keeps stored credentials on the saved origin and accepts explicit replacements elsewhere', async () => {
+    const { library, providerId, requests } = await setup()
+    for (const overrides of [{}, { endpoints: { chat: home + '/v2' }, headers: masked }]) {
+      await library.test({ providerId, ...overrides })
+      expect(requests.length).toBeGreaterThan(0)
+      for (const request of requests) {
+        expect(request.auth).toBe('Bearer stored-key')
+        expect(request.custom).toBe('stored-header')
+      }
+      requests.length = 0
+    }
+    await library.test({
+      providerId,
+      endpoints: { chat: foreign },
+      apiKey: 'new-key',
+      headers: { 'X-Api-Key': 'new-header' },
+    })
+    expect(requests.length).toBeGreaterThan(0)
+    for (const request of requests) {
+      expect(new URL(request.url).origin).toBe(foreign)
+      expect(request.auth).toBe('Bearer new-key')
+      expect(request.custom).toBe('new-header')
     }
   })
 })

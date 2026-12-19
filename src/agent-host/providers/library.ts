@@ -52,7 +52,7 @@ import { orderProviderModels } from '@shared/yuyu/model-order'
 import { hasSameDetails, modelsHere } from '@shared/yuyu/provider-choices'
 import { HostError } from '../errors'
 import type { Fetch } from '../proxy-fetch'
-import { detectProviderBalance, readProviderBalance } from './balance'
+import { detectProviderBalance, readerBalanceUrl, readProviderBalance } from './balance'
 import {
   clientHeaders,
   isSensitiveHeader,
@@ -1573,6 +1573,20 @@ export class ProviderLibrary implements ProviderLibraryService {
     return true
   }
 
+  // A test can probe several addresses with the same credentials. Only the stored preset
+  // can authorize another origin, never a preset selected by the caller for this test.
+  private canReuseTestCredentials(stored: StoredProvider, input: ProviderTestInput): boolean {
+    const origins = keyOriginsOf(stored.endpoints)
+    const preset = stored.presetId ? this.findPreset(stored.presetId) : null
+    const allowed = (targets: ProviderEndpoints) =>
+      mayGoTo(origins, targets, preset, stored.vendorOrigins)
+    if (input.endpoints && !allowed(input.endpoints)) return false
+    if (input.baseUrl && !allowed({ chat: input.baseUrl })) return false
+    const balance = input.balanceSpec
+    const url = balance && (balance.url ?? readerBalanceUrl(balance.reader))
+    return !url || url === stored.balanceSpec?.url || allowed({ chat: url })
+  }
+
   async test(input: ProviderTestInput): Promise<ProviderTestResult> {
     const existing = input.providerId ? this.entries.get(input.providerId) : undefined
     if (input.providerId && !existing) {
@@ -1580,23 +1594,22 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
     const startGeneration = existing ? this.getConfigGeneration(existing.id) : null
     const startBalanceSpec = existing ? cloneBalanceSpec(existing.balanceSpec) : null
-    const storedApiKey = existing ? this.usableKey(existing) : null
-    const endpoints = input.endpoints
-      ? { ...input.endpoints }
-      : existing
-        ? { ...existing.endpoints }
-        : {}
+    const reusable =
+      existing && this.canReuseTestCredentials(existing, input) ? existing : undefined
+    const storedApiKey = reusable ? this.usableKey(reusable) : null
+    const endpoints = input.endpoints ?? (input.baseUrl ? {} : (existing?.endpoints ?? {}))
     const isLocal = input.baseUrl ? isLoopbackUrl(input.baseUrl) : isLocalEndpoints(endpoints)
     const apiKey = input.apiKey !== undefined ? input.apiKey?.trim() || null : storedApiKey
     const authKind =
       input.authKind ?? existing?.authKind ?? (isLocal && !apiKey ? 'none' : 'bearer')
     const headers = input.headers
-      ? resolveHeaders(input.headers, existing?.headers ?? {})
-      : { ...existing?.headers }
+      ? resolveHeaders(input.headers, reusable?.headers ?? {})
+      : { ...reusable?.headers }
     maskHeaderSecretsInLogs(headers)
     const overridesConnection = Boolean(
       existing &&
-      (input.baseUrl !== undefined ||
+      (!reusable ||
+        input.baseUrl !== undefined ||
         (input.endpoints !== undefined && !sameEndpoints(input.endpoints, existing.endpoints)) ||
         (input.authKind !== undefined && input.authKind !== existing.authKind) ||
         (input.headers !== undefined && !sameHeaders(headers, existing.headers)) ||
@@ -1634,7 +1647,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       input.balanceSpec !== undefined
         ? input.balanceSpec
         : existing
-          ? existing.balanceSpec
+          ? reusable?.balanceSpec
           : preset?.balance,
       balanceEndpoints,
       preset,
