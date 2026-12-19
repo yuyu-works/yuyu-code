@@ -201,6 +201,7 @@ export interface LocalSyncAdapter {
   applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
   /** Every time a file this adapter reads was lost, replaced by an older copy or moved aside. */
   losses?(): Promise<SyncedFilesLoss[]>
+  recoverSyncedSettings?(): boolean
   /**
    * A value from the cloud as it would read back here once taken over, or undefined when this
    * version does not accept it. `key` is a setting, or `section.field` for one field of a section.
@@ -2049,17 +2050,25 @@ export class ConfigSyncManager {
     const gone = new Set(fresh.flatMap(({ files }) => files?.gone ?? []))
     const replaced = new Set(fresh.flatMap(({ files }) => files?.replaced ?? []))
 
+    // A saved local choice still has its common ancestor. Keep that baseline so simultaneous
+    // edits meet as a conflict, just as they would without the loss.
+    const recovered =
+      !isUnknown &&
+      (gone.has('settings.json') || replaced.has('settings.json')) &&
+      this.options.adapter.recoverSyncedSettings?.()
     const { settingsGroups } = state
     for (const groupId of Object.keys(settingsGroups)) {
       // In an older copy nothing tells an old value from a new choice, so the cloud's counts.
       const file = groupId === 'memory' ? MEMORY_SETTINGS : 'settings.json'
-      if (isUnknown || replaced.has(file)) delete settingsGroups[groupId]
+      if (isUnknown || (replaced.has(file) && !(recovered && file === 'settings.json')))
+        delete settingsGroups[groupId]
     }
-    if (gone.has('settings.json')) state.retaken = [...FIRST_START_SETTINGS]
+    if (!recovered && gone.has('settings.json')) state.retaken = [...FIRST_START_SETTINGS]
     state.cursor = 0
     // Only the settings are in that file.
     if (!isUnknown && [...gone, ...replaced].every((file) => file === MEMORY_SETTINGS)) return true
     const isKept = (itemId: string): boolean => {
+      if (recovered) return SINGLETON_ITEM_IDS.has(itemId)
       if (isUnknown || replaced.has('settings.json')) return false
       return gone.has('settings.json') ? itemId === PREFS_ITEM : SINGLETON_ITEM_IDS.has(itemId)
     }

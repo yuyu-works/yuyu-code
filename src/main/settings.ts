@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { stamped, stampOf } from '@shared/file-stamp'
 import { FIGMA_LOCAL_MCP_URL, FIGMA_MCP_ID, FIGMA_REMOTE_MCP_URL } from '@shared/marketplace'
@@ -22,6 +22,7 @@ import {
   mergeSettings,
   parseSettingsFile,
   SETTINGS_VERSION,
+  SettingsError,
   type SettingsSection,
   validateSettingsPatch,
   withAddedAgent,
@@ -44,7 +45,7 @@ import {
   withRelayMode,
 } from './settings-schema'
 import { PORTABLE_SETTINGS_KEYS, PORTABLE_SETTINGS_SECTIONS } from './sync/provider'
-import { noteLostFiles, noteSetAside } from './sync/synced-files'
+import { noteLostFiles, noteSetAside, rememberSettings, savedChoices } from './sync/synced-files'
 
 const log = createLogger('settings')
 
@@ -129,10 +130,9 @@ async function migrateAgentRegistration(
 
 /** The value at `key`, which is a section or `section.field`. */
 function valueAt(settings: object, key: string): unknown {
-  const [section = '', field] = key.split('.')
-  const value = (settings as Record<string, unknown>)[section]
-  if (field === undefined) return value
-  return isRecord(value) ? value[field] : undefined
+  let value: unknown = settings
+  for (const part of key.split('.')) value = isRecord(value) ? value[part] : undefined
+  return value
 }
 
 /** Every synced setting, a section by each of its fields, so that one added later is told apart. */
@@ -141,6 +141,26 @@ const CHOICES: readonly string[] = PORTABLE_SETTINGS_KEYS.flatMap((key) =>
     ? Object.keys(valueAt(DEFAULT_SETTINGS, key) as object).map((field) => `${key}.${field}`)
     : [key],
 )
+
+// The remaining sync preferences are stored as collection items. Never copy an entire
+// remote, marketplace or MCP section: they also hold machine-specific and private data.
+const RECOVERABLE = [
+  ...CHOICES.filter((key) => key !== 'memory.providers'),
+  'marketplace.disabledBuiltinSkills',
+  'mcp.kettu.off',
+  'mcp.kettu.disabledGroups',
+  'mcp.kettu.disabledTools',
+  'remote.relayRegions',
+  'remote.relayMode',
+  'remote.officialRelay',
+  'remote.communityRelay',
+  'remote.relayOrder',
+  'remote.webhookRelayId',
+  'remote.allowUserForwards',
+  'remote.allowLanForwards',
+  'remote.inbox.requireConfirm',
+  'remote.inbox.minFreeBytes',
+]
 
 /**
  * The synced settings `raw` has no value for, such as those a newer version added. A value read
@@ -190,16 +210,18 @@ export class SettingsStore {
     private current: SettingsFile,
     private readonly writer: JsonFileWriter | null,
     private readonly unset: Set<string>,
+    private recovery?: Record<string, unknown>,
   ) {}
 
   static async load(userDataPath: string): Promise<SettingsStore> {
     // Every process that writes synced files loads the settings first.
     await noteLostFiles(userDataPath)
+    const recovery = await savedChoices(userDataPath)
     const path = join(userDataPath, 'settings.json')
     const read = await readJsonFile(path)
     if (read.kind === 'missing') {
       const { settings } = parseSettingsFile({ version: SETTINGS_VERSION })
-      return new SettingsStore(path, settings, writer(), unsetIn({}, settings))
+      return new SettingsStore(path, settings, writer(), unsetIn({}, settings), recovery)
     }
     const loaded =
       read.kind === 'ok'
@@ -300,7 +322,7 @@ export class SettingsStore {
     if (clearedRetiredDefault) settings.general.defaultAgent = null
     const raw = read.kind === 'ok' && isRecord(read.value) ? read.value : {}
     const unset = unsetIn(raw, settings, loaded.problems.length > 0)
-    const store = new SettingsStore(path, settings, writer(), unset)
+    const store = new SettingsStore(path, settings, writer(), unset, recovery)
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
       await noteSetAside(userDataPath, 'settings.json')
@@ -336,6 +358,74 @@ export class SettingsStore {
     return this.current
   }
 
+  /** The last saved choices, including edits made after the loss and before rejoining. */
+  syncChoices(): Record<string, unknown> {
+    const choices: Record<string, unknown> = {}
+    for (const key of RECOVERABLE) {
+      if (this.recovery && Object.hasOwn(this.recovery, key)) {
+        choices[key] = this.recovery[key]
+      } else if (!this.unset.has(key)) {
+        const value = valueAt(this.current, key)
+        if (value !== undefined) choices[key] = value
+        else if (
+          key === 'marketplace.disabledBuiltinSkills' ||
+          key === 'mcp.kettu.disabledGroups' ||
+          key === 'mcp.kettu.disabledTools'
+        ) {
+          // These lists are omitted on disk when the user clears them.
+          choices[key] = []
+        }
+      }
+    }
+    return choices
+  }
+
+  /** Restore only when sync rejoins, so an older file is still usable with sync switched off. */
+  recoverSyncedSettings(): boolean {
+    if (!this.recovery) return false
+    const patch: Record<string, unknown> = {}
+    for (const key of RECOVERABLE) {
+      if (!Object.hasOwn(this.recovery, key)) continue
+      const parts = key.split('.')
+      const field = parts.pop()!
+      let target = patch
+      for (const name of parts) {
+        target[name] ??= {}
+        target = target[name] as Record<string, unknown>
+      }
+      target[field] = this.recovery[key]
+    }
+    const remote = patch.remote as
+      { relayOrder?: string[]; webhookRelayId?: string | null } | undefined
+    try {
+      this.update(patch)
+    } catch (error) {
+      if (!(error instanceof SettingsError)) throw error
+      // A newer version may have saved a value this version cannot take.
+      return false
+    }
+    // A failed pull retries the loss with the same store. Keep the fact that we restored it.
+    this.recovery = {}
+    // A file without the relays cannot represent their order or webhook choice yet.
+    if (remote?.relayOrder && !isDeepStrictEqual(remote.relayOrder, this.current.remote.relayOrder))
+      this.recovery['remote.relayOrder'] = remote.relayOrder
+    if (remote?.webhookRelayId && remote.webhookRelayId !== this.current.remote.webhookRelayId)
+      this.recovery['remote.webhookRelayId'] = remote.webhookRelayId
+    if (Object.keys(this.recovery).length > 0) this.save()
+    return true
+  }
+
+  pendingRelayChoices(): { relayOrder?: string[]; webhookRelayId?: string } {
+    const order = this.recovery?.['remote.relayOrder']
+    const id = this.recovery?.['remote.webhookRelayId']
+    return {
+      ...(Array.isArray(order) && order.every((slot) => typeof slot === 'string')
+        ? { relayOrder: order as string[] }
+        : {}),
+      ...(typeof id === 'string' ? { webhookRelayId: id } : {}),
+    }
+  }
+
   /** The file is from a newer version, so what `get` returns may lack what it holds. */
   get readOnly(): boolean {
     return this.writer === null
@@ -353,12 +443,20 @@ export class SettingsStore {
   update(patch: unknown, options: { plugins?: boolean } = {}): SettingsFile {
     const checked = validateSettingsPatch(patch)
     const merged = mergeSettings(this.current, checked, options)
+    let edited = false
+    if (this.recovery) {
+      for (const key of Object.keys(this.recovery)) {
+        if (valueAt(checked, key) === undefined) continue
+        delete this.recovery[key]
+        edited = true
+      }
+    }
     const before = this.current
     // Choosing the default is a choice too, though nothing changes by it.
     const chosen = [...this.unset].filter((key) => valueAt(checked, key) !== undefined)
     for (const key of chosen) this.unset.delete(key)
     const next = this.replace(withDirectPort(merged, randomDirectPort))
-    if (next === before && chosen.length > 0) this.save()
+    if (next === before && (edited || chosen.length > 0)) this.save()
     return next
   }
 
@@ -476,6 +574,17 @@ export class SettingsStore {
     for (const key of this.unset) {
       if (!isDeepStrictEqual(valueAt(this.current, key), valueAt(next, key))) this.unset.delete(key)
     }
+    if (this.recovery) {
+      // Relay operations also write outside update(). The automatic agent picked by
+      // firstStart is not an edit.
+      for (const key of Object.keys(this.recovery)) {
+        if (
+          key.startsWith('remote.') &&
+          !isDeepStrictEqual(valueAt(this.current, key), valueAt(next, key))
+        )
+          delete this.recovery[key]
+      }
+    }
     this.current = next
     this.save()
     for (const listener of this.listeners) {
@@ -489,6 +598,10 @@ export class SettingsStore {
   }
 
   private save(): void {
-    this.writer?.schedule(stamped(this.path, without(this.current, this.unset)))
+    const file = stamped(this.path, without(this.current, this.unset))
+    const choices = this.syncChoices()
+    this.writer?.schedule(file, () =>
+      rememberSettings(dirname(this.path), { savedAt: stampOf(file), choices }),
+    )
   }
 }
