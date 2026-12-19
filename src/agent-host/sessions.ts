@@ -60,6 +60,7 @@ import {
   type DelegateUnavailableReason,
   type HostParams,
   type ImportableSession,
+  type LocalImportResult,
   type ConversationHit,
   type LastTurn,
   type LastTurnLimit,
@@ -650,7 +651,14 @@ import { isOutOfCredit } from './out-of-credit'
 import { planRevision, reachesApprovedPlan, type PlanRevision } from './plan-revision'
 import { watchSettings, type PreparedRecords, type WatchTarget } from './prepared'
 import type { Projects } from './projects'
-import type { LastRequest, OutsideReader } from './outside-sessions'
+import { readLastRequest, type LastRequest, type OutsideReader } from './outside-sessions'
+import {
+  importKey,
+  scanLocal,
+  stillActive,
+  type LocalImport,
+  type LocalSession,
+} from './sessions/local-import'
 import type { CacheTtlReader } from './prompt-cache'
 import { hashPromptPrefixPayload, PromptPrefixStore } from './prompt-prefix-store'
 import { mapLimit } from './map-limit'
@@ -3403,6 +3411,7 @@ export class SessionManager {
   private readonly lastSyncedUpstreamTitles = new Map<string, string>()
   /** The last `seq` of sessions that are not live, so a reopened session continues it. */
   private readonly seqs = new Map<string, number>()
+  private readonly localImports = new Map<string, LocalImport>()
   private readonly listed = new Map<
     string,
     { title: string | null; updatedAt: string | null; cwd: string | null }
@@ -15339,6 +15348,9 @@ export class SessionManager {
       : undefined
     return {
       mcpServers: [...own, ...library],
+      ...(record.imported && record.scratch && harness === 'claude-code'
+        ? { searchAllProjects: true }
+        : {}),
       ...skills,
       ...(project.trusted ? { projectTrusted: true } : {}),
       ...(project.declared.length > 0 ? { projectServers: project.declared } : {}),
@@ -18238,6 +18250,7 @@ export class SessionManager {
   }
 
   portClosed(portId: string): void {
+    this.cancelLocalImport(portId)
     const slot = this.preparedSlots.get(portId)
     for (const live of [slot?.current, slot?.next]) if (live) void this.dropPrepared(live)
     this.preparedSlots.delete(portId)
@@ -46706,18 +46719,37 @@ export class SessionManager {
           .catch(() => null)
       : null
     await this.deps.projects.add(projectPath)
-    const projectOwner = this.projectOwnerOf(projectPath)
     const listed = found ?? this.listed.get(`${params.agentId}\n${params.acpSessionId}`)
+    const record = this.importedRecord(params.agentId, acpSessionId, projectPath, listed, last)
+    this.records.set(record.id, record)
+    this.indexRecordLinks(record)
+    this.saveIndex(record.id)
+    this.writeIndexNow()
+    this.touch(record.id)
+    return this.summary(record.id)
+  }
+
+  private importedRecord(
+    agentId: AgentId,
+    acpSessionId: string,
+    projectPath: string,
+    listed: Pick<ListedSession, 'title' | 'updatedAt'> | undefined,
+    last: LastRequest | null,
+    scratch = false,
+  ): SessionRecord {
+    const claude = harnessOf(agentId) === 'claude-code'
+    const projectOwner = scratch ? undefined : this.projectOwnerOf(projectPath)
     const importedTitle =
-      listed?.title && !isIgnoredCodexTitle(params.agentId, listed.title) ? listed.title : null
+      listed?.title && !isIgnoredCodexTitle(agentId, listed.title) ? listed.title : null
     const now = this.now()
     const updatedAt = listed?.updatedAt ? Date.parse(listed.updatedAt) : NaN
     const outside = last ? outsideValuesOf(last) : null
     const record: SessionRecord = {
       id: randomUUID(),
-      agentId: params.agentId,
+      agentId,
       acpSessionId,
       projectPath,
+      ...(scratch ? { scratch: true as const } : {}),
       ...(projectOwner ? { projectOwner } : {}),
       title: importedTitle,
       ...(importedTitle ? { titleSource: 'agent' as const } : {}),
@@ -46735,12 +46767,144 @@ export class SessionManager {
       imported: true,
     }
     this.stampConfig(record)
-    this.records.set(record.id, record)
-    this.indexRecordLinks(record)
-    this.saveIndex(record.id)
-    this.writeIndexNow()
-    this.touch(record.id)
-    return this.summary(record.id)
+    return record
+  }
+
+  private importedKeys(): Set<string> {
+    const keys = new Set<string>()
+    for (const record of this.allRecords()) {
+      keys.add(importKey(record.agentId, record.acpSessionId))
+      for (const earlier of record.earlier ?? [])
+        keys.add(importKey(earlier.agentId, earlier.acpSessionId))
+    }
+    return keys
+  }
+
+  private cancelLocalImport(portId: string): void {
+    const job = this.localImports.get(portId)
+    if (job) job.result.cancelled = true
+    this.localImports.delete(portId)
+  }
+
+  // The renderer can only confirm its own preview. In particular it cannot supply file paths
+  // or agent session ids, and reimporting never moves or unarchives an existing record.
+  async importLocal(
+    { action, id }: HostParams<'sessions.importLocal'>,
+    portId: string,
+    progress: (done: number) => void,
+  ): Promise<LocalImportResult | null> {
+    const current = this.localImports.get(portId)
+    if (action === 'cancel') {
+      if (current?.id === id) this.cancelLocalImport(portId)
+      return null
+    }
+    if (action === 'scan') {
+      this.cancelLocalImport(portId)
+      const job: LocalImport = {
+        id,
+        ready: false,
+        items: [],
+        result: { codex: 0, claude: 0, imported: 0, skipped: 0, failures: [], cancelled: false },
+      }
+      this.localImports.set(portId, job)
+      await scanLocal(job, this.deps.agents, this.deps.platform, this.importedKeys(), progress)
+      job.ready = true
+      return job.result
+    }
+    if (!current?.ready || current.id !== id) throw invalidParams('Missing import preview')
+    current.ready = false
+    try {
+      await this.importBatches(current, progress)
+      return current.result
+    } finally {
+      if (this.localImports.get(portId) === current) this.localImports.delete(portId)
+      this.deps.projects.refreshActivity()
+    }
+  }
+
+  private async importBatches(
+    { items, result }: LocalImport,
+    progress: (done: number) => void,
+  ): Promise<void> {
+    const { agents, platform, projects, scratch } = this.deps
+    const folders = new Map<string, string | null>()
+    const target = async (cwd: string): Promise<string | null> => {
+      if (!cwd) return null
+      const key = pathKey(cwd, platform)
+      if (folders.has(key)) return folders.get(key)!
+      const canonical = await projects.resolveDirectory(cwd).catch(() => null)
+      if (canonical && !scratch.contains(canonical)) {
+        const project = projects.find(canonical)
+        if (!project || project.archivedAt !== undefined) await projects.add(canonical)
+      }
+      folders.set(key, canonical)
+      return canonical
+    }
+    const batchSize = 64
+    let done = 0
+    for (let offset = 0; offset < items.length && !result.cancelled; offset += batchSize) {
+      if (this.deps.file.readOnly) {
+        for (const item of items.slice(offset))
+          result.failures.push({ source: item.source, name: item.sessionId, reason: 'save' })
+        break
+      }
+      const pending: { item: LocalSession; record: SessionRecord }[] = []
+      const known = this.importedKeys()
+      for (const item of items.slice(offset, offset + batchSize)) {
+        if (result.cancelled) break
+        done++
+        const { source, sessionId: name, agentId } = item
+        if (known.has(importKey(agentId, name))) {
+          result.skipped++
+          continue
+        }
+        try {
+          if (agents.configFolder(agentId) !== item.folder || !(await stillActive(item))) {
+            result.failures.push({ source, name, reason: 'changed' })
+            continue
+          }
+          const last =
+            source === 'claude-code' ? await readLastRequest(item.file).catch(() => null) : null
+          const folder = await target(item.cwd)
+          const projectPath = folder ?? (await scratch.create())
+          const record = this.importedRecord(
+            agentId,
+            name,
+            projectPath,
+            item,
+            last,
+            !folder || scratch.contains(projectPath),
+          )
+          record.configDir = item.folder
+          pending.push({ item, record })
+        } catch {
+          result.failures.push({ source, name, reason: 'read' })
+        }
+      }
+      // Another window can import while folders are resolving. Recheck before inserting
+      // synchronously, then write one index for the batch before broadcasting the new rows.
+      const seen = this.importedKeys()
+      const added = pending.filter(({ item }) => !seen.has(importKey(item.agentId, item.sessionId)))
+      result.skipped += pending.length - added.length
+      for (const { record } of added) {
+        this.records.set(record.id, record)
+        this.indexRecordLinks(record)
+      }
+      if (added.length > 0) {
+        this.saveIndex(added.map(({ record }) => record.id))
+        if (await this.deps.file.flushWritten()) {
+          result.imported += added.length
+          for (const { record } of added) this.touch(record.id)
+        } else {
+          for (const { item, record } of added) {
+            this.forget(record.id)
+            result.failures.push({ source: item.source, name: item.sessionId, reason: 'save' })
+          }
+          this.saveIndex([])
+        }
+      }
+      progress(done)
+    }
   }
 
   /**

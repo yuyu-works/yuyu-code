@@ -1040,7 +1040,8 @@ export class ClaudeConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const sdk = this.requireSdk()
-    const history = await this.withConfigDir(() => sdk.getSessionMessages(sessionId, { dir: cwd }))
+    const lookup = options.searchAllProjects ? {} : { dir: cwd }
+    const history = await this.withConfigDir(() => sdk.getSessionMessages(sessionId, lookup))
     if (history.length === 0) {
       throw new AgentRequestError(
         'agent_error',
@@ -1057,7 +1058,7 @@ export class ClaudeConnection implements AgentConnection {
       let messages: StoredMessage[] = []
       try {
         messages = await this.withConfigDir(() =>
-          sdk.getSubagentMessages(sessionId, child.taskId, { dir: cwd }),
+          sdk.getSubagentMessages(sessionId, child.taskId, lookup),
         )
       } catch (error) {
         this.context.hooks.log(
