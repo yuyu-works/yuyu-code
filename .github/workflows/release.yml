@@ -373,6 +373,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node tools/yuyu/check-leaks.mjs
+      - run: node tools/yuyu/check-bridge-version.mjs
       - run: pnpm typecheck
         env:
           NODE_OPTIONS: --max-old-space-size=8192
