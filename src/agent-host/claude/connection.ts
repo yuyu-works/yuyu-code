@@ -1617,6 +1617,7 @@ export class ClaudeConnection implements AgentConnection {
           ...(spawn.cwd ? { cwd: spawn.cwd } : {}),
           env: spawn.env as Env,
           signal: spawn.signal,
+          serves: () => session.id,
         })
         spawned = true
         session.process = child

@@ -322,6 +322,7 @@ export class ClineConnection implements AgentConnection {
       command: nodeRuntime.command,
       args: [clineHostPath, sdkEntry(bin), ...Object.keys(own)],
       env: { ...env, ...spec.env, ...own },
+      serves: 'all',
     })
     const { stream, close } = messageStream({
       kind: 'stdio',

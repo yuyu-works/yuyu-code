@@ -1423,6 +1423,7 @@ export class DshConnection implements AgentConnection {
           ...extraEnv,
           DSH_PERMISSION_MODE: session.preset,
         },
+        serves: () => session.id,
       })
     } catch (error) {
       if (folder) await rm(folder, { recursive: true, force: true }).catch(() => {})
