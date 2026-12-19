@@ -26,6 +26,8 @@ import {
 } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
+import type { TwoWayPrompt } from '@shared/remote/two-way'
+import { TwoWayPairing } from './two-way'
 import { ActivityLog } from './activity'
 import { HostClient } from './client'
 import { DeviceStore } from './devices'
@@ -202,6 +204,7 @@ async function setup(
     states,
     studioKey,
     studioHosts,
+    studioClient,
     laptopHost,
     grants,
   }
@@ -807,5 +810,158 @@ describe('pairing with a host of the account through the relay', { timeout: 60_0
     expect(relays.relay(MAIN).sockets).toHaveLength(0)
     expect(unauthorizedCalls).toEqual([])
     expect(clientHosts.list()[0]?.relay?.own).toEqual({ url: OWN })
+  })
+})
+
+async function pairedDesktops(options: { legacy?: boolean; timeoutMs?: number } = {}) {
+  const t = await setup('laptop-token', { reverse: true })
+  const dir = tempDir()
+  const key = await generateKeyPair()
+  const relayKey = await importRelayKey(await newRelaySeed())
+  const id = await relayHostId(relayKey.publicKey)
+  const laptop = new RemoteServer({
+    staticKey: key,
+    devices: await DeviceStore.load(dir, log),
+    activity: await ActivityLog.load(dir, log),
+    pairing: new PairingCodes({ hostKey: key.publicKey, addresses: () => [], send: () => {} }),
+    host: { name: 'Laptop', platform: 'darwin', version: '1.0.0' },
+    uploads: path.join(dir, 'uploads'),
+    openAgentPort: async () => memoryPorts()[0],
+    account: () => 'account',
+    relay: () => ({ id, urls: [MAIN] }),
+    relayId: () => id,
+    changed: () => {},
+    log,
+  })
+  const relay = new RelayHost({
+    main: MAIN,
+    id,
+    key: relayKey,
+    openSocket: t.relays.openSocket,
+    fetchInfo: t.relays.fetchInfo,
+    accepted: (socket) =>
+      void webSocketTransport(socket, true).then((transport) =>
+        laptop.accept(transport, 'official-relay'),
+      ),
+    changed: () => {},
+    log,
+  })
+  relay.start()
+  relay.setToken('laptop-token')
+  cleanups.push(async () => {
+    relay.stop()
+    await laptop.stop('stopping')
+  })
+  const prompts: TwoWayPrompt[] = []
+  const prompt = (value: TwoWayPrompt | null) => {
+    if (value) prompts.push(value)
+  }
+  const a = new TwoWayPairing({
+    server: () => laptop,
+    client: () => t.client,
+    prompt,
+    own: () => ({ ...t.laptopHost, publicKey: base64(key.publicKey), relayId: id }),
+    timeoutMs: options.timeoutMs,
+  })
+  const b = new TwoWayPairing({
+    server: () => t.server,
+    client: () => t.studioClient,
+    prompt,
+    own: () => null,
+  })
+  laptop.options.twoWay = t.client.options.twoWay = a
+  if (!options.legacy) t.server.options.twoWay = t.studioClient.options.twoWay = b
+  t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
+  await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
+  t.client.matchPairing(1, true)
+  await expect.poll(() => t.events.length, POLL).toBeGreaterThan(0)
+  expect(t.discovery.answer(1, true, 'Laptop')).toBe(true)
+  await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('added')
+  const host = { kind: 'host', id: t.client.list()[0]!.id } as const
+  const device = { kind: 'device', id: t.server.options.devices.list()[0]!.id } as const
+  const oneWay = () => {
+    expect(t.server.online()).toEqual([device.id])
+    expect(t.server.options.devices.get(device.id)?.twoWayHostId).toBeUndefined()
+    expect(t.client.statusOf(host.id)?.connection.state).toBe('online')
+    expect(t.studioHosts.list()).toEqual([])
+    expect(laptop.options.devices.list()).toEqual([])
+  }
+  oneWay()
+  return { ...t, a, b, laptop, host, device, prompts, oneWay }
+}
+
+describe('two-way desktop authorization', { timeout: 60_000 }, () => {
+  it.each(['host', 'device'] as const)(
+    'requires both local approvals from %s and revokes both grants',
+    async (kind) => {
+      const t = await pairedDesktops()
+      const result = kind === 'host' ? t.a.request(t.host) : t.b.request(t.device)
+      await expect.poll(() => t.prompts.length, POLL).toBe(1)
+      const approving = kind === 'host' ? t.b : t.a
+      const prompt = t.prompts[0]!
+      expect(prompt).toMatchObject(
+        kind === 'host' ? { kind: 'device', name: 'Laptop' } : { kind: 'host', name: 'Studio' },
+      )
+      approving.answer('unrelated', true)
+      t.oneWay()
+      approving.answer(prompt.requestId, true)
+      expect(await result).toBe('added')
+      await expect.poll(() => t.laptop.online().length, POLL).toBe(1)
+      expect(t.studioClient.list()[0]?.connection.state).toBe('online')
+      expect(t.laptop.options.devices.list()[0]?.twoWayHostId).toBe(t.host.id)
+      expect(t.server.options.devices.get(t.device.id)?.twoWayHostId).toBe(
+        t.studioClient.list()[0]?.id,
+      )
+      const revoking = kind === 'host' ? t.laptop : t.server
+      expect(await revoking.removeDevice(revoking.online()[0]!)).toBe(true)
+      await expect
+        .poll(
+          () => [
+            t.client.list(),
+            t.studioClient.list(),
+            t.server.online(),
+            t.laptop.online(),
+            t.server.options.devices.list(),
+            t.laptop.options.devices.list(),
+          ],
+          POLL,
+        )
+        .toEqual([[], [], [], [], [], []])
+    },
+  )
+
+  it('refuses a declined upgrade and ignores a later approval', async () => {
+    const t = await pairedDesktops()
+    const result = t.b.request(t.device)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.a.answer(t.prompts[0]!.requestId, false)
+    expect(await result).toBe('rejected')
+    t.a.answer(t.prompts[0]!.requestId, true)
+    t.oneWay()
+  })
+
+  it('expires an unanswered request without granting access', async () => {
+    const t = await pairedDesktops({ timeoutMs: 100 })
+    expect(await t.a.request(t.host)).toBe('timeout')
+    t.oneWay()
+  })
+
+  it('leaves even a legacy reverse-host peer one-way', async () => {
+    const t = await pairedDesktops({ legacy: true })
+    expect(await t.a.request(t.host)).toBe('unsupported')
+    t.oneWay()
+  })
+
+  it('keeps the original grant when the paired desktop disconnects', async () => {
+    const t = await pairedDesktops()
+    const result = t.b.request(t.device)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    await t.client.stop()
+    expect(await result).toBe('offline')
+    t.a.answer(t.prompts[0]!.requestId, true)
+    expect(await t.b.request(t.device)).toBe('offline')
+    expect(t.server.options.devices.get(t.device.id)).toBeTruthy()
+    expect(t.studioHosts.list()).toEqual([])
+    expect(t.laptop.options.devices.list()).toEqual([])
   })
 })
