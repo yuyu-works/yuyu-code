@@ -5,7 +5,7 @@ import os from 'node:os'
 import type { Platform } from '@shared/platform'
 import { spawnAgent, type AgentRun, type ExitInfo, type SpawnedAgent } from './agent-process'
 import type { AgentConnection } from './connection'
-import type { HostedSpawn } from './driver'
+import type { HostedSpawn, ServedSessions } from './driver'
 import { needsShell } from './find-command'
 import { t } from './i18n'
 import type { ToolOptions } from './process-tree'
@@ -33,6 +33,10 @@ const KILLED: ExitInfo = { code: null, signal: 'SIGKILL' }
 
 const CHILD_EXIT_WINDOW_MS = 5_000
 
+export interface Served {
+  sessions: ServedSessions
+}
+
 export class HostedRun implements AgentRun {
   readonly pid = null
   readonly startedAt = Date.now()
@@ -44,6 +48,7 @@ export class HostedRun implements AgentRun {
   private ending: Promise<ExitInfo> | null = null
   private connection: AgentConnection | null = null
   private readonly running = new Set<SpawnedAgent>()
+  private readonly served = new WeakMap<AgentRun, Served>()
   private lastAbnormalExit: { at: number; info: ExitInfo } | null = null
 
   constructor(
@@ -60,6 +65,11 @@ export class HostedRun implements AgentRun {
   /** The processes it runs now. */
   get children(): SpawnedAgent[] {
     return [...this.running]
+  }
+
+  /** The sessions that end with one of its processes; null for a helper. */
+  servedBy(child: AgentRun): Served | null {
+    return this.served.get(child) ?? null
   }
 
   /** The connection that runs in it, closed as it stops; once it closes by itself the run ends. */
@@ -95,6 +105,7 @@ export class HostedRun implements AgentRun {
       },
     )
     this.running.add(child)
+    if (options.serves) this.served.set(child, { sessions: options.serves })
     this.hooks.spawned(child)
     const { signal } = options
     const abort = (): void => void this.hooks.stop(child, {})
