@@ -1425,7 +1425,9 @@ export class ConfigSyncService {
         const manager = await this.reconcileManager()
         if (manager?.accountId !== acct.accountId || marker.backend !== this.resetBackend()) return
         const result = await manager.checkReset(marker.generation)
-        if (result === 'unknown') return
+        // The account or relay endpoint may have changed while the status request was in flight.
+        if (result === 'unknown' || (await this.reconcileManager()) !== manager) return
+        this.requireCurrent(acct)
         if (result === 'unchanged') {
           // Keep the key, but never resume an upload automatically after an uncertain request.
           acct.config.enabled = false

@@ -1755,12 +1755,13 @@ export class ConfigSyncManager {
 
   /** A lost response can be checked without issuing a second destructive request. */
   async checkReset(generation: number): Promise<'erased' | 'unchanged' | 'unknown'> {
+    if (!Number.isSafeInteger(generation) || generation < 1) return 'unknown'
     const status = await this.backend.status()
-    if (!status.enabled || status.proRequired) return 'unknown'
+    if (!status.enabled || status.proRequired || !Number.isSafeInteger(status.vaultGeneration))
+      return 'unknown'
     if (status.vaultGeneration === generation) return 'unchanged'
-    if (status.vaultGeneration > generation && status.itemCount === 0 && !status.keyId)
-      return 'erased'
-    return 'unknown'
+    // Another device may already have set a key and written to the new generation.
+    return status.vaultGeneration > generation ? 'erased' : 'unknown'
   }
 
   private async resetRemote(beforeErase?: (generation: number) => Promise<void>) {
