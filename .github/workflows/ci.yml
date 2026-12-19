@@ -38,6 +38,9 @@ jobs:
           if grep -qE '(^native/bridge/|\.go$|(^|/)go\.(mod|sum)$)' <<< "$changed"; then
             echo 'go=true' >> "$GITHUB_OUTPUT"
           fi
+          if grep -q '^services/relay/' <<< "$changed"; then
+            echo 'relay=true' >> "$GITHUB_OUTPUT"
+          fi
           if grep -qE '\.(ts|tsx|mts|cts|js|mjs|cjs|json|yaml|yml)$' <<< "$changed"; then
             echo 'code=true' >> "$GITHUB_OUTPUT"
             echo 'lint=true' >> "$GITHUB_OUTPUT"
@@ -53,6 +56,15 @@ jobs:
         if: steps.changes.outputs.go == 'true'
         working-directory: native/bridge
         run: go test -race ./...
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: steps.changes.outputs.relay == 'true'
+        with:
+          go-version-file: services/relay/go.mod
+          cache: false
+      - name: Test relay
+        if: steps.changes.outputs.relay == 'true'
+        working-directory: services/relay
+        run: go test -race ./...
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         if: steps.changes.outputs.lint == 'true'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -61,6 +73,10 @@ jobs:
           package-manager-cache: false
       - name: Check client branding
         run: node tools/yuyu/check-leaks.mjs
+      # A pull request into dev that leaves the bridge alone must not fail for one that did not.
+      - name: Check the protocol bridge's version
+        if: github.base_ref != 'dev' || steps.changes.outputs.go == 'true'
+        run: node tools/yuyu/check-bridge-version.mjs
       - if: steps.changes.outputs.lint == 'true'
         run: pnpm install --frozen-lockfile --ignore-scripts
       - if: steps.changes.outputs.lint == 'true'
