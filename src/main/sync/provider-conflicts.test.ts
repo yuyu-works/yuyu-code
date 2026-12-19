@@ -1,6 +1,6 @@
 // What two computers may disagree on about a model provider, and what they settle on their own.
 
-import { readFile, rm } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigSyncConflictItem, ConfigSyncDomain } from '@shared/config-sync'
@@ -1505,6 +1505,72 @@ describe('the addresses and the key of one provider', () => {
       expect(b.providers().getForHost(ID)?.headers).toEqual(
         isBack ? headers : { Accept: 'application/json' },
       )
+    }
+  })
+
+  it.each(['both', 'key'] as const)(
+    'masks provider names in the title and preview of an older conflict (%s)',
+    async (half) => {
+      const { gateway, b } = await (half === 'both' ? conflictPair() : keyConflict())
+      // An earlier version saved the original name even when the key was stored separately.
+      const file = join(b.device.dir, 'sync', 'acc', 'state.json')
+      const state = JSON.parse(await readFile(file, 'utf8'))
+      const name = 'Relay ' + KEY.b
+      state.issues = [
+        { domain: 'optional', itemId: 'model-provider:' + ID, title: name, reason: 'invalid' },
+      ]
+      for (const conflict of state.conflicts) {
+        if (conflict.domain === 'optional') conflict.localValue.name = name
+      }
+      for (const entry of Object.values(state.items) as {
+        record: { itemId: string; value: { name: string } }
+      }[]) {
+        if (entry.record.itemId === 'model-provider:' + ID) entry.record.value.name = name
+      }
+      await writeFile(file, JSON.stringify(state))
+      const sync = service({ ...b.device, adapter: b.adapter }, gateway, { id: 'acc' })
+      try {
+        const { conflicts, issues } = await sync.getState()
+        expect(conflicts).toHaveLength(1)
+        const { title, localPreview } = conflicts[0]!
+        expect(JSON.parse(localPreview).name).toBe('Relay ••••2222')
+        expect(title).toBe(JSON.parse(localPreview).name)
+        expect(issues?.[0]?.title).toBe(title)
+        expect(JSON.stringify(conflicts)).not.toContain(KEY.b)
+      } finally {
+        sync.stop()
+      }
+    },
+  )
+
+  it('masks an opaque key in older provider names after restart without a key conflict', async () => {
+    const { gateway, a, b } = await pair()
+    await a.providers().setKey(ID, 'opaque-key')
+    await a.sync.sync()
+    await b.sync.sync()
+    await a.providers().update(ID, { name: 'Other' })
+    await b.providers().update(ID, { name: 'Relay' })
+    await a.sync.sync()
+    await b.sync.sync()
+    const file = join(b.device.dir, 'sync', 'acc', 'state.json')
+    const state = JSON.parse(await readFile(file, 'utf8'))
+    state.conflicts[0].localValue.name = 'Relay opaque-key'
+    const remote = state.conflicts[0].remoteValue
+    remote.headers = { 'X-Team': 'private-team' }
+    remote.endpoints.chat = 'https://relay.example/v1?key=private-query'
+    remote.name = 'Other private-team private-query'
+    await writeFile(file, JSON.stringify(state))
+
+    const sync = service({ ...b.device, adapter: b.adapter }, gateway, { id: 'acc' })
+    try {
+      const { conflicts } = await sync.getState()
+      expect(conflicts[0]?.title).toBe('Relay ••••')
+      expect(JSON.parse(conflicts[0]!.localPreview).name).toBe('Relay ••••')
+      expect(JSON.parse(conflicts[0]!.remotePreview).name).toBe('Other •••• ••••')
+      expect(JSON.stringify(conflicts)).not.toContain('private-')
+      expect(JSON.stringify(conflicts)).not.toContain('opaque-key')
+    } finally {
+      sync.stop()
     }
   })
 

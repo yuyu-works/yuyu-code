@@ -5,6 +5,7 @@
 import type { ConfigSyncDomain, SyncConflictCopy } from '@shared/config-sync'
 import { isSensitiveFieldName, LEFT_OUT } from '@shared/left-out-values'
 import { keyOriginsOf } from '@shared/yuyu/key-origins'
+import { maskedSecret, withoutKeys } from '@shared/yuyu/provider-secrets'
 
 const PROVIDER_PREFIX = 'model-provider:'
 const KEY_PREFIX = 'provider-key:'
@@ -74,40 +75,12 @@ const SECRET_NAMES: ReadonlySet<string> = new Set([
   'relayId',
 ])
 
-/** Dots for a kept secret, with the end of one long enough that it helps nobody guess the rest. */
-function maskedSecret(value: string, showsEnd = true): string {
-  if (!value) return ''
-  return `••••${showsEnd && /^\S{16,}$/.test(value) ? value.slice(-4) : ''}`
-}
-
-const KEYS =
-  /\b(?:sk-|(?:[spr]k_|gsk_|hf_|npm_)(?=[A-Za-z0-9_.-]{0,60}\d)|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|AIza|AKIA|ASIA|eyJ)[A-Za-z0-9_.-]{10,}/g
-// The first group stays: looked behind for instead, a long run of blanks takes minutes.
-const SECRETS: readonly RegExp[] = [
-  /()-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[^]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g,
-  // An unknown scheme can look like a bare key. Hide both words in that case.
-  /(authorization["'`]?\s{0,9}[=:]\s*["'`]?)(?!(?:bearer|basic|token)\s)[a-z0-9!#$%&'*+.^_`|~-]+\s+[^\s"'`]+/gi,
-  /(authorization["'`]?\s{0,9}[=:]\s*["'`]?(?:(?:bearer|basic|token)\s+)?)[^\s"'`]+/gi,
-  // What follows a scheme, unless it is an ordinary word.
-  /(\b(?:bearer|basic)\s{1,9})(?=\S*\d|\S{20})[^\s"'`]{8,}/gi,
-  /((?:(?:^|[^a-z0-9_-])--?[a-z_-]{0,40}(?:key|token|secret|password|passwd)|\bx-api-key)\s{1,9}["'`]?)[^\s"'`]{8,}/gi,
-  /(:\/\/[^\s/@:]*:)[^\s/]+(?=@)/g,
-  /((?:[?&]key|(?:api|access|private|secret)key|[_-]key|token|secret|passw(?:or)?d|passphrase|credential)["'`]?\s{0,9}[=:]\s{0,9}["'`]?)(?!(?:await|undefined|null|true|false|none)(?:[\s"'`,;&)}\]]|$))[^\s"'`,;&)}\]=][^\s"'`,;&)}\]]*/gi,
-]
-
-/** A text of the user's without the keys in it. */
-function withoutKeys(text: string): string {
-  return SECRETS.reduce(
-    (rest, pattern) =>
-      rest.replace(pattern, (found: string, kept: string) =>
-        found.startsWith('••••', kept.length) ? found : `${kept}••••`,
-      ),
-    text.replace(KEYS, (key) => maskedSecret(key)),
-  )
-}
-
 /** One side of a conflict as text for its user, with the last characters of a key at most. */
-export function conflictPreview(domain: ConfigSyncDomain, value: unknown): string {
+export function conflictPreview(
+  domain: ConfigSyncDomain,
+  value: unknown,
+  maskText = withoutKeys,
+): string {
   if (value === null || value === undefined) return ''
   const showsEnd = (value as { kind?: unknown }).kind !== 'ssh_secret'
   const visit = (entry: unknown, name: string, depth: number): unknown => {
@@ -116,7 +89,7 @@ export function conflictPreview(domain: ConfigSyncDomain, value: unknown): strin
         domain === 'secrets'
           ? depth !== 1 || !SECRET_NAMES.has(name)
           : entry !== LEFT_OUT && isSensitiveFieldName(name)
-      return isSecret ? maskedSecret(entry, showsEnd) : withoutKeys(entry)
+      return isSecret ? maskedSecret(entry, showsEnd) : maskText(entry)
     }
     if (Array.isArray(entry)) return entry.map((item) => visit(item, name, depth + 1))
     if (typeof entry !== 'object' || entry === null) return entry
@@ -131,7 +104,11 @@ export function conflictPreview(domain: ConfigSyncDomain, value: unknown): strin
 }
 
 /** A provider with its key in one text, what matters for the choice first. */
-export function providerPreview(provider: unknown, key: unknown): string {
+export function providerPreview(
+  provider: unknown,
+  key: unknown,
+  maskText: (text: string) => string,
+): string {
   const { name, endpoints, ...rest } = (provider ?? {}) as Record<string, unknown>
   const { apiKey } = (key ?? {}) as { apiKey?: unknown }
   const shown = {
@@ -140,7 +117,7 @@ export function providerPreview(provider: unknown, key: unknown): string {
     ...(key === undefined ? {} : { apiKey: typeof apiKey === 'string' ? apiKey : null }),
     ...rest,
   }
-  return conflictPreview('optional', shown)
+  return conflictPreview('optional', shown, maskText)
 }
 
 export interface ConflictGroup {

@@ -1808,17 +1808,27 @@ export class ConfigSyncService {
       const { conflict: c, pair, halves } = group
       const known = pair && manager?.knownItem(pair.provider)
       const isKeyAlone = pair !== undefined && !halves?.provider
+      const title = isKeyAlone ? syncItemTitle(c.itemId, known) : conflictTitleOf(c)
+      const maskName =
+        pair &&
+        manager?.providerNameMask(
+          pair,
+          halves?.provider?.localValue,
+          halves?.provider?.remoteValue,
+          halves?.key?.localValue,
+          halves?.key?.remoteValue,
+        )
       const preview = (side: 'localValue' | 'remoteValue'): string => {
         const provider = halves?.provider ? halves.provider[side] : known
-        return pair && provider
-          ? providerPreview(provider, halves?.key?.[side])
+        return maskName && provider
+          ? providerPreview(provider, halves?.key?.[side], maskName)
           : conflictPreview(c.domain, c[side])
       }
       return {
         id: c.id,
         domain: c.domain,
         itemId: c.itemId,
-        title: isKeyAlone ? syncItemTitle(c.itemId, known) : conflictTitleOf(c),
+        title: maskName ? maskName(title) : title,
         detectedAt: c.detectedAt,
         localUpdatedAt: c.localUpdatedAt,
         remoteUpdatedAt: c.remoteUpdatedAt,

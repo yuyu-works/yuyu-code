@@ -42,6 +42,7 @@ import {
   sanitizeStdioArgs,
   sanitizeUrlSecrets,
 } from '@shared/left-out-values'
+import { providerNameMask } from '@shared/yuyu/provider-secrets'
 import type { MarketServer, MarketSkill, McpRun, McpSpec, McpValue } from '@shared/marketplace'
 import type { McpProjects } from '@shared/mcp-insight'
 import type { InstalledYuyuPlugin, PluginSettingValue } from '@shared/plugins'
@@ -1682,7 +1683,10 @@ export function sanitizeOwnRelay(entry: OwnRelayConfig): PortableOwnRelayItem | 
 }
 
 /** 导出模型服务商结构（仅在用户显式开启可选开关时调用；仅保留端点/模型/价格，绝不携带 API Key）。 */
-export function sanitizeModelProviderStructure(provider: ModelProvider): PortableModelProviderItem {
+export function sanitizeModelProviderStructure(
+  provider: ModelProvider,
+  apiKey?: string,
+): PortableModelProviderItem {
   const endpoints: ProviderEndpoints = {}
   for (const protocol of PROVIDER_PROTOCOLS) {
     const raw = provider.endpoints[protocol]
@@ -1715,7 +1719,7 @@ export function sanitizeModelProviderStructure(provider: ModelProvider): Portabl
   return {
     kind: 'model_provider',
     id: provider.id,
-    name: provider.name,
+    name: providerNameMask(provider, { apiKey })(provider.name),
     icon: provider.icon,
     providerKind: provider.kind,
     presetId: provider.presetId,
@@ -2102,7 +2106,10 @@ export function exportPortableWorkspace(
   }
   if (optionalFlags.modelProviders) {
     for (const provider of input.optional?.modelProviders ?? []) {
-      const clean = sanitizeModelProviderStructure(provider)
+      const clean = sanitizeModelProviderStructure(
+        provider,
+        input.secretsVault?.providerKeys?.[provider.id],
+      )
       optional[`model-provider:${clean.id}`] = clean
     }
   }
