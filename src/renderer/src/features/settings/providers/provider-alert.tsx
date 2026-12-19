@@ -269,7 +269,7 @@ export function ProtocolTestTable({
         const nativeUrlDisplay = customSingleAddress
           ? protocolPathHint(proto)
           : shortEndpointUrl(rawUrl)
-        const converted = testing ? null : resolveConvertedProtocolProbe(proto, results)
+        const converted = testing ? null : resolveConvertedProtocolProbe(proto, results, endpoints)
         const urlDisplay = converted
           ? t('providers.test.viaProtocol', { protocol: protocolShortName(converted.upstream) })
           : nativeUrlDisplay
