@@ -487,6 +487,22 @@ function isActiveBotSession(summary: SessionSummary): boolean {
   return isActivelyRunning(summary) || summary.status === 'starting'
 }
 
+/** The first non-subagent ancestor. A regular child session runs its own turn. */
+export function subagentOwner(
+  byId: Record<string, SessionSummary>,
+  summary: SessionSummary,
+): SessionSummary {
+  if (summary.origin !== 'subagent') return summary
+  const visited = new Set<string>([summary.id])
+  let root = summary
+  while (root.origin === 'subagent' && root.parentId && byId[root.parentId]) {
+    if (visited.has(root.parentId)) break
+    visited.add(root.parentId)
+    root = byId[root.parentId]!
+  }
+  return root
+}
+
 function topRootOf(byId: Record<string, SessionSummary>, s: SessionSummary): SessionSummary {
   if (!s.parentId) return s
   const parent = byId[s.parentId]
@@ -3527,15 +3543,7 @@ function projectArchivedActivityAt(
         if (candidate > latest) latest = candidate
         continue
       }
-      let root = summary
-      if (root.origin === 'subagent' && root.parentId && byId[root.parentId]) {
-        const visited = new Set<string>([root.id])
-        while (root.origin === 'subagent' && root.parentId && byId[root.parentId]) {
-          if (visited.has(root.parentId)) break
-          visited.add(root.parentId)
-          root = byId[root.parentId]!
-        }
-      }
+      const root = subagentOwner(byId, summary)
       if (
         summary.archivedAt == null &&
         root.archivedAt == null &&

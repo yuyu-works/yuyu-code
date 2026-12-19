@@ -73,6 +73,7 @@ import {
 } from './update-parts'
 import { BetaMiniPill } from './beta-verification-well'
 import { runAppAction } from './update-actions'
+import { RestartWaitNote } from './restart-wait-note'
 import { UpdateReview } from './update-review'
 import { Glyph } from '@renderer/features/shell/glyph'
 
@@ -489,7 +490,13 @@ function AppCard({
           text.title
         )
       }
-      note={text.note}
+      note={
+        notice.kind === 'ready' && notice.waiting ? (
+          <RestartWaitNote>{text.note}</RestartWaitNote>
+        ) : (
+          text.note
+        )
+      }
       action={<AppAction notice={notice} />}
       below={updated > 0 && <UpdatedLine text={t('batch.updated', { count: updated })} />}
       hit={hitButton(text.actionLabel, hit)}
@@ -593,6 +600,9 @@ function SeveralCard({
   const [open, setOpen] = useState(false)
   const card = useRef<HTMLDivElement>(null)
   useEffect(() => registerUpdateListSurface(() => setOpen(true)), [])
+  const waiting = shown.some(
+    (item) => item.kind === 'app' && item.notice.kind === 'ready' && item.notice.waiting,
+  )
   const harnesses = shown.flatMap((item) =>
     item.kind === 'harness' && !item.skipped ? [item.offer.agentId] : [],
   )
@@ -608,9 +618,15 @@ function SeveralCard({
             onOpen={() => setOpen(true)}
           />
         }
-        fades={shown.length > STACK}
+        fades={!waiting && shown.length > STACK}
         title={t('several.title', { count: shown.length })}
-        note={severalNote(shown)}
+        note={
+          waiting ? (
+            <RestartWaitNote onOpen={() => setOpen(false)}>{severalNote(shown)}</RestartWaitNote>
+          ) : (
+            severalNote(shown)
+          )
+        }
         hit={listHit(t('several.details'))}
         action={
           <PopoverTrigger
@@ -640,7 +656,12 @@ function SeveralCard({
         onClose={() => closeItems(shown)}
         closeLabel={t('several.skip')}
       />
-      <ReviewPopover anchor={card} items={items} batch={batch} />
+      <ReviewPopover
+        onOpenRequest={() => setOpen(false)}
+        anchor={card}
+        items={items}
+        batch={batch}
+      />
     </Popover>
   )
 }
@@ -650,7 +671,9 @@ function ReviewPopover({
   anchor,
   items,
   batch,
+  onOpenRequest,
 }: {
+  onOpenRequest: () => void
   anchor: RefObject<HTMLDivElement | null>
   items: UpdateItem[]
   batch: BatchItem[]
@@ -663,7 +686,7 @@ function ReviewPopover({
       sideOffset={BESIDE_SIDEBAR}
       className="w-92.5 max-w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0"
     >
-      <UpdateReview items={items} batch={batch} />
+      <UpdateReview items={items} batch={batch} onOpenRequest={onOpenRequest} />
     </PopoverContent>
   )
 }
@@ -832,7 +855,12 @@ function BatchCard({
         onClose={stopHarnessBatch}
         closeLabel={t('harness.stop')}
       />
-      <ReviewPopover anchor={ref} items={items} batch={batch} />
+      <ReviewPopover
+        onOpenRequest={() => setOpen(false)}
+        anchor={ref}
+        items={items}
+        batch={batch}
+      />
     </Popover>
   )
 }
@@ -972,7 +1000,12 @@ function InstallingCard({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       {frame}
-      <ReviewPopover anchor={ref} items={items} batch={batch} />
+      <ReviewPopover
+        onOpenRequest={() => setOpen(false)}
+        anchor={ref}
+        items={items}
+        batch={batch}
+      />
     </Popover>
   )
 }
