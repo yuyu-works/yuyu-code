@@ -19,13 +19,14 @@ import { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import type { ConfigSyncManager } from './manager'
 import {
-  lossTimes,
+  lossesOf,
   noteLostFiles,
   rememberFiles,
   removeEmptiedFile,
   SYNCED_FILES,
 } from './synced-files'
 import { device, manager, removeDevices, type TestDevice } from './test-devices'
+import { host } from './test-hosts'
 
 const copies: string[] = []
 afterEach(async () => {
@@ -95,6 +96,8 @@ async function killed(of: TestDevice): Promise<Computer> {
 
 const syncOf = (of: TestDevice, gateway: FakeSyncGateway, id: string): ConfigSyncManager =>
   manager(of, gateway, id, { enabledDomains: DOMAINS })
+const lossTimes = async (dir: string): Promise<number[]> =>
+  (await lossesOf(dir)).map(({ at }) => at)
 const servers = (of: TestDevice): string[] => of.settings.get().marketplace.mcp.map((s) => s.name)
 const hosts = (of: Computer): string[] => of.vault.snapshot().servers.map((s) => s.alias)
 
@@ -280,6 +283,231 @@ describe('a file that is gone at the next start', () => {
   })
 })
 
+/** Puts an older copy of a file back while the app does not run. */
+async function keptCopy(of: TestDevice, name: string): Promise<() => Promise<void>> {
+  const copy = await readFile(join(of.dir, name))
+  return () => writeFile(join(of.dir, name), copy)
+}
+
+describe('an older copy of a file put back', () => {
+  it('deletes nothing it does not hold yet, while removing it by hand still does', async () => {
+    const { gateway, a, b, syncA } = await twoComputers()
+    const putBack = await keptCopy(b, 'settings.json')
+    a.settings.update({ marketplace: { mcp: [SERVER] } })
+    await syncA.sync()
+    await syncOf(b, gateway, 'dev-b').sync()
+    expect(servers(b)).toEqual(['notes'])
+
+    await putBack()
+    let after = await started(b)
+    expect(servers(after)).toEqual([])
+    expect(await syncOf(after, gateway, 'dev-b').sync()).toMatchObject({ deleted: 0 })
+    await syncA.sync()
+    expect([servers(a), servers(after)]).toEqual([['notes'], ['notes']])
+
+    after = await started(after)
+    await syncOf(after, gateway, 'dev-b').sync()
+    const file = join(b.dir, 'settings.json')
+    const edited = JSON.parse(await readFile(file, 'utf8')) as { marketplace: { mcp: unknown[] } }
+    edited.marketplace.mcp = []
+    await writeFile(file, JSON.stringify(edited))
+    after = await started(after)
+    await syncOf(after, gateway, 'dev-b').sync()
+    await syncA.sync()
+    expect([servers(a), servers(after)]).toEqual([[], []])
+  })
+
+  it('brings no old settings back', async () => {
+    const { gateway, a, b } = await twoComputers()
+    const theme = (of: TestDevice) => of.settings.get().appearance.theme
+    const all: ConfigSyncDomain[] = ['settings', 'client-prefs']
+    const sync = (of: TestDevice, id: string) => manager(of, gateway, id, { enabledDomains: all })
+    b.settings.update({ appearance: { theme: 'light' } })
+    await b.settings.flush()
+    await sync(b, 'dev-b').sync()
+    const putBack = await keptCopy(b, 'settings.json')
+    await sync(a, 'dev-a').sync()
+    a.settings.update({ appearance: { theme: 'dark' } })
+    await sync(a, 'dev-a').sync()
+    await sync(b, 'dev-b').sync()
+    expect(theme(b)).toBe('dark')
+
+    await putBack()
+    const after = await started(b)
+    expect(theme(after)).toBe('light')
+    await sync(after, 'dev-b').sync()
+    await sync(a, 'dev-a').sync()
+    expect([theme(a), theme(after)]).toEqual(['dark', 'dark'])
+  })
+
+  it('deletes nothing of what the agent host keeps', async () => {
+    const gateway = new FakeSyncGateway()
+    const a = await host(gateway, 'dev-a')
+    const b = await host(gateway, 'dev-b', a)
+    const ids = (of: typeof a) =>
+      of
+        .providers()
+        .list()
+        .map(({ id }) => id)
+    const create = (name: string) =>
+      a.providers().create({ name, endpoints: { chat: 'https://api.example.com/v1' } })
+    const one = await create('One')
+    await a.sync.sync()
+    await b.sync.sync()
+    const putBack = await keptCopy(b.device, 'state/providers.json')
+    const two = await create('Two')
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(ids(b).sort()).toEqual([one.id, two.id].sort())
+
+    await putBack()
+    await b.restart()
+    expect(ids(b)).toEqual([one.id])
+    expect(await b.sync.sync()).toMatchObject({ status: 'ok', deleted: 0 })
+    await a.sync.sync()
+    expect([ids(a).sort(), ids(b).sort()]).toEqual([
+      [one.id, two.id].sort(),
+      [one.id, two.id].sort(),
+    ])
+  })
+})
+
+describe('settings changed here since the last sync', () => {
+  const DOMAINS_HERE: ConfigSyncDomain[] = ['settings', 'client-prefs', 'hosts-network']
+  const look = (of: TestDevice) => {
+    const { theme, alwaysOnTop, textSize } = of.settings.get().appearance
+    return { theme, alwaysOnTop, textSize, lan: of.settings.get().remote.allowLanForwards }
+  }
+
+  it.each(['ssh-servers.json', 'settings.json'])('are kept when %s is lost', async (name) => {
+    const { gateway, a, b } = await twoComputers()
+    const sync = (of: TestDevice, id: string) =>
+      manager(of, gateway, id, { enabledDomains: DOMAINS_HERE })
+    await a.vault.upsertServer({
+      alias: 'box',
+      host: 'box.example.com',
+      username: 'ann',
+      tier: 'standard',
+    })
+    a.settings.update({ appearance: { theme: 'light', textSize: 'large' } })
+    await sync(a, 'dev-a').sync()
+    await sync(b, 'dev-b').sync()
+    expect(look(b)).toEqual(look(a))
+
+    const change = { appearance: { theme: 'dark' }, remote: { allowLanForwards: true } }
+    const isSettings = name === 'settings.json'
+    if (!isSettings) b.settings.update(change)
+    await b.settings.flush()
+    await rm(join(b.dir, name))
+    let after = await started(b)
+    if (isSettings) after.settings.update({ appearance: change.appearance })
+    await after.settings.flush()
+    after = await started(after)
+    expect((await sync(after, 'dev-b').sync()).conflicts).toEqual([])
+    await sync(a, 'dev-a').sync()
+    const expected = { theme: 'dark', alwaysOnTop: true, textSize: 'large', lan: !isSettings }
+    expect([look(a), look(after)]).toEqual([expected, expected])
+    expect(hosts(after)).toEqual(['box'])
+    expect((await sync(after, 'dev-b').sync()).pushed).toBe(0)
+  })
+
+  it('do not include the agent a first start picks', async () => {
+    const { gateway, a, b } = await twoComputers()
+    const sync = (of: TestDevice, id: string) =>
+      manager(of, gateway, id, { enabledDomains: DOMAINS_HERE })
+    const agent = (of: TestDevice) => of.settings.get().general.defaultAgent
+    a.settings.update({ general: { defaultAgent: 'codex' } })
+    await sync(a, 'dev-a').sync()
+    await sync(b, 'dev-b').sync()
+    await b.settings.flush()
+    await rm(join(b.dir, 'settings.json'))
+    const after = await started(b)
+    after.settings.firstStart(['claude-code'])
+    expect(agent(after)).toBe('claude-code')
+    await sync(after, 'dev-b').sync()
+    await sync(a, 'dev-a').sync()
+    expect([agent(a), agent(after)]).toEqual(['codex', 'codex'])
+  })
+})
+
+describe('the keys of a server', () => {
+  const HEADER = { name: 'Authorization', input: true, secret: true, required: true } as const
+  const WITH_KEY: MarketServer = {
+    ...SERVER,
+    spec: { ...SERVER.spec, headers: [HEADER] } as MarketServer['spec'],
+  }
+  const keysOf = (of: Computer) => of.marketKeys.state()[SERVER.id]
+
+  it.each(['missing', 'corrupt', 'older'])(
+    'outlive the settings that had it, until it is back or gone: %s',
+    async (how) => {
+      const { gateway, a, b } = await twoComputers()
+      const sync = (of: TestDevice, id: string) =>
+        manager(of, gateway, id, { enabledDomains: ['mcp'] })
+      const putBack = await keptCopy(b, 'settings.json')
+      a.settings.update({ marketplace: { mcp: [WITH_KEY] } })
+      await sync(a, 'dev-a').sync()
+      await sync(b, 'dev-b').sync()
+      await b.marketKeys.set({ serverId: SERVER.id, values: { Authorization: 'one' } })
+
+      const file = join(b.dir, 'settings.json')
+      if (how === 'missing') await rm(file)
+      else if (how === 'corrupt') await writeFile(file, '{')
+      else await putBack()
+      let after = await started(b)
+      after.settings.update({ appearance: { theme: 'dark' } })
+      after.marketKeys.prune()
+      await Promise.all([after.settings.flush(), after.marketKeys.flush()])
+      after = await started(after)
+      await after.marketKeys.flush()
+      expect(servers(after)).toEqual([])
+      await sync(after, 'dev-b').sync()
+      await after.marketKeys.flush()
+      expect([servers(after), keysOf(after)]).toEqual([['notes'], ['Authorization']])
+
+      after.settings.update({ marketplace: { mcp: [] } })
+      after.marketKeys.prune()
+      await after.marketKeys.flush()
+      expect(keysOf(after)).toBeUndefined()
+    },
+  )
+})
+
+describe('the choice of the memory backend', () => {
+  const CHOICE = { defaultBackend: 'plugin:p111111111111:mem0' } as const
+  it.each(['missing', 'corrupt', 'older'])('survives the loss of its file: %s', async (how) => {
+    const gateway = new FakeSyncGateway()
+    const a = await host(gateway, 'dev-a', undefined, ['settings'])
+    const b = await host(gateway, 'dev-b', a, ['settings'])
+    const choices = () => [a, b].map((of) => of.memory.providersConfig())
+    await b.memory.setProviders({ defaultBackend: 'builtin' })
+    const putBack = await keptCopy(b.device, 'memory/settings.json')
+    await a.memory.syncApplyProviders(CHOICE)
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(choices()).toEqual([CHOICE, CHOICE])
+
+    const file = join(b.device.dir, 'memory', 'settings.json')
+    if (how === 'missing') await rm(file)
+    else if (how === 'corrupt') await writeFile(file, '{')
+    else await putBack()
+    await b.restart()
+    if (how === 'missing') {
+      await b.memory.setEnabled(true)
+      await b.restart()
+    }
+    expect(b.memory.providersConfig()).toEqual({ defaultBackend: 'builtin' })
+    await b.sync.sync()
+    await a.sync.sync()
+    expect(choices()).toEqual([CHOICE, CHOICE])
+
+    await b.memory.setProviders({ defaultBackend: 'builtin' })
+    await b.sync.sync()
+    await a.sync.sync()
+    expect(a.memory.providersConfig()).toEqual({ defaultBackend: 'builtin' })
+  })
+})
+
 describe('the files sync reads', () => {
   it.each(SYNCED_FILES)('counts %s as lost once when it is gone at a start', async (name) => {
     const { dir } = await device()
@@ -339,7 +567,7 @@ describe('the files sync reads', () => {
     expect(losses).toHaveLength(1)
     await rm(blocked, { recursive: true })
     await rememberFiles(dir)
-    expect(JSON.parse(await readFile(join(dir, 'sync', 'files.json'), 'utf8'))).toEqual({
+    expect(JSON.parse(await readFile(join(dir, 'sync', 'files.json'), 'utf8'))).toMatchObject({
       version: 1,
       present: ['settings.json'],
       losses,
@@ -356,6 +584,32 @@ describe('the files sync reads', () => {
     await noteLostFiles(dir)
     expect(await lossTimes(dir)).toEqual([])
   })
+
+  it.each(SYNCED_FILES.filter((name) => name.endsWith('.json')))(
+    'counts an older %s once, and no edit by hand',
+    async (name) => {
+      const { dir } = await device()
+      const path = join(dir, name)
+      const put = (value: object) => writeFile(path, JSON.stringify(value))
+      await mkdir(dirname(path), { recursive: true })
+      await put({ savedAt: 5 })
+      await rememberFiles(dir)
+      await put({ savedAt: 5, edited: true })
+      await noteLostFiles(dir)
+      expect(await lossesOf(dir)).toEqual([])
+      for (const older of [{ savedAt: 4 }, {}]) {
+        await put(older)
+        await noteLostFiles(dir)
+        await noteLostFiles(dir)
+        expect((await lossesOf(dir)).map(({ files }) => files)).toEqual([
+          { gone: [], replaced: [name] },
+        ])
+        await rm(join(dir, 'sync'), { recursive: true })
+        await put({ savedAt: 5 })
+        await rememberFiles(dir)
+      }
+    },
+  )
 
   it('counts copies moved aside as corrupt, by either name', async () => {
     const { dir } = await device()

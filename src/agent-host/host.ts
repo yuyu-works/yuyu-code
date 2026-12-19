@@ -111,7 +111,7 @@ import {
   SURFACE_ACCESS_WAIT_MS,
   type ControlOutcome,
 } from '@shared/control'
-import type { HostSyncApplyRequest } from '@shared/config-sync-bridge'
+import { HostSyncWriteError, type HostSyncApplyRequest } from '@shared/config-sync-bridge'
 import type {
   AgentProcess,
   AttentionFront,
@@ -4677,7 +4677,13 @@ export class AgentHost {
       },
       onPluginsChanged: () => this.pluginScripts.whenReady(),
       flush: async () => {
-        const stores = [this.plugins, this.projects, this.routines, this.providerLibrary]
+        const stores = [
+          this.plugins,
+          this.projects,
+          this.routines,
+          this.providerLibrary,
+          this.memory,
+        ]
         return (await Promise.all(stores.map((store) => store.flushWritten()))).every(Boolean)
       },
       log,
@@ -7814,7 +7820,13 @@ export class AgentHost {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       this.diagnostics.log('warn', `Failed to read config sync snapshot: ${message}`)
-      this.options.send({ type: 'host:sync-snapshot', requestId, snapshot: null, error: message })
+      this.options.send({
+        type: 'host:sync-snapshot',
+        requestId,
+        snapshot: null,
+        error: message,
+        ...(error instanceof HostSyncWriteError ? { unwritten: true as const } : {}),
+      })
     }
   }
 
@@ -7926,7 +7938,7 @@ export class AgentHost {
     this.options.send({ type: 'host:report', requestId: message.requestId, result })
   }
 
-  /** 统一受理权限响应：`bot_work` 先经 BotManager 走幂等锁、并发槽位与主对话双向消卡链路，其余交由会话层处理。 */
+  /** 统一受理权限响应：`bot_work` 与 Bot 的定时任务运行先经 BotManager 走幂等锁、并发槽位与主对话双向消卡链路，其余交由会话层处理。 */
   private async respondPermission(
     sessionId: string,
     requestId: string,
@@ -7934,7 +7946,7 @@ export class AgentHost {
       { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues },
     from?: FromDevice,
   ): Promise<void> {
-    if (this.sessions.isBotWork(sessionId)) {
+    if (this.sessions.asksInBotChat(sessionId)) {
       const handled = await this.bots.answerWorkPermissionFromUser(
         sessionId,
         requestId,

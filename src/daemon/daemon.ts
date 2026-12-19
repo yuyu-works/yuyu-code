@@ -1394,6 +1394,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         },
       },
       hostAliases: {
+        flushWritten: () => running.hostsWritten(),
         list: () => {
           const known = running.knownHostsSnapshot()
           if (known === null) return null

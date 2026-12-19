@@ -2747,6 +2747,14 @@ export function startRemoteHost(
           withClient((c) => c.setDisplayName(message.id, message.name))
         }
         break
+      case 'remote-host:write-hosts': {
+        const { requestId } = message
+        if (!Number.isSafeInteger(requestId)) break
+        withClient(async (c) =>
+          send({ type: 'remote-host:hosts-written', requestId, written: await c.hostsWritten() }),
+        )
+        break
+      }
       case 'remote-host:host-addresses':
         if (typeof message.id === 'string' && Array.isArray(message.addresses)) {
           withClient((c) => c.setAddresses(message.id, uniqueAddresses(message.addresses)))

@@ -7,6 +7,7 @@
 // the same way, once one was given.
 
 import { join } from 'node:path'
+import { stamped } from '@shared/file-stamp'
 import { generateKeyPair } from '@shared/remote/noise'
 import { isAccessKey } from '@shared/remote/own-relay'
 import { isOwnRelayId, newRelaySeed } from '@shared/remote/relay'
@@ -303,7 +304,7 @@ export async function saveAccessKeys(
     encrypted,
     plainText,
   }
-  await writeFileAtomic(path, `${JSON.stringify(file, null, 2)}\n`, FILE_MODE)
+  await writeFileAtomic(path, `${JSON.stringify(stamped(path, file), null, 2)}\n`, FILE_MODE)
 }
 
 /** Stores or replaces the access key for a single self-hosted relay ID without disturbing others. */

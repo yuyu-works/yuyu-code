@@ -1288,6 +1288,8 @@ export interface BotWorkPermissionSnapshot {
   requiresUser: boolean
   /** Resolved concrete MCP tool `(server, tool)` when Kettu could identify one unambiguously. */
   mcpTool?: { server: string; tool: string }
+  /** A routine's run asked: its Bot's chat shows the request, but nobody but the user answers it. */
+  userOnly?: true
 }
 
 export interface SessionManagerDeps {
@@ -3838,7 +3840,7 @@ export class SessionManager {
       const liveWaiting =
         live.record.origin === 'bot_work'
           ? this.directWaitingCountOf(live, ts)
-          : this.waitingCountOf(live, ts)
+          : this.waitingCountOf(live, ts) - this.runCardIds(live).size
       if (liveWaiting > 0) this.waitingSessionIds.add(sessionId)
       else this.waitingSessionIds.delete(sessionId)
       return
@@ -4088,7 +4090,8 @@ export class SessionManager {
       !live && record.archivedAt === undefined ? (record.waitingDecisions?.length ?? 0) : 0
     const waitingCards = this.deps.cards?.waiting(record.id) ?? 0
     const permissionCount =
-      (live ? this.waitingCountOf(live, now) : persistedDecisions) + waitingCards
+      (live ? this.waitingCountOf(live, now) - this.runCardIds(live).size : persistedDecisions) +
+      waitingCards
     const directPermissionCount =
       record.origin === 'bot_work'
         ? (live ? this.directWaitingCountOf(live, now) : persistedDecisions) + waitingCards
@@ -5489,6 +5492,7 @@ export class SessionManager {
 
   private workOpen(live: Live, ownTurn: boolean): boolean {
     if (ownTurn && (isWorkingSessionStatus(live.thread.session.status) || live.turn)) return true
+    if (live.first !== null || live.heldFirst !== null) return true
     if (live.pendingInterSession.length > 0 || live.deliveringInterSession) return true
     if (live.agentTurn) return true
     if (this.hasActiveBackgroundWork(live)) return true
@@ -5538,16 +5542,18 @@ export class SessionManager {
     const now = this.now()
     for (const live of this.live.values()) {
       // bot_work 的工具权限由所属 Bot 接管或上报到主对话，此处仅计入无法上报的直审等待项（站点/应用/设备/控制等）。
+      const runCards = this.runCardIds(live)
       const liveCount =
         live.record.origin === 'bot_work'
           ? this.directWaitingCountOf(live, now)
-          : this.waitingCountOf(live, now)
+          : this.waitingCountOf(live, now) - runCards.size
       const ids =
         live.record.origin === 'bot_work'
           ? this.directWaitingIdsOf(live, now)
           : this.waitingIdsOf(live, now)
+      const counted = runCards.size > 0 ? ids.filter((id) => !runCards.has(id)) : ids
       count += liveCount
-      if (ids.length > 0) waiting[live.id] = ids
+      if (counted.length > 0) waiting[live.id] = counted
       stampWaiting(live, ids, now)
     }
     for (const id of this.waitingDecisionRecords) {
@@ -9001,6 +9007,15 @@ export class SessionManager {
     )
   }
 
+  /** The cards a Bot's chat shows for its runs of routines, whose own sessions count and notify. */
+  private runCardIds(live: Live): Set<string> {
+    const ids = new Set<string>()
+    for (const [requestId, { workSessionId }] of live.workRequests) {
+      if (this.records.get(workSessionId)?.origin === 'routine') ids.add(requestId)
+    }
+    return ids
+  }
+
   /** 按线程顺序返回当前真正在等待用户处理的条目列表，与 `waitingCountOf` 口径一致。 */
   private waitingEntriesOf(live: Live, now = this.now()): ThreadEntry[] {
     const ids = new Set([
@@ -11371,6 +11386,14 @@ export class SessionManager {
     return (this.live.get(sessionId)?.record ?? this.records.get(sessionId))?.origin === 'bot_work'
   }
 
+  /** Whether a session's requests show in its Bot's chat: Bot work, or a Bot's run of a routine. */
+  asksInBotChat(sessionId: string): boolean {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    return (
+      record?.origin === 'bot_work' || (record?.origin === 'routine' && record.bot !== undefined)
+    )
+  }
+
   /** Whether a local session (or its active turns, subagents, or background work) is currently running. */
   isWorkSessionActive(sessionId: string): boolean {
     const own = this.live.get(sessionId)
@@ -11872,6 +11895,8 @@ export class SessionManager {
     this.touch(live.id)
     this.persist(live)
     this.updateBadge()
+    // The run's own session has told the user already.
+    if (this.runCardIds(live).has(requestId)) return entryId
     const permission = draft.permission!
     // 复用全站统一的 allowOnceOption 安全护栏，避免对表单/提问/计划/多行高危命令发出无效快捷审批按钮导致点击失败卡住。
     const toolForNotice: ToolEntry | undefined =
@@ -11961,7 +11986,7 @@ export class SessionManager {
   /** Returns snapshots of all currently pending permission requests in a local Bot work session. */
   pendingWorkPermissions(sessionId: string): BotWorkPermissionSnapshot[] {
     const live = this.live.get(sessionId)
-    if (!live || live.record.origin !== 'bot_work' || !live.record.bot) return []
+    if (!live || !live.record.bot || !this.asksInBotChat(sessionId)) return []
     const out: BotWorkPermissionSnapshot[] = []
     for (const [requestId, pending] of live.permissions) {
       const entry = live.thread.byId[pending.toolEntryId]
@@ -20380,8 +20405,9 @@ export class SessionManager {
       return
     }
     if (this.waitsForWorktree(live)) {
-      // 工作树初始化已失败，清理待发首条消息占位并重新评估空闲释放，避免会话永久滞留。
+      // Worktree setup already failed; clear the pending first prompt and re-evaluate idle release.
       this.refreshRelease(live)
+      this.touch(live.id)
       return
     }
     // The first message never goes out with a value the user did not choose. Per-model capability
@@ -20446,6 +20472,7 @@ export class SessionManager {
     })
     this.persist(live)
     this.refreshRelease(live)
+    if (live.record.bot) this.touch(live.id)
   }
 
   /** Whether `record` belongs to a headless background session with no interactive composer. */
@@ -38421,6 +38448,7 @@ export class SessionManager {
       reason,
       requiresUser,
       ...(mcpTool ? { mcpTool } : {}),
+      ...(live.record.origin === 'routine' ? { requiresUser: true, userOnly: true as const } : {}),
     }
   }
 
@@ -39098,22 +39126,13 @@ export class SessionManager {
           true,
           tool ? tool.title : t('attention.permission'),
         )
+        if (live.record.bot) this.askInBotChat(live, requestId, tool)
       } else if (live.record.origin === 'task' && this.deps.task?.current) {
         // A step's request needs the user as its task does, which says so once.
         this.deps.task.current.waiting(live.id, true)
       } else if (live.record.origin === 'bot_work') {
         // Bot work session requests go to the owning Bot first; only escalated items notify the user in main chat.
-        const createdPermission = tool?.permission
-        if (createdPermission) {
-          const snapshot = this.buildBotWorkPermissionSnapshot(
-            live,
-            requestId,
-            tool,
-            createdPermission,
-            botMcpTool,
-          )
-          if (snapshot) this.deps.botWorkPermissionRequested?.(snapshot)
-        }
+        this.askInBotChat(live, requestId, tool, botMcpTool)
       } else {
         const optionId = allowOnceOption(tool, options)
         const allow = options.find((option) => option.id === optionId)
@@ -39144,6 +39163,24 @@ export class SessionManager {
     })
   }
 
+  /** Hands a new request to the Bot the session belongs to. */
+  private askInBotChat(
+    live: Live,
+    requestId: string,
+    tool: ToolEntry | undefined,
+    mcpTool?: { server: string; tool: string } | null,
+  ): void {
+    if (!tool?.permission) return
+    const snapshot = this.buildBotWorkPermissionSnapshot(
+      live,
+      requestId,
+      tool,
+      tool.permission,
+      mcpTool,
+    )
+    if (snapshot) this.deps.botWorkPermissionRequested?.(snapshot)
+  }
+
   /** Clears one request with its result and settles the session's status. */
   private settlePermission(
     live: Live,
@@ -39169,7 +39206,7 @@ export class SessionManager {
     if (live.permissions.size === 0 && live.record.origin === 'task') {
       this.deps.task?.current?.waiting(live.id, false)
     }
-    if (live.record.origin === 'bot_work') {
+    if (this.asksInBotChat(live.id)) {
       this.deps.botWorkPermissionSettled?.(live.id, requestId, result)
     }
     this.updateBadge()
@@ -39631,7 +39668,7 @@ export class SessionManager {
       if (live.permissions.size === 0 && live.record.origin === 'task') {
         this.deps.task?.current?.waiting(live.id, false)
       }
-      if (live.record.origin === 'bot_work') {
+      if (this.asksInBotChat(live.id)) {
         this.deps.botWorkPermissionSettled?.(live.id, requestId, result)
       }
       this.updateBadge()
