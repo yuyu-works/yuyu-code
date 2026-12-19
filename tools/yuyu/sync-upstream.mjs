@@ -107,8 +107,9 @@ function nextRelease(upstream, last) {
   return { tag: latest.tag, raw, ahead: count(`${last}..${raw}`) }
 }
 
+// Neither snapshot names the upstream commit as a parent, so its history never enters ours.
 function snapshot(upstream, tree, raw, previous) {
-  const parents = previous ? ['-p', previous, '-p', raw] : ['-p', raw]
+  const parents = previous ? ['-p', previous] : []
   return git(
     'commit-tree',
     tree,
@@ -121,39 +122,8 @@ function snapshot(upstream, tree, raw, previous) {
 }
 
 function prepare(upstream, last, raw) {
-  const tree = renamedTree(last, upstream.prefix)
-  const next = renamedTree(raw, upstream.prefix)
-  // A prior snapshot is only a cache. Reuse it if it still matches today's rename rules.
-  let base = git(
-    'log',
-    '-1',
-    '--format=%H',
-    `--grep=^Yuyu-upstream: ${upstream.name} ${last}$`,
-    'HEAD',
-  )
-  if (
-    !base ||
-    git('rev-parse', `${base}^{tree}`) !== tree ||
-    git('show', '-s', '--format=%P', base).split(' ').at(-1) !== last
-  ) {
-    console.log(`Rebuilding ${upstream.name} base from ${last}`)
-    base = snapshot(upstream, tree, last)
-    // The first import of a subtree has no shared history. Attach only the base here,
-    // preserving every downstream file. The release itself must use a normal merge.
-    git(
-      'merge',
-      '--allow-unrelated-histories',
-      '--no-ff',
-      '-s',
-      'ours',
-      '-m',
-      `chore(sync): attach ${upstream.label} merge base`,
-      base,
-    )
-  }
-  const tip = snapshot(upstream, next, raw, base)
-  if (git('merge-base', '--all', 'HEAD', tip) !== base)
-    throw new Error(`Unexpected merge base for ${upstream.name} at ${raw}`)
+  const base = snapshot(upstream, renamedTree(last, upstream.prefix), last)
+  const tip = snapshot(upstream, renamedTree(raw, upstream.prefix), raw, base)
   return { base, tip }
 }
 
@@ -252,8 +222,8 @@ function recordKettu(name, raw) {
 }
 
 function merge() {
-  if (gitOk('rev-parse', '--quiet', '--verify', 'MERGE_HEAD')) {
-    console.error('A merge is under way: resolve it and commit, then run merge again.')
+  if (git('ls-files', '--unmerged')) {
+    console.error('A release is under way: resolve it and commit, then run merge again.')
     return 1
   }
   if (git('status', '--porcelain')) {
@@ -290,17 +260,6 @@ function merge() {
       `Release: https://github.com/${upstream.repo}/releases/tag/${name}`,
     ].join('\n\n')
     const { base, tip } = prepare(upstream, last, raw)
-    const args = [
-      '-c',
-      'merge.ours.driver=true',
-      'merge',
-      '--no-ff',
-      '--no-commit',
-      '-m',
-      subject,
-      '-m',
-      body,
-    ]
     console.log(`Merging ${upstream.label} ${name} (${ahead} commits)`)
     const kept = keptFiles(base, tip)
     if (kept.length) {
@@ -319,13 +278,15 @@ function merge() {
         `  Review these workflow changes before pushing. Remove unexpected workflows and check triggers, runners, permissions and secret access:\n    ${workflows.join('\n    ')}`,
       )
     }
+    // A three-way merge of what changed from base to tip, which leaves one commit of our own.
+    const pick = ['-c', 'merge.ours.driver=true', 'cherry-pick', '--no-commit', tip]
     try {
-      execFileSync('git', [...args, tip], { stdio: ['ignore', 'ignore', 'inherit'] })
+      execFileSync('git', pick, { stdio: ['ignore', 'ignore', 'inherit'] })
     } catch {
-      if (!gitOk('rev-parse', '--quiet', '--verify', 'MERGE_HEAD')) {
-        throw new Error(`git merge ${tag} failed`)
-      }
+      if (!git('ls-files', '--unmerged')) throw new Error(`Applying ${tag} failed`)
     }
+    // What git commit --no-edit takes, here or after the conflicts are resolved by hand.
+    writeFileSync(git('rev-parse', '--git-path', 'MERGE_MSG'), `${subject}\n\n${body}\n`)
     const unmerged = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean)
     console.log(`  Conflicts before regenerating catalogs: ${unmerged.length}`)
     rebrandStrings(upstream, tip)
