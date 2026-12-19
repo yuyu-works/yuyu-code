@@ -37,6 +37,7 @@ import {
   ReleaseRangeTimeline,
   type ReleaseVersionEntry,
 } from './release-notes-timeline'
+import { RestartWaitNote } from './restart-wait-note'
 import { RunningWorkList } from './running-work'
 
 // 弹窗打开期间持续轮询运行中的会话与终端状态。
@@ -332,7 +333,13 @@ export function UpdateDialogView({
           {busy && (
             <>
               <p className={cn(hasNotesBlock ? 'mt-4' : 'mt-0.5', 'text-control text-secondary')}>
-                {waiting || waitable ? t('dialog.working') : t('dialog.running')}
+                {waiting || waitable ? (
+                  <RestartWaitNote sessions={sessions} onOpen={() => onOpenChange(false)}>
+                    {t('dialog.working')}
+                  </RestartWaitNote>
+                ) : (
+                  t('dialog.running')
+                )}
               </p>
               <RunningWorkList sessions={sessions} terminals={terminals} now={now} />
             </>

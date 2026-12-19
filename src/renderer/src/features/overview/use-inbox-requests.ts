@@ -333,15 +333,20 @@ function waitingEntriesOfReplica(state: ThreadState): readonly ThreadEntry[] {
 
 /**
  * Fetches and reconciles every waiting request across all connected hosts, combining RPC snapshots
- * with live thread replicas and workflow suggestion updates.
+ * with live thread replicas and workflow suggestion updates. Pass a subset of waiting sessions
+ * to read only their cards without pruning the rest of the inbox.
  */
 export function useInboxRequests(
   rows: readonly OverviewRow[],
   language: string,
+  sessions?: readonly SessionSummary[],
 ): InboxRequestItem[] {
+  const scoped = sessions !== undefined
   const [mountId] = useState(() => ++mountSeq)
 
-  const waitingSessions = useSessionsStore(useShallow((s) => waitingSessionSummaries(s.byId)))
+  const waitingSessions = useSessionsStore(
+    useShallow((s) => sessions ?? waitingSessionSummaries(s.byId)),
+  )
   const hostsStatus = useHostsStore((s) => s.status)
   const buckets = useInboxRequestsStore((s) => s.bySession)
   const versions = useInboxRequestsStore((s) => s.versions)
@@ -410,8 +415,11 @@ export function useInboxRequests(
   const planKey = fetchPlan.map((p) => `${p.sessionId}=${p.signature}`).join('\n')
 
   useEffect(() => {
-    const keep = new Set(fetchPlan.map((p) => p.sessionId))
-    useInboxRequestsStore.getState().removeSessions(keep)
+    // A scoped reader must not evict other sessions from the shared inbox.
+    if (!scoped) {
+      const keep = new Set(fetchPlan.map((p) => p.sessionId))
+      useInboxRequestsStore.getState().removeSessions(keep)
+    }
     const current = useInboxRequestsStore.getState().bySession
     for (const { sessionId, signature, away } of fetchPlan) {
       if (away) continue
@@ -479,8 +487,8 @@ export function useInboxRequests(
         }
       }
 
-      // Keep a brief placeholder row while a waiting session's first RPC read is still in flight.
-      if (addedForSession === 0 && !bucket?.loaded) {
+      // A scoped reader can still link to the waiting session if the card lookup fails.
+      if (addedForSession === 0 && (!bucket?.loaded || (scoped && bucket.error))) {
         const hostId = hostOfPath(summary.projectPath)
         items.push({
           source: 'loading',
@@ -536,6 +544,7 @@ export function useInboxRequests(
     waitingReplicaStates,
     suggestionsById,
     referencedSessions,
+    scoped,
     rows,
     language,
   ])
