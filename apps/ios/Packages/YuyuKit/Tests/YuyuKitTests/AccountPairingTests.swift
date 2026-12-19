@@ -519,9 +519,10 @@ private final class DiscoveringHost: Sendable {
 
   @MainActor
   @Test(arguments: [
-    "busy", "cooling_down", "rejected", "update_client", "update_host", "other_account", "invalid", nil,
+    "busy", "cooling_down", "rejected", "update_client", "update_host", "other_account", "invalid",
+    "stopping", "remote_off", "unavailable", "future_reason", nil,
   ])
-  func onlyAnUnexplainedDropAfterConfirmationNeedsReview(reason: String?) async throws {
+  func onlyRejectionRulesOutAdditionAfterConfirmation(reason: String?) async throws {
     let host = DiscoveringHost()
     let account = HandoffService().account()
     let links = PairingLinks(isLocked: { false }, account: { account.pairingAccount })
@@ -538,9 +539,9 @@ private final class DiscoveringHost: Sendable {
       return
     }
     #expect(failure == (reason.map(AccountPairing.failure) ?? .void))
-    #expect(review.failed(failure) == (reason == nil ? nil : failure))
+    #expect(review.failed(failure) == (reason == "rejected" ? .rejected : nil))
     review.cancel()
-    #expect(links.needsDeviceReview == (reason == nil))
+    #expect(links.needsDeviceReview == (reason != "rejected"))
   }
 
   @MainActor @Test func interruptionAfterSendingConfirmationPersistsOnlyTheReminder() async throws {

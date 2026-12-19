@@ -774,7 +774,9 @@ public actor AccountPairing {
       guard case .json(let value)? = message else { continue }
       if value["type"]?.stringValue == "closing" {
         lastClosing = value["reason"]?.stringValue
-        if let lastClosing, !lastClosing.isEmpty { await review?.resolve(host.publicKey) }
+        // Shutdown can race with adding the device. Even "unavailable" can come from
+        // opening the agent port after the device was added but before welcome.
+        if lastClosing == "rejected" { await review?.resolve(host.publicKey) }
         continue
       }
       guard let welcome = Welcome(json: value) else { continue }
