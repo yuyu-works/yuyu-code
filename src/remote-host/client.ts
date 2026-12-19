@@ -2350,7 +2350,7 @@ class HostLink {
     }
     if (reason === 'removed') {
       hosts.update(this.id, { removed: true })
-      this.client.options.twoWay?.hostRemoved(this.id, 'peer')
+      void this.client.options.twoWay?.hostRemoved(this.id, 'peer')
       return this.set({ state: 'stopped', reason: 'removed' })
     }
     if (reason === 'update_client') return this.set({ state: 'stopped', reason })
@@ -5824,9 +5824,14 @@ export class HostClient {
       if (this.stopped || signal.aborted) return 'offline'
       rollback = await link(session)
       if (!rollback || signal.aborted || this.stopped) return 'failed'
+      // Keep the locally known device name as the alias. The regular welcome
+      // handler still tracks the peer's current hostname separately.
+      const localName = normalizeHostDisplayName(host.name)
       const kept = await hosts.add(
         {
           ...host,
+          name: welcome.host.name,
+          ...(localName && localName !== welcome.host.name ? { displayName: localName } : {}),
           deviceName: welcome.device.name,
           account: welcome.account ?? null,
         },
@@ -5836,12 +5841,15 @@ export class HostClient {
       if (
         signal.aborted ||
         this.stopped ||
-        hosts.get(kept.id) !== kept ||
         !(await session.commitReturn(exchangeId)) ||
+        signal.aborted ||
         !session.open ||
+        !(await hosts.commitReturn(kept)) ||
+        this.stopped ||
         signal.aborted ||
         hosts.get(kept.id) !== kept
       ) {
+        hosts.discardReturn(kept)
         if (hosts.get(kept.id) === kept) await hosts.remove(kept.id)
         return 'offline'
       }
@@ -6089,12 +6097,15 @@ export class HostClient {
 
   /** Forgets a host here. Only a linked two-way grant is also revoked. */
   async remove(id: string, linked = true): Promise<boolean> {
-    if (linked) this.options.twoWay?.hostRemoved(id, 'local')
+    const { hosts, twoWay } = this.options
+    const revoker = linked && hosts.get(id) ? twoWay : undefined
+    revoker?.cancelHost(id)
     this.dataLanes.closeHost(id)
     this.links.get(id)?.close()
     this.links.delete(id)
     this.healedRelays.delete(id)
-    const removed = await this.options.hosts.remove(id)
+    const removed = await hosts.remove(id, !!revoker)
+    if (await revoker?.hostRemoved(id, 'local')) await hosts.finishRevocations([id])
     if (removed) this.options.changed()
     return removed
   }

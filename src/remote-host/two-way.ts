@@ -21,6 +21,7 @@ import {
 } from '@shared/remote/two-way'
 import type { HostClient } from './client'
 import { publicKeyBytes } from './devices'
+import type { HostStore } from './hosts'
 import type { RemoteServer } from './server'
 
 export type ReturnApproval = (
@@ -35,6 +36,7 @@ export interface TwoWayPeer {
   addedAt: number
   current(): boolean
   send(value: unknown): void
+  committed?(): void
 }
 
 interface Options {
@@ -319,7 +321,7 @@ export class TwoWayPairing {
       const added = await server.options.devices
         .stageReturn({
           publicKey: grant.deviceKey,
-          name: grant.name,
+          name: x.peer.name,
           kind: 'desktop',
           model: '',
           platform: grant.platform,
@@ -359,6 +361,7 @@ export class TwoWayPairing {
     server.options.changed()
     server.options.joined?.(device, 'reverse')
     peer.send({ type: 'two-way', step: 'saved', id: x.id })
+    peer.committed?.()
     this.finish(x, 'added')
   }
 
@@ -376,7 +379,8 @@ export class TwoWayPairing {
       device.twoWayHostId
     )
       return this.finish(x, 'failed')
-    const kept = await client.keepTwoWayHost(host, x.id, x.abort.signal, async (session) => {
+    const local = { ...host, name: x.peer.name }
+    const kept = await client.keepTwoWayHost(local, x.id, x.abort.signal, async (session) => {
       if (!this.active(x)) return null
       this.transfer(x, session)
       if (!(await server.options.devices.linkHost(device, id))) return null
@@ -403,30 +407,50 @@ export class TwoWayPairing {
     this.finish(x, 'added')
   }
 
-  /** Finish peer revocations and undo links interrupted before the host write. */
-  async reconcile(): Promise<void> {
-    const server = this.options.server()
-    const client = this.options.client()
-    if (!server || !client) return
+  /** Resolve an interrupted forget before accepting any inbound connection. */
+  async reconcile(
+    server = this.options.server(),
+    hosts = this.options.client()?.options.hosts,
+  ): Promise<void> {
+    if (!server || !hosts) return
+    const revoked = new Set(hosts.pendingRevocations())
     for (const device of server.options.devices.list()) {
       const id = device.twoWayHostId
       if (!id) continue
-      const host = client.statusOf(id)
-      if (host?.removed) await server.removeDevice(device.id)
-      else if (!host) await server.options.devices.unlinkHost(device, id)
+      const host = hosts.get(id)
+      if (revoked.has(id) || host?.removed) {
+        // A later pairing can already have replaced the old host. Only revoke the old device.
+        if (!(await server.removeDevice(device.id, 'owner', false))) {
+          throw new Error('Could not persist a pending device revocation')
+        }
+        if (host?.removed && hosts.get(id) === host) await this.dropRemovedHost(hosts, id)
+      } else if (!host) {
+        // Never committed, or automatically expired. Preserve the original grant.
+        await server.options.devices.unlinkHost(device, id)
+      }
     }
+    await hosts.finishRevocations(revoked)
   }
 
-  // The association is local and durable. A removed session reports its
-  // authenticated host id, never a device id supplied by its peer.
-  deviceRemoved(device: PairedDevice): void {
+  private async dropRemovedHost(hosts: HostStore, id: string): Promise<void> {
+    const client = this.options.client()
+    if (client) await client.remove(id, false)
+    else await hosts.remove(id)
+  }
+
+  cancelDevice(device: PairedDevice): void {
     const x = this.pending
     if (x?.peer.target.kind === 'device' && x.peer.target.id === device.id)
       this.finish(x, 'offline')
-    if (device.twoWayHostId) void this.options.client()?.remove(device.twoWayHostId, false)
+  }
+
+  cancelHost(id: string): void {
+    const x = this.pending
+    if (x?.peer.target.kind === 'host' && x.peer.target.id === id) this.finish(x, 'offline')
   }
 
   hostExpired(id: string): void {
+    this.cancelHost(id)
     const server = this.options.server()
     // If disabled, reconcile the missing host the next time serving starts.
     if (!server) return
@@ -435,13 +459,20 @@ export class TwoWayPairing {
       void server.options.devices.unlinkHost(device, id).then(() => server.options.changed())
   }
 
-  hostRemoved(id: string, by: 'local' | 'peer'): void {
-    const x = this.pending
-    if (x?.peer.target.kind === 'host' && x.peer.target.id === id) this.finish(x, 'offline')
+  /** Only acknowledge a forget after the linked device is durably gone. */
+  async hostRemoved(id: string, by: 'local' | 'peer'): Promise<boolean> {
+    this.cancelHost(id)
     const server = this.options.server()
-    if (!server) return this.options.revokedWhileDisabled?.(id)
+    if (!server) {
+      this.options.revokedWhileDisabled?.(id)
+      return false
+    }
     const device = server.options.devices.list().find((d) => d.twoWayHostId === id)
-    // When the peer revoked us, also drop our host entry. A local forget already does that.
-    if (device) void server.removeDevice(device.id, 'owner', by === 'peer')
+    if (!device) return true
+    return server.removeDevice(device.id, 'owner', by === 'peer')
+  }
+
+  async forgetLinkedHost(id: string): Promise<void> {
+    await this.options.client()?.remove(id, false)
   }
 }

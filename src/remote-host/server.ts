@@ -565,7 +565,7 @@ export class RemoteServer {
     const device = this.options.devices.get(id)
     const provisional = this.options.devices.isProvisional(id)
     if (device && linked && !provisional && by === 'owner')
-      this.options.twoWay?.deviceRemoved(device)
+      this.options.twoWay?.cancelDevice(device)
     // The store forgets the device before its write, so a handshake meanwhile finds it removed.
     const expired = by !== 'owner' && !!device?.twoWayHostId
     const removing = this.options.devices.remove(id, expired)
@@ -588,6 +588,8 @@ export class RemoteServer {
     const removed = await removing
     await Promise.all(closing)
     if (removed && !this.options.devices.get(id)) {
+      if (by === 'owner' && linked && !provisional && device?.twoWayHostId)
+        await this.options.twoWay?.forgetLinkedHost(device.twoWayHostId)
       this.focusedByDevice.delete(id)
       this.options.notifications?.()?.forget(id)
       if (!provisional) this.options.activity.record(id, { kind: 'removed', by })
@@ -681,6 +683,9 @@ export class RemoteServer {
 
   /** Removes every device, forgets the removed ones and voids the code, for a new identity. */
   async reset(): Promise<void> {
+    // Staged return devices are intentionally absent from list(). Cancel them
+    // before the first await so a late done cannot grant access to the next identity.
+    this.options.twoWay?.cancel()
     this.options.pairing.stop()
     this.options.discovery?.stop()
     for (const device of this.options.devices.list()) await this.removeDevice(device.id, 'reset')
@@ -1683,6 +1688,7 @@ class DeviceSession {
       log: server.options.log,
     })
     port.onMessage((data) => {
+      if (this.server.options.devices.isProvisional(this.device.id)) return
       // Only the pairing coordinator can request or acknowledge mutual access.
       if ((data as { type?: unknown } | null)?.type === 'two-way') return
       if (this.answered(data)) return
@@ -1691,7 +1697,7 @@ class DeviceSession {
       this.toDevice(data)
     })
     port.onClose(() => void this.close('unavailable'))
-    this.welcomed()
+    if (!this.server.options.devices.isProvisional(this.device.id)) this.welcomed()
   }
 
   /**
@@ -1993,6 +1999,7 @@ class DeviceSession {
       addedAt: device.addedAt,
       current: () => this.connected && this.connection === connection && devices.isCurrent(device),
       send: (value) => this.send(value),
+      committed: () => this.welcomed(),
     }
   }
 
@@ -3027,7 +3034,8 @@ class DeviceSession {
   }
 
   private send(value: unknown): void {
-    if (!this.live) return
+    // The welcome is sent directly. Keep the rest of the owner stream private until commit.
+    if (!this.live || this.server.options.devices.isProvisional(this.device.id)) return
     const trace = this.traceFor(value)
     this.outbox.push({ kind: 'json', value }, trace).catch((error: unknown) => {
       if (!this.live) return

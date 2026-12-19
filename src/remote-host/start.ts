@@ -1264,6 +1264,12 @@ export function startRemoteHost(
             log,
           })
         : null
+    // Revocations must take effect even if the outbound client could not start.
+    // Do this before enabling listeners or relays, while no peer can reconnect.
+    if (init?.twoWay) {
+      const hosts = client?.options.hosts ?? (await HostStore.load(userDataPath, log))
+      await twoWay.reconcile(server, hosts)
+    }
     notifications?.setWaiting(waiting)
     if (liveActivity) notifications?.setActivity(liveActivity)
     if (present !== null) notifications?.setPresent(present)
@@ -1483,7 +1489,6 @@ export function startRemoteHost(
       report,
     }
     live = started
-    if (init?.twoWay && client) await twoWay.reconcile()
     applyDiscovery(started)
     return started
   }
@@ -2813,7 +2818,7 @@ export function startRemoteHost(
             // A fresh pairing may have replaced a revocation while main owned the devices.
             if (message.ifRemoved) {
               if (c.statusOf(message.id)?.removed) return c.remove(message.id, false)
-              return
+              return c.options.hosts.finishRevocations([message.id])
             }
             return c.remove(message.id)
           })
