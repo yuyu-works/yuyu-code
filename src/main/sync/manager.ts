@@ -273,8 +273,6 @@ interface PersistedItemState extends BesideItem {
   moved?: boolean
   /** True while an unresolved conflict holds this item from automatic reconcile, upload, or tombstone. */
   conflictHold?: boolean
-  /** yuyu: Whether `keyOrigins` is taken from the addresses beside a key that does not say them. */
-  areOriginsGuessed?: boolean
   /**
    * AES-256-GCM ciphertext (base64) holding a pending `secrets` item value at rest so `state.json`
    * never persists plaintext secret payloads.
@@ -509,7 +507,6 @@ function isAheadOf(state: PersistedSyncState, cursor: number): boolean {
 /** For a version of an item that says nothing beside it, unlike the one it takes the place of. */
 const NOTHING_BESIDE = {
   keyOrigins: undefined,
-  areOriginsGuessed: undefined,
   editedModels: undefined,
   presetOrigins: undefined,
 } satisfies Partial<PersistedItemState>
@@ -3250,10 +3247,7 @@ export class ConfigSyncManager {
         !this.isKeyHeld(local, 'secrets', key.itemId)
       // Without a key in use here there is none to choose: the other one waits for its addresses.
       if (secret.side === 'cloud' && !isInUse) {
-        const { record, keyOrigins, areOriginsGuessed } = secret.entry
-        if (record.deleted) continue
-        // A guess follows the addresses there for as long as they are not settled.
-        if (keyOrigins && !(areOriginsGuessed && address.side === 'conflict')) continue
+        if (secret.entry.record.deleted || secret.entry.keyOrigins) continue
       }
       // Without a key on one side, none can go to the wrong host. A provider that may come back
       // needs its key all the same.
@@ -3272,7 +3266,6 @@ export class ConfigSyncManager {
       if (secret.side === 'cloud' && !isInUse) {
         // From a version before 0.2.2, which does not say so: it is for the addresses beside it.
         secret.entry.keyOrigins = keyOriginsOf((theirs as { endpoints?: unknown })?.endpoints)
-        secret.entry.areOriginsGuessed = true
         continue
       }
 
@@ -3902,7 +3895,11 @@ export class ConfigSyncManager {
       existing.pendingUpload = true
       return
     }
-    if (keyOrigins && existing.keyOrigins === undefined) existing.keyOrigins = keyOrigins
+    if (keyOrigins && existing.keyOrigins === undefined) {
+      // Others do not know either where a key goes that a version before 0.2.2 uploaded.
+      existing.keyOrigins = keyOrigins
+      if (keyOrigins.length > 0) existing.pendingUpload = true
+    }
     const added = keyOrigins?.filter((origin) => !existing.keyOrigins?.includes(origin)) ?? []
     if (added.length > 0) {
       // The addresses changed here and the key did not: its user gave it for the new ones too.
