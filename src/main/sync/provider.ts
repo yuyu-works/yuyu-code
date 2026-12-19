@@ -35,8 +35,10 @@ import {
   isLeftOutValue,
   isPortableAgent,
   isSensitiveFieldName,
+  isSensitiveProviderHeader,
   lacksSpecKey,
   looksLikeSecretValue,
+  sanitizeProviderUrl,
   sanitizeStdioArgs,
   sanitizeUrlSecrets,
 } from '@shared/left-out-values'
@@ -1685,13 +1687,14 @@ export function sanitizeModelProviderStructure(provider: ModelProvider): Portabl
   for (const protocol of PROVIDER_PROTOCOLS) {
     const raw = provider.endpoints[protocol]
     if (typeof raw === 'string' && raw.trim()) {
-      endpoints[protocol] = sanitizeUrlSecrets(raw).url
+      const clean = sanitizeProviderUrl(raw)
+      if (clean) endpoints[protocol] = clean.url
     }
   }
 
   const headers: Record<string, string> = {}
   for (const [name, value] of Object.entries(provider.headers ?? {})) {
-    if (isSensitiveFieldName(name) || looksLikeSecretValue(value)) continue
+    if (isSensitiveProviderHeader(name, value)) continue
     headers[name] = value
   }
 

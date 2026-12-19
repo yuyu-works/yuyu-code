@@ -45,8 +45,8 @@ import {
   type TerminalConfigContext,
 } from './adapters'
 import { managedProviderKey } from './backup'
+import { clientDiscovery, clientProvider } from './client-view'
 import { geminiProviderHome } from './gemini-home'
-import { clientHeaders } from './headers'
 import type { ProviderLibraryPort } from './port'
 import { providerFailureNotice } from './turn-failure'
 
@@ -1036,17 +1036,18 @@ export class AgentProviderManager {
       const harnessId = this.deps.agents.harnessOf(agentId)
       if (!harnessId || !supportsModelProviders(harnessId)) continue
       const boundIds = new Set(this.getConfig(agentId).bindings.map((b) => b.providerId))
-      const found = await discoverConfigProviders({
+      // Deduplicate before masking: two entries can differ only by their query key.
+      const found = await scanDiscoveredProvidersWithSecrets({
         ...this.terminalContext(agentId),
         presets,
         existingProviders,
       }).catch(() => [])
-      for (const item of found) {
+      for (const { discovered: item } of found) {
         if (item.matchedProviderId && boundIds.has(item.matchedProviderId)) continue
         const dedupKey = `${item.sourceFile}\0${item.protocol}\0${item.baseUrl}`
         if (seen.has(dedupKey)) continue
         seen.add(dedupKey)
-        results.push(item)
+        results.push(clientDiscovery(item))
       }
     }
     return results
@@ -1136,7 +1137,7 @@ export class AgentProviderManager {
     }
 
     // A matched provider comes from the host port with its credentials intact.
-    return { provider: { ...provider, headers: clientHeaders(provider.headers) }, config }
+    return { provider: clientProvider(provider), config }
   }
 
   /**

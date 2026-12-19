@@ -67,7 +67,8 @@ afterEach(async () => {
 })
 
 describe('provider discovery and import', () => {
-  const baseUrl = 'https://relay.example.test'
+  const baseUrl = 'https://fixture:fake-password@relay.example.test/v1?key=fake-key&region=west'
+  const visibleUrl = 'https://relay.example.test/v1?region=west'
   const headers = { Authorization: 'Bearer fake-discovery-token', 'X-Team': 'private-team' }
   it.each([
     {
@@ -94,7 +95,7 @@ http_headers = { Authorization = "${headers.Authorization}", X-Team = "${headers
       config: JSON.stringify({ providers: { relay: { baseUrl, headers } } }),
     },
   ] as const)(
-    'keeps $harnessId header values out of discovery results',
+    'keeps $harnessId credentials out of discovery and import replies',
     async ({ harnessId, config }) => {
       const home = await makeTempDir()
       const platform = 'darwin'
@@ -130,10 +131,18 @@ http_headers = { Authorization = "${headers.Authorization}", X-Team = "${headers
       })
 
       const results = await manager.discoverForAgent(harnessId)
-      expect(results).toMatchObject([{ harnessId, baseUrl }])
+      expect.soft(results).toMatchObject([{ harnessId, baseUrl: visibleUrl }])
       expect(await manager.discoverAll()).toEqual(results)
-      for (const value of Object.values(headers)) {
+      for (const value of [...Object.values(headers), 'fixture:', 'fake-password', 'fake-key']) {
         expect.soft(JSON.stringify(results)).not.toContain(value)
+      }
+      if (harnessId === 'codex') {
+        const second = baseUrl.replace('fake-key', 'another-key')
+        await writeFile(file, config + '\n[model_providers.second]\nbase_url = "' + second + '"')
+        expect((await manager.discoverAll()).map((entry) => entry.baseUrl)).toEqual([
+          visibleUrl,
+          visibleUrl,
+        ])
       }
 
       const latest = { ...headers, Authorization: 'Bearer fake-import-token' }
@@ -145,10 +154,14 @@ http_headers = { Authorization = "${headers.Authorization}", X-Team = "${headers
         bindAgent: false,
       }
       const { provider } = await manager.importDiscoveredProvider(input)
-      expect((await port.getProvider(provider.id))?.headers).toEqual(latest)
+      const stored = await port.getProvider(provider.id)
+      expect(stored?.headers).toEqual(latest)
+      expect(stored?.endpoints[results[0].protocol]).toBe(baseUrl)
+      expect.soft(provider.endpoints[results[0].protocol]).toBe(visibleUrl)
       expect.soft(JSON.stringify(provider)).not.toContain(latest.Authorization)
       const matched = await manager.importDiscoveredProvider(input)
       expect(matched.provider.id).toBe(provider.id)
+      expect(matched.provider.endpoints[results[0].protocol]).toBe(visibleUrl)
       expect(JSON.stringify(matched)).not.toContain(latest.Authorization)
     },
   )

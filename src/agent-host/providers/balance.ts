@@ -688,7 +688,7 @@ async function readProviderBalanceWithTimeout(
   }
 
   const headers = buildBalanceHeaders(provider.headers, authKind, apiKey)
-  const redact = providerErrorRedactor(apiKey, provider.headers)
+  const redact = providerErrorRedactor(apiKey, provider)
   const endpoints = provider.endpoints ?? {}
 
   if (spec.reader === 'new-api') {
