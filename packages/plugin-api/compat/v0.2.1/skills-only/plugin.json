@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "skills-only",
+  "version": "1.0.0",
+  "description": "A skill and a command, with no script.",
+  "author": { "name": "Example" },
+  "keywords": ["release"],
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "kettu": ">=0.1.80",
+      "category": "productivity",
+      "tags": ["release"]
+    }
+  }
+}

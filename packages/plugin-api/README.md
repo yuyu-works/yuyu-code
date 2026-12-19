@@ -272,9 +272,16 @@ output bounding remain enforced by the host.
 
 ## Versions
 
-A plugin names the API version it was written for in `api`. Kettu adds calls inside one version and
-never changes or removes one; a change that would is a new version, and an older one keeps working
-for as long as Kettu lists it.
+A plugin names the API version it was written for in `api`. Kettu adds to a version and never
+changes or removes what is stable in it; a change that would is a new version, and the older one
+keeps working for at least 12 months. [`contract.json`](./contract.json) lists everything a plugin
+may use, since which release, and whether it is stable or on trial.
+[`docs/plugins.md`](../../docs/plugins.md#12-versions-and-compatibility) says what that promises.
+
+- `stable/v1.d.ts` holds the stable types as plugins were written against them. `pnpm typecheck`
+  fails when `index.d.ts` no longer fits them.
+- `compat/` holds plugins written for past releases, each with what it must still do. The tests
+  install and run them. Never change one: a new release adds its own folder.
 
 ## Sample
 

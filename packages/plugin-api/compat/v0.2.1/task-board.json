@@ -1,0 +1,83 @@
+{
+  "reads": {
+    "title": "Task board",
+    "titles": { "en": "Task board", "zh-CN": "任务板" },
+    "permissions": ["tools"],
+    "settings": [
+      { "key": "showDone", "type": "boolean", "default": true },
+      { "key": "owner", "type": "string", "default": "me" },
+      { "key": "order", "type": "select", "default": "newest" },
+      { "key": "signingKey", "type": "secret" },
+      { "key": "docs", "type": "url" }
+    ],
+    "views": [
+      { "id": "tasks", "kind": "list", "pane": true },
+      { "id": "task", "kind": "detail" },
+      { "id": "edit", "kind": "form" },
+      { "id": "tidy", "kind": "actions", "page": true }
+    ],
+    "warnings": []
+  },
+  "steps": [
+    { "view": "tasks", "gives": { "kind": "list", "rows": [], "empty": { "title": "No tasks" } } },
+    { "tool": "add_task", "args": { "title": "Ship", "urgent": true }, "gives": "Added Ship" },
+    {
+      "view": "tasks",
+      "gives": {
+        "rows": [
+          {
+            "title": "Ship!",
+            "icon": "check",
+            "badges": [{ "text": "Open", "tone": "info" }],
+            "actions": [{ "id": "open" }, { "id": "remove", "destructive": true }]
+          }
+        ],
+        "actions": [{ "id": "new", "primary": true, "open": { "view": "edit" } }]
+      }
+    },
+    {
+      "view": "task",
+      "params": { "id": "a1" },
+      "gives": { "kind": "detail", "title": "Task a1", "fields": [{ "value": "a1", "mono": true }] }
+    },
+    {
+      "view": "edit",
+      "gives": {
+        "kind": "form",
+        "fields": [{ "type": "text" }, { "type": "switch" }, { "type": "choice" }],
+        "submit": { "id": "save" }
+      }
+    },
+    {
+      "act": { "view": "edit", "action": "save", "values": { "title": "Plan" } },
+      "gives": { "notice": "Saved", "open": { "view": "tasks" } }
+    },
+    { "act": { "view": "tasks", "action": "remove", "row": "none" }, "gives": {} },
+    { "view": "tidy", "gives": { "kind": "actions", "actions": [{ "id": "clear" }] } },
+    { "act": { "view": "tidy", "action": "clear" }, "error": "Nothing to clear" },
+    { "run": "open-tasks", "gives": { "open": { "view": "tasks" } } },
+    { "tell": "app.locale", "payload": { "locale": "zh-CN" } },
+    { "tell": "app.colorMode", "payload": { "colorMode": "dark" } },
+    {
+      "tell": "settings.changed",
+      "payload": { "key": "order", "secret": false, "value": "name" }
+    },
+    {
+      "tool": "about",
+      "args": { "from": "test" },
+      "gives": {
+        "api": 1,
+        "locale": "en",
+        "color": "light",
+        "order": "newest",
+        "input": { "from": "test" },
+        "seen": ["zh-CN", "dark", "order=name"]
+      }
+    },
+    {
+      "tool": "sign",
+      "args": { "text": "hello" },
+      "gives": { "hmac": 64, "sha256": 44, "same": true }
+    }
+  ]
+}

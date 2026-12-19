@@ -1,0 +1,63 @@
+{
+  "reads": {
+    "category": "bots",
+    "channels": [{ "id": "ops" }],
+    "botChannels": [
+      {
+        "id": "chat",
+        "shortLabel": "EX",
+        "capabilities": { "direct": true, "replyModes": ["review_first", "auto", "kettu_only"] },
+        "connection": { "ownerIdentity": "platform", "fields": [{ "key": "token" }] }
+      }
+    ],
+    "warnings": []
+  },
+  "steps": [
+    {
+      "ask": "botChannel.test",
+      "trigger": "botChannel:chat",
+      "payload": { "channel": "chat", "connection": { "id": "c1" }, "draft": true },
+      "gives": [{ "ok": true, "identity": { "id": "bot-1", "label": "@draft" } }]
+    },
+    {
+      "tell": "botChannel.start",
+      "trigger": "botChannel:chat",
+      "payload": { "channel": "chat", "connection": { "id": "c1", "botId": "b1" } }
+    },
+    { "tell": "network.ws.open", "payload": { "id": "socket" } },
+    {
+      "tell": "network.ws.message",
+      "payload": {
+        "id": "socket",
+        "data": "{\"id\":\"m1\",\"room\":\"r1\",\"from\":\"u1\",\"name\":\"Ann\",\"text\":\"hi\",\"file\":\"f1\"}",
+        "encoding": "text"
+      }
+    },
+    {
+      "tell": "botChannel.reply",
+      "trigger": "botChannel:chat",
+      "payload": {
+        "channel": "chat",
+        "connection": "c1",
+        "chatId": "r1",
+        "payload": { "body": "Hello" }
+      }
+    },
+    {
+      "tell": "channel.notice",
+      "trigger": "channel:ops",
+      "payload": {
+        "channel": "ops",
+        "kind": "permission",
+        "title": "Run ls",
+        "request": { "id": "q1" }
+      }
+    },
+    { "tell": "network.ws.error", "payload": { "id": "socket", "message": "lost" } },
+    { "tell": "botChannel.stop", "trigger": "botChannel:chat", "payload": { "channel": "chat" } },
+    {
+      "tell": "network.ws.close",
+      "payload": { "id": "socket", "code": 1000, "reason": "stopped" }
+    }
+  ]
+}
