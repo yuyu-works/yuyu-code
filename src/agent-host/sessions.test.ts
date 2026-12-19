@@ -765,6 +765,111 @@ describe('cross-folder Codex session import into a target project', () => {
     expect((await index())?.sessions[0]?.archivedAt).toBeUndefined()
   })
 
+  it.each([true, false])(
+    'replays a Windows Codex import with an empty item listing (history available: %s)',
+    async (historyAvailable) => {
+      const server = new FakeAppServer()
+      const threadId = 'external-windows-thread'
+      const projectPath = String.raw`C:\Users\Example\My Project`
+      const original = {
+        ...threadResponse(threadId).thread,
+        cwd: projectPath,
+        name: 'Imported Windows conversation',
+        preview: 'Original question',
+      }
+      server.on('thread/list', () => ({ data: [original], nextCursor: null }))
+      server.on('thread/resume', () => ({ ...threadResponse(threadId), thread: original }))
+      server.on('thread/read', (params) => {
+        if (!params.includeTurns) return { thread: original }
+        if (!historyAvailable) throw new FakeRpcError(-32600, 'no rollout found')
+        return {
+          thread: {
+            ...original,
+            turns: [
+              {
+                ...codexTurn('original-turn', 'completed'),
+                items: [
+                  {
+                    type: 'userMessage',
+                    id: 'original-user',
+                    content: [{ type: 'text', text: 'Original question', text_elements: [] }],
+                  },
+                  {
+                    type: 'agentMessage',
+                    id: 'original-agent',
+                    text: 'Original answer',
+                    phase: 'final_answer',
+                  },
+                ],
+              },
+            ],
+          },
+        }
+      })
+      const connection = new CodexConnection(server.transport, {
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+      })
+      try {
+        const init = await connection.initialize('1.0.0')
+        const runtime = { agentId: 'codex' as const, init, connection }
+        const { sessions } = manager(
+          {},
+          {
+            platform: 'win32',
+            agents: {
+              name: () => 'Codex',
+              signedIn: () => {},
+              environmentConfig: () => null,
+              status: () => ({ capabilities: init.capabilities, limits: [] }),
+              runtime: () => runtime,
+              ensureReady: async () => runtime,
+            },
+          },
+        )
+        await sessions.load()
+        const params = { agentId: 'codex' as const, projectPath, acpSessionId: threadId }
+        const imported = await sessions.importSession(params)
+        expect((await sessions.importSession(params)).id).toBe(imported.id)
+
+        const opened = await sessions.open(imported.id)
+        expect(opened.session.acpSessionId).toBe(threadId)
+        expect(server.sent('thread/resume')[0]).toMatchObject({ threadId, cwd: projectPath })
+
+        if (historyAvailable) {
+          const history = [
+            { kind: 'user', content: [{ type: 'text', text: 'Original question' }] },
+            { kind: 'agent', markdown: 'Original answer' },
+          ]
+          expect(opened.entries).toMatchObject(history)
+          expect(opened.session.status).toBe('ready')
+          await sessions.close(imported.id)
+          const reopened = await sessions.open(imported.id)
+          expect(reopened.entries).toMatchObject(history)
+          await sessions.prompt(imported.id, [{ type: 'text', text: 'Follow up' }])
+          await vi.waitFor(() => expect(server.sent('turn/start')).toMatchObject([{ threadId }]))
+          server.notify('turn/completed', { threadId, turn: codexTurn('turn-1', 'completed') })
+          await vi.waitFor(() => expect(sessions.summary(imported.id).status).toBe('ready'))
+        } else {
+          expect(opened.session.status).toBe('failed')
+          expect(opened.session.error).toMatchObject({
+            message: expect.stringContaining('no rollout found'),
+          })
+          await expect(
+            sessions.prompt(imported.id, [{ type: 'text', text: 'Follow up' }]),
+          ).rejects.toMatchObject({ code: 'busy' })
+          expect(server.sent('turn/start')).toEqual([])
+        }
+        expect(server.sent('thread/start')).toEqual([])
+        expect(server.sent('thread/fork')).toEqual([])
+      } finally {
+        connection.close()
+      }
+    },
+  )
+
   it('opens and continues a migrated Codex session cleanly under the target project path', async () => {
     const fake = codexAgents(catalog)
     const { sessions } = manager({}, { agents: fake.agents })
