@@ -78,12 +78,16 @@ const FIGURE_STATE: Record<BotStatus, FigureState> = {
 const DONE_MS = 1800
 
 /** Only finishing work plays the flourish. Unread results keep the smile after it ends. */
-function useFigureState(status: BotStatus | undefined, unread: boolean): FigureState {
-  const [seen, setSeen] = useState(status)
+function useFigureState(
+  botId: string | undefined,
+  status: BotStatus | undefined,
+  unread: boolean,
+): FigureState {
+  const [seen, setSeen] = useState({ botId, status })
   const [done, setDone] = useState(false)
-  if (seen !== status) {
-    setSeen(status)
-    setDone(seen === 'running' && status === 'idle')
+  if (seen.botId !== botId || seen.status !== status) {
+    setSeen({ botId, status })
+    setDone(seen.botId === botId && seen.status === 'running' && status === 'idle')
   }
   useEffect(() => {
     if (!done) return
@@ -159,7 +163,7 @@ export function BotAvatar({
   const hasUnread = useBotsStore(
     (s) => unread ?? (status === 'idle' && !!botId && s.byId[botId]?.unread === true),
   )
-  const figureState = useFigureState(status, hasUnread)
+  const figureState = useFigureState(botId, status, hasUnread)
   const { fontSize } = boxGeometry(size)
   const resolvedImage = imageDataUrl ?? cachedUrl ?? null
   // Older hosts still send the ids from before these presets.
