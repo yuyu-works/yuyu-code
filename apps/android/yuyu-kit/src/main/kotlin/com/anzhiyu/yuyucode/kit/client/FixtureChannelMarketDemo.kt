@@ -108,7 +108,7 @@ internal fun registerMarketplaceDemo(channel: FixtureChannel, nowMs: Double) {
     fun marketplaceSettingsObj(): JsonObject = buildJsonObject {
         put("mcp", JsonArray(mcpServersJson))
         put("skills", JsonArray(skillsJson))
-        put("builtInSkillsOff", JsonArray(builtInSkillsOff.map { JsonPrimitive(it) }))
+        put("disabledBuiltinSkills", JsonArray(builtInSkillsOff.map { JsonPrimitive(it) }))
     }
 
     channel.handle("settings.get") {
@@ -138,7 +138,7 @@ internal fun registerMarketplaceDemo(channel: FixtureChannel, nowMs: Double) {
             marketPatch["skills"]?.let { el ->
                 skillsJson = el.jsonArray.toMutableList()
             }
-            marketPatch["builtInSkillsOff"]?.let { el ->
+            marketPatch["disabledBuiltinSkills"]?.let { el ->
                 builtInSkillsOff = el.jsonArray.mapNotNull { (it as? JsonPrimitive)?.content }.toMutableList()
             }
         }

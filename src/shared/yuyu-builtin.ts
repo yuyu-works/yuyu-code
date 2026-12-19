@@ -54,6 +54,11 @@ export const BUILTIN_SKILL_GROUP: Readonly<Record<string, YuyuBuiltinGroup>> = O
   Object.entries(BUILTIN_GROUP_SKILL).map(([group, skill]) => [skill, group as YuyuBuiltinGroup]),
 )
 
+/** Keep the original id in settings and on the wire, including for older clients. */
+export function builtinSkillName(id: string): string {
+  return id.replace(/^kettu-/, 'yuyu-')
+}
+
 /** 快捷预设键名：全部开启 / 精简编码 / 极简上下文。 */
 export type BuiltinMcpPresetId = 'full' | 'coding' | 'minimal'
 

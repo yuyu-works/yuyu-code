@@ -2,6 +2,7 @@
 // and agent-import notices, kind filter chips, grouped lists (Plugins, Skills, MCP servers,
 // Workflows), Built into Kettu last, and an empty state with starter suggestions.
 
+import { builtinSkillName } from '@shared/yuyu-builtin'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
@@ -1327,7 +1328,7 @@ function HostInstalledView({
         'skills',
         builtInHeading,
         builtInSummary,
-        ...(skillsData?.builtIn?.map((skill) => skill.name) ?? []),
+        ...(skillsData?.builtIn?.map((skill) => builtinSkillName(skill.name)) ?? []),
       ],
       query,
     )
