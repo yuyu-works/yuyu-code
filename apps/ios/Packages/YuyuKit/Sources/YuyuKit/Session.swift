@@ -431,11 +431,41 @@ public struct SessionUsage: Codable, Hashable, Sendable {
   public struct Cost: Codable, Hashable, Sendable {
     public var amount: Double
     public var currency: String
+    /// Amounts in further currencies, never to be added to `amount`.
+    public var others: [Amount]?
+    /// Billed at a provider's own prices, which a subscription does not cover.
+    public var custom: Bool?
 
-    public init(amount: Double, currency: String) {
+    public struct Amount: Codable, Hashable, Sendable {
+      public var currency: String
+      public var amount: Double
+
+      public init(currency: String, amount: Double) {
+        self.currency = currency
+        self.amount = amount
+      }
+    }
+
+    public init(amount: Double, currency: String, others: [Amount]? = nil, custom: Bool? = nil) {
       self.amount = amount
       self.currency = currency
+      self.others = others
+      self.custom = custom
     }
+
+    /// Every currency's amount, as the desktop writes them.
+    public func formatted(locale: Locale = .autoupdatingCurrent) -> String {
+      let amounts = [Amount(currency: currency, amount: amount)] + (others ?? [])
+      return "\u{2248} "
+        + amounts.map { $0.amount.formatted(.currency(code: $0.currency).locale(locale)) }
+        .joined(separator: " + ")
+    }
+  }
+
+  /// The session's own cost where it is what the user pays; nil leaves the estimate at API prices.
+  public func billedCost(subscribed: Bool) -> Cost? {
+    guard let cost, !subscribed || cost.custom == true else { return nil }
+    return cost
   }
 
   public init(
