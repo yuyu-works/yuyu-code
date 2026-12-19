@@ -8,12 +8,7 @@ import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
 import { uniqueAtomicTempPath } from '../settings-file'
 import { corruptName } from '../storage'
 import type { HostSyncModelProviderItem, HostSyncSnapshot } from '@shared/config-sync-bridge'
-import {
-  isSensitiveFieldName,
-  keepUrlSecrets,
-  looksLikeSecretValue,
-  sanitizeUrlSecrets,
-} from '@shared/left-out-values'
+import { keepUrlSecrets, sanitizeUrlSecrets } from '@shared/left-out-values'
 import {
   PROVIDER_ID_RE,
   PROVIDER_MAX_BALANCE_SCALE,
@@ -58,6 +53,13 @@ import { hasSameDetails, modelsHere } from '@shared/yuyu/provider-choices'
 import { HostError } from '../errors'
 import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, readProviderBalance } from './balance'
+import {
+  clientHeaders,
+  isSensitiveHeader,
+  maskHeaderSecretsInLogs,
+  providerErrorRedactor,
+  resolveHeaders,
+} from './headers'
 import type { ProviderLibraryService } from './index'
 import {
   holdCredentials,
@@ -96,9 +98,6 @@ export const LOCAL_MODELS_FRESH_MS = 5_000
 export const REMOTE_MODELS_FRESH_MS = 60_000
 const AUTO_ENABLE_MAX_ADDED = 20
 const AUTO_ENABLE_CURATED_MAX_UPSTREAM = 30
-
-const isSensitiveHeader = (name: string, value: string): boolean =>
-  isSensitiveFieldName(name) || looksLikeSecretValue(value)
 
 /** Persisted provider record; never contains API keys. */
 interface StoredProvider {
@@ -667,6 +666,16 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
       : defaultStatus()
     const held = parseHeldCredentials(raw.held)
+    maskHeaderSecretsInLogs(headers)
+    // Older versions could cache an upstream error that echoed a header.
+    const redact = providerErrorRedactor(null, headers)
+    if (status.error) status.error = redact(status.error)
+    for (const result of Object.values(protocols ?? {})) {
+      if (result.error) result.error = redact(result.error)
+    }
+    if (isRecord(raw.balance) && typeof raw.balance.error === 'string') {
+      raw.balance.error = redact(raw.balance.error)
+    }
 
     return {
       id: raw.id,
@@ -764,6 +773,12 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   private toPublicView(stored: StoredProvider): ModelProvider {
+    const view = this.toHostView(stored)
+    view.headers = clientHeaders(stored.headers)
+    return view
+  }
+
+  private toHostView(stored: StoredProvider): ModelProvider {
     const isLocal = isLocalEndpoints(stored.endpoints)
     const secret = this.usableKey(stored)
     const activeHeaders = new Set(Object.keys(stored.headers).map((name) => name.toLowerCase()))
@@ -803,7 +818,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   /** The providers for sync; throws while the file on disk was not read. */
   async listForSync(): Promise<HostSyncSnapshot['modelProviders']> {
     if (this.fileProblem) throw new Error(`providers.json: ${this.fileProblem}`)
-    return this.list().map((provider) => {
+    return this.listForHost().map((provider) => {
       const preset = provider.presetId ? this.findPreset(provider.presetId) : null
       const { removedModels, vendorOrigins: others = [] } = this.entries.get(provider.id)!
       const snapshot = removedModels ? { ...provider, removedModels: [...removedModels] } : provider
@@ -811,6 +826,15 @@ export class ProviderLibrary implements ProviderLibraryService {
       const presetOrigins = [...new Set([...presetOriginsOf(preset), ...others])]
       return { ...snapshot, presetOrigins }
     })
+  }
+
+  listForHost(): ModelProvider[] {
+    return [...this.entries.values()].map((entry) => this.toHostView(entry))
+  }
+
+  getForHost(providerId: string): ModelProvider | null {
+    const entry = this.entries.get(providerId)
+    return entry ? this.toHostView(entry) : null
   }
 
   list(): ModelProvider[] {
@@ -1093,6 +1117,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
 
     try {
+      maskHeaderSecretsInLogs(stored.headers)
       this.entries.set(id, stored)
       this.bumpConfigGeneration(id)
       await this.persist()
@@ -1164,7 +1189,10 @@ export class ProviderLibrary implements ProviderLibraryService {
         ? held.headers.values
         : undefined
     if (back) delete held.headers
-    const nextHeaders = { ...back, ...(patch.headers ?? current.headers) }
+    const nextHeaders = {
+      ...back,
+      ...(patch.headers ? resolveHeaders(patch.headers, current.headers) : current.headers),
+    }
     const endpointsChanged = !sameEndpoints(current.endpoints, nextEndpoints)
     const authKindChanged = nextAuthKind !== current.authKind
     const headersChanged = !sameHeaders(current.headers, nextHeaders)
@@ -1217,6 +1245,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       updatedAt: this.now(),
     }
 
+    if (headersChanged) maskHeaderSecretsInLogs(nextHeaders)
     this.entries.set(providerId, updated)
     if (connectionConfigChanged) {
       this.invalidateConnectionCache(providerId)
@@ -1561,13 +1590,16 @@ export class ProviderLibrary implements ProviderLibraryService {
     const apiKey = input.apiKey !== undefined ? input.apiKey?.trim() || null : storedApiKey
     const authKind =
       input.authKind ?? existing?.authKind ?? (isLocal && !apiKey ? 'none' : 'bearer')
-    const headers = input.headers ? { ...input.headers } : existing ? { ...existing.headers } : {}
+    const headers = input.headers
+      ? resolveHeaders(input.headers, existing?.headers ?? {})
+      : { ...existing?.headers }
+    maskHeaderSecretsInLogs(headers)
     const overridesConnection = Boolean(
       existing &&
       (input.baseUrl !== undefined ||
         (input.endpoints !== undefined && !sameEndpoints(input.endpoints, existing.endpoints)) ||
         (input.authKind !== undefined && input.authKind !== existing.authKind) ||
-        (input.headers !== undefined && !sameHeaders(input.headers, existing.headers)) ||
+        (input.headers !== undefined && !sameHeaders(headers, existing.headers)) ||
         (input.apiKey !== undefined && apiKey !== storedApiKey)),
     )
     const overridesBalanceSpec = Boolean(
@@ -1753,7 +1785,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   async refreshBalance(providerId: string): Promise<ProviderBalance | null> {
     const current = this.entries.get(providerId)
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
-    const view = this.toPublicView(current)
+    const view = this.toHostView(current)
     const preset = current.presetId ? this.findPreset(current.presetId) : null
     if (view.isLocal || !view.balanceSpec) return null
     // yuyu: what 0.2.0 stored may still name the vendor's address beside a relay's.

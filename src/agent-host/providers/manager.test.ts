@@ -8,8 +8,14 @@ import type { ModelProvider } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
 import { AgentRequestError } from '../connection'
+import { terminalConfigPath } from './adapters'
+import { ProviderLibrary } from './library'
 import { AgentProviderManager } from './manager'
-import type { ImportProviderPayload, ProviderLibraryPort } from './port'
+import {
+  createHostProviderLibraryPort,
+  type ImportProviderPayload,
+  type ProviderLibraryPort,
+} from './port'
 
 const tempDirs: string[] = []
 
@@ -58,6 +64,94 @@ function makeProvider(overrides: Partial<ModelProvider> = {}): ModelProvider {
 
 afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+describe('provider discovery and import', () => {
+  const baseUrl = 'https://relay.example.test'
+  const headers = { Authorization: 'Bearer fake-discovery-token', 'X-Team': 'private-team' }
+  it.each([
+    {
+      harnessId: 'claude-code',
+      config: JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: baseUrl,
+          ANTHROPIC_CUSTOM_HEADERS: `Authorization: ${headers.Authorization}\nX-Team: ${headers['X-Team']}`,
+        },
+      }),
+    },
+    {
+      harnessId: 'codex',
+      config: `[model_providers.relay]
+base_url = "${baseUrl}"
+http_headers = { Authorization = "${headers.Authorization}", X-Team = "${headers['X-Team']}" }`,
+    },
+    {
+      harnessId: 'opencode',
+      config: JSON.stringify({ provider: { relay: { options: { baseURL: baseUrl, headers } } } }),
+    },
+    {
+      harnessId: 'pi',
+      config: JSON.stringify({ providers: { relay: { baseUrl, headers } } }),
+    },
+  ] as const)(
+    'keeps $harnessId header values out of discovery results',
+    async ({ harnessId, config }) => {
+      const home = await makeTempDir()
+      const platform = 'darwin'
+      const file = terminalConfigPath({ agentId: harnessId, harnessId, env: {}, platform, home })!
+      await mkdir(path.dirname(file), { recursive: true })
+      await writeFile(file, config)
+
+      const library = new ProviderLibrary({ userDataPath: home, saveSecretKey: async () => {} })
+      await library.load()
+      const port = createHostProviderLibraryPort(library)
+      const manager = new AgentProviderManager({
+        home,
+        platform,
+        port,
+        agents: {
+          harnessOf: () => harnessId,
+          nameOf: () => harnessId,
+          envOf: () => ({}),
+          configDirOf: () => null,
+          listAgentIds: () => [harnessId],
+        },
+        persistence: {
+          read: () => ({ bindings: [] }),
+          write: async () => {},
+          readAll: () => ({}),
+        },
+        backups: new SealedConfigBackups({
+          folder: path.join(home, 'backups'),
+          ledger: configBackupsLedgerFile(path.join(home, 'backups.json'), () => {}),
+          log: () => {},
+          key: () => null,
+        }),
+      })
+
+      const results = await manager.discoverForAgent(harnessId)
+      expect(results).toMatchObject([{ harnessId, baseUrl }])
+      expect(await manager.discoverAll()).toEqual(results)
+      for (const value of Object.values(headers)) {
+        expect.soft(JSON.stringify(results)).not.toContain(value)
+      }
+
+      const latest = { ...headers, Authorization: 'Bearer fake-import-token' }
+      await writeFile(file, config.replace(headers.Authorization, latest.Authorization))
+      const input = {
+        agentId: harnessId,
+        discoveredId: results[0].id,
+        name: 'Relay',
+        bindAgent: false,
+      }
+      const { provider } = await manager.importDiscoveredProvider(input)
+      expect((await port.getProvider(provider.id))?.headers).toEqual(latest)
+      expect.soft(JSON.stringify(provider)).not.toContain(latest.Authorization)
+      const matched = await manager.importDiscoveredProvider(input)
+      expect(matched.provider.id).toBe(provider.id)
+      expect(JSON.stringify(matched)).not.toContain(latest.Authorization)
+    },
+  )
 })
 
 describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => {

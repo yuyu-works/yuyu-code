@@ -25,6 +25,7 @@ import {
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import type { HostConfigSyncBridge } from '@shared/config-sync-bridge'
+import { LEFT_OUT } from '@shared/left-out-values'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
@@ -1041,7 +1042,7 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       expect(routineB?.enabled).toBe(false)
       expect(routineB?.projectPath).toBe('/Users/bob/work/Kettu')
 
-      const providerB = devB.providers.get(providerA.id)
+      const providerB = devB.providers.getForHost(providerA.id)
       expect(providerB?.name).toBe('Team Relay')
       expect(providerB?.endpoints.chat).toBe('https://relay.example.com/v1')
       expect(providerB?.headers).toEqual({ 'X-Team': 'core' })
@@ -1101,11 +1102,21 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       expect(routineBAfter?.prompt).toBe('第二版巡检提示词')
       expect(routineBAfter?.enabled).toBe(false)
 
-      const providerBAfter = devB.providers.get(providerA.id)
+      const providerBAfter = devB.providers.getForHost(providerA.id)
       expect(providerBAfter?.name).toBe('Team Relay V2')
       expect(providerBAfter?.key.set).toBe(true)
       expect(devB.providerKeys[providerA.id]).toBe('sk-bob-local-provider-key-777777')
       expect(providerBAfter?.headers.Authorization).toBe('Bearer sk-bob-local-header-777777')
+      expect(devB.providers.get(providerA.id)?.headers.Authorization).toBe(LEFT_OUT)
+
+      const reloaded = new ProviderLibrary({
+        userDataPath: devB.userDataPath,
+        saveSecretKey: async () => {},
+      })
+      await reloaded.load()
+      reloaded.setSecretKeys(devB.providerKeys)
+      expect(reloaded.getSecretKey(providerA.id)).toBe(devB.providerKeys[providerA.id])
+      expect(reloaded.getForHost(providerA.id)?.headers).toEqual(providerBAfter?.headers)
     } finally {
       await devA.dispose()
       await devB.dispose()

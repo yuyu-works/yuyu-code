@@ -14,6 +14,7 @@ import {
   parseProviderManifest,
   verifyProviderManifest,
 } from './manifest'
+import { createHostProviderLibraryPort } from './port'
 import { deriveProtocolEndpointsFromBaseUrl, fetchProviderModels } from './probe'
 import {
   validateProviderCreate,
@@ -488,6 +489,93 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
         expect(opened.get(id)?.routeId).toBe('route-1')
       }
     })
+  })
+
+  it('keeps credentials in saved headers on the host across edits', async () => {
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+    })
+    await library.load()
+    const port = createHostProviderLibraryPort(library)
+    const headers = {
+      Authorization: 'opaque-authorization',
+      'x-API-key': 'opaque-header-key',
+      'X-Extra': 'Bearer fake-extra-token',
+      'X-Team': 'blue',
+    }
+    const created = await port.importProvider({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example.test' },
+      headers,
+    })
+    const updated = await library.update(created.id, {
+      headers: { ...created.headers, 'X-Team': 'red' },
+    })
+    for (const view of [created, updated, library.get(created.id), ...library.list()]) {
+      expect(view?.headers['X-Team']).toBe(view === created ? 'blue' : 'red')
+      for (const secret of [headers.Authorization, headers['x-API-key'], headers['X-Extra']]) {
+        expect(JSON.stringify(view)).not.toContain(secret)
+      }
+    }
+    const expected = { ...headers, 'X-Team': 'red' }
+    expect((await port.getProvider(created.id))?.headers).toEqual(expected)
+    expect(port.getProviderSync?.(created.id)?.headers).toEqual(expected)
+    await library.update(created.id, { headers: { Authorization: 'replacement-credential' } })
+    expect((await port.getProvider(created.id))?.headers).toEqual({
+      Authorization: 'replacement-credential',
+    })
+  })
+
+  it('masks credentials from headers in logs and provider errors', async () => {
+    const secret = 'opaque-custom-credential'
+    const sent: (string | null)[] = []
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (_url, init) => {
+        const authorization = new Headers(init?.headers).get('Authorization')
+        sent.push(authorization)
+        return new Response(`Rejected ${authorization}`, { status: 401 })
+      },
+    })
+    await library.load()
+    const { id, headers } = await library.create({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example.test' },
+      authKind: 'none',
+      headers: { Authorization: secret },
+      balanceSpec: { reader: 'deepseek', url: 'https://relay.example.test/balance' },
+    })
+    expect.soft(redactLogText(`Rejected ${secret}`)).not.toContain(secret)
+    const result = await library.test({ providerId: id, headers })
+    expect(result.outcome).toBe('auth_error')
+    expect(sent).toContain(secret)
+    expect.soft(JSON.stringify(result)).not.toContain(secret)
+    expect.soft(JSON.stringify(library.get(id)?.status)).not.toContain(secret)
+    const provider = await createHostProviderLibraryPort(library).getProvider(id)
+    const balance = await readProviderBalance(provider!, null, async () => {
+      throw new Error(`Rejected ${secret}`)
+    })
+    expect(balance?.error).toContain('Rejected')
+    expect(balance?.error).not.toContain(secret)
+  })
+
+  it('masks repeated short header credentials without expanding the error', async () => {
+    const balance = await readProviderBalance(
+      {
+        isLocal: false,
+        currency: null,
+        authKind: 'none',
+        headers: { Authorization: 'e', 'X-Api-Key': 'e', 'X-Token': 'e' },
+        balanceSpec: { reader: 'deepseek', url: 'https://relay.example.test/balance' },
+      },
+      null,
+      async () => {
+        throw new Error('Invalid: e')
+      },
+    )
+    expect(balance?.error).toBe('Invalid: *')
   })
 
   it('never writes secrets to providers.json or returns them in client payloads or errors', async () => {
