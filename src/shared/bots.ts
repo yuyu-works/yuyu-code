@@ -2203,14 +2203,33 @@ export interface BotSessionRef {
   visibility?: BotWorkVisibility
 }
 
+const BOT_ROUTINE_HEADER =
+  /^<kettu-bot-routine bot="(.*?)" handle="@([^"]+)" routine="(.*)">(?:\r?\n|$)/
+const BOT_ROUTINE_END = /^<\/kettu-bot-routine>[ \t]*(?:\r?\n|$)/m
+
 /** The display label for a scheduled Bot prompt. Names in the header are not XML-escaped. */
 export function botRoutineTitle(text: string): string | null {
-  const header =
-    /^<kettu-bot-routine bot="(.*?)" handle="@([^"]+)" routine="(.*)">(?:\r?\n|$)/.exec(text)
+  const header = BOT_ROUTINE_HEADER.exec(text)
   if (!header) return null
   const name = header[1]!.trim() || `@${header[2]}`
   const routine = header[3]!.trim()
   return routine ? botSessionTitle({ botName: name }, routine) : null
+}
+
+/**
+ * A scheduled Bot prompt as the thread shows it: the routine's name from the header, and the
+ * routine's own prompt after Kettu's block. Null for any other text, or a block that never ends.
+ */
+export function splitBotRoutinePrompt(text: string): { routine: string; prompt: string } | null {
+  const header = BOT_ROUTINE_HEADER.exec(text)
+  if (!header) return null
+  const rest = text.slice(header[0].length)
+  const end = BOT_ROUTINE_END.exec(rest)
+  if (!end) return null
+  return {
+    routine: header[3]!.trim(),
+    prompt: rest.slice(end.index + end[0].length).replace(/^(?:[ \t]*\r?\n)+/, ''),
+  }
 }
 
 /**

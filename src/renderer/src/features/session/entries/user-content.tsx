@@ -4,6 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { readTextThumb } from '@shared/attachments'
 import { splitSessionMentionsPrompt, type ParsedSessionMention } from '@shared/bot-session-mentions'
+import { splitBotRoutinePrompt } from '@shared/bots'
 import { githubReferenceFromLink, type GitHubRepository, type GitStatus } from '@shared/git'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
@@ -285,7 +286,11 @@ export function UserContentView({
 function textOf(content: readonly UserContent[]): string {
   return content
     .filter((c): c is Extract<UserContent, { type: 'text' }> => c.type === 'text')
-    .map((c) => stripLegacyBotContext(c.text))
+    .map((c) => {
+      const text = stripLegacyBotContext(c.text)
+      // A Bot's scheduled run shows only the routine's prompt; the card names the Bot and routine.
+      return splitBotRoutinePrompt(text)?.prompt ?? text
+    })
     .filter(Boolean)
     .join('\n\n')
 }

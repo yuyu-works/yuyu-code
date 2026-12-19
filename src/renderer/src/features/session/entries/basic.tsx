@@ -16,6 +16,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { splitBotRoutinePrompt } from '@shared/bots'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
 import { parseReplyRunNotice } from '@shared/terminal-agent'
@@ -119,6 +120,17 @@ export const UserEntry = memo(function UserEntry({
     }),
   )
   const botWorkReadOnly = useBotWorkReadOnly(botWorkSummary)
+  const routineBot = useSessionsStore(
+    useShallow((s) => {
+      const summary = s.byId[sessionId]
+      if (summary?.origin !== 'routine' || !summary.bot) return null
+      const { botId, botName, botHandle } = summary.bot
+      return { id: botId, name: botName ?? botHandle ?? botId }
+    }),
+  )
+  const routineName = useRoutinesStore((s) =>
+    routine ? s.byId[routine.routineId]?.name : undefined,
+  )
   // The prompt of a routine's run is the thread's very first entry, once its first page is here.
   const first = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
@@ -132,6 +144,11 @@ export const UserEntry = memo(function UserEntry({
   const only = rest.length === 1 ? rest[0] : undefined
   const command = rest.flatMap((c) => (c.type === 'text' && c.command ? [c.command] : []))[0]
   const runNotice = only?.type === 'text' ? parseReplyRunNotice(only.text) : null
+  // A Bot's scheduled run opens with Kettu's block for the Bot before the routine's prompt.
+  const routinePrompt =
+    routineBot && !entry.from && !entry.kettu && only?.type === 'text'
+      ? splitBotRoutinePrompt(only.text)
+      : null
   const genuiNotice = !runNotice && only?.type === 'text' ? parseGenUiActionNotice(only.text) : null
   // Kettu's report of a turn another session ended is an event, not a message.
   const report = sessionReportFrom(entry)
@@ -171,7 +188,7 @@ export const UserEntry = memo(function UserEntry({
           level: 'commands' as const,
         }
       : null
-  const externalInput = Boolean(entry.from || entry.kettu || fallbackBot)
+  const externalInput = Boolean(entry.from || entry.kettu || fallbackBot || routinePrompt)
   return (
     <div data-kettu-slot="message-user" className={cn('ks-user', animation)}>
       {entry.channel && (
@@ -192,6 +209,14 @@ export const UserEntry = memo(function UserEntry({
         ) : fallbackBot ? (
           <FromBotCard bot={fallbackBot} sessionId={sessionId}>
             <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
+          </FromBotCard>
+        ) : routinePrompt && routineBot ? (
+          <FromBotCard
+            bot={{ ...routineBot, level: 'commands' }}
+            title={routineName || routinePrompt.routine}
+            sessionId={sessionId}
+          >
+            <UserContentView content={rest} sessionId={sessionId} entryId={entryId} />
           </FromBotCard>
         ) : entry.kettu ? (
           <YuyuCard>

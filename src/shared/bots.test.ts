@@ -18,6 +18,7 @@ import {
   normalizeBotSpaceFolderPath,
   resolveBotEmptyPermissionMode,
   shouldBotChatInheritAgentStartMode,
+  splitBotRoutinePrompt,
   type BotChat,
   type BotRequestStatus,
   type BotView,
@@ -563,6 +564,46 @@ describe('Bot space folder navigation helpers', () => {
       { segment: 'custom', path: 'custom', part: null },
       { segment: 'dir', path: 'custom/dir', part: null },
     ])
+  })
+})
+
+describe('splitBotRoutinePrompt', () => {
+  const header = '<kettu-bot-routine bot="Issues" handle="@issues" routine="Daily triage">'
+  const block = [
+    header,
+    'Role instructions:\nKeep the tracker tidy.',
+    'Note: This run was triggered automatically by a scheduled Routine.',
+    '</kettu-bot-routine>',
+  ].join('\n')
+
+  it('keeps the routine and its own prompt from a scheduled Bot run', () => {
+    expect(splitBotRoutinePrompt(`${block}\n\nLabel new issues.\n\n- Close duplicates.`)).toEqual({
+      routine: 'Daily triage',
+      prompt: 'Label new issues.\n\n- Close duplicates.',
+    })
+    expect(splitBotRoutinePrompt(`${block.replaceAll('\n', '\r\n')}\r\n\r\nGo.`)).toEqual({
+      routine: 'Daily triage',
+      prompt: 'Go.',
+    })
+  })
+
+  it('reads names the header does not escape', () => {
+    const text = [
+      '<kettu-bot-routine bot="Ops "A"" handle="@ops" routine="Check "prod"> staging">',
+      '</kettu-bot-routine>',
+      '',
+      'Go.',
+    ].join('\n')
+    expect(splitBotRoutinePrompt(text)).toEqual({ routine: 'Check "prod"> staging', prompt: 'Go.' })
+  })
+
+  it('leaves other text and a block that is cut off', () => {
+    expect(splitBotRoutinePrompt('Label new issues.')).toBeNull()
+    expect(splitBotRoutinePrompt(`Read this:\n${block}\n\nGo.`)).toBeNull()
+    expect(splitBotRoutinePrompt(header)).toBeNull()
+    expect(
+      splitBotRoutinePrompt(`${header}\nRole instructions:\nKeep the tracker tidy.`),
+    ).toBeNull()
   })
 })
 
