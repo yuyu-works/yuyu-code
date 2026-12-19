@@ -52,6 +52,27 @@ export function looksLikeSecretValue(value: string): boolean {
   return trimmed.length > 0 && SECRET_VALUE_PATTERNS.some((re) => re.test(trimmed))
 }
 
+const PUBLIC_PROVIDER_HEADERS = new Set([
+  'content-type',
+  'accept',
+  'user-agent',
+  'anthropic-version',
+  'anthropic-beta',
+  'openai-beta',
+])
+
+/** Provider headers stay on the host unless both the name and the value can be shared. */
+export function isSensitiveProviderHeader(name: string, value: string): boolean {
+  if (!PUBLIC_PROVIDER_HEADERS.has(name.toLowerCase())) return true
+  const text = value.trim()
+  return (
+    text === LEFT_OUT ||
+    looksLikeSecretValue(text) ||
+    /^(?:gsk_|xai-|hf_|(?:basic|bearer)\s)/i.test(text) ||
+    /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(text)
+  )
+}
+
 const isSensitiveParam = (name: string, value: string): boolean =>
   SENSITIVE_QUERY_KEYS.has(name.toLowerCase()) || looksLikeSecretValue(value)
 

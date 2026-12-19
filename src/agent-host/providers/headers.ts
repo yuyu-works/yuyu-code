@@ -1,18 +1,15 @@
-import { isSensitiveFieldName, LEFT_OUT, looksLikeSecretValue } from '@shared/left-out-values'
+import { isSensitiveProviderHeader, LEFT_OUT } from '@shared/left-out-values'
 import { addLogSecret } from '@shared/log/process-log'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import { HostError } from '../errors'
 
 type ProviderHeaders = Record<string, string>
 
-export const isSensitiveHeader = (name: string, value: string): boolean =>
-  isSensitiveFieldName(name) || looksLikeSecretValue(value)
-
 export function clientHeaders(headers: ProviderHeaders): ProviderHeaders {
   return Object.fromEntries(
     Object.entries(headers).map(([name, value]) => [
       name,
-      isSensitiveHeader(name, value) ? LEFT_OUT : value,
+      isSensitiveProviderHeader(name, value) ? LEFT_OUT : value,
     ]),
   )
 }
@@ -21,8 +18,8 @@ export function clientHeaders(headers: ProviderHeaders): ProviderHeaders {
 export function resolveHeaders(input: ProviderHeaders, stored: ProviderHeaders): ProviderHeaders {
   const headers = { ...input }
   for (const [name, value] of Object.entries(input)) {
-    if (value !== LEFT_OUT) continue
-    if (!Object.hasOwn(stored, name) || !isSensitiveHeader(name, stored[name])) {
+    if (value.trim() !== LEFT_OUT) continue
+    if (!Object.hasOwn(stored, name) || !isSensitiveProviderHeader(name, stored[name])) {
       throw new HostError('invalid_params', 'The masked header must be entered again.')
     }
     headers[name] = stored[name]
@@ -33,7 +30,7 @@ export function resolveHeaders(input: ProviderHeaders, stored: ProviderHeaders):
 function headerSecrets(headers: ProviderHeaders): string[] {
   const secrets: string[] = []
   for (const [name, value] of Object.entries(headers)) {
-    if (!isSensitiveHeader(name, value)) continue
+    if (!isSensitiveProviderHeader(name, value)) continue
     secrets.push(value)
     const token = /^(?:Bearer|Basic)\s+(.+)$/i.exec(value)?.[1]
     if (token) secrets.push(token)

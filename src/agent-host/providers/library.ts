@@ -8,7 +8,12 @@ import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
 import { uniqueAtomicTempPath } from '../settings-file'
 import { corruptName } from '../storage'
 import type { HostSyncModelProviderItem, HostSyncSnapshot } from '@shared/config-sync-bridge'
-import { keepUrlSecrets, sanitizeUrlSecrets } from '@shared/left-out-values'
+import {
+  isSensitiveProviderHeader,
+  keepUrlSecrets,
+  LEFT_OUT,
+  sanitizeUrlSecrets,
+} from '@shared/left-out-values'
 import {
   PROVIDER_ID_RE,
   PROVIDER_MAX_BALANCE_SCALE,
@@ -55,7 +60,6 @@ import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, readerBalanceUrl, readProviderBalance } from './balance'
 import {
   clientHeaders,
-  isSensitiveHeader,
   maskHeaderSecretsInLogs,
   providerErrorRedactor,
   resolveHeaders,
@@ -1060,6 +1064,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const isLocal = isLocalEndpoints(input.endpoints)
     const now = this.now()
     const apiKey = input.apiKey?.trim() || null
+    const headers = resolveHeaders({ ...preset?.headers, ...input.headers }, {})
 
     if (apiKey) {
       addLogSecret(apiKey)
@@ -1095,7 +1100,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       // 本机反代（如 Magpie / CLIProxy / OneAPI）可能要求 Bearer / x-api-key 鉴权，
       // 仅当未提供密钥且未显式指定 authKind 时才默认 none，避免强清本地反代令牌。
       authKind: input.authKind ?? preset?.authKind ?? (isLocal && !apiKey ? 'none' : 'bearer'),
-      headers: { ...(preset?.headers ?? {}), ...(input.headers ?? {}) },
+      headers,
       // A key of a provider that was here before is not for the addresses of this one.
       ...(!apiKey && this.secretKeys.has(id) ? { held: { keyOrigins: [] } } : {}),
       currency: input.currency !== undefined ? input.currency : (preset?.currency ?? null),
@@ -1364,7 +1369,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const remoteSafeHeaders: Record<string, string> = {}
     for (const [k, v] of Object.entries(item.headers ?? {})) {
-      if (typeof v !== 'string' || isSensitiveHeader(k, v)) continue
+      if (typeof v !== 'string' || isSensitiveProviderHeader(k, v)) continue
       remoteSafeHeaders[k] = v
     }
     const presetId =
@@ -1372,8 +1377,8 @@ export class ProviderLibrary implements ProviderLibraryService {
     const preset = presetId ? this.findPreset(presetId) : null
     // Headers that hold keys never upload, so the ones here stay, though like the key only for
     // the addresses they were given for.
-    const ownHeaders = Object.entries(own?.headers ?? {}).filter(([k, v]) =>
-      isSensitiveHeader(k, v),
+    const ownHeaders = Object.entries(own?.headers ?? {}).filter(
+      ([k, v]) => v.trim() !== LEFT_OUT && isSensitiveProviderHeader(k, v),
     )
     const known = current?.presetId === presetId ? (current.vendorOrigins ?? []) : []
     const vendorOrigins = [...new Set([...known, ...(item.presetOrigins ?? [])])]
@@ -1393,6 +1398,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       ...keptHeaders,
       ...(item.original ? Object.fromEntries(ownHeaders) : {}),
     }
+    maskHeaderSecretsInLogs(headers)
 
     const isLocal = isLocalEndpoints(endpoints)
     const authKind: ProviderAuthKind = isProviderAuthKind(item.authKind)

@@ -1484,7 +1484,7 @@ describe('the addresses and the key of one provider', () => {
 
   it('leave a key in a header behind as well', async () => {
     const { a, b } = await pair()
-    const headers = { 'X-Api-Key': KEY.old, 'X-Team': 'blue' }
+    const headers = { 'X-Api-Key': KEY.old, 'X-Team': 'blue', Accept: 'application/json' }
     await b.providers().update(ID, { headers })
     await b.sync.sync()
     await a.sync.sync()
@@ -1492,7 +1492,7 @@ describe('the addresses and the key of one provider', () => {
     await a.sync.sync()
     await b.sync.sync()
     await b.restart()
-    expect(b.providers().get(ID)?.headers).toEqual({ 'X-Team': 'blue' })
+    expect(b.providers().get(ID)?.headers).toEqual({ Accept: 'application/json' })
     for (const [of, from] of [
       [a, AT.old],
       [a, AT.a],
@@ -1502,7 +1502,9 @@ describe('the addresses and the key of one provider', () => {
       await of.sync.sync()
       await b.sync.sync()
       const isBack = from === AT.old
-      expect(b.providers().getForHost(ID)?.headers).toEqual(isBack ? headers : { 'X-Team': 'blue' })
+      expect(b.providers().getForHost(ID)?.headers).toEqual(
+        isBack ? headers : { Accept: 'application/json' },
+      )
     }
   })
 

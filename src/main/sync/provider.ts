@@ -35,6 +35,7 @@ import {
   isLeftOutValue,
   isPortableAgent,
   isSensitiveFieldName,
+  isSensitiveProviderHeader,
   lacksSpecKey,
   looksLikeSecretValue,
   sanitizeStdioArgs,
@@ -1691,7 +1692,7 @@ export function sanitizeModelProviderStructure(provider: ModelProvider): Portabl
 
   const headers: Record<string, string> = {}
   for (const [name, value] of Object.entries(provider.headers ?? {})) {
-    if (isSensitiveFieldName(name) || looksLikeSecretValue(value)) continue
+    if (isSensitiveProviderHeader(name, value)) continue
     headers[name] = value
   }
 

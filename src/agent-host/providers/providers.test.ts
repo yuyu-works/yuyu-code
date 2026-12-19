@@ -585,6 +585,75 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     })
   })
 
+  it('keeps provider headers private by default in replies, logs and errors', async () => {
+    const names = [
+      'X-AuthToken',
+      'X-AccessToken',
+      'X-ApiToken',
+      'X-ApiSecret',
+      'X-SecretKey',
+      'XApiKey',
+      'Ocp-Apim-Subscription-Key',
+      'X-Key',
+      'X-App-Key',
+      'Authentication',
+      'X-Vercel-Protection-Bypass',
+      'X-Team',
+    ]
+    const privateHeaders = {
+      ...Object.fromEntries(names.map((name) => [name, 'opaque-' + name])),
+      'User-Agent': 'gsk_fakecredential',
+      'content-type': 'xai-fakecredential',
+      'Anthropic-Beta': 'hf_fakecredential',
+      'OpenAI-Beta': '01234567-89ab-cdef-0123-456789abcdef',
+      'anthropic-version': 'Bearer fake-credential',
+    }
+    const secrets = Object.values(privateHeaders)
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async () => new Response(secrets.join(' '), { status: 401 }),
+    })
+    await library.load()
+    const headers = { ...privateHeaders, aCcEpT: 'application/json' }
+    const { id } = await library.create({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example' },
+      headers,
+    })
+    const result = await library.test({ providerId: id })
+    expect(result.outcome).toBe('auth_error')
+    expect(library.getForHost(id)?.headers).toEqual(headers)
+    const view = library.get(id)!
+    expect(view.headers.aCcEpT).toBe('application/json')
+    const log = redactLogText(secrets.join(' '))
+    for (const [name, value] of Object.entries(privateHeaders)) {
+      expect(view.headers[name]).toBe(LEFT_OUT)
+      expect(JSON.stringify([view, result, log])).not.toContain(value)
+    }
+  })
+
+  it('rejects a masked header on create before saving credentials', async () => {
+    const saved: string[] = []
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async (id) => {
+        saved.push(id)
+      },
+    })
+    await library.load()
+    await expect(
+      library.create({
+        name: 'Relay',
+        endpoints: { chat: 'https://relay.example' },
+        apiKey: 'fake-key',
+        headers: { Accept: LEFT_OUT },
+      }),
+    ).rejects.toThrow(/masked header/)
+    expect(saved).toEqual([])
+    expect(library.list()).toEqual([])
+  })
+
   it('keeps credentials in saved headers on the host across edits', async () => {
     const library = new ProviderLibrary({
       userDataPath: await makeTempDir(),
@@ -596,7 +665,7 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
       Authorization: 'opaque-authorization',
       'x-API-key': 'opaque-header-key',
       'X-Extra': 'Bearer fake-extra-token',
-      'X-Team': 'blue',
+      'User-Agent': 'test-client',
     }
     const created = await port.importProvider({
       name: 'Relay',
@@ -604,15 +673,15 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
       headers,
     })
     const updated = await library.update(created.id, {
-      headers: { ...created.headers, 'X-Team': 'red' },
+      headers: { ...created.headers, 'User-Agent': 'edited-client' },
     })
     for (const view of [created, updated, library.get(created.id), ...library.list()]) {
-      expect(view?.headers['X-Team']).toBe(view === created ? 'blue' : 'red')
+      expect(view?.headers['User-Agent']).toBe(view === created ? 'test-client' : 'edited-client')
       for (const secret of [headers.Authorization, headers['x-API-key'], headers['X-Extra']]) {
         expect(JSON.stringify(view)).not.toContain(secret)
       }
     }
-    const expected = { ...headers, 'X-Team': 'red' }
+    const expected = { ...headers, 'User-Agent': 'edited-client' }
     expect((await port.getProvider(created.id))?.headers).toEqual(expected)
     expect(port.getProviderSync?.(created.id)?.headers).toEqual(expected)
     await library.update(created.id, { headers: { Authorization: 'replacement-credential' } })
