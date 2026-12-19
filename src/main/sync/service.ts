@@ -328,7 +328,7 @@ type VaultReset =
   | { phase: 'erased' }
   | { phase: 'unknown' }
 
-type ResetTask = Promise<'unchanged' | void>
+type ResetTask = Promise<'unchanged' | 'left' | void>
 
 async function readReset(dir: string): Promise<VaultReset | null> {
   const read = await readJsonFile(join(dir, 'reset.json'))
@@ -352,6 +352,8 @@ interface AccountSync {
   readonly dir: string
   config: PersistedSyncConfig
   reset: VaultReset | null
+  pendingResetId?: string
+  setupVault?: { backend: string; generation: number }
   resetTask?: ResetTask
   keyEpoch: number
   /** The user turned sync on while the content here belongs to another account. */
@@ -442,6 +444,7 @@ export type ConfigSyncServiceErrorCode =
   | 'reset_unconfirmed'
   | 'reset_not_applied'
   | 'reset_record_failed'
+  | 'reset_leave_failed'
   | 'master_key_exists'
   | 'account_confirm'
   | 'account_changed'
@@ -1351,6 +1354,7 @@ export class ConfigSyncService {
     if (acct.resetTask || acct.reset) {
       const result = await (acct.resetTask ?? this.resumeReset(acct))
       this.requireNoReset(acct)
+      if (result === 'left') throw resetError(acct)
       if (result === 'unchanged') {
         await this.emitChanged(acct)
         throw new ConfigSyncServiceError(
@@ -1369,6 +1373,39 @@ export class ConfigSyncService {
       }
     }
     return this.emitChanged(acct)
+  }
+
+  /** Stop checking one uncertain request locally. Its outcome cannot authorize key deletion. */
+  async leavePendingReset(pendingResetId: string): Promise<ConfigSyncState> {
+    const acct = this.loadedAccount()
+    if (acct?.resetTask || acct?.reset?.phase === 'erased') throw resetError(acct)
+    if (!acct?.reset || !pendingResetId || acct.pendingResetId !== pendingResetId) {
+      throw new ConfigSyncServiceError('account_changed', 'The pending reset has changed')
+    }
+    await this.runReset(acct, async () => {
+      this.requireCurrent(acct)
+      try {
+        await this.stopResetChecks(acct)
+      } catch (error) {
+        if (error instanceof ConfigSyncServiceError) throw error
+        throw new ConfigSyncServiceError(
+          'reset_leave_failed',
+          'Could not clear the local reset request',
+        )
+      }
+      return 'left'
+    })
+    const state = await this.emitChanged(acct)
+    this.requireCurrent(acct)
+    return state
+  }
+
+  private async stopResetChecks(acct: AccountSync): Promise<void> {
+    // The marker must outlive any persisted preference that could restart uploads.
+    acct.config.enabled = false
+    await this.saveConfig(acct)
+    this.requireCurrent(acct)
+    await this.clearReset(acct)
   }
 
   private requireNoReset(acct: AccountSync): void {
@@ -1442,9 +1479,7 @@ export class ConfigSyncService {
         this.requireCurrent(acct)
         if (result === 'unchanged') {
           // Keep the key, but never resume an upload automatically after an uncertain request.
-          acct.config.enabled = false
-          await this.saveConfig(acct)
-          await this.clearReset(acct)
+          await this.stopResetChecks(acct)
           return result
         }
       }
@@ -1455,6 +1490,7 @@ export class ConfigSyncService {
   }
 
   private async finishReset(acct: AccountSync): Promise<void> {
+    delete acct.setupVault
     acct.config.enabled = false
     acct.config.lastKeyVerifiedAt = null
     acct.lastError = null
@@ -1473,6 +1509,7 @@ export class ConfigSyncService {
   private async clearReset(acct: AccountSync): Promise<void> {
     await rm(join(acct.dir, 'reset.json'), { force: true })
     acct.reset = null
+    delete acct.pendingResetId
   }
 
   /** Drops the key of `acct` and all it tells about the cloud; the content here stays. */
@@ -1884,8 +1921,10 @@ export class ConfigSyncService {
       }
       if (this.stopped) return null
 
+      if (acct.setupVault?.backend !== key) acct.setupVault = { backend: key, generation: 0 }
       const nextManager = new ConfigSyncManager({
         accountId,
+        setupVault: acct.setupVault,
         deviceId: this.deps.getDeviceId(),
         dataDir: backendDir,
         keyStore: this.keyStore,
@@ -2111,6 +2150,11 @@ export class ConfigSyncService {
         : `${(this.deps.accountBaseUrl ?? ACCOUNT_URL).replace(/\/+$/, '')}/account/`
 
     const failure = acct.reset && !acct.resetTask ? resetError(acct) : null
+    // A stale settings page must not dismiss a different account's or a later reset.
+    const pendingResetId =
+      failure?.code === 'reset_unconfirmed'
+        ? (acct.pendingResetId ??= randomBytes(16).toString('hex'))
+        : undefined
     const derivedStatus: SyncStateKind = failure
       ? 'error'
       : acct.resetTask || acct.syncing
@@ -2165,6 +2209,7 @@ export class ConfigSyncService {
       issues: summary?.issues ?? [],
       error: failure?.message ?? acct.lastError ?? summary?.error ?? null,
       errorCode: failure?.code ?? summary?.errorCode ?? null,
+      ...(pendingResetId ? { pendingResetId } : {}),
     }
   }
 

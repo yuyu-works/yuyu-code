@@ -772,6 +772,8 @@ export interface ConfigSyncState {
   error: string | null
   /** The kind of `error`, such as `sync_disabled`, for a text in the user's language. */
   errorCode?: string | null
+  /** Identifies the unconfirmed request this computer can stop checking. */
+  pendingResetId?: string
 }
 
 /** 渲染层 `window.kettu.configSync` 统一接口契约。 */
@@ -801,6 +803,7 @@ export interface ConfigSyncApi {
   resolveConflict(input: ConfigSyncResolveConflictInput): Promise<ConfigSyncState>
   restoreSnapshot(snapshotId: string): Promise<ConfigSyncState>
   resetCloudVault(): Promise<ConfigSyncState>
+  leavePendingReset(pendingResetId: string): Promise<ConfigSyncState>
   onChange(listener: (state: ConfigSyncState) => void): () => void
 }
 
@@ -833,8 +836,7 @@ export function isOwnRelaySyncBackendId(backendId: string): boolean {
   return parseOwnRelaySyncBackendId(backendId) !== null
 }
 
-/** 云同步设置页三种视图形态：开启态 / 首次引导态 / 未登录（需登录或选后端）引导态。 */
-export type SyncPageMode = 'active' | 'onboarding' | 'free'
+export type SyncPageMode = 'active' | 'onboarding' | 'resume' | 'reset' | 'free'
 
 /** Free / 未登录态下「自选存储后端插件」行的交互状态摘要。 */
 export interface FreePluginBackendRowState {
@@ -888,13 +890,16 @@ export function listInstalledPluginBackends(
 /** 计算云同步设置页当前应渲染的视图形态（Free 与 Pro 登录账号均直接开放完整 E2EE 云同步）。 */
 export function resolveSyncPageMode(state: ConfigSyncState | null): SyncPageMode {
   if (!state) return 'onboarding'
+  // Leaving an uncertain request is local, even when the old server is no longer available.
+  if (state.pendingResetId) return 'reset'
   if (
     state.plan === 'pro' ||
     state.plan === 'free' ||
     isUsingOwnRelaySyncBackend(state) ||
     isUsingPluginSyncBackend(state)
   ) {
-    return state.enabled && state.keyInitialized ? 'active' : 'onboarding'
+    if (!state.keyInitialized) return 'onboarding'
+    return state.enabled ? 'active' : 'resume'
   }
   return 'free'
 }

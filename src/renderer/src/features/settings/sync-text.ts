@@ -19,6 +19,7 @@ const ERROR_KEYS = [
   'reset_unconfirmed',
   'reset_not_applied',
   'reset_record_failed',
+  'reset_leave_failed',
   'write_failed',
 ] as const
 

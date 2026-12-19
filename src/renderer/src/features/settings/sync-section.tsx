@@ -554,10 +554,15 @@ export function SyncResetVaultRow() {
 }
 
 /** Pro 首次引导主卡片（三动作按钮 + 双栏同步边界清单）。 */
-export function SyncOnboardingHeroCard() {
+export function SyncOnboardingHeroCard({ mode }: { mode: 'onboarding' | 'resume' | 'reset' }) {
   const { t } = useTranslation('settings')
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useSyncActionError()
+  const pendingId = useConfigSyncStore((s) => s.state?.pendingResetId)
+  const leave = useConfigSyncStore((s) => s.leavePendingReset)
+  const setEnabled = useConfigSyncStore((s) => s.setEnabled)
+  const waiting = mode === 'reset' && !isWeb
+  const resume = mode === 'resume'
+  const actionError = useSyncActionError(waiting ? 'leave-reset' : undefined)
   const openKey = useSyncDialogStore((s) => s.openKey)
 
   return (
@@ -568,34 +573,54 @@ export function SyncOnboardingHeroCard() {
             <Icon icon={Shield01Icon} size={18} />
           </span>
           <div>
-            <h3 className="ks-onboard__title">{t('sync.onboarding.title')}</h3>
-            <p className="ks-onboard__desc">{t('sync.onboarding.description')}</p>
+            <h3 className="ks-onboard__title">
+              {waiting ? t('sync.onboarding.pendingTitle') : t('sync.onboarding.title')}
+            </h3>
+            <p className="ks-onboard__desc">
+              {waiting ? t('sync.onboarding.pendingDesc') : t('sync.onboarding.description')}
+            </p>
           </div>
         </div>
         <div className="ks-onboard__actions">
-          {!isWeb && (
+          {waiting ? (
             <SetButton
-              variant="primary"
+              variant="secondary"
               size="md"
-              loading={busy === 'enable-fresh'}
-              icon={<Icon icon={Key01Icon} size={14} />}
-              onClick={() => void withAccountConfirm(startFreshSync)}
+              disabled={!pendingId || busy !== null}
+              loading={busy === 'leave-reset'}
+              onClick={() => pendingId && void leave(pendingId).catch(() => {})}
             >
-              {t('sync.onboarding.startFresh')}
+              {t('sync.onboarding.leaveReset')}
             </SetButton>
-          )}
-          <SetButton
-            variant={isWeb ? 'primary' : 'secondary'}
-            size="md"
-            icon={<Icon icon={ComputerPhoneSyncIcon} size={14} />}
-            onClick={() => openKey('handoff')}
-          >
-            {t('sync.onboarding.handoffFromPeer')}
-          </SetButton>
-          {!isWeb && (
-            <SetButton variant="ghost" size="md" onClick={() => openKey('restore')}>
-              {t('sync.onboarding.restoreWithCode')}
-            </SetButton>
+          ) : (
+            <>
+              {!isWeb && (
+                <SetButton
+                  variant="primary"
+                  size="md"
+                  loading={busy === (resume ? 'set-enabled' : 'enable-fresh')}
+                  icon={<Icon icon={Key01Icon} size={14} />}
+                  onClick={() =>
+                    void withAccountConfirm(resume ? () => setEnabled(true) : startFreshSync)
+                  }
+                >
+                  {resume ? t('sync.onboarding.resume') : t('sync.onboarding.startFresh')}
+                </SetButton>
+              )}
+              <SetButton
+                variant={isWeb ? 'primary' : 'secondary'}
+                size="md"
+                icon={<Icon icon={ComputerPhoneSyncIcon} size={14} />}
+                onClick={() => openKey('handoff')}
+              >
+                {t('sync.onboarding.handoffFromPeer')}
+              </SetButton>
+              {!isWeb && (
+                <SetButton variant="ghost" size="md" onClick={() => openKey('restore')}>
+                  {t('sync.onboarding.restoreWithCode')}
+                </SetButton>
+              )}
+            </>
           )}
         </div>
         {isWeb && <p className="ks-onboard__desc">{t('sync.onboarding.webHostOnlyNote')}</p>}

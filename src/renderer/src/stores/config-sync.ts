@@ -216,6 +216,7 @@ export interface ConfigSyncStore {
   resolveGateItems: (input: ConfigSyncResolveGateInput) => Promise<void>
   resolveConflict: (id: string, strategy: ConfigSyncConflictStrategy) => Promise<void>
   restoreSnapshot: (snapshotId: string) => Promise<void>
+  leavePendingReset: (id: string) => Promise<void>
   resetCloudVault: () => Promise<void>
 }
 
@@ -360,6 +361,11 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
       runAction(`snapshot:${snapshotId}`, async () => {
         const state = await window.kettu.configSync.restoreSnapshot(snapshotId)
         set({ state, loaded: true })
+      }),
+    leavePendingReset: (id) =>
+      runAction('leave-reset', async () => {
+        const state = await window.kettu.configSync.leavePendingReset(id)
+        set({ state, latestRecovery: null, loaded: true })
       }),
     resetCloudVault: () =>
       runAction('reset-vault', async () => {
