@@ -276,8 +276,8 @@ export interface HostSyncSnapshot {
   customSkills: HostSyncCustomSkillInput[]
   botPersonas: HostSyncBotPersonaSnapshot[]
   routines: Routine[]
-  /** yuyu: each with the origins that its preset here lists. */
-  modelProviders: Array<ModelProvider & { presetOrigins?: string[] }>
+  /** The preset origins and local removal history are kept outside the portable value. */
+  modelProviders: Array<ModelProvider & { presetOrigins?: string[]; removedModels?: string[] }>
   memories?: HostSyncMemoryEntry[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`) synced under `settings`. */
   memoryProviders?: MemoryProvidersConfig

@@ -125,6 +125,8 @@ interface StoredProvider {
   budget: ProviderBudget | null
   status: ProviderStatus
   models: ProviderModel[]
+  /** Only a user's removal of a listed model counts as a change for sync. */
+  removedModels?: string[]
   createdAt: number
   updatedAt: number
 }
@@ -305,6 +307,18 @@ function deserializeBalanceSpec(raw: unknown): ProviderBalanceSpec | null {
 /** yuyu: What stays held once a key is given for the addresses the provider has. */
 function keyGiven({ held }: StoredProvider): HeldCredentials | undefined {
   return held?.headers && { headers: held.headers }
+}
+
+function removedByUser(
+  current: StoredProvider,
+  next: readonly ProviderModel[],
+): string[] | undefined {
+  const removed = new Set(current.removedModels)
+  for (const model of current.models) {
+    if (model.source === 'synced') removed.add(model.id)
+  }
+  for (const model of next) removed.delete(model.id)
+  return removed.size ? [...removed] : undefined
 }
 
 function cloneProvider(provider: StoredProvider): StoredProvider {
@@ -679,6 +693,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       balance: !local && isRecord(raw.balance) ? (raw.balance as unknown as ProviderBalance) : null,
       budget: isRecord(raw.budget) ? (raw.budget as unknown as ProviderBudget) : null,
       status,
+      ...(raw.removedModels ? { removedModels: textsOf(raw.removedModels) } : {}),
       models: Array.isArray(raw.models) ? (raw.models as ProviderModel[]) : [],
       createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : this.now(),
       updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : this.now(),
@@ -785,10 +800,11 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (this.fileProblem) throw new Error(`providers.json: ${this.fileProblem}`)
     return this.list().map((provider) => {
       const preset = provider.presetId ? this.findPreset(provider.presetId) : null
-      if (!preset) return provider
-      const others = this.entries.get(provider.id)?.vendorOrigins ?? []
+      const { removedModels, vendorOrigins: others = [] } = this.entries.get(provider.id)!
+      const snapshot = removedModels ? { ...provider, removedModels: [...removedModels] } : provider
+      if (!preset) return snapshot
       const presetOrigins = [...new Set([...presetOriginsOf(preset), ...others])]
-      return { ...provider, presetOrigins }
+      return { ...snapshot, presetOrigins }
     })
   }
 
@@ -1179,7 +1195,12 @@ export class ProviderLibrary implements ProviderLibraryService {
       held: Object.keys(held).length > 0 ? held : undefined,
       ...(patch.currency !== undefined ? { currency: patch.currency } : {}),
       ...(patch.budget !== undefined ? { budget: patch.budget ? { ...patch.budget } : null } : {}),
-      ...(patch.models !== undefined ? { models: structuredClone([...patch.models]) } : {}),
+      ...(patch.models !== undefined
+        ? {
+            models: structuredClone([...patch.models]),
+            removedModels: removedByUser(current, patch.models),
+          }
+        : {}),
       kind:
         isLocal && current.kind !== 'plugin'
           ? 'local'
@@ -1428,6 +1449,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         currency: typeof item.currency === 'string' ? item.currency : null,
         budget: item.budget ? { ...item.budget } : null,
         models,
+        removedModels: undefined,
         balanceSpec: isLocal
           ? null
           : ownBalanceSpec(
@@ -1882,6 +1904,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
     }
 
+    current.removedModels = removedByUser(current, nextModels)
     current.models = nextModels
     current.updatedAt = this.now()
     await this.persist()
