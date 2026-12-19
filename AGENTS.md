@@ -156,9 +156,10 @@ For isolated macOS tests and screenshots, run `YUYU_ISOLATED_USER_DATA="$(mktemp
 
 ## Lessons
 
-[LESSONS.md](./LESSONS.md) lists the mistakes this repository keeps making. Read it before you change code or review a change. Two rules hold for every change:
+[LESSONS.md](./LESSONS.md) lists the mistakes this repository keeps making. Read it before you change code or review a change. Three rules hold for every change:
 
 - **Unknown is not empty.** A file that is missing or damaged, a state not read yet and a request that timed out say nothing about what the user has. Keep them apart from "empty", "off" and "unsupported" up to the code that acts on them, and never delete, reset, close or upload anything because of them (#55, #70, #76, #83).
+- **Record only what was written.** Mark content as synced, saved or sent only after the write or the send has succeeded. Flush and check the result first, so that a crash or a failed write never leaves a record of content the disk or the other side does not have (#101).
 - **See the test fail.** When a fix has a test, take the fix out once, check that the test fails for the reason you fixed, and put the fix back. Name that test in the pull request.
 
 ## Gotchas
