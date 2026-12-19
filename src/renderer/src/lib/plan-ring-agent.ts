@@ -4,14 +4,18 @@ import { resolveEffectiveProvider } from '@shared/provider-switch-policy'
 import type { AgentId, SessionView } from '@shared/thread'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import type { PendingSwitch } from '@renderer/stores/agent-switch'
+import type { PendingSession } from '@renderer/stores/pending-sessions'
 import type { MainView } from '@renderer/stores/view'
 
 /** Target agent for the sidebar PlanRing and whether the current view targets an agent. */
 export interface ShownAgentTarget {
   hasAgent: boolean
   agent: { hostId: string | null; agentId: AgentId } | null
-  /** True when the viewed session or Bot chat is routed to a custom third-party API provider. */
-  customProvider: boolean
+  /**
+   * The custom third-party API provider the viewed session or started Bot chat is routed to; null
+   * on the agent's own sign-in. A New session or unsent Bot chat leaves it to the caller.
+   */
+  providerId: string | null
 }
 
 /** Active Bot chat target and associated session or empty-chat draft identifier. */
@@ -63,7 +67,10 @@ export function resolveShownSessionId(
 
 export interface ResolveShownAgentInput {
   main: MainView
-  projectPath: string | null
+  /** The host New session in focus starts on, as its screen resolves it. */
+  newSessionHostId?: string | null
+  /** The session New session in focus is starting with its first message. */
+  startingSession?: Pick<PendingSession, 'agentId' | 'hostId'> | null
   bot?: Pick<BotView, 'agentId'>
   /** Resolved home host for the active Bot (combining useBotsStore.homes and botHost fallback). */
   botHostId?: string | null
@@ -81,19 +88,22 @@ export interface ResolveShownAgentInput {
   pendingSwitch?: Pick<PendingSwitch, 'agentId' | 'provider'> | null
 }
 
-function isCustomProviderSession(
+function sessionProviderId(
   pendingSwitch: Pick<PendingSwitch, 'agentId' | 'provider'> | null | undefined,
   threadSession: Pick<SessionView, 'provider' | 'pendingProvider'> | undefined,
   summary: Pick<SessionSummary, 'provider'> | undefined,
-): boolean {
-  if (pendingSwitch) return Boolean(pendingSwitch.provider)
+): string | null {
+  if (pendingSwitch) return pendingSwitch.provider?.providerId ?? null
   return (
     resolveEffectiveProvider({
       optimistic: undefined,
       pendingProvider: threadSession?.pendingProvider,
       localSwitch: null,
-      sessionProvider: threadSession?.provider ?? summary?.provider,
-    }) !== null
+      // A live session back on the agent's own sign-in says null, which an older summary must not
+      // undo.
+      sessionProvider:
+        threadSession?.provider === undefined ? summary?.provider : threadSession.provider,
+    })?.providerId ?? null
   )
 }
 
@@ -101,13 +111,14 @@ function isCustomProviderSession(
  * Resolves the target agent for the sidebar PlanRing from the current main view:
  * 1. Session: prioritizes pending agent switch, then live thread session, then session summary.
  * 2. Bot: uses empty-chat draft agent for unsent chats, else pending switch / live session / bot.
- * 3. New session: uses the selected agent and target host.
+ * 3. New session: uses the session it is starting, else the selected agent and target host.
  * 4. Other pages: returns hasAgent = false so PlanRing falls back to its kept global card.
  */
 export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarget {
   const {
     main,
-    projectPath,
+    newSessionHostId = null,
+    startingSession = null,
     bot,
     botHostId = null,
     botChat,
@@ -125,7 +136,7 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
     const sessionAgentId = threadSession?.agentId ?? summary?.agentId
     const agentId = resolvedPendingAgentId ?? sessionAgentId
     if (!agentId || project === undefined) {
-      return { hasAgent: true, agent: null, customProvider: false }
+      return { hasAgent: true, agent: null, providerId: null }
     }
     return {
       hasAgent: true,
@@ -133,12 +144,12 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
         hostId: hostOfPath(project),
         agentId,
       },
-      customProvider: isCustomProviderSession(pendingSwitch, threadSession, summary),
+      providerId: sessionProviderId(pendingSwitch, threadSession, summary),
     }
   }
 
   if (main.kind === 'bot') {
-    if (!bot) return { hasAgent: true, agent: null, customProvider: false }
+    if (!bot) return { hasAgent: true, agent: null, providerId: null }
     if (botChat?.activeChat && botChat.activeChat.sessionId === null) {
       return {
         hasAgent: true,
@@ -146,12 +157,12 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
           hostId: botHostId,
           agentId: botEmptyAgentId ?? bot.agentId,
         },
-        customProvider: false,
+        providerId: null,
       }
     }
     const project = threadSession?.projectPath ?? summary?.projectPath
     const sessionAgentId = threadSession?.agentId ?? summary?.agentId
-    const customProvider = isCustomProviderSession(pendingSwitch, threadSession, summary)
+    const providerId = sessionProviderId(pendingSwitch, threadSession, summary)
     if (project !== undefined && sessionAgentId) {
       return {
         hasAgent: true,
@@ -159,7 +170,7 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
           hostId: hostOfPath(project),
           agentId: resolvedPendingAgentId ?? sessionAgentId,
         },
-        customProvider,
+        providerId,
       }
     }
     return {
@@ -168,19 +179,22 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
         hostId: botHostId,
         agentId: resolvedPendingAgentId ?? bot.agentId,
       },
-      customProvider,
+      providerId,
     }
   }
 
   if (main.kind === 'new') {
-    if (!main.agentId) return { hasAgent: true, agent: null, customProvider: false }
-    const hostId = main.noProject
-      ? (main.hostId ?? null)
-      : projectPath
-        ? hostOfPath(projectPath)
-        : (main.hostId ?? null)
-    return { hasAgent: true, agent: { hostId, agentId: main.agentId }, customProvider: false }
+    if (startingSession) {
+      const { hostId = null, agentId } = startingSession
+      return { hasAgent: true, agent: { hostId, agentId }, providerId: null }
+    }
+    if (!main.agentId) return { hasAgent: true, agent: null, providerId: null }
+    return {
+      hasAgent: true,
+      agent: { hostId: newSessionHostId, agentId: main.agentId },
+      providerId: null,
+    }
   }
 
-  return { hasAgent: false, agent: null, customProvider: false }
+  return { hasAgent: false, agent: null, providerId: null }
 }

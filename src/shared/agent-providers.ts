@@ -513,9 +513,14 @@ export function formatProviderBalance(
   if (!balance || balance.error) return null
   if (balance.unlimited) return unlimitedLabel ?? '∞'
   if (balance.total === null || !Number.isFinite(balance.total)) return null
-  const code = balance.currency.trim().toUpperCase()
+  return formatProviderAmount(balance.total, balance.currency)
+}
+
+/** Format an amount in a provider's own currency, as its balance is written. */
+export function formatProviderAmount(amount: number, currency: string): string {
+  const code = currency.trim().toUpperCase()
   const sym = CURRENCY_SYMBOLS[code]
-  const fixed = balance.total.toFixed(2)
+  const fixed = amount.toFixed(2)
   return sym ? `${sym}${fixed}` : `${fixed} ${code}`
 }
 

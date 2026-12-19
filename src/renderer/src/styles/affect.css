@@ -2290,8 +2290,11 @@ li[data-row-exit='dust'] > * {
 .kettu-plan-ring__button[aria-expanded='true'] {
   background: var(--bg-selected);
 }
-/* An account that reports only a balance shows its amount in place of the rings. */
+/* An account that reports only a balance shows its amount in place of the rings; a custom API
+   writes it beside its ring. */
 .kettu-plan-ring__button--amount {
+  grid-auto-flow: column;
+  column-gap: var(--space-1);
   width: auto;
   padding: 0 6px;
 }

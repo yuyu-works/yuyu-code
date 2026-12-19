@@ -111,8 +111,13 @@ export interface ProviderBalancePart {
 
 export type ProviderBalanceScope = 'account' | 'key'
 
+/** The error of a balance read whose detection found no balance endpoint at the provider. */
+export const NO_BALANCE_ENDPOINT_ERROR = 'No supported balance endpoint was detected.'
+
 export interface ProviderBalance {
   total: number | null
+  /** The cap of an API key's quota that `total` is left of, when the gateway reports one. */
+  limit?: number
   currency: string
   /** True when the upstream reports unlimited quota for this API key. */
   unlimited?: boolean
@@ -366,6 +371,11 @@ export interface ProviderTestResult {
   balance?: ProviderBalance | null
   /** Populated when automatic balance probing detects a supported gateway reader (e.g. `sub2api`, `new-api`). */
   detectedBalanceSpec?: ProviderBalanceSpec | null
+  /**
+   * True when automatic balance probing could not ask the provider. Unlike a provider that answered
+   * without a balance endpoint, it is worth probing again.
+   */
+  balanceDetectionFailed?: boolean
   /** Whether it serves Codex its own model catalog, as the last listing found. */
   codexCatalog?: boolean
 }

@@ -1171,7 +1171,11 @@ export function paneProjectPath(
   return view.projectPath
 }
 
-function newSessionViewHost(
+/**
+ * The host a New session pane starts on: its project's, as the screen picks it among `projects`,
+ * else the host chosen before a project (null for this computer).
+ */
+export function newSessionViewHost(
   view: Extract<PaneView, { kind: 'new' }>,
   selected: string | null = null,
   projects?: readonly Project[],

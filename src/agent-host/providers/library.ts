@@ -19,6 +19,7 @@ import {
   isLoopbackUrl,
   isProviderAuthKind,
   maskKeyLast4,
+  NO_BALANCE_ENDPOINT_ERROR,
   parseBalanceJsonPath,
   type ModelPrice,
   type ModelProvider,
@@ -1703,6 +1704,8 @@ export class ProviderLibrary implements ProviderLibraryService {
         this.getConfigGeneration(existing.id) === startGeneration)
     let balance: ProviderBalance | null | undefined
     let detectedBalanceSpec: ProviderBalanceSpec | null = null
+    // A detection that could not ask says nothing about whether the provider has a balance endpoint.
+    let detectionFailed = false
     if (
       testStillCurrent &&
       (result.outcome === 'ok' || result.outcome === 'no_models_endpoint') &&
@@ -1731,12 +1734,13 @@ export class ProviderLibrary implements ProviderLibraryService {
             this.fetchFn,
             this.now(),
           )
-          if (detected) {
+          if (detected !== null && detected.spec !== null) {
             balance = detected.balance
             detectedBalanceSpec = detected.spec
             result.balance = detected.balance
             result.detectedBalanceSpec = detected.spec
           }
+          detectionFailed = detected !== null && detected.spec === null
         } else if (balanceSpec) {
           balance = await readProviderBalance(
             {
@@ -1757,7 +1761,10 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
       } catch {
         // Balance lookup is best-effort and must not fail a passing connection test.
+        detectionFailed = true
       }
+      // A provider not saved yet keeps the spec its test settled, so say when nothing was.
+      if (shouldAutoDetectBalance && detectionFailed) result.balanceDetectionFailed = true
     }
 
     if (existing && !overridesConnection) {
@@ -1793,6 +1800,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           } else if (
             shouldAutoDetectBalance &&
             !detectedBalanceSpec &&
+            !detectionFailed &&
             (result.outcome === 'ok' || result.outcome === 'no_models_endpoint') &&
             current.balanceSpec?.reader === 'auto'
           ) {
@@ -1851,7 +1859,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     let detectedSpec: ProviderBalanceSpec | null = null
     if (view.balanceSpec.reader === 'auto') {
       const detected = await detectProviderBalance(view, apiKey, this.fetchFn, now)
-      if (detected) {
+      if (detected !== null && detected.spec !== null) {
         detectedSpec = detected.spec
         balance = detected.balance
       } else {
@@ -1859,7 +1867,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           total: null,
           currency: view.balanceSpec.currency ?? view.currency ?? 'USD',
           fetchedAt: now,
-          error: 'No supported balance endpoint was detected.',
+          error: detected?.error ?? NO_BALANCE_ENDPOINT_ERROR,
         }
       }
     } else {
