@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -27,6 +28,7 @@ import com.anzhiyu.yuyucode.kit.model.ProblemReportEntry
 import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.RoutineChangeEntry
 import com.anzhiyu.yuyucode.kit.model.SettingsChangeEntry
+import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
@@ -220,6 +222,23 @@ class RequestAnswererTest {
         val reasked = ThreadRequest.Permission(ToolEntry(id = "tool-1", title = "Run tests", permission = again), again)
 
         assertEquals(listOf<ThreadRequest>(reasked), answers.of("s1").showing(listOf(reasked)))
+    }
+
+    @Test
+    fun `extension approval needs verification and decline uses the same dedicated method`() = runBlocking {
+        val json = """{"kind":"extension_change","id":"e","action":"switch","install":null,
+            "items":[{"kind":"plugin","id":"p","field":"enabled","title":"Lint","from":false,"to":true}],
+            "expiresAt":12345,"outcome":null}"""
+        val change = requireNotNull(ThreadEntry.fromJson(Json.parseToJsonElement(json).jsonObject).toPendingRequest())
+        val channel = FixtureChannel().respondOk("market.answerExtensionChange")
+        val locked = answerer(channel, mayAllow = { false })
+        locked.answer("s", change, "confirm")
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(locked.answer("s", change, "allow"))
+        locked.answer("s", change, "decline")
+        answerer(channel).answer("s", change, "confirm")
+        assertEquals(listOf("decline", "confirm"), channel.recorded.map { it.params["decision"]!!.jsonPrimitive.content })
+        assertTrue(channel.recorded.all { it.method == "market.answerExtensionChange" })
     }
 
     @Test

@@ -100,6 +100,10 @@ struct RequestAnswerer {
     send(allows: choice != .skip) { try await $0.answerProjectMcp($1, entryId: entryId, choice: choice) }
   }
 
+  func extensionChange(_ entryId: String, _ decision: ExtensionChangeEntry.Decision) {
+    send(allows: decision == .confirm) { try await $0.answerExtensionChange($1, entryId: entryId, decision: decision) }
+  }
+
   func mcpChange(_ entryId: String, _ decision: McpChangeEntry.Decision) {
     send(allows: decision == .confirm) { try await $0.answerMcpChange($1, entryId: entryId, decision: decision) }
   }

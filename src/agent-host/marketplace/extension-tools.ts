@@ -1393,6 +1393,7 @@ export class ExtensionTools {
       listingId,
       name: contents.name,
       title: contents.title,
+      ...(contents.version ? { version: contents.version } : {}),
       publisher: listingHandle ? `@${listingHandle}` : contents.author,
       trust,
       sourceKind: pluginSource.kind,
@@ -1515,6 +1516,7 @@ export class ExtensionTools {
           title: entry.name,
           publisher: entry.publisher,
           trust: entryTrust,
+          ...(entry.version ? { version: entry.version } : {}),
           sourceKind: 'catalog',
           sourceLabel: cat.repository,
           risk: 'low',
@@ -1558,6 +1560,7 @@ export class ExtensionTools {
           listingId,
           name: found.listing.slug,
           title: found.listing.name,
+          version: found.listing.version,
           publisher: `@${found.listing.handle}`,
           trust:
             found.listing.visibility === 'private'
@@ -1645,6 +1648,7 @@ export class ExtensionTools {
         const settledPreview: ExtensionInstallPreview = {
           ...preview,
           installedId: finalSkill.id,
+          ...(finalSkill.version ? { version: finalSkill.version } : {}),
           name: finalSkill.name,
           title: preview.sourceKind === 'kettu' ? preview.title : finalSkill.name,
         }
@@ -1720,6 +1724,7 @@ export class ExtensionTools {
       listingId,
       name: found.listing.slug,
       title: found.listing.name,
+      version: found.listing.version,
       publisher: `@${found.listing.handle}`,
       trust:
         found.listing.visibility === 'private'

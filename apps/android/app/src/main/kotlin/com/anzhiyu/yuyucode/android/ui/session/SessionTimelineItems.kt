@@ -125,6 +125,8 @@ import com.anzhiyu.yuyucode.android.ui.genui.GenUiActionRow
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketIconTile
 import com.anzhiyu.yuyucode.android.ui.marketplace.rememberPublishingAccount
 import com.anzhiyu.yuyucode.android.ui.requests.CompactDiffPreview
+import com.anzhiyu.yuyucode.android.ui.requests.heading
+import com.anzhiyu.yuyucode.android.ui.requests.previewRows
 import com.anzhiyu.yuyucode.android.ui.requests.toolKindIcon
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -4353,6 +4355,34 @@ internal fun ThreadRequestTimelineCard(
                 title = e.item.name,
                 detail = extraDetail,
                 statusText = label,
+                tone = tone,
+                device = e.device,
+                onFocusPending = pending?.let { { onJumpToPendingRequest(it.id) } },
+            )
+        }
+
+        is ThreadEntry.ExtensionChange -> {
+            val e = entry.entry
+            val outcome = e.outcome
+            val (status, tone) = when {
+                e.waits -> "Waiting for you" to HistoryTone.Waiting
+                outcome == null -> "Approved" to HistoryTone.Positive
+                outcome.kind == "declined" -> "Declined" to HistoryTone.Negative
+                outcome.kind == "expired" -> "Expired" to HistoryTone.Neutral
+                outcome.kind == "ended" -> "Withdrawn" to HistoryTone.Neutral
+                outcome.kind == "failed" -> "Failed" to HistoryTone.Negative
+                outcome.kind != "done" -> outcome.kind to HistoryTone.Neutral
+                outcome.undone -> "Undone" to HistoryTone.Neutral
+                outcome.stale -> "Changed again" to HistoryTone.Neutral
+                outcome.needsSetup.isNotEmpty() -> "Needs setup" to HistoryTone.Positive
+                e.install != null -> "Installed" to HistoryTone.Positive
+                else -> "Applied" to HistoryTone.Positive
+            }
+            RequestTimelineCardFrame(
+                icon = YuyuIcon.Marketplace,
+                title = e.heading(),
+                detail = outcome?.message ?: e.previewRows().joinToString("\n") { (label, value) -> "$label · $value" },
+                statusText = YuyuStrings.t(status),
                 tone = tone,
                 device = e.device,
                 onFocusPending = pending?.let { { onJumpToPendingRequest(it.id) } },

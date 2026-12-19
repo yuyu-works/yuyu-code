@@ -2039,6 +2039,7 @@ fun BotChatScreen(
                                         }
 
                                         is ThreadEntry.DeviceAccess,
+                                        is ThreadEntry.ExtensionChange,
                                         is ThreadEntry.ProjectMcp,
                                         is ThreadEntry.HostRequest,
                                         is ThreadEntry.Memory,
