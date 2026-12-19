@@ -288,7 +288,11 @@ export function makeStandIns({ commit, version, zips }) {
       if (asked === `actions/runs/${RUN}/artifacts`) return { artifacts: state.artifacts }
       if (asked === `compare/${commit}...main`) return { status: state.compare }
       if (asked === 'releases') return state.releases
-      if (asked === 'releases/latest') return state.releases.find((release) => release.latest)
+      if (asked === 'releases/latest') {
+        const latest = state.releases.find((release) => release.latest)
+        if (!latest) throw new Error('gh: Not Found (HTTP 404)')
+        return latest
+      }
       throw new Error(`the rehearsal's GitHub does not know ${route}`)
     },
     async send(/** @type {string} */ method, /** @type {string} */ route, /** @type {any} */ body) {
@@ -533,9 +537,59 @@ async function rehearse() {
     if (published.draft || !published.prerelease || published.latest) {
       throw new Error('the release was not published as a prerelease')
     }
+    console.log('\n== Promoting, when reading the latest release fails ==')
+    let patched = false
+    const failing = {
+      ...outside,
+      async api(/** @type {string} */ route, /** @type {string | undefined} */ file) {
+        if (route === `repos/${REPO}/releases/latest`) {
+          throw new Error('gh: Bad Gateway (HTTP 502)')
+        }
+        return outside.api(route, file)
+      },
+      async send(
+        /** @type {string} */ method,
+        /** @type {string} */ route,
+        /** @type {any} */ body,
+      ) {
+        patched = true
+        return outside.send(method, route, body)
+      },
+    }
+    const failedLatest = await promoteRelease(request.folder, failing).then(
+      () => null,
+      (error) => error,
+    )
+    if (!failedLatest?.message.includes('HTTP 502') || patched) {
+      throw failedLatest ?? new Error('promoteRelease treated a non-404 error as no latest release')
+    }
+    console.log(`Stopped: ${failedLatest.message}`)
     console.log('\n== Promoting, twice ==')
     for (let time = 0; time < 2; time++) await promoteRelease(request.folder, outside)
     if (published.prerelease || !published.latest) throw new Error('the release is not the latest')
+    console.log('\n== Publishing again on a full release ==')
+    /** @type {string[]} */
+    const logs = []
+    /** @type {string[]} */
+    const warns = []
+    const realLog = console.log
+    const realWarn = console.warn
+    console.log = (...args) => logs.push(args.join(' '))
+    console.warn = (...args) => warns.push(args.join(' '))
+    try {
+      await publishRelease(request.folder, outside)
+    } finally {
+      console.log = realLog
+      console.warn = realWarn
+    }
+    if (
+      logs.some((line) => line.includes('as a prerelease')) ||
+      !warns.some((line) => line.includes('full release, not a prerelease'))
+    ) {
+      throw new Error(
+        `publishRelease misreported an already-published full release: ${JSON.stringify({ logs, warns })}`,
+      )
+    }
     console.log("\n== The Sign release workflow's jobs ==")
     Object.assign(state, { tags: [], releases: [], assets: {} })
     await rehearseJobs(folder, {

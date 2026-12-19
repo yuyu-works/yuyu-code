@@ -676,6 +676,8 @@ export async function publishRelease(folder, outside) {
   const found = await findRelease(version, outside.api)
   if (!found) throw new Error(`GitHub has no draft Release v${version}`)
   await checkAssets(found.id, files, outside.api)
+  const already = !found.draft
+  let actual = found
   if (found.draft) {
     if (found.target_commitish !== commit) {
       throw new Error(`the draft is for ${found.target_commitish}, not ${commit}`)
@@ -691,10 +693,24 @@ export async function publishRelease(folder, outside) {
       )
     }
     const fields = { draft: false, prerelease: true, make_latest: 'false' }
-    await outside.send('PATCH', `repos/${REPO}/releases/${found.id}`, fields)
+    actual = await outside.send('PATCH', `repos/${REPO}/releases/${found.id}`, fields)
   }
   await checkTag(version, commit, outside.api)
-  console.log(`Published v${version} at ${commit}, as a prerelease`)
+  if (actual?.prerelease === false) {
+    console.warn(
+      `Warning: v${version} at ${commit} is ${already ? 'already ' : ''}published as a full release, not a prerelease`,
+    )
+  } else {
+    console.log(`Published v${version} at ${commit}, as a prerelease`)
+  }
+}
+
+/** @param {unknown} error */
+function isNotFound(error) {
+  if (!error || typeof error !== 'object') return false
+  const err = /** @type {{ stderr?: unknown, message?: unknown, status?: unknown }} */ (error)
+  if (err.status === 404) return true
+  return /\bHTTP 404\b/.test(`${err.stderr ?? ''}\n${err.message ?? ''}`)
 }
 
 /**
@@ -710,10 +726,16 @@ export async function promoteRelease(folder, outside) {
   if (!found || found.draft) throw new Error(`v${version} is not published: publish it first`)
   await checkTag(version, commit, outside.api)
   // GitHub answers 404 while no release is the latest.
-  const latest = async () =>
-    /** @type {string} */ (
-      (await outside.api(`repos/${REPO}/releases/latest`).catch(() => null))?.tag_name ?? 'none'
-    )
+  const latest = async () => {
+    try {
+      return /** @type {string} */ (
+        (await outside.api(`repos/${REPO}/releases/latest`))?.tag_name ?? 'none'
+      )
+    } catch (error) {
+      if (isNotFound(error)) return 'none'
+      throw error
+    }
+  }
   const before = await latest()
   if (before.localeCompare(`v${version}`, 'en', { numeric: true }) > 0) {
     throw new Error(`${before} is the latest release already, and newer than v${version}`)
