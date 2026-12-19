@@ -515,6 +515,32 @@ function started() {
   }
 }
 
+/** What an update that does not finish leaves running, and the version on disk on macOS. */
+function traces() {
+  try {
+    const list = execFileSync('ps', ['-axo', 'pid,ppid,command'], { encoding: 'utf8' })
+    const ours = list
+      .split('\n')
+      .filter((l) => /Yuyu|ShipIt|yuyu-code/.test(l) && !/ps -axo|update-check/.test(l))
+    const kinds = ours.map((l) =>
+      l.trim().split(/\s+/).slice(2).join(' ').replace(/ --.*/, '').slice(-60),
+    )
+    const disk =
+      platform === 'darwin'
+        ? execFileSync(
+            '/usr/bin/plutil',
+            ['-extract', 'CFBundleShortVersionString', 'raw', `${installed}/Contents/Info.plist`],
+            {
+              encoding: 'utf8',
+            },
+          ).trim()
+        : ''
+    return `${disk ? `${disk} on disk; ` : ''}${[...new Set(kinds)].join(' | ') || 'none'}`
+  } catch (error) {
+    return `unknown: ${error instanceof Error ? error.message : error}`
+  }
+}
+
 /** The old app finds the update, downloads it, quits and opens again as `to`, by itself. */
 async function update(url) {
   serving = true
@@ -534,6 +560,7 @@ async function update(url) {
   // The page goes away when the app quits for the update, which ends this request.
   evaluate(url, 'window.kettu.updates.download().then(() => true)', 600_000).catch(() => {})
   let last = ''
+  let traced = ''
   let failure = ''
   while (Date.now() - begun < 600_000 && started().length === runs) {
     const status = await evaluate(url, 'window.kettu.updates.getStatus()', 5000).catch(() => null)
@@ -541,6 +568,8 @@ async function update(url) {
       ? `${status.state.kind}${status.phase ? `/${status.phase}` : ''}`
       : 'no window'
     if (kind !== last) say('update:', (last = kind))
+    const seen = traces()
+    if (seen !== traced) say(`processes, ${(traced = seen)}`)
     if (status?.state.kind === 'error') {
       failure = status.state.message ?? JSON.stringify(status.state)
       break
@@ -549,6 +578,15 @@ async function update(url) {
   }
   const seconds = Math.round((Date.now() - begun) / 1000)
   const now = started().slice(runs)
+  if (!now.length) {
+    screen('update.png')
+    // Squirrel.Mac's installer keeps a log of its own.
+    const shipIt = path.join(home, 'Library', 'Caches', 'com.anzhiyu.yuyucode.ShipIt')
+    for (const name of existsSync(shipIt) ? readdirSync(shipIt) : []) {
+      if (name.endsWith('.log'))
+        console.log(`--- ${name}\n${readFileSync(path.join(shipIt, name), 'utf8')}`)
+    }
+  }
   const reopened = now.at(-1) ?? (failure ? `refused: ${failure}` : 'not in 10 minutes')
   expect(`It updates and opens again by itself (${seconds} s)`, reopened === to, from, reopened)
   if (now.length) await delay(10_000) // let the reopened app settle before it is stopped
