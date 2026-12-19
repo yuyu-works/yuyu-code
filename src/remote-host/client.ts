@@ -2322,7 +2322,7 @@ class HostLink {
     }
     if (reason === 'removed') {
       hosts.update(this.id, { removed: true })
-      this.client.options.twoWay?.hostRemoved(this.id)
+      this.client.options.twoWay?.hostRemoved(this.id, 'peer')
       return this.set({ state: 'stopped', reason: 'removed' })
     }
     if (reason === 'update_client') return this.set({ state: 'stopped', reason })
@@ -6022,9 +6022,9 @@ export class HostClient {
     }
   }
 
-  /** Forgets a host here: its connection ends, and the host is told nothing. */
+  /** Forgets a host here. Only a linked two-way grant is also revoked. */
   async remove(id: string, linked = true): Promise<boolean> {
-    if (linked) this.options.twoWay?.hostRemoved(id)
+    if (linked) this.options.twoWay?.hostRemoved(id, 'local')
     this.dataLanes.closeHost(id)
     this.links.get(id)?.close()
     this.links.delete(id)

@@ -311,10 +311,11 @@ export class TwoWayPairing {
     if (device.twoWayHostId) void this.options.client()?.remove(device.twoWayHostId, false)
   }
 
-  hostRemoved(id: string): void {
+  hostRemoved(id: string, by: 'local' | 'peer'): void {
     const server = this.options.server()
     if (!server) return this.options.revokedWhileDisabled?.(id)
     const device = server.options.devices.list().find((d) => d.twoWayHostId === id)
-    if (device) void server.removeDevice(device.id)
+    // When the peer revoked us, also drop our host entry. A local forget already does that.
+    if (device) void server.removeDevice(device.id, 'owner', by === 'peer')
   }
 }

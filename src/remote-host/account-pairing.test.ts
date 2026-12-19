@@ -930,6 +930,28 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     },
   )
 
+  it('revokes both grants when forgetting a linked host', async () => {
+    const t = await pairedDesktops()
+    const result = t.a.request(t.host)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.b.answer(t.prompts[0]!.requestId, true)
+    expect(await result).toBe('added')
+    expect(await t.client.remove(t.host.id)).toBe(true)
+    await expect
+      .poll(
+        () => [
+          t.client.list(),
+          t.studioClient.list(),
+          t.server.online(),
+          t.laptop.online(),
+          t.server.options.devices.list(),
+          t.laptop.options.devices.list(),
+        ],
+        POLL,
+      )
+      .toEqual([[], [], [], [], [], []])
+  })
+
   it('rolls back only the new grant when the reverse route is offline', async () => {
     const t = await pairedDesktops()
     t.reverseRelay.stop()
