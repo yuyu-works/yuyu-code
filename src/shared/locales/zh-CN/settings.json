@@ -1974,6 +1974,9 @@
       "modelOptional": "模型（可选）",
       "envSet": "已设置。Kettu 保存它，只在 {{name}} 启动时交给它。"
     },
+    "geminiSignedIn": "已登录",
+    "geminiKeyConfigured": "已配置 Gemini API 密钥",
+    "geminiCheckSignIn": "打开 Gemini CLI 查看登录状态",
     "needsSignInLine": "需要你登录",
     "needsProviderLine": "未配置模型厂商",
     "signInPill": "登录",

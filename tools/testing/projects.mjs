@@ -116,6 +116,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/boot/boot-exits.test.ts',
   'src/renderer/src/boot/boot.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
+  'src/renderer/src/features/settings/agents-section.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',
   'src/renderer/src/stores/store-sync.test.ts',
