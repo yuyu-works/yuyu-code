@@ -1,8 +1,8 @@
-import { chmod, writeFile } from 'node:fs/promises'
+import { chmod, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import type { Locale } from '@shared/locale'
-import type { ProgramOptions, ProgramRun } from './adapter-install'
+import { runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE } from './agents/claude-code'
 import { CODEX } from './agents/codex'
@@ -29,6 +29,7 @@ import {
   shimTarget,
   type CliFiles,
 } from './installed-cli'
+import { processControl } from './process-tree'
 import { TextRing } from './ring'
 import { tempFolder } from './testing/temp'
 import { zcodeKeyringImportArg } from './zcode/desktop-cli'
@@ -1324,4 +1325,66 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
     })
     expect(freshOnOlderNode.state).toBe('node-outdated')
   })
+})
+
+// Detection waits for these answers, and New session and the first run wait for detection.
+describe.skipIf(process.platform === 'win32')('a CLI whose output never closes', () => {
+  /** A CLI that starts a helper with a hold on its output, then goes on with `source`. */
+  async function cliWithHelper(source: string): Promise<string> {
+    const dir = await tempFolder('yuyu-cli-helper-')
+    const program = path.join(dir, 'cli.cjs')
+    const pidFile = path.join(dir, 'helper.pid')
+    await writeFile(
+      program,
+      [
+        `#!${process.execPath}`,
+        "const helper = require('node:child_process').spawn(",
+        "  process.execPath, ['-e', 'setTimeout(() => {}, 60000)'],",
+        "  { detached: true, stdio: ['ignore', 'inherit', 'inherit'] },",
+        ')',
+        'helper.unref()',
+        `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(helper.pid))`,
+        source,
+      ].join('\n'),
+    )
+    await chmod(program, 0o755)
+    onTestFinished(async () => {
+      process.kill(Number(await readFile(pidFile, 'utf8')), 'SIGKILL')
+    })
+    return program
+  }
+
+  it('answers once the CLI itself has ended, though its helper runs on', async () => {
+    const program = await cliWithHelper("console.log('1.2.3')")
+    const versions = new CliVersions({
+      platform: process.platform === 'darwin' ? 'darwin' : 'linux',
+      isDesktopApp: async () => false,
+    })
+    expect(await versions.probe(program, { PATH: process.env.PATH })).toEqual({ version: '1.2.3' })
+  })
+
+  it('gives up at the time limit on a CLI that cannot be stopped', async () => {
+    const dir = await tempFolder('yuyu-cli-endless-')
+    const program = path.join(dir, 'cli.cjs')
+    await writeFile(program, `#!${process.execPath}\nsetInterval(() => {}, 60000)\n`)
+    await chmod(program, 0o755)
+    const run = runProgram({
+      program,
+      args: ['--version'],
+      cwd: dir,
+      env: { PATH: process.env.PATH },
+      // Windows ends it with taskkill, which here fails as it does for another user's process.
+      platform: 'win32',
+      timeoutMs: 100,
+      lingerMs: 1_000,
+      control: {
+        ...processControl('win32'),
+        taskkill: async ([pid]) => {
+          onTestFinished(() => void process.kill(pid!, 'SIGKILL'))
+          throw new Error('Access is denied.')
+        },
+      },
+    })
+    expect(await run).toMatchObject({ code: null, timedOut: true })
+  }, 15_000)
 })

@@ -360,7 +360,7 @@ import {
   type VersionChoice,
 } from './harness-versions'
 import { HostedRun, type HostedRunHooks, type Served } from './hosted-run'
-import { t } from './i18n'
+import { t, tYuyu } from './i18n'
 import {
   installOffer,
   installsOnStart,
@@ -463,6 +463,8 @@ export function processLauncher(platform: Platform, timings?: StopTimings): Agen
 }
 
 export interface AgentTimings {
+  /** yuyu: How long a harness that is slow to look for may hold up the first list of the agents. */
+  firstDetectionMs: number
   idleMs: number
   initializeMs: number
   /** How long an adapter install may take, download included. */
@@ -500,6 +502,8 @@ export interface AgentTimings {
 }
 
 export const AGENT_TIMINGS: AgentTimings = {
+  // yuyu: a network folder on PATH that is gone takes 20 to 30 s to say so on Windows.
+  firstDetectionMs: 60_000,
   idleMs: 5 * 60_000,
   initializeMs: 30_000,
   installMs: 15 * 60_000,
@@ -1717,22 +1721,65 @@ export class AgentManager {
 
   // Detection.
 
-  /** The first detection pass, after the environment resolves; agents.list waits for it. */
+  /**
+   * The first detection pass, after the environment resolves; agents.list waits for it.
+   * yuyu: Past `firstDetectionMs` one of the user's programs found is enough to end it, and the
+   * harnesses still being looked for report themselves once they are done.
+   */
   detectAll(): Promise<void> {
     this.detected ??= (async () => {
-      await this.deps.env.ready()
-      await Promise.all([...this.harnesses.values()].map((h) => this.detect(h)))
+      const { diagnostics, env } = this.deps
+      await env.ready().catch((error: unknown) => {
+        const reason = (error as Error).message
+        diagnostics.log('warn', `Detecting without the environment of the shell: ${reason}`)
+      })
+      const harnesses = [...this.harnesses.values()]
+      const { firstDetectionMs } = this.timings
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const late = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, firstDetectionMs)
+      })
+      await Promise.race([Promise.all(harnesses.map((h) => this.detect(h))), late])
+      clearTimeout(timer)
+      // None found yet must not pass for none, as the first start adds what was found only once.
+      while (this.userPrograms().length === 0 && harnesses.some((h) => !h.detection)) {
+        await Promise.race(harnesses.flatMap((h) => h.detecting ?? []))
+      }
+      for (const h of harnesses) {
+        if (!h.detection) {
+          this.undetected(h, tYuyu('detect.slow', { seconds: firstDetectionMs / 1000 }))
+        }
+      }
       this.noteStartMoves()
     })()
     return this.detected
   }
 
+  /** yuyu: Never rejects: one harness that cannot be looked for must not take the others with it. */
   private detect(h: Harness): Promise<void> {
-    const run = this.runDetect(h).finally(() => {
-      if (h.detecting === run) h.detecting = null
-    })
+    const run = this.runDetect(h)
+      .catch((error: unknown) => this.undetected(h, (error as Error).message))
+      .finally(() => {
+        if (h.detecting === run) h.detecting = null
+      })
     h.detecting = run
     return run
+  }
+
+  /**
+   * yuyu: A detection of `h` found nothing out, for the reason in `why`. What an earlier one found
+   * holds; without one the harness says why it cannot run, as it would pass for one that can.
+   */
+  private undetected(h: Harness, why: string): void {
+    this.deps.diagnostics.log('warn', `${h.def.name}: not detected: ${why}`)
+    if (h.detection) return
+    const detail = tYuyu('detect.failed', { agent: h.def.name, reason: why })
+    h.detection = { state: 'not-installed', detail, reason: { kind: 'cannot-run', why } }
+    for (const slot of this.agentsOf(h)) {
+      slot.state = h.detection.state
+      slot.detail = detail
+    }
+    this.emit(this.home(h))
   }
 
   private async runDetect(h: Harness): Promise<void> {
