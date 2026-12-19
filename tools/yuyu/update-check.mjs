@@ -330,8 +330,7 @@ function launch(port) {
     '--ignore-certificate-errors',
   ]
   const agent = path.resolve(/** @type {string} */ (args.agent))
-  // On macOS through Launch Services, as from the Dock: a copy the runner started as its child
-  // never quit for Squirrel.Mac's update, which then waited.
+  // On macOS through Launch Services, as from the Dock and as Squirrel.Mac starts it again.
   const child =
     platform === 'darwin'
       ? spawn(
@@ -505,14 +504,23 @@ async function seed(url) {
   return ids
 }
 
-/** The versions the app wrote at each start, from its log. */
+// Where the app logs: beside the data folder when started with it, and on macOS in the system's
+// folder when started without, as after an update.
+const logFolders = [
+  path.join(data, 'logs'),
+  ...(platform === 'darwin' ? [path.join(home, 'Library', 'Logs', PRODUCT)] : []),
+]
+
+/** The versions the app wrote at each start, from its logs. */
 function started() {
-  try {
-    const log = readFileSync(path.join(data, 'logs', 'main.log'), 'utf8')
-    return [...log.matchAll(/"message":"Yuyu Code (\d+\.\d+\.\d+[^ "]*) on /g)].map((m) => m[1])
-  } catch {
-    return []
-  }
+  return logFolders.flatMap((folder) => {
+    try {
+      const log = readFileSync(path.join(folder, 'main.log'), 'utf8')
+      return [...log.matchAll(/"message":"Yuyu Code (\d+\.\d+\.\d+[^ "]*) on /g)].map((m) => m[1])
+    } catch {
+      return []
+    }
+  })
 }
 
 /** What an update that does not finish leaves running, and the version on disk on macOS. */
@@ -521,7 +529,7 @@ function traces() {
     const list = execFileSync('ps', ['-axo', 'pid,ppid,command'], { encoding: 'utf8' })
     const ours = list
       .split('\n')
-      .filter((l) => /Yuyu|ShipIt|yuyu-code/.test(l) && !/ps -axo|update-check/.test(l))
+      .filter((l) => /Yuyu Code|ShipIt/.test(l) && !/ps -axo|update-check/.test(l))
     const kinds = ours.map((l) =>
       l.trim().split(/\s+/).slice(2).join(' ').replace(/ --.*/, '').slice(-60),
     )
@@ -690,20 +698,21 @@ function report() {
   ]
   writeFileSync(path.join(out, 'summary.md'), lines.join('\n'))
   if (failed.length) {
-    for (const name of ['main.log', 'agent-host.log']) {
-      const file = path.join(data, 'logs', name)
-      if (!existsSync(file)) continue
-      const tail = readFileSync(file, 'utf8').split('\n').slice(-120)
-      console.log(`--- ${name}\n${tail.map((l) => l.slice(0, 600)).join('\n')}`)
-    }
-    if (existsSync(requests)) console.log(`--- requests\n${readFileSync(requests, 'utf8')}`)
-    const logs = path.join(data, 'logs')
-    if (existsSync(logs)) {
-      mkdirSync(path.join(out, 'logs'), { recursive: true })
-      for (const name of readdirSync(logs)) {
-        if (name.endsWith('.log')) copyFileSync(path.join(logs, name), path.join(out, 'logs', name))
+    for (const [i, folder] of logFolders.entries()) {
+      for (const name of ['main.log', 'agent-host.log']) {
+        const file = path.join(folder, name)
+        if (!existsSync(file)) continue
+        const tail = readFileSync(file, 'utf8').split('\n').slice(-120)
+        console.log(`--- ${file}\n${tail.map((l) => l.slice(0, 600)).join('\n')}`)
+      }
+      if (!existsSync(folder)) continue
+      const copy = path.join(out, i ? `logs-${i}` : 'logs')
+      mkdirSync(copy, { recursive: true })
+      for (const name of readdirSync(folder)) {
+        if (name.endsWith('.log')) copyFileSync(path.join(folder, name), path.join(copy, name))
       }
     }
+    if (existsSync(requests)) console.log(`--- requests\n${readFileSync(requests, 'utf8')}`)
   }
   console.log(lines.join('\n'))
   return failed.length ? 1 : 0
