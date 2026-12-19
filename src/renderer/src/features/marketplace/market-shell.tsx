@@ -807,7 +807,7 @@ export function MarketShellHeader({
   onAddLocal: () => void
   onAddMcp: () => void
   onImportAgents: () => void
-  onPublish?: () => void
+  onPublish: () => void
   publishHintOpen: boolean
   onPublishHintOpenChange: (open: boolean) => void
   onPrefetchInstalled?: () => void
