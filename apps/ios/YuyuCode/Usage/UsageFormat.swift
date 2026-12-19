@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// How usage numbers and times read, the same across the page and the sheet: compact counts in
 /// the locale's own units (万 and 亿 in Chinese), dollars, shares and times.
@@ -21,6 +21,12 @@ nonisolated enum UsageFormat {
   static func usd(_ amount: Double) -> String {
     let safe = GeometrySafety.finite(amount)
     return safe.formatted(.currency(code: "USD").precision(.fractionLength(safe < 100 ? 2 : 0)))
+  }
+
+  static func cost(_ amount: Double, _ currency: String) -> String {
+    if currency == "USD" { return usd(amount) }
+    if amount > 0, amount < 0.01 { return "<" + money(0.01, currency) }
+    return money(amount, currency)
   }
 
   /// A balance in its own currency, with cents.
@@ -47,8 +53,8 @@ nonisolated enum UsageFormat {
   }
 
   /// An amount in the metric: a compact count, or dollars.
-  static func value(_ value: Double, _ kind: UsageMetric.Kind) -> String {
-    kind == .cost ? usd(value) : count(value)
+  static func value(_ value: Double, _ kind: UsageMetric.Kind, currency: String = "USD") -> String {
+    kind == .cost ? cost(value, currency) : count(value)
   }
 
   static func date(_ at: Double) -> Date { Date(timeIntervalSince1970: GeometrySafety.finite(at) / 1000) }
