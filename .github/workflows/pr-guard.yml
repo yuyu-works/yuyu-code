@@ -1,6 +1,6 @@
 name: PR Guard
 
-# Checks a pull request's target branch, title, description and history. It reads them from the API,
+# Checks a pull request's target branch, title, description and commits. It reads them from the API,
 # so a re-run or an overlapping run judges the current ones; no pull request code is checked out.
 on:
   pull_request:
@@ -77,8 +77,22 @@ jobs:
               )
             }
 
+            // GitHub credits every author and co-author of a commit as a contributor, and a squash
+            // adds a co-author line for each author other than the one who opened the pull request.
+            const authors = new Set([pr.user?.login, 'github-actions[bot]'])
+            const credited = commits.filter(
+              ({ author, commit }) =>
+                !authors.has(author?.login) || /^co-authored-by:/im.test(commit.message)
+            )
+            if (credited.length > 0) {
+              const list = credited.map(({ sha }) => sha.slice(0, 9)).join(', ')
+              errors.push(
+                `Commits must be by the author of this pull request and carry no Co-authored-by line: ${list}. Run \`git commit --amend --reset-author\` on each.`
+              )
+            }
+
             if (errors.length > 0) {
               for (const msg of errors) core.setFailed(msg)
             } else {
-              core.info('PR target branch, title, linked issue and history checks passed.')
+              core.info('PR target branch, title, linked issue and commit checks passed.')
             }
