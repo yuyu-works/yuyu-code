@@ -122,6 +122,7 @@ import {
 } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { showDraftProvider } from '@renderer/stores/shown-provider'
 import { loadYuyuRoles, useYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -910,6 +911,12 @@ function DraftComposer({
     effectiveDraftProvider !== undefined
       ? effectiveDraftProvider
       : (defaultProviderView ?? undefined)
+  // The sidebar ring shows the provider the session would start on, picked here or by default.
+  const shownProviderId = displayProvider?.providerId ?? null
+  useEffect(() => {
+    if (!paneId || !agentId) return
+    return showDraftProvider(paneId, { hostId, agentId, providerId: shownProviderId })
+  }, [paneId, hostId, agentId, shownProviderId])
   // The role chosen for the next session, which a workflow's steps replace with their own.
   const roles = useYuyuRoles(hostId)
   useEffect(() => {

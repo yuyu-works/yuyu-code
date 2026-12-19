@@ -1,7 +1,7 @@
 import type { AccountProfile, AccountStatus } from '@shared/account'
 import type { AgentAccount, AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { isProviderKeyQuota } from '@shared/agent-providers'
-import type { ModelProvider } from '@shared/providers'
+import { NO_BALANCE_ENDPOINT_ERROR, type ModelProvider } from '@shared/providers'
 import type { AgentId, ConfigOption, HarnessId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
 import { platformName } from '@shared/platform'
@@ -133,8 +133,10 @@ export type ApiReading =
   | {
       kind: 'quota'
       keyQuota: true
+      /** What is left as the gateway reports it, below zero when the key is overdrawn. */
       left: number
       limit: number
+      /** The share of the cap used, at most all of it. */
       usedPercent: number
       currency: string
     }
@@ -150,21 +152,24 @@ export function apiReading(
   const keyQuota = isProviderKeyQuota(balance, balanceSpec)
   if (provider.isLocal || !balanceSpec) return { kind: 'unsupported', keyQuota }
   if (!balance) return { kind: 'unread', keyQuota }
-  // Detection that finds no balance endpoint is how a provider turns out to report none.
-  if (balance.error)
-    return { kind: balanceSpec.reader === 'auto' ? 'unsupported' : 'failed', keyQuota }
+  if (balance.error) {
+    // Detection that finds no balance endpoint is how a provider turns out to report none; one
+    // that could not ask failed like any other read.
+    const none = balanceSpec.reader === 'auto' && balance.error === NO_BALANCE_ENDPOINT_ERROR
+    return { kind: none ? 'unsupported' : 'failed', keyQuota }
+  }
   if (balance.unlimited) return { kind: 'unlimited', keyQuota: true }
   const amount = balance.total
   if (amount === null || !Number.isFinite(amount)) return { kind: 'unknown', keyQuota }
   const limit = balance.limit
   if (keyQuota && limit !== undefined && Number.isFinite(limit) && limit > 0) {
-    const left = Math.min(Math.max(amount, 0), limit)
+    const used = Math.min(Math.max(limit - amount, 0), limit)
     return {
       kind: 'quota',
       keyQuota: true,
-      left,
+      left: amount,
       limit,
-      usedPercent: Math.round(((limit - left) / limit) * 100),
+      usedPercent: Math.round((used / limit) * 100),
       currency: balance.currency,
     }
   }

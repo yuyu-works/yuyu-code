@@ -41,6 +41,7 @@ import { cn } from '@renderer/lib/utils'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { startConfig } from '@renderer/features/session/new-session/start-options'
 import { useStartConfig } from '@renderer/features/session/new-session/use-start-config'
+import { focusedPane } from '@renderer/features/split/layout'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import {
   isAgentOfficialDisabled,
@@ -59,6 +60,7 @@ import {
 import { botEmptyStartKey, resolveBotEmptyStart, useBotsStore } from '@renderer/stores/bots'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useShownProviderStore } from '@renderer/stores/shown-provider'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { planLimitWays, readLimitsThrough } from '@renderer/stores/usage'
 import { ONLINE_HOSTS, openUsage, useViewStore } from '@renderer/stores/view'
@@ -214,6 +216,14 @@ function useShownPlanTarget(): ShownPlanTarget {
   const pendingSwitch = useAgentSwitchStore((s) =>
     targetSessionId ? (s.pending[targetSessionId] ?? null) : null,
   )
+  // The provider the session's composer shows, a switch the agent has not taken yet included.
+  const composerProviderId = useShownProviderStore((s) =>
+    targetSessionId ? s.sessions[targetSessionId]?.providerId : undefined,
+  )
+  const focusedPaneId = useViewStore((s) => focusedPane(s.layout).id)
+  const draft = useShownProviderStore((s) =>
+    main.kind === 'new' ? s.drafts[focusedPaneId] : undefined,
+  )
   const botHostId = main.kind === 'bot' ? (botHome ?? botHost(main.botId)) : null
 
   const target = useMemo(
@@ -252,12 +262,17 @@ function useShownPlanTarget(): ShownPlanTarget {
   const cachedEntry = useAgentOptionsStore((s) =>
     target.agent ? optionsOn(s, target.agent.hostId)[target.agent.agentId] : undefined,
   )
-  // A New session or unsent Bot chat starts on what its composer shows: the Bot's model, else the
-  // agent's default provider.
+  // A New session or unsent Bot chat starts on what its composer shows: the provider picked there,
+  // else the Bot's model or the agent's default provider.
   const unsentBot =
     main.kind === 'bot' && bot && botChat.activeChat?.sessionId === null ? bot : null
   const providerId = useMemo(() => {
+    // What the composer shows wins, unless a switch to another agent names its own provider.
+    if (composerProviderId !== undefined && !pendingSwitch) return composerProviderId
     if (!target.agent || (main.kind !== 'new' && !unsentBot)) return target.providerId
+    if (draft?.agentId === target.agent.agentId && draft.hostId === target.agent.hostId) {
+      return draft.providerId
+    }
     const route = {
       harnessId: harnessOf(target.agent.agentId),
       providerConfig,
@@ -276,10 +291,13 @@ function useShownPlanTarget(): ShownPlanTarget {
       : resolveAgentDefaultProviderView(route)
     return view?.providerId ?? null
   }, [
+    composerProviderId,
+    pendingSwitch,
     target.agent,
     target.providerId,
     main.kind,
     unsentBot,
+    draft,
     providerConfig,
     providers,
     status,
@@ -645,7 +663,7 @@ const NAVIGABLE = 'button:not([role="radio"])'
 const PLAN_CARD_SENSORS = [PointerSensor]
 
 /** Every account's plan cards on an inset panel, a custom API's first, then Open Usage. */
-function PlanPopover({
+export function PlanPopover({
   currentKey,
   api,
   close,

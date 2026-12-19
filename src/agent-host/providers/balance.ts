@@ -4,6 +4,7 @@
 import {
   deriveBalanceEndpointUrl,
   deriveProviderOriginBase,
+  NO_BALANCE_ENDPOINT_ERROR,
   parseBalanceJsonPath,
   type ModelProvider,
   type ProviderAuthKind,
@@ -20,8 +21,11 @@ const BALANCE_TIMEOUT_MS = 10_000
 const AUTO_DETECT_TIMEOUT_MS = 5_000
 const MAX_BALANCE_BYTES = 128 * 1024
 const NEW_API_DEFAULT_QUOTA_PER_UNIT = 500_000
-// One-API / New-API report 100,000,000 USD as hard_limit_usd when a token has unlimited quota.
-const OPENAI_BILLING_UNLIMITED_THRESHOLD_USD = 100_000_000
+// One-API / New-API report exactly this as an unlimited token's hard_limit_usd, while a token's
+// quota in raw units, when the gateway does not convert it to currency, can be larger yet finite.
+const NEW_API_UNLIMITED_HARD_LIMIT = 100_000_000
+// Amounts are kept to four decimals, so two closer than this are the same amount.
+const SAME_AMOUNT = 0.0001
 const CURRENCY_CODE_RE = /^[A-Z]{3,8}$/
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -236,6 +240,46 @@ function leftOf(value: unknown, cap: unknown = null): QuotaLeft | null {
   return remaining === null ? null : { remaining, cap: toNumber(cap) }
 }
 
+const SUBSCRIPTION_WINDOWS = ['daily', 'weekly', 'monthly'] as const
+
+/** What each limit of a Sub2API subscription leaves of its cap; a limit of 0 or none is unset. */
+function subscriptionWindows(value: unknown): QuotaLeft[] {
+  if (!isRecord(value)) return []
+  return SUBSCRIPTION_WINDOWS.flatMap((window) => {
+    const cap = toNumber(value[`${window}_limit_usd`])
+    const used = toNumber(value[`${window}_usage_usd`])
+    if (cap === null || cap <= 0 || used === null) return []
+    return [{ remaining: Math.max(0, roundAmount(cap - used)), cap }]
+  })
+}
+
+/** What each rate limit of a Sub2API key leaves of its cap. */
+function rateLimitWindows(value: unknown): QuotaLeft[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry) => {
+    const left = windowRemaining(entry)
+    return left !== null && left.cap !== null ? [left] : []
+  })
+}
+
+function tightest(windows: readonly QuotaLeft[]): QuotaLeft | null {
+  let least: QuotaLeft | null = null
+  for (const window of windows) {
+    if (least === null || window.remaining < least.remaining) least = window
+  }
+  return least
+}
+
+/**
+ * What is left with the cap of the limit that leaves the same: Sub2API repeats at its top level
+ * what the tightest of a key's limits leaves, without that limit's cap.
+ */
+function withCapOf(left: QuotaLeft | null, limits: readonly QuotaLeft[]): QuotaLeft | null {
+  if (left === null || left.cap !== null) return left
+  const same = limits.find((limit) => Math.abs(limit.remaining - left.remaining) < SAME_AMOUNT)
+  return same ? { remaining: left.remaining, cap: same.cap } : left
+}
+
 function parseSub2ApiBalance(
   body: unknown,
   spec: ProviderBalanceSpec,
@@ -282,26 +326,61 @@ function parseSub2ApiBalance(
     }
   }
 
-  // The cap goes with the record the amount came from: another record's may be another window's,
-  // and a balance has none.
-  const left =
-    leftOf(root.remaining, root.limit) ??
-    (toNumber(quota?.remaining) !== null ? windowRemaining(quota) : null) ??
-    leftOf(root.balance) ??
-    (toNumber(subscription?.remaining) !== null ? windowRemaining(subscription) : null) ??
-    leftOf(data?.remaining, data?.limit) ??
-    leftOf(data?.balance) ??
-    windowRemaining(quota) ??
-    windowRemaining(subscription) ??
-    (windows
-      ? (windowRemaining(windows.daily) ??
-        windowRemaining(windows.weekly) ??
-        windowRemaining(windows.monthly))
-      : null)
-  if (left === null) return null
+  const reported = toNumber(root.remaining) ?? toNumber(data?.remaining)
+  // A subscription that sets none of its limits reports -1 left.
+  if (subscription && reported === -1) {
+    return {
+      total: null,
+      currency,
+      unlimited: true,
+      scope: 'key',
+      fetchedAt: now,
+      error: null,
+    }
+  }
 
   const divisor =
     spec.scale !== undefined && Number.isFinite(spec.scale) && spec.scale > 0 ? spec.scale : 1
+  const rateLimits = rateLimitWindows(root.rate_limits ?? data?.rate_limits)
+  // A key without limits of its own spends the account's wallet, which the gateway reports as its
+  // balance.
+  const wallet = toNumber(root.balance) ?? toNumber(data?.balance)
+  if (wallet !== null && !quota && !subscription && !windows && rateLimits.length === 0) {
+    return {
+      total: roundAmount((reported ?? wallet) / divisor),
+      currency,
+      scope: 'account',
+      fetchedAt: now,
+      error: null,
+    }
+  }
+
+  const limits = [
+    windowRemaining(quota),
+    ...subscriptionWindows(subscription),
+    ...rateLimits,
+  ].filter((limit): limit is QuotaLeft => limit !== null && limit.cap !== null)
+  // A record's own cap goes with the amount read from it: another record's may be another window's,
+  // and a balance has none.
+  const left = withCapOf(
+    leftOf(root.remaining, root.limit) ??
+      (toNumber(quota?.remaining) !== null ? windowRemaining(quota) : null) ??
+      leftOf(root.balance) ??
+      (toNumber(subscription?.remaining) !== null ? windowRemaining(subscription) : null) ??
+      leftOf(data?.remaining, data?.limit) ??
+      leftOf(data?.balance) ??
+      windowRemaining(quota) ??
+      windowRemaining(subscription) ??
+      (windows
+        ? (windowRemaining(windows.daily) ??
+          windowRemaining(windows.weekly) ??
+          windowRemaining(windows.monthly))
+        : null) ??
+      // A key with only rate limits reports no amount of its own.
+      tightest(rateLimits),
+    limits,
+  )
+  if (left === null) return null
   return keyQuota(left.remaining, left.cap, currency, now, divisor)
 }
 
@@ -346,7 +425,7 @@ function parseOpenAiBillingSubscription(
     toNumber(body.system_hard_limit_usd) ??
     toNumber(body.soft_limit_usd)
   if (hardLimit === null) return null
-  if (hardLimit >= OPENAI_BILLING_UNLIMITED_THRESHOLD_USD) {
+  if (hardLimit === NEW_API_UNLIMITED_HARD_LIMIT) {
     return { unlimited: true }
   }
   return { unlimited: false, hardLimit, hasPaymentMethod: body.has_payment_method === true }
@@ -606,9 +685,38 @@ function isUsableBalance(balance: ProviderBalance | null): balance is ProviderBa
 
 const AUTO_DETECT_CANDIDATES = ['sub2api', 'new-api'] as const
 
+const HTTP_STATUS_RE = /\(HTTP (\d{3})\)/
+// What a provider answers when it has no such endpoint, or none that reads as a balance.
+const NOT_A_BALANCE_ENDPOINT = new Set([
+  'Balance response format was not recognized.',
+  'Balance response was too large.',
+  'Balance endpoint URL could not be derived.',
+])
+
+/**
+ * Whether a candidate's read failed before the provider could answer for its endpoint: a server
+ * error, a timeout, too many requests or no connection says nothing about whether it has one.
+ */
+function failedInTransit(error: string | null | undefined): boolean {
+  if (!error) return false
+  const status = HTTP_STATUS_RE.exec(error)?.[1]
+  if (status !== undefined) {
+    const code = Number(status)
+    return code >= 500 || code === 408 || code === 429
+  }
+  return !NOT_A_BALANCE_ENDPOINT.has(error)
+}
+
+/**
+ * What detection found: a reader and its balance, or, when none could be asked, why. Null means the
+ * provider answered without a balance endpoint, or cannot be asked at all.
+ */
+export type BalanceDetection =
+  { spec: ProviderBalanceSpec; balance: ProviderBalance } | { spec: null; error: string }
+
 /**
  * Probes common open-source gateway balance endpoints (Sub2API and New-API / One-API) in parallel
- * and returns the first matching reader and parsed balance, or null if none respond with a balance.
+ * and returns the first matching reader and parsed balance.
  */
 export async function detectProviderBalance(
   provider: Pick<ModelProvider, 'isLocal' | 'currency' | 'headers'> &
@@ -616,7 +724,7 @@ export async function detectProviderBalance(
   apiKey: string | null,
   fetchFn: Fetch = fetch,
   now = Date.now(),
-): Promise<{ spec: ProviderBalanceSpec; balance: ProviderBalance } | null> {
+): Promise<BalanceDetection | null> {
   if (provider.isLocal) return null
   const authKind: ProviderAuthKind = provider.authKind ?? 'bearer'
   if (authKind !== 'none' && !apiKey) return null
@@ -646,7 +754,8 @@ export async function detectProviderBalance(
       return { spec: attempt.spec, balance: attempt.balance }
     }
   }
-  return null
+  const error = attempts.map((attempt) => attempt.balance?.error).find(failedInTransit)
+  return error ? { spec: null, error } : null
 }
 
 async function readProviderBalanceWithTimeout(
@@ -666,13 +775,13 @@ async function readProviderBalanceWithTimeout(
 
   if (spec.reader === 'auto') {
     const detected = await detectProviderBalance(provider, apiKey, fetchFn, now)
-    if (detected) return detected.balance
+    if (detected !== null && detected.spec !== null) return detected.balance
     const currency = normalizeCurrency(spec.currency ?? provider.currency, 'USD')
     return {
       total: null,
       currency,
       fetchedAt: now,
-      error: 'No supported balance endpoint was detected.',
+      error: detected?.error ?? NO_BALANCE_ENDPOINT_ERROR,
     }
   }
 

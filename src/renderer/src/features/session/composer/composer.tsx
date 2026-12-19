@@ -76,6 +76,7 @@ import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { showSessionProvider } from '@renderer/stores/shown-provider'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
@@ -1174,6 +1175,9 @@ function ComposerInner({
     localSwitch: providerSwitch,
     sessionProvider: session.provider,
   })
+  // The sidebar ring shows the provider this composer shows, a switch on its way included.
+  const shownProviderId = effectiveProvider?.providerId ?? null
+  useEffect(() => showSessionProvider(sessionId, shownProviderId), [sessionId, shownProviderId])
   const outOfCredit = useOutOfCredit(sessionId)
   const rejected = useThreadsStore((s) => endedOnRejection(s.replicas[sessionId]?.state))
   const asked = useThreadsStore((s) => awaitsAnswer(s.replicas[sessionId]?.state))
