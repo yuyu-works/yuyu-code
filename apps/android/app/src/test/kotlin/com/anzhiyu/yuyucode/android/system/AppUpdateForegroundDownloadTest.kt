@@ -1,7 +1,9 @@
 package com.anzhiyu.yuyucode.android.system
 
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import okhttp3.Call
 import okhttp3.Callback
@@ -10,6 +12,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.BufferedSource
 import okio.Timeout
 import okio.buffer
@@ -21,6 +24,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import com.anzhiyu.yuyucode.android.app.AppForegroundState
 import com.anzhiyu.yuyucode.kit.update.AndroidReleaseInfo
 import com.anzhiyu.yuyucode.kit.update.AppUpdateHelper
 import java.io.File
@@ -741,6 +745,440 @@ class AppUpdateForegroundDownloadTest {
         assertFalse(File(tempDir, "Kettu-0.0.36.apk").exists())
     }
 
+    // --- 5. Headless cold-start foreground detection & ready-state check guards ---
+
+    @Test
+    fun `AppForegroundState defaults to background for headless cold starts and honors notification launch and leave hints`() {
+        val processStarted = AtomicBoolean(false)
+        val fg = AppForegroundState(processLifecycleInForeground = { processStarted.get() })
+
+        // Headless cold start (e.g. notification Retry broadcast): no Activity has started yet.
+        assertFalse(fg.isInForeground())
+        assertTrue(fg.isInBackground)
+
+        // Tapping an update notification invokes openAppUpdateFromNotification() during MainActivity.onCreate()
+        // before ProcessLifecycleOwner reaches STARTED.
+        fg.onOpeningFromNotification()
+        assertTrue(fg.isInForeground())
+        assertFalse(fg.isInBackground)
+
+        // Activity enters started/resumed and ProcessLifecycleOwner catches up.
+        fg.onActivityStarted()
+        processStarted.set(true)
+        fg.onEnterForeground()
+        fg.onActivityResumed()
+        assertTrue(fg.isInForeground())
+
+        // Leaving foreground immediately flips to background ahead of ProcessLifecycleOwner.onStop()'s ~700ms delay.
+        fg.onActivityLeavingForeground()
+        assertFalse(fg.isInForeground())
+        assertTrue(fg.isInBackground)
+
+        processStarted.set(false)
+        fg.onEnterBackground()
+        assertFalse(fg.isInForeground())
+
+        // Returning to foreground via Activity start flips back immediately.
+        fg.onActivityStarted()
+        assertTrue(fg.isInForeground())
+    }
+
+    @Test
+    fun `headless cold-start retryDownloadFromNotification stays background, posts completion notification, and defers installer until resume`(@TempDir tempDir: File) {
+        val apkBytes = ByteArray(16 * 1024) { 0x6A }
+        val release = sampleRelease(version = "0.0.36", bytes = apkBytes)
+        val prefs = InMemoryUpdatePrefs().apply {
+            putString(
+                AppUpdateController.KEY_PERSISTED_RECORD,
+                PersistedUpdateRecordCodec.encode(
+                    PersistedUpdateRecord(
+                        release = release,
+                        phase = PersistedUpdatePhase.FAILED,
+                        errorMessage = "Network dropped",
+                    ),
+                ),
+            )
+        }
+        val host = FakeUpdateForegroundHost()
+        val processStarted = AtomicBoolean(false)
+        val foregroundState = AppForegroundState(processLifecycleInForeground = { processStarted.get() })
+        val launchedCount = AtomicInteger(0)
+
+        val controller = buildController(
+            updatesDir = tempDir,
+            callFactory = FakeCallFactory { req ->
+                streamingResponse(req, apkBytes.inputStream(), apkBytes.size.toLong())
+            },
+            prefs = prefs,
+            foregroundHost = host,
+            isAppInForeground = { foregroundState.isInForeground() },
+            canInstallPackages = { true },
+            launchInstaller = { _, _ ->
+                launchedCount.incrementAndGet()
+                Result.success(Unit)
+            },
+        )
+
+        // Trigger Retry from notification broadcast with no Activity ever started.
+        controller.retryDownloadFromNotification()
+        awaitCondition { controller.state.value is AppUpdateState.ReadyToInstall }
+
+        assertFalse(controller.dialogVisible.value, "Headless notification retry must not mark dialog visible")
+        assertEquals(0, launchedCount.get(), "Headless retry must not attempt BAL-blocked installer launch")
+        assertEquals(
+            listOf<UpdateResultNotification>(UpdateResultNotification.ReadyToInstall("0.0.36")),
+            host.resultNotifications,
+        )
+
+        // Once the user later opens the app, the deferred installer launches once.
+        processStarted.set(true)
+        foregroundState.onActivityStarted()
+        foregroundState.onActivityResumed()
+        controller.onActivityResumed()
+        assertEquals(1, launchedCount.get())
+        assertTrue(controller.dialogVisible.value)
+    }
+
+    @Test
+    fun `headless cold-start retryDownloadFromNotification posts NeedsInstallPermission and Failed notifications`(@TempDir tempDir: File) {
+        val apkBytes = ByteArray(12 * 1024) { 0x5B }
+        val release = sampleRelease(version = "0.0.36", bytes = apkBytes)
+
+        // 1. Missing install permission posts NeedsInstallPermission notification without opening dialog.
+        val permPrefs = InMemoryUpdatePrefs().apply {
+            putString(
+                AppUpdateController.KEY_PERSISTED_RECORD,
+                PersistedUpdateRecordCodec.encode(
+                    PersistedUpdateRecord(
+                        release = release,
+                        phase = PersistedUpdatePhase.FAILED,
+                        errorMessage = "Timeout",
+                    ),
+                ),
+            )
+        }
+        val permHost = FakeUpdateForegroundHost()
+        val permForeground = AppForegroundState(processLifecycleInForeground = { false })
+        val permController = buildController(
+            updatesDir = File(tempDir, "perm").apply { mkdirs() },
+            callFactory = FakeCallFactory { req ->
+                streamingResponse(req, apkBytes.inputStream(), apkBytes.size.toLong())
+            },
+            prefs = permPrefs,
+            foregroundHost = permHost,
+            isAppInForeground = { permForeground.isInForeground() },
+            canInstallPackages = { false },
+        )
+
+        permController.retryDownloadFromNotification()
+        awaitCondition { permController.state.value is AppUpdateState.NeedsInstallPermission }
+
+        assertFalse(permController.dialogVisible.value)
+        assertEquals(
+            listOf<UpdateResultNotification>(UpdateResultNotification.NeedsInstallPermission("0.0.36")),
+            permHost.resultNotifications,
+        )
+
+        // 2. Repeated failure during headless retry posts Failed notification instead of dropping it.
+        val failPrefs = InMemoryUpdatePrefs().apply {
+            putString(
+                AppUpdateController.KEY_PERSISTED_RECORD,
+                PersistedUpdateRecordCodec.encode(
+                    PersistedUpdateRecord(
+                        release = release,
+                        phase = PersistedUpdatePhase.FAILED,
+                        errorMessage = "First failure",
+                    ),
+                ),
+            )
+        }
+        val failHost = FakeUpdateForegroundHost()
+        val failForeground = AppForegroundState(processLifecycleInForeground = { false })
+        val failController = buildController(
+            updatesDir = File(tempDir, "fail").apply { mkdirs() },
+            callFactory = FakeCallFactory { throw IOException("Still offline") },
+            prefs = failPrefs,
+            foregroundHost = failHost,
+            isAppInForeground = { failForeground.isInForeground() },
+            canInstallPackages = { true },
+        )
+
+        failController.retryDownloadFromNotification()
+        awaitCondition {
+            val st = failController.state.value
+            st is AppUpdateState.Failed && st.message == "Still offline"
+        }
+
+        assertFalse(failController.dialogVisible.value)
+        assertEquals(
+            listOf<UpdateResultNotification>(UpdateResultNotification.Failed("0.0.36", "Still offline")),
+            failHost.resultNotifications,
+        )
+    }
+
+    @Test
+    fun `headless cold-start restorePersistedState defers auto-launch until Activity resumes`(@TempDir tempDir: File) {
+        val apkBytes = ByteArray(16 * 1024) { 0x4E }
+        val release = sampleRelease(version = "0.0.36", bytes = apkBytes)
+        File(tempDir, "Kettu-0.0.36.apk").writeBytes(apkBytes)
+        val prefs = InMemoryUpdatePrefs().apply {
+            putString(
+                AppUpdateController.KEY_PERSISTED_RECORD,
+                PersistedUpdateRecordCodec.encode(
+                    PersistedUpdateRecord(
+                        release = release,
+                        phase = PersistedUpdatePhase.NEEDS_INSTALL_PERMISSION,
+                    ),
+                ),
+            )
+        }
+        val processStarted = AtomicBoolean(false)
+        val foregroundState = AppForegroundState(processLifecycleInForeground = { processStarted.get() })
+        val launchedCount = AtomicInteger(0)
+
+        val controller = buildController(
+            updatesDir = tempDir,
+            callFactory = FakeCallFactory { error("Network must not be called") },
+            prefs = prefs,
+            foregroundHost = FakeUpdateForegroundHost(),
+            isAppInForeground = { foregroundState.isInForeground() },
+            canInstallPackages = { true },
+            launchInstaller = { _, _ ->
+                launchedCount.incrementAndGet()
+                Result.success(Unit)
+            },
+        )
+
+        awaitCondition { controller.state.value is AppUpdateState.ReadyToInstall }
+        assertEquals(0, launchedCount.get(), "Headless restore must not launch installer in background")
+        assertFalse(controller.dialogVisible.value)
+
+        // When the Activity actually resumes, the deferred install launches once.
+        processStarted.set(true)
+        foregroundState.onActivityStarted()
+        foregroundState.onActivityResumed()
+        controller.onActivityResumed()
+        assertEquals(1, launchedCount.get())
+        assertTrue(controller.dialogVisible.value)
+    }
+
+    @Test
+    fun `silent checkForUpdates preserves ReadyToInstall for same version or error and switches smoothly on newer version`(@TempDir tempDir: File) {
+        val apkBytes = ByteArray(16 * 1024) { 0x7C }
+        val release36 = sampleRelease(version = "0.0.36", bytes = apkBytes)
+        val release37 = sampleRelease(version = "0.0.37", bytes = ByteArray(16 * 1024) { 0x7D })
+        val prefs = InMemoryUpdatePrefs()
+        val host = FakeUpdateForegroundHost()
+        val inForeground = AtomicBoolean(false)
+        val clock = AtomicLong(100_000_000L)
+        val launchedCount = AtomicInteger(0)
+        val latestRequests = AtomicInteger(0)
+        val remoteMode = AtomicInteger(0) // 0 = same 0.0.36, 1 = network error, 2 = newer 0.0.37
+        val ioDispatcher = StandardTestDispatcher()
+
+        val callFactory = FakeCallFactory { req ->
+            if (req.url.toString() == AppUpdateHelper.DEFAULT_LATEST_URL) {
+                latestRequests.incrementAndGet()
+                when (remoteMode.get()) {
+                    0 -> jsonResponse(req, release36)
+                    1 -> throw IOException("Feed unavailable")
+                    else -> jsonResponse(req, release37)
+                }
+            } else {
+                streamingResponse(req, apkBytes.inputStream(), apkBytes.size.toLong())
+            }
+        }
+
+        val controller = buildController(
+            updatesDir = tempDir,
+            callFactory = callFactory,
+            prefs = prefs,
+            foregroundHost = host,
+            isAppInForeground = { inForeground.get() },
+            canInstallPackages = { true },
+            launchInstaller = { _, _ ->
+                launchedCount.incrementAndGet()
+                Result.success(Unit)
+            },
+            clockMs = { clock.get() },
+            ioDispatcher = ioDispatcher,
+        )
+
+        // Complete a background download (with dialog hidden) so state is ReadyToInstall with pendingInstallerLaunch = true.
+        controller.downloadAndInstall(release36)
+        controller.dismissDialog()
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
+        assertEquals(0, launchedCount.get())
+        assertFalse(controller.dialogVisible.value)
+
+        // 1. Silent check returning the same version (0.0.36) must never enter Checking and must keep ReadyToInstall intact.
+        remoteMode.set(0)
+        controller.checkForUpdates(manual = false)
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
+        // Duplicate call while check is in flight must be ignored.
+        controller.checkForUpdates(manual = false)
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(1, latestRequests.get())
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
+        assertEquals(release36, (controller.state.value as AppUpdateState.ReadyToInstall).release)
+        assertFalse(controller.dialogVisible.value)
+
+        // Returning to foreground still triggers deferred installer launch once.
+        inForeground.set(true)
+        controller.onActivityResumed()
+        assertEquals(1, launchedCount.get())
+
+        // 2. Advance past 6h throttle; network failure during silent check must not clobber ReadyToInstall.
+        clock.addAndGet(7L * 60L * 60L * 1000L)
+        remoteMode.set(1)
+        controller.checkForUpdates(manual = false)
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(2, latestRequests.get())
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
+
+        // 3. Advance past 6h throttle; remote publishing strictly newer 0.0.37 switches cleanly to Available(0.0.37).
+        clock.addAndGet(7L * 60L * 60L * 1000L)
+        remoteMode.set(2)
+        val cancelsBefore = host.resultCancelCount.get()
+        controller.checkForUpdates(manual = false)
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(3, latestRequests.get())
+        val switched = assertInstanceOf(AppUpdateState.Available::class.java, controller.state.value)
+        assertEquals("0.0.37", switched.release.version)
+        assertEquals(release37, controller.availableRelease.value)
+        assertTrue(controller.dialogVisible.value)
+        assertNull(prefs.getString(AppUpdateController.KEY_PERSISTED_RECORD, null))
+        assertTrue(host.resultCancelCount.get() > cancelsBefore)
+        // Resuming must NOT launch the superseded 0.0.36 APK.
+        controller.onActivityResumed()
+        assertEquals(1, launchedCount.get())
+    }
+
+    @Test
+    fun `silent checkForUpdates preserves NeedsInstallPermission and does not open dialog when headless`(@TempDir tempDir: File) {
+        val apkBytes = ByteArray(12 * 1024) { 0x39 }
+        val release36 = sampleRelease(version = "0.0.36", bytes = apkBytes)
+        val canInstall = AtomicBoolean(false)
+        val launchedCount = AtomicInteger(0)
+        val latestRequests = AtomicInteger(0)
+        val ioDispatcher = StandardTestDispatcher()
+
+        val callFactory = FakeCallFactory { req ->
+            if (req.url.toString() == AppUpdateHelper.DEFAULT_LATEST_URL) {
+                latestRequests.incrementAndGet()
+                jsonResponse(req, release36)
+            } else {
+                streamingResponse(req, apkBytes.inputStream(), apkBytes.size.toLong())
+            }
+        }
+
+        val controller = buildController(
+            updatesDir = File(tempDir, "needs-perm").apply { mkdirs() },
+            callFactory = callFactory,
+            prefs = InMemoryUpdatePrefs(),
+            foregroundHost = FakeUpdateForegroundHost(),
+            isAppInForeground = { false },
+            canInstallPackages = { canInstall.get() },
+            launchInstaller = { _, _ ->
+                launchedCount.incrementAndGet()
+                Result.success(Unit)
+            },
+            clockMs = { 100_000_000L },
+            ioDispatcher = ioDispatcher,
+        )
+
+        controller.downloadAndInstall(release36)
+        controller.dismissDialog()
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.NeedsInstallPermission::class.java, controller.state.value)
+        assertFalse(controller.dialogVisible.value)
+
+        controller.checkForUpdates(manual = false)
+        assertInstanceOf(AppUpdateState.NeedsInstallPermission::class.java, controller.state.value)
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(1, latestRequests.get())
+        assertInstanceOf(AppUpdateState.NeedsInstallPermission::class.java, controller.state.value)
+        assertFalse(controller.dialogVisible.value)
+
+        // Granting permission and resuming still launches the verified APK.
+        canInstall.set(true)
+        controller.onActivityResumed()
+        assertEquals(1, launchedCount.get())
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
+
+        // Headless silent check from Idle updates availableRelease/state without opening dialog.
+        val headlessIo = StandardTestDispatcher()
+        val headlessRequests = AtomicInteger(0)
+        val headlessController = buildController(
+            updatesDir = File(tempDir, "headless-check").apply { mkdirs() },
+            callFactory = FakeCallFactory { req ->
+                headlessRequests.incrementAndGet()
+                jsonResponse(req, release36)
+            },
+            prefs = InMemoryUpdatePrefs(),
+            foregroundHost = FakeUpdateForegroundHost(),
+            isAppInForeground = { false },
+            clockMs = { 100_000_000L },
+            ioDispatcher = headlessIo,
+        )
+        headlessController.checkForUpdates(manual = false)
+        headlessIo.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.Available::class.java, headlessController.state.value)
+        assertEquals(1, headlessRequests.get())
+        assertEquals(release36, headlessController.availableRelease.value)
+        assertFalse(headlessController.dialogVisible.value, "Headless silent check must not set dialogVisible")
+    }
+
+    @Test
+    fun `checkForUpdates skips while cold-start restoreInFlight is verifying cached APK`(@TempDir tempDir: File) {
+        val apkBytes = ByteArray(16 * 1024) { 0x62 }
+        val release = sampleRelease(version = "0.0.36", bytes = apkBytes)
+        File(tempDir, "Kettu-0.0.36.apk").writeBytes(apkBytes)
+        val prefs = InMemoryUpdatePrefs().apply {
+            putString(
+                AppUpdateController.KEY_PERSISTED_RECORD,
+                PersistedUpdateRecordCodec.encode(
+                    PersistedUpdateRecord(
+                        release = release,
+                        phase = PersistedUpdatePhase.READY_TO_INSTALL,
+                    ),
+                ),
+            )
+        }
+        val ioDispatcher = StandardTestDispatcher()
+        val networkCalls = AtomicInteger(0)
+
+        val controller = buildController(
+            updatesDir = tempDir,
+            callFactory = FakeCallFactory { req ->
+                networkCalls.incrementAndGet()
+                jsonResponse(req, release)
+            },
+            prefs = prefs,
+            foregroundHost = FakeUpdateForegroundHost(),
+            isAppInForeground = { true },
+            canInstallPackages = { true },
+            clockMs = { 100_000_000L },
+            ioDispatcher = ioDispatcher,
+        )
+
+        // Restore SHA-256 verification is queued on ioDispatcher (restoreInFlight == true).
+        assertInstanceOf(AppUpdateState.Available::class.java, controller.state.value)
+
+        // Silent check while restore is in flight must not overwrite state with Checking or hit network.
+        controller.checkForUpdates(manual = false)
+        assertEquals(0, networkCalls.get())
+        assertInstanceOf(AppUpdateState.Available::class.java, controller.state.value)
+
+        // Letting restore finish transitions cleanly to ReadyToInstall without being aborted.
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertInstanceOf(AppUpdateState.ReadyToInstall::class.java, controller.state.value)
+        assertEquals(release, (controller.state.value as AppUpdateState.ReadyToInstall).release)
+    }
+
     // --- Test fixtures ---
 
     private fun sampleRelease(version: String, bytes: ByteArray): AndroidReleaseInfo =
@@ -765,12 +1203,13 @@ class AppUpdateForegroundDownloadTest {
         currentVersion: String = "0.0.35",
         clockMs: () -> Long = { System.currentTimeMillis() },
         autoCleanupOnInit: Boolean = false,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     ): AppUpdateController = AppUpdateController(
         updatesDir = updatesDir,
         latestUrl = AppUpdateHelper.DEFAULT_LATEST_URL,
         callFactoryProvider = { callFactory },
         mainDispatcher = UnconfinedTestDispatcher(),
-        ioDispatcher = Dispatchers.IO,
+        ioDispatcher = ioDispatcher,
         prefs = prefs,
         canInstallPackages = canInstallPackages,
         launchInstaller = launchInstaller,
@@ -784,6 +1223,27 @@ class AppUpdateForegroundDownloadTest {
         autoCleanupOnInit = autoCleanupOnInit,
         autoRestoreOnInit = true,
     )
+
+    private fun jsonResponse(request: Request, release: AndroidReleaseInfo): Response {
+        val json = """
+            {
+              "version": "${release.version}",
+              "tag": "${release.tag}",
+              "publishedAt": ${release.publishedAtMs},
+              "url": "${release.url}",
+              "size": ${release.sizeBytes},
+              "sha256": "${release.sha256.orEmpty()}",
+              "notes": "${release.notes.orEmpty().replace("\n", "\\n")}"
+            }
+        """.trimIndent()
+        return Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .body(json.toResponseBody("application/json".toMediaType()))
+            .build()
+    }
 
     private fun streamingResponse(request: Request, stream: InputStream, contentLength: Long): Response {
         val body = object : ResponseBody() {

@@ -170,7 +170,7 @@ public enum MediaReferences {
   /// The media references a reply names, in order and each once: explicit Markdown images first-class
   /// with `.image`, and inline code and links to local paths with `.text` (tables included).
   public static func references(inMarkdown markdown: String) -> [MediaReference] {
-    let prepared = prepareMarkdown(markdown)
+    let prepared = prepareMarkdown(MarkdownHtmlComments.strip(markdown))
     let options = AttributedString.MarkdownParsingOptions(
       interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
     guard let parsed = try? AttributedString(markdown: prepared, options: options) else { return [] }

@@ -858,12 +858,25 @@ class NotificationActionReceiver : BroadcastReceiver() {
     companion object {
         @Volatile
         var onQuickAnswer: (
-            (hostId: String, sessionId: String, requestId: String, optionId: String?, allow: Boolean) -> Unit
+            (
+                hostId: String,
+                sessionId: String,
+                requestId: String,
+                optionId: String?,
+                allow: Boolean,
+                onAccepted: () -> Unit,
+            ) -> Unit
         )? = null
 
         @Volatile
         var onQuestionAnswer: (
-            (hostId: String, sessionId: String, requestId: String, answer: QuestionAnswer) -> Unit
+            (
+                hostId: String,
+                sessionId: String,
+                requestId: String,
+                answer: QuestionAnswer,
+                onAccepted: () -> Unit,
+            ) -> Unit
         )? = null
 
         @Volatile
@@ -922,20 +935,21 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val requestId = intent.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID) ?: return
         val notifId = intent.getIntExtra(YuyuNotificationManager.EXTRA_NOTIFICATION_ID, 0)
 
+        val appContext = context.applicationContext
+        val dismiss = { dismissNotificationAfterAction(appContext, hostId, sessionId, notifId) }
+
         when (intent.action) {
             YuyuNotificationManager.ACTION_QUESTION_REPLY -> {
                 val results = RemoteInput.getResultsFromIntent(intent)
                 val rawText = results?.getCharSequence(YuyuNotificationManager.KEY_QUESTION_REPLY_TEXT)
                 val answer = NotificationReplySupport.parseQuestionTextReply(rawText) ?: return
-                dismissNotificationAfterAction(context, hostId, sessionId, notifId)
-                dispatchQuestionAnswer(context, hostId, sessionId, requestId, answer)
+                dispatchQuestionAnswer(appContext, hostId, sessionId, requestId, answer, onAccepted = dismiss)
                 return
             }
             YuyuNotificationManager.ACTION_QUESTION_CHOICE -> {
                 val choiceIndex = intent.getIntExtra(YuyuNotificationManager.EXTRA_CHOICE_INDEX, -1)
                 val answer = NotificationReplySupport.parseQuestionChoiceReply(choiceIndex) ?: return
-                dismissNotificationAfterAction(context, hostId, sessionId, notifId)
-                dispatchQuestionAnswer(context, hostId, sessionId, requestId, answer)
+                dispatchQuestionAnswer(appContext, hostId, sessionId, requestId, answer, onAccepted = dismiss)
                 return
             }
         }
@@ -950,7 +964,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
             )
             return
         }
-        dismissNotificationAfterAction(context, hostId, sessionId, notifId)
         val callback = onQuickAnswer
         if (callback != null) {
             callback.invoke(
@@ -959,14 +972,16 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 requestId,
                 intent.getStringExtra(YuyuNotificationManager.EXTRA_OPTION_ID),
                 allow,
+                dismiss,
             )
         } else {
-            val app = (context.applicationContext as? YuyuApplication)?.appModel
+            val app = (appContext as? YuyuApplication)?.appModel
             app?.hostById(hostId)?.answerFromNotification(
                 sessionId = sessionId,
                 requestId = requestId,
                 allowOptionId = intent.getStringExtra(YuyuNotificationManager.EXTRA_OPTION_ID),
                 allow = allow,
+                onAccepted = dismiss,
             )
         }
     }
@@ -994,27 +1009,20 @@ class NotificationActionReceiver : BroadcastReceiver() {
         sessionId: String,
         requestId: String,
         answer: QuestionAnswer,
+        onAccepted: () -> Unit,
     ) {
         val hook = onQuestionAnswer
         if (hook != null) {
-            hook.invoke(hostId, sessionId, requestId, answer)
+            hook.invoke(hostId, sessionId, requestId, answer, onAccepted)
             return
         }
         val app = (context.applicationContext as? YuyuApplication)?.appModel ?: return
         val host = app.hostById(hostId) ?: return
-        val computerName = host.state.value.name
-        host.answers.send(
+        host.answerQuestionFromNotification(
             sessionId = sessionId,
             requestId = requestId,
-            allows = false,
-            call = { it.respondToQuestions(sessionId, requestId, listOf(answer)) },
-            onFailed = {
-                app.notifications.showAnswerNotSent(
-                    hostId = hostId,
-                    sessionId = sessionId,
-                    text = YuyuStrings.tf("%@ didn't get your answer. Open the request to answer it.", computerName),
-                )
-            },
+            answer = answer,
+            onAccepted = onAccepted,
         )
     }
 }

@@ -512,7 +512,7 @@ fun formatSessionMcpTokens(count: Int, locale: Locale = Locale.US): String =
 
 /**
  * In-thread proposal card for an agent adding a server to Kettu's MCP library or toggling library
- * server switches (`kind = "mcp_change"`). Always asks for confirmation, even in Full access.
+ * server switches (`kind = "mcp_change"`). Applies directly in Full access mode.
  */
 @Serializable(with = McpChangeEntrySerializer::class)
 data class McpChangeEntry(
