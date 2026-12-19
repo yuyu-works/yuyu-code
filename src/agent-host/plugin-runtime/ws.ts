@@ -10,6 +10,7 @@ import type https from 'node:https'
 import WebSocket, { type RawData } from 'ws'
 import type { Platform } from '@shared/platform'
 import { PLUGIN_WS_EVENTS, PLUGIN_WS_LIMITS } from '@shared/plugin-bot-channels'
+import { PluginCallError } from '@shared/plugin-host'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Env } from '../find-command'
 import {
@@ -74,14 +75,17 @@ function parseHeaders(raw: unknown): Record<string, string> {
   const out: Record<string, string> = {}
   if (raw === undefined) return out
   if (!isRecord(raw) || Object.keys(raw).length > MAX_HEADERS) {
-    throw new Error(`headers must be an object of at most ${MAX_HEADERS} strings`)
+    throw new PluginCallError(
+      'invalid_params',
+      `headers must be an object of at most ${MAX_HEADERS} strings`,
+    )
   }
   for (const [name, value] of Object.entries(raw)) {
     if (!HEADER_NAME.test(name) || typeof value !== 'string' || value.length > 8192) {
-      throw new Error(`Header "${name.slice(0, 100)}" is invalid`)
+      throw new PluginCallError('invalid_params', `Header "${name.slice(0, 100)}" is invalid`)
     }
     if (FORBIDDEN_HEADERS.has(name.toLowerCase())) {
-      throw new Error(`Header "${name}" is managed by ${PRODUCT_NAME}`)
+      throw new PluginCallError('invalid_params', `Header "${name}" is managed by ${PRODUCT_NAME}`)
     }
     out[name] = value
   }
@@ -104,20 +108,26 @@ export class PluginWebSockets {
 
   open(pluginId: string, permissions: readonly string[], rawOptions: unknown): { id: string } {
     if (!isRecord(rawOptions) || typeof rawOptions.url !== 'string') {
-      throw new Error('options.url must be a WebSocket URL')
+      throw new PluginCallError('invalid_params', 'options.url must be a WebSocket URL')
     }
     if (rawOptions.url.length > FETCH_URL_CHARS) {
-      throw new Error(`URL must be at most ${FETCH_URL_CHARS} characters`)
+      throw new PluginCallError(
+        'invalid_params',
+        `URL must be at most ${FETCH_URL_CHARS} characters`,
+      )
     }
     const url = URL.parse(rawOptions.url)
-    if (!url) throw new Error('The address is not a valid URL')
+    if (!url) throw new PluginCallError('invalid_params', 'The address is not a valid URL')
 
     let activeForPlugin = 0
     for (const item of this.sockets.values()) {
       if (item.pluginId === pluginId) activeForPlugin++
     }
     if (activeForPlugin >= PLUGIN_WS_LIMITS.maxSockets) {
-      throw new Error(`A plugin may hold at most ${PLUGIN_WS_LIMITS.maxSockets} open WebSockets`)
+      throw new PluginCallError(
+        'busy',
+        `A plugin may hold at most ${PLUGIN_WS_LIMITS.maxSockets} open WebSockets`,
+      )
     }
 
     const origins = this.deps.customOrigins?.(pluginId) ?? []
@@ -134,7 +144,10 @@ export class PluginWebSockets {
         rawOptions.protocols.length > 8 ||
         !rawOptions.protocols.every((p) => typeof p === 'string' && p.length > 0 && p.length <= 128)
       ) {
-        throw new Error('protocols must be an array of at most 8 non-empty strings')
+        throw new PluginCallError(
+          'invalid_params',
+          'protocols must be an array of at most 8 non-empty strings',
+        )
       }
       protocols = rawOptions.protocols as string[]
     }
@@ -247,23 +260,26 @@ export class PluginWebSockets {
       typeof rawOptions.id !== 'string' ||
       typeof rawOptions.data !== 'string'
     ) {
-      throw new Error('options.id and options.data must be strings')
+      throw new PluginCallError('invalid_params', 'options.id and options.data must be strings')
     }
     const managed = this.sockets.get(rawOptions.id)
     if (!managed || managed.pluginId !== pluginId) {
-      throw new Error('Unknown WebSocket id')
+      throw new PluginCallError('not_found', 'Unknown WebSocket id')
     }
     if (!managed.ws || managed.ws.readyState !== WebSocket.OPEN) {
-      throw new Error('WebSocket is not open')
+      throw new PluginCallError('unavailable', 'WebSocket is not open')
     }
     const encoding = rawOptions.encoding ?? 'text'
     if (encoding !== 'text' && encoding !== 'base64') {
-      throw new Error('encoding must be "text" or "base64"')
+      throw new PluginCallError('invalid_params', 'encoding must be "text" or "base64"')
     }
     const payload = encoding === 'base64' ? Buffer.from(rawOptions.data, 'base64') : rawOptions.data
     const byteLen = typeof payload === 'string' ? Buffer.byteLength(payload) : payload.length
     if (byteLen > PLUGIN_WS_LIMITS.maxFrameBytes) {
-      throw new Error(`Frame exceeds ${PLUGIN_WS_LIMITS.maxFrameBytes / 1024} KB limit`)
+      throw new PluginCallError(
+        'too_large',
+        `Frame exceeds ${PLUGIN_WS_LIMITS.maxFrameBytes / 1024} KB limit`,
+      )
     }
     managed.ws.send(payload)
     return null
@@ -271,7 +287,7 @@ export class PluginWebSockets {
 
   close(pluginId: string, rawOptions: unknown): null {
     if (!isRecord(rawOptions) || typeof rawOptions.id !== 'string') {
-      throw new Error('options.id must be a string')
+      throw new PluginCallError('invalid_params', 'options.id must be a string')
     }
     const managed = this.sockets.get(rawOptions.id)
     if (!managed || managed.pluginId !== pluginId) return null

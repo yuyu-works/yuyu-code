@@ -6,17 +6,16 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   BOT_CHANNEL_REPLY_MODES,
-  PLUGIN_BOT_CHANNEL_EVENTS,
   PLUGIN_BOT_CHANNEL_LIMITS,
-  PLUGIN_WS_EVENTS,
   PLUGIN_WS_LIMITS,
 } from '@shared/plugin-bot-channels'
-import { PLUGIN_CHANNEL_EVENT, PLUGIN_CHANNEL_LIMITS } from '@shared/plugin-channels'
+import { PLUGIN_CHANNEL_LIMITS } from '@shared/plugin-channels'
 import {
   PLUGIN_ACTION_TIMEOUT_MS,
   PLUGIN_ANSWER_TIMEOUT_MS,
   PLUGIN_BEFORE_SEND_DEADLINE_MS,
   PLUGIN_CALL_DEADLINE_MS,
+  PLUGIN_CALL_ERROR_CODES,
   PLUGIN_DOWNLOAD_TIMEOUT_MS,
   PLUGIN_LOG_LINE_CHARS,
   PLUGIN_MEMORY_LIMIT_BYTES,
@@ -26,23 +25,17 @@ import {
   PLUGIN_STACK_LIMIT_BYTES,
   PLUGIN_SYNC_MESSAGE_LIMIT_CHARS,
 } from '@shared/plugin-host'
-import {
-  PLUGIN_MEMORY_DEADLINES,
-  PLUGIN_MEMORY_EVENTS,
-  PLUGIN_MEMORY_LIMITS,
-} from '@shared/plugin-memory'
+import { PLUGIN_MEMORY_DEADLINES, PLUGIN_MEMORY_LIMITS } from '@shared/plugin-memory'
 import {
   PLUGIN_LINK_CARD_TEMPLATES,
   PLUGIN_MENTION_CONTENT_DEADLINE_MS,
   PLUGIN_REF_DEADLINE_MS,
-  PLUGIN_REF_EVENTS,
   PLUGIN_REF_LIMITS,
 } from '@shared/plugin-refs'
-import { PLUGIN_REMOTE_INBOX_MAX_BYTES, PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
+import { PLUGIN_REMOTE_INBOX_MAX_BYTES } from '@shared/plugin-remote'
 import { TIER2_MAX_MESSAGE_BYTES } from '@shared/plugin-stream-bus'
-import { PLUGIN_SYNC_EVENTS, PLUGIN_SYNC_LIMITS } from '@shared/plugin-sync'
+import { PLUGIN_SYNC_LIMITS } from '@shared/plugin-sync'
 import {
-  PLUGIN_VIEW_EVENTS,
   PLUGIN_VIEW_ICONS,
   PLUGIN_VIEW_KINDS,
   PLUGIN_VIEW_LIMITS,
@@ -69,7 +62,7 @@ import {
   PLUGIN_FILES_HELD_BYTES,
   PLUGIN_FILES_HELD_MAX,
 } from './files'
-import { createPluginApi, PLUGIN_EVENTS, RANDOM_BYTES_MAX, type PluginApiDeps } from './functions'
+import { createPluginApi, RANDOM_BYTES_MAX, type PluginApiDeps } from './functions'
 import {
   ATTACH_ITEM_CHARS,
   ATTACH_ITEMS,
@@ -89,6 +82,7 @@ import {
 import { PLUGIN_PROJECT_ADD_RATE_LIMIT } from './projects-api'
 import { PLUGIN_DAILY_START_LIMIT, PLUGIN_WORKING_LIMIT } from './sessions-api'
 import { TOOL_RESULT_CHARS } from './tools'
+import { ALL_PLUGIN_EVENTS } from './yuyu-api'
 
 interface Entry {
   since: string
@@ -130,20 +124,7 @@ describe('the plugin API contract', () => {
   })
 
   it('lists every event, with the permission of the ones a manifest names', () => {
-    expect(sorted(Object.keys(contract.events))).toEqual(
-      sorted([
-        ...PLUGIN_EVENTS,
-        ...PLUGIN_VIEW_EVENTS,
-        ...PLUGIN_REF_EVENTS,
-        PLUGIN_CHANNEL_EVENT,
-        ...Object.values(PLUGIN_BOT_CHANNEL_EVENTS),
-        ...Object.values(PLUGIN_WS_EVENTS),
-        PLUGIN_REMOTE_MESSAGE_EVENT,
-        ...Object.values(PLUGIN_SYNC_EVENTS),
-        ...Object.values(PLUGIN_MEMORY_EVENTS),
-        ...Object.keys(PLUGIN_HOOK_EVENTS),
-      ]),
-    )
+    expect(sorted(Object.keys(contract.events))).toEqual(ALL_PLUGIN_EVENTS)
     for (const [name, permission] of Object.entries(PLUGIN_HOOK_EVENTS)) {
       expect(contract.events[name]?.permission, name).toBe(permission)
     }
@@ -183,6 +164,7 @@ describe('the plugin API contract', () => {
         'link.template': PLUGIN_LINK_CARD_TEMPLATES,
         'bot.replyMode': BOT_CHANNEL_REPLY_MODES,
         'network.method': METHODS,
+        'error.code': PLUGIN_CALL_ERROR_CODES,
       }),
     )
   })

@@ -15,7 +15,7 @@ import {
   Upload01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { PLUGIN_FORMAT, pluginState } from '@shared/plugins'
+import { hasPermission, PLUGIN_FORMAT, pluginState } from '@shared/plugins'
 import type { InstalledYuyuPlugin, PluginContents } from '@shared/plugins'
 import { communityName, type CommunityItem } from '@shared/market-community'
 import { toHandle, type MarketListing } from '@shared/market-publish'
@@ -137,7 +137,7 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledYuyuPlugin }) 
   const busy = useBusy(pluginBusy(plugin.id))
   const state = pluginState(plugin)
   const path = plugin.source.kind === 'local' ? homeShort(plugin.source.path) : null
-  const tools = contents.permissions.includes('tools') ? contents.tools.length : 0
+  const tools = hasPermission(contents.permissions, 'tools') ? contents.tools.length : 0
   const agents = plugin.toolAgents ?? 'all'
   const facts = [
     plugin.status && state !== 'error' ? plugin.status : null,

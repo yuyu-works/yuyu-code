@@ -64,10 +64,11 @@ import type { PluginSyncBackendCall } from '@shared/plugin-sync'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
+  PluginCallError,
   type AgentToPluginHost,
   type PluginDeadline,
 } from '@shared/plugin-host'
-import { pluginText, type InstalledYuyuPlugin } from '@shared/plugins'
+import { hasPermission, pluginText, type InstalledYuyuPlugin } from '@shared/plugins'
 import { createRedactor, type Redactor } from '@shared/log/redact'
 import { toolId, type CatalogPlugin } from '@shared/settings-catalog'
 import { writeReport } from '@shared/log/report-bundle'
@@ -1223,7 +1224,10 @@ export class AgentHost {
           try {
             return this.projects.match(path).path
           } catch {
-            throw new Error(`${path.slice(0, 200)} is not a project of the user's`)
+            throw new PluginCallError(
+              'not_found',
+              `${path.slice(0, 200)} is not a project of the user's`,
+            )
           }
         },
         start: (pluginId, params) => this.sessions.startFromPlugin(pluginId, params),
@@ -1283,6 +1287,10 @@ export class AgentHost {
         cachedLimits: (agentId) => this.agents.cachedUsageLimits(agentId),
       },
       projects: this.pluginProjectAdds,
+      info: {
+        appVersion: () => this.options.appVersion,
+        api: (pluginId) => this.plugins.scriptApi(pluginId),
+      },
     }),
     onStatus: (statuses, dropped = []) => {
       const active = new Set<string>()
@@ -2424,7 +2432,8 @@ export class AgentHost {
       userDataPath: options.userDataPath,
       file: kettuPluginsFile(options.userDataPath, log),
       log,
-      appVersion: KETTU_VERSION, // yuyu: plugins name Kettu's versions
+      // yuyu: plugins name Kettu's versions, and may name ours beside them
+      appVersion: { kettu: KETTU_VERSION, app: options.appVersion },
       platform,
       settings: async () => {
         const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
@@ -7528,7 +7537,7 @@ export class AgentHost {
   /** A secret a plugin's script reads; null while it is not set. */
   private pluginSecret(pluginId: string, key: string): string | null {
     if (!this.plugins.declaresSecret(pluginId, key)) {
-      throw new Error(t('plugins.noSecret', { key: key.slice(0, 100) }))
+      throw new PluginCallError('invalid_params', t('plugins.noSecret', { key: key.slice(0, 100) }))
     }
     return this.pluginSecrets[pluginId]?.[key] ?? null
   }
@@ -9222,7 +9231,7 @@ export class AgentHost {
     payload: unknown,
   ): void {
     if (!this.plugins.on(pluginId)) return
-    if (!this.plugins.permissionsOf(pluginId).includes('remote.stream')) return
+    if (!hasPermission(this.plugins.permissionsOf(pluginId), 'remote.stream')) return
     this.pluginHooks.tell(pluginId, PLUGIN_REMOTE_MESSAGE_EVENT, PLUGIN_REMOTE_MESSAGE_EVENT, {
       fromHostId,
       channel,

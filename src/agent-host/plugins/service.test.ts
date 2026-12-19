@@ -1027,6 +1027,43 @@ describe('updating a plugin', () => {
   })
 })
 
+describe('a plugin whose API version the app no longer has', () => {
+  it('stays with its data and does not run, and says so', async () => {
+    const h = await host()
+    const { plugin } = await installFolder(
+      h,
+      packageFiles(
+        { 'main.js': '' },
+        {
+          script: './main.js',
+          api: 1,
+          permissions: ['tools'],
+          views: [{ id: 'issues', kind: 'list', title: 'Issues' }],
+        },
+      ),
+    )
+    expect(h.plugins.scripts()).toHaveLength(1)
+    expect(h.plugins.views(plugin.id)).toHaveLength(1)
+
+    const file = h.saved()
+    file.plugins[plugin.id]!.contents.script!.api = 0
+    const later = await host(file)
+    expect(later.plugins.scripts()).toEqual([])
+    expect(later.plugins.views(plugin.id)).toEqual([])
+    expect(later.plugins.tools()).toEqual([])
+    const [shown] = await later.plugins.list()
+    expect(shown).toMatchObject({ id: plugin.id, enabled: true, scriptState: null })
+    expect(shown!.status).toMatch(/version 0 of the plugin API.*author/)
+    expect(pluginState(shown!)).toBe('error')
+    expect(later.saved().plugins[plugin.id]).toMatchObject({ enabled: true, status: null })
+
+    // An app that is older than the one the plugin was installed in.
+    file.plugins[plugin.id]!.contents.script!.api = 99
+    const [older] = await (await host(file)).plugins.list()
+    expect(older!.status).toMatch(/version 99 of the plugin API.*Update the app/)
+  })
+})
+
 describe('what a newer version asks for', () => {
   it('is a script, permission, MCP server addition/change, or native declaration it did not have', () => {
     const script = { entry: 'main.js', api: 1 }
