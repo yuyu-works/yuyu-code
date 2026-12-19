@@ -22,12 +22,16 @@ export interface ResolveStepTitleInput {
   density: StepTitleDensity
   locale?: string
   summary?: Pick<SessionSummary, 'title' | 'task'> | null
-  step?: Pick<
-    TaskStepSummary,
-    'id' | 'name' | 'prefix' | 'mode' | 'state' | 'generatedTitle'
-  > | null
+  step?:
+    | (Pick<TaskStepSummary, 'id' | 'name' | 'prefix' | 'mode' | 'state' | 'generatedTitle'> & {
+        rounds?: number
+      })
+    | null
   round?: Pick<RoundView, 'stepId' | 'n' | 'state' | 'generatedTitle' | 'titleLocked'> | null
-  task?: Pick<TaskSummary, 'title' | 'workflowName' | 'workflowShortName' | 'steps'> | null
+  task?: Pick<
+    TaskSummary,
+    'title' | 'workflowName' | 'workflowShortName' | 'steps' | 'needKinds'
+  > | null
   view?: Pick<TaskView, 'workflow' | 'title' | 'workflowName' | 'workflowShortName'> | null
   roundNumber?: number | null
   workingLabel: string
@@ -202,9 +206,15 @@ export function resolveStepTitleParts(input: ResolveStepTitleInput): ResolvedSte
   // from the prefix) or an empty suffix so completed steps never claim "Working...".
   const wfStep = view?.workflow?.steps.find((candidate) => candidate.id === stepId)
   const mode: StepMode = ref?.stepMode ?? step?.mode ?? (wfStep ? stepModeOf(wfStep) : 'auto')
+  // A summary describes the latest round. Earlier rows and merge conflicts have no live work.
+  const historical = !round && roundNum != null && step?.rounds != null && roundNum < step.rounds
+  const summaryError = !round && step?.state === 'error'
   const isStopped =
-    round?.state === 'stuck' || round?.state === 'stopped' || (!round && step?.state === 'error')
-  const isTerminal = isStopped || step?.state === 'done' || round?.state === 'done'
+    round?.state === 'stuck' ||
+    round?.state === 'stopped' ||
+    (summaryError && !historical && !task?.needKinds?.includes('end_merge'))
+  const isTerminal =
+    historical || summaryError || isStopped || step?.state === 'done' || round?.state === 'done'
   const isInactive = step?.state === 'not_reached' || (step?.state === 'waiting' && !round)
   const isWaitingInput =
     !isTerminal &&

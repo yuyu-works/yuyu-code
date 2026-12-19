@@ -4553,7 +4553,8 @@ export class AgentHost {
       },
       tasks: {
         start: (params, from, given) => this.tasks.start(params, from, given),
-        cancel: (taskId, sessionId) => this.cancelTask(taskId, sessionId),
+        cancel: (taskId, sessionId) =>
+          this.cancelTask({ taskId, archive: 'if-no-output' }, sessionId),
         pastRuns: (workflowId) => this.tasks.pastRuns(workflowId),
         draftIds: () => this.tasks.draftIds(),
       },
@@ -5038,9 +5039,12 @@ export class AgentHost {
     this.hub.broadcast(event)
   }
 
-  private async cancelTask(taskId: string, sessionId?: string): Promise<TaskView> {
-    const view = await cancelTask(this.tasks, taskId, sessionId)
-    if (view.archivedAt !== null) this.projects.refreshActivity()
+  private async cancelTask(
+    { taskId, archive }: HostParams<'tasks.cancel'>,
+    sessionId?: string,
+  ): Promise<TaskView> {
+    const view = await cancelTask(this.tasks, taskId, { archive, sessionId })
+    if (archive && view.archivedAt !== null) this.projects.refreshActivity()
     return view
   }
 
@@ -11146,7 +11150,7 @@ export class AgentHost {
       'tasks.setAutoPool': ({ taskId, pool }) => this.tasks.setAutoPool(taskId, pool),
       'tasks.allowSharedReview': ({ taskId, stepId }) =>
         this.tasks.allowSharedReview(taskId, stepId),
-      'tasks.cancel': ({ taskId }) => this.cancelTask(taskId),
+      'tasks.cancel': (params) => this.cancelTask(params),
       'tasks.delete': async ({ taskId }) => {
         await this.tasks.delete(taskId)
         this.projects.refreshActivity()

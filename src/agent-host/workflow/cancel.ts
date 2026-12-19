@@ -1,28 +1,40 @@
+import type { HostParams } from '@shared/agent-host'
 import type { TaskView } from '@shared/workflow'
-import { HostError, notFound } from '../errors'
+import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { TaskEngine } from './engine'
+
+function hasOutput(task: TaskView): boolean {
+  // Cancellation turns reviewing and picking rounds into stopped rounds, but keeps the report.
+  return (
+    Boolean(task.deliverables?.length) ||
+    task.rounds.some(
+      (round) => round.state === 'done' || round.state === 'reviewing' || round.outcome !== null,
+    )
+  )
+}
 
 /** A card can cancel only its own session's task. Menu cancellations have no session scope. */
 export async function cancelTask(
   tasks: Pick<TaskEngine, 'get' | 'cancel' | 'update'>,
   taskId: string,
-  sessionId?: string,
+  {
+    sessionId,
+    archive,
+  }: { sessionId?: string; archive?: HostParams<'tasks.cancel'>['archive'] } = {},
 ): Promise<TaskView> {
+  if (archive === undefined && sessionId === undefined) return tasks.cancel(taskId)
   const task = tasks.get(taskId)
   if (sessionId !== undefined && task.from?.sessionId !== sessionId) {
-    throw notFound(t('tasks.notFound'))
+    throw new HostError('restricted', t('workflow.cardNotFound'))
   }
-  if (task.status !== 'running') {
-    if (sessionId !== undefined) throw new HostError('conflict', t('tasks.ended'))
-    return task
-  }
-  const cancelled = await tasks.cancel(taskId)
-  // A previous round may have finished even if the step is now being retried.
+  const cancelled = task.status === 'running' ? await tasks.cancel(taskId) : task
   if (
+    archive !== 'if-no-output' ||
     cancelled.status !== 'cancelled' ||
     cancelled.archivedAt !== null ||
-    cancelled.rounds.some((round) => round.state === 'done')
+    hasOutput(task) ||
+    hasOutput(cancelled)
   ) {
     return cancelled
   }

@@ -52,6 +52,24 @@ describe('workflow-step-title', () => {
     ).toBe('Build API')
   })
 
+  it('does not label a merge conflict or an earlier round as stopped', () => {
+    const input = {
+      density: 'tree' as const,
+      workingLabel: 'Working…',
+      waitingInputLabel: 'Waiting for input…',
+      stoppedLabel: 'Stopped',
+      step: { id: 'build', name: 'Build', prefix: '01 Build', state: 'error' as const, rounds: 2 },
+    }
+    expect(resolveStepTitleParts({ ...input, roundNumber: 1 }).suffix).toBe('')
+    expect(
+      resolveStepTitleParts({
+        ...input,
+        task: { title: 'Ship', workflowName: 'Build', steps: [], needKinds: ['end_merge'] },
+      }).suffix,
+    ).toBe('')
+    expect(resolveStepTitleParts({ ...input, roundNumber: 2 }).suffix).toBe('Stopped')
+  })
+
   it('uses waitingInputLabel for input steps before dynamic title arrives', () => {
     const res = resolveStepTitleParts({
       density: 'tree',

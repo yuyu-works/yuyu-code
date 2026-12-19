@@ -351,6 +351,10 @@ export function suggestionsFile(userDataPath: string, log: LogFn): JsonFile<Sugg
 
 export type SuggestionsStore = Pick<JsonFile<SuggestionsFile>, 'load' | 'save' | 'flush'>
 
+type RevokedSuggestion = WorkflowSuggestion & {
+  cancellation?: { id: string; archived: boolean } | { missing: string }
+}
+
 export interface SuggestionsDeps {
   file: SuggestionsStore
   /** Where the texts the cards drew are kept, one file per hash. */
@@ -960,8 +964,8 @@ export class WorkflowSuggestions {
   async revoke(
     id: string,
     by: 'user' | 'agent',
-    options?: { reason?: string | null; device?: Device; sessionId?: string },
-  ): Promise<WorkflowSuggestion & { cancelledTask?: { id: string; archived: boolean } }> {
+    options?: { reason?: string | null; device?: Device; sessionId?: string; cancelTask?: boolean },
+  ): Promise<RevokedSuggestion> {
     const record = this.record(id)
     if (options?.sessionId !== undefined && record.sessionId !== options.sessionId) {
       throw notFound(t('workflow.cardNotFound'))
@@ -971,13 +975,22 @@ export class WorkflowSuggestions {
     if (answer.kind === 'superseded' || answer.kind === 'revoked') {
       return this.view(id)
     }
-    let cancelledTask: { id: string; archived: boolean } | undefined
+    let cancellation: RevokedSuggestion['cancellation']
     if (answer.kind === 'started' && by === 'agent' && options?.sessionId) {
+      if (options.cancelTask !== true) {
+        throw new SuggestionRefused(
+          'invalid',
+          'This workflow has already started. If the user asked to cancel it, retry with the same suggestion_id and cancel_task: true.',
+        )
+      }
       this.running.add(id)
       try {
         const task = await this.deps.tasks.cancel(answer.taskId, options.sessionId)
         if (task.status !== 'cancelled') throw new HostError('conflict', t('tasks.ended'))
-        cancelledTask = { id: task.id, archived: task.archivedAt !== null }
+        cancellation = { id: task.id, archived: task.archivedAt !== null }
+      } catch (error) {
+        if (!(error instanceof HostError && error.code === 'not_found')) throw error
+        cancellation = { missing: answer.taskId }
       } finally {
         this.running.delete(id)
       }
@@ -993,7 +1006,7 @@ export class WorkflowSuggestions {
     }
     this.answered(record, options?.device)
     const card = await this.publish(id)
-    return cancelledTask ? { ...card, cancelledTask } : card
+    return cancellation ? { ...card, cancellation } : card
   }
 
   /**

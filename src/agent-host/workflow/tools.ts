@@ -133,9 +133,9 @@ export const WORKFLOW_TOOLS: Tool[] = [
     name: REVOKE_WORKFLOW_SUGGESTION_TOOL,
     title: 'Revoke a workflow suggestion card',
     description:
-      'Revoke a workflow suggestion in this session. If the user wants to stop a workflow ' +
-      'that already started, pass its suggestion_id to cancel the task. This also archives it ' +
-      'if no step finished. Omit suggestion_id to revoke only unstarted cards.',
+      'Revoke a pending workflow suggestion in this session, or omit suggestion_id to revoke ' +
+      'all unstarted cards. Only when the user asks to cancel a started workflow, pass its ' +
+      'suggestion_id and cancel_task: true. Tasks without output are then archived.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -144,6 +144,10 @@ export const WORKFLOW_TOOLS: Tool[] = [
           maxLength: ID_CHARS,
           description:
             'Optional workflow suggestion card id (e.g. wfs-...). Omit to revoke all unstarted suggestion cards in this session.',
+        },
+        cancel_task: {
+          type: 'boolean',
+          description: 'Allow cancellation if this card has started. Requires suggestion_id.',
         },
         reason: {
           type: 'string',
@@ -755,8 +759,14 @@ export class WorkflowTools {
   }
 
   private async revokeSuggestion(sessionId: string, input: unknown): Promise<CallToolResult> {
-    const o = objectOf(input ?? {}, ['suggestion_id', 'reason'])
+    const o = objectOf(input ?? {}, ['suggestion_id', 'reason', 'cancel_task'])
     const suggestionId = text(o, 'suggestion_id', ID_CHARS, false)?.trim() || null
+    if (o.cancel_task !== undefined && typeof o.cancel_task !== 'boolean') {
+      throw new WorkflowToolError('invalid', 'cancel_task must be true or false.')
+    }
+    if (o.cancel_task === true && !suggestionId) {
+      throw new WorkflowToolError('invalid', 'cancel_task requires a suggestion_id.')
+    }
     const reason = text(o, 'reason', PICK_REASON_CHARS, false)?.trim() || null
     if (!this.deps.agentOf(sessionId)) {
       throw new WorkflowToolError('not_found', `${PRODUCT_NAME} does not have this session.`)
@@ -765,19 +775,24 @@ export class WorkflowTools {
       const card = await this.deps.suggestions.revoke(suggestionId, 'agent', {
         reason,
         sessionId,
+        cancelTask: o.cancel_task === true,
       })
-      if (card.cancelledTask) {
-        const { id, archived } = card.cancelledTask
+      const summary = { revoked: [card.id], count: 1, status: card.answer.kind }
+      if (card.cancellation) {
+        if ('missing' in card.cancellation) {
+          return result(
+            `Revoked workflow suggestion ${card.id}. Task ${card.cancellation.missing} no longer exists.`,
+            summary,
+          )
+        }
+        const { id, archived } = card.cancellation
         return result(
           `Revoked workflow suggestion ${card.id} and cancelled task ${id}. ` +
             (archived ? 'The task is archived.' : 'The task was left unarchived for review.'),
-          { revoked: [card.id], count: 1, status: card.answer.kind, cancelled: id, archived },
+          { ...summary, cancelled: id, archived },
         )
       }
-      return result(
-        `Invalidated workflow suggestion card ${card.id} ("${card.workflow.name}"). Its Start button is now locked.`,
-        { revoked: [card.id], count: 1, status: card.answer.kind },
-      )
+      return result(`Workflow suggestion ${card.id} is ${card.answer.kind}.`, summary)
     }
     const cards = await this.deps.suggestions.revokeSession(sessionId, 'agent', reason)
     if (cards.length === 0) {

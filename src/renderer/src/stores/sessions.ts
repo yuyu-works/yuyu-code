@@ -55,7 +55,7 @@ import {
   projectOwnsPath,
   projectSessionSort,
 } from './projects'
-import { listedTasks, needingTasks, pinnedTasks, taskExpanded, useTasksStore } from './tasks'
+import { listedTasks, needingTasks, pinnedTasks, taskExpanded } from './tasks'
 import { NO_PROJECT_GROUP, PINNED_GROUP, THIS_COMPUTER, type MainView } from './view'
 
 interface SessionsStore {
@@ -4212,14 +4212,8 @@ export function sidebarTabStop(
 
 export function sessionTitle(summary: Pick<SessionSummary, 'title' | 'task'>): string {
   if (summary.task && (summary.task.stepPrefix || summary.task.stepId)) {
-    const { taskId, stepId, roundId } = summary.task
-    const { views, summaries } = useTasksStore.getState()
-    const round = views[taskId]?.rounds.find((r) => r.id === roundId)
     const resolved = resolveStepTitleParts({
       density: 'flat',
-      round,
-      step: round ? undefined : summaries[taskId]?.steps.find((s) => s.id === stepId),
-      stoppedLabel: i18n.t('tasks:timeline.stopped'),
       locale: i18n.language,
       summary,
       workingLabel: i18n.t('tasks:stepTitle.working'),
