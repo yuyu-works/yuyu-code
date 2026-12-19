@@ -5744,6 +5744,7 @@ export class HostClient {
   async keepTwoWayHost(
     host: OfferedHost,
     signal: AbortSignal,
+    link: () => Promise<boolean>,
   ): Promise<'added' | 'failed' | 'offline' | 'unsupported'> {
     const hostKey = publicKeyBytes(host.publicKey)
     if (this.stopped || !hostKey) return 'offline'
@@ -5779,6 +5780,7 @@ export class HostClient {
       )
         return 'failed'
       if (this.stopped || signal.aborted) return 'offline'
+      if (!(await link()) || signal.aborted || this.stopped) return 'failed'
       const kept = await hosts.add(
         {
           ...host,

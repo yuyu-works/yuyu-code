@@ -955,10 +955,42 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
   it('rolls back only the new grant when the reverse route is offline', async () => {
     const t = await pairedDesktops()
     t.reverseRelay.stop()
+    const published: string[] = []
+    t.laptop.options.changed = () => {
+      for (const device of t.laptop.options.devices.list()) published.push(device.id)
+    }
     const result = t.a.request(t.host)
     await expect.poll(() => t.prompts.length, POLL).toBe(1)
     t.b.answer(t.prompts[0]!.requestId, true)
     expect(await result).toBe('offline')
+    t.oneWay()
+    expect(published).toEqual([])
+  })
+
+  it('only accepts the approved return key while its original session is live', async () => {
+    const t = await pairedDesktops()
+    const peer = t.client.twoWayPeer(t.host.id)
+    if (typeof peer === 'string') throw new Error('Expected a desktop session')
+    const id = '12345678-1234-4123-8123-123456789012'
+    const grant = { deviceKey: base64(t.studioKey.publicKey), name: 'Studio', platform: 'macOS' }
+    t.a.receive(peer, { id, step: 'ask', grant })
+    expect(t.a.returnApproval(t.studioKey.publicKey)).toBeNull()
+    t.a.answer(t.prompts[0]!.requestId, true)
+    expect(t.a.returnApproval(t.hostKey.publicKey)).toBeNull()
+    const approval = t.a.returnApproval(t.studioKey.publicKey)
+    expect(approval).toBeTypeOf('function')
+    t.a.disconnected(peer.session)
+    expect(await approval!('account')).toBeNull()
+    t.oneWay()
+  })
+
+  it('keeps the existing account check on the return connection', async () => {
+    const t = await pairedDesktops()
+    t.studioClient.options.account = () => 'another-account'
+    const result = t.a.request(t.host)
+    await expect.poll(() => t.prompts.length, POLL).toBe(1)
+    t.b.answer(t.prompts[0]!.requestId, true)
+    expect(await result).not.toBe('added')
     t.oneWay()
   })
 

@@ -7,7 +7,7 @@
 // while, what it sends waiting in its outbox, and the device's next connection may take it over.
 
 import { TWO_WAY_FEATURE, canPairTwoWay } from '@shared/remote/two-way'
-import type { TwoWayPairing, TwoWayPeer } from './two-way'
+import type { ReturnApproval, TwoWayPairing, TwoWayPeer } from './two-way'
 import { addLogSecret, logLevel, writeLog } from '@shared/log/process-log'
 import { randomBytes } from 'node:crypto'
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
@@ -857,8 +857,9 @@ interface Discovery {
 class DeviceConnection {
   private pairingOwner?: symbol
   device: PairedDevice | null = null
-  /** Whether the device's hello said it reads `relay.regions`. */
+  private returnApproval: ReturnApproval | null = null
   twoWay = false
+  /** Whether the device's hello said it reads `relay.regions`. */
   readsRegions = false
   /** Whether it said it reads `relay.sponsors` too. */
   readsSponsors = false
@@ -1093,8 +1094,10 @@ class DeviceConnection {
         accept: (publicKey) => {
           named = true
           this.device = options.devices.withKey(publicKey)
-          this.removed = this.device ? null : options.devices.removedWithKey(publicKey)
-          return this.device !== null || this.removed !== null
+          if (!this.device) this.returnApproval = options.twoWay?.returnApproval(publicKey) ?? null
+          this.removed =
+            this.device || this.returnApproval ? null : options.devices.removedWithKey(publicKey)
+          return this.device !== null || this.removed !== null || this.returnApproval !== null
         },
       })
       await responder.readMessage(message)
@@ -1102,6 +1105,7 @@ class DeviceConnection {
     } catch {
       this.device = null
       this.removed = null
+      this.returnApproval = null
       // An IK handshake from a key the host does not know is no attempt at the code: only a message
       // that did not decrypt as IK may be pairing.
       if (named) this.mayPair = false
@@ -1173,7 +1177,7 @@ class DeviceConnection {
     this.deviceListWatch = hello.features?.includes(DEVICE_LIST_WATCH_FEATURE) === true
     const version = negotiate(hello.protocol)
     if (typeof version !== 'number') return this.failPairing(version)
-    const joining = this.pairing !== null || this.discovery !== null
+    const joining = this.pairing !== null || this.discovery !== null || this.returnApproval !== null
     // 仅允许已配对设备建立独立数据面连接，禁止在配对/发现确认前声明 data 角色。
     if (hello.role === 'data' && joining) return this.failPairing('invalid')
     // An already authorized handshake cannot inherit a replacement approval.
@@ -1193,11 +1197,16 @@ class DeviceConnection {
       )
       return void this.close('other_account')
     }
-    const device = this.discovery
-      ? await this.confirmDiscovery(hello)
-      : this.pairing
-        ? await this.confirm(hello)
-        : known && this.server.options.devices.get(known.id)
+    let device: PairedDevice | null
+    if (this.returnApproval) {
+      if (!this.twoWay || hello.resume) return this.close('invalid')
+      this.state = 'confirming'
+      const approve = this.returnApproval
+      this.returnApproval = null
+      device = await approve(account)
+    } else if (this.discovery) device = await this.confirmDiscovery(hello)
+    else if (this.pairing) device = await this.confirm(hello)
+    else device = known && this.server.options.devices.get(known.id)
     if (this.state !== 'hello' && this.state !== 'confirming') return
     if (!device) {
       if (joining) return this.close('invalid')

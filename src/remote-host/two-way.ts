@@ -22,6 +22,8 @@ import type { HostClient } from './client'
 import { publicKeyBytes } from './devices'
 import type { RemoteServer } from './server'
 
+export type ReturnApproval = (account: string | null) => Promise<PairedDevice | null>
+
 export interface TwoWayPeer {
   target: TwoWayTarget
   session: object
@@ -46,7 +48,7 @@ interface Exchange {
   expiresAt: number
   timer: ReturnType<typeof setTimeout>
   resolve(result: TwoWayResult): void
-  phase: 'prompt' | 'accept' | 'commit' | 'done' | 'saving'
+  phase: 'prompt' | 'accept' | 'commit' | 'return' | 'done' | 'saving'
   grant?: ReverseGrant
   abort: AbortController
   rollback?: () => Promise<void>
@@ -204,16 +206,17 @@ export class TwoWayPairing {
     if (x.promptId) this.options.prompt(null)
     if (result !== 'added') {
       x.abort.abort()
-      if (notify && x.peer.current()) this.send(x, 'end', { result })
+      const settled = (reason: TwoWayResult) => {
+        if (notify && x.peer.current()) this.send(x, 'end', { result: reason })
+        x.resolve(reason)
+      }
       if (x.rollback) {
         void x.rollback().then(
-          () => x.resolve(result),
-          () => x.resolve('failed'),
+          () => settled(result),
+          () => settled('failed'),
         )
-        return
-      }
-    }
-    x.resolve(result)
+      } else settled(result)
+    } else x.resolve(result)
   }
 
   private accept(x: Exchange, step: 'ask' | 'accept'): void {
@@ -245,32 +248,59 @@ export class TwoWayPairing {
     }
     const offer = { addresses, ...(host ? { host } : { direct }) }
     if (!offeredHost(offer)) return this.finish(x, 'failed')
-    x.phase = 'saving'
-    void server
-      .addDevice(
-        {
-          publicKey: grant.deviceKey,
-          name: grant.name,
-          kind: 'desktop',
-          model: '',
-          platform: grant.platform,
-          account: server.account,
-          twoWayHostId: x.peer.target.id,
-        },
-        'reverse',
-      )
-      .then(async (added) => {
-        if (!added) return this.finish(x, 'failed')
-        const rollback = async () => {
-          if (server.options.devices.isCurrent(added))
-            await server.removeDevice(added.id, 'owner', false)
-        }
-        if (!this.active(x)) return rollback()
-        x.rollback = rollback
-        x.phase = 'done'
-        this.send(x, 'commit', offer)
-      })
-      .catch(() => this.finish(x, 'failed'))
+    const key = publicKeyBytes(grant.deviceKey)
+    if (!key || server.options.devices.withKey(key)) return this.finish(x, 'failed')
+    x.grant = grant
+    x.phase = 'return'
+    this.send(x, 'commit', offer)
+  }
+
+  // Both owners agreed, but a failed return route must not publish a device.
+  // Only the matching authenticated desktop hello may consume this approval.
+  returnApproval(publicKey: Uint8Array): ReturnApproval | null {
+    const x = this.pending
+    const grant = x?.grant
+    if (
+      !x ||
+      x.phase !== 'return' ||
+      !grant ||
+      grant.deviceKey !== Buffer.from(publicKey).toString('base64')
+    )
+      return null
+    return async (account) => {
+      const server = this.options.server()
+      if (!server || x.phase !== 'return' || !this.active(x)) return null
+      x.phase = 'saving'
+      const added = await server
+        .addDevice(
+          {
+            publicKey: grant.deviceKey,
+            name: grant.name,
+            kind: 'desktop',
+            model: '',
+            platform: grant.platform,
+            account,
+            twoWayHostId: x.peer.target.id,
+          },
+          'reverse',
+        )
+        .catch(() => null)
+      if (!added) {
+        this.finish(x, 'failed')
+        return null
+      }
+      const rollback = async () => {
+        if (server.options.devices.isCurrent(added))
+          await server.removeDevice(added.id, 'owner', false)
+      }
+      if (!this.active(x)) {
+        await rollback()
+        return null
+      }
+      x.rollback = rollback
+      x.phase = 'done'
+      return added
+    }
   }
 
   private async keep(x: Exchange, host: OfferedHost): Promise<void> {
@@ -284,17 +314,22 @@ export class TwoWayPairing {
     if (
       id === (await deviceId(server.options.staticKey.publicKey)) ||
       client.statusOf(id) ||
-      !this.active(x) ||
-      !(await server.options.devices.linkHost(device, id))
+      device.twoWayHostId
     )
       return this.finish(x, 'failed')
-    const rollback = async () => {
-      await server.options.devices.unlinkHost(device, id)
-      server.options.changed()
-    }
-    if (!this.active(x)) return rollback()
-    x.rollback = rollback
-    const kept = await client.keepTwoWayHost(host, x.abort.signal)
+    const kept = await client.keepTwoWayHost(host, x.abort.signal, async () => {
+      if (!this.active(x) || !(await server.options.devices.linkHost(device, id))) return false
+      const rollback = async () => {
+        await server.options.devices.unlinkHost(device, id)
+        server.options.changed()
+      }
+      if (!this.active(x)) {
+        await rollback()
+        return false
+      }
+      x.rollback = rollback
+      return true
+    })
     if (kept !== 'added') return this.finish(x, kept)
     if (!this.active(x) || !server.options.devices.isCurrent(device)) {
       await client.remove(id, false)
