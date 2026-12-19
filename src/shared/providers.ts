@@ -484,6 +484,15 @@ export interface ProvidersApi {
   onChanged(listener: () => void): () => void
 }
 
+/** Test the stored connection before reloading the list. A draft null would disable balance detection. */
+export async function testSavedProvider(
+  actions: Pick<ProvidersApi, 'test'> & { refresh(): Promise<void> },
+  provider: ModelProvider,
+): Promise<void> {
+  await actions.test({ providerId: provider.id })
+  await actions.refresh()
+}
+
 export const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 export const PROVIDER_MAX_COUNT = 128
 export const PROVIDER_MAX_MODELS = 500

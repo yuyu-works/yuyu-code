@@ -4,7 +4,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Add01Icon, PlugSocketIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { DiscoveredConfigProvider, ModelProvider } from '@shared/providers'
+import {
+  testSavedProvider,
+  type DiscoveredConfigProvider,
+  type ModelProvider,
+} from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
 import { useHostContext } from '@renderer/lib/host-features'
@@ -96,10 +100,9 @@ export function useProvidersSection(): SectionDef {
 
   const handleRetry = (provider: ModelProvider) => {
     setRetryingId(provider.id)
-    void actions
-      .test({ providerId: provider.id })
-      .then(() => actions.refresh())
-      .finally(() => setRetryingId((cur) => (cur === provider.id ? null : cur)))
+    void testSavedProvider(actions, provider).finally(() =>
+      setRetryingId((cur) => (cur === provider.id ? null : cur)),
+    )
   }
 
   const hero = (
@@ -152,13 +155,7 @@ export function useProvidersSection(): SectionDef {
                 })
               : t('providers.toast.providerAdded'),
           )
-          void actions
-            .test({
-              providerId: added.id,
-              ...(input.balanceSpec !== undefined ? { balanceSpec: input.balanceSpec } : {}),
-            })
-            .then(() => actions.refresh())
-            .catch(() => {})
+          void testSavedProvider(actions, added).catch(() => {})
           return added
         }}
       />
