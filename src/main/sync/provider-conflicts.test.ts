@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigSyncConflictItem, ConfigSyncDomain } from '@shared/config-sync'
 import type { ProviderModel } from '@shared/providers'
 import { mergeUpstreamModels } from '../../agent-host/providers/library'
+import * as probe from '../../agent-host/providers/probe'
 import { FakeSyncGateway, type GatewayRequest } from './fake-gateway'
 import * as pairs from './provider-pairs'
 import { conflictPreview } from './provider-pairs'
@@ -42,6 +43,123 @@ const proOf = (of: TestHost): ProviderModel | undefined =>
     .providers()
     .get(ID)
     ?.models.find(({ id }) => id === PRO)
+
+describe('a model missing from a listing', () => {
+  const listed: ProviderModel = {
+    id: 'listed',
+    source: 'synced',
+    enabled: true,
+    price: null,
+    contextWindow: null,
+  }
+
+  async function computers(enabled = true) {
+    const { a, b } = await hostPair(new FakeSyncGateway())
+    await a.providers().create({
+      id: ID,
+      name: 'Example',
+      endpoints: { chat: 'https://example.com/v1' },
+      models: [
+        { ...listed, enabled },
+        { ...listed, id: PRO },
+      ],
+    })
+    await a.sync.sync()
+    await b.sync.sync()
+    expect(
+      b
+        .providers()
+        .get(ID)
+        ?.models.some((m) => m.id === listed.id),
+    ).toBe(true)
+    return { a, b }
+  }
+
+  async function dropUpstream(b: TestHost) {
+    const listing = vi.spyOn(probe, 'fetchProviderModels').mockResolvedValueOnce({
+      outcome: 'ok',
+      isLocal: false,
+      latencyMs: 1,
+      message: null,
+      models: [{ id: PRO, contextWindow: null }],
+    })
+    try {
+      await b.providers().refreshModels({ providerIds: [ID], force: true })
+    } finally {
+      listing.mockRestore()
+    }
+    expect(
+      b
+        .providers()
+        .get(ID)
+        ?.models.some((m) => m.id === listed.id),
+    ).toBe(false)
+  }
+
+  it('takes a rename over a model the vendor dropped', async () => {
+    const { a, b } = await computers()
+    await dropUpstream(b)
+    await a.providers().update(ID, { name: 'Renamed' })
+    await a.sync.sync()
+    const { conflicts, pushed } = await b.sync.sync()
+    expect(conflicts).toHaveLength(0)
+    expect(pushed).toBe(0)
+    expect(b.providers().get(ID)?.name).toBe('Renamed')
+  })
+
+  it('does not upload a vendor drop after a restart', async () => {
+    const { b } = await computers()
+    await dropUpstream(b)
+    await b.restart()
+    expect((await b.sync.sync()).pushed).toBe(0)
+  })
+
+  it('retries a rename even if a listing dropped a model while it waited', async () => {
+    const { a, b } = await computers()
+    await a.providers().update(ID, { name: 'Renamed' })
+    await a.sync.sync()
+    vi.spyOn(b.providers(), 'syncUpsertStructure').mockRejectedValueOnce(new Error('full'))
+    await b.sync.sync()
+    await dropUpstream(b)
+    expect((await b.sync.sync()).conflicts).toHaveLength(0)
+    expect(b.providers().get(ID)?.name).toBe('Renamed')
+  })
+
+  it('keeps the deletion of a disabled model while a rename waits', async () => {
+    const { a, b } = await computers(false)
+    await a.providers().update(ID, { name: 'Renamed' })
+    await a.sync.sync()
+    vi.spyOn(b.providers(), 'syncUpsertStructure').mockRejectedValueOnce(new Error('full'))
+    await b.sync.sync()
+    await b.providers().applyModelSync({ providerId: ID, remove: [listed.id] })
+    expect((await b.sync.sync()).conflicts).toHaveLength(1)
+  })
+
+  it.each(['edit', 'listing'])('keeps a user deletion through %s and a restart', async (via) => {
+    const { a, b } = await computers()
+    if (via === 'edit') {
+      const models = b
+        .providers()
+        .get(ID)!
+        .models.filter((m) => m.id !== listed.id)
+      await b.providers().update(ID, { models })
+    } else {
+      await b.providers().applyModelSync({ providerId: ID, remove: [listed.id] })
+    }
+    await b.restart()
+    await a.providers().update(ID, { name: 'Renamed' })
+    await a.sync.sync()
+    expect((await b.sync.sync()).conflicts).toHaveLength(1)
+  })
+
+  it('forgets a deletion when the user adds the model back', async () => {
+    const { b } = await computers()
+    await b.providers().applyModelSync({ providerId: ID, remove: [listed.id] })
+    await b.providers().applyModelSync({ providerId: ID, add: [listed] })
+    await dropUpstream(b)
+    expect((await b.sync.sync()).pushed).toBe(0)
+  })
+})
 
 describe('a provider that nobody changed', () => {
   it('stays in sync while each computer fills in details of its own', async () => {

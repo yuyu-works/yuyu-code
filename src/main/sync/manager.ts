@@ -267,6 +267,8 @@ interface PersistedItemState extends BesideItem {
   pendingApplyReason?: string
   /** What this computer had when the item could not be written; null for nothing. */
   pendingLocalChecksum?: string | null
+  /** A checksum alone cannot tell a listing drop from a user edit during a failed write. */
+  pendingProvider?: unknown
   /** True while local record changes or deletions have not yet been confirmed by the backend. */
   pendingUpload?: boolean
   /** Deleted because its project goes by another key now, where the content already is. */
@@ -515,6 +517,7 @@ function clearPendingApply(entry: PersistedItemState): void {
   delete entry.pendingApply
   delete entry.pendingApplyReason
   delete entry.pendingLocalChecksum
+  delete entry.pendingProvider
 }
 
 function withoutPending(entry: PersistedItemState): PersistedItemState {
@@ -2110,11 +2113,11 @@ export class ConfigSyncManager {
       originals: localOriginals(raw),
       providers: new Map(
         (raw.optional?.modelProviders ?? []).map(
-          ({ id, endpoints, models, key, presetOrigins }) => [
+          ({ id, endpoints, models, key, presetOrigins, removedModels }) => [
             `model-provider:${id}`,
             {
               endpoints,
-              models: modelsHere(models),
+              models: modelsHere(models, removedModels),
               isKeyHeld: key?.held === true,
               presetOrigins,
             },
@@ -2530,6 +2533,7 @@ export class ConfigSyncManager {
                 ? { pendingApplyReason: existing.pendingApplyReason }
                 : {}),
               pendingLocalChecksum: existing.pendingLocalChecksum,
+              pendingProvider: existing.pendingProvider,
             }
           : {}),
         ...(needsPush ? { pendingUpload: true } : {}),
@@ -2575,6 +2579,11 @@ export class ConfigSyncManager {
       ...(contentChanged
         ? {
             pendingApply: 'failed' as const,
+            pendingProvider: existing?.pendingApply
+              ? existing.pendingProvider
+              : domain === 'optional' && local.providers.has(itemId)
+                ? localValue
+                : undefined,
             pendingLocalChecksum: existing?.pendingApply
               ? existing.pendingLocalChecksum
               : this.isElsewhere(state, local, domain, itemId, existing)
@@ -3792,6 +3801,7 @@ export class ConfigSyncManager {
     })
     Object.assign(entry, conflict.beside)
     entry.pendingApply = 'failed'
+    if (domain === 'optional' && local.providers.has(itemId)) entry.pendingProvider = value
     entry.pendingLocalChecksum = this.choiceChecksum(local, itemId, value)
     return false
   }
@@ -3859,9 +3869,11 @@ export class ConfigSyncManager {
     if (existing.pendingApply) {
       const choice = this.choiceChecksum(local, itemId, value)
       const isChangedHere =
-        existing.pendingLocalChecksum !== undefined &&
-        existing.pendingLocalChecksum !== choice &&
-        existing.pendingLocalChecksum !== computeSyncChecksum(value)
+        existing.pendingProvider !== undefined
+          ? !this.isFilledInOnly(local, itemId, value, existing.pendingProvider)
+          : existing.pendingLocalChecksum !== undefined &&
+            existing.pendingLocalChecksum !== choice &&
+            existing.pendingLocalChecksum !== computeSyncChecksum(value)
       if (!existing.record.deleted && existing.record.checksum === computeSyncChecksum(value)) {
         clearPendingApply(existing)
         delete existing.encryptedValue
