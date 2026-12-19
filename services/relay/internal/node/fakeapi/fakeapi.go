@@ -42,6 +42,7 @@ type Node struct {
 	BootBytes int64
 	Used      int64
 	Beats     int
+	Revoked   []string
 	Computers int
 	Devices   int
 
@@ -146,12 +147,16 @@ func (s *Server) Seen() []string {
 
 // Token signs a relay token: kr2. for region, or kr1. when region is "".
 func (s *Server) Token(region, account string) string {
+	return s.FamilyToken(region, account, "family")
+}
+
+func (s *Server) FamilyToken(region, account, family string) string {
 	prefix, signed, named := "kr1.", "kettu-relay-token/1\n", ""
 	if region != "" {
 		prefix, signed, named = "kr2.", "yuyu-relay-token/2\n", fmt.Sprintf(`"n":%q,`, region)
 	}
 	now := s.Now().UnixMilli()
-	payload := encode(fmt.Appendf(nil, `{"k":"k1",%s"a":%q,"f":"family","i":%d,"e":%d}`, named, account, now, now+3600_000))
+	payload := encode(fmt.Appendf(nil, `{"k":"k1",%s"a":%q,"f":%q,"i":%d,"e":%d}`, named, account, family, now, now+3600_000))
 	return prefix + payload + "." + encode(ed25519.Sign(s.key, []byte(signed+payload)))
 }
 
@@ -376,6 +381,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, req *http.Request, body []byte
 		return
 	}
 	var in struct {
+		RevocationNonce    string
 		BootID             string
 		BytesOut, BytesIn  int64
 		Computers, Devices int
@@ -393,9 +399,15 @@ func (s *Server) heartbeat(w http.ResponseWriter, req *http.Request, body []byte
 	n.BootBytes = in.BytesOut
 	n.Computers, n.Devices, n.Status = in.Computers, in.Devices, "online"
 	n.Beats++
-	answer(w, 200, map[string]any{
+	response := map[string]any{
 		"state": "online", "yield": n.LimitBytes != nil && n.Used*10 >= *n.LimitBytes*9,
 		"usedBytes": n.Used, "limitBytes": n.LimitBytes, "resetsAt": n.ResetsAt, "limitMbps": n.LimitMbps,
 		"operator": n.Operator, "tokenKeys": s.tokenKeys(), "latestVersion": "0.2.0", "serverTime": now.UnixMilli(),
-	})
+	}
+	if n.Revoked != nil && in.RevocationNonce != "" {
+		raw, _ := json.Marshal(n.Revoked)
+		sig := ed25519.Sign(s.key, append([]byte("yuyu-relay-revocations/1\n"+n.Region+"\n"+in.RevocationNonce+"\n"), raw...))
+		response["revocations"] = map[string]any{"key": "k1", "families": n.Revoked, "signature": encode(sig)}
+	}
+	answer(w, 200, response)
 }

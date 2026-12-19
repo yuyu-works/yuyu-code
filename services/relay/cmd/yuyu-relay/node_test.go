@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,5 +103,104 @@ func TestN03MainRelayWebhooksTakeAccountTokensOnly(t *testing.T) {
 	var info relay.Info
 	if json.NewDecoder(res.Body).Decode(&info) != nil || !slices.Contains(info.Features, relay.FeatureRegions) || slices.Contains(info.Features, "reports") {
 		t.Errorf("features %v", info.Features)
+	}
+}
+
+func TestMainRelayRevocations(t *testing.T) {
+	public, key, _ := ed25519.GenerateKey(nil)
+	// Try another audience, a forged signature, a valid update and a stale nonce.
+	var calls atomic.Int32
+	var previous atomic.Value
+	account := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Relay-Verify-Secret") != "test-secret" {
+			w.WriteHeader(403)
+			return
+		}
+		if r.Header.Get("Authorization") == "Bearer account-token" {
+			w.Write([]byte(`{"accountId":"account","familyId":"device"}`))
+			return
+		}
+		nonce := r.Header.Get("X-Relay-Revocations")
+		if nonce == "" || r.Header.Get("Authorization") != "" {
+			w.WriteHeader(400)
+			return
+		}
+		region := "main"
+		call := calls.Add(1)
+		switch call {
+		case 1:
+			region = "other"
+		case 3:
+			previous.Store(nonce)
+		case 4:
+			nonce = previous.Load().(string)
+		}
+		families := []string{"device"}
+		if call == 4 {
+			families = []string{}
+		}
+		raw, _ := json.Marshal(families)
+		sig := ed25519.Sign(key, append([]byte("yuyu-relay-revocations/1\n"+region+"\n"+nonce+"\n"), raw...))
+		if call == 2 {
+			sig[0] ^= 1
+		}
+		json.NewEncoder(w).Encode(map[string]any{"revocations": map[string]any{
+			"key": "k1", "families": families, "signature": relay.Encode(sig),
+		}})
+	}))
+	defer account.Close()
+	keys, _ := json.Marshal(map[string]string{"k1": relay.Encode(public)})
+	env := map[string]string{
+		"KETTU_RELAY_DATA": t.TempDir(), "KETTU_RELAY_WEB": "off", "KETTU_RELAY_TOKEN_KEYS": string(keys),
+		"KETTU_RELAY_VERIFY_URL": account.URL, "KETTU_RELAY_VERIFY_SECRET": "test-secret",
+	}
+	cfg, err := config.Parse(func(name string) string { return env[name] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := newRelayRuntime(cfg, nil, nil, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.webhooks.Close()
+	srv := httptest.NewServer(rt.handler)
+	defer srv.Close()
+	kr1 := signRelayToken(t, key, tokencheck.RelayTokenPrefix, tokencheck.RelayTokenContext, "")
+	host, _ := dialTestHost(t, srv, kr1, nil)
+	cached, _ := dialTestHost(t, srv, "account-token", nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	hook, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/host?hostId=wh-0123456789abcdef", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer account-token"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hook.CloseNow()
+	if _, _, err := hook.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rt.fetchRevocations(ctx) || rt.tokens.Revoked("device") {
+		t.Fatal("accepted another audience")
+	}
+	if rt.fetchRevocations(ctx) || rt.tokens.Revoked("device") {
+		t.Fatal("accepted forged signature")
+	}
+	if !rt.fetchRevocations(ctx) {
+		t.Fatal("rejected valid response")
+	}
+	for _, c := range []*websocket.Conn{host, cached, hook} {
+		if _, _, err := c.Read(ctx); websocket.CloseStatus(err) != 4401 {
+			t.Fatalf("revoked socket: %v", err)
+		}
+	}
+	if rt.fetchRevocations(ctx) {
+		t.Fatal("accepted stale nonce")
+	}
+	for _, tok := range []string{kr1, "account-token"} {
+		g, err := rt.tokens.Verify(ctx, tok)
+		if err != nil || rt.tokens.Good(g) {
+			t.Fatal("reused revoked credential")
+		}
 	}
 }

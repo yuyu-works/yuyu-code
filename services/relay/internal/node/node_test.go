@@ -692,3 +692,57 @@ func TestN29NothingSecretIsLogged(t *testing.T) {
 		t.Error("the code is in the state file")
 	}
 }
+
+func TestHeartbeatRevokesOnlyRemovedFamilies(t *testing.T) {
+	for _, operator := range []string{"yuyu", "sponsor"} {
+		t.Run(operator, func(t *testing.T) {
+			w := newWorld(t, operator)
+			_, stop := w.joined()
+			target := region
+			if operator == "yuyu" {
+				target = ""
+			}
+			removed := w.api.FamilyToken(target, "same", "removed")
+			kept := w.api.FamilyToken(region, "same", "kept")
+			host, peer, upstream := w.pair(removed, kept)
+			survivor, device, downstream := w.pair(kept, removed)
+			w.api.Update(nodeID, func(n *fakeapi.Node) { n.Revoked = []string{"removed"} })
+			if _, err := w.read(host); websocket.CloseStatus(err) != 4401 {
+				t.Fatalf("removed host: %v", err)
+			}
+			if _, err := w.read(device); websocket.CloseStatus(err) != 4403 {
+				t.Fatalf("removed device: %v", err)
+			}
+			if _, _, got := w.host(removed); got != "4401" {
+				t.Fatalf("reused credential: %s", got)
+			}
+			if err := survivor.Write(t.Context(), websocket.MessageText, []byte(relay.Ping)); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := w.read(survivor); err != nil || got != relay.Pong {
+				t.Fatalf("unrelated host: %s %v", got, err)
+			}
+			peer.CloseNow()
+			upstream.CloseNow()
+			downstream.CloseNow()
+			survivor.CloseNow()
+			if err := stop(); err != nil {
+				t.Fatal(err)
+			}
+
+			// Restart while the account service is unavailable, then catch up.
+			w.api.Fail("heartbeat", fakeapi.Failure{Status: 503, Code: "unavailable"})
+			w.start()
+			wait(t, "restart", w.taking)
+			reconnected, _, got := w.host(removed)
+			if got != ready {
+				t.Fatalf("before first update: %s", got)
+			}
+			w.api.Fail("heartbeat", fakeapi.Failure{})
+			if _, err := w.read(reconnected); websocket.CloseStatus(err) != 4401 {
+				t.Fatalf("after restart: %v", err)
+			}
+			w.pair(kept, kept)
+		})
+	}
+}
