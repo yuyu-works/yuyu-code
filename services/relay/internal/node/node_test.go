@@ -374,7 +374,7 @@ func TestN11Codes(t *testing.T) {
 	}{
 		"replaced": {first, 0}, "expired": {expired, 25 * time.Hour}, "unknown": {"yn1_" + strings.Repeat("A", 43), 0}, "malformed": {"yn2_x", 0},
 	} {
-		w.api.Now = func() time.Time { return time.Now().Add(c.ahead) }
+		w.api.SetNow(func() time.Time { return time.Now().Add(c.ahead) })
 		w.putCode(c.code)
 		if err := w.ended(); !errors.Is(err, ErrStopped) {
 			t.Errorf("%s: %v", name, err)
@@ -386,7 +386,7 @@ func TestN11Codes(t *testing.T) {
 			t.Errorf("%s: the code is still there", name)
 		}
 	}
-	w.api.Now = time.Now
+	w.api.SetNow(time.Now)
 
 	// Two machines with one code: one joins.
 	other := *w
@@ -420,7 +420,7 @@ func TestUsedCodeIsGoodForTheSameMachine(t *testing.T) {
 	wait(t, "the node to join again", w.taking)
 	stop()
 
-	w.api.Now = func() time.Time { return time.Now().Add(25 * time.Hour) }
+	w.api.SetNow(func() time.Time { return time.Now().Add(25 * time.Hour) })
 	if err := os.Remove(filepath.Join(w.dir, stateFile)); err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +504,7 @@ func TestN14Reinstall(t *testing.T) {
 	stopAgain()
 
 	// Another machine is refused and the one that joined keeps its row.
-	w.api.Source = func(*http.Request) string { return "127.0.0.2" }
+	w.api.SetSource(func(*http.Request) string { return "127.0.0.2" })
 	before := w.api.Update(nodeID, nil)
 	third := *w
 	third.dir, third.port = t.TempDir(), freePort(t)
