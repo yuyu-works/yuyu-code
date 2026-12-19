@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ConfigSyncDomain } from '@shared/config-sync'
+import * as probe from '../../agent-host/providers/probe'
 import { FakeSyncGateway } from './fake-gateway'
 import { computeSyncChecksum } from './merge'
 import { manager, removeDevices } from './test-devices'
@@ -135,6 +136,15 @@ it('does not infer a binding when settling both halves from a legacy computer', 
   expect(b.providers().getSecretKey(ID)).toBeNull()
 })
 
+async function markLegacyFile(of: TestHost) {
+  const providers = join(of.device.dir, 'state', 'providers.json')
+  const file = JSON.parse(await readFile(providers, 'utf8'))
+  delete file.checkedProviderKeys
+  // 0.2.1 never held credentials when a different address arrived.
+  delete file.providers[0].held
+  await writeFile(providers, JSON.stringify(file))
+}
+
 /** Open the same data directory with no 0.2.2 metadata, before the first sync or request. */
 async function upgrade(
   of: TestHost,
@@ -144,15 +154,12 @@ async function upgrade(
   const root = of.device.dir
   await mkdir(join(root, 'remote'), { recursive: true })
   await writeFile(join(root, 'remote', 'device-id.json'), JSON.stringify({ version: 1, deviceId }))
-  const providers = join(root, 'state', 'providers.json')
-  const file = JSON.parse(await readFile(providers, 'utf8'))
-  delete file.checkedProviderKeys
-  await writeFile(providers, JSON.stringify(file))
+  await markLegacyFile(of)
   const path = join(root, 'sync', 'acc', 'state.json')
   const state = JSON.parse(await readFile(path, 'utf8'))
   const address = state.items['optional\0model-provider:relay']
   const secret = state.items['secrets\0provider-key:relay']
-  delete secret.keyOrigins
+  if (secret) delete secret.keyOrigins
   delete address.editedModels
   if (change === 'moved') address.record.deviceId = 'dev-b'
   if (change === 'split' || change === 'address-only') {
@@ -180,6 +187,146 @@ async function upgrade(
   await of.restart()
 }
 
+const listing = {
+  outcome: 'ok' as const,
+  latencyMs: 1,
+  isLocal: true,
+  message: null,
+  models: [{ id: 'listed', contextWindow: null }],
+}
+
+/** Both operations added the listing to the next provider upload in 0.2.1. */
+async function discoverLegacyModels(of: TestHost, action: 'refresh' | 'test') {
+  const method = action === 'test' ? 'testProviderConnection' : 'fetchProviderModels'
+  const request = vi.spyOn(probe, method).mockResolvedValue(listing)
+  try {
+    if (action === 'test') await of.providers().test({ providerId: ID })
+    else await of.providers().refreshModels({ providerIds: [ID], force: true })
+  } finally {
+    request.mockRestore()
+  }
+  const models = of.providers().get(ID)!.models
+  expect(models).toContainEqual(expect.objectContaining({ id: 'listed', enabled: true }))
+  // The old writer did not distinguish a new listing from an edit.
+  await of
+    .providers()
+    .update(ID, { models: models.map((model) => ({ ...model, isNew: undefined })) })
+}
+
+async function testWithoutKey(of: TestHost) {
+  const request = vi.spyOn(probe, 'testProviderConnection').mockResolvedValue(listing)
+  try {
+    await of.providers().test({ providerId: ID })
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({ endpoints: { chat: OTHER }, apiKey: null }),
+    )
+  } finally {
+    request.mockRestore()
+  }
+}
+
+function queueProviderUpload(of: TestHost) {
+  const sender = of.sync as unknown as {
+    state: { items: Record<string, { pendingUpload: boolean }> }
+  }
+  sender.state.items['optional\0model-provider:relay']!.pendingUpload = true
+}
+
+it.each([
+  ['rename', false],
+  ['refresh', false],
+  ['test', false],
+  ['test', true],
+] as const)(
+  'holds a legacy key after a remote move and a local %s (key sync %s)',
+  async (action, keys) => {
+    const domains: ConfigSyncDomain[] = keys ? DOMAINS : ['optional']
+    const { gateway, a, b } = await setup(domains)
+    await sendLegacy(a)
+    b.sync.updateDomainConfig(['optional'], {
+      modelProviders: true,
+      botPersonas: true,
+      routines: true,
+      sshBookmarks: false,
+    })
+    await b.sync.sync()
+    await b.providers().update(ID, { endpoints: { chat: OTHER } })
+    await b.sync.sync()
+    await a.sync.sync()
+    expect(a.providers().get(ID)?.endpoints.chat).toBe(OTHER)
+    if (action === 'rename') await a.providers().update(ID, { name: 'Renamed' })
+    else await discoverLegacyModels(a, action)
+    await sendLegacy(a)
+    await upgrade(a, 'dev-a', 'none')
+    await testWithoutKey(a)
+    const sync = reopen(a, gateway, 'dev-a', domains)
+    const from = gateway.requests.length
+    await sync.sync()
+    expect(
+      gateway.requests.slice(from).some((r) => r.step === 'put' && r.path.includes('/secrets/')),
+    ).toBe(false)
+    await testWithoutKey(a)
+    await a.restart()
+    expect(a.providers().get(ID)?.key.held).toBe(true)
+    await a.providers().setKey(ID, KEY)
+    expect(a.providers().getSecretKey(ID)).toBe(KEY)
+  },
+)
+
+it.each([true, false])(
+  'merges legacy model discovery with a pending rename (key sync %s)',
+  async (keys) => {
+    const domains: ConfigSyncDomain[] = keys ? DOMAINS : ['optional']
+    const { a, b, gateway } = await setup(domains)
+    await sendLegacy(a, true)
+    await b.sync.sync()
+    await b.providers().update(ID, { name: 'Renamed' })
+    expect((await b.sync.sync()).pushed).toBe(0)
+    await discoverLegacyModels(a, 'test')
+    await sendLegacy(a, true)
+    const sync = reopen(b, gateway, 'dev-b', domains)
+    expect(await sync.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+    expect(b.providers().get(ID)).toMatchObject({
+      name: 'Renamed',
+      models: [{ id: 'listed', enabled: true }],
+    })
+    expect((await sync.sync()).conflicts).toEqual([])
+    // Dropping the private rows on the old computer releases the rename.
+    queueProviderUpload(a)
+    await sendLegacy(a)
+    expect((await sync.sync()).pushed).toBe(1)
+    await a.sync.sync()
+    expect(a.providers().get(ID)).toMatchObject({
+      name: 'Renamed',
+      models: [{ id: 'listed', enabled: true }],
+    })
+  },
+)
+
+it.each(['rename', 'custom model'] as const)(
+  'keeps a real legacy %s in conflict with a pending rename',
+  async (change) => {
+    const { a, b } = await setup(['optional'])
+    await sendLegacy(a, true)
+    await b.sync.sync()
+    await b.providers().update(ID, { name: 'Renamed' })
+    await b.sync.sync()
+    await discoverLegacyModels(a, 'test')
+    if (change === 'rename') {
+      await a.providers().update(ID, { name: 'Other name' })
+    } else {
+      await a.providers().update(ID, {
+        models: [
+          { id: 'manual', source: 'custom', enabled: true, contextWindow: null, price: null },
+        ],
+      })
+    }
+    await sendLegacy(a, true)
+    expect((await b.sync.sync()).conflicts).toHaveLength(1)
+    expect(b.providers().get(ID)?.name).toBe('Renamed')
+  },
+)
+
 it.each(['split', 'moved', 'address-only'] as const)(
   'holds the legacy pair before the first request and never vouches for it (%s)',
   async (change) => {
@@ -198,12 +345,22 @@ it.each(['split', 'moved', 'address-only'] as const)(
   },
 )
 
-it('keeps an original local pair on upgrade and publishes its binding once', async () => {
+it('keeps credentials on a computer that never synced this provider', async () => {
+  const { a } = await setup()
+  await markLegacyFile(a)
+  await a.restart()
+  expect(a.providers().getSecretKey(ID)).toBe(KEY)
+})
+
+it('does not infer a binding from two local writers even without a recorded conflict', async () => {
   const { a, gateway } = await setup()
   await sendLegacy(a)
   await upgrade(a, 'dev-a', 'none')
-  expect(a.providers().getSecretKey(ID)).toBe(KEY)
+  expect(a.providers().getSecretKey(ID)).toBeNull()
   const sync = reopen(a, gateway, 'dev-a')
+  expect((await sync.sync()).pushed).toBe(0)
+  expect(a.providers().getSecretKey(ID)).toBeNull()
+  await a.providers().setKey(ID, KEY)
   expect((await sync.sync()).pushed).toBe(1)
   expect((await sync.sync()).pushed).toBe(0)
 })
@@ -240,10 +397,7 @@ it.each([true, false])(
     expect(state).not.toMatch(/private-channel|private-region/)
 
     // A clean revision from the older computer releases the pending edit.
-    const sender = a.sync as unknown as {
-      state: { items: Record<string, { pendingUpload: boolean }> }
-    }
-    sender.state.items['optional\0model-provider:relay']!.pendingUpload = true
+    queueProviderUpload(a)
     expect((await a.sync.sync()).pushed).toBe(1)
     expect((await sync.sync()).pushed).toBe(1)
     await a.sync.sync()

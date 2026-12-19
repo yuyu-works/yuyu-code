@@ -104,6 +104,7 @@ import {
   hasSameHosts,
   omitLegacyHeaders,
   providerPairOf,
+  renameWithLegacyListing,
   type BesideItem,
   type ProviderPair,
 } from './provider-pairs'
@@ -2591,6 +2592,25 @@ export class ConfigSyncManager {
     let merged = mergeCollectionItem(side, remoteRecord, { now })
     if (merged.conflict && this.isFilledInOnly(local, itemId, side?.value, value)) {
       merged = mergeCollectionItem(null, remoteRecord, { now })
+    }
+    if (
+      merged.conflict &&
+      side &&
+      domain === 'optional' &&
+      existing?.pendingUpload &&
+      !beside.editedModels &&
+      local.providers.get(itemId)?.models.removed.size === 0
+    ) {
+      const combined = renameWithLegacyListing(side, value)
+      if (combined) {
+        // Apply the listing here, but keep the rename pending against the new cloud revision.
+        value = combined
+        merged = {
+          winner: 'remote',
+          conflict: null,
+          record: createActiveRecord({ ...side, value, baseChecksum: remoteRecord.checksum }),
+        }
+      }
     }
     if (merged.conflict) {
       state.conflicts.push(Object.assign(merged.conflict, { beside }))

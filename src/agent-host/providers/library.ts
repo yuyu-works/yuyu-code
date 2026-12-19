@@ -619,7 +619,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       const hold = await legacyKeysToHold(this.deps.userDataPath, this.entries)
       for (const id of hold) {
         const entry = this.entries.get(id)!
-        entry.held = { keyOrigins: [], ...entry.held }
+        entry.held = { ...entry.held, keyOrigins: [] }
       }
       if (!dropped && hold.size) await this.persist()
     }
@@ -858,7 +858,9 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (this.fileProblem) throw new Error(`providers.json: ${this.fileProblem}`)
     return this.listForHost().map((provider) => {
       const preset = provider.presetId ? this.findPreset(provider.presetId) : null
-      const { removedModels, vendorOrigins: others = [] } = this.entries.get(provider.id)!
+      const { removedModels, vendorOrigins: others = [], held } = this.entries.get(provider.id)!
+      // Main may have the key before the host's first key-store update.
+      if (!this.secretKeysHydrated && held?.keyOrigins) provider.key.held = true
       const snapshot = removedModels ? { ...provider, removedModels: [...removedModels] } : provider
       if (!preset) return snapshot
       const presetOrigins = [...new Set([...presetOriginsOf(preset), ...others])]
