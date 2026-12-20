@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
-import { botSessionTitle } from '@shared/bots'
+import { botSessionTitle, DEFAULT_BOT_LIMITS } from '@shared/bots'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { needsYou } from '@shared/session-groups'
@@ -30480,14 +30480,16 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
   })
 
   it.each([
-    ['Quota pool exhausted.', 'limit', false, 'success'],
-    ['API Error: 403 MODEL_NOT_ALLOWED', 'failed', false, 'success'],
-    ['Quota reached. Resets in 2h.', 'limit', true, 'success'],
-    ['Quota reached.', 'limit', false, 'retry'],
-    ['Quota exhausted.', 'limit', false, 'reset'],
+    ['user', 'Quota pool exhausted.', 'limit', false, 'success'],
+    ['user', 'API Error: 403 MODEL_NOT_ALLOWED', 'failed', false, 'success'],
+    ['user', 'Quota reached. Resets in 2h.', 'limit', true, 'success'],
+    ['user', 'Quota reached.', 'limit', false, 'retry'],
+    ['user', 'Quota exhausted.', 'limit', false, 'reset'],
+    ['bot_main', 'Quota reached.', 'limit', false, 'retry'],
+    ['bot_main', 'Quota exhausted.', 'limit', false, 'reset'],
   ] as const)(
-    'keeps queued prompts paused when switching after %s',
-    async (message, reason, partial, next) => {
+    'keeps queued prompts paused for %s after %s (%s, partial=%s, next=%s)',
+    async (origin, message, reason, partial, next) => {
       const repo = path.join(dir, 'repo-switch-paused')
       await mkdir(repo, { recursive: true })
       const now = 1_800_000_000_000
@@ -30508,17 +30510,42 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       const { sessions } = h.makeManager()
       try {
         await sessions.load()
-        const { id } = await sessions.create({
-          agentId: 'antigravity',
-          projectPath: repo,
-          prompt: [{ type: 'text', text: 'Retry this turn' }],
-        })
+        const prompt = [{ type: 'text' as const, text: 'Retry this turn' }]
+        let id: string
+        if (origin === 'bot_main') {
+          const main = await sessions.createBotMainSession({
+            bot: {
+              id: 'bot-retry',
+              name: 'Helper',
+              handle: 'helper',
+              description: '',
+              avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+              agentId: 'antigravity',
+              model: null,
+              effort: null,
+              grants: [],
+              limits: DEFAULT_BOT_LIMITS,
+              paused: false,
+              mainSessionId: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+            workspaceDir: repo,
+            workspaceScoped: true,
+            title: 'Personal chat',
+          })
+          id = main.sessionId
+          await sessions.queue(id, prompt)
+        } else {
+          id = (await sessions.create({ agentId: 'antigravity', projectPath: repo, prompt })).id
+        }
         await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
         const queued = await sessions.queue(id, [{ type: 'text', text: 'Wait for my approval' }])
         expect(queued.itemId).toBeTruthy()
         gate.resolve()
         await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe(reason))
         const before = (await sessions.snapshot(id)).session
+        expect(before.origin).toBe(origin)
         expect(before.queuePaused).toBe(true)
         expect(before.queue[0]?.id).toBe(queued.itemId)
 
@@ -30541,7 +30568,7 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
         await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
         const expected = next === 'success' ? 2 : 3
         expect(h.promptCalls).toHaveLength(expected)
-        expect(h.promptCalls[1]!.agentId).toBe('antigravity~2')
+        expect(h.promptCalls.slice(1).every((call) => call.agentId === 'antigravity~2')).toBe(true)
         expect(JSON.stringify(h.promptCalls)).not.toContain('Wait for my approval')
         const after = (await sessions.snapshot(id)).session
         expect(after.queuePaused).toBe(true)

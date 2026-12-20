@@ -1341,6 +1341,27 @@ describe('formatPlanPoolTitle and groupPlanCardModelPools', () => {
     })
   })
 
+  it.each([
+    '1 minute 30 seconds',
+    '1 min, 30 sec',
+    '1m30s',
+    '1 minute and 1 millisecond',
+    '59 seconds 1001ms',
+  ])('keeps the quota error when the entire retry delay exceeds a minute: %s', (duration) => {
+    const message = `HTTP 429: quota exceeded. Please retry in ${duration}.`
+    expect(parseAgentQuotaError(message, NOW)).toEqual({ resetsAt: null, windowKind: null })
+    expect(isNonLimitTurnError(message)).toBe(false)
+  })
+
+  it.each(['59 seconds 1000ms', '59s500ms', '0.5 minutes and 30 seconds'])(
+    'treats the entire retry delay of at most a minute as throttling: %s',
+    (duration) => {
+      const message = `HTTP 429: quota exceeded. Please retry in ${duration}. Resets in 2h.`
+      expect(parseAgentQuotaError(message, NOW)).toBeNull()
+      expect(isNonLimitTurnError(message)).toBe(true)
+    },
+  )
+
   it('recognizes Antigravity quota errors directly and synthesizes reached PlanLimit (#6460)', () => {
     const individual = parseAgentQuotaError(
       'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h37m44s.',

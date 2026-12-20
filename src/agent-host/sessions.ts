@@ -23619,9 +23619,8 @@ export class SessionManager {
 
   // Retrying a turn does not authorize sending the user's paused queue, even after a handoff.
   private resumeBackgroundQueue(live: Live): void {
-    if (live.record.origin !== 'user' && live.thread.session.queuePaused) {
-      this.update(live, { queuePaused: false })
-    }
+    if (live.record.origin === 'user' || this.isPersonalBotMain(live.record)) return
+    if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
   }
 
   private retryUnsentPrompt(

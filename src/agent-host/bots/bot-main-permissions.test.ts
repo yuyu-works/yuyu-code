@@ -2446,8 +2446,22 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
     }
   })
 
-  it('unpauses and drains queued follow-up messages after retrying a silently stalled Bot report turn (#4723)', async () => {
+  const agyMode: ConfigOption = {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    value: 'default',
+    choices: [
+      { value: 'default', name: 'Default' },
+      { value: 'accept-edits', name: 'Accept edits' },
+      { value: 'auto', name: 'Auto' },
+    ],
+  }
+
+  it.each([false, true])('retries stalled Bot reports (outside=%s) (#4723)', async (outside) => {
     const harness = createStallHarness({
+      initialConfig: [agyMode],
       botReportSilentStallMs: 35,
       cancelFallbackMs: 15,
       onPrompt: (inv) => {
@@ -2479,6 +2493,7 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
       workspaceScoped: true,
       title: bot.name,
       level: 'commands',
+      outside: outside ? true : undefined,
     })
 
     await harness.sessions.queue(
@@ -2505,6 +2520,15 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
     expect(stalledSnap.session.queue).toHaveLength(1)
 
     await harness.sessions.retry(sessionId)
+    if (!outside) {
+      await harness.waitForPromptCount(3)
+      await vi.waitFor(() => expect(harness.sessions.summary(sessionId).status).toBe('ready'))
+      const retried = await harness.sessions.snapshot(sessionId)
+      expect(retried.session.queuePaused).toBe(true)
+      expect(retried.session.queue).toEqual(stalledSnap.session.queue)
+      expect(harness.promptCalls).toHaveLength(3)
+      await harness.sessions.resumeQueue(sessionId)
+    }
     await harness.waitForPromptCount(4)
     await vi.waitFor(() => expect(harness.sessions.summary(sessionId).status).toBe('ready'), {
       timeout: 2000,
@@ -2521,18 +2545,6 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
   it('holds bot_work sessions from out-of-view idle release while an active BotRequest or background work is present (#4604)', async () => {
     let activeRequest = true
     const holder: { target: SessionTarget | null } = { target: null }
-    const agyMode: ConfigOption = {
-      id: 'mode',
-      name: 'Mode',
-      category: 'mode',
-      type: 'select',
-      value: 'default',
-      choices: [
-        { value: 'default', name: 'Default' },
-        { value: 'accept-edits', name: 'Accept edits' },
-        { value: 'auto', name: 'Auto' },
-      ],
-    }
     const harness = createStallHarness({
       releaseHiddenMs: 30,
       initialConfig: [agyMode],

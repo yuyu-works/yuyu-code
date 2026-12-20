@@ -281,19 +281,24 @@ const THROTTLE_RE =
 const RETRY_HINT_RE =
   /\b(?:resource_?exhausted|retry-after|(?:try again|retry)\s+later)\b|稍后(?:再试|重试)/i
 
-// Use the same one-minute horizon as the provider's short retry window.
-const RETRY_DELAY_RE =
-  /\b(?:try again|retry)\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)\b/i
+// Match consecutive parts of a single delay, stopping before any separate quota reset time.
+const RETRY_DELAY_PART_RE =
+  /(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)(?![a-z])\s*(?:,\s*)?(?:and\s+)?/giy
 
-function hasShortRetryDelay(text: string): boolean {
+function retryDelayMs(text: string): number | null {
   const seconds = /\bretry-after:\s*(\d+)\b/i.exec(text)
-  if (seconds && Number(seconds[1]) <= 60) return true
-  const delay = RETRY_DELAY_RE.exec(text)
-  if (!delay) return false
-  const unit = delay[2]!.toLowerCase()
-  const scale =
-    unit === 'ms' || unit.startsWith('millisecond') ? 1 : unit.startsWith('s') ? 1000 : 60_000
-  return Number(delay[1]) * scale <= 60_000
+  if (seconds) return Number(seconds[1]) * 1000
+  const start = /\b(?:try again|retry)\s+(?:in|after)\s+(?=\d)/i.exec(text)
+  if (!start) return null
+  const delay = text.slice(start.index + start[0].length)
+  let total: number | null = null
+  for (const part of delay.matchAll(RETRY_DELAY_PART_RE)) {
+    const unit = part[2]!.toLowerCase()
+    const scale =
+      unit === 'ms' || unit.startsWith('millisecond') ? 1 : unit.startsWith('s') ? 1000 : 60_000
+    total = (total ?? 0) + Number(part[1]) * scale
+  }
+  return total
 }
 
 /** Look only at status and error codes, including wrapped ACP and Codex failures. */
@@ -315,8 +320,10 @@ function hasThrottleCode(data: unknown, include429: boolean, depth = 0): boolean
 export function isTransientRateLimit(text: string, data?: unknown): boolean {
   if (THROTTLE_RE.test(text)) return true
   const explicitQuota = hasExplicitQuotaError(text)
-  if (!explicitQuota && (RETRY_HINT_RE.test(text) || RETRY_DELAY_RE.test(text))) return true
-  const include429 = !explicitQuota || hasShortRetryDelay(text)
+  const delay = retryDelayMs(text)
+  if (!explicitQuota && (RETRY_HINT_RE.test(text) || delay !== null)) return true
+  // A 429 can call a short throttle "quota exceeded". Use the provider's one-minute retry window.
+  const include429 = !explicitQuota || (delay !== null && delay <= 60_000)
   return (include429 && /\b429\b/.test(text)) || hasThrottleCode(data, include429)
 }
 
