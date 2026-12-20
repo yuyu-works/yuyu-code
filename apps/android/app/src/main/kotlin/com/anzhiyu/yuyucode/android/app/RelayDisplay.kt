@@ -405,7 +405,6 @@ object RelayDisplay {
             normalizedLiveRtts[key] = rtt
         }
 
-        val desktopRelay = desktopRelay(snapshot)
         val base = if (snapshot.regions.isEmpty()) {
             listOf(
                 ConnectionRegionRow(
@@ -435,7 +434,7 @@ object RelayDisplay {
                     inUse = canonical in normalizedInUse,
                     group = if (isMain) null else region.group,
                     sponsor = region.isSponsor,
-                    rdRelay = !isMain && region == desktopRelay,
+                    rdRelay = !isMain && region.isSponsor && region.id in snapshot.rdRegionIds,
                 )
             }
         }

@@ -330,9 +330,11 @@ class RelayRegionService(
         /** All verified regions known from both the device list and host-forwarded signed lists. */
         val knownRegions: List<ListedRegion> = emptyList(),
         val preference: RelayPreference = RelayPreference.Automatic,
-        /** Only the current login's authenticated main view can produce this badge. */
-        val rdRegionId: String? = null,
+        /** All current grants in viewer preference order. Never populated by disk or peers. */
+        val rdRegionIds: List<String> = emptyList(),
     ) {
+        val rdRegionId: String? get() = rdRegionIds.firstOrNull()
+
         /** Looks up a known region by origin, normalizing scheme, casing, default ports, and trailing slashes. */
         fun findRegionByOrigin(origin: String): ListedRegion? {
             val trimmed = origin.trim()
@@ -750,12 +752,16 @@ class RelayRegionService(
         ) emitChanged()
     }
 
-    private fun preferredRdGrantLocked(): RdRelayGrant? {
-        val live = rdLive ?: return null
-        val selected = live.login.regions.filter { region ->
+    private fun rankedRdRegionsLocked(): List<ListedRegion> {
+        val live = rdLive ?: return emptyList()
+        return live.login.regions.filter { region ->
             live.grants[region.id]?.let(::isRdGrantCurrent) == true
-        }.preferredRdRegion { times[it]?.rtt } ?: return null
-        return live.grants[selected.id]
+        }.rankedRdRegions { times[it]?.rtt }
+    }
+
+    private fun preferredRdGrantLocked(): RdRelayGrant? {
+        val selected = rankedRdRegionsLocked().firstOrNull() ?: return null
+        return rdLive?.grants?.get(selected.id)
     }
 
     private fun clearRdViewLocked() {
@@ -2455,8 +2461,12 @@ class RelayRegionService(
                 if (region.names.isNotEmpty()) localizedNamesMap[origin] = region.names
             }
         }
+        val visible = activeRegions + usableSponsorsLocked()
+        val desktop = rankedRdRegionsLocked().filter { region ->
+            visible.singleOrNull { it.id == region.id } == region
+        }
         Snapshot(
-            regions = activeRegions + usableSponsorsLocked(),
+            regions = visible,
             roundTrips = rtts,
             ownRoundTrips = ownRtts,
             names = namesMap,
@@ -2464,7 +2474,7 @@ class RelayRegionService(
             serial = list?.serial,
             knownRegions = knownRegionsList,
             preference = preference,
-            rdRegionId = preferredRdGrantLocked()?.id,
+            rdRegionIds = desktop.map { it.id },
         )
     }
 

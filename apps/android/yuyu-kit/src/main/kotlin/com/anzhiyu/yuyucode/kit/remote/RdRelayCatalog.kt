@@ -69,8 +69,8 @@ internal fun attachRdMarkers(entries: JsonArray, kept: MutableList<ListedRegion>
 }
 
 /** Unknown RTTs rank after measured paths. Load affects new viewers only. */
-internal fun List<ListedRegion>.preferredRdRegion(rtt: (String) -> Int?): ListedRegion? =
-    minWithOrNull(compareBy(
+internal fun List<ListedRegion>.rankedRdRegions(rtt: (String) -> Int?): List<ListedRegion> =
+    sortedWith(compareBy(
         { rtt(it.origin) == null },
         { (rtt(it.origin) ?: 0).toLong() + it.penaltyMs + 2 * requireNotNull(it.rd).load },
         { it.id },

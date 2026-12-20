@@ -74,9 +74,9 @@ class RdRelayCatalogTest {
         assertEquals(listOf(65, 8), regions.map { it.rd?.load })
         val first = regions.first()
         val second = regions.last()
-        assertEquals(second, regions.preferredRdRegion { 20 })
-        assertEquals(first, regions.preferredRdRegion { if (it == first.origin) 20 else 150 })
-        assertEquals(first, regions.preferredRdRegion { if (it == first.origin) 300 else null })
+        assertEquals(second, regions.rankedRdRegions { 20 }.first())
+        assertEquals(first, regions.rankedRdRegions { if (it == first.origin) 20 else 150 }.first())
+        assertEquals(first, regions.rankedRdRegions { if (it == first.origin) 300 else null }.first())
         val expiry = now + 3_600_000L
         val one = RelayToken.NodeToken(vectors.str("token")!!, expiry)
         val two = RelayToken.NodeToken(vectors.str("secondToken")!!, expiry)
@@ -158,9 +158,12 @@ class RdRelayCatalogTest {
         assertEquals(fixture.secondDedicated, preferred.url)
         assertEquals(fixture.secondToken, preferred.token)
         assertEquals(4, preferred.maxStreams)
-        assertEquals(preferred.id, service.snapshot().rdRegionId)
+        val snapshot = service.snapshot()
+        assertEquals(preferred.id, snapshot.rdRegionId)
+        assertEquals(listOf(fixture.secondId, fixture.id), snapshot.rdRegionIds)
         fixture.secondPenalty = 1
         assertEquals(fixture.id, service.rdGrant()?.id)
+        assertEquals(listOf(fixture.id, fixture.secondId), service.snapshot().rdRegionIds)
         service.close()
     }
 
@@ -219,7 +222,7 @@ class RdRelayCatalogTest {
         forward()
         assertFalse(service.isRdGrantCurrent(first))
         assertTrue(service.isRdGrantCurrent(second))
-        assertEquals(second.id, service.snapshot().rdRegionId)
+        assertEquals(listOf(second.id), service.snapshot().rdRegionIds)
         fixture.status = 304
         assertNull(service.rdGrant())
         assertNull(fixture.requests.last().headers["If-None-Match"])
@@ -246,6 +249,7 @@ class RdRelayCatalogTest {
         service.setActive(true)
         val second = checkNotNull(service.rdGrant())
         assertEquals(fixture.secondId, second.id)
+        assertEquals(listOf(second.id), service.snapshot().rdRegionIds)
         assertEquals(fixture.secondToken, second.token)
         assertEquals(2, service.snapshot().regions.count { it.isSponsor })
         service.close()
@@ -260,6 +264,7 @@ class RdRelayCatalogTest {
         assertEquals(fixture.secondToken, second.token)
         assertEquals(fixture.secondId, second.id)
         assertEquals(fixture.secondDedicated, second.url)
+        assertEquals(listOf(second.id), service.snapshot().rdRegionIds)
         service.close()
     }
 
