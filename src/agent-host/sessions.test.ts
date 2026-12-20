@@ -30479,6 +30479,87 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
     }
   })
 
+  it.each([
+    ['Quota pool exhausted.', 'limit', false, 'success'],
+    ['API Error: 403 MODEL_NOT_ALLOWED', 'failed', false, 'success'],
+    ['Quota reached. Resets in 2h.', 'limit', true, 'success'],
+    ['Quota reached.', 'limit', false, 'retry'],
+    ['Quota exhausted.', 'limit', false, 'reset'],
+  ] as const)(
+    'keeps queued prompts paused when switching after %s',
+    async (message, reason, partial, next) => {
+      const repo = path.join(dir, 'repo-switch-paused')
+      await mkdir(repo, { recursive: true })
+      const now = 1_800_000_000_000
+      const h = createMultiAccountHarness(now)
+      const gate = Promise.withResolvers<void>()
+      h.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
+        if (agentId === 'antigravity') {
+          if (partial) h.emitReply(target, 'Work in progress')
+          await gate.promise
+          throw new AgentRequestError('agent_error', message)
+        }
+        if (next !== 'success' && h.promptCalls.length === 2) {
+          throw new AgentRequestError('agent_error', 'Quota exhausted. Resets in 1m.')
+        }
+        h.emitReply(target, 'Done.')
+        return { stopReason: 'end_turn', tokens: null }
+      })
+      const { sessions } = h.makeManager()
+      try {
+        await sessions.load()
+        const { id } = await sessions.create({
+          agentId: 'antigravity',
+          projectPath: repo,
+          prompt: [{ type: 'text', text: 'Retry this turn' }],
+        })
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
+        const queued = await sessions.queue(id, [{ type: 'text', text: 'Wait for my approval' }])
+        expect(queued.itemId).toBeTruthy()
+        gate.resolve()
+        await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe(reason))
+        const before = (await sessions.snapshot(id)).session
+        expect(before.queuePaused).toBe(true)
+        expect(before.queue[0]?.id).toBe(queued.itemId)
+
+        if (next === 'reset') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await sessions.retry(id, undefined, {
+          agentId: 'antigravity~2',
+          options: { model: 'gemini-4-neon' },
+          provider: null,
+        })
+        if (next !== 'success') {
+          await vi.waitFor(() =>
+            expect(sessions.summary(id).lastTurn?.continuesAt).toBe(now + 60_000),
+          )
+          if (next === 'retry') await sessions.retry(id)
+          else {
+            h.setClock(now + 90_000)
+            await vi.advanceTimersByTimeAsync(90_000)
+          }
+        }
+        await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+        const expected = next === 'success' ? 2 : 3
+        expect(h.promptCalls).toHaveLength(expected)
+        expect(h.promptCalls[1]!.agentId).toBe('antigravity~2')
+        expect(JSON.stringify(h.promptCalls)).not.toContain('Wait for my approval')
+        const after = (await sessions.snapshot(id)).session
+        expect(after.queuePaused).toBe(true)
+        expect(after.queue).toEqual(before.queue)
+
+        await sessions.resumeQueue(id)
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(expected + 1))
+        expect(h.promptCalls[expected]!.agentId).toBe('antigravity~2')
+        expect(JSON.stringify(h.promptCalls[expected]!.blocks)).toContain('Wait for my approval')
+        expect((await sessions.snapshot(id)).session.queue).toEqual([])
+      } finally {
+        gate.resolve()
+        sessions.shutdown()
+        if (next === 'reset') vi.useRealTimers()
+      }
+    },
+  )
+
   it('keeps quota failures and history on the selected account until an explicit retry', async () => {
     const repo = path.join(dir, 'repo-quota-switch')
     await mkdir(repo, { recursive: true })
@@ -30557,6 +30638,54 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
     }
   })
 
+  it('retries the unsent prompt on the same account when a reconnect limit resets', async () => {
+    const repo = path.join(dir, 'repo-reconnect-reset')
+    await mkdir(repo, { recursive: true })
+    const now = 1_800_000_000_000
+    const h = createMultiAccountHarness(now)
+    const connection = h.getRuntime('antigravity').connection
+    const gate = Promise.withResolvers<void>()
+    const reconnect = vi.spyOn(connection, 'resumeSession').mockImplementationOnce(async () => {
+      await gate.promise
+      throw new AgentRequestError('agent_error', 'Quota pool exhausted. Resets in 1m.')
+    })
+    const { sessions } = h.makeManager({ autoSwitchAccountOnLimit: true })
+    try {
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'First turn' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      await sessions.close(id)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await sessions.prompt(id, [{ type: 'text', text: 'Unsent request' }])
+      await vi.waitFor(() => expect(reconnect).toHaveBeenCalledTimes(1))
+      const queued = await sessions.queue(id, [{ type: 'text', text: 'Stay paused' }])
+      gate.resolve()
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.continuesAt).toBe(now + 60_000))
+      expect(sessions.summary(id).status).toBe('failed')
+      expect(h.promptCalls).toHaveLength(1)
+
+      h.setClock(now + 90_000)
+      await vi.advanceTimersByTimeAsync(90_000)
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(2))
+      expect(h.promptCalls[1]!.agentId).toBe('antigravity')
+      expect(JSON.stringify(h.promptCalls[1]!.blocks)).toContain('Unsent request')
+      expect(JSON.stringify(h.promptCalls[1]!.blocks)).not.toContain('Stay paused')
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      const after = (await sessions.snapshot(id)).session
+      expect(after.queuePaused).toBe(true)
+      expect(after.queue.map((item) => item.id)).toEqual([queued.itemId])
+    } finally {
+      gate.resolve()
+      reconnect.mockRestore()
+      sessions.shutdown()
+      vi.useRealTimers()
+    }
+  })
+
   it.each(['cached', 'delayed'] as const)(
     'keeps a %s limit on the original account with the legacy switch setting enabled',
     async (timing) => {
@@ -30607,6 +30736,8 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       'HTTP 429 RESOURCE_EXHAUSTED: Too many requests per minute. Please retry in 12 seconds.',
       null,
     ],
+    ['HTTP 429: quota exceeded. Please retry in 12s.', null],
+    ['quota exceeded. Retry after 15 seconds.', 429],
     ['HTTP 429: Rate limit exceeded. Resets in 30s.', null],
     ['Rate limit exceeded. Try again later.', null],
     ['Provider refused the request.\nToo many requests.', null],

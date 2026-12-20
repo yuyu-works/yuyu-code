@@ -23617,6 +23617,31 @@ export class SessionManager {
     return this.retryInternal(sessionId, portId, { recoverGoneWorktree: true, switchAgent })
   }
 
+  // Retrying a turn does not authorize sending the user's paused queue, even after a handoff.
+  private resumeBackgroundQueue(live: Live): void {
+    if (live.record.origin !== 'user' && live.thread.session.queuePaused) {
+      this.update(live, { queuePaused: false })
+    }
+  }
+
+  private retryUnsentPrompt(
+    live: Live,
+    failure: Extract<Failure, { action: 'prompt' }>,
+    portId?: string,
+    recoverGoneWorktree?: boolean,
+  ): void {
+    this.clearReturnedForRetry(live.id, failure.content)
+    this.startTurn(
+      live,
+      failure.content,
+      this.now(),
+      failure.entryId,
+      portId,
+      failure.interSession === true,
+      recoverGoneWorktree,
+    )
+  }
+
   private async retryInternal(
     sessionId: string,
     portId?: string,
@@ -23676,7 +23701,7 @@ export class SessionManager {
       ) {
         return false
       }
-      if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
+      this.resumeBackgroundQueue(live)
       live.used = true
       // 用户主动点击重试开启新一轮尝试，清除先前针对该限额窗口的取消自动继续标记。
       delete live.record.cancelledLimit
@@ -23723,7 +23748,7 @@ export class SessionManager {
       ) {
         return false
       }
-      if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
+      this.resumeBackgroundQueue(live)
       live.used = true
       // 用户主动重试截断页末尾的失败回合时，同样清除已取消的限额窗口标记。
       delete live.record.cancelledLimit
@@ -23762,22 +23787,19 @@ export class SessionManager {
       case 'prompt':
         // The turn attaches the session again if it has to.
         await this.recoverMissingStartOptionsForRetry(live)
-        if (live.closing || this.live.get(sessionId) !== live || live.opening) return false
-        this.clearReturnedForRetry(sessionId, failure.content)
-        this.update(live, {
-          status: 'ready',
-          error: null,
-          ...(live.thread.session.queuePaused ? { queuePaused: false } : {}),
-        })
-        this.startTurn(
-          live,
-          failure.content,
-          this.now(),
-          failure.entryId,
-          portId,
-          failure.interSession === true,
-          options?.recoverGoneWorktree,
-        )
+        // The reset timer or another retry may have taken this prompt while we waited.
+        if (
+          !this.isLiveCurrent(sessionId, live) ||
+          live.failure !== failure ||
+          live.turn ||
+          live.opening ||
+          this.hasActiveTransition(live) ||
+          this.isTeardownPending(sessionId)
+        ) {
+          return false
+        }
+        this.resumeBackgroundQueue(live)
+        this.retryUnsentPrompt(live, failure, portId, options?.recoverGoneWorktree)
         return true
       case 'load':
       case 'resume':
@@ -23857,11 +23879,7 @@ export class SessionManager {
       : prevFailure?.action === 'prompt'
         ? agentAddedNothing(live.thread, prevFailure.entryId)
         : false
-    const isInterSession = failed
-      ? this.isInterSessionEntry(live.thread, failed.prompt)
-      : prevFailure?.action === 'prompt'
-        ? prevFailure.interSession === true
-        : false
+    const isInterSession = failed !== null && this.isInterSessionEntry(live.thread, failed.prompt)
 
     const roleTransition = botWork
       ? undefined
@@ -23916,7 +23934,6 @@ export class SessionManager {
       if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
 
       if (failed) {
-        if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
         live.used = true
         delete live.record.cancelledLimit
         if (hadNoAgentOutput && !failedAfterEnd) {
@@ -23951,7 +23968,6 @@ export class SessionManager {
       // Bot work cannot wait for a new message after a load/resume failure. Prefer the
       // unsent prompt (including auth failures) to a generic continuation after a limit.
       if (hasTrailing || (botWork ? prevFailure?.action !== 'prompt' : hadLimitLastTurn)) {
-        if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
         live.used = true
         delete live.record.cancelledLimit
         this.sendPrompt(
@@ -23971,20 +23987,10 @@ export class SessionManager {
       }
 
       if (prevFailure?.action === 'prompt') {
-        if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
         live.used = true
         delete live.record.cancelledLimit
         if (hadNoAgentOutput) {
-          this.clearReturnedForRetry(sessionId, prevFailure.content)
-          this.startTurn(
-            live,
-            prevFailure.content,
-            this.now(),
-            prevFailure.entryId,
-            portId,
-            isInterSession,
-            recoverGoneWorktree,
-          )
+          this.retryUnsentPrompt(live, prevFailure, portId, recoverGoneWorktree)
           return true
         }
         this.sendPrompt(
@@ -34049,7 +34055,8 @@ export class SessionManager {
       return
     }
     const { status, queue, queuePaused } = live.thread.session
-    if (!canSend(status)) {
+    const unsent = status === 'failed' && live.failure?.action === 'prompt' ? live.failure : null
+    if (!canSend(status) && !unsent) {
       this.dropContinue(sessionId)
       return
     }
@@ -34079,9 +34086,24 @@ export class SessionManager {
       }
       return
     }
-    // What waited in the queue goes first, such as what the user typed during the wait.
+    // A failed reconnect never delivered the prompt. Retry it before any queued follow-up.
+    if (unsent) {
+      if (
+        !this.isLiveCurrent(sessionId, live) ||
+        this.hasActiveTransition(live) ||
+        this.isTeardownPending(sessionId) ||
+        live.turn ||
+        live.opening ||
+        this.waitsForWorktree(live)
+      ) {
+        this.dropContinue(sessionId)
+        return
+      }
+      this.retryUnsentPrompt(live, unsent)
+      return
+    }
     if (queue.length > 0) {
-      if (queuePaused) this.update(live, { queuePaused: false })
+      this.resumeBackgroundQueue(live)
       this.drainQueue(live)
       if (live.turn) return
     }

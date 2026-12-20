@@ -1314,6 +1314,9 @@ describe('formatPlanPoolTitle and groupPlanCardModelPools', () => {
   })
 
   it.each([
+    'HTTP 429: quota exceeded. Please retry in 12s.',
+    'HTTP 429: quota exceeded. Please try again in 1 minute.',
+    'HTTP 429: quota reached. Retry-After: 20',
     'HTTP 429: RESOURCE_EXHAUSTED. Resets in 30s.',
     'HTTP 429: Rate limit exceeded. Resets in 30s.',
     'HTTP 429: RESOURCE_EXHAUSTED. Too many requests per minute.',
@@ -1328,6 +1331,14 @@ describe('formatPlanPoolTitle and groupPlanCardModelPools', () => {
   ])('does not infer a plan window from short-term throttling: %s', (message) => {
     expect(parseAgentQuotaError(message, NOW)).toBeNull()
     expect(isNonLimitTurnError(message)).toBe(true)
+  })
+
+  it('keeps an explicit quota window when a 429 asks for a longer wait', () => {
+    const message = 'HTTP 429: quota reached. Retry after 120 seconds. Resets in 2m.'
+    expect(parseAgentQuotaError(message, NOW)).toEqual({
+      resetsAt: NOW + 120_000,
+      windowKind: 'five_hour',
+    })
   })
 
   it('recognizes Antigravity quota errors directly and synthesizes reached PlanLimit (#6460)', () => {

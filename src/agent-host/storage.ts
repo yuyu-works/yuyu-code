@@ -1370,6 +1370,12 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
         ? { exitCode: value.exitCode }
         : {}),
       ...(isString(value.error) ? { error: value.error } : {}),
+      ...(value.reason === 'failed' && value.rateLimited === true ? { rateLimited: true } : {}),
+      ...(value.reason === 'failed' &&
+      isString(value.switchAgentNoticeId) &&
+      value.switchAgentNoticeId.trim() !== ''
+        ? { switchAgentNoticeId: value.switchAgentNoticeId }
+        : {}),
       ...(isNullable(isTime)(value.continuesAt) ? { continuesAt: value.continuesAt } : {}),
       ...(isRecord(limit) &&
       isString(limit.window) &&

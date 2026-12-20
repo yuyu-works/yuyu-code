@@ -279,20 +279,35 @@ function hasExplicitQuotaError(text: string): boolean {
 const THROTTLE_RE =
   /\b(?:rate[\s_-]*limit(?:ed|ing|s|[_-]?exceeded)?|too many requests|per (?:second|minute)|(?:requests?|tokens?)\s*\/\s*(?:sec(?:ond)?|min(?:ute)?)s?|rpm|tpm)\b|rate_limit_|请求(?:过于)?频繁|限流|限速|每(?:秒|分钟)/i
 const RETRY_HINT_RE =
-  /\b(?:429|resource_?exhausted|retry-after|(?:try again|retry)\s+(?:later|(?:in|after)\s+\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)))\b|稍后(?:再试|重试)/i
+  /\b(?:resource_?exhausted|retry-after|(?:try again|retry)\s+later)\b|稍后(?:再试|重试)/i
+
+// Use the same one-minute horizon as the provider's short retry window.
+const RETRY_DELAY_RE =
+  /\b(?:try again|retry)\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)\b/i
+
+function hasShortRetryDelay(text: string): boolean {
+  const seconds = /\bretry-after:\s*(\d+)\b/i.exec(text)
+  if (seconds && Number(seconds[1]) <= 60) return true
+  const delay = RETRY_DELAY_RE.exec(text)
+  if (!delay) return false
+  const unit = delay[2]!.toLowerCase()
+  const scale =
+    unit === 'ms' || unit.startsWith('millisecond') ? 1 : unit.startsWith('s') ? 1000 : 60_000
+  return Number(delay[1]) * scale <= 60_000
+}
 
 /** Look only at status and error codes, including wrapped ACP and Codex failures. */
-function hasThrottleCode(data: unknown, explicitQuota: boolean, depth = 0): boolean {
+function hasThrottleCode(data: unknown, include429: boolean, depth = 0): boolean {
   if (depth > 3 || !data || typeof data !== 'object') return false
   const fields = data as Record<string, unknown>
   for (const key of ['code', 'status', 'statusCode', 'httpStatusCode', 'type', 'codexErrorInfo']) {
     const value = fields[key]
-    if (!explicitQuota && (value === 429 || value === '429')) return true
+    if (include429 && (value === 429 || value === '429')) return true
     if (typeof value === 'string' && THROTTLE_RE.test(value)) return true
   }
   return (
-    hasThrottleCode(fields.data, explicitQuota, depth + 1) ||
-    hasThrottleCode(fields.error, explicitQuota, depth + 1)
+    hasThrottleCode(fields.data, include429, depth + 1) ||
+    hasThrottleCode(fields.error, include429, depth + 1)
   )
 }
 
@@ -300,7 +315,9 @@ function hasThrottleCode(data: unknown, explicitQuota: boolean, depth = 0): bool
 export function isTransientRateLimit(text: string, data?: unknown): boolean {
   if (THROTTLE_RE.test(text)) return true
   const explicitQuota = hasExplicitQuotaError(text)
-  return (!explicitQuota && RETRY_HINT_RE.test(text)) || hasThrottleCode(data, explicitQuota)
+  if (!explicitQuota && (RETRY_HINT_RE.test(text) || RETRY_DELAY_RE.test(text))) return true
+  const include429 = !explicitQuota || hasShortRetryDelay(text)
+  return (include429 && /\b429\b/.test(text)) || hasThrottleCode(data, include429)
 }
 
 const QUOTA_RESET_PHRASE_RE = /\b(?:resets?|reset)\s+(?:in|after)\s+([0-9a-z\s,]+?)(?=[.!\r\n]|$)/i
