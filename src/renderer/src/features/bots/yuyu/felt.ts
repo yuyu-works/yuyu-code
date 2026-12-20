@@ -1,7 +1,8 @@
 // Felt for the plush set, drawn on a canvas once per shape: a mask of the shape and its fuzzy edge
 // of fibres, which the body color shows through, and the light, pile and fibres laid over it in
 // white and a deep shade. The pair is the same for every color, so one shape costs two images
-// however many Bots and colors use it. Shapes are drawn one at a time when the page is idle.
+// however many Bots and colors use it. Shapes are drawn one at a time in short slices while the
+// page is idle: a whole shape takes tens of milliseconds, which would stall the figures' motion.
 import { useEffect, useSyncExternalStore } from 'react'
 import type { BotAvatarPreset } from '@shared/bots'
 import { PLUSH } from './rig'
@@ -42,7 +43,10 @@ function withAlpha(probe: CanvasRenderingContext2D, color: string, alpha: number
   return /^#[\da-f]{6}$/i.test(hex) ? `${hex}${a}` : hex
 }
 
-function draw(preset: BotAvatarPreset): Promise<Felt> | null {
+/** Drawing a felt: each step is short enough to run between two frames. */
+type Steps = Generator<void, Promise<Felt> | null, void>
+
+function* paint(preset: BotAvatarPreset): Steps {
   const shape = PLUSH[preset]
   const root = getComputedStyle(document.documentElement)
   const light = root.getPropertyValue('--bot-figure-light').trim()
@@ -93,6 +97,7 @@ function draw(preset: BotAvatarPreset): Promise<Felt> | null {
   g.lineCap = 'round'
   const fibres = Math.round((bw * bh) / 14)
   for (let i = 0; i < fibres; i++) {
+    if (i % 200 === 199) yield
     const x = bx - 6 + R() * (bw + 12)
     const y = by - 6 + R() * (bh + 12)
     const a = R() * Math.PI * 2
@@ -126,14 +131,17 @@ function draw(preset: BotAvatarPreset): Promise<Felt> | null {
   const host = document.createElementNS(NS, 'svg')
   host.setAttribute('width', '0')
   host.setAttribute('height', '0')
-  host.style.position = 'absolute'
+  host.setAttribute('aria-hidden', 'true')
+  // It stays in the page across the slices below, so it must not show, take clicks or add scroll.
+  host.style.cssText = 'position:absolute;top:0;left:0;visibility:hidden;pointer-events:none'
   const path = document.createElementNS(NS, 'path')
   path.setAttribute('d', shape.d)
   host.append(path)
   document.body.append(host)
   try {
     const length = path.getTotalLength()
-    for (let s = 0; s < length; s += 1.6) {
+    for (let s = 0, n = 1; s < length; s += 1.6, n += 1) {
+      if (n % 20 === 0) yield
       const a = path.getPointAtLength(s)
       const b = path.getPointAtLength(Math.min(length, s + 1.2))
       let nx = b.y - a.y
@@ -188,10 +196,29 @@ function draw(preset: BotAvatarPreset): Promise<Felt> | null {
   }))
 }
 
-const idle = (run: () => void) =>
+const idle = (run: (deadline?: IdleDeadline) => void) =>
   typeof window.requestIdleCallback === 'function'
     ? window.requestIdleCallback(run, { timeout: 2000 })
     : window.setTimeout(run, 60)
+
+/** Runs `steps` in idle periods, at least one step each, as many as the period has room for. */
+function drain(steps: Steps, done: (felt: Promise<Felt> | null) => void) {
+  idle((deadline) => {
+    const until = performance.now() + 4
+    const room = () => (deadline ? deadline.timeRemaining() > 2 : performance.now() < until)
+    let step: IteratorResult<void, Promise<Felt> | null>
+    try {
+      do {
+        step = steps.next()
+      } while (!step.done && room())
+    } catch {
+      done(null)
+      return
+    }
+    if (step.done) done(step.value)
+    else drain(steps, done)
+  })
+}
 
 let busy = false
 function pump() {
@@ -199,16 +226,10 @@ function pump() {
   const next = queued.values().next()
   if (next.done) return
   busy = true
-  idle(() => {
-    const preset = next.value
-    queued.delete(preset)
-    let pending: Promise<Felt | null>
-    try {
-      pending = draw(preset) ?? Promise.resolve(null)
-    } catch {
-      pending = Promise.resolve(null)
-    }
-    void pending
+  const preset = next.value
+  queued.delete(preset)
+  drain(paint(preset), (pending) => {
+    void (pending ?? Promise.resolve(null))
       .then((felt) => {
         if (!felt) return
         made.set(preset, felt)
