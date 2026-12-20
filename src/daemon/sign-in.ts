@@ -2,7 +2,7 @@
 // refresh replaces the refresh token, and a second use of an old one makes the service end the
 // sign-in, so the token is read from the file anew and refreshed one at a time.
 
-import type { ReportSubmitFailure } from '@shared/report'
+import type { ReportUploadResult } from '@shared/report'
 import {
   DAEMON_CLIENT,
   isReportTokenRefused,
@@ -54,9 +54,7 @@ export class DaemonSignIn {
   }
 
   /** Submits a problem report: its id, or why not. */
-  async submitReport(
-    upload: ReportUpload,
-  ): Promise<{ ok: true; id: string } | { ok: false; reason: ReportSubmitFailure }> {
+  async submitReport(upload: ReportUpload): Promise<ReportUploadResult> {
     try {
       const access = await this.token(null)
       try {
@@ -76,7 +74,7 @@ export class DaemonSignIn {
         await removeAccount(this.file).catch(() => undefined)
         return { ok: false, reason: 'signed_out' }
       }
-      return { ok: false, reason: submitFailure(error) }
+      return submitFailure(error)
     }
   }
 

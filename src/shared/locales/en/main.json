@@ -188,6 +188,8 @@
       "checkFailedWith": "The version did not pass the Kettu Marketplace’s checks:\n{{problems}}",
       "moreProblems": "… and {{count}} more",
       "tooLarge": "The version is too large: a version has a limit on its size and on its number of files.",
+      "unreviewedQuota": "There’s not enough space for private and pending versions. Reduce the upload, remove unused listings or wait for approval.",
+      "unreviewedQuotaUsed": "There’s not enough space for private and pending versions ({{used}} of {{limit}} used). Reduce the upload, remove unused listings or wait for approval.",
       "storageFull": "The account has no cloud storage left for this.",
       "storageFullUsed": "The account has no cloud storage left for this: {{used}} of {{limit}} is used.",
       "versionExists": "Version {{version}} was already published.",

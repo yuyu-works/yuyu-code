@@ -1,6 +1,17 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "问题报告和回复附件共用的空间不足。请到官网的「我的账号 › 反馈」删除不再需要的报告后重试。"
+          }
+        }
+      }
+    },
     "Switching signs you out first. Delete account opens the website.": {
       "extractionState": "manual",
       "localizations": {

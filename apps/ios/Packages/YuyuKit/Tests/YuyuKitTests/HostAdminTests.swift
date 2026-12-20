@@ -116,6 +116,16 @@ private let settings: JSONValue = [
     await #expect(throws: ReportNotSubmitted(reason: "signed_out")) { try await client.submitReport("r1") }
   }
 
+  @Test func keepsTheHostsReportQuotaMessage() async {
+    let channel = RecordingChannel([
+      "host.submitReport": ["ok": false, "reason": "report_quota_exceeded", "message": "No room left."]
+    ])
+    let client = HostClient(channel: channel)
+    await #expect(throws: ReportNotSubmitted(reason: "report_quota_exceeded", message: "No room left.")) {
+      try await client.submitReport("r1")
+    }
+  }
+
   @Test func readsAndWritesAClaudeAgentsSettingsAsTheAgentHostTakesThem() async throws {
     let channel = RecordingChannel([
       "agents.claudeSettings": [

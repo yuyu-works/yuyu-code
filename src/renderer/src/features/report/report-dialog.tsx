@@ -210,7 +210,7 @@ function ReportForm({ dialog }: { dialog: Opened }) {
         if (result.ok) {
           setSubmitted(result)
           if (dialog.entry) answerReportEntry(dialog.entry, { kind: 'sent', reportId: result.id })
-        } else setError(t(NOT_SUBMITTED[result.reason]))
+        } else setError(result.message ?? t(NOT_SUBMITTED[result.reason]))
         return
       }
       recordAction('report.save', { files: report.files.length })

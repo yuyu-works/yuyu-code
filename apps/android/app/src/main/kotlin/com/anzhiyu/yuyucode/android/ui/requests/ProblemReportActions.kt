@@ -165,6 +165,10 @@ internal fun problemReportPrimaryAction(
 internal fun isReportSignedOutError(error: Throwable): Boolean =
     error is ReportNotSubmittedException && (error.reason == "signed_out" || error.reason == "unauthorized")
 
+internal fun reportQuotaMessage(serverMessage: String?): String =
+    serverMessage?.trim()?.takeIf { it.isNotEmpty() && it != "report_quota_exceeded" }
+        ?: YuyuStrings.t("There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.")
+
 /** Translates report build/submit errors into actionable localized messages matching iOS ReportWords. */
 internal fun formatProblemReportFailure(error: Throwable, hostName: String): String = when (error) {
     is ReportNotBuiltException -> if (error.reason == "too_large") {
@@ -177,6 +181,7 @@ internal fun formatProblemReportFailure(error: Throwable, hostName: String): Str
             YuyuStrings.tf("%@ isn't signed in to a Kettu account. Share the file instead.", hostName)
         "rate_limited" ->
             YuyuStrings.t("Too many reports for now. Try again later, or share the file.")
+        "report_quota_exceeded" -> reportQuotaMessage(error.serverMessage)
         "too_large" ->
             YuyuStrings.t("The bundle is too large to send. Share the file instead.")
         "network" ->

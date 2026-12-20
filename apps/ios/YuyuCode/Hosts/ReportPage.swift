@@ -311,6 +311,18 @@ struct ReportPage: View {
 
 /// Why a report wasn't packed or sent, in words that say what to do instead.
 enum ReportWords {
+  static func quota(_ message: String?) -> String {
+    if let message = message?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !message.isEmpty, message != "report_quota_exceeded"
+    {
+      return message
+    }
+    return String(
+      localized:
+        "There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.",
+      table: "Yuyu")
+  }
+
   static func failure(_ error: any Error, host: String) -> String {
     switch error {
     case let error as ReportNotBuilt:
@@ -321,6 +333,7 @@ enum ReportWords {
       switch error.reason {
       case "signed_out", "unauthorized":
         String(localized: "\(host) isn't signed in to a Kettu account. Share the file instead.")
+      case "report_quota_exceeded": quota(error.message)
       case "rate_limited": String(localized: "Too many reports for now. Try again later, or share the file.")
       case "too_large": String(localized: "The bundle is too large to send. Share the file instead.")
       case "network": String(localized: "\(host) couldn't reach Kettu. Try again, or share the file.")
