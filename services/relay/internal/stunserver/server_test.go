@@ -76,15 +76,23 @@ func TestLimit(t *testing.T) {
 	if l.allow(netip.MustParseAddr("::ffff:192.0.2.1"), 1) || !l.allow(a.Next(), 1) || !l.allow(a, 2) {
 		t.Fatal("limit must be per address and expire")
 	}
-	next := a.Next()
-	for range maxSources - 1 {
-		if !l.allow(next, 2) {
-			t.Fatal("unexpected source limit")
+}
+
+func TestGlobalLimit(t *testing.T) {
+	var l limiter
+	first := netip.MustParseAddr("192.0.2.1")
+	next := first
+	for range 512 {
+		if !l.allow(next, 1) {
+			t.Fatal("early global drop")
 		}
 		next = next.Next()
 	}
-	if l.allow(next, 2) || !l.allow(a, 2) || !l.allow(next, 3) {
-		t.Fatal("a full table should drop only new sources until the next second")
+	if l.allow(first, 1) || l.allow(next, 1) {
+		t.Fatal("global limit exceeded across sources")
+	}
+	if !l.allow(next, 2) || !l.allow(first, 2) {
+		t.Fatal("global budget did not reset")
 	}
 }
 

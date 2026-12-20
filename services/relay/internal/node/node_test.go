@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/pion/stun/v3"
 
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/node/fakeapi"
 	"github.com/yuyu-works/yuyu-code/services/relay/relay"
@@ -356,6 +357,66 @@ func TestSTUNFollowsApproval(t *testing.T) {
 	waitFor("STUN stopped", 2)
 	w.api.Fail("heartbeat", fakeapi.Failure{})
 	waitFor("STUN listening", 3)
+}
+
+func TestSTUNStopsBeforeDrain(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	w.timing.Leave = time.Minute
+	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := socket.LocalAddr()
+	w.stunListen = addr.String()
+	socket.Close()
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.STUNAllowed = true })
+	w.joined()
+	wait(t, "STUN listener", func() bool { return strings.Contains(w.log.String(), "STUN listening") })
+	token := w.api.Token(region, "alias")
+	_, device, accept := w.pair(token, token)
+
+	client, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	binding := func(timeout time.Duration) bool {
+		t.Helper()
+		req := stun.MustBuild(stun.BindingRequest, stun.TransactionID)
+		if err := client.SetDeadline(time.Now().Add(timeout)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.WriteTo(req.Raw, addr); err != nil {
+			t.Fatal(err)
+		}
+		var buf [512]byte
+		n, _, err := client.ReadFrom(buf[:])
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return false
+		}
+		reply := stun.Message{Raw: buf[:n]}
+		if err != nil || reply.Decode() != nil || reply.Type != stun.BindingSuccess || reply.TransactionID != req.TransactionID {
+			t.Fatalf("invalid Binding response: %v", err)
+		}
+		return true
+	}
+	if !binding(5 * time.Second) {
+		t.Fatal("no Binding response before removal")
+	}
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.Status = "removed" })
+	wait(t, "removal", func() bool { return strings.Contains(w.status(), "state=removed") })
+	if binding(200 * time.Millisecond) {
+		t.Error("received a Binding response after removal")
+	}
+	reopened, err := net.ListenPacket("udp4", w.stunListen)
+	if err != nil {
+		t.Fatalf("UDP port still in use during drain: %v", err)
+	}
+	defer reopened.Close()
+	if got, err := w.read(device); err != nil || got != `{"type":"drain"}` {
+		t.Fatalf("expected drain, got %q %v", got, err)
+	}
+	w.pass(accept, device, 10)
 }
 
 func TestN02TokensAtNodes(t *testing.T) {

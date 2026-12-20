@@ -364,9 +364,12 @@ func (n *Node) live(ctx context.Context, code string) error {
 		}
 	}
 	for {
-		wait, err := n.beat(ctx)
-		if err != nil {
-			return err
+		wait, removed := n.beat(ctx)
+		if removed {
+			// Only existing relay connections get time to move.
+			stun.Close()
+			stun = nil
+			return n.leave(ctx)
 		}
 		if n.opts.STUNListen != "" {
 			n.mu.Lock()
@@ -376,6 +379,7 @@ func (n *Node) live(ctx context.Context, code string) error {
 				stun.Close()
 				stun = nil
 			} else if allowed && stun == nil {
+				var err error
 				stun, err = stunserver.Start(n.opts.STUNListen, n.opts.Logf)
 				if err != nil {
 					return fmt.Errorf("KETTU_RELAY_STUN_LISTEN: %w", err)
@@ -593,8 +597,8 @@ func (n *Node) giveUp(reason, address string) error {
 	return ErrStopped
 }
 
-// beat sends one heartbeat and returns how long to wait for the next.
-func (n *Node) beat(ctx context.Context) (time.Duration, error) {
+// beat reports when to try again or whether the node was removed.
+func (n *Node) beat(ctx context.Context) (wait time.Duration, removed bool) {
 	t := n.opts.Timing
 	every := t.Heartbeat
 	if every <= 0 {
@@ -626,12 +630,12 @@ func (n *Node) beat(ctx context.Context) (time.Duration, error) {
 	}
 	switch {
 	case ctx.Err() != nil:
-		return 0, nil
+		return 0, false
 	case err == nil:
 	case refused == nil:
 		n.opts.Logf("heartbeat not sent: %v", err)
 	case refused.Status == http.StatusGone:
-		return 0, n.leave(ctx)
+		return 0, true
 	case refused.Status == http.StatusUnauthorized && refused.Code != "clock_skew":
 		n.distrust("the account service no longer knows this node's key")
 		every = t.Distrust
@@ -647,7 +651,7 @@ func (n *Node) beat(ctx context.Context) (time.Duration, error) {
 	if err := n.save(); err != nil {
 		n.opts.Logf("could not keep the node's state: %v", err)
 	}
-	return every, nil
+	return every, false
 }
 
 func (n *Node) distrust(why string) {

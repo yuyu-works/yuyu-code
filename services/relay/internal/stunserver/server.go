@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	maxPacket  = 512
-	perSecond  = 20
-	maxSources = 4096
+	maxPacket       = 512
+	perSecond       = 20
+	globalPerSecond = 512 // At most 100 bytes per IPv6 reply including IP and UDP headers.
 )
 
 type Server struct {
@@ -76,10 +76,11 @@ func (s *Server) serve(logf func(string, ...any)) {
 	logf("STUN stopped: received=%d answered=%d", received, answered)
 }
 
-// One reader owns the counters. Rotate the seed and discard the counts every
-// second so no address is kept and a flood of distinct sources has a fixed cost.
+// One reader owns the counters. The global budget also bounds the number
+// of hashes stored until the first request in a new second.
 type limiter struct {
 	second int64
+	total  int
 	seed   maphash.Seed
 	counts map[uint64]int
 }
@@ -91,13 +92,16 @@ func (l *limiter) allow(ip netip.Addr, second int64) bool {
 		} else {
 			clear(l.counts)
 		}
-		l.second, l.seed = second, maphash.MakeSeed()
+		l.second, l.seed, l.total = second, maphash.MakeSeed(), 0
 	}
-	key := maphash.Comparable(l.seed, ip.Unmap())
-	count := l.counts[key]
-	if count >= perSecond || (count == 0 && len(l.counts) >= maxSources) {
+	if l.total >= globalPerSecond {
 		return false
 	}
+	key := maphash.Comparable(l.seed, ip.Unmap())
+	if l.counts[key] >= perSecond {
+		return false
+	}
+	l.total++
 	l.counts[key]++
 	return true
 }
