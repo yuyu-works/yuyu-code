@@ -170,13 +170,7 @@ import { HostForwards } from './forwards'
 import { ArtifactFrames, FRAME_PATH } from './frames'
 import type { DeviceNotifications } from './notifications'
 import { isReadMethod, logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
-import {
-  IN_FLIGHT_BYTES,
-  Outbox,
-  type OutboxLimits,
-  type OutboxTrace,
-  type OutboxWriteTiming,
-} from './outbox'
+import { Outbox, type OutboxLimits, type OutboxTrace, type OutboxWriteTiming } from './outbox'
 import type { PairingCode, PairingCodes } from './pairing'
 import { SessionTitles } from './titles'
 import { UploadCounts, UploadError, Uploads } from './uploads'
@@ -1724,7 +1718,7 @@ class DeviceSession {
       transport: { buffered: () => this.outbox.buffered(), drained: () => this.outbox.drained() },
       send: (message) => this.send(message),
       failed: (reason) => options.log('warn', `Device ${device.id}'s download failed: ${reason}`),
-      ...(this.resumable ? { highWater: IN_FLIGHT_BYTES } : {}),
+      highWater: () => this.outbox.highWater(),
     })
     this.forwards = new HostForwards({
       send: (message) => this.send(message),
@@ -1732,7 +1726,7 @@ class DeviceSession {
         if (this.live) this.outbox.push({ kind: 'bytes', stream, data }).catch(() => {})
       },
       transport: { buffered: () => this.outbox.buffered(), drained: () => this.outbox.drained() },
-      ...(this.resumable ? { highWater: IN_FLIGHT_BYTES } : {}),
+      highWater: () => this.outbox.highWater(),
       log: options.log,
     })
   }
@@ -3045,7 +3039,7 @@ class DeviceSession {
             const deflated = deflateRawSync(raw)
             const useDeflate = deflated.length < raw.length
             const payload = useDeflate ? deflated : raw
-            const { stream } = this.downloads.open(bytesSource(payload))
+            const { stream } = this.downloads.open(bytesSource(payload), { answer: true })
             const header: ResponseStream = {
               type: 'response.stream',
               id: response.id,
