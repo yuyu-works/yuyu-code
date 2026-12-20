@@ -83,6 +83,14 @@ function paddedSize(length: number): number {
   return Math.min(size, MAX_FRAME)
 }
 
+/** The most bytes of a stream that fill a frame no longer than `size`, so none of it is padding. */
+export function streamBytesWithin(size: number): number {
+  if (size >= MAX_FRAME) return BYTES_PER_FRAME
+  let frame = MIN_FRAME
+  while (frame * 2 <= size) frame *= 2
+  return frame - HEADER - STREAM_ID
+}
+
 function checkLength(length: number): void {
   if (length > MAX_MESSAGE) throw new RangeError('Channel message is longer than 32 MiB')
 }
