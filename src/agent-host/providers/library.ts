@@ -345,8 +345,8 @@ function cloneProvider(provider: StoredProvider): StoredProvider {
 
 /**
  * Reconciles a provider's cached models against a fresh upstream `/v1/models` listing:
- * - When `complete` is true (default), removes `synced` models that disappeared upstream and flags
- *   `preset`/`custom` models as `missingUpstream` (clearing the flag if they reappear).
+ * - When `complete` is true (default), removes missing `synced` models only if unedited.
+ *   Other missing models keep their settings and are marked `missingUpstream` until they return.
  * - When `complete` is false (partial discovery across multi-endpoint providers), preserves absent
  *   models and their flags/enabled state while still refreshing matched models and adding new ones.
  * - Refreshes metadata on unchanged models unless the user edited them (`userModified`).
@@ -413,7 +413,7 @@ export function mergeUpstreamModels(
         nextModels.push(model)
         continue
       }
-      if (model.source === 'synced') {
+      if (model.source === 'synced' && !model.userModified) {
         continue
       }
       nextModels.push(model.missingUpstream ? model : { ...model, missingUpstream: true })
