@@ -3,17 +3,24 @@ import Synchronization
 
 public let rdRelayFeature = RDRelayDial.feature
 
+/// Desktop viewers omit the purpose for compatibility with existing hosts.
+enum RDViewerPurpose: String, Sendable {
+  case computerLive = "computer-live-v1"
+}
+
 /// The only information exchanged on the paired control channel. Addresses, pins and
 /// node grants always come from this device's own verified account view.
 struct RDViewerBinding: Sendable, Equatable {
   let regionId: String
   let generation: Int64
   let viewerId: String
+  let purpose: RDViewerPurpose?
 
-  init(node: RDNode, viewerId: String) {
+  init(node: RDNode, viewerId: String, purpose: RDViewerPurpose? = nil) {
     regionId = node.id
     generation = node.generation
     self.viewerId = viewerId
+    self.purpose = purpose
   }
 
   func message(_ type: String? = nil) -> JSONValue {
@@ -21,12 +28,14 @@ struct RDViewerBinding: Sendable, Equatable {
       "regionId": .string(regionId), "generation": .int(Int(generation)), "viewerId": .string(viewerId),
     ]
     if let type { fields["type"] = .string(type) }
+    if let purpose { fields["purpose"] = .string(purpose.rawValue) }
     return .object(fields)
   }
 
   func matches(_ value: JSONValue) -> Bool {
     value["type"] == "rd.prepared" && value["viewerId"] == .string(viewerId)
       && value["regionId"] == .string(regionId) && value["generation"] == .int(Int(generation))
+      && value["purpose"] == purpose.map { .string($0.rawValue) }
   }
 
   static func failure(code: Int?, node: RDNode) -> DataLaneFailure.Relay {
@@ -53,12 +62,26 @@ struct RDViewerBinding: Sendable, Equatable {
 /// The dedicated socket is never pooled. Enforce its scope even for direct mux users.
 final class RDStreamScope: Sendable {
   let viewerId: String
+  let purpose: RDViewerPurpose?
   private let count = Mutex(0)
-  init(viewerId: String) { self.viewerId = viewerId }
+  init(viewerId: String, purpose: RDViewerPurpose? = nil) {
+    self.viewerId = viewerId
+    self.purpose = purpose
+  }
 
   func take(_ target: LaneTarget, meta: JSONObject?) -> Bool {
+    guard meta?["viewerId"] == .string(viewerId) else { return false }
+    if purpose == .computerLive {
+      guard target == .core(service: .computerLive), meta?.count == 2, meta?["v"] == .int(1)
+      else { return false }
+      return count.withLock { opened in
+        guard opened == 0 else { return false }
+        opened += 1
+        return true
+      }
+    }
     guard case .plugin(let pluginId, let channel) = target,
-      pluginId == RemoteDesktopBinaryConstants.pluginId, meta?["viewerId"] == .string(viewerId)
+      pluginId == RemoteDesktopBinaryConstants.pluginId
     else { return false }
     return count.withLock { opened in
       guard
@@ -109,22 +132,64 @@ extension DataLaneFailure {
   }
 }
 
+extension RemoteChannel.DataLaneContext {
+  public var supportsComputerLive: Bool {
+    supportsDataLane && hostFeatures.contains(computerLiveFeature)
+  }
+}
+
+extension HostRequestError {
+  /// Map local diagnostics and explicit peer denials to stable window status codes.
+  /// Never expose the peer's free-form message, node address or account metadata.
+  public var computerLiveReason: String {
+    if let safeReason = reason.flatMap({ computerLiveReasonCode(.string($0)) }), safeReason != "unknown" {
+      return safeReason
+    }
+    switch dataLaneFailure?.relay {
+    case .bandwidth: return "busy"
+    case .streams: return "account-limit"
+    case .hostSignedOut: return "signed-out"
+    case .accountMismatch: return "account_mismatch"
+    case .disabledByHost: return "policy"
+    case .updateHost: return "update_host"
+    case .nodeFailed: return "host_offline"
+    default: break
+    }
+    if isOfficialRelayRestricted { return "relay_restricted" }
+    switch code {
+    case "forbidden": return "forbidden"
+    case "timeout": return "host_timeout"
+    case "busy": return "busy"
+    case "unsupported": return "update_host"
+    default: return "host_offline"
+    }
+  }
+}
+
 extension ClientDataLane {
   /// This is the final desktop-only candidate. Never insert it in the reusable endpoint
   /// list, where fallback, token substitution or a second viewer would be possible.
   static func dialViewer(
     via remote: RemoteChannel, context: RemoteChannel.DataLaneContext, viewerId: String,
+    purpose: RDViewerPurpose? = nil,
     original: HostRequestError, approve: @Sendable (RDNode) async -> Bool,
     onAttempt: @Sendable () -> Void, onClose: @escaping @Sendable (HostRequestError) -> Void
   ) async throws -> (ClientDataLane, String) {
     try Task.checkCancellation()
     guard original.isOfficialRelayRestricted, let failure = original.dataLaneFailure,
       let access = context.relay, let regions = access.regions, let hostRelay = context.host.relay,
-      context.isConnected, let account = context.client.account, isAccountId(account), access.allowed(),
-      await remote.rdCurrent(context),
-      await regions.rdAllowed(hostId: context.host.id, hostRelay: hostRelay),
-      let grant = await regions.rdGrant()
+      context.isConnected
     else { throw original }
+    func unavailable(_ reason: String) -> HostRequestError {
+      var error = original
+      if purpose == .computerLive { error.reason = reason }
+      return error
+    }
+    guard let account = context.client.account, isAccountId(account) else { throw unavailable("signed-out") }
+    guard access.allowed(), await remote.rdCurrent(context),
+      await regions.rdAllowed(hostId: context.host.id, hostRelay: hostRelay)
+    else { throw unavailable("policy") }
+    guard let grant = await regions.rdGrant() else { throw unavailable("no_rd_node") }
     try Task.checkCancellation()
     let node = grant.node
     let p2p = original.p2pReason
@@ -142,7 +207,7 @@ extension ClientDataLane {
 
     guard await valid(grant), await approve(node), !Task.isCancelled, await valid(grant)
     else { throw original }
-    let binding = RDViewerBinding(node: node, viewerId: viewerId)
+    let binding = RDViewerBinding(node: node, viewerId: viewerId, purpose: purpose)
     let pending = RDPreparation(binding, connection: context.controlConnection)
     // Once the host has been asked, withdraw its reservation even if the reply
     // has not arrived yet. The joined socket installs its own renewal-aware watch.
@@ -195,12 +260,16 @@ extension ClientDataLane {
         transport.close()
       }
       guard !Task.isCancelled, await valid(current) else { lane.close(); throw original }
-      lane.restrictDesktop(to: viewerId)
+      lane.restrictDesktop(to: viewerId, purpose: purpose)
       return (lane, node.name)
     } catch {
       await remote.releaseRD(pending)
       try Task.checkCancellation()
-      if let e = error as? HostRequestError, e.isOfficialRelayRestricted || e.code == "forbidden" { throw e }
+      if let e = error as? HostRequestError,
+        e.isOfficialRelayRestricted || e.code == "forbidden" || e.reason == "update_host"
+      {
+        throw e
+      }
       let code = (error as? RelaySocketClosed)?.code
       throw failure.restricted(RDViewerBinding.failure(code: code, node: node), p2p: p2p)
     }

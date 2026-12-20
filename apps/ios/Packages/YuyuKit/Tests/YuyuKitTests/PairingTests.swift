@@ -1289,8 +1289,8 @@ private final class Flag: Sendable {
           "type": "hello", "protocol": ["min": 1, "max": 4],
           "client": ["kind": "ios", "version": "1.2.3", "platform": "ios"],
           "features": [
-            "image-refs", "tool-digests", "tool-output-append", "response-stream", "pairing-rollback-v2",
-            "device-list-watch",
+            "image-refs", "tool-digests", "tool-output-append", "response-stream", "data-lane", "computer-live-v1",
+            "pairing-rollback-v2", "device-list-watch",
           ],
           "device": ["name": "iPhone", "model": "iPhone"],
         ]

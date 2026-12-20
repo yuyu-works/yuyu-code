@@ -642,31 +642,24 @@ final class RemoteDesktopStream {
       let account = host.app?.account, let id = account.signedInId.value,
       account.relayOn, !account.officialNodesOnly
     else { return false }
-    let key = "remoteDesktopSponsorApproval.v1"
-    let owner = account.pairingAccount
-    let binding = "\(account.services.account.absoluteString)\0\(id)\0\(node.id)\0\(node.generation)\0\(node.pin)"
-    let scope = Data(SHA256.hash(data: Data(binding.utf8)))
-    if UserDefaults.standard.data(forKey: key) == scope { return true }
-    let accepted = await withTaskCancellationHandler {
-      await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-        guard !Task.isCancelled, generation == gen, started, nodeApproval == nil else {
-          continuation.resume(returning: false)
-          return
+    return await approveSponsoredNode(node, account: account, id: id) {
+      let accepted = await withTaskCancellationHandler {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+          guard !Task.isCancelled, generation == gen, started, nodeApproval == nil else {
+            continuation.resume(returning: false)
+            return
+          }
+          nodeApproval = continuation
+          pendingNodeName = node.name
         }
-        nodeApproval = continuation
-        pendingNodeName = node.name
+      } onCancel: {
+        Task { @MainActor [weak self] in
+          guard let self, self.generation == gen else { return }
+          self.resolveNodeApproval(false)
+        }
       }
-    } onCancel: {
-      Task { @MainActor [weak self] in
-        guard let self, self.generation == gen else { return }
-        self.resolveNodeApproval(false)
-      }
+      return accepted && generation == gen && started && sceneActive && connectionState.isConnected
     }
-    guard accepted, !Task.isCancelled, generation == gen, started, sceneActive, connectionState.isConnected,
-      owner.isCurrent, account.signedInId.value == id, account.relayOn, !account.officialNodesOnly
-    else { return false }
-    UserDefaults.standard.set(scope, forKey: key)
-    return true
   }
 
   func resolveNodeApproval(_ accepted: Bool) {
@@ -1532,4 +1525,21 @@ final class RemoteDesktopStream {
       return nil
     }
   }
+}
+
+/// Both desktop and window viewing require consent for this account and signed node generation.
+func approveSponsoredNode(_ node: RDNode, account: AccountModel, id: String, ask: () async -> Bool) async -> Bool {
+  guard !Task.isCancelled, account.signedInId.value == id, account.relayOn, !account.officialNodesOnly else {
+    return false
+  }
+  let key = "remoteDesktopSponsorApproval.v1"
+  let owner = account.pairingAccount
+  let binding = "\(account.services.account.absoluteString)\0\(id)\0\(node.id)\0\(node.generation)\0\(node.pin)"
+  let scope = Data(SHA256.hash(data: Data(binding.utf8)))
+  if UserDefaults.standard.data(forKey: key) == scope { return true }
+  guard await ask(), !Task.isCancelled, owner.isCurrent, account.signedInId.value == id,
+    account.relayOn, !account.officialNodesOnly
+  else { return false }
+  UserDefaults.standard.set(scope, forKey: key)
+  return true
 }
