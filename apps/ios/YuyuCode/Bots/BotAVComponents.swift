@@ -1192,10 +1192,8 @@ struct BotArchivedChatsView: View {
               .disabled(!online || busyChatId == chat.id)
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-              Button(role: .destructive) {
+              SwipeButton(title: Text("Delete"), icon: .trash, color: Palette.dangerStrong) {
                 deleteTarget = chat
-              } label: {
-                Label("Delete", image: .trash)
               }
               .disabled(!online)
             }

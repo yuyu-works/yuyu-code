@@ -829,12 +829,9 @@ struct UpdatesPage: View {
         programRow(row)
           .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if canSkip(row) {
-              Button {
+              SwipeButton(title: Text("Skip"), icon: .skip, color: Palette.iconInk) {
                 run { try await queue.skip(row.status.id) }
-              } label: {
-                Label("Skip", image: .skip)
               }
-              .tint(Palette.iconInk)
             }
           }
       }
