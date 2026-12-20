@@ -9,15 +9,15 @@ object YuyuServiceText {
     }
 
     fun desktopRoute(chinese: Boolean): String = if (chinese) {
-        "远程桌面需要直连、点对点连接或自建中继"
+        "远程桌面需要直连、点对点连接、自建中继或标有「远程桌面」的赞助节点"
     } else {
-        "Remote Desktop requires a direct connection, P2P, or a self-hosted relay"
+        "Use a direct connection, P2P, a self-hosted relay or a sponsor marked for Remote Desktop"
     }
 
     fun desktopRestriction(chinese: Boolean): String = if (chinese) {
-        "免费中继无法传输远程桌面视频。请使用同一局域网、VPN、点对点连接或自建中继。"
+        "请使用同一局域网、VPN、点对点连接、自建中继或标有「远程桌面」的赞助节点。"
     } else {
-        "The free relay cannot carry Remote Desktop video. Use the same LAN, a VPN, P2P, or a self-hosted relay."
+        "Use the same LAN, a VPN, P2P, a self-hosted relay or a sponsored node marked for Remote Desktop."
     }
 
     fun bootFinding(chinese: Boolean): String = if (chinese) "正在寻找你的电脑…" else "Looking for your computer…"

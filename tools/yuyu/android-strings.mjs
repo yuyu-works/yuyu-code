@@ -166,6 +166,69 @@ function brandTable(source) {
       '跳过中继。没有可传输远程桌面画面的中继。',
     ],
     ['Could not connect through a supported relay.', '尝试了受支持的中继，但未能连接。'],
+    ['Sponsored · Supports Remote Desktop', '赞助 · 可传远程桌面'],
+    [
+      'Used when direct and P2P connections fail. Any signed-in account can use it.',
+      '直连和 P2P 失败后使用，登录即可。',
+    ],
+    ['Set up self-hosted relays separately for each computer.', '自建中继按电脑分别设置。'],
+    [
+      'Remote Desktop tries LAN or VPN first, then P2P. Only sponsored nodes marked for Remote Desktop can relay video.',
+      '远程桌面先试局域网或 VPN 直连，再试 P2P。赞助节点中，只有标有「远程桌面」的节点能转发画面。',
+    ],
+    ['Off · Free relay', '已关闭 · 免费中继'],
+    ['Relay video via %@?', '通过 %@ 转发画面？'],
+    [
+      'If direct and P2P connections fail, two signed-in devices can send end-to-end encrypted video through a sponsored node marked for Remote Desktop. The node sees connection addresses, timing and traffic volume. It cannot see the video. Turn on “Official nodes only” to disable this.',
+      '直连和 P2P 不通时，已登录的两端可通过标有「远程桌面」的赞助节点转发端到端加密的画面。节点能看到连接地址、时间和流量，看不到画面。打开「只用官方节点」即可停用。',
+    ],
+    ['Video via %@', '画面经 %@'],
+    ['Session connection · %@', '会话连接 · %@'],
+    ['Video bandwidth on %@ is full. Try again later.', '%@ 的画面带宽已满，请稍后重试。'],
+    [
+      'This account has reached its Remote Desktop limit. Close one stream and try again.',
+      '这个账号同时观看的远程桌面已达上限。请先关闭一路再试。',
+    ],
+    [
+      'This account is already viewing one remote desktop. Close it and try again.',
+      '这个账号已在观看 1 路远程桌面。请先关闭这一路再试。',
+    ],
+    [
+      'This account is already viewing %lld remote desktops. Close one and try again.',
+      '这个账号已同时观看 %lld 路远程桌面。请先关闭一路再试。',
+    ],
+    [
+      'Turn on Remote Desktop in Settings › Remote access on the computer.',
+      '请在电脑的「设置 › 远程访问」中开启远程桌面。',
+    ],
+    [
+      'Relay skipped. Sign in to Yuyu Code on this device. Free accounts are supported.',
+      '跳过中继。请在这台设备上登录鱼鱼 Code，免费账号即可使用。',
+    ],
+    ['Relay skipped. “Official nodes only” is on.', '跳过中继。已设置「只用官方节点」。'],
+    ['Relay skipped. Cloud relays are off on this device.', '跳过中继。这台设备已关闭云中继。'],
+    [
+      'Relay skipped. You chose not to use a sponsored node.',
+      '跳过中继。你选择了暂不使用赞助节点。',
+    ],
+    ['Tried to relay video via %@.', '已尝试通过 %@ 转发画面。'],
+    [
+      'Relay skipped. Sign in to the same Yuyu Code account on the computer. Free accounts are supported.',
+      '跳过中继。请先在被控电脑上登录同一个鱼鱼 Code 账号，免费账号即可使用。',
+    ],
+    [
+      'Relay skipped. Check the relay settings on the computer.',
+      '跳过中继。请在被控电脑上检查中继设置。',
+    ],
+    [
+      'Relay access denied. Check that both devices use the same Yuyu Code account.',
+      '中继拒绝了连接。请核对两端是否登录同一个鱼鱼 Code 账号。',
+    ],
+    [
+      'Relay skipped. Update Yuyu Code on the computer to relay video.',
+      '跳过中继。请更新被控电脑上的鱼鱼 Code，才能通过节点看画面。',
+    ],
+    ['Could not connect to %@ for video.', '连接画面节点 %@ 失败。'],
     ['P2P closed before the connection was ready.', 'P2P 在连接就绪前已关闭。'],
     [
       'The host blocked this route without reporting direct, P2P or relay attempts.',

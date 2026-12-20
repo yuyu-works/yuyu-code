@@ -108,6 +108,8 @@ internal fun MultiRelayHostSection(
     }
     val mode = remote.relayMode ?: status?.relay?.mode ?: RelayRoutingMode.PRIORITY
     val preview = remember(entries, mode) { RelayUiModel.buildRoutePreview(entries, mode) }
+    val rdNode = RelayDisplay.desktopRelay(regionSnapshot)
+        ?.takeIf { entries.any { entry -> entry.kind == RelayUiModel.ChainSlotKind.COMMUNITY && entry.enabled } }
     val ownConfigs = remote.effectiveOwnRelays
     val enabledOwnCount = ownConfigs.count { it.enabled }
     val currentOrder = remember(entries) { entries.map { it.slot } }
@@ -264,8 +266,9 @@ internal fun MultiRelayHostSection(
                         for (entry in preview.remoteDesktopRelaySlots) {
                             add(multiRelayEntryShortName(entry))
                         }
+                        rdNode?.let { add(it.localizedName(RelayDisplay.activeRegionLanguageTag())) }
                     }.joinToString(" → "),
-                    accent = preview.remoteDesktopRelaySlots.isNotEmpty(),
+                    accent = preview.remoteDesktopRelaySlots.isNotEmpty() || rdNode != null,
                 )
             }
         }
@@ -337,7 +340,7 @@ internal fun MultiRelayHostSection(
                 }
             }
             Text(
-                text = YuyuStrings.t("Direct LAN / VPN connections always take highest priority whenever reachable. Community Sponsored Pool does not carry Remote Desktop video."),
+                text = YuyuStrings.t("Remote Desktop tries LAN or VPN first, then P2P. Only sponsored nodes marked for Remote Desktop can relay video."),
                 style = YuyuType.facts,
                 color = colors.ink3,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -491,7 +494,7 @@ private fun MultiRelayChainRow(
         entry.locked -> YuyuStrings.t("Available on Pro · dedicated low-latency nodes with Remote Desktop support")
         !entry.enabled -> when (entry.kind) {
             RelayUiModel.ChainSlotKind.OFFICIAL -> YuyuStrings.t("Off · Dedicated Kettu nodes with Remote Desktop support")
-            RelayUiModel.ChainSlotKind.COMMUNITY -> YuyuStrings.t("Off · Free community pool (no Remote Desktop video)")
+            RelayUiModel.ChainSlotKind.COMMUNITY -> YuyuStrings.t("Off · Free relay")
             RelayUiModel.ChainSlotKind.OWN -> OwnRelay.name(entry.ownConfig?.url.orEmpty())
         }
         entry.kind == RelayUiModel.ChainSlotKind.OWN -> {

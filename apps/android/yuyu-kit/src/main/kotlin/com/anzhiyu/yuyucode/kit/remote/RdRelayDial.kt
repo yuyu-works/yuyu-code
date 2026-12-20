@@ -1,0 +1,322 @@
+package com.anzhiyu.yuyucode.kit.remote
+
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.core.jsonObj
+import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
+import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts.Relay as RelayResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import okhttp3.Request
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/** Supplied only by a single viewer. Consent may suspend until the user answers. */
+class RdRelayRequest(
+    val viewerId: String,
+    val consent: suspend (String) -> Boolean,
+    val languageTag: String = Locale.getDefault().toLanguageTag(),
+    val lost: (HostRpcException) -> Unit,
+)
+
+internal val rdSocketClient by lazy {
+    OkHttpRelaySocket.defaultOkHttpClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+}
+
+internal fun openRdRelaySocket(url: String, pin: String): RelaySocket =
+    OkHttpRelaySocket(url, pin, rdSocketClient)
+
+/** The capability probe has no Authorization header and never follows redirects. */
+internal suspend fun probeRdRelay(url: String, pin: String): Boolean {
+    val request = Request.Builder().url(url).get().build()
+    return Discovery.buildHttpClient(pin).executeCancellable(request) { response ->
+        val body = response.body ?: return@executeCancellable false
+        if (response.code != 200 || body.source().request(16_385L)) return@executeCancellable false
+        RelayInfo.fromJsonBytes(body.bytes())?.features?.contains(RD_RELAY_FEATURE) == true
+    }
+}
+
+internal fun rdRelayFailure(error: Throwable): RelayResult {
+    val closed = (error as? RelaySocketClosedException) ?: error.cause as? RelaySocketClosedException
+    return when (closed?.code) {
+        4430 -> RelayResult.BUSY
+        4431 -> RelayResult.ACCOUNT_LIMIT
+        4401, 4403 -> RelayResult.FORBIDDEN
+        else -> RelayResult.NODE_FAILED
+    }
+}
+
+/** Only a locally validated node grant may reach either credential-bearing message. */
+internal class RdRelayDial(
+    private val probe: suspend (String, String) -> Boolean,
+    private val open: (String, String) -> RelaySocket,
+    private val current: (RdRelayGrant) -> Boolean,
+    private val renew: suspend (RdRelayGrant, Boolean) -> RdRelayGrant?,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    private fun valid(grant: RdRelayGrant): Boolean = grant.validForDial(now()) && current(grant)
+
+    suspend fun connect(
+        hostId: String,
+        initial: RdRelayGrant,
+        timeoutMs: Long,
+    ): Pair<RelaySocket, RdRelayGrant> {
+        check(Relay.isHostId(hostId))
+        var grant = initial
+        repeat(2) { attempt ->
+            currentCoroutineContext().ensureActive()
+            check(valid(grant))
+            val capable = withTimeoutOrNull(timeoutMs) { probe(grant.url + "/v1", grant.pin) }
+            currentCoroutineContext().ensureActive()
+            check(capable == true && valid(grant))
+            val path = "/v1/rd/hosts/$hostId/connect"
+            val socket = open(checkNotNull(Relay.socketUrl(grant.url, path)), grant.pin)
+            try {
+                val joined = withTimeoutOrNull(minOf(timeoutMs, grant.expiresAtMs - now())) {
+                    socket.open()
+                    currentCoroutineContext().ensureActive()
+                    check(valid(grant))
+                    socket.send(RelaySocketMessage.Text(jsonObj("type" to "connect", "token" to grant.token).toString()))
+                    val reply = socket.receive() as? RelaySocketMessage.Text
+                    reply != null && Relay.isJoined(reply.text)
+                }
+                currentCoroutineContext().ensureActive()
+                check(joined == true && valid(grant))
+                return socket to grant
+            } catch (error: Throwable) {
+                socket.close()
+                if (attempt != 0 || error !is RelaySocketClosedException || rdRelayFailure(error) != RelayResult.FORBIDDEN) {
+                    throw error
+                }
+                currentCoroutineContext().ensureActive()
+                val fresh = withTimeoutOrNull(15_000L) { renew(grant, true) }
+                if (fresh == null || !grant.sameRoute(fresh) || fresh.token == grant.token || !valid(fresh)) throw error
+                grant = fresh
+            }
+        }
+        error("No remaining Desktop relay attempts")
+    }
+
+    /** Renew on the joined connect socket. The old expiry is a hard deadline, including refresh time. */
+    suspend fun maintain(socket: RelaySocket, grant: AtomicReference<RdRelayGrant>) {
+        while (true) {
+            val previous = grant.get()
+            delay((previous.expiresAtMs - now() - 60_000L).coerceAtLeast(0L))
+            if (!valid(previous)) return
+            val next = withTimeoutOrNull(minOf(15_000L, previous.expiresAtMs - now())) {
+                renew(previous, false)
+            }
+            currentCoroutineContext().ensureActive()
+            if (next == null) {
+                // A withdrawal still cancels the lane through the independent catalog watcher.
+                if (valid(previous)) delay((previous.expiresAtMs - now()).coerceAtLeast(0L))
+                return
+            }
+            if (previous.expiresAtMs <= now() || !previous.sameRoute(next) || !valid(next) ||
+                next.expiresAtMs <= previous.expiresAtMs || next.token == previous.token
+            ) return
+            socket.send(RelaySocketMessage.Text(jsonObj("type" to "token", "token" to next.token).toString()))
+            grant.set(next)
+        }
+    }
+}
+
+/** A dedicated transport carries exactly one paired viewer's two logical streams. */
+internal class RdRelayTransport(
+    socket: RelaySocket,
+    val binding: RdRelayBinding,
+    val nodeName: String,
+    private val lost: (RelayResult) -> Unit,
+) : Transport by RelayTransport(socket) {
+    private var controlReserved = false
+    private var videoReserved = false
+
+    @Synchronized
+    fun reserveStream(target: LaneTarget, meta: JsonObject?) {
+        if (target is LaneTarget.Plugin && target.pluginId == RemoteDesktopBinaryConstants.PLUGIN_ID &&
+            meta.str("viewerId") == binding.viewerId
+        ) {
+            when (target.channel) {
+                RemoteDesktopBinaryConstants.CONTROL_CHANNEL -> if (!controlReserved) {
+                    controlReserved = true
+                    return
+                }
+                RemoteDesktopBinaryConstants.VIDEO_CHANNEL -> if (controlReserved && !videoReserved) {
+                    videoReserved = true
+                    return
+                }
+            }
+        }
+        throw HostRpcException("forbidden", "Stream is outside this viewer's dedicated connection")
+    }
+
+    @Synchronized
+    fun pairEnded(activeCount: Int): Boolean = activeCount == 0 || (videoReserved && activeCount < 2)
+
+    fun reportClosed(error: Throwable) {
+        if (error !is CancellationException) lost(rdRelayFailure(error))
+    }
+}
+
+internal suspend fun dialRdRelay(
+    via: RemoteChannel,
+    ctx: RemoteChannel.DataLaneContext,
+    request: RdRelayRequest,
+    deviceKey: NoiseKeyPair,
+    attempts: DataLaneAttempts,
+    p2pReason: P2pFailureReason,
+    retryAfterMs: Int?,
+    timeoutMs: Long,
+    onStage: ((ClientDataLane.DialStage) -> Unit)?,
+    onEnded: (() -> Unit)?,
+): ClientDataLane? {
+    val session = ctx.rdSession ?: return null
+    val relay = ctx.host.relay ?: return null
+    val access = ctx.relay ?: return null
+    val catalog = access.regions ?: return null
+    val account = ctx.client.account?.takeIf(::isAccountId) ?: return null
+    if (ctx.host.wasRemoved || !Relay.isHostId(relay.id) ||
+        !request.viewerId.matches(Regex("[A-Za-z0-9_-]{1,128}"))
+    ) return null
+    fun allowed() = access.allowed() && access.isSignedIn() &&
+        catalog.rdAccountCurrent(account) && catalog.allowsRdRelay(ctx.host.id, relay)
+    if (!allowed()) return null
+    if (ctx.host.accountId != null && ctx.host.accountId != account) {
+        throw ClientDataLane.officialRelayRestrictedError(
+            p2pReason, retryAfterMs, attempts.copy(relay = RelayResult.FORBIDDEN),
+        )
+    }
+    val offered = try {
+        withTimeoutOrNull(15_000L) { catalog.rdGrant() }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    } ?: return null
+    if (!allowed() || !offered.validForDial() || !catalog.isRdGrantCurrent(offered)) return null
+    val name = RelayRegions.localizedName(offered.name, offered.names, request.languageTag)
+    fun failure(reason: RelayResult) = ClientDataLane.officialRelayRestrictedError(
+        p2pReason,
+        retryAfterMs,
+        attempts.copy(relay = reason, nodeName = name, maxStreams = offered.maxStreams),
+    )
+    if (via.dataLaneContext().rdSession !== session) return null
+    if (!ctx.supportsDataLane || RD_RELAY_FEATURE !in ctx.hostFeatures) throw failure(RelayResult.UNSUPPORTED)
+
+    val binding = RdRelayBinding(offered.id, offered.generation, request.viewerId)
+    val grant = AtomicReference(offered)
+    val active = AtomicReference<ClientDataLane?>()
+    val lifetime = SupervisorJob()
+    val scope = CoroutineScope(lifetime + Dispatchers.Default)
+    val reported = AtomicBoolean(false)
+    fun lost(reason: RelayResult) {
+        if (reported.compareAndSet(false, true)) runCatching { request.lost(failure(reason)) }
+    }
+    val prepared = AtomicBoolean(false)
+    fun release() {
+        lifetime.cancel()
+        if (prepared.getAndSet(false)) via.cancelRdRelay(binding)
+    }
+    var handedOff = false
+    try {
+        val opened = coroutineScope {
+            val pending = coroutineContext.job
+            fun revoked() {
+                active.get()?.let {
+                    if (!it.isClosed) lost(RelayResult.NODE_FAILED)
+                    it.close()
+                }
+                pending.cancel()
+            }
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                catalog.changes().collect {
+                    if (!allowed() || !catalog.isRdGrantCurrent(grant.get())) revoked()
+                }
+            }
+            if (!allowed() || !catalog.isRdGrantCurrent(offered)) return@coroutineScope null
+            if (!request.consent(name)) throw failure(RelayResult.DECLINED)
+            coroutineContext.ensureActive()
+            if (!allowed() || !catalog.isRdGrantCurrent(offered)) return@coroutineScope null
+            onStage?.invoke(ClientDataLane.DialStage.DIALING_RELAY)
+            when (via.prepareRdRelay(binding, session, ::revoked)) {
+                null -> prepared.set(true)
+                "unavailable" -> return@coroutineScope null
+                "signed-out" -> throw failure(RelayResult.HOST_SIGNED_OUT)
+                "policy" -> throw failure(RelayResult.HOST_DISABLED)
+                "forbidden" -> throw failure(RelayResult.FORBIDDEN)
+                "busy" -> throw failure(RelayResult.BUSY)
+                "account-limit" -> throw failure(RelayResult.ACCOUNT_LIMIT)
+                else -> throw failure(RelayResult.NODE_FAILED)
+            }
+            // The notice and paired preparation can outlive the original catalog.
+            val fresh = withTimeoutOrNull(15_000L) { catalog.rdGrant(offered) } ?: return@coroutineScope null
+            if (!offered.sameRoute(fresh)) return@coroutineScope null
+            val dial = RdRelayDial(
+                probe = access.rdProbe,
+                open = access.rdOpen,
+                current = { allowed() && via.isRdRelayActive(binding) && catalog.isRdGrantCurrent(it) },
+                renew = { previous, rejected -> catalog.renewRdGrant(previous, rejected) },
+            )
+            val (socket, connected) = dial.connect(relay.id, fresh, timeoutMs)
+            grant.set(connected)
+            val transport = RdRelayTransport(socket, binding, name, ::lost)
+            scope.launch {
+                try {
+                    dial.maintain(socket, grant)
+                } catch (_: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                } catch (_: Exception) {
+                    // Fail closed on network or credential errors.
+                }
+                revoked()
+            }
+            val lane = ClientDataLane.handshake(
+                transport = transport,
+                hostKey = ctx.host.publicKey,
+                deviceKey = deviceKey,
+                client = ctx.client,
+                routeKind = DataLaneRouteKind.RD_RELAY,
+                p2pFeature = false,
+                onEnded = {
+                    release()
+                    onEnded?.invoke()
+                },
+            )
+            active.set(lane)
+            coroutineContext.ensureActive()
+            check(!lane.isClosed && via.isRdRelayActive(binding) && allowed() && catalog.isRdGrantCurrent(grant.get()))
+            lane
+        }
+        currentCoroutineContext().ensureActive()
+        handedOff = opened != null
+        return opened
+    } catch (cancelled: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        throw failure(RelayResult.NODE_FAILED)
+    } catch (error: HostRpcException) {
+        if (error.isOfficialRelayRestricted) throw error
+        throw failure(if (error.code == "forbidden") RelayResult.FORBIDDEN else RelayResult.NODE_FAILED)
+    } catch (error: Exception) {
+        throw failure(rdRelayFailure(error))
+    } finally {
+        if (!handedOff) {
+            release()
+            active.get()?.close()
+        }
+    }
+}
