@@ -557,6 +557,13 @@ import Testing
     #expect(lane.routeKind == .p2p)
     #expect(relayDialCount.withLock { $0 } == 1)
 
+    // The first lane stays open while Remote Desktop negotiates a second channel on the same peer.
+    let desktop = try await ClientDataLane.dial(via: channel, policy: .noCommunity)
+    defer { desktop.close() }
+    #expect(desktop.routeKind == .p2p)
+    #expect(!lane.isClosed)
+    #expect(relayDialCount.withLock { $0 } == 1)
+
     await channel.stop()
     socket.close()
   }

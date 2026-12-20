@@ -18,6 +18,23 @@ public struct RemoteDesktopClient: Sendable {
     try await send("remoteDesktop.status", [:]).decode()
   }
 
+  /// A stale viewer can outlive local authorization. A missing field or a lost reply
+  /// cannot establish that the host turned Remote Desktop off.
+  public func confirmsDisabled() async -> Bool {
+    await withTaskGroup(of: Bool.self) { group in
+      group.addTask {
+        let status = try? await send("remoteDesktop.status", [:])
+        return status?["enabled"]?.boolValue == false
+      }
+      group.addTask {
+        try? await Task.sleep(for: .milliseconds(1500))
+        return false
+      }
+      defer { group.cancelAll() }
+      return await group.next() ?? false
+    }
+  }
+
   /// Opens a remote desktop viewer stream on the host.
   public func open(
     mode: RemoteDesktopMode? = nil,

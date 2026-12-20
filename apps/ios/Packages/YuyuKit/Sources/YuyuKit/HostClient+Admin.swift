@@ -28,9 +28,25 @@ extension HostClient {
 
   public func hostSettings() async throws -> HostSettings { try await call("settings.get") }
 
+  /// Matches HOST_SETTING_KEYS.remote for paired devices in src/shared/remote/host-admin.ts.
+  /// Owning the computer does not grant a phone local or delegated web administration.
+  public static func canUpdateRemoteSetting(_ key: String) -> Bool {
+    switch key {
+    case "name", "relayRegions", "allowUserForwards", "allowLanForwards", "inbox": true
+    default: false
+    }
+  }
+
   /// Refused unless every key the patch sets is the host's; answers with the settings as they are.
   public func updateHostSettings(_ patch: HostSettingsPatch) async throws -> HostSettings {
-    try await call("settings.update", ["patch": .object(patch.json)])
+    if let remote = patch.json["remote"], remote.objectValue?.keys.allSatisfy(Self.canUpdateRemoteSetting) != true {
+      throw HostRequestError(
+        code: "forbidden",
+        message: String(
+          localized: "Change remote access, permissions, direct connections and relays on the host computer.",
+          table: "Yuyu"))
+    }
+    return try await call("settings.update", ["patch": .object(patch.json)])
   }
 
   /// A program on the host for the harness, which the host checks it may run.

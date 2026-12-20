@@ -1,7 +1,7 @@
 import AVFoundation
-import YuyuKit
 import Observation
 import UIKit
+import YuyuKit
 
 /// Quick keyboard macros offered in the Remote Desktop floating toolbar.
 enum RemoteDesktopMacro: String, CaseIterable, Identifiable {
@@ -28,10 +28,8 @@ enum RemoteDesktopMacro: String, CaseIterable, Identifiable {
 @Observable
 final class RemoteDesktopStream {
   struct RestrictionInfo: Equatable {
-    let officialRelayRestricted: Bool
+    let failure: DataLaneFailure?
     let p2pReason: P2pFailureReason?
-    let retryAfterMs: Int?
-    let rawMessage: String
   }
 
   enum Phase: Equatable {
@@ -676,13 +674,7 @@ final class RemoteDesktopStream {
 
     // Without a `RemoteChannel` (e.g. mock/preview channel), never allow community/main relays.
     if isControlLaneOnBlockedRdRelay {
-      phase = .restricted(
-        RestrictionInfo(
-          officialRelayRestricted: true,
-          p2pReason: .unsupported,
-          retryAfterMs: nil,
-          rawMessage: ""
-        ))
+      failStream(with: ClientDataLane.officialRelayRestrictedError(p2pReason: .unsupported))
       return
     }
     openLegacyRpcStream(routeKind: .direct, generation: gen)
@@ -1311,13 +1303,13 @@ final class RemoteDesktopStream {
     generation += 1
     teardownActiveSession(closeRemoteViewer: false)
     if let hostErr = error as? HostRequestError, hostErr.isOfficialRelayRestricted {
-      phase = .restricted(
-        RestrictionInfo(
-          officialRelayRestricted: true,
-          p2pReason: hostErr.p2pReason,
-          retryAfterMs: hostErr.retryAfterMs,
-          rawMessage: hostErr.message
-        ))
+      let gen = generation
+      let info = RestrictionInfo(failure: hostErr.dataLaneFailure, p2pReason: hostErr.p2pReason)
+      openTask = Task { [weak self, client] in
+        let disabled = await client.confirmsDisabled()
+        guard let self, self.generation == gen, !Task.isCancelled else { return }
+        self.phase = disabled ? .closed(.disabled, "disabled") : .restricted(info)
+      }
       return
     }
     phase = .failed(host.words(for: error) ?? error.localizedDescription)

@@ -35,6 +35,17 @@ private final class RemoteDesktopStubChannel: HostChannel {
 }
 
 @Suite struct RemoteDesktopProtocolTests {
+  @Test func onlyAnExplicitDisabledStatusOverridesRouteFailure() async {
+    for (payload, disabled): (JSONValue, Bool) in [
+      (["enabled": false], true), (["enabled": true], false), ([:], false), (.null, false),
+    ] {
+      let channel = RemoteDesktopStubChannel { _, _ in payload }
+      let client = RemoteDesktopClient(channel: channel)
+      #expect(await client.confirmsDisabled() == disabled)
+      #expect(channel.requests.map(\.method) == ["remoteDesktop.status"])
+    }
+  }
+
   @Test func decodesStatusAndOpenResults() async throws {
     let channel = RemoteDesktopStubChannel { method, _ in
       switch method {
