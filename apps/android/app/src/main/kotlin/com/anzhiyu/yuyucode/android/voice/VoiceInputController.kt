@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.voice.VolcengineAsrClient
 import com.anzhiyu.yuyucode.kit.voice.VolcengineAsrException
 import com.anzhiyu.yuyucode.kit.voice.VolcengineCredentials
@@ -52,6 +53,7 @@ enum class VoiceIssue { PERMISSION, UNAVAILABLE, AUDIO, NO_SPEECH, CREDENTIALS, 
 class VoiceInputController(
     context: Context,
     private val scope: CoroutineScope,
+    private val account: YuyuAccount.Session?,
     private val onResult: (String, Boolean) -> Unit,
 ) {
     var phase by mutableStateOf(VoicePhase.IDLE)
@@ -89,7 +91,7 @@ class VoiceInputController(
         credentials: VolcengineCredentials? = null,
         polish: VolcenginePolishOptions = VolcenginePolishOptions(),
     ) {
-        if (!scope.isActive || (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR)) return
+        if (account?.isCurrent == false || !scope.isActive || (phase != VoicePhase.IDLE && phase != VoicePhase.ERROR)) return
         cancel()
         backend = if (useVolcengine) VoiceBackend.VOLCENGINE else VoiceBackend.DEVICE
         if (inCall()) return fail(VoiceIssue.AUDIO)
@@ -346,6 +348,7 @@ class VoiceInputController(
                 val client = VolcengineAsrClient(credentials, polish)
                 try {
                     client.start(
+                        account = account,
                         onPartial = { text -> scope.launch { if (current === session) transcript = text } },
                         onError = { kind -> scope.launch { if (current === session) fail(kind.asIssue()) } },
                     )
@@ -384,7 +387,7 @@ class VoiceInputController(
         try {
             check(record.state == AudioRecord.STATE_INITIALIZED)
             withContext(Dispatchers.Main.immediate) {
-                if (current !== session) throw CancellationException()
+                if (current !== session || account?.isCurrent == false) throw CancellationException()
                 check(!inCall())
                 claimFocus(session)
                 record.startRecording()
@@ -394,6 +397,7 @@ class VoiceInputController(
             val bytes = ByteArray(RATE * 2 / 20) // 50 ms of mono PCM16
             while (true) {
                 currentCoroutineContext().ensureActive()
+                if (account?.isCurrent == false) throw CancellationException()
                 // A stop wakes the capture worker for one last read of already buffered audio.
                 val lastRead = session.stop.isCompleted
                 val size = record.read(bytes, 0, bytes.size, AudioRecord.READ_NON_BLOCKING)

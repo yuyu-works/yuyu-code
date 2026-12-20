@@ -17,7 +17,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -99,6 +101,13 @@ private enum class CredentialAction { Save, Test, Clear }
 
 @Composable
 internal fun VoiceSettingsScreen(model: AppModel, preview: Boolean = false, onBack: () -> Unit = {}) {
+    val session by model.account.sessions.collectAsState()
+    // Discard editor state and pending operations when a login ends with this page still open.
+    key(session.generation) { VoiceSettingsContent(model, preview, session.generation, onBack) }
+}
+
+@Composable
+private fun VoiceSettingsContent(model: AppModel, preview: Boolean, session: Long, onBack: () -> Unit) {
     val language = LocalLanguageVersion.current
     val scope = rememberCoroutineScope()
     val demo = preview || model.isDemoMode
@@ -149,9 +158,13 @@ internal fun VoiceSettingsScreen(model: AppModel, preview: Boolean = false, onBa
             try {
                 withContext(Dispatchers.IO) {
                     when (next) {
-                        CredentialAction.Save -> model.voiceSecrets.save(pending)
+                        CredentialAction.Save -> model.account.commitIfCurrent(session) {
+                            model.voiceSecrets.save(pending)
+                        } ?: throw CancellationException()
                         CredentialAction.Test -> VolcengineAsrClient(pending, options).test()
-                        CredentialAction.Clear -> model.voiceSecrets.clear()
+                        CredentialAction.Clear -> model.account.commitIfCurrent(session) {
+                            model.voiceSecrets.clear()
+                        } ?: throw CancellationException()
                     }
                 }
                 when (next) {

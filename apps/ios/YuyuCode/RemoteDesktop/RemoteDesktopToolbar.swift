@@ -45,7 +45,7 @@ struct RemoteDesktopToolbar: View {
           onStopToPreview: {
             Task { @MainActor in
               let text = await voice.finish()
-              if voice.phase == .idle && voicePanelVisible {
+              if !text.isEmpty && voice.phase == .idle && voicePanelVisible {
                 voicePreviewText = text
                 voicePreviewing = true
               }

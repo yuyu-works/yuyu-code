@@ -29,6 +29,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -155,8 +156,11 @@ internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (St
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(onResult)
-    val voice = remember(app, isSample) {
-        val controller = VoiceInputController(context, scope) { text, send -> current(text, send) }
+    val session = app?.account?.sessions?.collectAsState()?.value
+    val voice = remember(app, isSample, session?.generation) {
+        val controller = VoiceInputController(context, scope, session) { text, send ->
+            if (session?.isCurrent != false) current(text, send)
+        }
         VoiceInput(app, isSample, scope, controller)
     }
     val controller = voice.controller

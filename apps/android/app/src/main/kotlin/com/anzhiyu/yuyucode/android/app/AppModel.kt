@@ -12,6 +12,7 @@ import android.os.SystemClock
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CancellationException
@@ -388,7 +389,9 @@ class AppModel(val context: Context) {
     val accountService = AccountService()
     val account = YuyuAccount(
         service = accountService,
-        store = AccountStore(secretBridge),
+        store = AccountStore(secretBridge, voiceSecrets) {
+            prefs.edit(commit = true) { remove(KEY_VOICE_VOLCENGINE) }
+        },
         clientProvider = {
             buildAccountClientInfo(
                 chosenDeviceName = prefs.getString("chosenDeviceName", null),
