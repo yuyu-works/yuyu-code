@@ -18,20 +18,16 @@ export const OPENCLAW: AgentDefinition = {
 /** Maps common bridge diagnostics to a useful explanation before the generic ACP error. */
 export function openclawInitializeDetail(error: unknown, stderr: string): HostKey | null {
   const text = `${error instanceof Error ? error.message : String(error)}\n${stderr}`
-  if (
-    /gateway[^\n]*(?:not running|not reachable|unreachable|refused|econnrefused|connect|offline)/i.test(
-      text,
-    ) ||
-    /econnrefused|connection refused|failed to connect|websocket.*(?:close|error)/i.test(text)
-  ) {
-    return 'agent.openclawGatewayUnavailable'
+  if (/\b(?:auth(?:entication)?|unauthori[sz]ed|forbidden|invalid token|password)\b/i.test(text)) {
+    return 'agent.openclawGatewayAuth'
   }
   if (
-    /(?:gateway[^\n]*)?(?:auth(?:entication)?|unauthori[sz]ed|forbidden|invalid token|password)/i.test(
+    /gateway[^\n]*(?:refused|unreachable|not running|failed to connect|econnrefused|timed out)/i.test(
       text,
-    )
+    ) ||
+    /\b(?:econnrefused|connection refused|failed to connect|timed out)\b/i.test(text)
   ) {
-    return 'agent.openclawGatewayAuth'
+    return 'agent.openclawGatewayUnavailable'
   }
   return null
 }

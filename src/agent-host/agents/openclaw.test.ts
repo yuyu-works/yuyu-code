@@ -19,6 +19,13 @@ describe('OpenClaw harness definition', () => {
     expect(openclawInitializeDetail(new Error('Unauthorized'), '')).toBe(
       'agent.openclawGatewayAuth',
     )
+    expect(
+      openclawInitializeDetail(new Error('WebSocket closed with code 1008: unauthorized'), ''),
+    ).toBe('agent.openclawGatewayAuth')
+    expect(
+      openclawInitializeDetail(new Error('ACP protocol error'), 'Gateway connected'),
+    ).toBeNull()
+    expect(openclawInitializeDetail(new Error('author metadata was malformed'), '')).toBeNull()
     expect(openclawInitializeDetail(new Error('ACP protocol error'), '')).toBeNull()
   })
 
