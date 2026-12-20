@@ -6,6 +6,7 @@ import {
   type Project,
   type SessionSummary,
 } from '@shared/agent-host'
+import { lastTurnError } from '@shared/bots' // yuyu: a failed turn can leave its session ready
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import { harnessProblem, programCopy, shortLabel } from '@renderer/features/agents/harness-problem'
 import { limitPhrase } from '@renderer/lib/format'
@@ -132,11 +133,13 @@ export type PickupState = 'waiting' | 'working' | 'failed' | 'signIn' | 'finishe
 
 /** What a session to pick up is doing, as its row says it. */
 export function pickupState(
-  session: Pick<SessionSummary, 'status' | 'phase' | 'attention' | 'permissionCount'>,
+  session: Pick<SessionSummary, 'status' | 'phase' | 'attention' | 'permissionCount' | 'lastTurn'>,
 ): PickupState {
   if (session.status === 'awaiting_permission' || session.permissionCount > 0) return 'waiting'
   if (isActivelyRunning(session) || session.status === 'starting') return 'working'
   if (session.status === 'failed' || session.attention === 'error') return 'failed'
   if (session.status === 'auth_required') return 'signIn'
+  // yuyu: reading the error clears attention, not the outcome of the turn.
+  if (lastTurnError(session.lastTurn) !== null) return 'failed'
   return 'finished'
 }

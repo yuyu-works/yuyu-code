@@ -19,6 +19,7 @@ import { Trans } from '@renderer/components/trans'
 import { botOpeningPrompt } from '@shared/bot-prompts'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
+import { LOCALES } from '@shared/locale' // yuyu: recognize stored turn failure headings
 import { parseReplyRunNotice } from '@shared/terminal-agent'
 import {
   entryTextLineage,
@@ -448,6 +449,7 @@ export const NoticeEntry = memo(function NoticeEntry({
   entryId,
   projectPath,
 }: EntryProps & { projectPath?: string }) {
+  const { t } = useTranslation('yuyu')
   const entry = useEntry(sessionId, entryId, 'notice')
   const animation = useEntryAnimation(sessionId, entryId)
   const workCreditFailure = useSessionsStore(
@@ -459,12 +461,20 @@ export const NoticeEntry = memo(function NoticeEntry({
       : null,
   )
   if (!entry || entry.dismissed) return null
+  // yuyu: the host stores notice.turnFailed in its language. Agent-initiated turns omit
+  // the retry cause, and provider errors can have the same cause but their own title.
+  const title =
+    entry.severity === 'error' &&
+    (entry.cause === 'turn_failed' || entry.cause === undefined) &&
+    LOCALES.some((lng) => entry.title === t('turnFailure.generic', { lng }))
+      ? t('turnFailure.generic')
+      : entry.title
   if (entry.cause === 'turn_failed' && turnFailedState === 'recovered') {
     return (
       <RecoveredTurnFailedNotice
         sessionId={sessionId}
         entryId={entryId}
-        title={entry.title}
+        title={title}
         description={entry.description}
         className={animation}
       />
@@ -524,7 +534,7 @@ export const NoticeEntry = memo(function NoticeEntry({
       className={cn('ks-notice', animation)}
     >
       <HugeiconsIcon icon={glyph} strokeWidth={1.9} aria-hidden />
-      <AlertTitle>{entry.title}</AlertTitle>
+      <AlertTitle>{title}</AlertTitle>
       {entry.description && (
         <AlertDescription className="whitespace-pre-wrap" data-selectable="">
           {splitLinks(entry.description).map((part, i) =>

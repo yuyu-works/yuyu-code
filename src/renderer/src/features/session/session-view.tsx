@@ -14,6 +14,7 @@ import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
+import { lastTurnError } from '@shared/bots' // yuyu: announce the outcome of the turn
 import { isWorktreeUnreadable } from '@shared/git'
 import type { AgentId } from '@shared/thread'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
@@ -1276,7 +1277,7 @@ function useFloatingBoardGlide(
 /** An aria-live region for permission requests, questions and turn ends, which happen out of view. */
 function Announcer({ summary, name }: { summary: SessionSummary; name: string }) {
   const { t } = useTranslation('session')
-  const [event, setEvent] = useState<'approval' | 'question' | 'finished' | null>(null)
+  const [event, setEvent] = useState<'approval' | 'question' | 'finished' | 'failed' | null>(null)
   const asked = useThreadsStore((s) => awaitsAnswer(s.replicas[summary.id]?.state))
   const previous = useRef(summary)
   useEffect(() => {
@@ -1284,12 +1285,19 @@ function Announcer({ summary, name }: { summary: SessionSummary; name: string })
     previous.current = summary
     if (summary.permissionCount > before.permissionCount) {
       setEvent(asked ? 'question' : 'approval')
+    } else if (!isActivelyRunning(before) && isActivelyRunning(summary)) {
+      // yuyu: clear the live region so an identical outcome on retry is announced again.
+      setEvent(null)
     } else if (
       isActivelyRunning(before) &&
       !isActivelyRunning(summary) &&
       (summary.status === 'ready' || summary.phase === 'waiting_background')
     ) {
-      setEvent('finished')
+      setEvent(
+        lastTurnError(summary.lastTurn) !== null || summary.attention === 'error'
+          ? 'failed'
+          : 'finished',
+      )
     }
   }, [summary, asked])
   // The thread can arrive after the summary that counted the request.
@@ -1302,7 +1310,9 @@ function Announcer({ summary, name }: { summary: SessionSummary; name: string })
           ? t('view.announceQuestion', { agent: name })
           : event === 'finished'
             ? t('view.announceFinished', { agent: name })
-            : ''}
+            : event === 'failed'
+              ? t('sessionReport.failed', { agent: name })
+              : ''}
     </div>
   )
 }

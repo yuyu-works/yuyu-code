@@ -19,6 +19,7 @@
     "wait": "the provider asks to wait at least {{minutes}} min"
   },
   "turnFailure": {
+    "generic": "The turn failed",
     "balance": {
       "title": "{{provider}} is out of balance",
       "next": "Top up, then choose Retry."

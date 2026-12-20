@@ -19,6 +19,7 @@
     "wait": "服务商让至少等 {{minutes}} 分钟再试"
   },
   "turnFailure": {
+    "generic": "本轮对话失败",
     "balance": {
       "title": "{{provider}} 余额不足",
       "next": "充值后点「重试」。"
