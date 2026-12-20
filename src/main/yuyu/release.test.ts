@@ -381,8 +381,12 @@ describe('the files of a release', () => {
     expect(workflow['run-name']).toBe('Release ${{ inputs.version }}')
     expect(text).not.toMatch(/secrets\.|github\.token|GITHUB_TOKEN/)
     const uploaded: string[] = []
-    for (const job of Object.values<Job>(workflow.jobs)) {
-      expect(job.permissions).toBeUndefined()
+    for (const [name, job] of Object.entries<Job>(workflow.jobs)) {
+      if (name === 'update') {
+        expect(job.permissions).toEqual({ contents: 'read', actions: 'read' })
+      } else {
+        expect(job.permissions).toBeUndefined()
+      }
       if (job.uses) {
         expect(job.uses).toMatch(/^\.\/\.github\/workflows\/[\w-]+\.yml$/)
         expect(job.secrets).toBeUndefined()

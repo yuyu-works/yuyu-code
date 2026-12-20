@@ -150,10 +150,18 @@ version is written in as the builds are made, the Android app's by the Sign rele
    ```
 
    Its Update check installs the published release before this version on macOS, Windows and
-   Linux, gives it sessions, projects and settings, puts the new build over it and compares them;
-   the run's summary has a table for each platform, and a failure fails the run. Once both versions
-   are published, the Update check workflow also has the old app update itself, as people's do:
+   Linux, gives it settings, projects, a fake-agent session with several messages and a memory
+   entry, puts the new build over it and compares them. It also checks the logs for migration
+   errors. The run's summary has a table for each platform, and a failure fails the run before the
+   build record can be made. Once both versions are published, the old app also updates itself
+   from a local copy of the signed feed, as people's do. To run it by hand without publishing
+   anything, choose the workflow's `workflow_dispatch` and provide versions, or run
    `gh workflow run update-check-run.yml -f from=0.1.0 -f to=0.1.1`.
+
+   The macOS job uses the ad-hoc package from the build and a throwaway keychain only to avoid a
+   credential prompt. It never loads a signing or notarization secret. A release run with unsigned
+   packages tests the overlay install; the signed-feed update path runs when both versions are
+   already public.
 
 2. Sign it, on GitHub or by hand. The notes are in English, with the Chinese ones in a block of
    their own after them. Without it the app shows English to everyone, so both ways refuse them. What
