@@ -5,6 +5,7 @@ import { PLUGIN_BOT_CHANNEL_EVENTS, PLUGIN_WS_EVENTS } from '@shared/plugin-bot-
 import { PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
 import { PLUGIN_MEMORY_EVENTS } from '@shared/plugin-memory'
 import { PLUGIN_REF_EVENTS } from '@shared/plugin-refs'
+import { PLUGIN_PLATFORMS, PLUGIN_CAPABILITIES, PLATFORM_LIMITS } from '@shared/plugin-platform'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
 import { PLUGIN_SYNC_EVENTS } from '@shared/plugin-sync'
 import { PLUGIN_VIEW_EVENTS } from '@shared/plugin-views'
@@ -50,6 +51,9 @@ export function yuyuCalls(
         kettuVersion: KETTU_VERSION,
         api: deps?.api(pluginId) ?? PLUGIN_API_VERSIONS.at(-1),
         apiVersions: [...PLUGIN_API_VERSIONS],
+        platforms: [...PLUGIN_PLATFORMS],
+        capabilities: [...PLUGIN_CAPABILITIES],
+        limits: { ...PLATFORM_LIMITS },
         calls: [...calls, name].sort(),
         events: [...ALL_PLUGIN_EVENTS],
         granted: [...permissions],

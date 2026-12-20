@@ -100,12 +100,21 @@ interface Setup {
   agentEnd(): End<AgentToPluginHost>
   /** Ends the plugin host's process, as a crash does. */
   crashHost(): void
-  add(id: string, source: string, activation?: string[], permissions?: string[]): void
+  add(
+    id: string,
+    source: string,
+    activation?: string[],
+    permissions?: string[],
+    optional?: string[],
+  ): void
 }
 
 function setup(
   functions: Record<string, PluginApiCall> = {},
-  options?: { redact?: (pluginId: string, text: string) => string },
+  options?: {
+    redact?: (pluginId: string, text: string) => string
+    askPermission?: (id: string, permission: string) => Promise<boolean>
+  },
 ): Setup {
   const scripts = new Map<string, string>()
   const wants: boolean[] = []
@@ -131,6 +140,7 @@ function setup(
       else service?.stop()
     },
     functions,
+    askPermission: options?.askPermission,
     ...(options?.redact ? { redact: options.redact } : {}),
     log: () => {},
     timings: { startMs: 1000, idleStopMs: 50, crashWindowMs: 200 },
@@ -144,9 +154,9 @@ function setup(
       service?.stop()
       queueMicrotask(startHost)
     },
-    add: (id, source, activation = ['command:run'], permissions = []) => {
+    add: (id, source, activation = ['command:run'], permissions = [], optional = []) => {
       scripts.set(`/${id}.js`, source)
-      client.register({ id, scriptPath: `/${id}.js`, activation }, permissions)
+      client.register({ id, scriptPath: `/${id}.js`, activation }, permissions, optional)
     },
   }
 }
@@ -731,6 +741,53 @@ describe('the plugin API', () => {
     }
   })
 
+  it('asks on first use only, reports actual grants, and drops them on replacement', async () => {
+    const askPermission = vi.fn(
+      async (_id: string, permission: string) => permission === 'usage.read',
+    )
+    const { deps } = apiDeps()
+    const api = createPluginApi(deps)
+    const read = vi.fn(() => 'ready')
+    const { client, add } = setup(
+      { ...api, 'usage.limits.list': { permission: 'usage.read', run: read } },
+      { askPermission },
+    )
+    const load = async () => {
+      add('optional', RELAY, undefined, ['tools'], ['usage.read', 'sessions.content'])
+      await client.activate('optional', 'command:run')
+    }
+    await load()
+    const call = (name: string) => client.call('optional', 'call', [name])
+    expect(await call('yuyu.api.info')).toMatchObject({ ok: { granted: ['tools'] } })
+    expect(askPermission).not.toHaveBeenCalled()
+    expect(await call('usage.limits.list')).toEqual({ ok: 'ready' })
+    expect(await call('usage.limits.list')).toEqual({ ok: 'ready' })
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(askPermission).toHaveBeenCalledTimes(1)
+    expect(await call('sessions.read')).toHaveProperty('error')
+    expect(askPermission).toHaveBeenLastCalledWith('optional', 'sessions.content')
+    expect(await call('yuyu.api.info')).toMatchObject({ ok: { granted: ['tools', 'usage.read'] } })
+    await client.unregister('optional')
+    await load()
+    expect(await call('yuyu.api.info')).toMatchObject({ ok: { granted: ['tools'] } })
+  })
+
+  it('asks for the matching optional domain even when another domain is granted', async () => {
+    const askPermission = vi.fn(async () => false)
+    const { deps, transport } = apiDeps()
+    const { client, add } = setup(createPluginApi(deps), { askPermission })
+    add('web', RELAY, undefined, ['network:public.example.org'], ['network:assets.example.org'])
+    await client.activate('web', 'command:run')
+    for (const host of ['unlisted.example.org', 'assets.example.org']) {
+      expect(
+        await client.call('web', 'call', ['network.fetch', `https://${host}/`]),
+      ).toHaveProperty('error')
+    }
+    expect(askPermission).toHaveBeenCalledTimes(1)
+    expect(askPermission).toHaveBeenCalledWith('web', 'network:assets.example.org')
+    expect(transport).not.toHaveBeenCalled()
+  })
+
   it('opens each permission to its own calls and no others', async () => {
     const { deps } = apiDeps()
     const api = createPluginApi(deps)
@@ -890,6 +947,9 @@ describe('the plugin API', () => {
       kettuVersion: KETTU_VERSION,
       api: 1,
       apiVersions: [1],
+      platforms: [1, 2],
+      capabilities: ['yuyu.manifest@1'],
+      limits: expect.objectContaining({ pages: 8, sidebar: 1 }),
       calls: Object.keys(api).sort(),
       events: ALL_PLUGIN_EVENTS,
       granted: ['tools'],

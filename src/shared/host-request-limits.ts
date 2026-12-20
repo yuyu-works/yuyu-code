@@ -397,6 +397,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'plugins.logs': HOST_MS,
   'plugins.clearLogs': HOST_MS,
   'plugins.pendingProjectAdds': HOST_MS,
+  'plugins.answerPermission': HOST_MS,
   'plugins.answerProjectAdd': HOST_MS,
   'commands.list': HOST_MS,
   'roles.list': HOST_MS,

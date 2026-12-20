@@ -752,10 +752,20 @@ export class MarketCommunityService {
   async download(
     id: string,
     kind: PublishableKind,
+    publishedVersion?: string,
   ): Promise<{ listing: MarketListing; files: DownloadedFile[] }> {
     if (!isPublishableKind(kind)) throw refuse(t('marketCommunity.otherKind'))
-    const listing = await this.listed(id)
-    if (listing.kind !== kind) throw refuse(t('marketCommunity.otherKind'))
+    const current = await this.listed(id)
+    if (current.kind !== kind) throw refuse(t('marketCommunity.otherKind'))
+    if (
+      publishedVersion !== undefined &&
+      (kind !== 'agent-plugin' ||
+        !VERSION.test(publishedVersion) ||
+        !current.versions.includes(publishedVersion))
+    ) {
+      throw refuse(t('marketCommunity.mismatch', { path: 'plugin.json' }))
+    }
+    const listing = publishedVersion ? { ...current, version: publishedVersion } : current
     const version = await this.api(
       () => this.deps.call({ kind: 'version', id: listing.id, version: listing.version }),
       { anonymousNotFoundAsAuth: true },

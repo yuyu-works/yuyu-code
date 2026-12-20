@@ -1,0 +1,309 @@
+import type { ReactNode } from 'react'
+import {
+  Alert02Icon,
+  GlobeIcon,
+  InformationCircleIcon,
+  Shield01Icon,
+  ViewIcon,
+  Wrench01Icon,
+} from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
+import { useTranslation } from 'react-i18next'
+import { PLATFORM_PERMISSION_RISK } from '@shared/plugin-platform'
+import { isPluginPermission, type PluginContents } from '@shared/plugins'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { languageText } from '@renderer/features/plugin-views/plugin-text'
+import { currentLocale } from '@renderer/lib/i18n'
+import { permissionRows, type PermissionRow } from './plugin-model'
+import { declarationChanges, pluginAccess } from './plugin-consent-model'
+
+/** One line of a card or page: its glyph, what it is and a sentence under it. */
+export function Line({
+  icon,
+  title,
+  note,
+  risk,
+  tag,
+  end,
+}: {
+  icon: IconSvgElement
+  title: ReactNode
+  note?: ReactNode
+  risk?: 'high' | 'caution'
+  tag?: ReactNode
+  end?: ReactNode
+}) {
+  return (
+    <div className="mx-sheet-li" data-risk={risk}>
+      <span className="mx-sheet-li__ic" aria-hidden="true">
+        <Icon icon={icon} size={15} />
+      </span>
+      <div>
+        <div className="mx-sheet-li__t">
+          <span>{title}</span>
+          {tag}
+        </div>
+        {note && <div className="mx-sheet-li__s">{note}</div>}
+      </div>
+      {end && <span className="k-plug-line__end">{end}</span>}
+    </div>
+  )
+}
+
+/** A titled list of lines on the sheet's soft panel. */
+export function Group({
+  heading,
+  icon,
+  children,
+}: {
+  heading: ReactNode
+  icon?: IconSvgElement
+  children: ReactNode
+}) {
+  return (
+    <section className="mx-sheet-sec">
+      <div className="mx-sheet-lbl">
+        <span>
+          {icon && <Icon icon={icon} size={13} />}
+          {heading}
+        </span>
+      </div>
+      <div className="mx-sheet-list">{children}</div>
+    </section>
+  )
+}
+
+/** A permission as the consent sheet lists it; caution and high risk carry inline risk labels. */
+export function PermissionLine({ row }: { row: PermissionRow }) {
+  const { t } = useTranslation('marketplace')
+  const high = row.risk === 'high'
+  const caution = row.risk === 'caution'
+  const icon = row.domain
+    ? GlobeIcon
+    : row.permission.includes('session') || row.permission.includes('read')
+      ? ViewIcon
+      : high
+        ? Shield01Icon
+        : InformationCircleIcon
+  return (
+    <Line
+      icon={icon}
+      risk={high ? 'high' : caution ? 'caution' : undefined}
+      title={
+        row.domain
+          ? t('installSheet.plugin.connectDomainTitle', { domain: row.domain })
+          : t(row.nameKey as 'plugin.permission.tools.name')
+      }
+      tag={
+        high ? (
+          <span className="mx-risk">
+            <Icon icon={Alert02Icon} size={12} />
+            <span>{t('plugin.risk.high')}</span>
+          </span>
+        ) : caution ? (
+          <span className="mx-risk" data-tone="warn">
+            <Icon icon={Alert02Icon} size={12} />
+            <span>{t('plugin.risk.caution')}</span>
+          </span>
+        ) : undefined
+      }
+      note={t(row.descriptionKey as 'plugin.permission.tools.description', {
+        domain: row.domain ?? undefined,
+      })}
+    />
+  )
+}
+
+function PermissionList({ names }: { names: string[] }) {
+  const { t } = useTranslation('marketplace')
+  if (!names.length) return <Line icon={InformationCircleIcon} title={t('pluginConsent.none')} />
+  return (
+    <>
+      {permissionRows(names).map((row) => (
+        <PermissionLine key={row.permission} row={row} />
+      ))}
+      {names
+        .filter((name) => !isPluginPermission(name))
+        .map((name) => {
+          const risk = Object.hasOwn(PLATFORM_PERMISSION_RISK, name)
+            ? PLATFORM_PERMISSION_RISK[name as keyof typeof PLATFORM_PERMISSION_RISK]
+            : undefined
+          return (
+            <Line
+              key={name}
+              title={name}
+              icon={Shield01Icon}
+              risk={risk === 'normal' ? undefined : risk}
+              tag={
+                risk &&
+                risk !== 'normal' && (
+                  <span className="mx-risk" data-tone={risk === 'high' ? undefined : 'warn'}>
+                    <Icon icon={Alert02Icon} size={12} />
+                    {t(`plugin.risk.${risk}`)}
+                  </span>
+                )
+              }
+            />
+          )
+        })}
+    </>
+  )
+}
+
+export function PluginAccess({ contents }: { contents: PluginContents }) {
+  const { t } = useTranslation('marketplace')
+  const { platform } = contents
+  const access = pluginAccess(contents)
+  const none = t('pluginConsent.none')
+  const downloads = [...new Set(access.profiles.flatMap((profile) => profile.downloadDomains))]
+  const hasServices = access.custom || access.profiles.length > 0
+  const secrets = [
+    ...(platform?.settings ?? []),
+    ...access.profiles.flatMap((profile) => profile.secret ?? []),
+  ]
+  return (
+    <>
+      {platform && (
+        <Group heading={t('pluginConsent.access')}>
+          <Line
+            icon={InformationCircleIcon}
+            title={t('pluginConsent.host', { app: platform.app, platform: platform.platform })}
+            note={
+              <>
+                <div>
+                  {t('pluginConsent.requiredCapabilities')} · {platform.requires.join(', ') || none}
+                </div>
+                {platform.optional.length > 0 && (
+                  <div>
+                    {t('pluginConsent.optionalCapabilities')} · {platform.optional.join(', ')}
+                  </div>
+                )}
+              </>
+            }
+          />
+          <Line
+            icon={access.billable ? Alert02Icon : Shield01Icon}
+            risk={access.billable ? 'caution' : undefined}
+            title={t(access.billable ? 'pluginConsent.charges' : 'pluginConsent.noCharges')}
+            note={t(`pluginConsent.${access.history}`)}
+          />
+        </Group>
+      )}
+      {platform && (
+        <Group heading={t('pluginConsent.services')}>
+          {access.domains.map((domain) => (
+            <Line
+              key={domain}
+              icon={GlobeIcon}
+              title={domain}
+              risk={access.hasPages ? 'caution' : undefined}
+              note={access.hasPages && t('pluginConsent.inputWarning', { domain })}
+            />
+          ))}
+          {access.custom && (
+            <Line icon={GlobeIcon} title={t('plugin.permission.networkCustom.name')} />
+          )}
+          {access.profiles.map((profile) => (
+            <Line
+              key={profile.id}
+              icon={GlobeIcon}
+              title={t('pluginConsent.service', { profile: profile.id, auth: profile.auth })}
+              note={profile.operations.map((op) => (
+                <div key={op.id}>
+                  {op.id} · {op.method} {op.path}
+                </div>
+              ))}
+            />
+          ))}
+          {hasServices && access.hasPages && (
+            <Line icon={Alert02Icon} risk="caution" title={t('pluginConsent.customWarning')} />
+          )}
+          {!hasServices && !access.domains.length && <Line icon={GlobeIcon} title={none} />}
+          <Line
+            icon={GlobeIcon}
+            title={t('pluginConsent.downloads')}
+            note={downloads.join(', ') || none}
+          />
+        </Group>
+      )}
+      {access.tools.length > 0 && (
+        <Group heading={t('plugin.holds.tools', { count: access.tools.length })}>
+          {access.tools.map((tool) => (
+            <Line key={tool.name} icon={Wrench01Icon} title={tool.name} note={tool.description} />
+          ))}
+        </Group>
+      )}
+      {secrets.length > 0 && (
+        <Group heading={t('pluginConsent.keys')}>
+          {secrets.map((secret, index) => (
+            <Line
+              key={`${index}:${secret.key}`}
+              icon={Shield01Icon}
+              title={languageText(secret.title, currentLocale()) || secret.key}
+              risk={secret.access === 'read' ? 'high' : undefined}
+              note={
+                secret.access === 'read' ? (
+                  <>
+                    {t('pluginConsent.read')}{' '}
+                    {t(secret.sync ? 'pluginConsent.sync' : 'pluginConsent.local')}
+                  </>
+                ) : (
+                  t('pluginConsent.inject')
+                )
+              }
+            />
+          ))}
+        </Group>
+      )}
+      {(platform || contents.script) && (
+        <Group
+          heading={t(platform ? 'pluginConsent.required' : 'installSheet.plugin.itsScriptCan')}
+        >
+          {!platform && !access.required.length ? (
+            <Line icon={InformationCircleIcon} title={t('plugin.script.noPermissions')} />
+          ) : (
+            <PermissionList names={access.required} />
+          )}
+        </Group>
+      )}
+      {access.deferred.length > 0 && (
+        <Group heading={t('pluginConsent.optional')}>
+          <PermissionList names={access.deferred} />
+        </Group>
+      )}
+      {access.unavailable.length > 0 && (
+        <Group heading={t('pluginConsent.unavailable')}>
+          <PermissionList names={access.unavailable} />
+        </Group>
+      )}
+    </>
+  )
+}
+
+export function DeclarationChanges({
+  current,
+  next,
+}: {
+  current: PluginContents
+  next: PluginContents
+}) {
+  const { t } = useTranslation('marketplace')
+  const changes = declarationChanges(current, next)
+  return (
+    <Group heading={t('pluginConsent.changes')}>
+      <Line
+        icon={Shield01Icon}
+        title={t('pluginConsent.changedPackage')}
+        note={changes.map(({ name, before, after }) => (
+          <details key={name} className="mx-consent-diff">
+            <summary>{name}</summary>
+            {t('pluginConsent.previous')}
+            <pre data-selectable="">{before ?? t('pluginConsent.absent')}</pre>
+            {t('pluginConsent.next')}
+            <pre data-selectable="">{after ?? t('pluginConsent.absent')}</pre>
+          </details>
+        ))}
+      />
+    </Group>
+  )
+}

@@ -1,7 +1,103 @@
 {
   "api": 1,
   "format": 1,
+  "platforms": {
+    "1": {
+      "since": "0.1.0",
+      "stability": "stable",
+      "type": "PluginManifest"
+    },
+    "2": {
+      "since": "unreleased",
+      "stability": "trial",
+      "type": "PluginManifestV2",
+      "required": ["app", "platform", "requires"]
+    }
+  },
+  "capabilities": {
+    "yuyu.manifest@1": {
+      "since": "unreleased",
+      "stability": "trial",
+      "platform": 2,
+      "type": "YuyuPluginExtensionV2"
+    }
+  },
+  "components": {},
+  "policies": {
+    "optionalPermissions": {
+      "since": "unreleased",
+      "stability": "trial",
+      "grant": "firstUse",
+      "scope": "script"
+    },
+    "yuyu.settings": {
+      "since": "unreleased",
+      "stability": "trial",
+      "when": {
+        "inject": {
+          "sync": false
+        }
+      }
+    },
+    "yuyu.profiles.secret": {
+      "since": "unreleased",
+      "stability": "trial",
+      "require": {
+        "access": "inject",
+        "sync": false
+      }
+    }
+  },
   "permissions": {
+    "yuyu.pages": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "normal",
+      "platform": 2,
+      "capability": "yuyu.pages@1"
+    },
+    "yuyu.files.pick": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "caution",
+      "platform": 2,
+      "capability": "yuyu.files@1"
+    },
+    "yuyu.library": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "caution",
+      "platform": 2,
+      "capability": "yuyu.media@1"
+    },
+    "yuyu.profiles.use": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high",
+      "platform": 2,
+      "capability": "yuyu.profiles@1"
+    },
+    "yuyu.jobs.submit": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high",
+      "platform": 2,
+      "capability": "yuyu.jobs@1"
+    },
+    "yuyu.media.export": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "caution",
+      "platform": 2,
+      "capability": "yuyu.media@1"
+    },
+    "yuyu.sessions.attach": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "high",
+      "platform": 2,
+      "capability": "yuyu.attachments@1"
+    },
     "network:<domain>": {
       "since": "0.1.0",
       "stability": "stable",
@@ -657,8 +753,214 @@
       }
     },
     "com.anzhiyu.yuyucode": {
+      "platform": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "requires": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "optional": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "permissions": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "optionalPermissions": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "pages": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "sidebar": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "settings": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "profiles": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "tools": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
       "app": {
         "since": "0.2.2",
+        "stability": "trial"
+      }
+    },
+    "yuyu.pages": {
+      "id": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "title": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "icon": {
+        "since": "unreleased",
+        "stability": "trial"
+      }
+    },
+    "yuyu.sidebar": {
+      "id": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "page": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "title": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "icon": {
+        "since": "unreleased",
+        "stability": "trial"
+      }
+    },
+    "yuyu.profiles": {
+      "id": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "kind": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "auth": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "secret": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "secretKey": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "downloadDomains": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "operations": {
+        "since": "unreleased",
+        "stability": "trial"
+      }
+    },
+    "yuyu.profiles.secret": {
+      "key": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "type": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "title": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "required": {
+        "since": "unreleased",
+        "stability": "trial",
+        "default": false
+      },
+      "sync": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "access": {
+        "since": "unreleased",
+        "stability": "trial"
+      }
+    },
+    "yuyu.settings": {
+      "key": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "type": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "title": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "required": {
+        "since": "unreleased",
+        "stability": "trial",
+        "default": false
+      },
+      "sync": {
+        "since": "unreleased",
+        "stability": "trial",
+        "default": true
+      },
+      "access": {
+        "since": "unreleased",
+        "stability": "trial",
+        "default": "read"
+      }
+    },
+    "yuyu.profiles.operations": {
+      "id": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "method": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "path": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "body": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "parameters": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "result": {
+        "since": "unreleased",
+        "stability": "trial"
+      }
+    },
+    "yuyu.tools": {
+      "name": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "description": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "intent": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "page": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "input": {
+        "since": "unreleased",
         "stability": "trial"
       }
     },
@@ -890,6 +1192,42 @@
     }
   },
   "values": {
+    "yuyu.settings.access": {
+      "read": "unreleased",
+      "inject": "unreleased"
+    },
+    "yuyu.profiles.kind": {
+      "endpoint": "unreleased"
+    },
+    "yuyu.profiles.auth": {
+      "bearer": "unreleased",
+      "x-goog-api-key": "unreleased"
+    },
+    "yuyu.profiles.operations.method": {
+      "POST": "unreleased"
+    },
+    "yuyu.profiles.operations.body": {
+      "json": "unreleased",
+      "multipart": "unreleased"
+    },
+    "yuyu.profiles.result.kind": {
+      "binary": "unreleased",
+      "json": "unreleased"
+    },
+    "yuyu.profiles.result.as": {
+      "base64": "unreleased",
+      "dataUrl": "unreleased",
+      "url": "unreleased",
+      "auto": "unreleased"
+    },
+    "yuyu.tools.input.type": {
+      "string": "unreleased",
+      "number": "unreleased",
+      "integer": "unreleased",
+      "boolean": "unreleased",
+      "media[]": "unreleased",
+      "jobRef": "unreleased"
+    },
     "schema": {
       "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json": "0.1.0",
       "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json": "0.1.0"
@@ -995,6 +1333,22 @@
     }
   },
   "limits": {
+    "platform": {
+      "since": "unreleased",
+      "stability": "trial",
+      "direction": "maximum",
+      "values": {
+        "pages": 8,
+        "sidebar": 1,
+        "profiles": 8,
+        "operations": 8,
+        "idChars": 32,
+        "mediaItems": 14,
+        "resultRules": 8,
+        "parameterDepth": 12,
+        "descriptorBytes": 65536
+      }
+    },
     "runtime": {
       "stability": "stable",
       "values": {

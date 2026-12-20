@@ -1,6 +1,6 @@
 // What a plugin's script may call on the agent host, and the one check every call goes through.
 
-import { hasPermission, networkDomain } from '@shared/plugins'
+import { domainCovers, hasPermission, networkDomain } from '@shared/plugins'
 
 /**
  * The permission a call needs: null for none, `network` for any `network:<domain>` permission
@@ -33,6 +33,44 @@ export function missingPermission(
       : 'network:<domain>'
   }
   return hasPermission(granted, permission) ? null : permission
+}
+
+/** Select only the declared permission that this particular call would exercise. */
+export function optionalPermission(
+  permission: CallPermission,
+  granted: readonly string[],
+  optional: readonly string[],
+  name: string,
+  args: unknown[],
+): string | undefined {
+  if (!permission || !optional.length) return
+  if (permission !== 'network') {
+    return !hasPermission(granted, permission) && optional.includes(permission)
+      ? permission
+      : undefined
+  }
+  // A grant for one domain must not suppress the prompt for a different domain.
+  const input = args[0]
+  const address =
+    name === 'network.ws.open' && input && typeof input === 'object' && 'url' in input
+      ? input.url
+      : input
+  if (typeof address !== 'string' || name === 'network.ws.send' || name === 'network.ws.close')
+    return
+  const url = URL.parse(address)
+  if (!url || url.username || url.password) return
+  if (grantedDomains(granted).some((domain) => domainCovers(domain, url.hostname))) return
+  const exact = `network:${url.hostname}`
+  if (optional.includes(exact)) return exact
+  return (
+    optional.find((item) => {
+      const domain = networkDomain(item)
+      return domain !== null && domainCovers(domain, url.hostname)
+    }) ??
+    (optional.includes('network.custom') && !granted.includes('network.custom')
+      ? 'network.custom'
+      : undefined)
+  )
 }
 
 /** The domains the plugin's network permissions name, as written. */

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "feature-check",
+  "version": "1.0.0",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "actions": [{ "id": "check", "title": "Check supported features" }]
+    },
+    "com.anzhiyu.yuyucode": {
+      "app": ">=999.0.0",
+      "platform": 2,
+      "requires": ["yuyu.manifest@1"],
+      "optional": ["yuyu.media@1"],
+      "optionalPermissions": ["usage.read"]
+    }
+  }
+}

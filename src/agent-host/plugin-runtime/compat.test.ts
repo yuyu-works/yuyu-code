@@ -90,7 +90,7 @@ function recorded(api: Readonly<Record<string, PluginApiCall>>, called: Set<stri
 }
 
 /** An app with one plugin installed from `folder`, as a user installs it from disk. */
-async function install(folder: string) {
+async function install(folder: string, info: 'current' | 'legacy' | 'missing' = 'current') {
   const home = await mkdtemp(path.join(root, 'home-'))
   let saved = emptyPluginsFile()
   const plugins = new PluginsService({
@@ -111,7 +111,7 @@ async function install(folder: string) {
     changed: () => {},
   })
   await plugins.load()
-  const plan = await plugins.inspect({ kind: 'local', path: folder })
+  const plan = await plugins.inspect({ kind: 'local', path: folder }, true)
   expect(plan.blocked).toBeNull()
   const { id } = await plugins.install(plan.token)
 
@@ -162,12 +162,21 @@ async function install(folder: string) {
     },
   } as unknown as PluginApiDeps
   // Downloads go through a transport of their own; the sample only needs a handle back.
-  const api = {
+  const api: Record<string, PluginApiCall> = {
     ...createPluginApi(deps),
     'network.download': {
       permission: 'network',
       run: () => ({ status: 200, headers: {}, file: { handle: 'pf_1', size: 1 }, body: '' }),
     },
+  }
+
+  // Simulate hosts which ignored the extension when sideloading the same package.
+  if (info === 'missing') delete api['yuyu.api.info']
+  if (info === 'legacy') {
+    api['yuyu.api.info'] = {
+      permission: null,
+      run: () => ({ api: 1, apiVersions: [1], calls: Object.keys(api), granted: [] }),
+    }
   }
 
   const host = createPluginService({
@@ -188,7 +197,9 @@ async function install(folder: string) {
     log: () => {},
   })
   const scripts = plugins.scripts()
-  for (const { permissions, ...script } of scripts) client.register(script, permissions)
+  for (const { permissions, optionalPermissions, ...script } of scripts) {
+    client.register(script, permissions, optionalPermissions)
+  }
   const asks = { client, locale: () => 'en', log: () => {} }
   return {
     plugins,
@@ -313,6 +324,32 @@ describe('plugins written for past versions', () => {
     expect(stable('calls').filter((key) => !called.has(key))).toEqual([])
     expect(stable('events').filter((key) => !heard.has(key))).toEqual([])
   })
+})
+
+describe('a trial platform 2 package with an API 1 script', () => {
+  it.each(['missing', 'legacy', 'current'] as const)(
+    'checks %s host information before using any optional permission',
+    async (info) => {
+      const app = await install(path.join(COMPAT, 'trial', 'feature-check'), info)
+      try {
+        expect(app.plan.contents).toMatchObject({
+          permissions: [],
+          platform: {
+            platform: 2,
+            requires: ['yuyu.manifest@1'],
+            optional: ['yuyu.media@1'],
+            optionalPermissions: ['usage.read'],
+          },
+        })
+        expect(await app.views.run(app.id, 'check')).toMatchObject({
+          notice: info === 'current' ? 'No usage access' : 'Upgrade Yuyu Code',
+        })
+        expect(app.called.has('usage.limits.list')).toBe(false)
+      } finally {
+        app.stop()
+      }
+    },
+  )
 })
 
 describe('plugins of the Marketplace', () => {

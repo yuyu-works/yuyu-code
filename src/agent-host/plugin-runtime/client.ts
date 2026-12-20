@@ -28,7 +28,7 @@ import {
 import { hasPermission } from '@shared/plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { isHostError } from '../errors'
-import { missingPermission, type PluginApiCall } from './call'
+import { missingPermission, optionalPermission, type PluginApiCall } from './call'
 
 export interface PluginHostClientTimings {
   startMs: number
@@ -44,6 +44,7 @@ export interface PluginHostClientOptions {
    * answered only to a plugin that has the permission the entry names.
    */
   functions: Readonly<Record<string, PluginApiCall>>
+  askPermission?(pluginId: string, permission: string): Promise<boolean>
   log(level: 'info' | 'warn', message: string): void
   /**
    * Called with every plugin's status whenever one changes, plus plugin ids that just dropped out
@@ -99,6 +100,7 @@ export class PluginHostClient {
   private readonly pending = new Map<number, Pending>()
   private readonly waiters = new Set<Waiter>()
   private readonly plugins = new Map<string, PluginScript>()
+  private readonly optional = new Map<string, readonly string[]>()
   private readonly grants = new Map<string, readonly string[]>()
   private readonly generations = new Map<string, number>()
   private readonly activeGeneration = new Map<string, number>()
@@ -122,7 +124,12 @@ export class PluginHostClient {
    * loaded until something it declares wakes it. `permissions` are the ones the user agreed to
    * for this version, which its calls are checked against.
    */
-  register(plugin: PluginScript, permissions: readonly string[] = []): void {
+  register(
+    plugin: PluginScript,
+    permissions: readonly string[] = [],
+    optional: readonly string[] = [],
+  ): void {
+    this.optional.set(plugin.id, [...optional])
     this.bumpGeneration(plugin.id)
     this.plugins.set(plugin.id, { ...plugin, activation: [...plugin.activation] })
     this.grants.set(plugin.id, [...permissions])
@@ -133,6 +140,7 @@ export class PluginHostClient {
     const generation = this.bumpGeneration(pluginId)
     const hadPlugin = this.plugins.delete(pluginId)
     this.grants.delete(pluginId)
+    this.optional.delete(pluginId)
     const needsDeactivate =
       this.statuses.get(pluginId)?.state === 'active' ||
       (this.inFlightActivations.get(pluginId) ?? 0) > 0
@@ -575,6 +583,33 @@ export class PluginHostClient {
     }
     const call = functions[name]!
     const permissions = this.grants.get(pluginId) ?? []
+    const requested = optionalPermission(
+      call.permission,
+      permissions,
+      this.optional.get(pluginId) ?? [],
+      name,
+      args,
+    )
+    if (requested && this.options.askPermission) {
+      const generation = this.generationOf(pluginId)
+      void this.options
+        .askPermission(pluginId, requested)
+        .catch(() => false)
+        .then((allow) => {
+          if (this.port !== port) return
+          if (!allow || generation !== this.generationOf(pluginId)) {
+            fail({
+              code: 'permission_denied',
+              message: `Permission "${requested}" was not granted`,
+            })
+            return
+          }
+          const current = this.grants.get(pluginId) ?? []
+          if (!current.includes(requested)) this.grants.set(pluginId, [...current, requested])
+          this.answerFunction(port, message)
+        })
+      return
+    }
     const missing = missingPermission(call.permission, permissions)
     if (missing !== null) {
       const denied = `"${name}" needs the permission "${missing}", which this plugin does not have`

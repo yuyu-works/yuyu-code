@@ -1,5 +1,5 @@
 // Installing a Kettu plugin: the one consent card that lists what the package adds, where it
-// connects and what its script may do; the card of an update that asks for more; and the dialog
+// connects and what its script may do; updates that need review; and the dialog
 // that adds a plugin from a GitHub address. Nothing is installed or run before the user agrees.
 
 import { CLOUD_SYNC } from '@shared/yuyu/features'
@@ -10,7 +10,6 @@ import {
   AtIcon,
   Cancel01Icon,
   CloudUploadIcon,
-  GlobeIcon,
   InformationCircleIcon,
   LayoutLeftIcon,
   Link01Icon,
@@ -20,10 +19,7 @@ import {
   Search01Icon,
   Settings01Icon,
   Shield01Icon,
-  ViewIcon,
-  Wrench01Icon,
 } from '@hugeicons/core-free-icons'
-import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
@@ -34,9 +30,10 @@ import {
   type PluginSource,
 } from '@shared/plugins'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
+import { Dialog, DialogClose, DialogTitle } from '@renderer/components/ui/dialog'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
+import { openFleetUpdatesSettings } from '@renderer/features/settings/host-sections'
 import { SetButton } from '@renderer/features/settings/controls'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import {
@@ -54,19 +51,21 @@ import { resolveHostLabel } from '@renderer/stores/hosts'
 import { toast } from '@renderer/components/ui/toast'
 import { setMarketplaceTab } from '@renderer/stores/view'
 import { applyHeldUpdate, declineHeldUpdate, discardPlan, installPlan } from './plugin-actions'
+import { DeclarationChanges, Group, Line, PermissionLine, PluginAccess } from './plugin-consent'
+import { pluginSourceLabel } from './plugin-consent-model'
 import { landOnPlugin } from './plugin-landing'
 import {
   ITEM_ICON,
   SCRIPT_ICON,
-  githubShort,
   isGithubAddress,
   permissionRows,
   pluginTitle,
-  type PermissionRow,
   type PluginItemKind,
 } from './plugin-model'
 import { kettuPluginSubject } from './tile-art'
 import { ItemTile } from './tiles'
+
+export { Group, Line, PermissionLine } from './plugin-consent'
 
 /** What a caller knows of a plugin that its package does not say. */
 export interface PluginMeta {
@@ -86,107 +85,6 @@ export interface PluginInstall {
     },
   ) => Promise<boolean>
   dialogs: ReactNode
-}
-
-/** One line of a card or page: its glyph, what it is and a sentence under it. */
-export function Line({
-  icon,
-  title,
-  note,
-  risk,
-  tag,
-  end,
-}: {
-  icon: IconSvgElement
-  title: ReactNode
-  note?: ReactNode
-  risk?: 'high' | 'caution'
-  tag?: ReactNode
-  end?: ReactNode
-}) {
-  return (
-    <div className="mx-sheet-li" data-risk={risk}>
-      <span className="mx-sheet-li__ic" aria-hidden="true">
-        <Icon icon={icon} size={15} />
-      </span>
-      <div>
-        <div className="mx-sheet-li__t">
-          <span>{title}</span>
-          {tag}
-        </div>
-        {note && <div className="mx-sheet-li__s">{note}</div>}
-      </div>
-      {end && <span className="k-plug-line__end">{end}</span>}
-    </div>
-  )
-}
-
-/** A titled list of lines on the sheet's soft panel. */
-export function Group({
-  heading,
-  icon,
-  children,
-}: {
-  heading: ReactNode
-  icon?: IconSvgElement
-  children: ReactNode
-}) {
-  return (
-    <section className="mx-sheet-sec">
-      <div className="mx-sheet-lbl">
-        <span>
-          {icon && <Icon icon={icon} size={13} />}
-          {heading}
-        </span>
-      </div>
-      <div className="mx-sheet-list">{children}</div>
-    </section>
-  )
-}
-
-/** A permission as the consent sheet lists it; caution and high risk carry inline risk labels. */
-export function PermissionLine({ row }: { row: PermissionRow }) {
-  const { t } = useTranslation('marketplace')
-  const high = row.risk === 'high'
-  const caution = row.risk === 'caution'
-  const icon = row.domain
-    ? GlobeIcon
-    : row.permission.includes('session') || row.permission.includes('read')
-      ? ViewIcon
-      : high
-        ? Shield01Icon
-        : InformationCircleIcon
-  return (
-    <Line
-      icon={icon}
-      risk={high ? 'high' : caution ? 'caution' : undefined}
-      title={
-        row.domain
-          ? t('installSheet.plugin.connectDomainTitle', { domain: row.domain })
-          : t(row.nameKey as 'plugin.permission.tools.name')
-      }
-      tag={
-        high ? (
-          <span className="mx-risk">
-            <Icon icon={Alert02Icon} size={12} />
-            <span>{t('plugin.risk.high')}</span>
-          </span>
-        ) : caution ? (
-          <span className="mx-risk" data-tone="warn">
-            <Icon icon={Alert02Icon} size={12} />
-            <span>{t('plugin.risk.caution')}</span>
-          </span>
-        ) : undefined
-      }
-      note={
-        row.domain
-          ? t('installSheet.plugin.connectDomainDetail')
-          : t(row.descriptionKey as 'plugin.permission.tools.description', {
-              domain: row.domain ?? undefined,
-            })
-      }
-    />
-  )
 }
 
 /** The names of a few items, then how many more. */
@@ -271,16 +169,6 @@ function AddsLines({ contents }: { contents: PluginContents }) {
         icon={LayoutLeftIcon}
         title={t('plugin.holds.views', { count: contents.views.length })}
         note={`${names(contents.views.map((view) => ({ name: languageText(view.title, locale) })))} · ${t('plugin.holds.viewsNote')}`}
-      />,
-    )
-  }
-  if (contents.tools.length > 0) {
-    lines.push(
-      <Line
-        key="tools"
-        icon={Wrench01Icon}
-        title={t('plugin.holds.tools', { count: contents.tools.length })}
-        note={`${names(contents.tools)} · ${t('plugin.holds.toolsNote')}`}
       />,
     )
   }
@@ -387,16 +275,10 @@ function ConnectsLines({ contents }: { contents: PluginContents }) {
 function useByline(plan: PluginPlan, meta: PluginMeta, remoteHost: string | null): string {
   const { t } = useTranslation('marketplace')
   const { source, contents } = plan
-  const from =
-    source.kind === 'kettu'
-      ? (meta.publisher ?? t('community.source'))
-      : source.kind === 'github'
-        ? githubShort(source.url)
-        : t('plugin.install.fromFolder')
   return [
-    from,
-    t('kind.plugin'),
-    contents.version,
+    source.kind === 'kettu' ? (meta.publisher ?? t('community.source')) : null,
+    pluginSourceLabel(source),
+    contents.version ?? t('pluginConsent.unknownVersion'),
     source.kind === 'local' ? t('plugin.install.dev') : null,
     remoteHost,
   ]
@@ -415,52 +297,35 @@ function ConsentHeader({
   meta: PluginMeta
   title: string
   line: string
-  onClose?: () => void
+  onClose: () => void
 }) {
   const { t } = useTranslation('common')
-  if (onClose) {
-    return (
-      <header className="mx-sheet-head">
-        <ItemTile
-          subject={kettuPluginSubject({
-            name: contents.name,
-            official: meta.official,
-            icon: contents.icon,
-          })}
-        />
-        <div className="mx-sheet-head__text">
-          <h2 className="mx-sheet-head__title">{title}</h2>
-          {line && <p className="mx-sheet-head__sub">{line}</p>}
-        </div>
-        <button
-          type="button"
-          className="mx-sheet-head__close"
-          aria-label={t('actions.close')}
-          onClick={onClose}
-        >
-          <Icon icon={Cancel01Icon} size={16} />
-        </button>
-      </header>
-    )
-  }
   return (
-    <SettingsDialogHeader
-      title={
-        <span className="k-plug-dtitle">
-          <ItemTile
-            subject={kettuPluginSubject({
-              name: contents.name,
-              official: meta.official,
-              icon: contents.icon,
-            })}
-          />
-          <span>
-            {title}
-            <small>{line}</small>
-          </span>
-        </span>
-      }
-    />
+    <header className="mx-sheet-head">
+      <ItemTile
+        subject={kettuPluginSubject({
+          name: contents.name,
+          official: meta.official,
+          icon: contents.icon,
+        })}
+      />
+      <div className="mx-sheet-head__text">
+        <DialogTitle className="mx-sheet-head__title">{title}</DialogTitle>
+        {line && (
+          <p className="mx-sheet-head__sub" data-selectable="">
+            {line}
+          </p>
+        )}
+      </div>
+      <button
+        type="button"
+        className="mx-sheet-head__close"
+        aria-label={t('actions.close')}
+        onClick={onClose}
+      >
+        <Icon icon={Cancel01Icon} size={16} />
+      </button>
+    </header>
   )
 }
 
@@ -483,7 +348,7 @@ export function PluginConsent({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const done = useRef(false)
-  const rows = permissionRows(contents.permissions)
+  const needsUpgrade = !!plan.platformIssues?.length
   const remoteHost = scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
   const byline = useByline(plan, meta, remoteHost)
 
@@ -493,6 +358,7 @@ export function PluginConsent({
     onClose()
   }
   const install = async () => {
+    if (busy || needsUpgrade || plan.blocked !== null) return
     setBusy(true)
     setError(null)
     try {
@@ -521,7 +387,7 @@ export function PluginConsent({
         if (!open && !busy) close()
       }}
     >
-      <SettingsDialogContent className="mx-sheet-dialog">
+      <SettingsDialogContent className="mx-sheet-dialog mx-plugin-consent">
         <ConsentHeader
           contents={contents}
           meta={meta}
@@ -532,7 +398,22 @@ export function PluginConsent({
           onClose={() => !busy && close()}
         />
         <div className="mx-sheet-body">
-          {plan.blocked && (
+          {needsUpgrade && (
+            <div className="mx-errbox" role="alert">
+              <span className="mx-errbox__ic" aria-hidden="true">
+                <Icon icon={Alert02Icon} size={16} />
+              </span>
+              <div className="mx-errbox__body">
+                <b>{t('pluginConsent.needsUpgrade')}</b>
+                {plan.platformIssues?.map((issue) => (
+                  <p key={issue} data-selectable="">
+                    {issue}
+                  </p>
+                ))}
+              </div>
+            </div>
+          )}
+          {plan.blocked && !needsUpgrade && (
             <div className="mx-errbox" role="alert">
               <span className="mx-errbox__ic" aria-hidden="true">
                 <Icon icon={Alert02Icon} size={16} />
@@ -543,6 +424,7 @@ export function PluginConsent({
               </div>
             </div>
           )}
+          <PluginAccess contents={contents} />
           <AddsLines contents={contents} />
           {plan.skipped?.map((skill) => (
             <p key={skill.name} className="k-plug-quiet" data-selectable="">
@@ -551,15 +433,6 @@ export function PluginConsent({
             </p>
           ))}
           <ConnectsLines contents={contents} />
-          {contents.script && (
-            <Group heading={t('installSheet.plugin.itsScriptCan')}>
-              {rows.length > 0 ? (
-                rows.map((row) => <PermissionLine key={row.permission} row={row} />)
-              ) : (
-                <Line icon={InformationCircleIcon} title={t('plugin.script.noPermissions')} />
-              )}
-            </Group>
-          )}
           {contents.hooks && (
             <p className="k-plug-quiet">
               <Icon icon={InformationCircleIcon} size={13} />
@@ -599,15 +472,28 @@ export function PluginConsent({
             <SetButton size="md" variant="ghost" disabled={busy} onClick={close}>
               {t('common:actions.cancel')}
             </SetButton>
-            <SetButton
-              size="md"
-              variant="primary"
-              loading={busy}
-              disabled={plan.blocked !== null}
-              onClick={() => void install()}
-            >
-              {t('install.submit')}
-            </SetButton>
+            {needsUpgrade ? (
+              <SetButton
+                size="md"
+                variant="primary"
+                onClick={() => {
+                  close()
+                  openFleetUpdatesSettings({ hostId: scope.hostId })
+                }}
+              >
+                {t('pluginConsent.upgrade')}
+              </SetButton>
+            ) : (
+              <SetButton
+                size="md"
+                variant="primary"
+                loading={busy}
+                disabled={plan.blocked !== null}
+                onClick={() => void install()}
+              >
+                {t('install.submit')}
+              </SetButton>
+            )}
           </div>
         </div>
       </SettingsDialogContent>
@@ -623,27 +509,41 @@ function updateSplit(plugin: InstalledYuyuPlugin): { added: string[]; unchanged:
   return { added, unchanged: declared.filter((permission) => !added.includes(permission)) }
 }
 
-/** The card of an update that asks for more: only what is new, with the rest folded away. */
-export function PluginUpdateDialog({
-  plugin,
-  open,
-  onOpenChange,
-}: {
+interface UpdateReviewProps {
   plugin: InstalledYuyuPlugin
-  open: boolean
   onOpenChange: (open: boolean) => void
-}) {
+}
+
+/** Mount once per review so a background refresh cannot replace the user's choice. */
+export function PluginUpdateDialog({ open, ...props }: UpdateReviewProps & { open: boolean }) {
+  return open ? <UpdateReview {...props} /> : null
+}
+
+function UpdateReview({ plugin, onOpenChange }: UpdateReviewProps) {
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
   const held = plugin.held
+  const [shown] = useState(() => ({
+    hostId: scope.hostId,
+    pluginId: plugin.id,
+    revision: held?.revision,
+    token: held?.updateToken,
+  }))
   const [busy, setBusy] = useState<'apply' | 'stay' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [showUnchanged, setShowUnchanged] = useState(false)
   const id = useId()
   if (!held) return null
+  const stale =
+    shown.hostId !== scope.hostId ||
+    shown.pluginId !== plugin.id ||
+    shown.revision !== held.revision ||
+    shown.token !== held.updateToken
   const name = pluginTitle(plugin.contents, currentLocale())
   const current = plugin.contents.version
   const next = held.version
+  const preview = held.contents
+  const host = scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
   const { added, unchanged } = updateSplit(plugin)
   const addedRows = permissionRows(added)
   const unchangedRows = permissionRows(unchanged)
@@ -653,6 +553,7 @@ export function PluginUpdateDialog({
   const hasAddedDetails =
     addedRows.length > 0 || nowScript || addedServers.length > 0 || addedNative
   const run = async (which: 'apply' | 'stay') => {
+    if (stale || busy) return
     setBusy(which)
     setError(null)
     try {
@@ -669,12 +570,12 @@ export function PluginUpdateDialog({
     <Dialog
       protected
       surface="plugin-consent"
-      open={open}
+      open
       onOpenChange={(value) => {
         if (!busy) onOpenChange(value)
       }}
     >
-      <SettingsDialogContent>
+      <SettingsDialogContent className="mx-sheet-dialog mx-plugin-consent">
         <ConsentHeader
           contents={plugin.contents}
           meta={{}}
@@ -683,68 +584,76 @@ export function PluginUpdateDialog({
               ? t('plugin.update.title', { name, version: next })
               : t('plugin.update.titleNoVersion', { name })
           }
-          line={
-            current
-              ? t('plugin.update.line', { version: current })
-              : t('plugin.update.lineNoVersion')
-          }
+          line={[pluginSourceLabel(plugin.source), current, host].filter(Boolean).join(' · ')}
+          onClose={() => !busy && onOpenChange(false)}
         />
-        <SettingsDialogBody className="k-plug-body">
-          <Group
-            heading={
-              next ? t('plugin.update.newIn', { version: next }) : t('plugin.update.newInNoVersion')
-            }
-          >
-            {nowScript && (
-              <Line
-                icon={SCRIPT_ICON}
-                title={t('plugin.update.nowScript')}
-                note={t('plugin.script.heading')}
-              />
-            )}
-            {addedServers.map((server) => {
-              const url = server.type === 'stdio' ? null : URL.parse(server.runs)
-              return (
+        <div className="mx-sheet-body">
+          {stale && (
+            <div className="mx-errbox" role="alert">
+              {t('pluginConsent.stale')}
+            </div>
+          )}
+          {preview && <DeclarationChanges current={plugin.contents} next={preview} />}
+          {(!preview || hasAddedDetails) && (
+            <Group
+              heading={
+                next
+                  ? t('plugin.update.newIn', { version: next })
+                  : t('plugin.update.newInNoVersion')
+              }
+            >
+              {nowScript && (
                 <Line
-                  key={`server:${server.name}`}
-                  icon={PlugSocketIcon}
-                  risk={server.type === 'stdio' ? 'high' : undefined}
-                  tag={
-                    server.type === 'stdio' ? (
-                      <span className="k-plug-high">{t('plugin.risk.high')}</span>
-                    ) : undefined
-                  }
-                  title={t(
-                    server.change === 'changed'
-                      ? 'plugin.update.changedServer'
-                      : 'plugin.update.addedServer',
-                    { name: server.name },
-                  )}
-                  note={
-                    url
-                      ? t('plugin.holds.connectsTo', { host: url.host })
-                      : t('plugin.holds.runs', { command: server.runs })
-                  }
+                  icon={SCRIPT_ICON}
+                  title={t('plugin.update.nowScript')}
+                  note={t('plugin.script.heading')}
                 />
-              )
-            })}
-            {addedNative && (
-              <Line
-                icon={Shield01Icon}
-                risk="high"
-                tag={<span className="k-plug-high">{t('plugin.risk.high')}</span>}
-                title={t('plugin.update.native')}
-                note={t('plugin.update.nativeNote')}
-              />
-            )}
-            {addedRows.map((row) => (
-              <PermissionLine key={row.permission} row={row} />
-            ))}
-            {!hasAddedDetails && (
-              <Line icon={InformationCircleIcon} title={t('plugin.script.noPermissions')} />
-            )}
-          </Group>
-          {unchangedRows.length > 0 && (
+              )}
+              {addedServers.map((server) => {
+                const url = server.type === 'stdio' ? null : URL.parse(server.runs)
+                return (
+                  <Line
+                    key={`server:${server.name}`}
+                    icon={PlugSocketIcon}
+                    risk={server.type === 'stdio' ? 'high' : undefined}
+                    tag={
+                      server.type === 'stdio' ? (
+                        <span className="k-plug-high">{t('plugin.risk.high')}</span>
+                      ) : undefined
+                    }
+                    title={t(
+                      server.change === 'changed'
+                        ? 'plugin.update.changedServer'
+                        : 'plugin.update.addedServer',
+                      { name: server.name },
+                    )}
+                    note={
+                      url
+                        ? t('plugin.holds.connectsTo', { host: url.host })
+                        : t('plugin.holds.runs', { command: server.runs })
+                    }
+                  />
+                )
+              })}
+              {addedNative && (
+                <Line
+                  icon={Shield01Icon}
+                  risk="high"
+                  tag={<span className="k-plug-high">{t('plugin.risk.high')}</span>}
+                  title={t('plugin.update.native')}
+                  note={t('plugin.update.nativeNote')}
+                />
+              )}
+              {addedRows.map((row) => (
+                <PermissionLine key={row.permission} row={row} />
+              ))}
+              {!hasAddedDetails && (
+                <Line icon={InformationCircleIcon} title={t('plugin.script.noPermissions')} />
+              )}
+            </Group>
+          )}
+          {preview && <PluginAccess contents={preview} />}
+          {!preview && unchangedRows.length > 0 && (
             <section className="k-plug-group">
               <button
                 type="button"
@@ -774,13 +683,13 @@ export function PluginUpdateDialog({
               {error}
             </p>
           )}
-        </SettingsDialogBody>
-        <SettingsDialogFooter>
+        </div>
+        <div className="mx-sheet-foot justify-end">
           <SetButton
             size="md"
             variant="ghost"
             loading={busy === 'stay'}
-            disabled={busy !== null}
+            disabled={stale || busy !== null}
             onClick={() => void run('stay')}
           >
             {t('plugin.update.stay')}
@@ -789,12 +698,12 @@ export function PluginUpdateDialog({
             size="md"
             variant="primary"
             loading={busy === 'apply'}
-            disabled={busy !== null}
+            disabled={stale || busy !== null}
             onClick={() => void run('apply')}
           >
             {t('plugin.update.apply')}
           </SetButton>
-        </SettingsDialogFooter>
+        </div>
       </SettingsDialogContent>
     </Dialog>
   )

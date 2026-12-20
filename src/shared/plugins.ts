@@ -2,6 +2,7 @@
 // items every agent can use. Kettu's own content sits under the format's client namespace
 // `sh.kettu`: that entry of the manifest's `extensions`, and the top-level `sh.kettu/` folder.
 
+import type { PluginPlatform } from './plugin-platform'
 import type { AgentId } from './agents'
 import type { ArtifactTypeName } from './artifact-types'
 import type { McpSpec } from './marketplace'
@@ -536,8 +537,20 @@ export function settingDescription(
   return setting.descriptions ? pluginText(setting.descriptions, own, locale) : own
 }
 
+/** First use of an optional permission by one installed script version. */
+export interface PluginPermissionAsk {
+  requestId: string
+  pluginId: string
+  title: string
+  source: PluginSource
+  permission: string
+  expiresAt: number
+}
+
 /** What a package holds and would run, read without installing or running any of it. */
 export interface PluginContents {
+  /** The normalized Yuyu extension, absent on classic packages. */
+  platform?: PluginPlatform
   name: string
   /** The manifest's `displayName`, or its name. */
   title: string
@@ -616,6 +629,7 @@ export type PluginRefusalCode =
 
 /** An inspected package waiting for the user's answer; nothing of it is installed or has run. */
 export interface PluginPlan {
+  platformIssues?: string[]
   /** Names the held package for plugins.install or plugins.discard. */
   token: string
   source: PluginSource
@@ -645,6 +659,9 @@ export interface PluginHeldServer extends PluginServer {
 
 /** A newer version that waits for the user, since it adds a script, permissions, MCP servers, or native access. */
 export interface PluginHeldUpdate {
+  /** Bind explicit approval to the exact package behind this preview. */
+  updateToken?: string
+  contents?: PluginContents
   version: string | null
   /** The commit or listing version that names it. */
   revision: string
