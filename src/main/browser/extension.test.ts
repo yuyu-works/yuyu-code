@@ -619,7 +619,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
   it('routes browser calls to the computer that shared a tab from the popup (#353)', async () => {
     const routes = new SessionBrowserRoutes()
     const sessionId = 's-chat'
-    const device = { id: 'laptop', name: 'MacBook', browser: true }
+    const device = { id: 'laptop', name: 'MacBook', browser: true } as const
     const portId = 'remote'
     const ports = { deviceOf: () => device, browserPort: () => portId }
     const main = await setup({
