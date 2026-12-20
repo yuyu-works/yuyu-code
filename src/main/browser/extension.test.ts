@@ -997,6 +997,50 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     return { external, ext, onTabShared, onExternalNotice }
   }
 
+  it.each(['session archive', 'session removal', 'tab removal', 'revocation'])(
+    'discards a late panel import after %s',
+    async (action) => {
+      const { external, ext, onTabShared } = await setupPendingShare()
+      const delayed = Promise.withResolvers<() => void>()
+      ext.delayNextList = delayed.resolve
+      const target = 'ext:prof-main:91'
+      const imported = external.shareTab('chat', target, { makeActive: true })
+      const reply = await delayed.promise
+      if (action === 'session archive') external.endSessions(['chat'])
+      if (action === 'session removal') external.setSessions(['background'])
+      if (action === 'tab removal') {
+        ext.tabs.delete(91)
+        ext.send({ type: 'tabRemoved', tabId: 91 })
+      }
+      if (action === 'revocation') await external.revokeTab('chat', target)
+      reply()
+      const state = await imported
+      expect.soft(state.tabs).toEqual([])
+      if (action === 'tab removal') expect(state.privateTabCount).toBe(0)
+      expect.soft(external.boundSessionIds()).not.toContain('chat')
+      expect.soft(ext.attached.has(91)).toBe(false)
+      expect(onTabShared).not.toHaveBeenCalled()
+      expect(external.hasPendingSharedTabs()).toBe(false)
+    },
+  )
+
+  it('keeps panel imports of the same tab independent across chats', async () => {
+    const { external, ext, onTabShared, onExternalNotice } = await setupPendingShare()
+    const delayed = Promise.withResolvers<() => void>()
+    ext.delayNextList = delayed.resolve
+    const first = external.shareTab('first', 'ext:prof-main:91', { makeActive: true })
+    const reply = await delayed.promise
+    await external.shareTab('second', 'ext:prof-main:91', { makeActive: true })
+    reply()
+    await first
+    for (const id of ['first', 'second']) {
+      expect(external.sessionState(id).tabs).toMatchObject([{ shared: true }])
+      expect(onTabShared).toHaveBeenCalledWith(id)
+    }
+    expect(onExternalNotice).not.toHaveBeenCalled()
+    expect(external.hasPendingSharedTabs()).toBe(false)
+  })
+
   it('keeps the first focused chat when focus changes during the popup tab lookup', async () => {
     const { external, ext, onTabShared } = await setupPendingShare()
     const delayed = Promise.withResolvers<() => void>()
