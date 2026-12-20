@@ -33,13 +33,21 @@ interface Props {
   onChoose: (target: RetrySwitchAgentParams) => void
   /** Startup and sign-in failures have no retryable turn notice. */
   tray?: boolean
+  /** Notice id marked by the host as an account or model failure. */
+  noticeId?: string
 }
 
 /** The work thread has no composer to consume a pending switch. Choose and retry in one request. */
 export function BotWorkRetryActions(props: Props) {
   const available = useSessionsStore((s) => {
     const summary = s.byId[props.sessionId]
-    return summary?.origin === 'bot_work' && summary.canRetryBotWorkWithAgent === true
+    return (
+      (summary?.origin === 'bot_work' && summary.canRetryBotWorkWithAgent === true) ||
+      (summary?.origin === 'user' &&
+        props.noticeId !== undefined &&
+        summary.lastTurn?.reason === 'failed' &&
+        summary.lastTurn.switchAgentNoticeId === props.noticeId)
+    )
   })
   return available ? <WorkAgentMenu {...props} /> : null
 }

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 struct ConversationItemView: View, Equatable {
   let item: ConversationItem
@@ -803,6 +803,11 @@ struct NoticeCard: View {
 
   private var agentStopped: Bool { entry.cause == "agent_stopped" }
 
+  private var offersAgentSwitch: Bool {
+    entry.cause == "turn_failed" && model.summary?.canSwitchAgent(after: entry.id) == true
+      && model.session?.heldOutside != true && model.switchingTo == nil
+  }
+
   /// The agent's exit can be picked up while it ends the latest turn and the session is free.
   private var resumable: Bool {
     guard agentStopped, !resumed, model.origin == .user, model.status == .ready || model.status == .closed,
@@ -915,6 +920,14 @@ struct NoticeCard: View {
           model.retry()
         } label: {
           Label("Retry", image: .refresh)
+        }
+        .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
+      }
+      if offersAgentSwitch {
+        Button {
+          model.choosingAgent = true
+        } label: {
+          Label("Switch agent", image: .swap)
         }
         .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
       }

@@ -153,7 +153,8 @@ import {
   type SelectedLimitBackupAccount,
 } from '@shared/limit-account-fallback'
 import {
-  inferredAntigravityQuotaLimit,
+  inferredAgentQuotaLimit,
+  isLocalTurnError,
   isNonLimitTurnError,
   limitLevel,
   limitsForModel,
@@ -23313,6 +23314,7 @@ export class SessionManager {
               live,
               `${notice.title}: ${notice.description}`,
               this.now(),
+              { allowLimit: false },
             )
             this.persist(live)
           }
@@ -33753,7 +33755,7 @@ export class SessionManager {
     const error = firstLine(message)
     const exitCode = extractExitCode(message)
     // 明确的断网/网络传输、模型参数缺失、鉴权或上下文超限等非限额报错绝不归类为限额耗尽。
-    if (options.allowLimit === false || isNonLimitTurnError(message)) {
+    if (live.record.provider || options.allowLimit === false || isNonLimitTurnError(message)) {
       return {
         reason: 'failed',
         endedAt: now,
@@ -33766,10 +33768,7 @@ export class SessionManager {
     const model = this.modelOptionOf(live.thread.session.config, live.record.model)
     const cachedLimit = reachedLimit(status, model, now)
     const limit =
-      cachedLimit ??
-      (status && harnessOf(agentId) === 'antigravity' && !live.record.provider
-        ? inferredAntigravityQuotaLimit(status.limits, model, message, now)
-        : null)
+      cachedLimit ?? (status ? inferredAgentQuotaLimit(status.limits, model, message, now) : null)
     if (!limit || !status) {
       return {
         reason: 'failed',
@@ -33807,6 +33806,7 @@ export class SessionManager {
         limit.resetsAt !== null)
     if (
       !record ||
+      record.provider ||
       !last ||
       live?.thread.session.status === 'auth_required' ||
       !canUpgrade ||
@@ -35388,6 +35388,8 @@ export class SessionManager {
       !conversionFailure &&
       !authRequired &&
       !contextOverflow &&
+      !processExited &&
+      !isOutOfCredit(mapped) &&
       !(error instanceof BotReportStallError) &&
       !isNonLimitTurnError(failureText) &&
       !(rawError !== undefined && isNonLimitTurnError(rawError))
@@ -35560,6 +35562,20 @@ export class SessionManager {
                     // A turn of a message has Retry, which sends it again; the agent's own has none.
                     ...(turn.byAgent ? {} : { cause: 'turn_failed' as const }),
                   }
+    if (
+      nextLastTurn.reason === 'failed' &&
+      live.record.origin === 'user' &&
+      !turn.byAgent &&
+      !processExited &&
+      !contextOverflow &&
+      !(error instanceof BotReportStallError) &&
+      'cause' in noticeDetails &&
+      noticeDetails.cause === 'turn_failed' &&
+      !isLocalTurnError(rawError ?? '') &&
+      isAccountOrModelRefusal(mapped.message)
+    ) {
+      nextLastTurn.switchAgentNoticeId = noticeId
+    }
     if (reusedErrorNotice) {
       // 仅当标题或描述文本发生变化时原地更新，且保留原卡片原有的 cause（如 turn_failed）。
       const nextDescription = noticeDetails.description ?? ''
@@ -49115,6 +49131,22 @@ function busyError(status: SessionStatus, detail?: string | null): HostError {
     return new HostError('busy', `${base}: ${trimmed}`, { status, error: trimmed })
   }
   return new HostError('busy', base, { status })
+}
+
+function isAccountOrModelRefusal(message: string): boolean {
+  if (isLocalTurnError(message)) return false
+  const kind = providerFailureOf(message)
+  return (
+    kind === 'balance' ||
+    kind === 'quota' ||
+    kind === 'key' ||
+    kind === 'denied' ||
+    kind === 'missing' ||
+    kind === 'rateLimited' ||
+    /\b(?:invalid model|unknown model|model (?:is )?(?:not (?:available|supported|allowed)|unavailable|unsupported|disabled)|(?:account|subscription) (?:is )?(?:suspended|disabled|expired)|(?:no|do not have) access to (?:this |the )?model)\b/i.test(
+      message,
+    )
+  )
 }
 
 // Something for the user to do rather than a fault, so a warning; the composer offers Retry.

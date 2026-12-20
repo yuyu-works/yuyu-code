@@ -370,8 +370,42 @@ fun SessionScreen(
     val displayEntries = remember(sessionState.entries, workRetry != null, view?.status, view?.error, YuyuStrings.currentLocale) {
         if (workRetry == null) sessionState.entries else botWorkFailureEntries(sessionState.entries, view)
     }
+    // Active plan-limit reached check for bottom RateLimitThreadCard.
+    val sessionModelOption = remember(sessionState.configOptions) {
+        sessionState.configOptions.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+    }
+    val lastTurn = summary?.takeIf { it.agentId == agentId }?.lastTurn
+    val provider = if (view?.pendingProvider != null) view.pendingProvider?.provider else view?.provider ?: summary?.provider
+    val reachedLimitWindow = remember(
+        provider,
+        lastTurn,
+        sessionState.pendingSwitchAgentId,
+        agentId,
+        hostState.agents,
+        sessionModelOption,
+        summary?.model,
+        hostState.agentOptions,
+        sessionState.isRunning,
+        isArchived,
+    ) {
+        if (sessionState.isRunning || isArchived || provider != null) {
+            null
+        } else {
+            resolveComposerTightestLimitWindow(
+                sessionAgentId = agentId,
+                lastTurn = lastTurn,
+                pendingSwitchAgentId = sessionState.pendingSwitchAgentId,
+                agents = hostState.agents,
+                sessionModelOption = sessionModelOption,
+                summaryModel = summary?.model,
+                agentOptions = hostState.agentOptions,
+                nowMs = System.currentTimeMillis().toDouble(),
+            )?.takeIf { it.reached }
+        }
+    }
     val noticeActionsById = remember(
         displayEntries,
+        lastTurn,
         workRetry,
         sessionState.hasOlder,
         sessionStatus,
@@ -382,6 +416,7 @@ fun SessionScreen(
         resolveNoticeCardActionsMap(
             entries = displayEntries,
             botWorkRetry = workRetry,
+            lastTurn = lastTurn,
             hasOlder = sessionState.hasOlder,
             status = sessionStatus,
             origin = sessionOrigin,
@@ -390,12 +425,15 @@ fun SessionScreen(
         )
     }
     val retryNoticeId = noticeActionsById.entries.firstOrNull { it.value.allowAgentSwitch }?.key
+    val switchSource = workRetry ?: summary?.takeIf {
+        (retryNoticeId != null || reachedLimitWindow != null) && it.origin == SessionOrigin.USER &&
+            it.agentId == agentId && view?.heldOutside != true && sessionState.pendingSwitchAgentId == null &&
+            isOnline && pendingRequests.isEmpty()
+    }
     val retryChoices = remember(
-        retryNoticeId, workRetry, hostState.agents, hostState.agentOptions, hostState.providers, hostState.agentProviders,
+        switchSource, hostState.agents, hostState.agentOptions, hostState.providers, hostState.agentProviders,
     ) {
-        if (retryNoticeId != null && workRetry != null) {
-            hostState.botWorkRetryChoices(workRetry, System.currentTimeMillis().toDouble())
-        } else null
+        switchSource?.let { hostState.botWorkRetryChoices(it, System.currentTimeMillis().toDouble()) }
     }
     var showRetryPicker by remember(sessionRef, retryNoticeId, agentId) { mutableStateOf(false) }
     if (showRetryPicker && retryChoices != null && retryChoices.targets.isNotEmpty()) {
@@ -406,10 +444,12 @@ fun SessionScreen(
             running = false,
             onSetOption = { _, _ -> },
             retryAgentIds = retryChoices.targets.keys,
-            switchAgentFooterNote = YuyuStrings.t("Retries the failed turn immediately"),
+            switchAgentFooterNote = if (workRetry != null) YuyuStrings.t("Retries the failed turn immediately") else null,
             onSwitchAgent = { id ->
                 showRetryPicker = false
-                retryChoices.targets[id]?.let { sessionModel.retryTurn(it) }
+                retryChoices.targets[id]?.let {
+                    if (workRetry != null) sessionModel.retryTurn(it) else sessionModel.stageAgentSwitch(id)
+                }
             },
             onDismiss = { showRetryPicker = false },
         )
@@ -500,33 +540,6 @@ fun SessionScreen(
         swarmCtx.approvals.filter { it.sessionId != sessionRef.sessionId }
     }
 
-    // Active plan-limit reached check for bottom RateLimitThreadCard.
-    val sessionModelOption = remember(sessionState.configOptions) {
-        sessionState.configOptions.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
-    }
-    val reachedLimitWindow = remember(
-        agentId,
-        hostState.agents,
-        sessionModelOption,
-        summary?.model,
-        hostState.agentOptions,
-        sessionState.isRunning,
-        isArchived,
-    ) {
-        if (sessionState.isRunning || isArchived) {
-            null
-        } else {
-            resolveComposerTightestLimitWindow(
-                sessionAgentId = agentId,
-                pendingSwitchAgentId = sessionState.pendingSwitchAgentId,
-                agents = hostState.agents,
-                sessionModelOption = sessionModelOption,
-                summaryModel = summary?.model,
-                agentOptions = hostState.agentOptions,
-                nowMs = System.currentTimeMillis().toDouble(),
-            )?.takeIf { it.reached }
-        }
-    }
     var continuesAtMs by remember(sessionRef) { mutableStateOf<Double?>(null) }
     LaunchedEffect(sessionRef, isOnline, reachedLimitWindow?.limit?.resetsAt) {
         if (isOnline && reachedLimitWindow != null) {
@@ -2110,7 +2123,7 @@ fun SessionScreen(
                     if (limitReached != null && isOnline && !isSubagent && !isBotWorkSession && pendingRequests.isEmpty()) {
                         RateLimitThreadCard(
                             window = limitReached,
-                            accountName = currentAgent?.account?.label,
+                            accountName = currentAgent?.account?.label ?: lastTurn?.limit?.account,
                             continuesAtMs = continuesAtMs,
                             onCancelContinue = if (continuesAtMs != null) {
                                 {
@@ -2129,14 +2142,8 @@ fun SessionScreen(
                                 null
                             },
                             onSwitchAgent = {
-                                val altAgent = hostState.agents.firstOrNull {
-                                    it.id != agentId && it.disabled != true && it.uninstalled != true && it.registered != false
-                                }
-                                if (altAgent != null) {
-                                    sessionModel.stageAgentSwitch(altAgent.id)
-                                } else {
-                                    showSessionInfo = true
-                                }
+                                if (!retryChoices?.targets.isNullOrEmpty()) showRetryPicker = true
+                                else showSessionInfo = true
                             },
                             onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
                         )

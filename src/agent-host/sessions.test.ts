@@ -30758,6 +30758,43 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
     }
   })
 
+  it.each([
+    ['antigravity', 'Quota pool exhausted. Contact your administrator to enable overages.', 'limit', false],
+    ['gemini', 'You have reached your usage limit', 'limit', false],
+    ['gemini', 'The selected model is not available for your account', 'failed', true],
+    ['gemini', 'API Error: 403 MODEL_NOT_ALLOWED', 'failed', true],
+    ['gemini', 'ECONNRESET while contacting the model', 'failed', false],
+    ['gemini', 'Agent process exited with code 1', 'failed', false],
+  ] as const)('routes the actionable notice for %s: %s', async (agentId, message, reason, offerSwitch) => {
+    const repo = path.join(dir, 'repo-failure-notice')
+    await mkdir(repo, { recursive: true })
+    const h = createMultiAccountHarness(1_800_000_000_000)
+    h.setRegisteredAgents([agentId])
+    h.setPromptHandler(async () => {
+      throw new AgentRequestError('agent_error', message)
+    })
+    const { sessions } = h.makeManager()
+    try {
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId, projectPath: repo, prompt: [{ type: 'text', text: 'Try this model' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe(reason))
+      const turn = sessions.summary(id).lastTurn!
+      const notice = (await sessions.open(id)).entries.find(
+        (entry) => entry.kind === 'notice' && entry.cause === 'turn_failed',
+      )
+      expect(notice).toBeDefined()
+      expect(turn.switchAgentNoticeId).toBe(offerSwitch ? notice!.id : undefined)
+      if (reason === 'limit') {
+        expect(turn.limit).toMatchObject({ window: 'quota', resetsAt: null })
+        expect(turn.continuesAt).toBeUndefined()
+      }
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
   it('recognizes Antigravity quota errors directly without waiting for cached limits refresh and triggers auto-switch or continue (#6460)', async () => {
     const repo = path.join(dir, 'repo-agy-quota-direct')
     await mkdir(repo, { recursive: true })

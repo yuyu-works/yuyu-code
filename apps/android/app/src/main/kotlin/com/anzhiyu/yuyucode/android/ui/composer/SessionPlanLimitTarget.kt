@@ -4,6 +4,8 @@ import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.CardWindow
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
+import com.anzhiyu.yuyucode.kit.model.LastTurn
+import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import com.anzhiyu.yuyucode.kit.model.holding
 import com.anzhiyu.yuyucode.kit.model.tightest
 
@@ -89,6 +91,7 @@ internal fun resolveComposerTightestLimitWindow(
     agentOptions: List<AgentOptions>,
     nowMs: Double,
     pendingModelOption: ConfigOption? = null,
+    lastTurn: LastTurn? = null,
 ): CardWindow? {
     val target = resolveSessionPlanLimitTarget(
         sessionAgentId = sessionAgentId,
@@ -103,8 +106,14 @@ internal fun resolveComposerTightestLimitWindow(
         agentOptions = agentOptions,
         pendingModelOption = pendingModelOption,
     )
-    return target.agent
-        ?.limits
-        ?.holding(activeModel)
-        ?.tightest(nowMs)
+    val readings = target.agent?.limits.orEmpty().holding(activeModel)
+    val live = readings.tightest(nowMs)
+    if (live?.reached == true || target.isPendingSwitch || lastTurn?.reason != LastTurn.Reason.LIMIT) return live
+    val limit = lastTurn.limit ?: return live
+    if (readings.any { it.observedAt > lastTurn.endedAt } || limit.resetsAt?.let { it <= nowMs } == true) return live
+    val stopped = PlanLimit(
+        window = limit.window, label = limit.label, usedPercent = 100.0, resetsAt = limit.resetsAt,
+        state = PlanLimit.State.REACHED, observedAt = lastTurn.endedAt,
+    )
+    return listOf(stopped).holding(activeModel).tightest(nowMs) ?: live
 }

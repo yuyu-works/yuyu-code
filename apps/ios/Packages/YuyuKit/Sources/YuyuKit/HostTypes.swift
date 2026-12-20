@@ -89,6 +89,11 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   /// grouped and named by.
   public var folder: String { worktree?.path ?? projectPath }
 
+  public func canSwitchAgent(after noticeId: String) -> Bool {
+    origin == .user && archivedAt == nil && (status == .ready || status == .closed)
+      && lastTurn?.reason == .failed && lastTurn?.switchAgentNoticeId == noticeId
+  }
+
   /// True for a Bot coordinator main session (`bot_main`).
   public var isBotMain: Bool { origin == .botMain || bot?.role == .main }
 
@@ -163,6 +168,7 @@ public struct LastTurn: Codable, Hashable, Sendable {
   public var exitCode: Int?
   /// The error's first line, for `failed` and `limit`.
   public var error: String?
+  public var switchAgentNoticeId: String?
   public var limit: Limit?
 }
 

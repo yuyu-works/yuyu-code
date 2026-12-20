@@ -16,12 +16,12 @@ import {
   formatPlanResetShort,
   groupPlanCardModelPools,
   holdingLimit,
-  inferredAntigravityQuotaLimit,
+  inferredAgentQuotaLimit,
   isLimitExhausted,
   isNonLimitTurnError,
   limitsForModel,
   modelOptionForValue,
-  parseAntigravityQuotaError,
+  parseAgentQuotaError,
   resolvePlanCardFaceLayout,
   shortLimitScope,
   shownPercent,
@@ -1275,8 +1275,46 @@ describe('formatPlanPoolTitle and groupPlanCardModelPools', () => {
     ).toBeNull()
   })
 
+  it('recognizes exhausted quota pools and usage limits across agents', () => {
+    expect(
+      parseAgentQuotaError(
+        'Quota pool exhausted. Contact your administrator to enable overages.',
+        NOW,
+      ),
+    ).toEqual({ resetsAt: null, windowKind: null })
+    expect(
+      parseAgentQuotaError('The model usage limit has been exceeded. Resets in 45m.', NOW),
+    ).toEqual({ resetsAt: NOW + 45 * 60 * 1000, windowKind: 'five_hour' })
+
+    for (const message of [
+      'Your quota pool is exhausted.',
+      'You have exceeded your daily quota.',
+      "You've hit your usage limit.",
+      'usage_limit_exceeded',
+      'quota_exceeded',
+    ]) {
+      expect(parseAgentQuotaError(message, NOW), message).toEqual({
+        resetsAt: null,
+        windowKind: null,
+      })
+    }
+    for (const message of [
+      'Network disconnected while checking quota: quota pool exhausted',
+      'Agent process exited with code 1: usage limit reached',
+      'Disk quota exceeded',
+      'EDQUOT: disk quota exceeded, write',
+      'Quota check failed: connection reset by peer',
+      'HTTP 429: too many requests',
+      'Usage limits are managed by your team',
+      'Context length exceeded',
+      'Credit balance is too low',
+    ]) {
+      expect(parseAgentQuotaError(message, NOW), message).toBeNull()
+    }
+  })
+
   it('recognizes Antigravity quota errors directly and synthesizes reached PlanLimit (#6460)', () => {
-    const individual = parseAntigravityQuotaError(
+    const individual = parseAgentQuotaError(
       'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h37m44s.',
       NOW,
     )
@@ -1285,7 +1323,7 @@ describe('formatPlanPoolTitle and groupPlanCardModelPools', () => {
       windowKind: 'five_hour',
     })
 
-    const thirdParty = parseAntigravityQuotaError(
+    const thirdParty = parseAgentQuotaError(
       'Third-party quota reached. Please try again later. Resets in 72h31m53s.',
       NOW,
     )
@@ -1294,27 +1332,22 @@ describe('formatPlanPoolTitle and groupPlanCardModelPools', () => {
       windowKind: 'seven_day',
     })
 
-    expect(parseAntigravityQuotaError('RESOURCE_EXHAUSTED (code 429): quota reached', NOW)).toEqual(
+    expect(parseAgentQuotaError('RESOURCE_EXHAUSTED (code 429): quota reached', NOW)).toEqual({
+      resetsAt: null,
+      windowKind: null,
+    })
+    expect(parseAgentQuotaError('HTTP 429: RESOURCE_EXHAUSTED. Resets in 1d 2h 30m.', NOW)).toEqual(
       {
-        resetsAt: null,
-        windowKind: null,
+        resetsAt: NOW + (24 * 3600 + 2 * 3600 + 30 * 60) * 1000,
+        windowKind: 'seven_day',
       },
     )
-    expect(
-      parseAntigravityQuotaError('HTTP 429: RESOURCE_EXHAUSTED. Resets in 1d 2h 30m.', NOW),
-    ).toEqual({
-      resetsAt: NOW + (24 * 3600 + 2 * 3600 + 30 * 60) * 1000,
-      windowKind: 'seven_day',
-    })
 
     // Non-limit network/auth/out-of-credit errors must never classify as quota exhaustion.
-    expect(
-      parseAntigravityQuotaError('AI credits balance is too low. Please top up.', NOW),
-    ).toBeNull()
-    expect(
-      parseAntigravityQuotaError('token refresh failed due to network error: EOF', NOW),
-    ).toBeNull()
-    expect(parseAntigravityQuotaError('HTTP 429: temporary overload', NOW)).toBeNull()
+    expect(parseAgentQuotaError('AI credits balance is too low. Please top up.', NOW)).toBeNull()
+    expect(parseAgentQuotaError('token refresh failed due to network error: EOF', NOW)).toBeNull()
+    expect(parseAgentQuotaError('HTTP 429: temporary overload', NOW)).toBeNull()
+    expect(parseAgentQuotaError('The agent process exited unexpectedly', NOW)).toBeNull()
 
     // Preserves matching cached model-pool window metadata while overriding state/resetsAt.
     const cachedLimits: PlanLimit[] = [
@@ -1343,7 +1376,7 @@ describe('formatPlanPoolTitle and groupPlanCardModelPools', () => {
       value: 'gemini-4-hydrogen',
       choices: [{ value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }],
     }
-    const inferredWithCache = inferredAntigravityQuotaLimit(
+    const inferredWithCache = inferredAgentQuotaLimit(
       cachedLimits,
       hydrogenModel,
       'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h37m44s.',
@@ -1358,7 +1391,7 @@ describe('formatPlanPoolTitle and groupPlanCardModelPools', () => {
     })
 
     // Works cleanly even when cached limits are completely empty (e.g. /usage timed out).
-    const inferredWithoutCache = inferredAntigravityQuotaLimit(
+    const inferredWithoutCache = inferredAgentQuotaLimit(
       [],
       hydrogenModel,
       'Individual quota reached. Resets in 4h37m44s.',
