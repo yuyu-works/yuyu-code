@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 @main
 struct YuyuCodeApp: App {
@@ -40,6 +40,14 @@ struct YuyuCodeApp: App {
             .onAppear { themeStore.syncWindowScenes() }
         } else if UserDefaults.standard.string(forKey: "KettuGallery") == "thread" {
           ThreadGallery()
+            .environment(themeStore)
+            .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
+            .onAppear { themeStore.syncWindowScenes() }
+        } else if let voiceScene = UserDefaults.standard.string(forKey: "KettuGallery"),
+          voiceScene == "voice-composer" || voiceScene == "voice-desktop"
+        {
+          VoiceGallery(scene: voiceScene)
+            .environment(app)
             .environment(themeStore)
             .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
             .onAppear { themeStore.syncWindowScenes() }

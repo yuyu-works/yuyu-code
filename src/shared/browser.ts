@@ -1,4 +1,5 @@
 import type { ActiveControl, SurfaceControl } from './control'
+import type { HostStatus } from './remote/hosts'
 import { siteUrl } from './yuyu/brand'
 import { PRODUCT_NAME } from './yuyu/brand-text'
 
@@ -1246,6 +1247,14 @@ export interface DetectedDesktopBrowser {
   userDataDir: string | null
   devToolsActivePortFound: boolean
   supportsAutoConnect: boolean
+}
+
+/** A paired computer can still be offline. A removed one no longer counts. */
+export function browserProfileHostName(
+  name: string | undefined,
+  hosts: readonly Pick<HostStatus, 'removed'>[] | null | undefined,
+): string | undefined {
+  return hosts?.some((host) => !host.removed) ? name : undefined
 }
 
 export function browserProfileLabel(browser: string, profile: string, host?: string): string {

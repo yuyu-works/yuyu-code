@@ -1132,13 +1132,14 @@
       "keepPlanning": "No, keep planning"
     },
     "auth": {
+      "failed": "Codex could not finish signing in. Try again or choose another sign-in method.",
       "chatGpt": {
-        "name": "ChatGPT",
-        "description": "Sign in with your ChatGPT account in the browser"
+        "name": "ChatGPT in a browser",
+        "description": "Open this link on the computer running Codex. You can paste it into a private window there. If the browser cannot connect back, use a device code."
       },
       "deviceCode": {
-        "name": "ChatGPT (device code)",
-        "description": "Sign in to ChatGPT by opening a verification page and entering a one-time code"
+        "name": "ChatGPT device code",
+        "description": "Use a device code for private windows, other browsers or other devices."
       },
       "apiKey": {
         "name": "API key",

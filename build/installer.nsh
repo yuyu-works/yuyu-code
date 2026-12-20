@@ -1,6 +1,56 @@
 ; Custom NSIS hooks for Kettu's Windows assisted installer.
 ; Included by electron-builder via nsis.include in electron-builder.yml.
 
+; yuyu: the shortcuts and the Installed apps entry give the Chinese name on a Chinese Windows, as
+; the app does in Chinese. File names, folders, registry keys and the installer's own pages keep
+; the English one.
+!define YUYU_NAME_ZH "鱼鱼 Code"
+Var yuyuAppName
+
+; yuyu: the template's setLinkVars inserts this after it sets the shortcut paths, in the installer
+; and the uninstaller, so the template creates, renames and refreshes the shortcuts by this name.
+!macro customLinkVars
+  Push $0
+  ; LANG_CHINESE is the primary language of zh-CN, zh-TW, zh-HK, zh-SG and zh-MO alike.
+  IntOp $0 $LANGUAGE & 0x3FF
+  ${if} $0 == 4
+    StrCpy $yuyuAppName "${YUYU_NAME_ZH}"
+  ${else}
+    StrCpy $yuyuAppName "${SHORTCUT_NAME}"
+  ${endIf}
+  Pop $0
+  StrCpy $newDesktopLink "$DESKTOP\$yuyuAppName.lnk"
+  !ifdef MENU_FILENAME
+    StrCpy $newStartMenuLink "$SMPROGRAMS\${MENU_FILENAME}\$yuyuAppName.lnk"
+  !else
+    StrCpy $newStartMenuLink "$SMPROGRAMS\$yuyuAppName.lnk"
+  !endif
+!macroend
+
+; yuyu: removes a per-user shortcut named NAME, from a per-user install that has gone.
+!macro yuyuRemoveUserLinks NAME
+  !ifndef DO_NOT_CREATE_DESKTOP_SHORTCUT
+    ${if} ${FileExists} "$DESKTOP\${NAME}.lnk"
+      WinShell::UninstShortcut "$DESKTOP\${NAME}.lnk"
+      Delete "$DESKTOP\${NAME}.lnk"
+    ${endIf}
+  !endif
+  !ifndef DO_NOT_CREATE_START_MENU_SHORTCUT
+    !ifdef MENU_FILENAME
+      ${if} ${FileExists} "$SMPROGRAMS\${MENU_FILENAME}\${NAME}.lnk"
+        WinShell::UninstShortcut "$SMPROGRAMS\${MENU_FILENAME}\${NAME}.lnk"
+        Delete "$SMPROGRAMS\${MENU_FILENAME}\${NAME}.lnk"
+        RMDir "$SMPROGRAMS\${MENU_FILENAME}"
+      ${endIf}
+    !else
+      ${if} ${FileExists} "$SMPROGRAMS\${NAME}.lnk"
+        WinShell::UninstShortcut "$SMPROGRAMS\${NAME}.lnk"
+        Delete "$SMPROGRAMS\${NAME}.lnk"
+      ${endIf}
+    !endif
+  !endif
+!macroend
+
 !macro customHeader
   !ifndef BUILD_UNINSTALLER
     ; Populate NSIS's compile-time install_directory_auto_append ("${APP_FILENAME}") so clicking
@@ -765,17 +815,17 @@
 
       ${if} $R1 != ""
         ${if} $LANGUAGE == 2052
-          StrCpy $R2 "无法更新 ${PRODUCT_NAME}，以下文件正被其他进程占用：$\r$\n$\r$\n文件：$R0$\r$\n进程：$R1$\r$\n$\r$\n请关闭该进程后点击“重试”继续，或点击“取消”退出。"
+          StrCpy $R2 "无法更新${YUYU_NAME_ZH}，以下文件正被其他进程占用：$\r$\n$\r$\n文件：$R0$\r$\n进程：$R1$\r$\n$\r$\n请关闭该进程后点击“重试”继续，或点击“取消”退出。"
         ${elseif} $LANGUAGE == 1028
-          StrCpy $R2 "無法更新 ${PRODUCT_NAME}，以下檔案正被其他處理程序佔用：$\r$\n$\r$\n檔案：$R0$\r$\n處理程序：$R1$\r$\n$\r$\n請關閉該處理程序後按「重試」繼續，或按「取消」結束。"
+          StrCpy $R2 "無法更新${YUYU_NAME_ZH}，以下檔案正被其他處理程序佔用：$\r$\n$\r$\n檔案：$R0$\r$\n處理程序：$R1$\r$\n$\r$\n請關閉該處理程序後按「重試」繼續，或按「取消」結束。"
         ${else}
           StrCpy $R2 "Cannot update ${PRODUCT_NAME} because the following file is in use by another process:$\r$\n$\r$\nFile: $R0$\r$\nProcess: $R1$\r$\n$\r$\nClose this process and click Retry to continue, or click Cancel to abort."
         ${endIf}
       ${else}
         ${if} $LANGUAGE == 2052
-          StrCpy $R2 "无法更新 ${PRODUCT_NAME}，以下文件正被其他进程占用：$\r$\n$\r$\n文件：$R0$\r$\n$\r$\n请关闭正在使用该文件的程序或安全软件后点击“重试”继续，或点击“取消”退出。"
+          StrCpy $R2 "无法更新${YUYU_NAME_ZH}，以下文件正被其他进程占用：$\r$\n$\r$\n文件：$R0$\r$\n$\r$\n请关闭正在使用该文件的程序或安全软件后点击“重试”继续，或点击“取消”退出。"
         ${elseif} $LANGUAGE == 1028
-          StrCpy $R2 "無法更新 ${PRODUCT_NAME}，以下檔案正被其他處理程序佔用：$\r$\n$\r$\n檔案：$R0$\r$\n$\r$\n請關閉正在使用該檔案的程式或安全軟體後按「重試」繼續，或按「取消」結束。"
+          StrCpy $R2 "無法更新${YUYU_NAME_ZH}，以下檔案正被其他處理程序佔用：$\r$\n$\r$\n檔案：$R0$\r$\n$\r$\n請關閉正在使用該檔案的程式或安全軟體後按「重試」繼續，或按「取消」結束。"
         ${else}
           StrCpy $R2 "Cannot update ${PRODUCT_NAME} because the following file is locked by another process:$\r$\n$\r$\nFile: $R0$\r$\n$\r$\nClose any program or security software using this file and click Retry to continue, or click Cancel to abort."
         ${endIf}
@@ -1241,6 +1291,14 @@
     Quit
   ${endIf}
 
+  ; yuyu: registryAddInstallInfo recorded SHORTCUT_NAME. Record the name customLinkVars gave the
+  ; shortcuts instead, which the uninstaller and the next update look them up by, and show it in
+  ; Installed apps. On a Windows in another language both stay as the template wrote them.
+  ${if} $yuyuAppName != "${SHORTCUT_NAME}"
+    WriteRegStr SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" ShortcutName "$yuyuAppName"
+    WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayName "$yuyuAppName"
+  ${endIf}
+
   ; When updating in place with keepShortcuts=true, electron-builder skips recreating shortcuts
   ; whose filename did not change. Refresh the Start Menu shortcut and any existing Desktop
   ; shortcut so their target executable, working directory, icon, and AppUserModelId stay in sync
@@ -1275,26 +1333,9 @@
       ${if} $installMode == "all"
       ${andIf} $hasPerUserInstallation == "1"
         SetShellVarContext current
-        !ifndef DO_NOT_CREATE_DESKTOP_SHORTCUT
-          ${if} ${FileExists} "$DESKTOP\${SHORTCUT_NAME}.lnk"
-            WinShell::UninstShortcut "$DESKTOP\${SHORTCUT_NAME}.lnk"
-            Delete "$DESKTOP\${SHORTCUT_NAME}.lnk"
-          ${endIf}
-        !endif
-        !ifndef DO_NOT_CREATE_START_MENU_SHORTCUT
-          !ifdef MENU_FILENAME
-            ${if} ${FileExists} "$SMPROGRAMS\${MENU_FILENAME}\${SHORTCUT_NAME}.lnk"
-              WinShell::UninstShortcut "$SMPROGRAMS\${MENU_FILENAME}\${SHORTCUT_NAME}.lnk"
-              Delete "$SMPROGRAMS\${MENU_FILENAME}\${SHORTCUT_NAME}.lnk"
-              RMDir "$SMPROGRAMS\${MENU_FILENAME}"
-            ${endIf}
-          !else
-            ${if} ${FileExists} "$SMPROGRAMS\${SHORTCUT_NAME}.lnk"
-              WinShell::UninstShortcut "$SMPROGRAMS\${SHORTCUT_NAME}.lnk"
-              Delete "$SMPROGRAMS\${SHORTCUT_NAME}.lnk"
-            ${endIf}
-          !endif
-        !endif
+        ; yuyu: that copy may have named them in either language.
+        !insertmacro yuyuRemoveUserLinks "${SHORTCUT_NAME}"
+        !insertmacro yuyuRemoveUserLinks "${YUYU_NAME_ZH}"
         SetShellVarContext all
       ${endIf}
     !endif

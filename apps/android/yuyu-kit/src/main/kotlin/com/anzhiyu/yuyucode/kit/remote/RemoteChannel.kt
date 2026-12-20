@@ -169,12 +169,13 @@ class RemoteChannel private constructor(
         val ownRelays: List<RelayEndpoint> = listOfNotNull(ownRelay),
         val currentReach: HostReach?,
         val isOnOfficialRelay: Boolean,
-        /** True when active Control Lane runs over a relay tier blocked for Remote Desktop (community pool or main). */
+        /** True when the active control route cannot carry legacy desktop RPCs. */
         val isOnBlockedRdRelay: Boolean = isOnOfficialRelay,
         val routePreference: HostRelayPreference = host.relayRoutePreference,
         val hostFeatures: Set<String>,
         val hasLocalPeers: Boolean,
         val isConnected: Boolean,
+        val rdSession: Any? = null,
     ) {
         val supportsDataLane: Boolean
             get() = DATA_LANE_FEATURE in hostFeatures
@@ -193,6 +194,8 @@ class RemoteChannel private constructor(
         val allowed: () -> Boolean = { true },
         val isSignedIn: () -> Boolean = { true },
         val open: (url: String, pin: String?) -> RelaySocket = { url, pin -> OkHttpRelaySocket(url, pin) },
+        val rdProbe: suspend (String, String) -> Boolean = ::probeRdRelay,
+        val rdOpen: (String, String) -> RelaySocket = ::openRdRelaySocket,
     )
 
     /** 通道超时、心跳与重连退避时间配置（毫秒）。 */
@@ -259,6 +262,8 @@ class RemoteChannel private constructor(
         var features: Set<String> = emptySet(),
         val handshakeMs: Long? = null,
     ) {
+        val rdSession = Any()
+        val preparations = mutableMapOf<String, RdPreparation>()
         val directAddress: DirectAddress?
             get() = (reach as? HostReach.Direct)?.address
     }
@@ -1751,6 +1756,7 @@ class RemoteChannel private constructor(
                             toolOutputAppend = true,
                             responseStream = true,
                             deviceListWatch = true,
+                            rdRelay = true,
                             p2p = peers != null,
                         )
                         if (pairingDev != null) synchronized(lock) {
@@ -3360,6 +3366,7 @@ class RemoteChannel private constructor(
                         toolOutputAppend = true,
                         responseStream = true,
                         deviceListWatch = true,
+                        rdRelay = true,
                         p2p = peers != null,
                     )
                     try {
@@ -3454,6 +3461,7 @@ class RemoteChannel private constructor(
                 toolOutputAppend = true,
                 responseStream = true,
                 deviceListWatch = true,
+                rdRelay = true,
                 p2p = peers != null,
             )
             for (frame in channel.seal(NoiseChannel.Message.Json(hello))) {
@@ -3556,6 +3564,9 @@ class RemoteChannel private constructor(
                             countedLocked(0)
                         }
                         when (type) {
+                            "rd.prepared" -> {
+                                if (value is JsonObject) active.preparations[value.str("viewerId")]?.receive(value)
+                            }
                             "response" -> {
                                 val wire = value.int("id")
                                 val callId = wire?.let { inFlightByWire.remove(it) }
@@ -4537,17 +4548,54 @@ class RemoteChannel private constructor(
     /** Returns whether the active Control Lane connection currently runs over any Kettu cloud relay. */
     fun isOnOfficialRelay(): Boolean = synchronized(lock) { onKettuRelay(session?.reach) }
 
-    /**
-     * Returns whether the active Control Lane connection runs over a relay tier blocked for Remote
-     * Desktop (`community-relay` or `main-relay`). Paid `official-relay`, `own-relay`, and direct
-     * paths return false.
-     */
-    fun isOnBlockedRdRelay(): Boolean = synchronized(lock) {
-        val reach = session?.reach as? HostReach.Relay ?: return@synchronized false
-        if (!onKettuRelay(reach)) return@synchronized false
-        val mainOrigin = relay?.main ?: Relay.MAIN
-        val tier = cloudRelayTier(reach.origin, mainOrigin)
-        tier == CloudRelayTier.COMMUNITY || tier == CloudRelayTier.MAIN
+    /** Legacy RPC must never inherit a cloud control route for desktop frames. */
+    fun isOnBlockedRdRelay(): Boolean = isOnOfficialRelay()
+
+    /** The host must accept this exact viewer on the same control socket that offered the feature. */
+    internal suspend fun prepareRdRelay(binding: RdRelayBinding, expectedSession: Any, lost: () -> Unit): String? {
+        val request = RdPreparation(binding, lost)
+        synchronized(lock) {
+            val active = session ?: return "failed"
+            if (stopped || ended || active.rdSession !== expectedSession || pairing != null || provisionalPairing ||
+                RD_RELAY_FEATURE !in active.features || DATA_LANE_FEATURE !in active.features ||
+                binding.viewerId in active.preparations
+            ) return "failed"
+            if (client.account?.let(::isAccountId) != true) return "signed-out"
+            val hostAccount = _welcomeState.value?.account ?: return "signed-out"
+            if (client.account != hostAccount) return "forbidden"
+            active.preparations[binding.viewerId] = request
+            if (!sendJsonLocked(binding.message("rd.prepare"))) {
+                active.preparations.remove(binding.viewerId)
+                return "failed"
+            }
+        }
+
+        var accepted = false
+        try {
+            val reply = withTimeoutOrNull(30_000L) { request.reply.await() } ?: return "failed"
+            if (reply.reason != null) return reply.reason
+            accepted = synchronized(lock) { session?.preparations?.get(binding.viewerId) === request }
+            return if (accepted) null else "failed"
+        } finally {
+            if (!accepted) synchronized(lock) {
+                if (session?.preparations?.get(binding.viewerId) === request) cancelRdRelay(binding)
+            }
+        }
+    }
+
+    internal fun isRdRelayActive(binding: RdRelayBinding): Boolean = synchronized(lock) {
+        session?.preparations?.get(binding.viewerId)?.binding === binding
+    }
+
+    internal fun cancelRdRelay(binding: RdRelayBinding) {
+        synchronized(lock) {
+            val active = session ?: return
+            val request = active.preparations[binding.viewerId] ?: return
+            if (request.binding !== binding) return
+            active.preparations.remove(binding.viewerId)
+            request.reply.complete(RdPreparation.Reply("failed"))
+            sendJsonLocked(binding.message("rd.cancel"))
+        }
     }
 
     /** Returns a snapshot of connection parameters for dialing an independent `role: "data"` lane. */
@@ -4564,12 +4612,6 @@ class RemoteChannel private constructor(
                 ?: emptyList()
             val reach = session?.reach
             val onCloud = onKettuRelay(reach)
-            val blockedRd = if (onCloud && reach is HostReach.Relay) {
-                val tier = cloudRelayTier(reach.origin, mainOrigin)
-                tier == CloudRelayTier.COMMUNITY || tier == CloudRelayTier.MAIN
-            } else {
-                false
-            }
             DataLaneContext(
                 host = _host,
                 client = client,
@@ -4581,11 +4623,12 @@ class RemoteChannel private constructor(
                 ownRelays = ownList,
                 currentReach = reach,
                 isOnOfficialRelay = onCloud,
-                isOnBlockedRdRelay = blockedRd,
+                isOnBlockedRdRelay = onCloud,
                 routePreference = _host.relayRoutePreference,
                 hostFeatures = session?.features ?: emptySet(),
                 hasLocalPeers = peers != null,
                 isConnected = !stopped && !ended && session != null,
+                rdSession = session?.rdSession,
             )
         }
     }
@@ -4715,8 +4758,17 @@ class RemoteChannel private constructor(
     }
 
     private fun closeConnectionLocked(closingTransport: Boolean) {
-        if (closingTransport) session?.transport?.close()
+        val previous = session
         session = null
+        if (closingTransport) previous?.transport?.close()
+        // Do not carry a pending or live viewer through resume or standby promotion.
+        previous?.preparations?.values?.forEach { request ->
+            if (!request.reply.complete(RdPreparation.Reply("failed"))) {
+                // stop() cancels the channel scope immediately after releasing the lock.
+                Dispatchers.Default.dispatch(kotlin.coroutines.EmptyCoroutineContext) { request.lost() }
+            }
+        }
+        previous?.preparations?.clear()
         // A resumed channel may replay ordinary RPCs. Never replay an attach on a new connection.
         for (call in calls.values.filter { it.method == "account.attach" }) {
             call.wireId?.let(inFlightByWire::remove)

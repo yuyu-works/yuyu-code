@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import enHost from './locales/en/host.json'
+import enYuyu from './locales/en/yuyu.json'
+import zhHost from './locales/zh-CN/host.json'
+import zhYuyu from './locales/zh-CN/yuyu.json'
 import {
   applyPatchInPlace,
   applyPatches,
@@ -19,6 +23,7 @@ import {
   isToolContent,
   lastVisibleEntry,
   latestErrorNotice,
+  localizeTurnFailedTitle,
   outOfCreditTurn,
   parseAgyInlineWarning,
   parseFromYuyuEvent,
@@ -1811,6 +1816,51 @@ describe('turnFailedNoticeState and dismissal eligibility (#5765)', () => {
     expect(lastVisibleEntry(trailingDismissed)?.id).toBe('e:u1')
     expect(retryableTurn(trailingDismissed)).toBeNull()
     expect(trailingRetryableNotice(trailingDismissed)).toBeNull()
+  })
+})
+
+// yuyu: old notices carry the heading in the host's language.
+describe('localizeTurnFailedTitle', () => {
+  const english = enYuyu.turnFailure.generic
+  const chinese = zhYuyu.turnFailure.generic
+  const known = [english, chinese]
+  const notice: ThreadEntry = {
+    kind: 'notice',
+    id: 'e:failure',
+    severity: 'error',
+    title: enHost.notice.turnFailed,
+    description: 'Original error\nDetails',
+    after: null,
+  }
+
+  it('translates stored generic headings in both directions without changing the notice', () => {
+    const failure = { ...notice, cause: 'turn_failed' as const }
+    const original = { ...failure }
+    expect(localizeTurnFailedTitle(failure, known, chinese)).toBe(chinese)
+    expect(failure).toEqual(original)
+    const fromChinese = { ...failure, title: zhHost.notice.turnFailed }
+    expect(localizeTurnFailedTitle(fromChinese, known, english)).toBe(english)
+  })
+
+  it('recognizes host failures without a retry cause', () => {
+    expect(localizeTurnFailedTitle(notice, known, chinese)).toBe(chinese)
+    expect(localizeTurnFailedTitle({ ...notice, after: 'e:1' }, known, chinese)).toBe(chinese)
+  })
+
+  it('preserves provider titles, error details and unrelated notices', () => {
+    const provider = {
+      ...notice,
+      cause: 'turn_failed' as const,
+      title: 'Example API refused the model',
+    }
+    const original = { ...provider }
+    expect(localizeTurnFailedTitle(provider, known, chinese)).toBe(original.title)
+    expect(provider).toEqual(original)
+    expect(localizeTurnFailedTitle({ ...notice, after: undefined }, known, chinese)).toBe(english)
+    expect(localizeTurnFailedTitle({ ...notice, severity: 'info' }, known, chinese)).toBe(english)
+    expect(localizeTurnFailedTitle({ ...notice, cause: 'agent_stopped' }, known, chinese)).toBe(
+      english,
+    )
   })
 })
 

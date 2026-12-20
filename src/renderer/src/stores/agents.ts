@@ -8,6 +8,7 @@ import type {
   AgentTask,
   EnvironmentInfo,
 } from '@shared/agent-host'
+import { CODEX_DEVICE_CODE, CODEX_DEVICE_PAGE, isCodexLoginLink } from '@shared/codex-login'
 import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import {
   awaitsPackage,
@@ -454,8 +455,12 @@ function without<T>(
 }
 
 /** A sign-in this window started: its page once the agent handed one over, else null. */
-interface StartedSignIn {
-  token: number
+export interface StartedSignIn {
+  hostId: string | null
+  agentId: AgentId
+  signInId: string
+  methodId: string
+  deviceCode?: string
   page: string | null
   cancelled: boolean
 }
@@ -467,8 +472,6 @@ interface StartedSignIn {
 const useStartedSignIns = create<{ started: Record<string, StartedSignIn> }>()(() => ({
   started: {},
 }))
-
-let signInToken = 0
 
 const signInKey = (hostId: string | null, agentId: AgentId): string => `${hostId ?? ''}\n${agentId}`
 
@@ -495,24 +498,37 @@ export async function signInAgent(
   methodId: string,
 ): Promise<boolean> {
   const key = signInKey(hostId, agentId)
-  const token = ++signInToken
-  setStarted(key, () => ({ token, page: null, cancelled: false }))
+  const signInId = crypto.getRandomValues(new Uint32Array(4)).join('-')
+  setStarted(key, () => ({ hostId, agentId, signInId, methodId, page: null, cancelled: false }))
   try {
-    await hostAt(hostId, 'agents.authenticate', { agentId, methodId })
+    await hostAt(hostId, 'agents.authenticate', { agentId, methodId, signInId })
     return true
   } catch (e) {
-    if (useStartedSignIns.getState().started[key]?.cancelled) return false
+    const current = useStartedSignIns.getState().started[key]
+    if (current?.signInId !== signInId || current.cancelled) return false
     throw e
   } finally {
-    setStarted(key, (current) => (current?.token === token ? null : (current ?? null)))
+    setStarted(key, (current) => (current?.signInId === signInId ? null : (current ?? null)))
   }
+}
+
+/** The user confirmed a matching callback. Never store it in the sign-in state. */
+export async function submitCodexCallback(
+  started: StartedSignIn,
+  callbackUrl: string,
+): Promise<boolean> {
+  const { hostId, agentId, signInId } = started
+  const current = useStartedSignIns.getState().started[signInKey(hostId, agentId)]
+  if (current !== started || current.cancelled || current.methodId !== 'chat-gpt') return false
+  return hostAt(hostId, 'agents.submitCodexCallback', { agentId, signInId, callbackUrl })
 }
 
 /** Stops the agent's sign-in this window started. */
 export async function cancelAgentSignIn(hostId: string | null, agentId: AgentId): Promise<void> {
   const key = signInKey(hostId, agentId)
   setStarted(key, (current) => (current ? { ...current, cancelled: true } : null))
-  await hostAt(hostId, 'agents.cancelSignIn', { agentId })
+  const signInId = useStartedSignIns.getState().started[key]?.signInId
+  if (signInId) await hostAt(hostId, 'agents.cancelSignIn', { agentId, signInId })
 }
 
 /** Explicitly clears expired local credentials for an agent so the user can sign in cleanly. */
@@ -525,12 +541,27 @@ export async function clearAgentCredentials(
   await hostAt(hostId, 'agents.clearCredentials', { agentId })
 }
 
-/** `agents.signInLink`: opens the page in this device's browser, if this window asked for it. */
-export function receiveSignInLink(hostId: string | null, agentId: AgentId, url: string): void {
+/** A Codex CLI may already have opened a browser. Let the user choose where to open its link. */
+export function receiveSignInLink(
+  hostId: string | null,
+  agentId: AgentId,
+  url: string,
+  signInId?: string,
+  deviceCode?: string,
+): void {
   const key = signInKey(hostId, agentId)
   const current = useStartedSignIns.getState().started[key]
+  if (!current || current.cancelled || (signInId && signInId !== current.signInId)) return
+  if (harnessOf(agentId) === 'codex') {
+    if (signInId !== current.signInId || current.page !== null) return
+    if (current.methodId === 'chat-gpt-device-code') {
+      if (url !== CODEX_DEVICE_PAGE || !deviceCode || !CODEX_DEVICE_CODE.test(deviceCode)) return
+    } else if (current.methodId !== 'chat-gpt' || deviceCode || !isCodexLoginLink(url)) return
+    setStarted(key, () => ({ ...current, page: url, deviceCode }))
+    return
+  }
   const protocol = URL.parse(url)?.protocol
-  if (!current || current.cancelled || (protocol !== 'https:' && protocol !== 'http:')) return
+  if (protocol !== 'https:' && protocol !== 'http:') return
   setStarted(key, () => ({ ...current, page: url }))
   openSignInPage(url)
 }
@@ -540,11 +571,11 @@ export function openSignInPage(url: string): void {
   window.open(url, '_blank', 'noreferrer')
 }
 
-/** The page the agent's sign-in this window started handed over, while it waits; else null. */
-export function useSignInPage(hostId: string | null, agentId: AgentId): string | null {
+/** In-memory only, from starting the request until cancellation or completion. */
+export function useStartedSignIn(hostId: string | null, agentId: AgentId): StartedSignIn | null {
   return useStartedSignIns((state) => {
     const started = state.started[signInKey(hostId, agentId)]
-    return started && !started.cancelled ? started.page : null
+    return started && !started.cancelled ? started : null
   })
 }
 

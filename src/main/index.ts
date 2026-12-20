@@ -24,7 +24,12 @@ import {
 import { ATTENTION_SETTING } from '@shared/attention'
 import { electronApp } from '@electron-toolkit/utils'
 import { ARTIFACT_ID, parseArtifactRef } from '@shared/artifacts'
-import { BROWSER_PARTITION, isDraftBrowserSession, sessionBrowserTabsOf } from '@shared/browser'
+import {
+  BROWSER_PARTITION,
+  browserProfileHostName,
+  isDraftBrowserSession,
+  sessionBrowserTabsOf,
+} from '@shared/browser'
 import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
 import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
@@ -851,6 +856,7 @@ async function start(): Promise<void> {
   const hostRef: { current: AgentHost | null } = { current: null }
   const hostSessionsRef: { current: HostSessions | null } = { current: null }
   let remoteBrowserRef: RemoteBrowser | null = null
+  let remoteHostRef: RemoteHost | null = null
   const browserSessionHostOf = (sessionId: string): string | null =>
     remoteBrowserRef?.hostOf(sessionId) ?? hostSessionsRef.current?.hostOfSession(sessionId) ?? null
   const hostName = (): string => settings.get().remote.name?.trim() || hostname()
@@ -924,7 +930,7 @@ async function start(): Promise<void> {
   browserViewsRef.current = browserViews
   let browserExtensionUpdater: BrowserExtensionUpdater | null = null
   const externalBrowser = new ExternalBrowserManager({
-    hostName,
+    hostName: () => browserProfileHostName(hostName(), remoteHostRef?.hosts),
     onTabShared: onLocalBrowserBound,
     env: {
       platform: process.platform,
@@ -1387,7 +1393,6 @@ async function start(): Promise<void> {
     code: 'offline',
     message: 'Remote host sessions are still starting.',
   })
-  let remoteHostRef: RemoteHost | null = null
   let inboxStatusRef: (() => Promise<HostInboxStatus>) | null = null
   let configSyncRef: ConfigSyncService | null = null
   let sharingRef: Sharing | null = null
@@ -3371,6 +3376,7 @@ async function start(): Promise<void> {
     genUiFrames,
     browserViews,
     externalBrowser,
+    browserSessionHostOf,
     onLocalBrowserBound,
     browserExtensionUpdater,
     siteIcons,

@@ -45,6 +45,22 @@ function makeWindowPort(): FakeWindowPort {
 }
 
 describe('DirectWindowEvents direct remote RPC routing', () => {
+  it('routes sign-in prompts through the request owner instead of broadcasting to windows', () => {
+    const events = new DirectWindowEvents()
+    events.setEnabled(true)
+    const win = makeWindowPort()
+    events.connectWindow(1, win.channel)
+    const toMain = vi.fn()
+    const prompt = {
+      type: 'event',
+      event: { type: 'agents.signInLink', agentId: 'codex', signInId: 'current' },
+    }
+    events.dispatch(HOST_A, prompt, toMain)
+    expect(win.sent).toEqual([])
+    expect(toMain).toHaveBeenCalledWith(prompt)
+    expect(MAIN_ONLY_REMOTE_METHODS.has('agents.authenticate')).toBe(true)
+  })
+
   it('routes eligible direct RPC requests and responses directly to the asking window, bypassing main', () => {
     const forwarded: {
       hostId: string

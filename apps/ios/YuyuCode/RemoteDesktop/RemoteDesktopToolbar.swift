@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// Collapsible floating dark-glass toolbar & system IME direct-input bar for Remote Desktop:
 /// - Expands between a compact edge capsule and a two-row translucent dark glass control bar.
@@ -18,13 +18,60 @@ struct RemoteDesktopToolbar: View {
   @Binding var viewport: RemoteDesktopViewport
   let onDisconnect: () -> Void
 
+  @Environment(\.scenePhase) private var scenePhase
+  @Environment(AppModel.self) private var app
   @State private var imeDraft = ""
   @State private var imeFocused = false
+  @State private var voice = VoiceInputController()
+  @State private var voicePanelVisible = false
+  @State private var voicePreviewing = false
+  @State private var voicePreviewText = ""
 
   private var isReadOnly: Bool { !stream.canControl }
 
   var body: some View {
     VStack(spacing: 8) {
+      if voicePanelVisible && stream.canControl {
+        RemoteDesktopVoicePanel(
+          controller: voice,
+          previewText: $voicePreviewText,
+          isPreviewing: voicePreviewing,
+          onCancel: {
+            voice.cancel()
+            voicePreviewText = ""
+            voicePreviewing = false
+            voicePanelVisible = false
+          },
+          onStopToPreview: {
+            Task { @MainActor in
+              let text = await voice.finish()
+              if !text.isEmpty && voice.phase == .idle && voicePanelVisible {
+                voicePreviewText = text
+                voicePreviewing = true
+              }
+            }
+          },
+          onRetryRecord: {
+            voicePreviewText = ""
+            voicePreviewing = false
+            voice.start(appLanguage: app.language, isSample: app.isSample)
+          },
+          onConfirmSend: {
+            let payload = voicePreviewText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !payload.isEmpty, stream.canControl else { return }
+            stream.sendLiteralText(payload)
+            voicePreviewText = ""
+            voicePreviewing = false
+            voicePanelVisible = false
+          },
+          onFallbackToSystem: {
+            voicePreviewing = false
+            voice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+          }
+        )
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+
       if imeBarVisible && stream.canControl {
         imeInputBar
           .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -43,11 +90,52 @@ struct RemoteDesktopToolbar: View {
     .padding(.bottom, 8)
     .animation(.snappy(duration: 0.24), value: collapsed)
     .animation(.snappy(duration: 0.24), value: imeBarVisible)
+    .animation(.snappy(duration: 0.24), value: voicePanelVisible)
+    .voiceInput(voice)
+    .onAppear {
+      voice.onAutoFinish = { text in
+        voicePreviewText = text
+        voicePreviewing = true
+        voicePanelVisible = true
+      }
+    }
+    .onDisappear {
+      voice.onAutoFinish = nil
+      voice.cancel()
+    }
+    .onChange(of: voice.phase) { _, phase in
+      if phase == .idle && voice.pendingAppleServerConsent == nil && !voicePreviewing {
+        voicePanelVisible = false
+      }
+    }
+    .onChange(of: voice.pendingAppleServerConsent) { old, next in
+      if old != nil && next == nil && voice.phase == .idle { voicePanelVisible = false }
+    }
     .onChange(of: stream.canControl) { _, canControl in
       if !canControl {
         imeFocused = false
         imeBarVisible = false
+        guard scenePhase == .active else { return }
+        voice.cancel()
+        voicePanelVisible = false
+        voicePreviewing = false
       }
+    }
+  }
+
+  private func toggleVoiceInput() {
+    if voicePanelVisible {
+      voice.cancel()
+      voicePreviewText = ""
+      voicePreviewing = false
+      voicePanelVisible = false
+    } else {
+      imeFocused = false
+      imeBarVisible = false
+      voicePreviewText = ""
+      voicePreviewing = false
+      voicePanelVisible = true
+      voice.start(appLanguage: app.language, isSample: app.isSample)
     }
   }
 
@@ -71,6 +159,21 @@ struct RemoteDesktopToolbar: View {
 
       if stream.canControl {
         Button {
+          toggleVoiceInput()
+        } label: {
+          Image(icon: .mic)
+            .font(Typography.icon(15, .medium))
+            .foregroundStyle(voicePanelVisible ? Palette.switchOn : .white.opacity(0.92))
+            .frame(width: 34, height: 34)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Voice input", tableName: "Yuyu"))
+
+        Button {
+          if voicePanelVisible {
+            voice.cancel()
+            voicePanelVisible = false
+          }
           imeBarVisible.toggle()
           imeFocused = imeBarVisible
         } label: {
@@ -101,7 +204,7 @@ struct RemoteDesktopToolbar: View {
     }
     .padding(.horizontal, 4)
     .frame(height: 40)
-    .yuyuGlass(in: Capsule(), interactive: true, fallback: .darkOverlay)
+    .yuyuGlass(in: Capsule(), interactive: true, tint: .black.opacity(0.65), fallback: .darkOverlay)
   }
 
   // MARK: - Expanded Glass Bar
@@ -115,7 +218,9 @@ struct RemoteDesktopToolbar: View {
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 9)
-    .yuyuGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true, fallback: .darkOverlay)
+    .yuyuGlass(
+      in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true, tint: .black.opacity(0.65),
+      fallback: .darkOverlay)
   }
 
   // MARK: - Row 1: Sticky Modifiers & Special Keys
@@ -254,10 +359,22 @@ struct RemoteDesktopToolbar: View {
       HStack(spacing: 6) {
         if !isReadOnly {
           toolbarPillButton(
+            icon: .mic,
+            title: Text("Voice", tableName: "Yuyu"),
+            active: voicePanelVisible
+          ) {
+            toggleVoiceInput()
+          }
+
+          toolbarPillButton(
             icon: .keyboard,
             title: Text("Keyboard"),
             active: imeBarVisible
           ) {
+            if voicePanelVisible {
+              voice.cancel()
+              voicePanelVisible = false
+            }
             imeBarVisible.toggle()
             imeFocused = imeBarVisible
           }
@@ -476,7 +593,7 @@ struct RemoteDesktopToolbar: View {
     }
     .padding(.horizontal, 12)
     .padding(.vertical, 6)
-    .yuyuGlass(in: Capsule(), interactive: true, fallback: .darkOverlay)
+    .yuyuGlass(in: Capsule(), interactive: true, tint: .black.opacity(0.65), fallback: .darkOverlay)
   }
 
   // MARK: - Labels & Glyphs

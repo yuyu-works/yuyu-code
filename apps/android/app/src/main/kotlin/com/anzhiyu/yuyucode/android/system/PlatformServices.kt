@@ -46,8 +46,12 @@ import kotlin.coroutines.resume
  */
 class AndroidSecureStore(private val context: Context) {
     private val alias = "sh.kettu.android.master_key.v1"
-    private val prefs = context.getSharedPreferences("kettu_secure_vault", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(VAULT_NAME, Context.MODE_PRIVATE)
     private val lock = Any()
+
+    internal companion object {
+        const val VAULT_NAME = "kettu_secure_vault"
+    }
 
     /**
      * 获取或创建硬件隔离 AES-256-GCM 主密钥。

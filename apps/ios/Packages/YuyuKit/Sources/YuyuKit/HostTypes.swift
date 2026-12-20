@@ -609,6 +609,12 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
     public var created: Bool
   }
 
+  public struct AuthMethod: Codable, Hashable, Sendable {
+    public var id: String
+    public var type: String
+    public var delegated: Bool?
+  }
+
   public struct Capabilities: Codable, Hashable, Sendable {
     /// It reports plan limits from its own report, such as Claude Code's `/usage`.
     public var reports: Bool?
@@ -670,6 +676,7 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
   public var disabled: Bool?
   /// `unknown`, `signed-in` or `required`.
   public var signIn: String?
+  public var authMethods: [AuthMethod]?
   public var credentialExpired: Bool?
   public var canLogout: Bool?
   /// The program picked on the host, if any.

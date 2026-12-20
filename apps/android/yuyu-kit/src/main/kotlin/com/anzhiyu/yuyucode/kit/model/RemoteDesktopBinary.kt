@@ -26,6 +26,8 @@ import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
 import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
 import com.anzhiyu.yuyucode.kit.remote.DataLaneRelayPolicy
+import com.anzhiyu.yuyucode.kit.remote.DataLaneRouteKind
+import com.anzhiyu.yuyucode.kit.remote.RdRelayRequest
 import com.anzhiyu.yuyucode.kit.remote.HexCodec
 import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.LaneTarget
@@ -807,6 +809,8 @@ data class RemoteDesktopBinaryOpenParams(
     val mapPrimaryModifier: Boolean? = null,
     val localCursor: Boolean? = true,
     val bypassP2pBackoff: Boolean = false,
+    val languageTag: String = java.util.Locale.getDefault().toLanguageTag(),
+    val confirmRdRelay: suspend (String) -> Boolean = { false },
 )
 
 /** Inbound lifecycle, control, and binary video events emitted by [RemoteDesktopBinarySession]. */
@@ -817,7 +821,11 @@ sealed class RemoteDesktopBinaryInbound {
         LIVE,
     }
 
-    data class PhaseChanged(val phase: Phase, val routeKind: RemoteDesktopRouteKind?) : RemoteDesktopBinaryInbound()
+    data class PhaseChanged(
+        val phase: Phase,
+        val routeKind: RemoteDesktopRouteKind?,
+        val rdNodeName: String? = null,
+    ) : RemoteDesktopBinaryInbound()
     data class Control(val message: RemoteDesktopHostToViewerControl) : RemoteDesktopBinaryInbound()
     data class Video(val packet: RemoteDesktopVideoPacket) : RemoteDesktopBinaryInbound()
     /** Older host without `"data-lane"` on a non-official-relay route; caller may fall back to legacy RPC. */
@@ -832,7 +840,7 @@ sealed class RemoteDesktopBinaryInbound {
 
 /**
  * Manages one binary Remote Desktop viewer session (`rd/control` + `rd/video`) over an encrypted
- * [ClientDataLane], enforcing strict [DataLaneRelayPolicy.NO_OFFICIAL] with zero official-relay fallback.
+ * [ClientDataLane], using direct, P2P, self-hosted or viewer-bound dedicated transport.
  */
 class RemoteDesktopBinarySession private constructor(
     val viewerId: String,
@@ -911,6 +919,10 @@ class RemoteDesktopBinarySession private constructor(
                 via = remote,
                 policy = DataLaneRelayPolicy.NO_COMMUNITY,
                 bypassP2pBackoff = params.bypassP2pBackoff,
+                rd = RdRelayRequest(viewerId, params.confirmRdRelay, languageTag = params.languageTag) { error ->
+                    emit(RemoteDesktopBinaryInbound.Error(error))
+                    close()
+                },
                 onStage = { stage ->
                     when (stage) {
                         ClientDataLane.DialStage.DIALING_DIRECT,
@@ -926,7 +938,7 @@ class RemoteDesktopBinarySession private constructor(
             close()
             return
         } catch (e: HostRpcException) {
-            if (e.code == "unavailable" && !ctx.isOnBlockedRdRelay) {
+            if (e.code == "unavailable" && !e.isOfficialRelayRestricted && !remote.isOnBlockedRdRelay()) {
                 emit(RemoteDesktopBinaryInbound.FallbackRpc(allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay)))
                 close()
                 return
@@ -940,21 +952,23 @@ class RemoteDesktopBinarySession private constructor(
             return
         }
 
-        runAttached(dialedLane, params, ownsLane = true)
+        runAttached(dialedLane, params, ownsLane = true, dialedForViewer = true)
     }
 
     private suspend fun runAttached(
         attachedLane: ClientDataLane,
         params: RemoteDesktopBinaryOpenParams,
         ownsLane: Boolean,
+        dialedForViewer: Boolean = false,
     ) {
         if (isClosed) {
             if (ownsLane) attachedLane.close()
             return
         }
 
-        // Defense-in-depth fail-closed check: NEVER stream Remote Desktop over community pool or main relay.
-        if (!attachedLane.routeKind.satisfies(DataLaneRelayPolicy.NO_COMMUNITY)) {
+        // Even an owned lane passed to attach() belongs to a different viewer.
+        val dedicated = dialedForViewer && ownsLane && attachedLane.routeKind == DataLaneRouteKind.RD_RELAY
+        if (!dedicated && !attachedLane.routeKind.satisfies(DataLaneRelayPolicy.NO_OFFICIAL)) {
             if (ownsLane) attachedLane.close()
             emit(
                 RemoteDesktopBinaryInbound.Error(
@@ -967,6 +981,10 @@ class RemoteDesktopBinarySession private constructor(
 
         val viewerRoute = RemoteDesktopRouteKind.fromDataLaneRoute(attachedLane.routeKind)
         synchronized(lock) {
+            if (_closed) {
+                if (ownsLane) attachedLane.close()
+                return
+            }
             lane = attachedLane
             this.ownsLane = ownsLane
             _routeKind = viewerRoute
@@ -1035,7 +1053,9 @@ class RemoteDesktopBinarySession private constructor(
             return
         }
         synchronized(lock) { videoStream = openedVideo }
-        emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, viewerRoute))
+        emit(RemoteDesktopBinaryInbound.PhaseChanged(
+            RemoteDesktopBinaryInbound.Phase.LIVE, viewerRoute, attachedLane.rdNodeName,
+        ))
 
         registerJob(rdBinaryScope.launch { readVideoLoop(openedVideo) })
     }
@@ -1145,7 +1165,7 @@ class RemoteDesktopBinarySession private constructor(
     )
 
     companion object {
-        /** Opens a new binary Remote Desktop session against [via], strictly enforcing [DataLaneRelayPolicy.NO_COMMUNITY]. */
+        /** Opens a binary viewer without reusing a cloud control or pooled data connection. */
         fun open(
             via: RemoteChannel,
             params: RemoteDesktopBinaryOpenParams = RemoteDesktopBinaryOpenParams(),

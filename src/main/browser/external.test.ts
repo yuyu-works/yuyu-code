@@ -50,6 +50,7 @@ class MockChromeCdpServer {
   private nextSession = 1
   private nextWorldId = 7
   attachGate: Promise<void> | null = null
+  delayNextList: ((reply: () => void) => void) | null = null
   createWorldGate: Promise<void> | null = null
   failHeartbeatForSessions = new Set<string>()
   port = 0
@@ -80,8 +81,13 @@ class MockChromeCdpServer {
               })
             case 'Target.setDiscoverTargets':
               return reply({})
-            case 'Target.getTargets':
-              return reply({ targetInfos: [...this.targets.values()] })
+            case 'Target.getTargets': {
+              const targetInfos = [...this.targets.values()]
+              const delay = this.delayNextList
+              this.delayNextList = null
+              if (delay) return delay(() => reply({ targetInfos }))
+              return reply({ targetInfos })
+            }
             case 'Target.createTarget': {
               const targetId = `t-${this.nextTarget++}`
               const info: MockTarget = {
@@ -647,6 +653,36 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
 
     return { server, settings, views, external, tools, opened }
   }
+
+  it.each(['session archive', 'tab removal'])(
+    'discards a late direct Chrome panel import after %s',
+    async (action) => {
+      const { external, server } = await setup()
+      await external.listUserChromeTabs('chat')
+      const delayed = Promise.withResolvers<() => void>()
+      server.delayNextList = delayed.resolve
+      const imported = external.shareTab('chat', 'priv-1', { makeActive: true })
+      const reply = await delayed.promise
+      if (action === 'session archive') external.endSessions(['chat'])
+      else {
+        server.targets.delete('priv-1')
+        server.broadcast({ method: 'Target.targetDestroyed', params: { targetId: 'priv-1' } })
+      }
+      reply()
+      expect((await imported).tabs).toEqual([])
+      expect(external.boundSessionIds()).not.toContain('chat')
+      expect(server.commands.some((c) => c.method === 'Target.attachToTarget')).toBe(false)
+    },
+  )
+
+  it('returns to the configured default after unsharing the last direct Chrome tab', async () => {
+    const { external } = await setup({ browserSettings: { defaultEngine: 'builtin' } })
+    await external.shareTab('chat', 'priv-1')
+    expect(external.engineOf('chat')).toBe('autoconnect')
+    const state = await external.revokeTab('chat', 'priv-1')
+    expect(state).toMatchObject({ engine: 'builtin', tabs: [] })
+    expect(external.boundSessionIds()).not.toContain('chat')
+  })
 
   it('runs browser_navigate, browser_tabs and browser_resize over CDP while hiding private Chrome tabs', async () => {
     const { server, external, tools, opened } = await setup()
@@ -1336,7 +1372,7 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     ).toBe(true)
     expect(selectExtTeardown.some((e) => e.method === 'cdp.detach' && e.tabId === 55)).toBe(true)
 
-    // 7. claimPendingSharedTabs on an autoconnect session tears down the old direct tab first.
+    // 7. Focusing an autoconnect session claims the pending share after direct teardown.
     await tools.call(5, 's1', 'browser_navigate', { url: 'http://localhost:5173/direct-3' })
     const directTab3 = external.agentTab('s1')!
     external.setActiveSession(null)
@@ -1344,7 +1380,8 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     await vi.waitFor(() => {
       expect(external.hasPendingSharedTabs()).toBe(true)
     })
-    await external.claimPendingSharedTabs('s1')
+    external.setActiveSession({ sessionId: 's1', title: 'Chat', agentName: null, readOnly: false })
+    await vi.waitFor(() => expect(external.hasPendingSharedTabs()).toBe(false))
     expect(external.engineOf('s1')).toBe('extension')
     expect(external.tabTarget(directTab3)).toBeNull()
     expect(ext.attached.has(55)).toBe(true)

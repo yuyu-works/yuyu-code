@@ -3,7 +3,7 @@
 // left hidden or empty with nothing said.
 
 import { app, BrowserWindow, dialog } from 'electron'
-import { t } from './i18n'
+import { appName, t } from './i18n'
 import { createLogger } from './log'
 import { loadRenderer } from './renderer'
 import { RestartPolicy, type RestartPolicyOptions } from './restart-policy'
@@ -116,9 +116,9 @@ async function askToRestart(window: BrowserWindow, page: Page): Promise<void> {
   page.asking = true
   const options: Electron.MessageBoxOptions = {
     type: 'error',
-    message: t('pageGone.title', { name: app.name }),
-    detail: t('pageGone.detail', { name: app.name }),
-    buttons: [t('pageGone.restart', { name: app.name }), t('pageGone.quit')],
+    message: t('pageGone.title', { name: appName() }),
+    detail: t('pageGone.detail', { name: appName() }),
+    buttons: [t('pageGone.restart', { name: appName() }), t('pageGone.quit')],
     defaultId: 0,
     cancelId: 1,
     noLink: true,

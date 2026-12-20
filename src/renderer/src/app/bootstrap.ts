@@ -370,7 +370,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       receiveAgentOptions(event.options, hostId)
       return
     case 'agents.signInLink':
-      receiveSignInLink(hostId, event.agentId, event.url)
+      receiveSignInLink(hostId, event.agentId, event.url, event.signInId, event.deviceCode)
       return
     case 'routine.changed':
       useRoutinesStore.getState().receive(event.routine, hostId)

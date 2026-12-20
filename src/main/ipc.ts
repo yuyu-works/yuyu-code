@@ -241,6 +241,7 @@ export interface IpcDeps {
   genUiFrames: GenUiFrames
   browserViews: BrowserViews
   externalBrowser: ExternalBrowserManager
+  browserSessionHostOf(sessionId: string): string | null
   onLocalBrowserBound?(sessionId: string): void
   browserExtensionUpdater: BrowserExtensionUpdater
   siteIcons: SiteIcons
@@ -939,6 +940,7 @@ export function registerIpcHandlers({
   genUiFrames,
   browserViews,
   externalBrowser,
+  browserSessionHostOf,
   onLocalBrowserBound,
   browserExtensionUpdater,
   siteIcons,
@@ -2191,7 +2193,10 @@ export function registerIpcHandlers({
   handle('browser:open-link', 2, async (_, id, url) => {
     const page = sessionId(id)
     const outcome = await openSessionBrowserLink(page, url, { browserViews, externalBrowser })
-    if (outcome === 'external' || outcome === 'builtin') onLocalBrowserBound?.(page)
+    // Following a thread link does not choose a new browser host for a remote session.
+    if ((outcome === 'external' || outcome === 'builtin') && browserSessionHostOf(page) === null) {
+      onLocalBrowserBound?.(page)
+    }
     return outcome
   })
   handle('browser:back', 1, (_, id) => {

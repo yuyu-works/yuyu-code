@@ -206,7 +206,7 @@ final class FakeAccountService: Sendable {
 
 private let client = AccountClientInfo(name: "iPhone", os: "iOS 26.1", arch: "arm64", version: "0.3.0")
 
-private struct AccountSetup {
+struct AccountSetup {
   let service = FakeAccountService()
   let secrets = MemorySecrets()
 
@@ -362,6 +362,40 @@ private struct AccountSetup {
     #expect(status.account?.profile.name == nil)
     #expect(status.account?.profile.displayName == "ada@example.com")
     #expect(await setup.account().status.account?.profile.name == nil)
+  }
+
+  @Test func signOutClearsOnlyVoiceCredentialsAndEngine() async throws {
+    for revoked in [false, true] {
+      let setup = AccountSetup()
+      let voice = MemorySecrets()
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      defaults.set("volcengine", forKey: "voiceInput.engine")
+      defaults.set(false, forKey: "voiceInput.volcengine.enablePunc")
+      try voice.write(Data("synthetic".utf8), account: "volcengine-credentials-v1")
+      try voice.write(Data([42]), account: "unrelated")
+
+      let store = AccountStore(store: setup.secrets, voiceStore: voice, defaults: { UserDefaults(suiteName: suite)! })
+      let account = YuyuAccount(
+        service: setup.service.service, store: store, client: client, language: { "en" }, now: { .distantFuture })
+      _ = await account.signIn { _ in throw SignInCancelled() }
+      #expect(try voice.read(account: "volcengine-credentials-v1") != nil)
+      #expect(defaults.string(forKey: "voiceInput.engine") == "volcengine")
+      _ = await account.signIn { [service = setup.service] url in service.approve(url) }
+      try #require(await account.status.account != nil)
+      if revoked {
+        setup.service.state.withLock { $0.revoked[1] = "signed_out_from_account_page" }
+        _ = await account.check()
+      } else {
+        await account.signOut()
+      }
+      #expect(await account.status.account == nil)
+      #expect(try voice.read(account: "volcengine-credentials-v1") == nil)
+      #expect(defaults.object(forKey: "voiceInput.engine") == nil)
+      #expect(defaults.object(forKey: "voiceInput.volcengine.enablePunc") as? Bool == false)
+      #expect(try voice.read(account: "unrelated") == Data([42]))
+    }
   }
 
   @Test func signsOutAtTheServiceAndForgetsTheSignIn() async throws {

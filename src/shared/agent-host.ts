@@ -2001,9 +2001,17 @@ export interface HostContract {
   'agents.environment': { params: void; result: EnvironmentInfo }
   // Its page, when it hands one over, comes to the asking port as `agents.signInLink`. A paired
   // device may not run an agent method that opens a browser on this computer instead.
-  'agents.authenticate': { params: { agentId: AgentId; methodId: string }; result: void }
+  'agents.authenticate': {
+    params: { agentId: AgentId; methodId: string; signInId?: string }
+    result: void
+  }
   // Stops the agent's sign-in in progress, whose `agents.authenticate` then rejects.
-  'agents.cancelSignIn': { params: { agentId: AgentId }; result: void }
+  'agents.cancelSignIn': { params: { agentId: AgentId; signInId?: string }; result: void }
+  // One browser login on the initiating port. The CLI remains the only token recipient.
+  'agents.submitCodexCallback': {
+    params: { agentId: AgentId; signInId: string; callbackUrl: string }
+    result: boolean
+  }
   // Starts `agy acp --login` for an Antigravity agent and returns the Google OAuth URL.
   'agents.startAgyLogin': { params: { agentId: AgentId }; result: { url: string } }
   // Submits the authorization code or callback URL to the running `agy acp --login` process.
@@ -4560,6 +4568,7 @@ export const HOST_METHODS = [
   'agents.environment',
   'agents.authenticate',
   'agents.cancelSignIn',
+  'agents.submitCodexCallback',
   'agents.startAgyLogin',
   'agents.finishAgyLogin',
   'agents.cancelAgyLogin',
@@ -5235,7 +5244,13 @@ export type HostEvent =
   | { type: 'ssh.leases'; leases: SshAccessLease[] }
   | { type: 'ssh.forwards'; forwards: SshPortForward[] }
   // To the port whose `agents.authenticate` runs: the agent's sign-in page, for its device to open.
-  | { type: 'agents.signInLink'; agentId: AgentId; url: string }
+  | {
+      type: 'agents.signInLink'
+      agentId: AgentId
+      url: string
+      signInId?: string
+      deviceCode?: string
+    }
   // `noProject` is absent from hosts that cannot pin No project; `projectGroups` is absent from
   // older hosts that do not support named project groups.
   | {

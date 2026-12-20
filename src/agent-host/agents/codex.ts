@@ -57,6 +57,7 @@ export const CODEX: AgentDefinition = {
     npmPlatformPackages: CODEX_PLATFORM_PACKAGES,
     order: ['script', 'brew', 'npm'],
   },
+  pageSignIns: ['chat-gpt', 'chat-gpt-device-code'],
   reportsAccount: true,
   cli: CODEX_CLI,
   configVariable: CONFIG_VARIABLES.codex,

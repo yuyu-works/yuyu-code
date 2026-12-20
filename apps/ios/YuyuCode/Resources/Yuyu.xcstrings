@@ -34,6 +34,39 @@
         }
       }
     },
+    "Sign in with a device code": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用设备码登录"
+          }
+        }
+      }
+    },
+    "Enter this one-time code on the verification page in any browser. Never share the code.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在任意浏览器中打开验证页，输入下方的一次性代码。请勿将代码分享给他人。"
+          }
+        }
+      }
+    },
+    "If prompted, enable device code sign-in in ChatGPT under Settings › Security. For a managed workspace, ask your administrator.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果 ChatGPT 提示需要开启设备码登录，请前往“设置 › 安全”开启。使用受管理的工作区时，请联系管理员。"
+          }
+        }
+      }
+    },
     "Device limit reached. Remove an unused device to add this computer.": {
       "extractionState": "manual",
       "localizations": {
@@ -1451,6 +1484,1128 @@
           "stringUnit": {
             "state": "translated",
             "value": "远程桌面需要直连、P2P 或受支持的中继。"
+          }
+        }
+      }
+    },
+    "Voice input": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音输入"
+          }
+        }
+      }
+    },
+    "Tap to start speaking": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点按开始语音输入"
+          }
+        }
+      }
+    },
+    "Voice": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音"
+          }
+        }
+      }
+    },
+    "System": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统识别"
+          }
+        }
+      }
+    },
+    "Volcengine": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "火山引擎"
+          }
+        }
+      }
+    },
+    "On-device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端上识别"
+          }
+        }
+      }
+    },
+    "Apple speech": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "苹果语音"
+          }
+        }
+      }
+    },
+    "Polishing…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在润色…"
+          }
+        }
+      }
+    },
+    "Starting microphone…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在打开麦克风…"
+          }
+        }
+      }
+    },
+    "Listening…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在聆听…"
+          }
+        }
+      }
+    },
+    "Cancel voice input": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消语音输入"
+          }
+        }
+      }
+    },
+    "Elapsed %lld seconds": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已录制 %lld 秒"
+          }
+        }
+      }
+    },
+    "Finish and edit": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成并编辑"
+          }
+        }
+      }
+    },
+    "Finish and send": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成并发送"
+          }
+        }
+      }
+    },
+    "Dismiss": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
+          }
+        }
+      }
+    },
+    "Use system recognition": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次改用系统识别"
+          }
+        }
+      }
+    },
+    "Open Settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前往系统设置"
+          }
+        }
+      }
+    },
+    "Voice settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音设置"
+          }
+        }
+      }
+    },
+    "Microphone access is turned off. Allow microphone access in iOS Settings to dictate.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未开启麦克风权限。请前往 iOS「设置」允许麦克风权限后再使用语音输入。"
+          }
+        }
+      }
+    },
+    "Speech recognition permission is turned off. Allow it in iOS Settings or switch to Volcengine.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未开启语音识别权限。请前往 iOS「设置」开启，或在设置中改用火山引擎。"
+          }
+        }
+      }
+    },
+    "System speech recognition is unavailable right now. You can configure Volcengine in Voice input settings or use keyboard dictation.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统语音识别当前不可用。你可以在「语音输入」设置中配置火山引擎，或使用输入法自带的语音输入。"
+          }
+        }
+      }
+    },
+    "Volcengine credentials are not set yet. Configure them in Settings › Voice input, or use system recognition this time.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未填写火山引擎凭据。请前往「设置 › 语音输入」配置，或本次改用系统识别。"
+          }
+        }
+      }
+    },
+    "Volcengine streaming is disabled in Example mode. Use system recognition instead.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "示例模式下不连接火山引擎，请改用系统识别。"
+          }
+        }
+      }
+    },
+    "Couldn't start the microphone right now. Check if another app is using audio and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法启动麦克风，请检查是否有其他应用占用音频后重试。"
+          }
+        }
+      }
+    },
+    "Volcengine rejected your credentials or Resource ID. Check your API Key or App ID/Token in Voice input settings.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "火山引擎鉴权失败：请检查「语音输入」设置里的 API Key（或 App ID / Access Token）与资源 ID 是否正确。"
+          }
+        }
+      }
+    },
+    "Volcengine account quota is exhausted, overdue, or over the concurrency limit. Check your Volcengine billing console.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "火山引擎额度不足、账号欠费或超出并发限制，请检查火山引擎控制台账单与配额。"
+          }
+        }
+      }
+    },
+    "Couldn't reach Volcengine. Check your network connection and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接火山引擎，请检查网络连接后重试。"
+          }
+        }
+      }
+    },
+    "Volcengine rejected the audio request. Verify your Resource ID matches a streaming ASR model.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "火山引擎拒绝了该音频请求，请确认资源 ID 对应流式语音识别模型。"
+          }
+        }
+      }
+    },
+    "Volcengine returned a temporary server error. Try again or use system recognition this time.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "火山引擎服务暂时出错，请重试或本次改用系统识别。"
+          }
+        }
+      }
+    },
+    "Use Apple’s speech servers?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用苹果服务器识别？"
+          }
+        }
+      }
+    },
+    "Allow for this language": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许该语言使用"
+          }
+        }
+      }
+    },
+    "On-device recognition isn’t available for %@ on this device. Allowing this sends audio to Apple’s servers for recognition and remembers your choice for this language.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备不支持 %@ 的端上识别。允许后，该语言的语音会发给苹果服务器识别，并记住你的选择。"
+          }
+        }
+      }
+    },
+    "Done": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成"
+          }
+        }
+      }
+    },
+    "Stop and preview text": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止并预览文字"
+          }
+        }
+      }
+    },
+    "Preview before sending to computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送给电脑前先预览"
+          }
+        }
+      }
+    },
+    "Recognized text will appear here…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "识别出的文字会显示在这里…"
+          }
+        }
+      }
+    },
+    "Recognized text preview": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音识别文字预览"
+          }
+        }
+      }
+    },
+    "Retry": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重录"
+          }
+        }
+      }
+    },
+    "Record again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新录音"
+          }
+        }
+      }
+    },
+    "Send to computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送到电脑"
+          }
+        }
+      }
+    },
+    "Speech recognition engine and Volcengine API credentials": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音识别方式与火山引擎凭据"
+          }
+        }
+      }
+    },
+    "Downloading on-device speech model…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在下载端上语音模型…"
+          }
+        }
+      }
+    },
+    "Recognition engine": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "识别方式"
+          }
+        }
+      }
+    },
+    "System recognition": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统识别"
+          }
+        }
+      }
+    },
+    "Runs on this %@ when supported so audio never leaves your device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持时在这台 %@ 端上完成识别，音频不会离开你的设备。"
+          }
+        }
+      }
+    },
+    "Volcengine (Doubao Speech)": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "火山引擎（豆包语音）"
+          }
+        }
+      }
+    },
+    "Real-time streaming with punctuation, number formatting, filler removal and two-pass refinement.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时流式识别，支持智能标点、数字规整、去口头禅和二遍校正。"
+          }
+        }
+      }
+    },
+    "Language follows your app language and supports mixed Chinese and English. When a language requires Apple’s servers, you’ll be asked before audio is sent.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "识别语言跟随应用语言，支持中英文混说。若某种语言必须经由苹果服务器识别，会先征得你同意。"
+          }
+        }
+      }
+    },
+    "Audio streams straight from this %@ to Volcengine and never passes through Yuyu Code servers. Your Volcengine account is billed according to your plan.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音频会从这台 %@ 直接发给火山引擎，不经过鱼鱼 Code 的任何服务器，费用按你自己的火山引擎账号套餐计算。"
+          }
+        }
+      }
+    },
+    "Reset Apple server consent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重置苹果服务器授权记录"
+          }
+        }
+      }
+    },
+    "You previously allowed Apple’s speech servers for languages without on-device models. Resetting asks again next time.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你此前允许过部分无端上模型的语言经苹果服务器识别，重置后下次会重新询问。"
+          }
+        }
+      }
+    },
+    "Clear saved Volcengine credentials?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除已保存的火山引擎凭据？"
+          }
+        }
+      }
+    },
+    "Clear credentials": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除凭据"
+          }
+        }
+      }
+    },
+    "Your API Key and tokens will be removed from this device’s Keychain.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将从本机钥匙串中删除你的 API Key 与访问令牌。"
+          }
+        }
+      }
+    },
+    "Auth mode": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鉴权方式"
+          }
+        }
+      }
+    },
+    "API Key": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API Key"
+          }
+        }
+      }
+    },
+    "App ID + Token": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App ID + Token"
+          }
+        }
+      }
+    },
+    "Saved API Key": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已存 API Key"
+          }
+        }
+      }
+    },
+    "API Key saved and masked": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API Key 已加密保存并打码显示"
+          }
+        }
+      }
+    },
+    "Enter new API Key to replace": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入新的 API Key 以替换"
+          }
+        }
+      }
+    },
+    "Paste Volcengine API Key": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴火山引擎 API Key"
+          }
+        }
+      }
+    },
+    "Volcengine API Key": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "火山引擎 API Key"
+          }
+        }
+      }
+    },
+    "Saved App ID": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已存 App ID"
+          }
+        }
+      }
+    },
+    "Enter new App ID to replace": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入新的 App ID 以替换"
+          }
+        }
+      }
+    },
+    "Paste App ID": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴 App ID"
+          }
+        }
+      }
+    },
+    "Volcengine App ID": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "火山引擎 App ID"
+          }
+        }
+      }
+    },
+    "Saved Access Token": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已存 Access Token"
+          }
+        }
+      }
+    },
+    "Enter new Access Token to replace": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入新的 Access Token 以替换"
+          }
+        }
+      }
+    },
+    "Paste Access Token": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴 Access Token"
+          }
+        }
+      }
+    },
+    "Volcengine Access Token": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "火山引擎 Access Token"
+          }
+        }
+      }
+    },
+    "Resource ID": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "资源 ID"
+          }
+        }
+      }
+    },
+    "Doubao ASR 2.0 · Hourly": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "豆包流式识别 2.0 · 小时版"
+          }
+        }
+      }
+    },
+    "Doubao ASR 2.0 · Concurrent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "豆包流式识别 2.0 · 并发版"
+          }
+        }
+      }
+    },
+    "Doubao ASR 1.0 · Hourly": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "豆包流式识别 1.0 · 小时版"
+          }
+        }
+      }
+    },
+    "Doubao ASR 1.0 · Concurrent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "豆包流式识别 1.0 · 并发版"
+          }
+        }
+      }
+    },
+    "Custom": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义"
+          }
+        }
+      }
+    },
+    "Custom Resource ID": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义资源 ID"
+          }
+        }
+      }
+    },
+    "Endpoint ID": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "资源标识"
+          }
+        }
+      }
+    },
+    "Save credentials": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存凭据"
+          }
+        }
+      }
+    },
+    "Clear": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除"
+          }
+        }
+      }
+    },
+    "Volcengine credentials": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "火山引擎凭据"
+          }
+        }
+      }
+    },
+    "Stored only in this %@’s Keychain. Used only to authenticate with Volcengine. Excluded from sync, logs and diagnostics.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅保存在这台 %@ 的钥匙串中，只用于向火山引擎鉴权。不同步，不写入日志或诊断包。"
+          }
+        }
+      }
+    },
+    "Automatic punctuation": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能标点"
+          }
+        }
+      }
+    },
+    "Number normalization": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数字规整（ITN）"
+          }
+        }
+      }
+    },
+    "Remove filler words & repetitions": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语义顺滑（去口头禅与重复）"
+          }
+        }
+      }
+    },
+    "Two-pass accuracy refinement": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二遍识别校正"
+          }
+        }
+      }
+    },
+    "Polish and correction": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "润色与校正"
+          }
+        }
+      }
+    },
+    "Enabled by default on Volcengine’s optimized streaming endpoint (bigmodel_async) for cleaner punctuation, numbers, and final sentence correction.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认在火山引擎双向流式优化接口（bigmodel_async）上全部开启，自动补全标点、规整数字并在停顿和结束时做二遍校正。"
+          }
+        }
+      }
+    },
+    "Testing connection…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在测试连接…"
+          }
+        }
+      }
+    },
+    "Test credentials": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测试"
+          }
+        }
+      }
+    },
+    "Connection verified": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "凭据验证通过"
+          }
+        }
+      }
+    },
+    "Switch to system recognition": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改用系统识别"
+          }
+        }
+      }
+    },
+    "Verification": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "凭据测试"
+          }
+        }
+      }
+    },
+    "Sends a 0.6-second built-in test clip directly to Volcengine to verify your credentials and account quota.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会发送一段 0.6 秒的内置测试音频直连火山引擎，用于验证凭据与账号额度。"
+          }
+        }
+      }
+    },
+    "Saved securely in Keychain.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安全保存到本机钥匙串。"
+          }
+        }
+      }
+    },
+    "Couldn't save credentials to Keychain.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将凭据保存到本机钥匙串。"
+          }
+        }
+      }
+    },
+    "Credentials removed from this device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从本机移除凭据。"
+          }
+        }
+      }
+    },
+    "On-device SpeechAnalyzer is available for the current app language. Audio stays on this device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前应用语言支持端上 SpeechAnalyzer 识别，音频不会离开手机。"
+          }
+        }
+      }
+    },
+    "On-device speech recognition is supported for the current app language. Audio stays on this device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前应用语言支持端上语音识别，音频不会离开手机。"
+          }
+        }
+      }
+    },
+    "On-device recognition isn’t available for this language. You’ll be asked before audio is sent to Apple’s servers.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前语言不支持端上识别，首次使用时会先征得你的同意再经苹果服务器识别。"
+          }
+        }
+      }
+    },
+    "Couldn’t read credentials from Keychain.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法从钥匙串读取凭据。"
+          }
+        }
+      }
+    },
+    "Couldn’t remove credentials from Keychain.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法从钥匙串删除凭据。"
           }
         }
       }

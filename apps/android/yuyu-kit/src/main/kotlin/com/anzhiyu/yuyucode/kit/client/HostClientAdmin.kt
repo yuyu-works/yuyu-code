@@ -1,5 +1,14 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -477,6 +486,42 @@ suspend fun HostClient.submitReport(ref: String): SubmittedReport {
 // ----------------------------------------------------------------------------
 // Harnesses 生命周期、环境、认证、供应商凭据、自动压缩与重置额度
 // ----------------------------------------------------------------------------
+
+const val CODEX_DEVICE_URL = "https://auth.openai.com/codex/device"
+private val codexDeviceCode = Regex("[A-Z0-9]{4}-[A-Z0-9]{4,5}")
+
+/** Subscribe before sending the request. Only the final RPC response confirms sign-in. */
+suspend fun HostClient.signInToCodex(agentId: String, onCode: (String) -> Unit) = coroutineScope {
+    val id = UUID.randomUUID().toString()
+    val target = buildJsonObject {
+        put("agentId", agentId)
+        put("signInId", id)
+    }
+    val reader = launch(start = CoroutineStart.UNDISPATCHED) {
+        val code = channel.events.mapNotNull { event ->
+            val payload = event.payload
+            if (event.name != "agents.signInLink" || payload.str("agentId") != agentId ||
+                payload.str("signInId") != id || payload.str("url") != CODEX_DEVICE_URL
+            ) return@mapNotNull null
+            payload.str("deviceCode")?.takeIf { codexDeviceCode.matches(it) }
+        }.first()
+        onCode(code)
+    }
+    try {
+        send("agents.authenticate", buildJsonObject {
+            put("agentId", agentId)
+            put("signInId", id)
+            put("methodId", "chat-gpt-device-code")
+        })
+    } catch (cancelled: CancellationException) {
+        withContext(NonCancellable) {
+            withTimeoutOrNull(3_000L) { runCatching { send("agents.cancelSignIn", target) } }
+        }
+        throw cancelled
+    } finally {
+        reader.cancel()
+    }
+}
 
 suspend fun HostClient.logOut(agentId: String) {
     send("agents.logout", buildJsonObject { put("agentId", agentId) })

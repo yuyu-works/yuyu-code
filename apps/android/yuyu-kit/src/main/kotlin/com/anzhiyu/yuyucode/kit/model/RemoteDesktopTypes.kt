@@ -60,6 +60,7 @@ enum class RemoteDesktopRouteKind(val rawValue: String) {
     P2P("p2p"),
     OWN_RELAY("own-relay"),
     OFFICIAL_RELAY("official-relay"),
+    RD_RELAY("rd-relay"),
     SSH("ssh"),
     LOCAL("local"),
     RELAY("relay");
@@ -74,6 +75,7 @@ enum class RemoteDesktopRouteKind(val rawValue: String) {
             DataLaneRouteKind.P2P -> P2P
             DataLaneRouteKind.OWN_RELAY -> OWN_RELAY
             DataLaneRouteKind.OFFICIAL_RELAY -> OFFICIAL_RELAY
+            DataLaneRouteKind.RD_RELAY -> RD_RELAY
             DataLaneRouteKind.COMMUNITY_RELAY, DataLaneRouteKind.MAIN_RELAY -> RELAY
         }
     }
