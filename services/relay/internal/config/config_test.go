@@ -20,6 +20,21 @@ func parse(env map[string]string) (Config, error) {
 	return Parse(func(name string) string { return env[name] })
 }
 
+func TestSTUNListen(t *testing.T) {
+	for _, env := range []map[string]string{
+		{},
+		{"KETTU_RELAY_NODE": "http://127.0.0.1", "KETTU_RELAY_LISTEN": ":24443"},
+	} {
+		if c, err := parse(env); err != nil || c.STUNListen != "" {
+			t.Fatal("expected STUN off by default", err)
+		}
+		env["KETTU_RELAY_STUN_LISTEN"] = " :3478 "
+		if c, err := parse(env); err != nil || c.STUNListen != ":3478" {
+			t.Fatal("missing STUN address", err)
+		}
+	}
+}
+
 func TestModes(t *testing.T) {
 	for _, c := range []struct {
 		env    map[string]string

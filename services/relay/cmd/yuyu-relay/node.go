@@ -22,6 +22,7 @@ func runNode(logf func(string, ...any)) error {
 	}
 	n, err := node.New(node.Options{
 		Account: cfg.Node, Dir: cfg.DataDir, Listen: cfg.Listen, Port: cfg.NodePort, Version: version, Logf: logf,
+		STUNListen: cfg.STUNListen,
 		Relay: relay.Options{
 			ConnectionsPerMinute:     cfg.ConnectionsPerMinute,
 			DevicesPerMinute:         cfg.DevicesPerMinute,

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/certs"
+	"github.com/yuyu-works/yuyu-code/services/relay/internal/stunserver"
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/tokencheck"
 	"github.com/yuyu-works/yuyu-code/services/relay/relay"
 )
@@ -85,12 +86,13 @@ func (t Timing) withDefaults() Timing {
 // Options configure a Node.
 type Options struct {
 	// Account is the account service's origin.
-	Account string
-	Dir     string
-	Listen  string
-	Port    int
-	Version string
-	Logf    func(string, ...any)
+	Account    string
+	Dir        string
+	Listen     string
+	STUNListen string
+	Port       int
+	Version    string
+	Logf       func(string, ...any)
 	// Relay holds the limits; the node fills in the rest.
 	Relay  relay.Options
 	Timing Timing
@@ -349,6 +351,8 @@ func (n *Node) Run(ctx context.Context) error {
 
 // live is the node's talk with the account service; nil when ctx is done.
 func (n *Node) live(ctx context.Context, code string) error {
+	var stun *stunserver.Server
+	defer func() { stun.Close() }()
 	if code != "" {
 		if err := n.join(ctx, code); err != nil {
 			if ctx.Err() != nil {
@@ -361,6 +365,20 @@ func (n *Node) live(ctx context.Context, code string) error {
 		wait, err := n.beat(ctx)
 		if err != nil {
 			return err
+		}
+		if n.opts.STUNListen != "" {
+			n.mu.Lock()
+			official := n.state.Operator == operatorOfficial && !n.distrusted
+			n.mu.Unlock()
+			if !official && stun != nil {
+				stun.Close()
+				stun = nil
+			} else if official && stun == nil {
+				stun, err = stunserver.Start(n.opts.STUNListen, n.opts.Logf)
+				if err != nil {
+					return fmt.Errorf("KETTU_RELAY_STUN_LISTEN: %w", err)
+				}
+			}
 		}
 		if !sleep(ctx, wait) {
 			return nil
