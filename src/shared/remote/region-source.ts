@@ -64,7 +64,7 @@ export interface SponsorSourceOptions {
   saved?: SavedRegionList | null
   save?(saved: SavedRegionList): void
   /** A peer proved that our own list is out of date. */
-  advanced?(): void
+  advanced?(list: RegionList): void
 }
 
 /**
@@ -109,7 +109,7 @@ export class SponsorSource {
     const list = await this.parse(value)
     const before = this.serial.current
     if (!list || !this.serial.take(list.serial)) return null
-    if (list.serial > before) this.options.advanced?.()
+    if (list.serial > before) this.options.advanced?.(list)
     return this.record(list)
   }
 
@@ -162,7 +162,12 @@ export interface RegionSourceOptions {
 interface RdLogin {
   session: string
   /** Only an authenticated main response can populate this view. Never restored from disk. */
-  view: { list: RegionList; etag: string | null; region: ListedRegion | null } | null
+  view: {
+    list: RegionList
+    checkedSerial: number
+    etag: string | null
+    regions: ListedRegion[]
+  } | null
 }
 
 /** The main relay's list for this client, kept current. */
@@ -203,34 +208,60 @@ export class RegionSource {
     }
   }
 
-  rdRegion(session: string): ListedRegion | null {
+  rdRegions(session: string): readonly ListedRegion[] {
     const login = this.rdLogin
-    if (!login || login.session !== session) return null
+    if (!login || login.session !== session) return []
     const view = login.view
     const sponsors = this.options.sponsors
     if (
       !view ||
       !sponsors ||
       view.list !== sponsors.list ||
-      view.list.serial < sponsors.serial.current
+      view.checkedSerial < sponsors.serial.current
     )
-      return null
-    return view.region
+      return []
+    return view.regions
+  }
+
+  /** A newer peer list may only narrow existing routes. A new dial still needs main. */
+  restrictRd(peer: RegionList): void {
+    const login = this.rdLogin
+    const view = login?.view
+    if (!login || !view || peer.serial <= view.checkedSerial) return
+    const regions = view.regions.filter((current) => {
+      const next = peer.regions.find((region) => region.id === current.id)
+      return (
+        next?.rd &&
+        current.rd &&
+        next.url === current.url &&
+        next.pin === current.pin &&
+        next.rd.generation === current.rd.generation &&
+        next.rd.port === current.rd.port &&
+        next.rd.maxStreams === current.rd.maxStreams
+      )
+    })
+    this.setRdView(login, { list: view.list, checkedSerial: peer.serial, regions, etag: null })
   }
 
   /** Never accept a fallback, a peer's list or an old login's in-flight response. */
-  async revalidateRd(session: string): Promise<ListedRegion | null> {
+  async revalidateRd(session: string): Promise<readonly ListedRegion[]> {
     const login = this.rdLogin
-    if (!this.running || !login || login.session !== session) return null
+    if (!this.running || !login || login.session !== session) return []
     await (this.reading ?? this.read(true))
-    return this.running && login === this.rdLogin ? this.rdRegion(session) : null
+    if (
+      !this.running ||
+      login !== this.rdLogin ||
+      login.view?.list.serial !== login.view?.checkedSerial
+    )
+      return []
+    return this.rdRegions(session)
   }
 
   private setRdView(login: RdLogin, view: RdLogin['view']): void {
     if (this.rdLogin !== login) return
     const previous = login.view
     login.view = view
-    if (previous?.region || view?.region) this.options.rdChanged?.()
+    if (previous?.regions.length || view?.regions.length) this.options.rdChanged?.()
   }
 
   /** Takes back what a run before kept, when it still verifies. */
@@ -409,22 +440,17 @@ export class RegionSource {
           return
         }
         const { list } = sponsors
-        const region = list.regions.find((entry) => entry.rd) ?? null
-        if (region?.rd) {
+        const regions = list.regions.filter((region) => {
+          if (!region.rd) return false
           const endpoint = new URL(region.url)
           endpoint.port = String(region.rd.port)
-          if (
-            own.regions.some(
-              ({ id, url }) => id === region.id || url === region.url || url === endpoint.origin,
-            )
-          ) {
-            this.setRdView(login, null)
-            return
-          }
-        }
+          return !own.regions.some(
+            ({ id, url }) => id === region.id || url === region.url || url === endpoint.origin,
+          )
+        })
         // Never send a wildcard or a set of validators for an account-specific view.
         const validator = answer.etag && /^"[^"]+"$/.test(answer.etag) ? answer.etag : null
-        this.setRdView(login, { list, region, etag: validator })
+        this.setRdView(login, { list, checkedSerial: list.serial, regions, etag: validator })
       }
     } catch (error) {
       if (taken) this.options.changed()

@@ -33,7 +33,7 @@ import {
   routeName,
 } from '@renderer/features/settings/host-text'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
-import { useRemoteDesktopNode } from '@renderer/features/settings/use-sponsor-nodes'
+import { useRemoteDesktopNodes } from '@renderer/features/settings/use-sponsor-nodes'
 import { useCornered } from '@renderer/features/shell/corner'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
@@ -611,10 +611,12 @@ function DesktopHostRow({
 }) {
   const { t } = useTranslation('remoteDesktop')
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
-  const desktopNode = useRemoteDesktopNode()
+  const desktopNodes = useRemoteDesktopNodes()
   const away = isAway(host.connection)
   const communityRelayOnly =
-    !away && !desktopNode && isHostOnCommunityRelay(host, relayNodes, mainRelayOrigin(relayNodes))
+    !away &&
+    desktopNodes.length === 0 &&
+    isHostOnCommunityRelay(host, relayNodes, mainRelayOrigin(relayNodes))
   const sessionAlive = session !== null && isRemoteDesktopSessionAlive(session.phase)
   const isPaused = session?.phase === 'paused'
 

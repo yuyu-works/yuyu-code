@@ -1192,7 +1192,7 @@ export function startRemoteHost(
             key: relayKey,
             accept: (transport, grant) =>
               server.acceptRdRelay(transport, { regionId: grant.id, generation: grant.generation }),
-            lost: () => server.resetRdRelay(),
+            lost: () => server.resetRdRelay(binding),
           },
           binding,
           signal,

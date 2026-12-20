@@ -240,6 +240,21 @@ describe('Paired Remote Desktop relay admission', () => {
     expect(register.mock.calls[0]![1].aborted).toBe(true)
   })
 
+  it('drops only viewers of the withdrawn registration', async () => {
+    const env = await setup()
+    const control = await env.reserve()
+    const lane = await env.connect(true, data)
+    expect(await lane.first).toMatchObject({ type: 'welcome' })
+    const second = { ...binding, viewerId: 'viewer_b', regionId: 'second' }
+    await control.send({ type: 'rd.prepare', ...second })
+    await received(control, { type: 'rd.prepared', ...second })
+    env.server.resetRdRelay(binding)
+    await lane.closing
+    expect(env.server.rdRelay.candidates(second)).toHaveLength(1)
+    env.server.resetRdRelay(second)
+    expect(env.server.rdRelay.candidates(second)).toHaveLength(0)
+  })
+
   it('expires an unused reservation and releases its registration', async () => {
     const register = vi.fn<(binding: RdRelayBinding, signal: AbortSignal) => Promise<null>>(
       async () => null,

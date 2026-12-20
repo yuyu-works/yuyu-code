@@ -219,7 +219,7 @@ export class RemoteRegions {
           keys: options.keys,
           saved: savedSponsors,
           save: (next) => files.sponsors.save({ version: 1, saved: next }),
-          advanced: () => this.rdChanged(),
+          advanced: (list) => this.source.restrictRd(list),
         })
       : null
     this.source = new RegionSource({
@@ -431,10 +431,30 @@ export class RemoteRegions {
     this.source.setRdSession(session)
   }
 
-  /** For live connection checks only. Every new dial goes through rdGrant. */
-  rdCurrent(): RdRelayGrant | null {
+  /** Keep measured routes ahead of unmeasured ones. Equal scores break by ASCII node id. */
+  private rankedRd(regions: readonly ListedRegion[]): ListedRegion[] {
+    return regions
+      .map((region) => {
+        const rtt = this.hostRtt(region)
+        return {
+          region,
+          unknown: rtt === null,
+          score: (rtt ?? 0) + region.penaltyMs + 2 * (region.rd?.load ?? 0),
+        }
+      })
+      .sort(
+        (a, b) =>
+          Number(a.unknown) - Number(b.unknown) ||
+          a.score - b.score ||
+          (a.region.id < b.region.id ? -1 : a.region.id > b.region.id ? 1 : 0),
+      )
+      .map(({ region }) => region)
+  }
+
+  /** Recheck the original node, even if a different one would win a new dial. */
+  rdCurrent(regionId: string): RdRelayGrant | null {
     const session = this.rdSession()
-    const region = session && this.source.rdRegion(session)
+    const region = session && this.source.rdRegions(session).find((entry) => entry.id === regionId)
     if (!region || !region.rd || !region.pin) return null
     const { generation, maxStreams, port } = region.rd
     const entry = this.options.nodeTokens?.()[region.id]
@@ -457,14 +477,26 @@ export class RemoteRegions {
   }
 
   /** Recheck the signed view, then request a replacement credential at most once per minute. */
-  async rdGrant(rejectedToken?: string): Promise<RdRelayGrant | null> {
+  async rdGrant(regionId?: string, rejectedToken?: string): Promise<RdRelayGrant | null> {
     const session = this.rdSession()
     if (!session) return null
     const refreshes = this.rdRefreshes
-    const region = await this.source.revalidateRd(session)
-    if (!region?.rd || refreshes !== this.rdRefreshes || session !== this.rdSession()) return null
-    const grant = this.rdCurrent()
-    if (grant && grant.token !== rejectedToken) return grant
+    const regions = await this.source.revalidateRd(session)
+    if (refreshes !== this.rdRefreshes || session !== this.rdSession()) return null
+    const candidates = (list: readonly ListedRegion[]): ListedRegion[] =>
+      regionId === undefined ? this.rankedRd(list) : list.filter((entry) => entry.id === regionId)
+    const available = (list: readonly ListedRegion[]): RdRelayGrant | null => {
+      for (const candidate of list) {
+        const grant = this.rdCurrent(candidate.id)
+        if (grant && grant.token !== rejectedToken) return grant
+      }
+      return null
+    }
+    const ranked = candidates(regions)
+    const region = ranked[0]
+    if (!region) return null
+    const grant = available(ranked)
+    if (grant) return grant
     const refresh = this.options.rdRefresh
     if (!refresh) return null
     let attempt = refreshes.get(region.id)
@@ -486,9 +518,8 @@ export class RemoteRegions {
     }
     if (refreshes !== this.rdRefreshes || session !== this.rdSession()) return null
     const current = await this.source.revalidateRd(session)
-    if (refreshes !== this.rdRefreshes || current?.id !== region.id) return null
-    const renewed = this.rdCurrent()
-    return renewed && renewed.id === region.id && renewed.token !== rejectedToken ? renewed : null
+    if (refreshes !== this.rdRefreshes || session !== this.rdSession()) return null
+    return available(candidates(current))
   }
 
   /** Use official nodes only was turned on or off. */
@@ -738,7 +769,6 @@ export class RemoteRegions {
       rtt: number | null
     }[] = []
     const listedMain = own.regions.find((region) => region.url === this.options.main)
-    const rd = this.rdCurrent()
     result.push({
       id: listedMain?.id ?? 'main',
       url: this.options.main,
@@ -756,7 +786,7 @@ export class RemoteRegions {
         ...(region.names ? { names: region.names } : {}),
         ...(region.group ? { group: region.group } : {}),
         ...(region.operator ? { operator: region.operator } : {}),
-        ...(region.operator === 'sponsor' && rd?.id === region.id ? { remoteDesktop: true } : {}),
+        ...(region.rd && this.rdCurrent(region.id) ? { remoteDesktop: true } : {}),
         rtt: this.hostRtt(region),
       })
     }
@@ -841,7 +871,6 @@ export class RemoteRegions {
     }
 
     const result: RelayRegionStatus[] = []
-    const rd = this.rdCurrent()
     const listedMain = own.regions.find((region) => region.url === this.options.main)
     const connectedMain = connectedByUrl.get(this.options.main)
     const mainName = listedMain?.name ?? connectedMain?.name
@@ -868,7 +897,7 @@ export class RemoteRegions {
         ...(relay.names ? { names: relay.names } : {}),
         ...(group !== 'main' ? { group } : {}),
         ...(relay.operator ? { operator: relay.operator } : {}),
-        ...(relay.operator === 'sponsor' && rd?.id === relay.id ? { remoteDesktop: true } : {}),
+        ...(region.rd && this.rdCurrent(relay.id) ? { remoteDesktop: true } : {}),
         connection: status?.connection ?? { state: 'standby' },
         rtt: rttOf(region.url, status),
       })

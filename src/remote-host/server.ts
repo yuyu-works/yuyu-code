@@ -414,8 +414,10 @@ export class RemoteServer {
     this.connections.add(new DeviceConnection(transport, this, 'rd-relay', offers))
   }
 
-  resetRdRelay(): void {
-    this.rdRelay.reset()
+  resetRdRelay(node?: Pick<RdRelayBinding, 'regionId' | 'generation'>): void {
+    this.rdRelay.reset(node)
+    // A lost registration already closes its accepted sockets. Keep other nodes alive.
+    if (node) return
     for (const connection of this.connections) {
       if (connection.acceptVia === 'rd-relay') connection.drop()
     }

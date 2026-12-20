@@ -104,12 +104,12 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
   if (!address || typeof address === 'string') throw new Error('No listener')
   const url = 'https://127.0.0.1:' + address.port
   const pin = certificatePin(new X509Certificate(credentials.cert))
-  const issue = (family: string, keyId = 'k1'): RdRelayGrant => {
+  const issue = (family: string, keyId = 'k1', regionId = vector.regionId): RdRelayGrant => {
     const now = Date.now()
     const expiresAt = now + 3_600_000
     const claims = {
       k: keyId,
-      n: vector.regionId,
+      n: regionId,
       a: vector.a,
       f: family,
       rd: generation,
@@ -122,7 +122,7 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
       '.' +
       Buffer.alloc(64).toString('base64url')
     return {
-      id: vector.regionId,
+      id: regionId,
       url,
       pin,
       name: 'Bluebird',
@@ -138,7 +138,7 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
   const hostRelay = new RdRelay({ rdCurrent: () => grants.host, rdGrant: async () => grants.host })
   const rdRelay = new RdRelay({
     rdCurrent: () => grants.viewer,
-    rdGrant: async (rejected) => {
+    rdGrant: async (_region, rejected) => {
       if (rejected) grants.viewer = issue(vector.f, 'k2')
       return grants.viewer
     },
@@ -155,7 +155,7 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
               regionId: grant.id,
               generation: grant.generation,
             }),
-          lost: () => env.server.resetRdRelay(),
+          lost: () => env.server.resetRdRelay(binding),
         },
         binding,
         signal,
@@ -255,6 +255,48 @@ describe('the paired desktop relay path', () => {
     expect(env.live()).toBe(1)
     viewers[1]!.abort()
     await vi.waitFor(() => expect(env.live()).toBe(0))
+  })
+
+  it('registers at the requested node and withdraws only that node, regardless of ranking', async () => {
+    const a = await setup()
+    const b = await setup()
+    onTestFinished(a.close)
+    onTestFinished(b.close)
+    const other = b.issue(b.grants.host.family, 'k2', 'other')
+    const grants = new Map([
+      [a.grants.host.id, a.grants.host],
+      [other.id, other],
+    ])
+    const relay = new RdRelay({
+      rdCurrent: (id) => grants.get(id) ?? null,
+      rdGrant: async (id) => grants.get(id ?? other.id) ?? null,
+    })
+    const lost = vi.fn()
+    const host = { id: a.id, key: a.key, accept: () => {}, lost }
+    const prepare = (regionId: string) =>
+      relay.prepare(
+        host,
+        { regionId, generation, viewerId: 'viewer_' + regionId },
+        new AbortController().signal,
+      )
+    expect(await prepare(vector.regionId)).toBeNull()
+    expect(await prepare(other.id)).toBeNull()
+    expect(a.messages.map((m) => m.token)).toEqual([a.grants.host.token])
+    expect(b.messages.map((m) => m.token)).toEqual([other.token])
+    grants.delete(vector.regionId)
+    const renewed = b.issue(other.family, 'k3', other.id)
+    grants.set(other.id, renewed)
+    relay.changed()
+    await vi.waitFor(() => expect(a.live()).toBe(0))
+    await vi.waitFor(() =>
+      expect(b.messages.at(-1)).toEqual({ type: 'token', token: renewed.token }),
+    )
+    expect(lost).toHaveBeenCalledTimes(1)
+    expect(await prepare(vector.regionId)).toBe('unavailable')
+    expect(b.live()).toBe(1)
+    grants.clear()
+    relay.changed()
+    await vi.waitFor(() => expect(b.live()).toBe(0))
   })
 
   it('asks before disclosing either grant, then carries both streams over one pinned pair', async () => {

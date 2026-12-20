@@ -23,8 +23,8 @@ import { webSocketTransport } from '@shared/remote/websocket-transport'
 import { openRelaySocket, readRelayInfo } from './relay-net'
 
 export interface RdCatalog {
-  rdGrant(rejected?: string): Promise<RdRelayGrant | null>
-  rdCurrent(): RdRelayGrant | null
+  rdGrant(regionId?: string, rejected?: string): Promise<RdRelayGrant | null>
+  rdCurrent(regionId: string): RdRelayGrant | null
 }
 
 export class RdRelayFailure extends Error {
@@ -97,9 +97,9 @@ interface Connection {
 
 const HANDSHAKE_MS = 15_000
 
-/** A registration is shared only by the pending/active viewers of this host. */
+/** A registration is shared only by viewers of this host on the same node. */
 export class RdRelay {
-  private registration: Registration | null = null
+  private readonly registrations = new Map<string, Registration>()
   private readonly watchers = new Set<() => void>()
 
   constructor(readonly catalog: RdCatalog) {}
@@ -110,7 +110,7 @@ export class RdRelay {
 
   watch(grant: RdRelayGrant, cancel: () => void, signal: AbortSignal): void {
     const check = (): void => {
-      if (!matches(grant, this.catalog.rdCurrent())) cancel()
+      if (!matches(grant, this.catalog.rdCurrent(grant.id))) cancel()
     }
     if (signal.aborted) return
     this.watchers.add(check)
@@ -124,16 +124,16 @@ export class RdRelay {
     signal: AbortSignal,
   ): Promise<RdRelayReason | null> {
     try {
-      const grant = await this.catalog.rdGrant()
+      const grant = await this.catalog.rdGrant(binding.regionId)
       if (
         !grant ||
         grant.id !== binding.regionId ||
         grant.generation !== binding.generation ||
-        !matches(grant, this.catalog.rdCurrent()) ||
+        !matches(grant, this.catalog.rdCurrent(grant.id)) ||
         signal.aborted
       )
         return 'unavailable'
-      let registration = this.registration
+      let registration = this.registrations.get(grant.id)
       if (registration && !matches(registration.grant, grant)) return 'unavailable'
       if (!registration) {
         const abort = new AbortController()
@@ -143,19 +143,19 @@ export class RdRelay {
           grant,
           signal: abort.signal,
           lost: () => {
-            if (this.registration?.abort !== abort) return
-            this.registration = null
+            if (this.registrations.get(grant.id)?.abort !== abort) return
+            this.registrations.delete(grant.id)
             abort.abort()
             host.lost()
           },
         }).then(() => {})
         registration = { grant, abort, users: new Set(), ready }
-        this.registration = registration
+        this.registrations.set(grant.id, registration)
       }
       const release = (): void => {
         registration.users.delete(signal)
         if (!registration.users.size) {
-          if (this.registration === registration) this.registration = null
+          if (this.registrations.get(grant.id) === registration) this.registrations.delete(grant.id)
           registration.abort.abort()
         }
       }
@@ -181,7 +181,7 @@ export class RdRelay {
   ): Promise<Transport> {
     // The notice and host preparation can outlive the catalog used to offer this route.
     signal.throwIfAborted()
-    const current = await this.catalog.rdGrant()
+    const current = await this.catalog.rdGrant(grant.id)
     if (!valid(grant) || !matches(grant, current)) throw new RdRelayFailure('unavailable')
     const socket = await this.open({ id, grant: current, signal, lost })
     return webSocketTransport(socket, true)
@@ -197,7 +197,7 @@ export class RdRelay {
       const info = parseRelayInfo(await readRelayInfo(grant.url + '/v1', grant.pin))
       if (!info?.features.includes(RD_RELAY_FEATURE)) throw new RdRelayFailure('failed')
       signal.throwIfAborted()
-      const fresh = this.catalog.rdCurrent()
+      const fresh = this.catalog.rdCurrent(grant.id)
       if (!matches(grant, fresh)) throw new RdRelayFailure('unavailable')
       try {
         return await this.authenticate({ ...options, grant: fresh })
@@ -209,7 +209,7 @@ export class RdRelay {
           error.reason !== 'forbidden'
         )
           throw error
-        const renewed = await this.catalog.rdGrant(fresh.token)
+        const renewed = await this.catalog.rdGrant(fresh.id, fresh.token)
         if (!matches(fresh, renewed) || renewed.token === fresh.token) throw error
         grant = renewed
       }
@@ -247,7 +247,7 @@ export class RdRelay {
       const cancel = (): void => stop()
       const check = (): void => {
         if (stopped) return
-        const current = this.catalog.rdCurrent()
+        const current = this.catalog.rdCurrent(grant.id)
         if (grant.expiresAt <= Date.now() || !matches(grant, current)) return stop('unavailable')
         if (ready && grant.token !== current.token) {
           if (socket.readyState !== socket.OPEN) return stop()
@@ -278,7 +278,7 @@ export class RdRelay {
         resolve(socket)
       }
       const accept = (token: string): void => {
-        if (!host || !ready || !matches(grant, this.catalog.rdCurrent())) return stop()
+        if (!host || !ready || !matches(grant, this.catalog.rdCurrent(grant.id))) return stop()
         const device = openRelaySocket(
           relaySocketUrl(grant.url, path + '/accept/' + token),
           grant.pin,
@@ -287,7 +287,7 @@ export class RdRelay {
         device.addEventListener('close', () => accepted.delete(device))
         void webSocketTransport(device, true).then(
           (transport) => {
-            if (stopped || !matches(grant, this.catalog.rdCurrent())) transport.close()
+            if (stopped || !matches(grant, this.catalog.rdCurrent(grant.id))) transport.close()
             else host.accept(transport, grant)
           },
           () => device.close(),
@@ -296,7 +296,8 @@ export class RdRelay {
       socket.addEventListener('close', (event) => stop(refusal(event.code)))
       socket.addEventListener('open', () => {
         if (host || stopped) return
-        if (!matches(grant, this.catalog.rdCurrent()) || !valid(grant)) return stop('unavailable')
+        if (!matches(grant, this.catalog.rdCurrent(grant.id)) || !valid(grant))
+          return stop('unavailable')
         signed = true
         socket.send(JSON.stringify(connectMessage(grant.token)))
       })
@@ -317,7 +318,7 @@ export class RdRelay {
           void signInMessage(host.key, grant.url, id, msg.nonce, grant.token)
             .then((message) => {
               if (stopped || socket.readyState !== socket.OPEN) return
-              if (!matches(grant, this.catalog.rdCurrent()) || !valid(grant))
+              if (!matches(grant, this.catalog.rdCurrent(grant.id)) || !valid(grant))
                 return stop('unavailable')
               signed = true
               socket.send(JSON.stringify(message))

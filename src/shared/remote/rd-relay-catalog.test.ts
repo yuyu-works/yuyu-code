@@ -37,6 +37,29 @@ describe('the Remote Desktop sponsor marker', () => {
     expect(ordinary?.regions[0]?.rd).toBeUndefined()
   })
 
+  it('keeps distinct marked sponsors and excludes conflicting endpoints before truncation', () => {
+    const read = (...regions: unknown[]) =>
+      parseRegionPayload({ ...list, regions }, main, 'sponsors')!.regions.map((r) => r.rd)
+    const other = {
+      ...sponsor,
+      id: 'other',
+      url: 'https://192.0.2.9:34443',
+      rd: { ...marker, load: 100 },
+    }
+    expect(read(sponsor, other)).toEqual([marker, other.rd])
+    expect(read(sponsor, { ...other, rd: null })).toEqual([marker, undefined])
+    const shared = { ...other, id: 'third', url: 'https://192.0.2.4:43321' }
+    expect(read(sponsor, shared)).toEqual([undefined, undefined])
+    expect(read(sponsor, { ...shared, rd: { ...marker, port: 34443 } })).toEqual([
+      undefined,
+      undefined,
+    ])
+    expect(read(sponsor, other, ...Array(MAX_LISTED_REGIONS).fill(null), shared)).toEqual([
+      undefined,
+      other.rd,
+    ])
+  })
+
   it('counts invalid and truncated entries before normalizing the sponsor list', () => {
     const read = (...regions: unknown[]) =>
       parseRegionPayload({ ...list, regions }, main, 'sponsors')!.regions
@@ -50,6 +73,11 @@ describe('the Remote Desktop sponsor marker', () => {
       { rd: '1' },
       ...[
         { v: 2 },
+        { load: -1 },
+        { load: 101 },
+        { load: 0.5 },
+        { load: null },
+        { load: '7' },
         { port: 1023 },
         { port: 65536 },
         { port: 4500.1 },
@@ -67,7 +95,7 @@ describe('the Remote Desktop sponsor marker', () => {
       expect(kept[0]?.group).toBe('community')
       expect(kept[0]?.rd).toBeUndefined()
     }
-    for (const duplicate of [{ id }, { url: sponsor.url }, { rd: null }, { rd: marker }]) {
+    for (const duplicate of [{ id }, { url: sponsor.url }]) {
       expect(
         read(sponsor, ...Array(MAX_LISTED_REGIONS).fill(null), duplicate)[0]?.rd,
       ).toBeUndefined()

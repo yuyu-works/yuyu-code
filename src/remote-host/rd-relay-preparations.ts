@@ -160,8 +160,14 @@ export class RdRelayPreparations {
     }
   }
 
-  reset(): void {
-    for (const offer of this.offers.values()) this.release(offer)
+  reset(node?: Pick<RdRelayBinding, 'regionId' | 'generation'>): void {
+    for (const offer of this.offers.values()) {
+      if (
+        !node ||
+        (offer.binding.regionId === node.regionId && offer.binding.generation === node.generation)
+      )
+        this.release(offer)
+    }
   }
 
   private release(offer: RdOffer): void {

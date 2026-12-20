@@ -9,18 +9,15 @@ export function useSponsorNodes(): boolean {
   return useHostsStore((s) => showSponsorNodes(s.status?.relayNodes?.official, officialOnly))
 }
 
-export function useRemoteDesktopNode() {
+export function useRemoteDesktopNodes() {
   const enabled = useSettingsStore(
     ({ settings }) =>
       settings.cloud.enabled &&
       settings.remote.communityRelay &&
       !settings.remote.officialNodesOnly,
   )
-  return useHostsStore((s) =>
-    !isWeb && enabled
-      ? s.status?.relayNodes?.official.find(
-          (node) => node.operator === 'sponsor' && node.remoteDesktop,
-        )
-      : undefined,
+  const nodes = useHostsStore((s) =>
+    !isWeb && enabled ? s.status?.relayNodes?.official : undefined,
   )
+  return nodes?.filter((node) => node.operator === 'sponsor' && node.remoteDesktop) ?? []
 }

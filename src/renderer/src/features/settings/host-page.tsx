@@ -126,7 +126,7 @@ import {
   SettingsDialogHeader,
 } from './settings-dialog'
 import { HostAccessChoice } from './two-way-pairing'
-import { useRemoteDesktopNode } from './use-sponsor-nodes'
+import { useRemoteDesktopNodes } from './use-sponsor-nodes'
 import { useComputerName, useHostAccess } from './use-two-way-pairing'
 
 const back = () => openSettingsItem('hosts', null)
@@ -183,11 +183,13 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   const multiRelay = hostHasDualRelay(host, mainRelayUrl, relayNodes)
   const activeRoute = classifyHostActiveRoute(host, relayNodes, mainRelayUrl)
   const rdPath = hostRemoteDesktopPath(host, relayNodes, mainRelayUrl)
-  const desktopNode = useRemoteDesktopNode()
+  const desktopNodes = useRemoteDesktopNodes()
   const rdFallbacks = rdPath.relayFallbacks.map((item) => hostChainItemLabel(t, item))
-  const skipCloud = rdPath.skipsCommunity && !desktopNode
-  if (rdPath.skipsCommunity && desktopNode) {
-    rdFallbacks.push(officialRegionLabel(t, i18n.language, desktopNode))
+  const skipCloud = rdPath.skipsCommunity && desktopNodes.length === 0
+  if (rdPath.skipsCommunity && desktopNodes.length) {
+    rdFallbacks.push(
+      desktopNodes.map((node) => officialRegionLabel(t, i18n.language, node)).join(' / '),
+    )
   }
   const [browserOpen, setBrowserOpen] = useState(false)
   const saveHostName = (draft: string): Promise<string | null> => renameRemoteHost(t, host, draft)

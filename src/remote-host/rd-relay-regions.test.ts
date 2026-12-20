@@ -42,12 +42,17 @@ const keys = {
 const original = JSON.parse(Buffer.from(vector.sponsors.payload, 'base64url').toString()) as {
   serial: number
   regions: {
+    id: string
     url: string
     pin: string
     rd: { port: number; generation: number; maxStreams: number }
   }[]
 }
 const sponsor = original.regions[0]!
+const secondSponsor = (
+  JSON.parse(Buffer.from(vector.multiSponsors.payload, 'base64url').toString()) as typeof original
+).regions[1]!
+const bothTokens = { ...nodeTokens, [secondSponsor.id]: { token: vector.secondToken, expiresAt } }
 const endpoint = new URL(sponsor.url)
 endpoint.port = String(sponsor.rd.port)
 
@@ -126,7 +131,7 @@ async function setup(initialStatus = 200, dir?: string) {
     await regions.stop()
     if (!dir) rmSync(userDataPath, { force: true, recursive: true })
   })
-  expect(regions.rdCurrent()).toBeNull()
+  expect(regions.rdCurrent(id)).toBeNull()
   regions.update()
   await expect.poll(() => reads.length).toBeGreaterThan(0)
   await regions.source.refresh()
@@ -173,6 +178,92 @@ describe('a desktop Remote Desktop catalog', () => {
     }
   })
 
+  it('ranks by measured delay, penalty and load, but pins host and renewal requests to their node', async () => {
+    const { regions, state, rdRefresh } = await setup()
+    const other = { ...secondSponsor, rd: { ...secondSponsor.rd, load: 0 } }
+    state.nodes = bothTokens
+    const rtts = new Map<string, number>()
+    regions.options.hostLegRtt = (url) => rtts.get(url) ?? null
+    regions.times.rtt = () => null
+    state.sponsors = vector.multiSponsors
+    expect((await regions.rdGrant())?.token).toBe(vector.secondToken)
+    expect(regions.rdCurrent(id)?.token).toBe(token)
+    const update = (load: number, penaltyMs = 0) => {
+      state.sponsors = signed(SPONSOR_LIST_CONTEXT, original.serial + 1, [
+        other,
+        { ...sponsor, rd: { ...sponsor.rd, load }, penaltyMs },
+      ])
+    }
+    // No samples: choose by penalty and id alone.
+    update(0)
+    expect((await regions.rdGrant())?.id).toBe(id)
+    rtts.set(sponsor.url, 10)
+    update(60)
+    expect((await regions.rdGrant())?.id).toBe(id)
+    rtts.set(other.url, 91)
+    expect(await regions.rdGrant()).toMatchObject({ id: other.id, token: vector.secondToken })
+    expect(await regions.rdGrant(id)).toMatchObject({ id, token })
+    update(40)
+    expect((await regions.rdGrant())?.id).toBe(id)
+    update(40, 1)
+    expect((await regions.rdGrant())?.id).toBe(id)
+    update(40, 2)
+    expect((await regions.rdGrant())?.id).toBe(other.id)
+    expect(regions.officialNodes().filter((n) => n.remoteDesktop)).toHaveLength(2)
+    expect(regions.availableRegions([], []).filter((n) => n.remoteDesktop)).toHaveLength(2)
+    state.nodes = { ...nodeTokens, [other.id]: nodeTokens[id]! }
+    expect((await regions.rdGrant())?.id).toBe(id)
+    expect(await regions.rdGrant(other.id)).toBeNull()
+    expect(rdRefresh).toHaveBeenCalledExactlyOnceWith(other.id)
+    state.nodes = bothTokens
+    state.sponsors = signed(SPONSOR_LIST_CONTEXT, original.serial + 2, [other])
+    expect(await regions.rdGrant(id)).toBeNull()
+    expect(regions.rdCurrent(id)).toBeNull()
+    expect(regions.rdCurrent(other.id)?.token).toBe(vector.secondToken)
+  })
+
+  it('uses the best remaining grant after a refresh only for an unbound viewer', async () => {
+    const { regions, state, rdRefresh } = await setup()
+    state.sponsors = vector.multiSponsors
+    state.nodes = {}
+    regions.times.rtt = () => null
+    rdRefresh.mockImplementation(async () => {
+      state.nodes = nodeTokens
+    })
+    expect((await regions.rdGrant())?.id).toBe(id)
+    expect(rdRefresh).toHaveBeenCalledExactlyOnceWith(secondSponsor.id)
+    expect(await regions.rdGrant(secondSponsor.id)).toBeNull()
+  })
+
+  it('lets a newer peer list narrow live grants but never add a node or authorize a dial', async () => {
+    const { regions, state, reads } = await setup()
+    const next = original.serial + 1
+    const other = secondSponsor
+    state.nodes = bothTokens
+    const changed = { ...sponsor, rd: { ...sponsor.rd, load: 98 } }
+    const peer = regions.source.options.sponsors!
+    await peer.verify(signed(SPONSOR_LIST_CONTEXT, next, [changed, other]))
+    expect(regions.rdCurrent(id)?.token).toBe(token)
+    expect(regions.rdCurrent(other.id)).toBeNull()
+    state.status = 304
+    expect(await regions.rdGrant(id)).toBeNull()
+    expect(reads.at(-1)?.headers['if-none-match']).toBeUndefined()
+    state.status = 200
+    state.sponsors = signed(SPONSOR_LIST_CONTEXT, next, [changed, other])
+    expect((await regions.rdGrant(other.id))?.token).toBe(vector.secondToken)
+    await peer.verify(signed(SPONSOR_LIST_CONTEXT, next + 1, [other]))
+    expect(regions.rdCurrent(id)).toBeNull()
+    expect(regions.rdCurrent(other.id)?.token).toBe(vector.secondToken)
+    await peer.verify(
+      signed(SPONSOR_LIST_CONTEXT, next + 2, [
+        sponsor,
+        { ...other, rd: { ...other.rd, port: 48321 } },
+      ]),
+    )
+    expect(regions.rdCurrent(id)).toBeNull()
+    expect(regions.rdCurrent(other.id)).toBeNull()
+  })
+
   it('cannot grant from disk, peer forwarding, a fallback, a missing list or a bad signature', async () => {
     const first = await setup()
     await first.regions.stop()
@@ -184,7 +275,7 @@ describe('a desktop Remote Desktop catalog', () => {
     state.status = 503
     await regions.source.refresh()
     expect(reads.at(-1)).toEqual({ origin: backup, headers: {} })
-    expect(regions.rdCurrent()).toBeNull()
+    expect(regions.rdCurrent(id)).toBeNull()
     state.status = 200
     expect(await regions.rdGrant()).not.toBeNull()
     state.sponsors = undefined
@@ -197,13 +288,13 @@ describe('a desktop Remote Desktop catalog', () => {
 
   it('drops a stale serial, withdrawn marker, changed generation or login, including in-flight responses', async () => {
     const { regions, state, reads, rdChanged } = await setup()
-    expect(regions.rdCurrent()).not.toBeNull()
+    expect(regions.rdCurrent(id)).not.toBeNull()
     const next = original.serial + 1
     state.sponsors = signed(SPONSOR_LIST_CONTEXT, next, [{ ...sponsor, rd: undefined }])
     rdChanged.mockClear()
     await regions.source.refresh()
     expect(rdChanged).toHaveBeenCalled()
-    expect(regions.rdCurrent()).toBeNull()
+    expect(regions.rdCurrent(id)).toBeNull()
     state.sponsors = vector.sponsors
     expect(await regions.rdGrant()).toBeNull()
     state.sponsors = signed(SPONSOR_LIST_CONTEXT, next + 1, [
@@ -219,7 +310,7 @@ describe('a desktop Remote Desktop catalog', () => {
     const pending = regions.rdGrant()
     state.account = 'bravo'
     regions.update()
-    expect(regions.rdCurrent()).toBeNull()
+    expect(regions.rdCurrent(id)).toBeNull()
     release()
     expect(await pending).toBeNull()
     state.status = 304
@@ -233,7 +324,7 @@ describe('a desktop Remote Desktop catalog', () => {
     const { regions, state, rdChanged } = await setup()
     state.officialOnly = true
     regions.officialOnlyChanged()
-    expect(regions.rdCurrent()).toBeNull()
+    expect(regions.rdCurrent(id)).toBeNull()
     expect(await regions.rdGrant()).toBeNull()
     state.officialOnly = false
     regions.officialOnlyChanged()
@@ -245,14 +336,14 @@ describe('a desktop Remote Desktop catalog', () => {
     regions.update()
     expect(await regions.rdGrant()).not.toBeNull()
     state.now = expiresAt
-    expect(regions.rdCurrent()).toBeNull()
+    expect(regions.rdCurrent(id)).toBeNull()
     state.now = now
     rdChanged.mockClear()
     await regions.source.options.sponsors!.verify(
       signed(SPONSOR_LIST_CONTEXT, original.serial + 1, []),
     )
     expect(rdChanged).toHaveBeenCalled()
-    expect(regions.rdCurrent()).toBeNull()
+    expect(regions.rdCurrent(id)).toBeNull()
     expect(await regions.rdGrant()).toBeNull()
   })
 
@@ -265,14 +356,14 @@ describe('a desktop Remote Desktop catalog', () => {
     const pair = await Promise.all([regions.rdGrant(), regions.rdGrant()])
     expect(pair.map((grant) => grant?.token)).toEqual([token, token])
     expect(rdRefresh).toHaveBeenCalledExactlyOnceWith(id)
-    expect(await regions.rdGrant(token)).toBeNull()
+    expect(await regions.rdGrant(id, token)).toBeNull()
     expect(rdRefresh).toHaveBeenCalledTimes(1)
     state.now += 60_000
     rdRefresh.mockImplementation(async () => {
       state.sponsors = undefined
     })
-    expect(await regions.rdGrant(token)).toBeNull()
+    expect(await regions.rdGrant(id, token)).toBeNull()
     expect(rdRefresh).toHaveBeenCalledTimes(2)
-    expect(regions.rdCurrent()).toBeNull()
+    expect(regions.rdCurrent(id)).toBeNull()
   })
 })

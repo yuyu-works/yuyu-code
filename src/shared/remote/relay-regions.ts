@@ -100,6 +100,7 @@ export interface RdRelayMarker {
   generation: number
   port: number
   maxStreams: number
+  load?: number
 }
 
 export interface ListedRegion {
@@ -407,32 +408,68 @@ function parseStun(value: unknown): string | null {
   return port >= 1 && port <= 65535 ? value : null
 }
 
-/** Inspect the original fields before sponsor normalization, truncation and deduplication. */
-function markRdSponsor(entries: unknown[], kept: ListedRegion[], main: string): void {
-  const marked = entries.filter((entry) => Object.hasOwn(record(entry) ?? {}, 'rd'))
-  if (marked.length !== 1) return
-  const entry = record(marked[0])!
-  if (entry.group !== 'community' || entry.operator !== 'sponsor' || entry.state !== 'active')
-    return
-  const region = kept.find((other) => other.id === entry.id && other.url === entry.url)
-  if (!region?.pin || region.url === main || region.id === 'main') return
-  if (encodeRelayBytes(decodeRelayBytes(region.pin)!) !== region.pin) return
-  const rd = record(entry.rd)
-  if (!rd || rd.v !== 1 || Object.hasOwn(rd, 'webOrigin')) return
-  const { generation, port, maxStreams } = rd
-  if (!isCount(generation) || generation === 0) return
-  if (!isCount(maxStreams) || maxStreams === 0 || maxStreams > 0x7fffffff) return
-  if (!isCount(port) || port < 1024 || port > 65535) return
-  const endpoint = new URL(region.url)
-  endpoint.port = String(port)
-  if (endpoint.origin === region.url || endpoint.origin === main) return
-  for (const raw of entries) {
-    const other = record(raw)
-    if (!other || other === entry) continue
-    const origin = typeof other.url === 'string' ? relayOrigin(other.url) : null
-    if (other.id === region.id || origin === region.url || origin === endpoint.origin) return
+/** Count conflicts before normalizing sponsors or truncating the list. */
+function markRdSponsors(entries: unknown[], kept: ListedRegion[], main: string): void {
+  const seen = new Set<string>()
+  const conflicts = new Set<string>()
+  const note = (value: string): void => {
+    if (seen.has(value)) conflicts.add(value)
+    else seen.add(value)
   }
-  region.rd = { v: 1, generation, port, maxStreams }
+  const markers = new Map<
+    string,
+    { entry: Record<string, unknown>; endpoint: string; port: number }
+  >()
+  for (const raw of entries) {
+    const entry = record(raw)
+    if (!entry) continue
+    if (typeof entry.id === 'string') note('id:' + entry.id)
+    const origin = typeof entry.url === 'string' ? relayOrigin(entry.url) : null
+    if (!origin) continue
+    note(origin)
+    const port = record(entry.rd)?.port
+    if (!isCount(port) || port < 1024 || port > 65535) continue
+    const endpoint = new URL(origin)
+    endpoint.port = String(port)
+    note(endpoint.origin)
+    if (typeof entry.id === 'string')
+      markers.set(entry.id, { entry, endpoint: endpoint.origin, port })
+  }
+  for (const region of kept) {
+    const marker = markers.get(region.id)
+    if (
+      !marker ||
+      conflicts.has('id:' + region.id) ||
+      conflicts.has(region.url) ||
+      conflicts.has(marker.endpoint)
+    )
+      continue
+    const { entry, endpoint } = marker
+    if (entry.group !== 'community' || entry.operator !== 'sponsor' || entry.state !== 'active')
+      continue
+    if (
+      !region.pin ||
+      region.url !== entry.url ||
+      region.url === main ||
+      endpoint === main ||
+      region.id === 'main'
+    )
+      continue
+    if (encodeRelayBytes(decodeRelayBytes(region.pin)!) !== region.pin) continue
+    const rd = record(entry.rd)!
+    if (rd.v !== 1 || Object.hasOwn(rd, 'webOrigin')) continue
+    const { generation, maxStreams, load } = rd
+    if (!isCount(generation) || generation === 0) continue
+    if (!isCount(maxStreams) || maxStreams === 0 || maxStreams > 0x7fffffff) continue
+    if (load !== undefined && (!isCount(load) || load > 100)) continue
+    region.rd = {
+      v: 1,
+      generation,
+      port: marker.port,
+      maxStreams,
+      ...(load !== undefined ? { load } : {}),
+    }
+  }
 }
 
 /** The list a verified payload holds, or null when it is not one; bad regions are dropped. */
@@ -454,7 +491,7 @@ export function parseRegionPayload(
     if (kept.some((other) => other.id === region.id || other.url === region.url)) continue
     kept.push(region)
   }
-  if (kind === 'sponsors') markRdSponsor(regions, kept, main)
+  if (kind === 'sponsors') markRdSponsors(regions, kept, main)
   return {
     serial,
     issuedAt,

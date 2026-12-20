@@ -172,10 +172,10 @@ function MultiRelayCard() {
   const enabledSlots = enabledEntries.map((entry) => entry.slot)
   const enabledOwnCount = ownRelays.filter((entry) => entry.enabled).length
   const preview = buildRoutePreview(entries, relayMode)
-  const desktopNode = !isWeb
+  const desktopNodes = !isWeb
     ? enabledEntries
         .find((entry) => entry.kind === 'community')
-        ?.regions.find((node) => node.operator === 'sponsor' && node.remoteDesktop)
+        ?.regions.filter((node) => node.operator === 'sponsor' && node.remoteDesktop)
     : undefined
   const offlineCount = devices.filter((device) => !onlineIds.includes(device.id)).length
 
@@ -415,17 +415,19 @@ function MultiRelayCard() {
                         </span>
                       </span>
                     ))}
-                    {desktopNode ? (
+                    {desktopNodes?.length ? (
                       <span className="k-relay-preview__seg">
                         <span className="k-relay-preview__arrow" aria-hidden>
                           →
                         </span>
                         <span className="k-relay-preview__node">
-                          {localizedRegionName(
-                            desktopNode.name,
-                            desktopNode.names,
-                            i18n.language,
-                          ) ?? t('yuyu:nodes.remoteDesktop')}
+                          {desktopNodes
+                            .map(
+                              (node) =>
+                                localizedRegionName(node.name, node.names, i18n.language) ??
+                                t('yuyu:nodes.remoteDesktop'),
+                            )
+                            .join(' / ')}
                         </span>
                       </span>
                     ) : (
