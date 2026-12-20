@@ -51,6 +51,7 @@ internal class RdTestCatalog(
     var wrongContext = false
     var official = JsonArray(emptyList())
     var beforeReply: suspend () -> Unit = {}
+    var exchangeFailure: (() -> AccountHttpResponse)? = null
     val exchanges = AtomicInteger()
     val requests = CopyOnWriteArrayList<AccountHttpRequest>()
     val accountRequests = CopyOnWriteArrayList<AccountHttpRequest>()
@@ -98,6 +99,7 @@ internal class RdTestCatalog(
 
     private val accountService = AccountService(baseUrl = "https://account.example", fetcher = AccountHttpFetcher { request ->
         accountRequests += request
+        exchangeFailure?.let { return@AccountHttpFetcher it() }
         val now = nowMs()
         val expiry = now + 3_600_000L
         val key = "t" + exchanges.incrementAndGet()

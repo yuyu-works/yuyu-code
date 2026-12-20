@@ -2583,7 +2583,7 @@ class RelayRegionService(
                                     }
                                 } else {
                                     val held = relay
-                                    if (held != null && (held.expiresAtMs - nowMs()) <= timing.retryGapMs) {
+                                    if (held != null && held.expiresAtMs <= nowMs()) {
                                         relay = null
                                     }
                                 }

@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.account.RelayToken
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.long
@@ -394,6 +395,50 @@ class RdRelayCatalogTest {
                 service.close()
             }
         }
+    }
+
+    @Test
+    fun foregroundExchangeFailureKeepsExistingViewerUntilExpiry() = runBlocking {
+        for (failure in listOf<() -> AccountHttpResponse>(
+            { AccountHttpResponse(503, byteArrayOf()) },
+            { throw java.net.SocketTimeoutException() },
+            { throw java.io.IOException("offline") },
+        )) {
+            var clock = now
+            val cloud = RdTestCatalog("reader", { clock })
+            val service = cloud.service
+            try {
+                service.setActive(true)
+                val grant = checkNotNull(service.rdGrant())
+                clock = grant.expiresAtMs - 20_000L
+                cloud.exchangeFailure = failure
+                cloud.status = 503
+                // The foreground tick waits for the exchange before reading the catalog.
+                val requested = CompletableDeferred<Unit>()
+                cloud.beforeReply = { requested.complete(Unit) }
+                service.setForeground(true)
+                withTimeout(5_000L) { requested.await() }
+                assertEquals(2, cloud.accountRequests.size)
+                assertTrue(service.isRdGrantCurrent(grant))
+                assertNull(service.rdGrant())
+                clock = grant.expiresAtMs - 1
+                assertTrue(service.isRdGrantCurrent(grant))
+                clock++
+                assertFalse(service.isRdGrantCurrent(grant))
+            } finally {
+                service.close()
+            }
+        }
+    }
+
+    @Test
+    fun refusedRelayTokenEndsViewerEvenWhenExchangeFails() = runBlocking {
+        service.setActive(true)
+        val grant = checkNotNull(service.rdGrant())
+        fixture.exchangeFailure = { AccountHttpResponse(503, byteArrayOf()) }
+        service.token(refused = fixture.mainToken)
+        assertFalse(service.isRdGrantCurrent(grant))
+        service.close()
     }
 
     @Test
