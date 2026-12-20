@@ -1,7 +1,7 @@
-import YuyuKit
 import Observation
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// One host as the device sees it: its connection, its lists and the sessions open on screen.
 @Observable
@@ -22,6 +22,8 @@ final class HostModel: Identifiable {
   private(set) var nextTry: (attempt: Int, until: Date)?
   /// What the host offers beyond the base protocol, from its latest welcome.
   private(set) var features: Set<String> = []
+  /// A quiet resume can replace the connection while its state remains connected.
+  private(set) var welcomeGeneration = 0
   /// Whether the host lets this device use its terminal, as its owner set it.
   private(set) var terminalAllowed = false
   /// Whether Kettu's cloud services are turned on for this host, read from `settings.get` and kept
@@ -1873,6 +1875,7 @@ final class HostModel: Identifiable {
         for id in screens.sessionIds { await sessionModels[id]?.resync() }
       }
     case .features(let features):
+      welcomeGeneration += 1
       self.features = features
     case .terminal(let allowed):
       terminalAllowed = allowed

@@ -1297,8 +1297,8 @@ private final class FakeRegionRelays: Sendable {
     #expect(
       await setup.host.hellos.first?["features"]
         == [
-          "image-refs", "tool-digests", "tool-output-append", "response-stream", "device-list-watch", "relay-regions",
-          "relay-sponsors", "rd-relay-v1",
+          "image-refs", "tool-digests", "tool-output-append", "response-stream", "data-lane", "computer-live-v1",
+          "device-list-watch", "relay-regions", "relay-sponsors", "rd-relay-v1",
         ])
     try await waitFor { await !setup.host.prefers.isEmpty }
     #expect(await setup.host.prefers.first?["regions"] == ["sh-1", "main"])

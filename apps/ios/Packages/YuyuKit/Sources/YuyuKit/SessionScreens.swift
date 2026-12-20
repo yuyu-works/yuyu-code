@@ -127,7 +127,7 @@ public final class SessionScreens {
   private var claims: ScreenClaims
   /// Each session's latest request, which its next one waits for.
   private var tails: [String: Task<Void, any Error>] = [:]
-  private var showTail: Task<Void, Never>?
+  private var showTail: Task<Void, any Error>?
   /// What the host last heard is in front, so a claim that changes nothing sends nothing.
   private var shown: [String]?
   private var expiry: Task<Void, Never>?
@@ -285,14 +285,24 @@ public final class SessionScreens {
     }
   }
 
+  /// Reassert the entire visible set before starting a connection-bound window subscription.
+  public func confirmShowing(_ sessionId: String) async throws {
+    guard isOnScreen(sessionId) else { throw CancellationError() }
+    shown = nil
+    show(sessionIds.sorted())
+    try await showTail?.value
+    try Task.checkCancellation()
+    guard isOnScreen(sessionId) else { throw CancellationError() }
+  }
+
   private func show(_ sessionIds: [String]) {
     guard sessionIds != shown else { return }
     shown = sessionIds
     let previous = showTail
     let client = client
     showTail = Task {
-      _ = await previous?.value
-      try? await client.show(sessionIds)
+      _ = await previous?.result
+      try await client.show(sessionIds)
     }
   }
 

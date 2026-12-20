@@ -1,5 +1,6 @@
-import YuyuKit
 import SwiftUI
+import UIKit
+import YuyuKit
 
 /// Full Computer live surface pushed from the Workbench `Computer` tile (`g6-live/computer*.html`).
 /// Shows the app window currently used by the session's agent with outer orange halo, live status,
@@ -8,7 +9,12 @@ import SwiftUI
 struct ComputerLiveView: View {
   let session: SessionModel
 
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var window = ComputerWindowStream()
+  @State private var screen = UUID()
+  @State private var appeared = false
   @State private var switching = false
+  @State private var showDiagnostics = false
   @State private var tapBubbleLocation: CGPoint?
   @State private var lastUsedApp: String?
   @State private var lastStoppedAt: Date?
@@ -17,13 +23,19 @@ struct ComputerLiveView: View {
   @State private var keyboardOpen = false
   @State private var typedText = ""
   @State private var toast: MarketToast?
-  @FocusState private var typingFocused: Bool
+  @State private var composing = false
 
   private var host: HostModel { session.host }
   private var sessionId: String { session.id }
   private var agentName: String { session.agentName }
   private var computer: ComputerUse? { session.session?.computer }
-  private var heldByYou: Bool { computer?.heldByYou == true }
+  private var heldByYou: Bool { window.controlling }
+  private var paused: Bool { heldByYou || computer?.heldByYou == true }
+  private var visible: Bool { appeared && scenePhase == .active && host.app?.lock.locked != true }
+  private var watching: Bool { visible && computer != nil && host.state.isConnected }
+  private var canSend: Bool {
+    !composing && !typedText.isEmpty && typedText.utf8.count <= 4096 && window.canType && !switching
+  }
   private var isAgentUsing: Bool { computer != nil && !heldByYou }
 
   private var appDisplayName: String {
@@ -31,9 +43,16 @@ struct ComputerLiveView: View {
     return String(localized: "an app")
   }
 
+  private var officialOnly: Bool {
+    guard case .relay(_, _, _, false) = host.reach, let reason = window.failure else { return false }
+    return ["policy", "no_rd_node", "signed-out", "account_mismatch", "busy", "account-limit"].contains(reason)
+  }
+
   var body: some View {
     Group {
-      if let computer {
+      if !visible {
+        Palette.desk
+      } else if let computer {
         activeView(computer)
       } else {
         idleView
@@ -54,24 +73,71 @@ struct ComputerLiveView: View {
     .animation(.easeOut(duration: 0.2), value: toast)
     .panelPage(Text("Computer"), subtitle: host.displayName, gradient: false)
     .toolbar {
+      if window.image != nil {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button {
+            window.refresh()
+          } label: {
+            Label {
+              Text("Refresh window", tableName: "Yuyu")
+            } icon: {
+              Image(icon: .refresh)
+            }
+          }
+          .disabled(window.viewer.pending)
+        }
+      }
       if heldByYou {
         ToolbarItem(placement: .topBarTrailing) {
           Button {
             withAnimation(.snappy(duration: 0.2)) {
               keyboardOpen.toggle()
-              typingFocused = keyboardOpen
             }
           } label: {
             Label("Type in window", image: .keyboard)
           }
+          .disabled(!keyboardOpen && !window.canType)
         }
       }
+    }
+    .onAppear {
+      appeared = true
+      host.screens.appear(screen, sessionId: sessionId)
+    }
+    .onDisappear {
+      appeared = false
+      leaveWindow()
+      host.screens.disappear(screen)
+    }
+    .onChange(of: watching ? host.welcomeGeneration : nil, initial: true) { _, _ in updateWindow() }
+    .onChange(of: sessionId) { _, next in
+      guard appeared else { return }
+      host.screens.appear(screen, sessionId: next)
+      updateWindow()
+    }
+    .onChange(of: heldByYou) { _, holding in
+      if !holding { clearInput() }
+    }
+    .onChange(of: window.stale) { _, stale in
+      if stale {
+        toast = MarketToast(
+          text: windowText("The picture changed. Check the latest image and try again."), ok: false)
+      }
+    }
+    .onChange(of: window.viewer.status?.rev) { _, _ in tapBubbleLocation = nil }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification))
+    { _ in
+      leaveWindow()
     }
     .task {
       await loadComputerUseSetting()
       if let app = computer?.app, !app.isEmpty { lastUsedApp = app }
     }
     .onChange(of: computer) { old, next in
+      if old?.heldByYou == true && next?.heldByYou != true {
+        window.revoke()
+        window.refresh()
+      }
       if let app = next?.app, !app.isEmpty {
         lastUsedApp = app
       } else if old != nil && next == nil {
@@ -98,44 +164,48 @@ struct ComputerLiveView: View {
           .font(Typography.scaled(15, .semibold, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
-        if let action = computer.action, !action.isEmpty {
+        if !paused, window.image == nil, window.failure == nil, let action = computer.action, !action.isEmpty {
           Text(verbatim: action == "read" ? String(localized: "Reading window") : String(localized: "Operating"))
             .font(Typography.scaled(13.5, relativeTo: .footnote))
             .foregroundStyle(Palette.ink3)
             .lineLimit(1)
         }
         Spacer(minLength: 8)
-        LiveStatusPill(blue: heldByYou)
+        if window.image != nil {
+          if let route = window.route {
+            Text(verbatim: route.windowLabel)
+              .font(Typography.scaled(12, relativeTo: .caption))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+          }
+          LiveStatusPill(blue: heldByYou)
+        }
       }
       .padding(.horizontal, 16)
       .padding(.vertical, 10)
       .background(Palette.app)
       .overlay(alignment: .bottom) { Rectangle().fill(Palette.lineSubtle).frame(height: 0.5) }
 
-      GeometryReader { geo in
+      GeometryReader { _ in
         ZStack {
           SurfaceDiagonalTray()
 
           VStack(spacing: 14) {
             Spacer(minLength: 10)
-            windowFrame(computer)
+            windowFrame
               .padding(.horizontal, 16)
-              .contentShape(Rectangle())
-              .onTapGesture { location in
-                if isAgentUsing {
-                  withAnimation(.snappy(duration: 0.18)) {
-                    tapBubbleLocation = CGPoint(
-                      x: min(max(location.x, 130), max(130, geo.size.width - 130)),
-                      y: min(max(location.y + 40, 80), max(80, geo.size.height - 90))
-                    )
-                  }
-                } else {
-                  tapBubbleLocation = nil
-                }
-              }
 
-            // Status pill below window
-            statusCapsule(computer)
+            if window.image != nil {
+              if window.reason != nil {
+                Text(verbatim: window.message)
+                  .font(Typography.scaled(13, relativeTo: .footnote))
+                  .foregroundStyle(Palette.ink2)
+                  .multilineTextAlignment(.center)
+                  .padding(.horizontal, 24)
+              } else {
+                statusCapsule(computer)
+              }
+            }
 
             // Privacy note
             HStack(spacing: 6) {
@@ -150,14 +220,14 @@ struct ComputerLiveView: View {
             Spacer(minLength: 10)
           }
 
-          if let loc = tapBubbleLocation, isAgentUsing {
+          if let loc = tapBubbleLocation, isAgentUsing, window.canTakeOver {
             SurfaceTapGuardBubble(
               title: Text("\(agentName) is using \(appDisplayName)"),
               detail: Text("Take over to click and type in it yourself."),
               busy: switching,
               onTakeOver: {
                 tapBubbleLocation = nil
-                Task { await takeOver() }
+                window.takeOver()
               },
               onDismiss: {
                 withAnimation(.easeOut(duration: 0.15)) { tapBubbleLocation = nil }
@@ -168,12 +238,21 @@ struct ComputerLiveView: View {
           }
         }
       }
+      .coordinateSpace(name: "windowTray")
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     .safeAreaInset(edge: .bottom, spacing: 0) {
       VStack(spacing: 8) {
         if keyboardOpen && heldByYou {
+          if typedText.utf8.count > 4096 {
+            Text("Send up to 4,096 bytes at a time.", tableName: "Yuyu").font(.footnote).foregroundStyle(Palette.ink2)
+          }
           typingInputBar
+        }
+        if paused && !heldByYou && host.state.isConnected {
+          Button("Hand back") { Task { await handBack() } }
+            .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .regular, pill: true))
+            .disabled(switching || window.viewer.pending)
         }
         if heldByYou {
           SurfaceOperatorCard(
@@ -187,87 +266,146 @@ struct ComputerLiveView: View {
         } else {
           SurfaceOperatorCard(
             mode: .agent(
-              title: Text("\(agentName) is using \(appDisplayName)"),
-              subtitle: Text("Take over to click and type in it yourself"),
-              busy: switching,
+              title: paused ? Text("\(agentName) paused") : Text("\(agentName) is using \(appDisplayName)"),
+              subtitle: operatorSubtitle,
+              busy: switching || window.viewer.pending,
               onStop: { Task { await stopUsing() } },
-              onTakeOver: { Task { await takeOver() } }
+              canTakeOver: window.canTakeOver,
+              onTakeOver: { window.takeOver() }
             )
           )
+          .disabled(!host.state.isConnected)
         }
       }
     }
   }
 
-  private func windowFrame(_ computer: ComputerUse) -> some View {
-    VStack(spacing: 0) {
-      // macOS-style window title bar
-      HStack(spacing: 6) {
-        Circle().fill(Color(hex: 0xFF5F57)).frame(width: 9, height: 9)
-        Circle().fill(Color(hex: 0xFEBC2E)).frame(width: 9, height: 9)
-        Circle().fill(Color(hex: 0x28C840)).frame(width: 9, height: 9)
-        Spacer(minLength: 8)
-        Text(verbatim: appDisplayName)
-          .font(Typography.scaled(12, .medium, relativeTo: .caption))
-          .foregroundStyle(Palette.ink2)
-          .lineLimit(1)
-        Spacer(minLength: 8)
-        Color.clear.frame(width: 39, height: 1)
-      }
-      .padding(.horizontal, 12)
-      .frame(height: 30)
-      .background(Palette.subtle)
-      .overlay(alignment: .bottom) { Rectangle().fill(Palette.lineSubtle).frame(height: 0.5) }
+  private var operatorSubtitle: Text {
+    if window.viewer.pending { return Text("Waiting for control…", tableName: "Yuyu") }
+    if window.image == nil { return Text("Takeover requires a current window image", tableName: "Yuyu") }
+    return window.canTakeOver
+      ? Text("Take over to click and type in it yourself") : Text("Viewing only", tableName: "Yuyu")
+  }
 
-      // Graceful window status surface when host doesn't stream raw desktop frames
-      ZStack {
-        Palette.card
-        VStack(spacing: 12) {
-          if isAgentUsing {
-            DotMatrix(phase: .chase, size: 22, tint: Palette.paneAgent)
-            Text("\(agentName) is working in \(appDisplayName)")
-              .font(Typography.scaled(15, .semibold, relativeTo: .subheadline))
-              .foregroundStyle(Palette.ink)
-              .multilineTextAlignment(.center)
-            Text("The window runs live on \(host.displayName).")
-              .font(Typography.scaled(13, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink3)
-              .multilineTextAlignment(.center)
-          } else {
-            Image(icon: .hand).font(Typography.icon(24)).foregroundStyle(Palette.paneYouInk)
-            Text("You control \(appDisplayName) on \(host.displayName)")
-              .font(Typography.scaled(15, .semibold, relativeTo: .subheadline))
-              .foregroundStyle(Palette.ink)
-              .multilineTextAlignment(.center)
-            Text("\(agentName)’s actions are paused until you hand it back.")
-              .font(Typography.scaled(13, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink3)
-              .multilineTextAlignment(.center)
+  @ViewBuilder private var windowFrame: some View {
+    if let image = window.image, let seq = window.sequence {
+      let requestId = window.viewer.requestId
+      let radius: CGFloat = heldByYou ? 4 : 8
+      Image(uiImage: image)
+        .resizable()
+        .scaledToFit()
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .surfaceOuterHalo(active: isAgentUsing, radius: radius)
+        .shadow(color: .black.opacity(0.08), radius: 14, y: 4)
+        .overlay {
+          // Measure the fitted image itself. The tray and all letterboxing are outside this gesture.
+          GeometryReader { bounds in
+            Color.clear.contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+              .onTapGesture { point in
+                guard bounds.size.width > 0, bounds.size.height > 0 else { return }
+                if heldByYou && !switching {
+                  window.click(seq: seq, u: point.x / bounds.size.width, v: point.y / bounds.size.height)
+                } else if window.canTakeOver {
+                  withAnimation(.snappy(duration: 0.18)) {
+                    tapBubbleLocation = CGPoint(
+                      x: min(max(point.x + 16, 130), max(130, bounds.size.width - 98)),
+                      y: max(80, (bounds.frame(in: .named("windowTray")).midY)))
+                  }
+                }
+              }
           }
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 36)
-
-        if isAgentUsing {
-          AgentPointerBadge(agentName: agentName)
-            .offset(x: 68, y: 42)
+        .task(id: "\(requestId)-\(seq)") {
+          await Task.yield()
+          if !Task.isCancelled { window.displayed(seq, requestId: requestId) }
         }
+    } else {
+      ViewThatFits(in: .vertical) {
+        connectionCard
+        ScrollView { connectionCard }
       }
-      .frame(minHeight: 200)
+      .background(Palette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+      .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.line, lineWidth: 0.5))
+      .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
     }
-    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-    .surfaceOuterHalo(active: isAgentUsing, radius: 16)
-    .overlay {
-      if !isAgentUsing {
-        RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5)
+  }
+
+  private var connectionCard: some View {
+    VStack(spacing: 12) {
+      if let name = window.pendingNodeName {
+        Image(icon: .shieldCheck).font(Typography.icon(26)).foregroundStyle(Palette.switchOn)
+        Text("Use \(name) for Remote Desktop?", tableName: "Yuyu")
+          .font(Typography.scaled(16, .semibold, relativeTo: .subheadline))
+        Text(
+          "Direct and P2P are unavailable. This sponsored node can forward your end-to-end encrypted video. It sees connection addresses, times and traffic volume, but cannot see your screen.",
+          tableName: "Yuyu")
+        Text(
+          "To stop using sponsored nodes, turn on “Official nodes only” in Settings › Connection.", tableName: "Yuyu")
+        HStack(spacing: 12) {
+          Button("Cancel", role: .cancel) { window.resolveNode(false) }.buttonStyle(.bordered)
+          Button {
+            window.resolveNode(true)
+          } label: {
+            Text("Use node", tableName: "Yuyu")
+          }
+          .buttonStyle(.borderedProminent).tint(Palette.switchOn)
+        }
+        .buttonBorderShape(.capsule)
+      } else if let reason = window.failure {
+        Image(icon: .eye).font(Typography.icon(24)).foregroundStyle(Palette.ink3)
+        Text("Window unavailable", tableName: "Yuyu")
+          .font(Typography.scaled(16, .semibold, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink)
+        if officialOnly {
+          Text(
+            "Only the official relay is connected. It cannot carry window images. Try the same local network or a VPN.",
+            tableName: "Yuyu")
+        }
+        Text(verbatim: window.message)
+        Text(verbatim: officialOnly ? "relay_restricted · " + reason : reason)
+          .font(Typography.scaled(12, relativeTo: .caption).monospaced())
+          .foregroundStyle(Palette.ink3)
+        if let failure = window.routeFailure {
+          let diagnosis = ViewerRouteDiagnostics(host: host)
+          DisclosureGroup("Stream diagnostics", isExpanded: $showDiagnostics) {
+            VStack(alignment: .leading, spacing: 5) {
+              Text(verbatim: diagnosis.directDiagnosis(failure.direct))
+              Text(verbatim: diagnosis.peerDiagnosis(failure.peer, reason: window.peerFailure))
+              Text(verbatim: diagnosis.relayDiagnosis(failure.relay))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .multilineTextAlignment(.leading)
+            .foregroundStyle(Palette.ink2)
+          }
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+        }
+        if watching && reason != "forbidden" && reason != "idle" {
+          Button("Retry") { updateWindow() }
+            .buttonStyle(.bordered).buttonBorderShape(.capsule)
+        }
+      } else {
+        if window.reason == nil {
+          DotMatrix(phase: .chase, size: 22, tint: Palette.paneAgent)
+        } else {
+          Image(icon: .apps).font(Typography.icon(24)).foregroundStyle(Palette.ink3)
+        }
+        Text(verbatim: window.message)
+          .font(Typography.scaled(15, .semibold, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink)
       }
     }
-    .shadow(color: .black.opacity(0.08), radius: 14, y: 4)
+    .multilineTextAlignment(.center)
+    .font(Typography.scaled(14, relativeTo: .subheadline))
+    .foregroundStyle(Palette.ink2)
+    .padding(.horizontal, 20)
+    .padding(.vertical, 24)
+    .frame(maxWidth: .infinity, minHeight: 176)
+    .fixedSize(horizontal: false, vertical: true)
   }
 
   private func statusCapsule(_ computer: ComputerUse) -> some View {
     HStack(spacing: 7) {
-      if heldByYou {
+      if paused {
         Image(icon: .pause).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
         Text("\(agentName) paused")
           .foregroundStyle(Palette.ink3)
@@ -290,21 +428,19 @@ struct ComputerLiveView: View {
 
   private var typingInputBar: some View {
     HStack(spacing: 8) {
-      TextField("Type into \(appDisplayName)…", text: $typedText)
-        .font(Typography.body)
-        .focused($typingFocused)
-        .submitLabel(.send)
-        .onSubmit { sendTypedText() }
+      WindowTextField(
+        placeholder: String(localized: "Type into \(appDisplayName)…"), text: $typedText,
+        composing: $composing, onSubmit: sendTypedText)
       Button {
         sendTypedText()
       } label: {
         Image(icon: .send)
           .font(Typography.icon(17))
-          .foregroundStyle(typedText.isEmpty ? Palette.disabled : Palette.primaryInk)
+          .foregroundStyle(canSend ? Palette.primaryInk : Palette.disabled)
           .frame(width: 34, height: 34)
       }
       .buttonStyle(.plain)
-      .disabled(typedText.isEmpty)
+      .disabled(!canSend)
     }
     .padding(.leading, 14)
     .padding(.trailing, 6)
@@ -437,6 +573,7 @@ struct ComputerLiveView: View {
   }
 
   private func stopUsing() async {
+    guard host.state.isConnected, visible, !switching else { return }
     switching = true
     defer { switching = false }
     do {
@@ -446,41 +583,93 @@ struct ComputerLiveView: View {
     }
   }
 
-  private func takeOver() async {
-    switching = true
-    defer { switching = false }
-    do {
-      try await host.client.takeOverComputer(sessionId)
-    } catch {
-      toast = MarketToast(text: host.words(for: error) ?? error.localizedDescription, ok: false)
+  private func clearInput() {
+    keyboardOpen = false
+    composing = false
+    typedText = ""
+    tapBubbleLocation = nil
+  }
+
+  private func leaveWindow() {
+    clearInput()
+    window.stop()
+  }
+
+  private func updateWindow() {
+    clearInput()
+    showDiagnostics = false
+    if watching {
+      window.start(host, sessionId: sessionId)
+    } else {
+      window.stop(visible && computer != nil ? "host_offline" : nil)
     }
   }
 
   private func handBack() async {
+    guard paused, host.state.isConnected, !switching, visible else { return }
     switching = true
+    clearInput()
+    window.revoke()
     defer { switching = false }
     do {
       try await host.client.handBackComputer(sessionId)
+      window.refresh()
     } catch {
+      updateWindow()
       toast = MarketToast(text: host.words(for: error) ?? error.localizedDescription, ok: false)
     }
   }
 
   private func sendTypedText() {
-    let value = typedText
-    guard !value.isEmpty else { return }
-    typedText = ""
-    Task {
-      do {
-        _ = try await host.client.channel.request(
-          "computer.type", ["sessionId": .string(sessionId), "text": .string(value)])
-      } catch let error as HostRequestError where error.unknownMethod {
-        toast = MarketToast(
-          text: String(localized: "Remote typing into desktop apps needs a newer Kettu on \(host.displayName)."),
-          ok: false)
-      } catch {
-        toast = MarketToast(text: host.words(for: error) ?? error.localizedDescription, ok: false)
-      }
+    if canSend && window.type(typedText) { typedText = "" }
+  }
+}
+
+/// A pending input-method candidate belongs to the keyboard, never to the host.
+private struct WindowTextField: UIViewRepresentable {
+  let placeholder: String
+  @Binding var text: String
+  @Binding var composing: Bool
+  let onSubmit: () -> Void
+
+  func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+  func makeUIView(context: Context) -> UITextField {
+    let field = UITextField()
+    field.placeholder = placeholder
+    field.textColor = UIColor(Palette.ink)
+    field.font = .preferredFont(forTextStyle: .body)
+    field.autocorrectionType = .no
+    field.autocapitalizationType = .none
+    field.returnKeyType = .send
+    field.delegate = context.coordinator
+    field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+    DispatchQueue.main.async { [weak field] in
+      if field?.window != nil { field?.becomeFirstResponder() }
+    }
+    return field
+  }
+
+  func updateUIView(_ field: UITextField, context: Context) {
+    context.coordinator.parent = self
+    if field.markedTextRange == nil && field.text != text { field.text = text }
+  }
+
+  final class Coordinator: NSObject, UITextFieldDelegate {
+    var parent: WindowTextField
+    init(_ parent: WindowTextField) { self.parent = parent }
+
+    @objc func changed(_ field: UITextField) {
+      parent.composing = field.markedTextRange != nil
+      if !parent.composing { parent.text = field.text ?? "" }
+    }
+
+    func textFieldShouldReturn(_ field: UITextField) -> Bool {
+      guard field.markedTextRange == nil else { return true }
+      changed(field)
+      parent.onSubmit()
+      return false
     }
   }
 }

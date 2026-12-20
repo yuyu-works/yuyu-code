@@ -40,6 +40,7 @@ public enum CoreLaneService: String, Codable, Hashable, Sendable, CaseIterable {
   case ports
   case sync
   case fileTransfer = "file-transfer"
+  case computerLive = "computer-live"
 }
 
 /// Logical routing target for a multiplexed Data Lane stream.

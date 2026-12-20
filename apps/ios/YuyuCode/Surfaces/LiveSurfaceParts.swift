@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // Shared live-surface visuals matching `g6-live`: diagonal tray stage, inner/outer agent glow,
 // tap-guard bubble (tapping while agent operates never silently takes over), and unified bottom
@@ -128,6 +128,7 @@ struct SurfaceOperatorCard: View {
       stopLabel: Text = Text("Stop"),
       busy: Bool = false,
       onStop: () -> Void,
+      canTakeOver: Bool = true,
       onTakeOver: () -> Void
     )
     case asks(
@@ -150,7 +151,7 @@ struct SurfaceOperatorCard: View {
   var body: some View {
     Group {
       switch mode {
-      case .agent(let title, let subtitle, let stopLabel, let busy, let onStop, let onTakeOver):
+      case .agent(let title, let subtitle, let stopLabel, let busy, let onStop, let canTakeOver, let onTakeOver):
         VStack(alignment: .leading, spacing: 12) {
           HStack(spacing: 11) {
             Circle()
@@ -192,7 +193,7 @@ struct SurfaceOperatorCard: View {
               .frame(maxWidth: .infinity)
             }
             .buttonStyle(YuyuButtonStyle(kind: .primary, size: .large, fill: true, pill: true))
-            .disabled(busy)
+            .disabled(busy || !canTakeOver)
           }
         }
         .padding(14)
