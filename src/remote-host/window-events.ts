@@ -17,8 +17,9 @@ import type { PortChannel } from '@shared/port-channel'
 import type { PortError } from '@shared/port-rpc'
 import { DEVICE_ID } from '@shared/remote/device'
 
-/** Main-only events: handled strictly by main and never forwarded to renderer windows. */
+/** Main handles these events, including routing sign-in prompts to their one requesting window. */
 const MAIN_ONLY_EVENTS = new Set([
+  'agents.signInLink',
   'attention',
   'browser.call',
   'browser.originDecided',

@@ -9707,13 +9707,23 @@ export class AgentHost {
         return agents.userPrograms()
       },
       'agents.environment': () => this.env.info(),
-      'agents.authenticate': ({ agentId, methodId }, ctx) =>
+      'agents.authenticate': ({ agentId, methodId, signInId }, ctx) =>
         agents.authenticate(agentId, methodId, {
           device: ctx.device !== null,
-          openLink: (url) =>
-            this.hub.send([ctx.portId], { type: 'agents.signInLink', agentId, url }),
+          portId: ctx.portId,
+          signInId,
+          openLink: (url, deviceCode) =>
+            this.hub.send([ctx.portId], {
+              type: 'agents.signInLink',
+              agentId,
+              url,
+              signInId,
+              deviceCode,
+            }),
         }),
-      'agents.cancelSignIn': ({ agentId }) => agents.cancelSignIn(agentId),
+      'agents.cancelSignIn': ({ agentId, signInId }) => agents.cancelSignIn(agentId, signInId),
+      'agents.submitCodexCallback': ({ agentId, signInId, callbackUrl }, ctx) =>
+        agents.submitCodexCallback(agentId, ctx.portId, signInId, callbackUrl),
       'agents.startAgyLogin': ({ agentId }) => agents.startAntigravityLogin(agentId),
       'agents.finishAgyLogin': ({ agentId, code }) => agents.finishAntigravityLogin(agentId, code),
       'agents.cancelAgyLogin': ({ agentId }) => agents.cancelAntigravityLogin(agentId),

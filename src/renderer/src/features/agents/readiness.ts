@@ -89,3 +89,13 @@ export function showsCurrent(status: AgentStatus): boolean {
     return false
   return status.updateCheckedAt !== null
 }
+
+/** Older hosts still offer both methods as terminal commands. */
+export function hasCodexSignIn(status?: AgentStatus): boolean {
+  return (
+    status?.harnessId === 'codex' &&
+    status.authMethods.some(
+      (m) => m.id === 'chat-gpt-device-code' && m.type === 'agent' && m.delegated,
+    )
+  )
+}

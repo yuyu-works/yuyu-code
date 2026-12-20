@@ -206,6 +206,8 @@ export interface ProgramRun {
 
 export type NpmRun = ProgramRun
 
+export type ProgramChild = Pick<ChildProcessWithoutNullStreams, 'pid' | 'exitCode' | 'signalCode'>
+
 export interface ProgramOptions {
   /** An absolute path; its arguments are constants, so a `.cmd` may run through cmd.exe. */
   program: string
@@ -217,6 +219,8 @@ export interface ProgramOptions {
   /** yuyu: Read-only probes have a byte limit per stream and stop immediately at either limit. */
   probe?: { maxBuffer: number }
   signal?: AbortSignal
+  /** Allows a local sign-in to verify that its child still owns the callback socket. */
+  onSpawn?(child: ProgramChild): void
   onOutput?(text: string): void
   /** Receives each UTF-8 stdout chunk without stderr interleaving. */
   onStdout?(text: string): void
@@ -307,6 +311,7 @@ export function runProgram(options: ProgramOptions): Promise<ProgramRun> {
       resolve({ code: null, signal: null, error: message, timedOut, aborted, output, stdout })
       return
     }
+    options.onSpawn?.(child)
     // A program that exits before reading it all closes the pipe, which is no failure of ours.
     child.stdin.on('error', () => {})
     if (options.keepStdinOpen) {

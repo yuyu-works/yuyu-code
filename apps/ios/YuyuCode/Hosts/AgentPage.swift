@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// One agent: its switch, its account with each plan window, the mode its new sessions start in,
 /// when its harness compacts, its prompt cache, what it runs, and removing it.
@@ -192,6 +192,7 @@ struct AgentPage: View {
 
   private func account(_ agent: AgentStatus) -> some View {
     let isExpired = agent.signIn == "expired" || (agent.account != nil && agent.signIn == "required")
+    let offersDeviceCode = host.offersCodexDeviceSignIn(agent)
     return Section {
       if isExpired {
         Banner(tone: .fox, icon: .alert) {
@@ -226,6 +227,9 @@ struct AgentPage: View {
         limitsHead
         windows(agent)
       }
+      if offersDeviceCode {
+        CodexDeviceSignInButton(host: host, agent: agent).disabled(busy)
+      }
       if let key = agent.apiKey {
         Button {
           settingKey = true
@@ -255,7 +259,7 @@ struct AgentPage: View {
           Text(
             "A key goes to \(host.displayName) over the encrypted connection; this \(UIDevice.current.model) keeps no copy. Signing in with an account is done on the computer."
           )
-        } else if agent.signIn == "required" {
+        } else if agent.signIn == "required" && !offersDeviceCode {
           Text("Signing in opens a browser or a terminal, so it is done on \(host.displayName).")
         }
       }

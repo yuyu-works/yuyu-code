@@ -1123,13 +1123,14 @@
       "keepPlanning": "否，继续规划"
     },
     "auth": {
+      "failed": "Codex 未能完成登录。请重试或换一种登录方式。",
       "chatGpt": {
-        "name": "ChatGPT",
-        "description": "在浏览器里用 ChatGPT 账号登录"
+        "name": "浏览器登录 ChatGPT",
+        "description": "请在运行 Codex 的电脑上打开链接，也可以粘贴到这台电脑的无痕窗口。如果浏览器无法回到 Codex，请改用设备码。"
       },
       "deviceCode": {
-        "name": "ChatGPT（设备码）",
-        "description": "打开验证页面并输入一次性代码来登录 ChatGPT"
+        "name": "ChatGPT 设备码登录",
+        "description": "使用无痕窗口、其他浏览器或其他设备时，推荐用设备码登录。"
       },
       "apiKey": {
         "name": "API key",

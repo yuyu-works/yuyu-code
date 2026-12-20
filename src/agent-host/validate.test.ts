@@ -33,6 +33,28 @@ describe('createValidators', () => {
     }
   })
 
+  it('keeps a sign-in attempt id for matching and cancellation without taking a URL', () => {
+    const target = { agentId: 'codex', signInId: 'test-attempt' }
+    const start = { ...target, methodId: 'chat-gpt-device-code' }
+    expect(posix['agents.authenticate']({ ...start, url: 'ignored' })).toEqual(start)
+    expect(posix['agents.cancelSignIn'](target)).toEqual(target)
+    expect(posix['agents.cancelSignIn']({ agentId: 'codex' })).toEqual({ agentId: 'codex' })
+    rejects(() => posix['agents.authenticate']({ ...start, signInId: 'x'.repeat(129) }))
+    rejects(() => posix['agents.cancelSignIn']({ ...target, signInId: 1 }))
+  })
+
+  it('requires a bounded callback and attempt without accepting a destination override', () => {
+    const submit = posix['agents.submitCodexCallback']
+    const target = {
+      agentId: 'codex',
+      signInId: 'attempt',
+      callbackUrl: 'http://127.0.0.1:1455/auth/callback?code=test&state=example',
+    }
+    expect(submit({ ...target, port: 1234 })).toEqual(target)
+    rejects(() => submit({ ...target, signInId: undefined }))
+    rejects(() => submit({ ...target, callbackUrl: 'x'.repeat(8193) }))
+  })
+
   it('returns only the known fields', () => {
     expect(posix['sessions.open']({ sessionId: 's', other: 'x' })).toEqual({ sessionId: 's' })
     expect(posix['agents.check']({})).toEqual({})

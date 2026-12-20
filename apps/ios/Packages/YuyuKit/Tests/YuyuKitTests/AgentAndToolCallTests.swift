@@ -48,6 +48,49 @@ private let deepseek: JSONValue = [
 ]
 
 @Suite struct AgentStatusFields {
+  @Test func codexRequiresDelegatedDeviceSignIn() throws {
+    var json = try #require(codex.objectValue)
+    #expect(try !codex.decode(as: AgentStatus.self).supportsCodexDeviceSignIn)
+    json["authMethods"] = [["id": "chat-gpt-device-code", "type": "terminal"]]
+    #expect(try !JSONValue.object(json).decode(as: AgentStatus.self).supportsCodexDeviceSignIn)
+    json["authMethods"] = [["id": "chat-gpt-device-code", "type": "agent"]]
+    #expect(try !JSONValue.object(json).decode(as: AgentStatus.self).supportsCodexDeviceSignIn)
+    json["authMethods"] = [["id": "chat-gpt-device-code", "type": "agent", "delegated": true]]
+    #expect(try JSONValue.object(json).decode(as: AgentStatus.self).supportsCodexDeviceSignIn)
+    json["harnessId"] = "other"
+    #expect(try !JSONValue.object(json).decode(as: AgentStatus.self).supportsCodexDeviceSignIn)
+  }
+
+  @Test func codexAcceptsOnlyTheRequestedDeviceCode() async throws {
+    let channel = CallRecorder()
+    let client = HostClient(channel: channel)
+    let login = CodexDeviceSignIn(agentId: "codex~work")
+    try await login.start(on: client)
+    #expect(channel.last?.method == "agents.authenticate")
+    #expect(channel.last?.params["methodId"]?.stringValue == "chat-gpt-device-code")
+    let id = try #require(channel.last?.params["signInId"]?.stringValue)
+    var event: JSONObject = [
+      "type": "agents.signInLink", "agentId": "codex~work", "signInId": .string(id),
+      "url": "https://auth.openai.com/codex/device", "deviceCode": "TEST-1234",
+    ]
+    #expect(login.code(in: .object(event)) == "TEST-1234")
+    event["deviceCode"] = "TEST-12345"
+    #expect(login.code(in: .object(event)) == "TEST-12345")
+    #expect(CodexDeviceSignIn(agentId: "codex~work").code(in: .object(event)) == nil)
+    for (field, value) in [
+      ("type", "other"), ("agentId", "codex"), ("url", "https://auth.openai.com/codex/device?other"),
+      ("url", "https://example.org/codex/device"), ("deviceCode", "test-1234"), ("deviceCode", "TEST-1234\n"),
+      ("deviceCode", "TEST-123456"),
+    ] {
+      var invalid = event
+      invalid[field] = .string(value)
+      #expect(login.code(in: .object(invalid)) == nil)
+    }
+    try await login.cancel(on: client)
+    #expect(channel.last?.method == "agents.cancelSignIn")
+    #expect(channel.last?.params == ["agentId": "codex~work", "signInId": .string(id)])
+  }
+
   @Test func readsResetsProgramsAndUpdates() throws {
     let status = try codex.decode(as: AgentStatus.self)
     #expect(status.resets?.count == 2)

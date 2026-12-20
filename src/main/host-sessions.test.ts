@@ -49,6 +49,95 @@ const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const HOST_OFFLINE = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
 
 describe('HostSessions remote harness update proxy', () => {
+  it('allows only the requesting window to return a callback while login is pending', () => {
+    const relay = new HostSessions({ directWindowEvents: true })
+    const [owner, ownerPort] = portPair()
+    const [other, otherPort] = portPair()
+    const [host, hostPort] = portPair()
+    relay.attach(ownerPort)
+    relay.attach(otherPort)
+    relay.opened(HOST_A, hostPort)
+    const params = { agentId: 'codex', signInId: 'active' }
+    owner.postMessage({
+      hostId: HOST_A,
+      message: {
+        type: 'request',
+        id: 1,
+        method: 'agents.authenticate',
+        params: { ...params, methodId: 'chat-gpt' },
+      },
+    })
+    const { id } = hostPort.sent[0] as { id: number }
+    const send = (port: FakePort, signInId = 'active') =>
+      port.postMessage({
+        hostId: HOST_A,
+        message: {
+          type: 'request',
+          id: 2,
+          method: 'agents.submitCodexCallback',
+          params: { ...params, signInId, callbackUrl: 'synthetic' },
+        },
+      })
+    send(other)
+    send(owner, 'old')
+    expect(hostPort.sent).toHaveLength(1)
+    send(owner)
+    expect(hostPort.sent).toHaveLength(2)
+    host.postMessage({ type: 'response', id, result: null })
+    send(owner)
+    expect(hostPort.sent).toHaveLength(2)
+    relay.close()
+  })
+
+  it('delivers a remote sign-in prompt only to the window with the matching pending attempt', () => {
+    const relay = new HostSessions({ directWindowEvents: true })
+    const [owner, ownerPort] = portPair()
+    const [other, otherPort] = portPair()
+    const [host, hostPort] = portPair()
+    relay.attach(ownerPort)
+    relay.attach(otherPort)
+    relay.opened(HOST_A, hostPort)
+    ownerPort.sent = []
+    otherPort.sent = []
+    const params = { agentId: 'codex', methodId: 'chat-gpt-device-code', signInId: 'current' }
+    owner.postMessage({
+      hostId: HOST_A,
+      message: { type: 'request', id: 1, method: 'agents.authenticate', params },
+    })
+    const { id } = hostPort.sent[0] as { id: number }
+    other.postMessage({
+      hostId: HOST_A,
+      message: {
+        type: 'request',
+        id: 1,
+        method: 'agents.authenticate',
+        params: { ...params, signInId: 'another' },
+      },
+    })
+    const event = {
+      type: 'agents.signInLink',
+      agentId: params.agentId,
+      signInId: params.signInId,
+      url: 'https://auth.openai.com/codex/device',
+      deviceCode: 'DEMO-12345',
+    }
+    const prompt = { type: 'event', event }
+    host.postMessage({ type: 'event', event: { ...event, signInId: undefined } })
+    host.postMessage({ type: 'event', event: { ...event, signInId: 'stale' } })
+    host.postMessage({ type: 'event', event: { ...event, agentId: 'codex~other' } })
+    host.postMessage(prompt)
+    expect(ownerPort.sent).toEqual([{ kind: 'message', hostId: HOST_A, message: prompt }])
+    host.postMessage({ type: 'response', id, result: null })
+    host.postMessage(prompt)
+    expect(ownerPort.sent).toHaveLength(2)
+    expect(otherPort.sent).toHaveLength(0)
+    const next = { type: 'event', event: { ...event, signInId: 'another' } }
+    host.postMessage(next)
+    expect(otherPort.sent).toEqual([{ kind: 'message', hostId: HOST_A, message: next }])
+    expect(ownerPort.sent).toHaveLength(2)
+    relay.close()
+  })
+
   it('allows every harness check, update, skip, cancel, and session guard RPC across remote hosts', () => {
     const methods = [
       'agents.list',

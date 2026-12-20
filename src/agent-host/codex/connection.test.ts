@@ -3,10 +3,12 @@
 // limits and sign-in.
 
 import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount, ProviderBalance } from '@shared/agent-host'
+import { codexCallbackUrl, codexRedirect } from '@shared/codex-login'
 import type { MarketServer } from '@shared/marketplace'
 import {
   applyPatches,
@@ -39,6 +41,7 @@ import {
 } from '../testing/fake-app-server'
 import { SIDE_INSTRUCTIONS } from '../side-chat'
 import { CodexConnection, parseCodexResumeProviderError, userInputs } from './connection'
+import { codexBrowserCallback } from './callback'
 import type { Model } from './protocol'
 import {
   isSubagentNotification,
@@ -196,7 +199,7 @@ const usage = (total: number, input: number, cached: number, output: number) => 
 })
 
 describe('the handshake', () => {
-  it('opens the experimental API, reads the version and offers codex login in a terminal', async () => {
+  it('opens the experimental API, reads the version and offers both Codex sign-in pages and a terminal for API keys', async () => {
     const { server, init, accounts } = await connect()
     expect(server.requests[0]).toEqual({
       method: 'initialize',
@@ -223,8 +226,8 @@ describe('the handshake', () => {
       mcpHttp: true,
     })
     expect(init.authMethods.map((m) => [m.id, m.type, m.command, m.args])).toEqual([
-      ['chat-gpt', 'terminal', SPEC.command, ['login']],
-      ['chat-gpt-device-code', 'terminal', SPEC.command, ['login', '--device-auth']],
+      ['chat-gpt', 'agent', undefined, []],
+      ['chat-gpt-device-code', 'agent', undefined, []],
       ['api-key', 'terminal', SPEC.command, ['login', '--with-api-key']],
     ])
     await until(() => accounts.length > 0)
@@ -235,6 +238,213 @@ describe('the handshake', () => {
     })
     // app-server's own sign-in is never used.
     expect(server.requests.some((r) => r.method.startsWith('account/login'))).toBe(false)
+  })
+
+  const page =
+    'https://auth.openai.com/oauth/authorize?response_type=code&client_id=test&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&code_challenge=fixture&state=example'
+  const verification = 'https://auth.openai.com/codex/device'
+  const success = {
+    code: 0,
+    signal: null,
+    timedOut: false,
+    aborted: false,
+    output: new TextRing(64),
+    stdout: '',
+  }
+
+  it('matches only the complete callback from the current Codex browser login', () => {
+    const base = 'http://127.0.0.1:1455/auth/callback'
+    const callback = base + '?code=sample&state=example'
+    expect(codexRedirect(page)).toBe(base)
+    expect(codexCallbackUrl(page, callback + '&scope=openid+profile')).toBe(callback)
+    expect(codexCallbackUrl(page, '  ' + callback + '  ')).toBe(callback)
+    for (const bad of [
+      page,
+      base,
+      callback.replace('example', 'different'),
+      callback.replace('sample', ''),
+      callback.replace('1455', '1555'),
+      callback.replace('127.0.0.1', 'localhost'),
+      callback.replace('127.0.0.1', 'localhost@127.0.0.1'),
+      callback.replace('auth/', 'a/../auth/'),
+      callback.replace('callback', 'callback/'),
+      callback + '#fragment',
+      callback + '&code=duplicate',
+      callback + '&%73tate=duplicate',
+      callback + '&access_token=fixture',
+      callback + '&error=denied',
+      callback.replace('sample', 'one%0atwo'),
+      callback + '&scope=' + 'x'.repeat(8192),
+    ])
+      expect(codexCallbackUrl(page, bad)).toBeNull()
+    expect(codexCallbackUrl(page + '&state=other', callback)).toBeNull()
+    expect(codexCallbackUrl(verification, callback)).toBeNull()
+  })
+
+  it('writes no callback to a different process or after the CLI exits', async () => {
+    const received = vi.fn()
+    const listener = createServer((socket) => {
+      socket.on('error', () => {})
+      socket.once('data', () => {
+        received()
+        socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
+      })
+    })
+    await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = listener.address()
+      if (!address || typeof address === 'string') throw new Error('Expected TCP')
+      const link = page.replace('1455', String(address.port))
+      const url = codexRedirect(link) + '?code=demo&state=example'
+      const controller = new AbortController()
+      const attempt = (pid: number, active: boolean) =>
+        codexBrowserCallback(link, pid, controller.signal, () => active)(url)
+      expect(await attempt(2147483647, true)).toBe(false)
+      expect(await attempt(process.pid, false)).toBe(false)
+      controller.abort()
+      expect(await attempt(process.pid, true)).toBe(false)
+      expect(received).not.toHaveBeenCalled()
+    } finally {
+      listener.close()
+    }
+  })
+
+  it('delivers one verified callback to the live CLI and ignores the redirect location', async () => {
+    const paths: string[] = []
+    const listener = createServer((socket) => {
+      socket.on('error', () => {})
+      socket.once('data', (bytes) => {
+        const path = bytes.toString().split(' ')[1]!
+        paths.push(path)
+        if (path === '/success') socket.end('HTTP/1.1 200 OK\r\n\r\n')
+        else {
+          socket.write('HTTP/1.')
+          setTimeout(
+            () =>
+              socket.end(
+                '1 302 Found\r\nLocation: http://example.invalid/success?private=fixture\r\n\r\n',
+              ),
+            15,
+          )
+        }
+      })
+    })
+    await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = listener.address()
+      if (!address || typeof address === 'string') throw new Error('Expected TCP')
+      const link = page.replace('1455', String(address.port))
+      const callback = codexRedirect(link) + '?code=fixture&state=example'
+      const controller = new AbortController()
+      let submit!: (value: string) => Promise<boolean>
+      const done = Promise.withResolvers<void>()
+      const { connection, logs } = await connect({
+        run: async (options) => {
+          options.onSpawn?.({ pid: process.pid, exitCode: null, signalCode: null })
+          options.onOutput?.(link + '\n')
+          await done.promise
+          return success
+        },
+      })
+      const login = connection.authenticate('chat-gpt', {
+        signal: controller.signal,
+        openLink: () => {},
+        onBrowserCallback: (accept) => {
+          submit = accept
+        },
+      })
+      expect(await submit(callback.replace('example', 'stale'))).toBe(false)
+      const sent = submit(callback)
+      expect(await submit(callback)).toBe(false)
+      const delivered = await sent
+      done.resolve()
+      await login
+      expect(await submit(callback)).toBe(false)
+      expect(paths).toEqual(['/auth/callback?code=fixture&state=example', '/success'])
+      expect(delivered).toBe(true)
+      expect(logs.join(' ')).not.toMatch(/fixture|state=example/)
+    } finally {
+      listener.close()
+    }
+  })
+
+  it('hands over only the complete Codex browser link from the running CLI', async () => {
+    const openLink = vi.fn()
+    const { signal } = new AbortController()
+    const { connection, server, logs } = await connect({
+      run: async (options) => {
+        expect(options).toMatchObject({
+          program: SPEC.command,
+          args: ['login'],
+          signal,
+          env: { HOME: '/home', CODEX_MANAGED_BY_NPM: '1' },
+        })
+        expect(options.cwd).not.toBe(os.homedir())
+        for (const bad of [
+          'http://localhost:1455/auth/callback?code=example',
+          page.replace('openai.com', 'openai.com.example.org'),
+          page.replace('127.0.0.1', 'example.org'),
+          page + '&access_token=example',
+          page + '&code=example',
+          page + '#id_token=example',
+        ])
+          options.onOutput?.(bad + '\n')
+        options.onOutput?.(page.slice(0, -3))
+        expect(openLink).not.toHaveBeenCalled()
+        options.onOutput?.(page.slice(-3) + '\r\n' + page + '\n')
+        return success
+      },
+    })
+    await connection.authenticate('chat-gpt', { openLink, signal })
+    expect(openLink.mock.calls).toEqual([[page]])
+    await connection.readAuthStatus()
+    expect(server.requests.filter((r) => r.method === 'account/read')).toHaveLength(2)
+    expect(server.requests.some((r) => r.method.startsWith('account/login'))).toBe(false)
+    expect(logs.join(' ')).not.toContain('state=example')
+  })
+
+  it('pairs a split, colored device code only with the Codex verification page', async () => {
+    const openLink = vi.fn()
+    const { signal } = new AbortController()
+    const { connection } = await connect({
+      run: async ({ args, onOutput }) => {
+        expect(args).toEqual(['login', '--device-auth'])
+        onOutput?.('ABCD-1234\nhttps://auth.openai.com/codex/device?token=fake\nABCD-5678\n')
+        onOutput?.('  \x1b[3')
+        onOutput?.('4m' + verification + '\x1b[0m\r\n2. Enter the code:\n  \x1b[1mTEST-1234')
+        expect(openLink).not.toHaveBeenCalled()
+        onOutput?.('5\x1b[0m\nTEST-9999\n')
+        return success
+      },
+    })
+    await connection.authenticate('chat-gpt-device-code', { openLink, signal })
+    expect(openLink.mock.calls).toEqual([[verification, 'TEST-12345']])
+  })
+
+  it('discards cancelled prompts and never includes CLI output in sign-in failures', async () => {
+    const openLink = vi.fn()
+    const controller = new AbortController()
+    const { connection, logs } = await connect({
+      run: async ({ onOutput }) => {
+        controller.abort()
+        onOutput?.(page + '\n')
+        const output = new TextRing(1024)
+        output.push(page + '\nTEST-12345')
+        return { ...success, aborted: true, code: 1, error: page, output }
+      },
+    })
+    await expect(
+      connection.authenticate('chat-gpt', { openLink, signal: controller.signal }),
+    ).rejects.toThrow(AgentRequestError)
+    expect(openLink).not.toHaveBeenCalled()
+    expect(logs.join(' ')).not.toMatch(/state=example|TEST-12345/)
+    const failed = await connect({ run: async () => ({ ...success, code: 1, error: page }) })
+    await expect(
+      failed.connection.authenticate('chat-gpt', {
+        openLink,
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow(/^(?!.*state=example).+$/)
   })
 
   it('signs out with codex logout, run with the agent environment', async () => {

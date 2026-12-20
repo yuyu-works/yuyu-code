@@ -3,6 +3,7 @@ import type { McpImportChoice } from '@shared/mcp-discovery'
 // params object with only the known fields, or throws `invalid_params` before anything runs.
 
 import { START_MODE_CHARS } from '@shared/agents'
+import { MAX_CODEX_CALLBACK_LENGTH } from '@shared/codex-login'
 import {
   isPinnedSessionSortMode,
   isSessionPinScope,
@@ -2963,6 +2964,11 @@ export function createValidators(platform: Platform): Validators {
   const session = (params: unknown): { sessionId: string } => ({
     sessionId: sessionId(fields(params)),
   })
+  const signInTarget = (params: unknown) => {
+    const o = fields(params)
+    const signInId = optionalString(o, 'signInId', 128)
+    return { agentId: agentId(o), ...(signInId && { signInId }) }
+  }
   const agent = (params: unknown): { agentId: AgentId } => ({ agentId: agentId(fields(params)) })
   const agentWithForce = (params: unknown): { agentId: AgentId; force?: boolean } => {
     const o = fields(params)
@@ -2991,9 +2997,17 @@ export function createValidators(platform: Platform): Validators {
     'agents.environment': none,
     'agents.authenticate': (params) => {
       const o = fields(params)
-      return { agentId: agentId(o), methodId: string(o, 'methodId', ID_CHARS) }
+      return { ...signInTarget(o), methodId: string(o, 'methodId', ID_CHARS) }
     },
-    'agents.cancelSignIn': agent,
+    'agents.cancelSignIn': signInTarget,
+    'agents.submitCodexCallback': (params) => {
+      const o = fields(params)
+      return {
+        agentId: agentId(o),
+        signInId: string(o, 'signInId', 128),
+        callbackUrl: string(o, 'callbackUrl', MAX_CODEX_CALLBACK_LENGTH),
+      }
+    },
     'agents.startAgyLogin': agent,
     'agents.finishAgyLogin': (params) => {
       const o = fields(params)

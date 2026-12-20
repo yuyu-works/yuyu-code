@@ -12,6 +12,7 @@ import type { ConfigOption, PermissionOption, SideChatStep, TokenTotals } from '
 import {
   programFailure,
   runProgram,
+  type ProgramChild,
   type ProgramOptions,
   type ProgramRun,
 } from '../adapter-install'
@@ -42,6 +43,7 @@ import {
   type SessionOptions,
   type SessionSetup,
   type SessionTarget,
+  type SignInClient,
   type SideAnswer,
   type SideAnswerEvents,
   type SideQuestion,
@@ -117,6 +119,8 @@ import {
   type Settings,
 } from './config'
 import { estimateMcpServers, estimateSkills } from './context'
+import { codexLoginOutput } from './login'
+import { codexBrowserCallback } from './callback'
 import { CodexRolloutContextTracker, resolveCodexActiveContextTokens } from './context-usage'
 import {
   configWarningDedupeKey,
@@ -1165,28 +1169,80 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
-  /** `codex login` in a terminal; app-server's own sign-in is not for other products to use. */
   private authMethods(): AuthMethodInfo[] {
     const program = this.launch?.spec.command
     if (!program) return []
-    const method = (id: string, key: 'chatGpt' | 'deviceCode' | 'apiKey', args: string[]) => ({
+    const method = (id: string, key: 'chatGpt' | 'deviceCode' | 'apiKey'): AuthMethodInfo => ({
       id,
       name: t(`codex.auth.${key}.name`),
       description: t(`codex.auth.${key}.description`),
-      type: 'terminal' as const,
-      command: program,
-      args,
+      type: 'agent',
+      args: [],
       env: {},
     })
     return [
-      method('chat-gpt', 'chatGpt', ['login']),
-      method('chat-gpt-device-code', 'deviceCode', ['login', '--device-auth']),
-      method('api-key', 'apiKey', ['login', '--with-api-key']),
+      method('chat-gpt', 'chatGpt'),
+      method('chat-gpt-device-code', 'deviceCode'),
+      {
+        ...method('api-key', 'apiKey'),
+        type: 'terminal',
+        command: program,
+        args: ['login', '--with-api-key'],
+      },
     ]
   }
 
-  async authenticate(): Promise<void> {
-    throw new AgentRequestError('agent_error', 'Codex signs in through `codex login` in a terminal')
+  /** Only the CLI handles the callback, exchanges credentials and saves the account. */
+  async authenticate(methodId: string, client?: SignInClient): Promise<void> {
+    const launch = this.launch
+    const device = methodId === 'chat-gpt-device-code'
+    const failed = () => new AgentRequestError('agent_error', t('codex.auth.failed'))
+    if (!launch || !client || (!device && methodId !== 'chat-gpt')) throw failed()
+    let child: ProgramChild | undefined
+    const output = codexLoginOutput(device, {
+      ...client,
+      openLink: (page, code) => {
+        if (!device && child?.pid) {
+          client.onBrowserCallback?.(
+            codexBrowserCallback(
+              page,
+              child.pid,
+              client.signal,
+              () => child?.exitCode === null && child.signalCode === null,
+            ),
+          )
+        }
+        if (code) client.openLink(page, code)
+        else client.openLink(page)
+      },
+    })
+    const run = await (launch.run ?? runProgram)({
+      program: launch.spec.command,
+      args: device ? ['login', '--device-auth'] : ['login'],
+      cwd: neutralCodexCwd(),
+      env: { ...launch.env, ...launch.spec.env },
+      platform: launch.platform,
+      signal: client.signal,
+      timeoutMs: 15 * 60_000,
+      lingerMs: 1000,
+      onSpawn: (process) => {
+        child = process
+      },
+      onOutput: output,
+    })
+      .catch(() => {
+        throw failed()
+      })
+      .finally(() => {
+        child = undefined
+      })
+    // programFailure includes raw process output, which can contain a login URL or device code.
+    if (run.aborted || client.signal.aborted || run.timedOut || run.error || run.code !== 0) {
+      throw failed()
+    }
+    this.initialAccountRead = null
+    this.limitPlanOverride = null
+    this.tokenRefreshAttemptedKey = null
   }
 
   /** `codex logout`, with the program and environment the agent runs with. */

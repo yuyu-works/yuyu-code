@@ -15,6 +15,7 @@ const API_KEY = /\bsk-[A-Za-z0-9_-]{16,}/g
 const GITHUB_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g
 const AWS_KEY = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g
 const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g
+const SIGN_IN_PARAM = /([?&](?:code|state|code_challenge)=)[^&\s"'#]+/gi
 const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@"']+:)[^\s@/"']+@/gi
 // A name like api_key, token or password, then `=` or `:`, then its value. A quoted name is
 // matched with its closing quote, as in JSON. A value never starts an object or array, whose own
@@ -58,6 +59,7 @@ export function createRedactor(options: RedactorOptions = {}): Redactor {
       .replace(GITHUB_TOKEN, REDACTED)
       .replace(AWS_KEY, REDACTED)
       .replace(JWT, REDACTED)
+      .replace(SIGN_IN_PARAM, (_, prefix: string) => `${prefix}${REDACTED}`)
       .replace(URL_PASSWORD, (_, prefix: string) => `${prefix}${REDACTED}@`)
       .replace(NAMED_SECRET, (match, name: string, value: string) =>
         PLAIN_VALUE.test(value) ? match : `${name}${REDACTED}`,
