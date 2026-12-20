@@ -3435,6 +3435,22 @@ export function turnFailedNoticeState(
   return trailingTurnFailedNotice(state)?.id === entryId ? 'active' : 'recovered'
 }
 
+/**
+ * yuyu: host notices store their translated title. Agent-initiated turns omit the retry
+ * cause, but still have the host's replay anchor (after), unlike external notices.
+ */
+export function localizeTurnFailedTitle(
+  entry: Notice,
+  knownTitles: readonly string[],
+  currentTitle: string,
+): string {
+  const turnFailure =
+    entry.cause === 'turn_failed' || (entry.cause === undefined && entry.after !== undefined)
+  return entry.severity === 'error' && turnFailure && knownTitles.includes(entry.title)
+    ? currentTitle
+    : entry.title
+}
+
 /** Whether a notice entry can be permanently dismissed via `sessions.dismissNotice`. */
 export function canDismissTurnFailedNotice(
   state: Pick<ThreadState, 'order' | 'byId'> | null | undefined,
