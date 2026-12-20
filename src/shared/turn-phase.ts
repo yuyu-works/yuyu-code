@@ -1,8 +1,9 @@
 // What a session's running turn is doing now, read from its latest entries: the thread's
 // nine dots act it out, and the agent host carries it in the session's summary.
 
+import { isActivelyRunning, type SessionSummary } from './agent-host' // yuyu: turn outcomes
+import { lastTurnError } from './bots'
 import type { Patch, ThreadState, ToolEntry, ToolKind } from './thread'
-import type { SessionSummary } from './agent-host'
 
 /**
  * What the agent is doing now in its running turn. For a tool call's work, `count` is how many
@@ -38,43 +39,33 @@ const TOOL_PHASES: Partial<Record<ToolKind, TurnPhase['phase']>> = {
 
 const WORKING: TurnPhase = { phase: 'working', count: 1 }
 
-type TurnEndSummary = Pick<
-  SessionSummary,
-  'status' | 'phase' | 'attention' | 'lastTurn' | 'interrupted'
->
-
-function isActiveTurn(summary: TurnEndSummary): boolean {
-  return (
-    summary.status === 'awaiting_permission' ||
-    (summary.status === 'running' && summary.phase !== 'waiting_background')
-  )
-}
-
-/** Whether the latest completed turn ended with an error after the session became idle. */
+// yuyu: reading the error clears attention but leaves the failed turn in a ready session.
 export function turnHasFailed(
   summary: Pick<SessionSummary, 'status' | 'attention' | 'lastTurn'>,
 ): boolean {
   return (
     summary.status === 'failed' ||
     summary.attention === 'error' ||
-    summary.lastTurn?.reason === 'failed' ||
-    summary.lastTurn?.reason === 'limit'
+    lastTurnError(summary.lastTurn) !== null
   )
 }
 
-/**
- * The announcement for a turn that has just ended. The end timestamp also catches a retry that
- * starts and ends before the summary store renders an intermediate running state.
- */
+/** yuyu: a retry can start and end between two frames, leaving two ready summaries. */
 export function turnEndAnnouncement(
-  before: TurnEndSummary,
-  current: TurnEndSummary,
+  before: SessionSummary,
+  current: SessionSummary,
 ): 'finished' | 'failed' | null {
-  const endedAt = current.lastTurn?.endedAt
-  const newTurn = endedAt !== undefined && endedAt !== before.lastTurn?.endedAt
-  const stopped = isActiveTurn(before) && !isActiveTurn(current)
-  const interrupted = current.interrupted != null && before.interrupted == null
-  if (!newTurn && !stopped && !interrupted) return null
+  if (before.id !== current.id || current.interrupted || current.lastTurn?.reason === 'cancelled')
+    return null
+  const stopped =
+    isActivelyRunning(before) &&
+    (current.status === 'ready' || current.phase === 'waiting_background')
+  const batched =
+    before.status === 'ready' &&
+    current.status === 'ready' &&
+    current.lastTurn != null &&
+    (before.lastTurn == null || current.lastTurn.endedAt > before.lastTurn.endedAt)
+  if (!stopped && !batched) return null
   return turnHasFailed(current) ? 'failed' : 'finished'
 }
 

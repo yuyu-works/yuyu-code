@@ -16,7 +16,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
 import { isWorktreeUnreadable } from '@shared/git'
 import type { AgentId } from '@shared/thread'
-import { turnEndAnnouncement } from '@shared/turn-phase'
+import { turnEndAnnouncement } from '@shared/turn-phase' // yuyu: include same-frame retries
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { retrySession } from '@renderer/app/actions'
 import { onAppEvent } from '@renderer/app/events'
@@ -1277,33 +1277,37 @@ function useFloatingBoardGlide(
 /** An aria-live region for permission requests, questions and turn ends, which happen out of view. */
 function Announcer({ summary, name }: { summary: SessionSummary; name: string }) {
   const { t } = useTranslation('session')
-  const [event, setEvent] = useState<'approval' | 'question' | 'finished' | 'failed' | null>(null)
+  // yuyu: change the live region's key together with its text, even for identical outcomes.
+  const [event, setEvent] = useState<{
+    kind: 'approval' | 'question' | 'finished' | 'failed'
+    endedAt?: number
+  } | null>(null)
   const asked = useThreadsStore((s) => awaitsAnswer(s.replicas[summary.id]?.state))
   const previous = useRef(summary)
   useEffect(() => {
     const before = previous.current
     previous.current = summary
     if (summary.permissionCount > before.permissionCount) {
-      setEvent(asked ? 'question' : 'approval')
+      setEvent({ kind: asked ? 'question' : 'approval' })
     } else if (!isActivelyRunning(before) && isActivelyRunning(summary)) {
-      // yuyu: clear the live region so an identical outcome on retry is announced again.
       setEvent(null)
     } else {
       const ended = turnEndAnnouncement(before, summary)
-      if (ended) setEvent(ended)
+      if (ended) setEvent({ kind: ended, endedAt: summary.lastTurn?.endedAt })
     }
   }, [summary, asked])
   // The thread can arrive after the summary that counted the request.
-  if (event === 'approval' && asked && summary.permissionCount > 0) setEvent('question')
+  if (event?.kind === 'approval' && asked && summary.permissionCount > 0)
+    setEvent({ kind: 'question' })
   return (
     <div aria-live="polite" className="sr-only">
       {event ? (
-        <span key={`${event}:${summary.lastTurn?.endedAt ?? ''}`}>
-          {event === 'approval'
+        <span key={event.endedAt}>
+          {event.kind === 'approval'
             ? t('view.announceApproval', { agent: name })
-            : event === 'question'
+            : event.kind === 'question'
               ? t('view.announceQuestion', { agent: name })
-              : event === 'finished'
+              : event.kind === 'finished'
                 ? t('view.announceFinished', { agent: name })
                 : t('sessionReport.failed', { agent: name })}
         </span>

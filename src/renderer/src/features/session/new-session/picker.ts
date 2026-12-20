@@ -7,7 +7,7 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
-import { turnHasFailed } from '@shared/turn-phase'
+import { turnHasFailed } from '@shared/turn-phase' // yuyu: keep read failures visible
 import { harnessProblem, programCopy, shortLabel } from '@renderer/features/agents/harness-problem'
 import { limitPhrase } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'

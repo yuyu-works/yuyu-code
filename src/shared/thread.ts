@@ -3435,13 +3435,20 @@ export function turnFailedNoticeState(
   return trailingTurnFailedNotice(state)?.id === entryId ? 'active' : 'recovered'
 }
 
-/** Replaces a stored generic turn-failure title with the current locale's title. */
+/**
+ * yuyu: host notices store their translated title. Agent-initiated turns omit the retry
+ * cause, but still have the host's replay anchor (after), unlike external notices.
+ */
 export function localizeTurnFailedTitle(
-  title: string,
+  entry: Notice,
   knownTitles: readonly string[],
   currentTitle: string,
 ): string {
-  return knownTitles.includes(title) ? currentTitle : title
+  const turnFailure =
+    entry.cause === 'turn_failed' || (entry.cause === undefined && entry.after !== undefined)
+  return entry.severity === 'error' && turnFailure && knownTitles.includes(entry.title)
+    ? currentTitle
+    : entry.title
 }
 
 /** Whether a notice entry can be permanently dismissed via `sessions.dismissNotice`. */

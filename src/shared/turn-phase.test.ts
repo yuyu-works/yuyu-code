@@ -12,10 +12,10 @@ import {
   advanceWritingActivity,
   effectiveTurnPhase,
   effectiveWritingEntryId,
-  turnEndAnnouncement,
-  turnHasFailed,
   isWritingStalled,
   syncWritingActivitySnapshot,
+  turnEndAnnouncement, // yuyu: batched turn results
+  turnHasFailed,
   turnPhase,
   WRITING_STALL_MS,
   writingEntryId,
@@ -296,55 +296,55 @@ describe('isWaitingBackground and isActivelyRunning', () => {
   })
 })
 
-describe('turnEndAnnouncement', () => {
-  it('reports a read failure when only the last turn changed', () => {
-    expect(
-      turnEndAnnouncement(
-        summary('s', { lastTurn: { reason: 'end_turn', endedAt: 10 } }),
-        summary('s', { lastTurn: { reason: 'failed', endedAt: 11 } }),
-      ),
-    ).toBe('failed')
+// yuyu: a summary can skip the running state of a fast retry.
+describe('turn outcomes', () => {
+  const running = summary('s', { status: 'running', lastTurn: null })
+  const failed = summary('s', { lastTurn: { reason: 'failed', endedAt: 10 } })
+  const retryFailed = summary('s', { lastTurn: { reason: 'failed', endedAt: 11 } })
+  const success = summary('s', { lastTurn: { reason: 'end_turn', endedAt: 12 } })
+
+  it('keeps a read failure without announcing it twice', () => {
+    expect(turnHasFailed(failed)).toBe(true)
+    expect(turnEndAnnouncement({ ...failed, attention: 'error' }, failed)).toBeNull()
+    expect(turnHasFailed(summary('s', { lastTurn: { reason: 'limit', endedAt: 10 } }))).toBe(true)
   })
 
-  it('reports failures from a running turn, including a retry merged into one summary', () => {
-    const failed = summary('s', { lastTurn: { reason: 'failed', endedAt: 11 } })
-    expect(turnEndAnnouncement(summary('s', { status: 'running' }), failed)).toBe('failed')
-    expect(
-      turnEndAnnouncement(
-        summary('s', { lastTurn: { reason: 'failed', endedAt: 11 } }),
-        summary('s', { lastTurn: { reason: 'failed', endedAt: 12 } }),
-      ),
-    ).toBe('failed')
+  it('reports failed and successful retries across frames', () => {
+    expect(turnEndAnnouncement(running, failed)).toBe('failed')
+    expect(turnEndAnnouncement(failed, running)).toBeNull()
+    expect(turnEndAnnouncement(running, retryFailed)).toBe('failed')
+    expect(turnEndAnnouncement(running, success)).toBe('finished')
+    expect(turnHasFailed(success)).toBe(false)
   })
 
-  it('reports successful, cancelled and interrupted turns as finished', () => {
-    expect(
-      turnEndAnnouncement(
-        summary('s', { status: 'running' }),
-        summary('s', { lastTurn: { reason: 'end_turn', endedAt: 11 } }),
-      ),
-    ).toBe('finished')
-    expect(
-      turnEndAnnouncement(
-        summary('s', { lastTurn: { reason: 'end_turn', endedAt: 10 } }),
-        summary('s', { lastTurn: { reason: 'cancelled', endedAt: 11 } }),
-      ),
-    ).toBe('finished')
-    expect(
-      turnEndAnnouncement(
-        summary('s', { status: 'running' }),
-        summary('s', { status: 'ready', interrupted: { at: 11, reason: 'restart' } }),
-      ),
-    ).toBe('finished')
+  it('reports a failed or successful retry batched into one frame', () => {
+    expect(turnEndAnnouncement(failed, retryFailed)).toBe('failed')
+    expect(turnEndAnnouncement(retryFailed, success)).toBe('finished')
+    expect(turnEndAnnouncement(summary('s', { lastTurn: null }), failed)).toBe('failed')
   })
 
-  it('shares failure classification with the pickup row', () => {
-    expect(turnHasFailed(summary('s', { lastTurn: { reason: 'failed', endedAt: 11 } }))).toBe(true)
-    expect(turnHasFailed(summary('s', { lastTurn: { reason: 'end_turn', endedAt: 11 } }))).toBe(
-      false,
-    )
-    expect(turnHasFailed(summary('s', { lastTurn: { reason: 'cancelled', endedAt: 11 } }))).toBe(
-      false,
+  it('ignores other sessions, restored history and unrelated status changes', () => {
+    expect(turnEndAnnouncement(failed, { ...success, id: 'other' })).toBeNull()
+    expect(turnEndAnnouncement(success, failed)).toBeNull()
+    expect(turnEndAnnouncement(running, summary('s', { status: 'auth_required' }))).toBeNull()
+    expect(turnEndAnnouncement(failed, { ...retryFailed, status: 'running' })).toBeNull()
+  })
+
+  it('does not announce cancellation or interruption as a completed turn', () => {
+    const cancelled = summary('s', { lastTurn: { reason: 'cancelled', endedAt: 11 } })
+    const interrupted = summary('s', { interrupted: { at: 11, reason: 'restart' } })
+    for (const current of [cancelled, interrupted]) {
+      expect(turnHasFailed(current)).toBe(false)
+      expect(turnEndAnnouncement(running, current)).toBeNull()
+      expect(turnEndAnnouncement(failed, current)).toBeNull()
+    }
+  })
+
+  it('keeps the active transition for hosts without turn timestamps', () => {
+    expect(turnEndAnnouncement(running, summary('s'))).toBe('finished')
+    expect(turnEndAnnouncement(running, summary('s', { attention: 'error' }))).toBe('failed')
+    expect(turnEndAnnouncement(running, { ...running, phase: 'waiting_background' })).toBe(
+      'finished',
     )
   })
 })
