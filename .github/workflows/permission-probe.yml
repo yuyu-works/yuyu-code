@@ -1,0 +1,11 @@
+name: Permission probe caller
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  call:
+    uses: ./.github/workflows/permission-probe-called.yml
