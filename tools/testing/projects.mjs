@@ -111,6 +111,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/updater.test.ts',
   'src/main/yuyu/update-rollout.test.ts',
   'src/remote-host/client-relay-preference.test.ts',
+  'src/remote-host/client-resume-expiry.test.ts',
   'src/remote-host/main-relay-video.test.ts',
   'src/remote-host/relay-regions-rules.test.ts',
   'src/remote-host/start.test.ts',
