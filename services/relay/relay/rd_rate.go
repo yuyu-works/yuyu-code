@@ -34,6 +34,11 @@ func (r *Relay) waitRD(s *socket, f frame, timeout time.Duration) bool {
 	var delay time.Duration
 	if usage := r.rd.usage(s); usage != nil {
 		delay = reserveRate(&usage.free, r.rd.share(), len(f.data), now, timeout)
+		// Even an idle listener must pace a frame larger than its burst. Do
+		// not charge that part of the wait twice.
+		if delay <= timeout && r.rd.policy.BytesPerSecond > 0 {
+			delay -= max(0, transferTime(len(f.data), r.rd.policy.BytesPerSecond)-rateBurst)
+		}
 	}
 	r.mu.Unlock()
 	if delay > timeout {

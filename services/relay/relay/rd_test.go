@@ -212,11 +212,24 @@ func TestRDLeaseAndDrain(t *testing.T) {
 	})
 }
 
+func joinRDTestPair(r *Relay, d *socket) *socket {
+	r.mu.Lock()
+	delete(d.room.waiting, d.token)
+	d.state = joined
+	accept := &socket{rd: r, room: d.room, kind: kindAccept, state: joined, pair: d, dead: make(chan struct{})}
+	d.pair = accept
+	d.room.accepts++
+	r.stopTimer(d)
+	r.mu.Unlock()
+	return accept
+}
+
 func TestRDBandwidthRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, a := testRDRelay(t)
 		host := testRDHost(t, r, "host", a.grants["host"])
 		watching := testRDConnect(host, "one")
+		joinRDTestPair(r, watching)
 		r.writtenRD(watching, 4749)
 		if testRDConnect(host, "one").ended {
 			t.Fatal("below the high watermark")
@@ -251,14 +264,7 @@ func TestRDSharedBudgetAndStalledPair(t *testing.T) {
 		host := testRDHost(t, r, "host", a.grants["host"])
 		d := testRDConnect(host, "one")
 		other := testRDConnect(testRDHost(t, r, "guest", a.grants["other"]), "other")
-		r.mu.Lock()
-		delete(host.room.waiting, d.token)
-		d.state = joined
-		accept := &socket{rd: r, room: d.room, kind: kindAccept, state: joined, pair: d, dead: make(chan struct{})}
-		d.pair = accept
-		host.room.accepts++
-		r.stopTimer(d)
-		r.mu.Unlock()
+		accept := joinRDTestPair(r, d)
 
 		f := frame{typ: websocket.MessageBinary, data: make([]byte, 250)}
 		start := time.Now()
@@ -273,7 +279,7 @@ func TestRDSharedBudgetAndStalledPair(t *testing.T) {
 		if r.waitRD(accept, f, time.Millisecond) || d.code != CloseRDBandwidth || accept.code != CloseRDBandwidth {
 			t.Fatal("stalled writer did not close the pair")
 		}
-		if !r.waitRD(other, f, 500*time.Millisecond) || r.RDStats().Streams != 1 || r.RDStats().RejectedBandwidth != 1 {
+		if !r.waitRD(other, f, 250*time.Millisecond) || r.RDStats().Streams != 1 || r.RDStats().RejectedBandwidth != 1 {
 			t.Fatal("a rejected reservation delayed the next pair")
 		}
 	})
