@@ -234,6 +234,8 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
           .map(\.origin))
     }
     #expect(await !origins().isDisjoint(with: sponsors))
+    // The catalog can arrive before the independent latency measurements finish.
+    try await waitFor { await service.preferSponsorMessage() != nil }
     #expect(await service.preferSponsorMessage()?["type"] == "relay.prefer-sponsor")
     // Never where an older host or a discovery would see them.
     #expect(Set(await service.discoveryEndpoints().map(\.origin)).isDisjoint(with: sponsors))
