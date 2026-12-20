@@ -304,9 +304,9 @@ export class BrowserTools {
       if (target.trim() === '') return error('invalid', 'target must not be empty.')
       return this.selectTarget(sessionId, target, isolated, options?.allowTarget)
     }
-    // 若用户在进入新会话前已在扩展里暂存了共享标签，普通会话首次调用浏览器工具时自动认领并切至桌面扩展引擎。
+    // Only the focused chat can claim a pending share. Its first call may need to wait.
     if (this.deps.external && !isolated && this.deps.external.hasPendingSharedTabs()) {
-      await this.deps.external.claimPendingSharedTabs(sessionId)
+      await this.deps.external.waitForPendingShare(sessionId)
     }
     const external =
       this.deps.external && this.deps.external.engineOf(sessionId) !== 'builtin'

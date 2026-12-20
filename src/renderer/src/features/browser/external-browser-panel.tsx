@@ -41,7 +41,7 @@ import { browserMarkId, shortBrowserName } from '@renderer/features/browser/sign
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneEmpty, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { useBrowserStore } from '@renderer/stores/browser'
-import { useHostsStore } from '@renderer/stores/hosts'
+import { useBrowserProfileHostName } from '@renderer/stores/hosts'
 import { loadSources } from '@renderer/stores/sign-ins'
 import { openSettings } from '@renderer/stores/view'
 import './external-browser.css'
@@ -64,7 +64,7 @@ export function BrowserEngineSwitcher({
   onSelectProfile?(instanceId: string): void
 }) {
   const { t } = useTranslation('browser')
-  const hostName = useHostsStore((s) => s.status?.self.name)
+  const hostName = useBrowserProfileHostName()
   const [extensionInstances, setExtensionInstances] = useState<ExternalExtensionInstance[]>([])
 
   useEffect(() => {
@@ -230,7 +230,7 @@ export function ExternalBrowserPanel({
   onSelectProfile?(instanceId: string): void
 }) {
   const { t, i18n } = useTranslation('browser')
-  const hostName = useHostsStore((s) => s.status?.self.name)
+  const hostName = useBrowserProfileHostName()
   const [connecting, setConnecting] = useState(false)
   const [chromeTabs, setChromeTabs] = useState<ExternalChromeTabChoice[] | null>(null)
   const [loadingTabs, setLoadingTabs] = useState(false)

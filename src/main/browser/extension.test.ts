@@ -544,7 +544,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
 
     external.setSessionEngine('s1', 'extension')
 
-    // 用户在扩展弹窗点击「共享此标签给 Kettu」。
+    external.setActiveSession({ sessionId: 's1', title: 'Chat', agentName: null, readOnly: false })
     ext.send({ type: 'userAction', action: 'shareTab', tabId: 55 })
     await vi.waitFor(() => {
       expect(external.sessionState('s1').tabs.some((t) => t.shared)).toBe(true)
@@ -770,6 +770,90 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect(await call('browser_tabs', { action: 'list' })).toMatchObject(expected)
   })
 
+  it('returns to the default browser after the last shared or owned tab leaves a profile', async () => {
+    const { external, tools, server } = await setup({
+      browserSettings: { defaultEngine: 'builtin' },
+    })
+    const ext = new MockExtensionClient()
+    for (const tabId of [91, 92]) {
+      ext.tabs.set(tabId, {
+        tabId,
+        windowId: 1,
+        title: 'Example ' + tabId,
+        url: 'https://example.com/' + tabId,
+        active: tabId === 91,
+        groupId: -1,
+        inKettuGroup: false,
+      })
+    }
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-work', 'Work')
+    await vi.waitFor(() => expect(server.listConnections()).toHaveLength(1))
+    const sessionId = 's-chat'
+    external.setActiveSession({ sessionId, title: 'Chat', agentName: null, readOnly: false })
+    await external.shareTab(sessionId, 'ext:prof-work:91')
+    await external.shareTab(sessionId, 'ext:prof-work:92')
+    await external.revokeTab(sessionId, 'ext:prof-work:91')
+    expect(external.sessionState(sessionId)).toMatchObject({
+      engine: 'extension',
+      tabs: [{ id: 'ext:prof-work:92' }],
+    })
+    ext.send({ type: 'userAction', action: 'revokeTab', tabId: 92 })
+    await vi.waitFor(() => expect(external.sessionState(sessionId).tabs).toEqual([]))
+    expect.soft(external.engineOf(sessionId)).toBe('builtin')
+    expect.soft(external.boundSessionIds()).not.toContain(sessionId)
+    expect
+      .soft(await tools.call(1, sessionId, 'browser_select_target', { target: 'prof-work' }))
+      .toMatchObject({ error: { code: 'needs_allow' } })
+
+    // Revoking a share keeps the chat focused and leaves its own tabs alone.
+    ext.send({ type: 'userAction', action: 'shareTab', tabId: 91 })
+    await vi.waitFor(() => expect(external.sessionState(sessionId).tabs).toHaveLength(1))
+    expect(await external.openLink(sessionId, 'https://example.com/owned')).toBe(true)
+    const state = await external.revokeTab(sessionId, 'ext:prof-work:91')
+    expect(state).toMatchObject({ engine: 'extension', tabs: [{ owner: 'agent' }] })
+    await external.closeSessionTab(sessionId, state.tabs[0]!.id)
+    expect(external.engineOf(sessionId)).toBe('builtin')
+  })
+
+  it('releases only the emptied profile and keeps tabs on other profiles', async () => {
+    const { external, server } = await setup({ browserSettings: { defaultEngine: 'builtin' } })
+    const connect = async (profile: string) => {
+      const ext = new MockExtensionClient()
+      ext.tabs.set(1, {
+        tabId: 1,
+        windowId: 1,
+        title: profile,
+        url: 'https://example.com',
+        active: true,
+        groupId: -1,
+        inKettuGroup: false,
+      })
+      await ext.connectTcp(server.port!, server.authToken!)
+      cleanups.push(() => ext.close())
+      ext.hello(profile, profile)
+      await vi.waitFor(() => expect(server.getConnection(profile)?.instanceId).toBe(profile))
+      return ext
+    }
+    const work = await connect('work')
+    await connect('personal')
+    for (const id of ['chat', 'other']) {
+      await external.shareTab(id, 'ext:personal:1')
+      await external.shareTab(id, 'ext:work:1')
+    }
+    work.send({ type: 'tabRemoved', tabId: 1 })
+    await vi.waitFor(() => expect(external.engineOf('chat')).toBe('builtin'))
+    await external.revokeTab('other', 'ext:personal:1')
+    expect(external.boundSessionIds()).not.toContain('other')
+    expect(external.setSessionExtensionInstance('chat', 'personal').tabs).toMatchObject([
+      { id: 'ext:personal:1', shared: true },
+    ])
+    external.setSessionExtensionInstance('chat', 'work')
+    await external.revokeTab('chat', 'ext:personal:1')
+    expect(external.sessionState('chat')).toMatchObject({ engine: 'extension', instanceId: 'work' })
+  })
+
   it('auto-switches a focused builtin/autoconnect session to extension on popup shareTab', async () => {
     const { external, tools, onExternalNotice, server } = await setup({
       transport: 'tcp',
@@ -824,10 +908,10 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect('result' in snap).toBe(true)
   })
 
-  it('stages popup shareTab when no regular session is focused, supports revoke, and auto-claims on next session', async () => {
+  it('keeps pending popup shares for the session the user opens', async () => {
     const { external, tools, onExternalNotice, server } = await setup({
       transport: 'tcp',
-      browserSettings: { defaultEngine: 'autoconnect' },
+      browserSettings: { defaultEngine: 'builtin' },
     })
 
     const ext = new MockExtensionClient()
@@ -869,17 +953,60 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       expect(latest?.sharedTabIds).toEqual([])
     })
 
-    // 再次暂存，随后直接通过新会话触发浏览器工具调用，自动认领并切到 extension 引擎。
+    // A browser call from a background chat must leave the pending share untouched.
     ext.send({ type: 'userAction', action: 'shareTab', tabId: 91 })
     await vi.waitFor(() => {
       expect(external.hasPendingSharedTabs()).toBe(true)
     })
 
-    const snap = await tools.call(1, 's-new', 'browser_snapshot', {})
+    await tools.call(1, 's-background', 'browser_snapshot', {})
+    expect.soft(external.hasPendingSharedTabs()).toBe(true)
+    expect.soft(external.sessionState('s-background').tabs).toEqual([])
+    external.setActiveSession({
+      sessionId: 's-new',
+      title: 'Chat',
+      agentName: null,
+      readOnly: false,
+    })
+    const snap = await tools.call(2, 's-new', 'browser_snapshot', {})
     expect('result' in snap).toBe(true)
     expect(external.engineOf('s-new')).toBe('extension')
     expect(external.sessionState('s-new').tabs.some((t) => t.shared)).toBe(true)
     expect(external.hasPendingSharedTabs()).toBe(false)
+  })
+
+  it('uses the first focused chat even when it opens during the popup tab lookup', async () => {
+    const { external, server } = await setup()
+    const ext = new MockExtensionClient()
+    ext.tabs.set(91, {
+      tabId: 91,
+      windowId: 1,
+      title: 'Example',
+      url: 'https://example.com',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-main', 'Default')
+    await vi.waitFor(() => expect(external.sessionState('background').privateTabCount).toBe(1))
+    external.setSessionEngine('background', 'extension')
+    const delayed = Promise.withResolvers<() => void>()
+    ext.delayNextList = delayed.resolve
+    ext.send({ type: 'userAction', action: 'shareTab', tabId: 91 })
+    const reply = await delayed.promise
+    external.setActiveSession({
+      sessionId: 'chat',
+      title: 'Chat',
+      agentName: null,
+      readOnly: false,
+    })
+    reply()
+    await vi.waitFor(() =>
+      expect(external.sessionState('chat').tabs).toMatchObject([{ shared: true }]),
+    )
+    expect(external.sessionState('background').tabs).toEqual([])
   })
 
   it('rejects popup shareTab with explicit error feedback when focused on an isolated Bot work session', async () => {

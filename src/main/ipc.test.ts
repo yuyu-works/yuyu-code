@@ -1135,6 +1135,37 @@ describe('isValidBrowserSessionId', () => {
 })
 
 describe('openSessionBrowserLink', () => {
+  it('preserves the browser binding when opening links from a remote session', async () => {
+    const browserViews = { isReadOnly: () => false, openLink: vi.fn() }
+    const externalBrowser = {
+      engineOf: vi.fn(() => 'builtin'),
+      setSessionEngine: () => ({ engine: 'extension' }),
+      openLink: vi.fn(async () => true),
+    }
+    const onLocalBrowserBound = vi.fn()
+    registerIpcHandlers({
+      browserViews,
+      externalBrowser,
+      browserSessionHostOf: (id: string) => (id === 'remote' ? 'host' : null),
+      onLocalBrowserBound,
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    const event = eventFrom(new FakeContents())
+    const url = 'https://example.com/docs'
+    const open = (id: string) => ipcHandlers.get('browser:open-link')!(event, id, url)
+
+    expect(await open('remote')).toBe('builtin')
+    expect(browserViews.openLink).toHaveBeenCalledWith('remote', url)
+    externalBrowser.engineOf.mockReturnValue('extension')
+    expect(await open('remote')).toBe('external')
+    expect(externalBrowser.openLink).toHaveBeenCalledWith('remote', url)
+    expect(onLocalBrowserBound).not.toHaveBeenCalled()
+
+    expect(await open('local')).toBe('external')
+    expect(onLocalBrowserBound).toHaveBeenCalledExactlyOnceWith('local')
+    await ipcHandlers.get('browser:set-session-engine')!(event, 'remote', 'extension')
+    expect(onLocalBrowserBound).toHaveBeenLastCalledWith('remote')
+  })
+
   it('routes built-in, connected external, offline external fallback, read-only, and invalid URLs (#4976)', async () => {
     const builtinOpen = vi.fn()
     const externalOpen = vi.fn(async () => true)

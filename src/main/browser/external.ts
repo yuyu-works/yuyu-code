@@ -90,6 +90,8 @@ interface ExternalSession {
   allowedTabs: Set<string>
   /** 本会话已获准切换使用的外部浏览器目标 ID（扩展 instanceId 或 'autoconnect'）。 */
   allowedTargets: Set<string>
+  /** Profiles used for sharing, including those with only session-created tabs left. */
+  sharedTargets: Set<string>
   /** Session-approved http(s) origins tracked as fallback when `needsOriginApproval` is omitted. */
   approvedOrigins: Set<string>
   agentTab: string | null
@@ -139,7 +141,7 @@ export interface ExternalBrowserDeps {
   env: AutoConnectEnv
   appVersion?: string
   helperBinaryPath?: string
-  hostName?(): string
+  hostName?(): string | undefined
   onTabShared?(sessionId: string): void
   settings(): SettingsFile
   control(sessionId: string): SurfaceControl
@@ -291,7 +293,7 @@ export class ExternalBrowserManager {
   private hasFocusedSessionSync = false
   /** 无聚焦普通会话时暂存的待绑定共享标签（格式 ext:<instanceId>:<tabId>），打开/新建普通会话后自动认领。 */
   private pendingSharedTabs: string[] = []
-  /** 进行中的待绑定标签认领 Promise，避免 setActiveSession 与 BrowserTools.call 并发重复认领。 */
+  /** Browser calls can wait for a share already being assigned by the focused chat. */
   private pendingClaimPromise: Promise<void> | null = null
   /** 递增操作反馈序号与最近一次反馈，用于向扩展弹窗实时回传成功或拒绝原因。 */
   private actionFeedbackSeq = 0
@@ -429,7 +431,7 @@ export class ExternalBrowserManager {
       prev?.readOnly === active?.readOnly
     this.focusedSession = active
     if (active && !active.readOnly && this.pendingSharedTabs.length > 0) {
-      void this.claimPendingSharedTabs(active.sessionId)
+      void this.claimPendingSharedTabs()
       return
     }
     if (!unchanged) {
@@ -442,13 +444,17 @@ export class ExternalBrowserManager {
     return this.pendingSharedTabs.length > 0 || this.pendingClaimPromise !== null
   }
 
-  /** 将暂存的扩展共享标签认领并绑定到指定普通会话，同时切换该会话至桌面扩展引擎。 */
-  async claimPendingSharedTabs(sessionId: string): Promise<void> {
-    if (this.pendingClaimPromise) {
+  async waitForPendingShare(sessionId: string): Promise<void> {
+    while (this.focusedSession?.sessionId === sessionId && this.pendingClaimPromise) {
       await this.pendingClaimPromise
-      if (this.pendingSharedTabs.length === 0) return
     }
-    if (this.pendingSharedTabs.length === 0) return
+  }
+
+  private async claimPendingSharedTabs(): Promise<void> {
+    while (this.pendingClaimPromise) await this.pendingClaimPromise
+    const active = this.focusedSession
+    if (!active || active.readOnly || this.pendingSharedTabs.length === 0) return
+    const { sessionId } = active
     const toClaim = this.pendingSharedTabs.splice(0, this.pendingSharedTabs.length)
     const run = (async () => {
       let claimedCount = 0
@@ -1377,6 +1383,7 @@ export class ExternalBrowserManager {
       session.allowedTargets.add(conn.instanceId)
       if (!session.ownedTabs.includes(extId) && !session.sharedTabs.includes(extId)) {
         session.sharedTabs.push(extId)
+        session.sharedTargets.add(conn.instanceId)
       }
       session.allowedTabs.add(extId)
       // 显式共享新标签时，默认将其置为当前操作标签，确保紧接着的对话直接读取该页面登录态。
@@ -1418,6 +1425,7 @@ export class ExternalBrowserManager {
     session.allowedTargets.add('autoconnect')
     if (!session.ownedTabs.includes(targetId) && !session.sharedTabs.includes(targetId)) {
       session.sharedTabs.push(targetId)
+      session.sharedTargets.add('autoconnect')
     }
     session.allowedTabs.add(targetId)
     if (options?.makeActive || !session.agentTab) this.setAgentTab(session, targetId)
@@ -1428,6 +1436,44 @@ export class ExternalBrowserManager {
     return state
   }
 
+  /** Other profiles can have parked tabs. Only release the profile that emptied. */
+  private releaseEmptySharedTargets(session: ExternalSession): boolean {
+    const { sessionId } = session
+    if (!session.sharedTargets.size || this.sessions.get(sessionId) !== session) return false
+    const tabs = [...session.ownedTabs, ...session.sharedTabs]
+    const engine = this.engineOf(sessionId)
+    const active = engine === 'extension' ? this.resolvedExtensionInstanceId(session) : engine
+    let released = false
+    for (const target of session.sharedTargets) {
+      if (tabs.some((id) => (parseExtensionTabId(id)?.instanceId ?? 'autoconnect') === target))
+        continue
+      session.sharedTargets.delete(target)
+      session.allowedTargets.delete(target)
+      if (target === active) released = true
+    }
+    if (released) {
+      this.clearIdleTimer(sessionId)
+      this.bumpSessionGeneration(session)
+      this.sessionModes.delete(sessionId)
+      session.extensionInstanceId = null
+      session.agentTab = this.nextSessionTab(session)
+      if (this.activeExtensionSessionId === sessionId) this.activeExtensionSessionId = null
+    }
+    // Keep renderer focus intact so another popup share goes to the same chat.
+    if (!tabs.length && !session.allowedTargets.size && !this.sessionModes.has(sessionId)) {
+      this.sessions.delete(sessionId)
+    }
+    return released
+  }
+
+  private nextSessionTab(session: ExternalSession): string | null {
+    return (
+      [...session.ownedTabs, ...session.sharedTabs].find((id) =>
+        this.isTabCompatibleWithSession(session, id),
+      ) ?? null
+    )
+  }
+
   /** Revokes a previously shared user browser tab from `sessionId`. */
   async revokeTab(sessionId: string, targetId: string): Promise<ExternalBrowserSessionState> {
     const session = this.sessions.get(sessionId)
@@ -1435,7 +1481,8 @@ export class ExternalBrowserManager {
       const wasAgent = session.agentTab === targetId
       session.sharedTabs = session.sharedTabs.filter((id) => id !== targetId)
       session.allowedTabs.delete(targetId)
-      const nextAgentTab = wasAgent ? (session.ownedTabs[0] ?? session.sharedTabs[0] ?? null) : null
+      this.releaseEmptySharedTargets(session)
+      const nextAgentTab = wasAgent ? this.nextSessionTab(session) : null
       if (!this.isTabActivelyReferenced(targetId)) {
         if (wasAgent) {
           session.agentTab = nextAgentTab
@@ -1511,7 +1558,7 @@ export class ExternalBrowserManager {
         session.extensionInstanceId = conn.instanceId
         session.allowedTargets.add(conn.instanceId)
         this.activeExtensionSessionId = sessionId
-        this.pruneDeadTabs(session, true)
+        if (this.pruneDeadTabs(session, true)) return false
 
         const match =
           targetUrl !== null
@@ -1572,7 +1619,7 @@ export class ExternalBrowserManager {
       this.clearIdleTimer(sessionId)
       const session = this.ensureSession(sessionId)
       session.allowedTargets.add('autoconnect')
-      this.pruneDeadTabs(session, false)
+      if (this.pruneDeadTabs(session, false)) return false
 
       const match =
         targetUrl !== null
@@ -1636,8 +1683,9 @@ export class ExternalBrowserManager {
     session.ownedTabs = session.ownedTabs.filter((id) => id !== targetId)
     session.allowedTabs.delete(targetId)
     if (session.agentTab === targetId) {
-      this.setAgentTab(session, session.ownedTabs[0] ?? session.sharedTabs[0] ?? null)
+      this.setAgentTab(session, this.nextSessionTab(session))
     }
+    this.releaseEmptySharedTargets(session)
     await this.detachAndCloseTab(targetId)
     this.syncDirectHeartbeatTimer()
 
@@ -1654,6 +1702,7 @@ export class ExternalBrowserManager {
       session.allowedTabs.add(targetId)
       if (!session.ownedTabs.includes(targetId) && !session.sharedTabs.includes(targetId)) {
         session.sharedTabs.push(targetId)
+        session.sharedTargets.add(parseExtensionTabId(targetId)?.instanceId ?? 'autoconnect')
       }
     } else {
       session.allowedTabs.delete(targetId)
@@ -1911,7 +1960,12 @@ export class ExternalBrowserManager {
 
     const session = this.ensureSession(sessionId)
     if (extConn) session.extensionInstanceId = extConn.instanceId
-    this.pruneDeadTabs(session, isExt)
+    if (this.pruneDeadTabs(session, isExt) && args.action !== 'list') {
+      throw new ToolFailure(
+        'no_page',
+        'The last shared tab closed. List the current browser tabs again.',
+      )
+    }
 
     const action = args.action
     const at = (index: unknown): string => {
@@ -2491,11 +2545,13 @@ export class ExternalBrowserManager {
       session.sharedTabs = session.sharedTabs.filter(
         (id) => parseExtensionTabId(id)?.instanceId !== conn.instanceId,
       )
+      const released = this.releaseEmptySharedTargets(session)
       session.extensionInstanceId = null
       if (hadAgent) {
-        session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
+        session.agentTab = this.nextSessionTab(session)
         this.deps.agentTabClosed(session.sessionId)
       }
+      if (released) this.deps.onSessionState(this.sessionState(session.sessionId))
     }
     this.pendingSharedTabs = this.pendingSharedTabs.filter(
       (id) => parseExtensionTabId(id)?.instanceId !== conn.instanceId,
@@ -2583,10 +2639,11 @@ export class ExternalBrowserManager {
       session.sharedTabs = session.sharedTabs.filter((id) => id !== extId)
       session.allowedTabs.delete(extId)
       if (wasAgent) {
-        session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
+        session.agentTab = this.nextSessionTab(session)
         this.deps.agentTabClosed(session.sessionId)
       }
-      this.emitSession(session.sessionId)
+      this.releaseEmptySharedTargets(session)
+      this.deps.onSessionState(this.sessionState(session.sessionId))
     }
     this.syncExtensionStates()
   }
@@ -2675,7 +2732,7 @@ export class ExternalBrowserManager {
       return
     }
 
-    const sessionId = this.resolveTargetExtensionSessionId()
+    const sessionId = this.focusedSession?.sessionId
     if (!sessionId) {
       await this.stagePendingSharedTab(conn, extId)
       return
@@ -2730,6 +2787,11 @@ export class ExternalBrowserManager {
       }
       if (!this.pendingSharedTabs.includes(extId)) {
         this.pendingSharedTabs.push(extId)
+      }
+      // The user may have opened a chat while the extension listed its tabs.
+      if (this.focusedSession && !this.focusedSession.readOnly) {
+        await this.claimPendingSharedTabs()
+        return
       }
       this.setActionFeedback('ok', 'pending_shared', '')
       this.deps.onExternalNotice?.({
@@ -2898,7 +2960,8 @@ export class ExternalBrowserManager {
     by: 'agent' | 'user'
     usable: boolean
   }[] {
-    const session = this.ensureSession(sessionId)
+    const session = this.sessions.get(sessionId)
+    if (!session) return []
     const isolate = this.deps.settings().browser.isolateTabs
     const isExt = this.engineOf(sessionId) === 'extension'
     const result: {
@@ -3785,10 +3848,11 @@ export class ExternalBrowserManager {
       session.sharedTabs = session.sharedTabs.filter((id) => id !== targetId)
       session.allowedTabs.delete(targetId)
       if (wasAgent) {
-        session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
+        session.agentTab = this.nextSessionTab(session)
         this.deps.agentTabClosed(session.sessionId)
       }
-      this.emitSession(session.sessionId)
+      this.releaseEmptySharedTargets(session)
+      this.deps.onSessionState(this.sessionState(session.sessionId))
     }
     this.syncDirectHeartbeatTimer()
   }
@@ -3870,8 +3934,9 @@ export class ExternalBrowserManager {
     session.ownedTabs = session.ownedTabs.filter((id) => id !== tabId)
     session.allowedTabs.delete(tabId)
     if (session.agentTab === tabId) {
-      this.setAgentTab(session, session.ownedTabs[0] ?? session.sharedTabs[0] ?? null)
+      this.setAgentTab(session, this.nextSessionTab(session))
     }
+    this.releaseEmptySharedTargets(session)
     await this.detachAndCloseTab(tabId)
     this.emitSession(session.sessionId)
     this.syncExtensionStates()
@@ -4293,10 +4358,11 @@ export class ExternalBrowserManager {
       session.sharedTabs = session.sharedTabs.filter((id) => id !== tabId)
       session.allowedTabs.delete(tabId)
       if (wasAgent) {
-        session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
+        session.agentTab = this.nextSessionTab(session)
         this.deps.agentTabClosed(session.sessionId)
       }
-      this.emitSession(session.sessionId)
+      this.releaseEmptySharedTargets(session)
+      this.deps.onSessionState(this.sessionState(session.sessionId))
     }
     return changed
   }
@@ -4610,6 +4676,7 @@ export class ExternalBrowserManager {
         session.ownedTabs = session.ownedTabs.filter((id) => !tabsToDrop.has(id))
         session.sharedTabs = session.sharedTabs.filter((id) => !tabsToDrop.has(id))
         for (const id of tabsToDrop) session.allowedTabs.delete(id)
+        this.releaseEmptySharedTargets(session)
       }
       if (next.engine !== 'extension') {
         session.extensionInstanceId = null
@@ -4717,29 +4784,21 @@ export class ExternalBrowserManager {
     return false
   }
 
-  private pruneDeadTabs(session: ExternalSession, isExt: boolean): void {
-    if (isExt) {
-      const live = new Set(this.extKnownTabs.keys())
-      session.ownedTabs = session.ownedTabs.filter((id) => !parseExtensionTabId(id) || live.has(id))
-      session.sharedTabs = session.sharedTabs.filter(
-        (id) => !parseExtensionTabId(id) || live.has(id),
-      )
-      if (
-        session.agentTab &&
-        parseExtensionTabId(session.agentTab) &&
-        !live.has(session.agentTab)
-      ) {
-        session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
-      }
-      return
+  /** Returns true if losing the last tab changed the session's browser. */
+  private pruneDeadTabs(session: ExternalSession, isExt: boolean): boolean {
+    if (!isExt && !this.client?.isConnected()) return false
+    const live = isExt ? this.extKnownTabs : this.allKnownPageTargets
+    const keep = (id: string): boolean =>
+      (parseExtensionTabId(id) !== null) !== isExt || live.has(id)
+    session.ownedTabs = session.ownedTabs.filter(keep)
+    session.sharedTabs = session.sharedTabs.filter(keep)
+    if (session.agentTab && !keep(session.agentTab)) {
+      session.agentTab = this.nextSessionTab(session)
     }
-    if (!this.client?.isConnected()) return
-    const live = new Set(this.allKnownPageTargets.keys())
-    session.ownedTabs = session.ownedTabs.filter((id) => parseExtensionTabId(id) || live.has(id))
-    session.sharedTabs = session.sharedTabs.filter((id) => parseExtensionTabId(id) || live.has(id))
-    if (session.agentTab && !parseExtensionTabId(session.agentTab) && !live.has(session.agentTab)) {
-      session.agentTab = session.ownedTabs[0] ?? session.sharedTabs[0] ?? null
-    }
+    if (!this.releaseEmptySharedTargets(session)) return false
+    this.deps.onSessionState(this.sessionState(session.sessionId))
+    this.syncExtensionStates()
+    return true
   }
 
   /** 统计指定扩展实例当前活跃（已附加调试器或位于 Kettu 标签组内）的标签页数量。 */
@@ -4896,6 +4955,7 @@ export class ExternalBrowserManager {
         sharedTabs: [],
         allowedTabs: new Set(),
         allowedTargets: new Set(),
+        sharedTargets: new Set(),
         approvedOrigins: new Set(),
         agentTab: null,
         idleTimer: null,
