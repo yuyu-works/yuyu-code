@@ -23,7 +23,7 @@ func rdVectors() []byte {
 	scoped := strings.TrimSuffix(old, "}") + `,"rd":7}`
 	nonce := encode(digest("sample heartbeat"))
 	body := fmt.Sprintf(`{"revocationNonce":%q,"bootId":"b7Jm2cQe5nR8tUxY","version":"1.0.0","bytesOut":400000,"bytesIn":390000,"computers":4,"devices":5,"uptimeSeconds":60,"rdVersion":1,"rdGeneration":7,"rdBytesOut":310000,"rdStreams":1,"rdRejectedBandwidth":8,"rdRejectedStreams":4}`, nonce)
-	h := heartbeatCase{"applied policy", nk.PublicKey, now - minute, now, "nd_00000000000000000000000000000000", fmt.Sprint(now), sign(nk, fmt.Sprintf("yuyu-node/1\nPOST\n/api/v1/nodes/heartbeat\n%d\n%x", now, digest(body))), body, 200, "ok"}
+	h := heartbeatCase{"applied policy", nk.PublicKey, now - minute, now, "nd_0000000000000000", fmt.Sprint(now), sign(nk, fmt.Sprintf("yuyu-node/1\nPOST\n/api/v1/nodes/heartbeat\n%d\n%x", now, digest(body))), body, 200, "ok"}
 	out := map[string]any{
 		"now": now, "regionId": mine.Region, "a": mine.A, "f": mine.F,
 		"regionKey": rk.PublicKey, "tokenKey": tk.PublicKey,

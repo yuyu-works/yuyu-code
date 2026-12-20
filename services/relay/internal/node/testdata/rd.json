@@ -29,7 +29,7 @@
     "publicKey": "NuFW8Qb14Zbkz597Bq83X6b0k1BA1bqPRT5VeJ_Q-EU",
     "lastTime": 1797499940000,
     "now": 1797500000000,
-    "xNode": "nd_00000000000000000000000000000000",
+    "xNode": "nd_0000000000000000",
     "xNodeTime": "1797500000000",
     "xNodeSignature": "YSbU4p37Z-z0_MAj2NbNoAFQzwEGwc90KWdHoUERzvpzNIr76SAihTuF0eaRzOpZGRGByiofhcJfr8a3Qz56BA",
     "body": "{\"revocationNonce\":\"G5Wo6T7cWKpYPg_E8h5NUCbyHwSelB9TleBFrCP4Pew\",\"bootId\":\"b7Jm2cQe5nR8tUxY\",\"version\":\"1.0.0\",\"bytesOut\":400000,\"bytesIn\":390000,\"computers\":4,\"devices\":5,\"uptimeSeconds\":60,\"rdVersion\":1,\"rdGeneration\":7,\"rdBytesOut\":310000,\"rdStreams\":1,\"rdRejectedBandwidth\":8,\"rdRejectedStreams\":4}",
