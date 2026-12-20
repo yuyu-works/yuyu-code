@@ -2356,6 +2356,7 @@ export class Hosts {
       case 'remote-host:open-device-port':
         if (Number.isSafeInteger(message.requestId)) void this.openDevices(message.requestId)
         break
+      case 'remote-host:open-computer-live':
       case 'remote-host:open-remote-desktop-port':
       case 'remote-host:open-remote-desktop-lane-port':
         if (Number.isSafeInteger(message.requestId)) {

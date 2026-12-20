@@ -264,6 +264,57 @@ function createMemoryPortPair(): {
 }
 
 describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integration', () => {
+  it('authorizes a live window without starting desktop capture and revokes it without desktop viewers', async () => {
+    const bridge = new MockPluginBridge()
+    const settings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const plugin = { installed: true, enabled: true, binaryPath: '/fake/bin' as string | null }
+    const revoke = vi.fn()
+    let stream = true
+    let locked = false
+    let enabled = true
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => plugin,
+      hasPermission: (permission) => permission === 'remote.stream' && stream,
+      isScreenLocked: () => locked,
+      getComputerUseEnabled: () => enabled,
+      revokeComputerLive: revoke,
+      bridge,
+    })
+    expect(service.computerLiveUnavailable()).toBeNull()
+    expect(bridge.runState.state).toBe('off')
+    expect(bridge.viewerHandles.size).toBe(0)
+    locked = true
+    expect(service.computerLiveUnavailable()).toBe('locked')
+    locked = false
+    enabled = false
+    service.onComputerUseSettingsChanged({ ...DEFAULT_SETTINGS.computerUse, enabled })
+    expect(service.computerLiveUnavailable()).toBe('disabled')
+    expect(revoke).toHaveBeenLastCalledWith('disabled')
+    enabled = true
+    await service.disconnectAll('host_disconnected')
+    expect(revoke).toHaveBeenLastCalledWith('idle')
+    stream = false
+    expect(service.computerLiveUnavailable()).toBe('remote_disabled')
+    stream = true
+    plugin.enabled = false
+    expect(service.computerLiveUnavailable()).toBe('remote_disabled')
+    plugin.enabled = true
+    plugin.binaryPath = null
+    expect(service.computerLiveUnavailable()).toBe('remote_disabled')
+    plugin.binaryPath = '/fake/bin'
+    settings.enabled = false
+    service.onSettingsChanged(settings)
+    expect(service.computerLiveUnavailable()).toBe('remote_disabled')
+    expect(revoke).toHaveBeenLastCalledWith('remote_disabled')
+    revoke.mockClear()
+    await service.createNativePluginDriver().stop()
+    expect(revoke).toHaveBeenCalledWith('remote_disabled')
+    await service.dispose()
+  })
+
   it('forbids remote devices from flipping remoteDesktop.enabled from false to true, while allowing disable & quality updates', () => {
     const disabledSettings = structuredClone(DEFAULT_SETTINGS)
     expect(disabledSettings.remoteDesktop.enabled).toBe(false)

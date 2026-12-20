@@ -25,6 +25,8 @@ import {
   type DriverConnection,
   type DriverTransportLike,
 } from './driver'
+import type { FromComputerLive } from '@shared/remote/computer-live-port'
+import { ComputerLive } from './live'
 import { ComputerToolsRouter } from './remote-router'
 import {
   APP_ACT_CRASH_LIMIT,
@@ -121,7 +123,9 @@ interface Harness {
   notes: string[]
 }
 
-function harness(overrides?: Partial<Pick<ComputerUseDeps, 'platform' | 'osRelease'>>): Harness {
+function harness(
+  overrides?: Partial<Pick<ComputerUseDeps, 'platform' | 'osRelease' | 'turnRefusal'>>,
+): Harness {
   const driver = new FakeDriver()
   const h: Omit<Harness, 'service'> = {
     driver,
@@ -144,7 +148,7 @@ function harness(overrides?: Partial<Pick<ComputerUseDeps, 'platform' | 'osRelea
     driver,
     self: { pids: [13], ids: ['sh.kettu.app'] },
     settings: () => h.settings,
-    turnRefusal: () => null,
+    turnRefusal: overrides?.turnRefusal ?? (() => null),
     sessionTitle: (sessionId) => `Title of ${sessionId}`,
     asked: (sessionId, requestId, app) => h.asked.push({ sessionId, requestId, app }),
     settled: (requestId, answer) => h.settled.push([requestId, answer]),
@@ -321,6 +325,275 @@ describe('what is never touched', () => {
     const h = harness()
     expect(code(await h.service.call('a', 'computer_list_windows', { pid: 99 }))).toBe('invalid')
     expect(h.asked).toEqual([])
+  })
+})
+
+describe('live window binding', () => {
+  const TEXTEDIT = [{ id: 'com.apple.textedit', name: 'TextEdit' }]
+  const read = (h: Harness, window_id = 1) =>
+    h.service.call('a', 'computer_get_window_state', {
+      pid: 10,
+      window_id,
+      include_screenshot: false,
+    })
+
+  it.each(['settings', 'always'])(
+    'ends the viewer when %s permission is removed, even if the next window is allowed',
+    async (grant) => {
+      vi.useFakeTimers()
+      const h = harness()
+      if (grant === 'always') {
+        const result = await answered(h, 'a', 'computer_get_window_state', READ, 'always')
+        expect(result.isError).toBeFalsy()
+      }
+      h.settings.allowedApps = [...TEXTEDIT, { id: 'com.apple.notes', name: 'Notes' }]
+      h.service.settingsChanged()
+      if (grant === 'settings') await read(h)
+      const bounds = { x: 0, y: 0, width: 400, height: 200 }
+      h.driver.override = (tool) =>
+        tool === 'list_windows'
+          ? Promise.resolve({
+              content: [],
+              structuredContent: { windows: [{ window_id: 1, bounds }] },
+            })
+          : null
+      const capture = vi.fn(async () => ({
+        width: 400,
+        height: 200,
+        scale: 1,
+        jpeg: Uint8Array.of(255, 216, 255, 217),
+      }))
+      const live = new ComputerLive(h.service, capture)
+      const messages: FromComputerLive[] = []
+      const close = vi.fn()
+      let send!: (data: unknown) => void
+      live.connect(
+        'a',
+        {
+          send: (message) => messages.push(message),
+          onMessage: (receive) => {
+            send = receive
+          },
+          onClose: vi.fn(),
+          close,
+        },
+        () => true,
+      )
+      send({ type: 'start' })
+      await vi.advanceTimersByTimeAsync(0)
+      const packet = messages.at(-1)
+      if (packet?.type !== 'packet') throw new Error('Missing first frame')
+      const length = new DataView(packet.data.buffer).getUint32(0)
+      const { seq, epoch } = JSON.parse(new TextDecoder().decode(packet.data.slice(4, length + 4)))
+      send({ type: 'ack', seq, epoch })
+      h.settings.allowedApps = [{ id: 'com.apple.notes', name: 'Notes' }]
+      h.service.settingsChanged()
+      expect.soft(messages.at(-1)).toMatchObject({
+        type: 'status',
+        state: { state: 'unavailable', reason: 'forbidden', retryable: false },
+      })
+      expect.soft(close).toHaveBeenCalledOnce()
+      send({ type: 'refresh' })
+      await vi.advanceTimersByTimeAsync(500)
+      expect.soft(capture).toHaveBeenCalledOnce()
+      await h.service.call('a', 'computer_get_window_state', { ...READ, pid: 12 })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(h.service.liveTarget('a')).toMatchObject({ pid: 12 })
+      expect(capture).toHaveBeenCalledOnce()
+      expect(messages.filter((message) => message.type === 'packet')).toHaveLength(1)
+    },
+  )
+
+  it('waits for settings before exposing an Always-approved window', async () => {
+    vi.useFakeTimers()
+    const h = harness()
+    await answered(h, 'a', 'computer_get_window_state', READ, 'always')
+    expect(h.service.liveTarget('a')).toBe('no_window')
+    const changed = vi.fn()
+    h.service.onLiveChange(changed)
+    h.settings.allowedApps = TEXTEDIT
+    h.service.settingsChanged()
+    expect(changed).toHaveBeenCalledWith('a', 'refresh')
+    expect(h.service.liveTarget('a')).toMatchObject({ pid: 10 })
+  })
+
+  it('preserves a session-only approval across unrelated settings changes', async () => {
+    const h = harness()
+    await answered(h, 'a', 'computer_get_window_state', READ, 'session')
+    h.settings.pauseOnUse = false
+    h.service.settingsChanged()
+    expect(h.service.liveTarget('a')).toMatchObject({ pid: 10 })
+  })
+
+  it('refreshes every completed read and act, even when the hold stays the same', async () => {
+    vi.useFakeTimers()
+    const h = harness()
+    h.settings.allowedApps = TEXTEDIT
+    const changes = vi.fn()
+    const unsubscribe = h.service.onLiveChange(changes)
+    expect(h.service.liveTarget('a')).toBe('no_window')
+    await read(h)
+    const first = h.service.liveTarget('a')
+    expect(first).toMatchObject({
+      pid: 10,
+      windowId: 1,
+      appId: 'com.apple.textedit',
+      since: Date.now(),
+      epoch: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    })
+    expect(h.service.liveTarget('b')).toBe('no_window')
+    await vi.advanceTimersByTimeAsync(100)
+    await read(h)
+    await h.service.call('a', 'computer_click', { ...READ, x: 5, y: 5 })
+    expect(h.service.liveTarget('a')).toEqual(first)
+    expect(changes.mock.calls).toEqual(Array(3).fill(['a', 'refresh']))
+    changes.mockClear()
+    await read(h, 2)
+    expect(changes.mock.calls).toEqual([
+      ['a', 'invalidate'],
+      ['a', 'refresh'],
+    ])
+    expect(h.service.liveTarget('a')).toMatchObject({ windowId: 2, since: Date.now() })
+    await read(h)
+    expect(h.service.liveTarget('a')).not.toEqual(first)
+    h.service.turnEnded('a')
+    expect(changes).toHaveBeenLastCalledWith('a', 'end')
+    expect(h.service.liveTarget('a')).toBe('no_window')
+    unsubscribe()
+    changes.mockClear()
+    await read(h)
+    expect(changes).not.toHaveBeenCalled()
+  })
+
+  it('keeps both the desktop and viewer on the current window during takeover', async () => {
+    vi.useFakeTimers()
+    const h = harness()
+    h.settings.allowedApps = TEXTEDIT
+    await read(h)
+    h.service.takeOver('a')
+    const pending = read(h, 2)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.holds.at(-1)?.window?.id).toBe(1)
+    expect(h.service.liveTarget('a')).toMatchObject({ windowId: 1 })
+    h.service.handBack('a')
+    await pending
+    expect(h.service.liveTarget('a')).toMatchObject({ windowId: 2 })
+  })
+
+  it('clears before asking and never attaches the old window to an app listing', async () => {
+    const h = harness()
+    h.settings.allowedApps = TEXTEDIT
+    await read(h)
+    const changes = vi.fn()
+    h.service.onLiveChange(changes)
+    const pending = h.service.call('a', 'computer_list_windows', { pid: 12 })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+    expect(changes).toHaveBeenLastCalledWith('a', 'invalidate')
+    expect(h.service.liveTarget('a')).toBe('approval_pending')
+    h.service.answer(h.asked[0]!.requestId, 'session')
+    await pending
+    expect(h.service.liveTarget('a')).toBe('no_window')
+    await read(h)
+    await h.service.call('a', 'computer_list_windows', { pid: 12 })
+    expect(h.service.liveTarget('a')).toBe('no_window')
+  })
+
+  it('does not revive an old window after screen or cross-host use, or a late completion', async () => {
+    const h = harness()
+    h.settings.allowedApps = TEXTEDIT
+    await read(h)
+    const changes = vi.fn()
+    h.service.onLiveChange(changes)
+    let finish!: (result: CallToolResult) => void
+    h.driver.override = (tool) =>
+      tool === 'get_window_state'
+        ? new Promise((resolve) => {
+            finish = resolve
+          })
+        : null
+    const pending = read(h)
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    h.service.setLiveSurface('a', 'screen_only')
+    expect(h.service.liveTarget('a')).toBe('screen_only')
+    finish({ content: [] })
+    await pending
+    expect(changes.mock.calls).toEqual([['a', 'invalidate']])
+    h.service.setLiveSurface('a', 'remote_target')
+    expect(h.service.liveTarget('a')).toBe('remote_target')
+    expect(h.service.liveTarget(remoteComputerSessionKey('d', 'a'))).toBe('remote_target')
+    h.service.setLiveSurface('a', null)
+    expect(h.service.liveTarget('a')).toBe('no_window')
+    h.driver.override = null
+    await read(h)
+    expect(h.service.liveTarget('a')).toMatchObject({ windowId: 1 })
+    h.service.stop('a')
+    expect(changes).toHaveBeenLastCalledWith('a', 'end')
+  })
+
+  it('rejects a previous window poll even when the same window is selected again', async () => {
+    const h = harness()
+    h.settings.allowedApps = TEXTEDIT
+    await read(h)
+    let complete!: (result: CallToolResult) => void
+    h.driver.override = (tool) =>
+      tool === 'list_windows'
+        ? new Promise((resolve) => {
+            complete = resolve
+          })
+        : null
+    const pending = h.service.frame()
+    await read(h, 2)
+    await read(h)
+    complete({
+      content: [],
+      structuredContent: {
+        windows: [{ window_id: 1, title: 'Stale', bounds: { x: 0, y: 0, width: 10, height: 20 } }],
+      },
+    })
+    expect(await pending).toBeNull()
+    expect(h.holds.at(-1)?.window?.title).toBe('Notes.txt')
+  })
+
+  it('does not publish a failed call or a token pointing to a different window', async () => {
+    const h = harness()
+    h.settings.allowedApps = TEXTEDIT
+    await read(h)
+    await h.service.call('a', 'computer_click', {
+      pid: 10,
+      window_id: 2,
+      element_token: 's00000010:1',
+    })
+    expect(h.service.liveTarget('a')).toBe('no_window')
+    h.driver.override = () => Promise.resolve({ isError: true, content: [] })
+    expect((await read(h)).isError).toBe(true)
+    expect(h.service.liveTarget('a')).toBe('no_window')
+  })
+
+  it('rechecks the turn and app permission and rejects a display name alone', async () => {
+    let refusal: string | null = null
+    const h = harness({ turnRefusal: () => refusal })
+    h.settings.allowedApps = TEXTEDIT
+    await read(h)
+    refusal = 'No access'
+    expect(h.service.liveTarget('a')).toBe('forbidden')
+    refusal = null
+    h.settings.allowedApps = []
+    h.service.settingsChanged()
+    expect(typeof h.service.liveTarget('a')).toBe('string')
+    h.settings.allowedApps = TEXTEDIT
+    expect(typeof h.service.liveTarget('a')).toBe('string')
+
+    const unknown = harness()
+    unknown.settings.allowedApps = [{ id: 'textedit', name: 'TextEdit' }]
+    unknown.driver.override = (tool) =>
+      tool === 'list_apps'
+        ? Promise.resolve({
+            content: [],
+            structuredContent: { apps: [{ pid: 10, name: 'TextEdit', running: true }] },
+          })
+        : null
+    expect((await read(unknown)).isError).toBeUndefined()
+    expect(typeof unknown.service.liveTarget('a')).toBe('string')
   })
 })
 

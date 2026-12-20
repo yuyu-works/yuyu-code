@@ -31,6 +31,8 @@ import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { PortError } from './port-rpc'
 import type { ProtocolBridgeFailureCode } from './protocol-bridge'
 import type { DeviceActivity, PairedVia } from './remote/activity'
+import type { ComputerLiveReason } from './remote/computer-live'
+import type { ComputerLiveBinding } from './remote/computer-live-port'
 import type { NewDevice, PairedDevice, PortDevice } from './remote/device'
 import type {
   DiscoveredHosts,
@@ -186,6 +188,9 @@ export type MainToHost =
   // A paired device's session, which may do less than a window. In the desktop app the port
   // travels in the transfer list; under Node.js this is the first message on the socket's port.
   | { type: 'host:connect'; device: PortDevice }
+  // Dedicated port only. Frame bytes never enter the process control channel.
+  | { type: 'host:computer-live'; binding: ComputerLiveBinding }
+  | { type: 'host:revoke-computer-live'; reason: ComputerLiveReason }
   | { type: 'host:settings'; settings: HostSettings }
   // The values of the Marketplace servers' inputs, by server id and input name, all of them each
   // time: right after host:init at every start, and whenever they change.
@@ -1560,6 +1565,7 @@ export type RemoteHostToMain =
   | { type: 'remote-host:status'; status: RemoteHostStatus }
   // A port to the agent host for a device's session; answered by remote-host:port.
   | { type: 'remote-host:open-port'; requestId: number; device: PortDevice }
+  | { type: 'remote-host:open-computer-live'; requestId: number; binding: ComputerLiveBinding }
   // A port to the terminal host for a device's terminals; answered by remote-host:port in the
   // desktop app and by remote-host:terminal-socket under Node.js.
   | { type: 'remote-host:open-terminal-port'; requestId: number; device: PortDevice }
