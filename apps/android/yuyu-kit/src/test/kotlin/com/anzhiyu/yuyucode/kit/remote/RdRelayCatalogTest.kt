@@ -66,6 +66,28 @@ class RdRelayCatalogTest {
     }
 
     @Test
+    fun sharedMultiNodeVectorBindsEachTokenToItsOwnSignedRoute() {
+        val signed = SignedRegionList.fromJson(vectors.obj("multiSponsors"))!!
+        val keys = mapOf(signed.key to vectors.str("regionKey")!!)
+        assertNull(RelayRegions.verify(signed, fixture.main, keys))
+        val regions = RelayRegions.verify(signed, fixture.main, keys, sponsors = true)!!.regions
+        assertEquals(listOf(65, 8), regions.map { it.rd?.load })
+        val first = regions.first()
+        val second = regions.last()
+        assertEquals(second, regions.preferredRdRegion { 20 })
+        assertEquals(first, regions.preferredRdRegion { if (it == first.origin) 20 else 150 })
+        assertEquals(first, regions.preferredRdRegion { if (it == first.origin) 300 else null })
+        val expiry = now + 3_600_000L
+        val one = RelayToken.NodeToken(vectors.str("token")!!, expiry)
+        val two = RelayToken.NodeToken(vectors.str("secondToken")!!, expiry)
+        val held = RelayToken("never-forward", expiry, nodeTokens = mapOf(first.id to one, second.id to two))
+        assertEquals(one.token, first.rdGrant(held, now)?.token)
+        assertEquals(two.token, second.rdGrant(held, now)?.token)
+        val crossed = held.copy(nodeTokens = mapOf(first.id to two, second.id to one))
+        assertTrue(regions.all { it.rdGrant(crossed, now) == null })
+    }
+
+    @Test
     fun markerValidationUsesRawEntriesWithoutChangingOrdinaryRouting() {
         val entry = fixture.entry()
         val marker = entry.obj("rd")!!
@@ -79,6 +101,7 @@ class RdRelayCatalogTest {
             jsonObj("v" to 2), jsonObj("v" to "1"), jsonObj("generation" to 0),
             jsonObj("generation" to 7.5), jsonObj("generation" to "7"), jsonObj("generation" to 9_007_199_254_740_992L),
             jsonObj("port" to 34443), jsonObj("port" to 1023), jsonObj("port" to 65536), jsonObj("port" to "35443"),
+            jsonObj("load" to -1), jsonObj("load" to 101), jsonObj("load" to 7.5), jsonObj("load" to "7"),
             jsonObj("maxStreams" to 0), jsonObj("maxStreams" to 2147483648L), jsonObj("webOrigin" to "https://web.example"),
         )) {
             val bad = JsonObject(entry + ("rd" to JsonObject(marker + patch)))
@@ -96,11 +119,148 @@ class RdRelayCatalogTest {
         assertTrue(regions(JsonObject(entry - "pin")).isEmpty())
         for (duplicate in listOf(
             entry, jsonObj("id" to fixture.id), jsonObj("url" to fixture.ordinary),
-            jsonObj("url" to fixture.dedicated), jsonObj("rd" to false),
+            jsonObj("url" to fixture.dedicated),
         )) assertEquals(ordinary, regions(entry, duplicate).single())
+        val second = fixture.secondEntry(100)
+        assertEquals(2, regions(entry, second).count { it.rd != null })
+        assertEquals(1, regions(entry, fixture.secondEntry(101)).count { it.rd != null })
+        assertNotNull(regions(entry, jsonObj("rd" to false)).single().rd)
+        val sharedDedicated = JsonObject(second + jsonObj("url" to "https://192.0.2.4:34444"))
+        val clashesWithOrdinary = JsonObject(second + jsonObj("url" to fixture.dedicated))
+        for (conflict in listOf(sharedDedicated, clashesWithOrdinary)) {
+            val parsed = regions(entry, conflict)
+            assertEquals(2, parsed.size)
+            assertTrue(parsed.none { it.rd != null })
+        }
         val large = 9_007_199_254_740_991L
         val valid = JsonObject(entry + ("rd" to JsonObject(marker + jsonObj("generation" to large))))
         assertEquals(large, regions(valid).single().rd?.generation)
+    }
+
+    @Test
+    fun signedLoadAndMeasuredLatencyRankOnlyCurrentGrants() = runBlocking {
+        fixture.secondLoad = 0
+        fixture.ping = { if (it == fixture.ordinary) 10 else 51 }
+        service.setActive(true)
+        // No samples. The second node appears first in the payload, but a tie breaks by ID.
+        assertEquals(fixture.id, service.rdGrant()?.id)
+        fixture.load = 1
+        assertEquals(fixture.secondId, service.rdGrant()?.id)
+        service.setForeground(true)
+        withTimeout(5_000L) {
+            while (service.snapshot().roundTrips.size < 2) delay(5L)
+        }
+        fixture.load = 20
+        assertEquals(fixture.id, service.rdGrant()?.id)
+        fixture.penalty = 2
+        val preferred = checkNotNull(service.rdGrant())
+        assertEquals(fixture.secondId, preferred.id)
+        assertEquals(fixture.secondDedicated, preferred.url)
+        assertEquals(fixture.secondToken, preferred.token)
+        assertEquals(4, preferred.maxStreams)
+        assertEquals(preferred.id, service.snapshot().rdRegionId)
+        fixture.secondPenalty = 1
+        assertEquals(fixture.id, service.rdGrant()?.id)
+        service.close()
+    }
+
+    @Test
+    fun reorderingAndWithdrawalDoNotTransferAuthorization() = runBlocking {
+        var clock = now
+        val cloud = RdTestCatalog("reader", { clock })
+        cloud.secondLoad = 50
+        val service = cloud.service
+        service.setActive(true)
+        val first = checkNotNull(service.rdGrant())
+        assertEquals(cloud.id, first.id)
+        cloud.load = 100
+        val second = checkNotNull(service.rdGrant())
+        assertEquals(cloud.secondId, second.id)
+        assertTrue(service.isRdGrantCurrent(first))
+        clock += 60_000L
+        val renewed = checkNotNull(service.renewRdGrant(first))
+        assertTrue(first.sameRoute(renewed))
+        assertEquals(cloud.nodeToken, renewed.token)
+        assertTrue(service.isRdGrantCurrent(second))
+        cloud.marked = false
+        cloud.serial++
+        assertEquals(second.id, service.rdGrant()?.id)
+        assertFalse(service.isRdGrantCurrent(first))
+        assertNull(service.renewRdGrant(renewed))
+        assertTrue(service.isRdGrantCurrent(second))
+        cloud.marked = true
+        cloud.serial++
+        assertFalse(first.sameRoute(checkNotNull(service.renewRdGrant(second, rejected = true))))
+        assertFalse(service.isRdGrantCurrent(first))
+        service.close()
+    }
+
+    @Test
+    fun forwardedUpdatesOnlyNarrowExistingAuthorizationsAndCannotReuseTheValidator() = runBlocking {
+        fixture.secondLoad = 50
+        service.setActive(true)
+        val first = checkNotNull(service.rdGrant())
+        fixture.load = 100
+        val second = checkNotNull(service.rdGrant())
+        assertNotEquals(first.id, second.id)
+        suspend fun forward() {
+            fixture.serial++
+            service.hostSponsors("host", jsonObj(
+                "type" to "relay.sponsors", "list" to fixture.sponsors().toJson(), "regions" to JsonArray(emptyList()),
+            ))
+        }
+        fixture.marked = false
+        fixture.secondLoad = 75
+        forward()
+        assertFalse(service.isRdGrantCurrent(first))
+        assertTrue(service.isRdGrantCurrent(second))
+        fixture.marked = true
+        fixture.load = 0
+        forward()
+        assertFalse(service.isRdGrantCurrent(first))
+        assertTrue(service.isRdGrantCurrent(second))
+        assertEquals(second.id, service.snapshot().rdRegionId)
+        fixture.status = 304
+        assertNull(service.rdGrant())
+        assertNull(fixture.requests.last().headers["If-None-Match"])
+        assertFalse(service.isRdGrantCurrent(second))
+        service.close()
+    }
+
+    @Test
+    fun swappedNodeTokensEvenWithIdenticalGenerationsAreRejected() = runBlocking {
+        fixture.secondLoad = 10
+        fixture.swapped = true
+        service.setActive(true)
+        assertNull(service.rdGrant())
+        assertNull(service.snapshot().rdRegionId)
+        assertEquals(0, fixture.accessFallbacks.get())
+        service.close()
+    }
+
+    @Test
+    fun officialConflictRejectsOnlyTheAffectedSponsor() = runBlocking {
+        fixture.secondLoad = 100
+        fixture.official = JsonArray(listOf(JsonObject(fixture.entry() - "operator" - "rd" +
+            jsonObj("id" to "official", "url" to fixture.dedicated))))
+        service.setActive(true)
+        val second = checkNotNull(service.rdGrant())
+        assertEquals(fixture.secondId, second.id)
+        assertEquals(fixture.secondToken, second.token)
+        assertEquals(2, service.snapshot().regions.count { it.isSponsor })
+        service.close()
+    }
+
+    @Test
+    fun validSecondGrantWinsOverUnscopedFirstToken() = runBlocking {
+        fixture.secondLoad = 100
+        fixture.includeGrant = false
+        service.setActive(true)
+        val second = checkNotNull(service.rdGrant())
+        assertEquals(fixture.secondToken, second.token)
+        assertEquals(fixture.secondId, second.id)
+        assertEquals(fixture.secondDedicated, second.url)
+        service.close()
     }
 
     @Test

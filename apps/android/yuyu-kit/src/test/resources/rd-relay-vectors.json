@@ -1,6 +1,7 @@
 {
   "a": "775d8c45def313515a27ff42ae34eabe",
   "answer": {
+    "limitMbps": 81,
     "operator": "sponsor",
     "rdPolicy": {
       "enabled": true,
@@ -31,15 +32,21 @@
     "now": 1797500000000,
     "xNode": "nd_0000000000000000",
     "xNodeTime": "1797500000000",
-    "xNodeSignature": "YSbU4p37Z-z0_MAj2NbNoAFQzwEGwc90KWdHoUERzvpzNIr76SAihTuF0eaRzOpZGRGByiofhcJfr8a3Qz56BA",
-    "body": "{\"revocationNonce\":\"G5Wo6T7cWKpYPg_E8h5NUCbyHwSelB9TleBFrCP4Pew\",\"bootId\":\"b7Jm2cQe5nR8tUxY\",\"version\":\"1.0.0\",\"bytesOut\":400000,\"bytesIn\":390000,\"computers\":4,\"devices\":5,\"uptimeSeconds\":60,\"rdVersion\":1,\"rdGeneration\":7,\"rdBytesOut\":310000,\"rdStreams\":1,\"rdRejectedBandwidth\":8,\"rdRejectedStreams\":4}",
+    "xNodeSignature": "IEOH8EUrNgKDNQRSC5h1dUUJa_Tly4P6Qrrg67jDqL6qt40NxoanYCKulmFDGwqYpsw8O489iorK9mhH6fQeAA",
+    "body": "{\"revocationNonce\":\"G5Wo6T7cWKpYPg_E8h5NUCbyHwSelB9TleBFrCP4Pew\",\"bootId\":\"b7Jm2cQe5nR8tUxY\",\"version\":\"1.0.0\",\"bytesOut\":400000,\"bytesIn\":390000,\"computers\":4,\"devices\":5,\"uptimeSeconds\":60,\"rdCores\":6,\"rdMemoryBytes\":6442450944,\"rdVersion\":1,\"rdGeneration\":7,\"rdBytesOut\":310000,\"rdStreams\":1,\"rdRejectedBandwidth\":8,\"rdRejectedStreams\":4}",
     "status": 200,
     "expect": "ok"
+  },
+  "multiSponsors": {
+    "key": "yr1",
+    "payload": "eyJ2IjoxLCJzZXJpYWwiOjE3OTc1MDAwMDAsImlzc3VlZEF0IjoxNzk3NTAwMDAwMDAwLCJwbGFjZSI6eyJjb3VudHJ5IjoiQ04ifSwicmVnaW9ucyI6W3siaWQiOiJzLTFhMmIzYzRkIiwibmFtZSI6IlNhbXBsZSIsInVybCI6Imh0dHBzOi8vMTkyLjAuMi40OjM0NDQzIiwicGluIjoicE1tY2dLbHI5YWFOYTRBM3VGcmYyNlFHY3FTWkZWZGM1UTBrRmhDSmVTcyIsInN0YXRlIjoiYWN0aXZlIiwiZ3JvdXAiOiJjb21tdW5pdHkiLCJvcGVyYXRvciI6InNwb25zb3IiLCJyZCI6eyJ2IjoxLCJnZW5lcmF0aW9uIjo3LCJwb3J0IjozNTQ0MywibWF4U3RyZWFtcyI6MywibG9hZCI6NjV9fSx7ImlkIjoicy01ZTZmN2E4YiIsIm5hbWUiOiJPdGhlciIsInVybCI6Imh0dHBzOi8vMTkyLjAuMi41OjM0NDQzIiwicGluIjoiRVdYSUxnY2hSZTU1SEZ0ZFdfdkFSbHIwSXpWNkRkWFk2cmM2ZDRDSU5UdyIsInN0YXRlIjoiYWN0aXZlIiwiZ3JvdXAiOiJjb21tdW5pdHkiLCJvcGVyYXRvciI6InNwb25zb3IiLCJyZCI6eyJ2IjoxLCJnZW5lcmF0aW9uIjoxMiwicG9ydCI6Mzg0NDMsIm1heFN0cmVhbXMiOjUsImxvYWQiOjh9fV0sInN0dW4iOltdfQ",
+    "signature": "ZQD7DRAUOF7Q63OSbjeU7rJ-uqHb1Ysp2sErrUk6eTDUnZC8EiAZjvBZB_NPU7XMwF8GrK4a2jQp7e_TtHoNAg"
   },
   "now": 1797500000000,
   "ordinary": "kr2.eyJrIjoiazEiLCJuIjoicy0xYTJiM2M0ZCIsImEiOiI3NzVkOGM0NWRlZjMxMzUxNWEyN2ZmNDJhZTM0ZWFiZSIsImYiOiJiNTA5ZDJiYTcyZWI2MDdhN2QxNDVkYTRhYzE5ZTA2OSIsImkiOjE3OTc1MDAwMDAwMDAsImUiOjE3OTc1MDM2MDAwMDB9.42l7dcnMrcp-evzC2OE65AoeYPhmHi6xe0hr5dn-uxhF21xSZQw5Iu_izFmk5DwCZ_lFs70HZ7hwO3w5pEOvDQ",
   "regionId": "s-1a2b3c4d",
   "regionKey": "phy5l0MTNShm5IBvxtqs1oBtGZ100GCNG5TSqayP6_0",
+  "secondToken": "kr2.eyJrIjoiazEiLCJuIjoicy01ZTZmN2E4YiIsImEiOiIwYzAzNjE4MTIxMWRmMDJmMmY3ZTEzYWFjMDE4Y2Q2ZiIsImYiOiI3MDRmOTYzNDhhZjViZmM1MzQ0YWQxYzM5ZmYyZDViYSIsImkiOjE3OTc1MDAwMDAwMDAsImUiOjE3OTc1MDM2MDAwMDAsInJkIjoxMn0.fOiD7Gyx5EzUpjmye9gn8kZayeEXMYmiOi2ZWv5kIrjTtjziH5h-5N_FLl9y8AoxQAz_j3douKrbeHMlcv7TAQ",
   "sponsors": {
     "key": "yr1",
     "payload": "eyJ2IjoxLCJzZXJpYWwiOjE3OTc1MDAwMDAsImlzc3VlZEF0IjoxNzk3NTAwMDAwMDAwLCJwbGFjZSI6eyJjb3VudHJ5IjoiQ04ifSwicmVnaW9ucyI6W3siaWQiOiJzLTFhMmIzYzRkIiwibmFtZSI6IlNhbXBsZSIsInVybCI6Imh0dHBzOi8vMTkyLjAuMi40OjM0NDQzIiwicGluIjoicE1tY2dLbHI5YWFOYTRBM3VGcmYyNlFHY3FTWkZWZGM1UTBrRmhDSmVTcyIsInN0YXRlIjoiYWN0aXZlIiwiZ3JvdXAiOiJjb21tdW5pdHkiLCJvcGVyYXRvciI6InNwb25zb3IiLCJyZCI6eyJ2IjoxLCJnZW5lcmF0aW9uIjo3LCJwb3J0IjozNTQ0MywibWF4U3RyZWFtcyI6M319XSwic3R1biI6W119",

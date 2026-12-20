@@ -23,6 +23,16 @@ internal class RdTestCatalog(
     val name = "Sample"
     val ordinary = "https://192.0.2.4:34443"
     val dedicated = "https://192.0.2.4:35443"
+    val secondId = "sample-2"
+    val secondOrdinary = "https://192.0.2.5:34443"
+    val secondDedicated = "https://192.0.2.5:35443"
+    var secondToken = ""
+    var secondLoad: Int? = null
+    var secondPenalty = 0
+    var swapped = false
+    var load: Int? = null
+    var penalty = 0
+    var ping: (String) -> Int? = { 5 }
     var generation = 7L
     var marked = true
     var pin = Base64Url.encode(ByteArray(32) { 3 })
@@ -58,14 +68,21 @@ internal class RdTestCatalog(
         val entry = jsonObj(
             "id" to id, "name" to name, "url" to ordinary, "pin" to pin, "state" to "active",
             "group" to "community", "operator" to "sponsor",
-            "rd" to jsonObj("v" to 1, "generation" to generation, "port" to 35443, "maxStreams" to 3),
+            "penaltyMs" to penalty,
+            "rd" to jsonObj("v" to 1, "generation" to generation, "port" to 35443, "maxStreams" to 3, "load" to load),
         )
         return if (marked) entry else JsonObject(entry - "rd")
     }
 
+    fun secondEntry(load: Int): JsonObject = jsonObj(
+        "id" to secondId, "name" to "Second", "url" to secondOrdinary, "pin" to pin, "state" to "active",
+        "group" to "community", "operator" to "sponsor", "penaltyMs" to secondPenalty,
+        "rd" to jsonObj("v" to 1, "generation" to generation, "port" to 35443, "maxStreams" to 4, "load" to load),
+    )
+
     fun sponsors(): SignedRegionList = signed(
         if (wrongContext) RelayRegions.CONTEXT else RelayRegions.SPONSOR_CONTEXT,
-        JsonArray(listOf(entry())),
+        JsonArray(listOfNotNull(secondLoad?.let(::secondEntry), entry())),
     )
 
     private fun response(): JsonObject {
@@ -89,9 +106,14 @@ internal class RdTestCatalog(
             "k" to key, "n" to id, "rd" to generation, "a" to alias, "f" to nodeFamily, "i" to now, "e" to expiry,
         )
         nodeToken = makeToken("kr2", if (includeGrant) claims else JsonObject(claims - "rd"))
+        val second = secondLoad?.let {
+            secondToken = makeToken("kr2", JsonObject(claims + jsonObj("n" to secondId, "a" to "d".repeat(32))))
+            jsonObj("token" to if (swapped) nodeToken else secondToken, "expiresAt" to expiry)
+        }
+        val first = jsonObj("token" to if (swapped) secondToken else nodeToken, "expiresAt" to expiry)
         val body = jsonObj(
             "token" to mainToken, "expiresAt" to expiry,
-            "nodeTokens" to jsonObj(id to jsonObj("token" to nodeToken, "expiresAt" to expiry)),
+            "nodeTokens" to jsonObj(id to first, secondId to second),
         )
         AccountHttpResponse(200, body.toString().toByteArray())
     })
@@ -103,7 +125,7 @@ internal class RdTestCatalog(
             "fallback"
         },
         exchangeRelayToken = { accountService.relayToken("account-access", rd = true) },
-        rdAccount = { account }, accountSession = { session }, nowMs = nowMs, pinger = { 5 },
+        rdAccount = { account }, accountSession = { session }, nowMs = nowMs, pinger = { ping(it.origin) },
         fetcher = AccountHttpFetcher { request ->
             when (request.url) {
                 main + Relay.INFO_PATH -> AccountHttpResponse(

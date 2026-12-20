@@ -259,7 +259,7 @@ internal suspend fun dialRdRelay(
                 else -> throw failure(RelayResult.NODE_FAILED)
             }
             // The notice and paired preparation can outlive the original catalog.
-            val fresh = withTimeoutOrNull(15_000L) { catalog.rdGrant() } ?: return@coroutineScope null
+            val fresh = withTimeoutOrNull(15_000L) { catalog.rdGrant(offered) } ?: return@coroutineScope null
             if (!offered.sameRoute(fresh)) return@coroutineScope null
             val dial = RdRelayDial(
                 probe = access.rdProbe,

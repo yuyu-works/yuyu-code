@@ -9,7 +9,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
 /** Metadata on a single signed sponsor entry. Never a source of credentials. */
-data class RdRelayMarker(val generation: Long, val port: Int, val maxStreams: Int)
+data class RdRelayMarker(val generation: Long, val port: Int, val maxStreams: Int, val load: Int = 0)
 
 private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
 private val keyId = Regex("[A-Za-z0-9_-]{1,16}")
@@ -25,28 +25,56 @@ private fun canonicalBytes(value: String): ByteArray? =
 private fun validEndpoint(url: String, pin: String): Boolean =
     canonicalBytes(pin)?.size == 32 && '%' !in url && RelayRegions.validateOrigin(url, pin, Relay.MAIN) == url
 
-/** Inspect all raw entries, including malformed or duplicate entries discarded by ordinary routing. */
-internal fun attachRdMarker(entries: JsonArray, kept: MutableList<ListedRegion>, main: String) {
-    val raw = entries.filterIsInstance<JsonObject>().singleOrNull { "rd" in it } ?: return
-    if (raw.str("group") != "community" || raw.str("operator") != "sponsor" || raw.str("state") != "active") return
-    val index = kept.indexOfFirst { it.id == raw.str("id") && it.origin == raw.str("url") }
-    if (index < 0) return
-    val region = kept[index]
-    if (!region.isSponsor || region.id == "main" || !validEndpoint(region.origin, region.pin ?: return)) return
-    val value = raw.obj("rd") ?: return
-    if (value.count("v") != 1L || "webOrigin" in value) return
-    val generation = value.count("generation") ?: return
-    val port = value.count("port")?.takeIf { it in 1024L..65535L }?.toInt() ?: return
-    val maxStreams = value.count("maxStreams")?.takeIf { it <= Int.MAX_VALUE }?.toInt() ?: return
-    val dedicated = region.origin.substringBeforeLast(':') + ":$port"
-    val origins = setOf(region.origin, dedicated)
-    if (origins.size != 2 || Relay.origin(main) in origins) return
-    for (entry in entries) {
-        if (entry === raw) continue
-        if (entry.str("id") == region.id || entry.str("url")?.let(Relay::origin) in origins) return
-    }
-    kept[index] = region.copy(rd = RdRelayMarker(generation, port, maxStreams))
+private fun JsonObject.rdPort(): Int? = count("port")?.takeIf { it in 1024L..65535L }?.toInt()
+
+private fun JsonObject.rdMarker(): RdRelayMarker? {
+    if (str("group") != "community" || str("operator") != "sponsor" || str("state") != "active") return null
+    val value = obj("rd") ?: return null
+    if (value.count("v") != 1L || "webOrigin" in value) return null
+    val generation = value.count("generation") ?: return null
+    val port = value.rdPort() ?: return null
+    val maxStreams = value.count("maxStreams")?.takeIf { it <= Int.MAX_VALUE }?.toInt() ?: return null
+    val load = value["load"]?.let {
+        it.primOrNull()?.takeUnless { p -> p.isString }?.content?.toIntOrNull()?.takeIf { n -> n in 0..100 }
+            ?: return null
+    } ?: 0
+    return RdRelayMarker(generation, port, maxStreams, load)
 }
+
+/** Check conflicts before ordinary routing drops malformed, duplicate or excess entries. */
+internal fun attachRdMarkers(entries: JsonArray, kept: MutableList<ListedRegion>, main: String) {
+    val byId = mutableMapOf<String, JsonObject>()
+    val duplicateIds = mutableSetOf<String>()
+    val origins = mutableSetOf<String>()
+    val conflicts = mutableSetOf<String>()
+    fun reserve(origin: String) {
+        if (!origins.add(origin)) conflicts.add(origin)
+    }
+    Relay.origin(main)?.let(::reserve)
+    for (entry in entries) {
+        if (entry !is JsonObject) continue
+        entry.str("id")?.let { if (byId.put(it, entry) != null) duplicateIds.add(it) }
+        val origin = entry.str("url")?.let(Relay::origin) ?: continue
+        reserve(origin)
+        val port = entry.obj("rd")?.rdPort() ?: continue
+        reserve(origin.substringBeforeLast(':') + ":$port")
+    }
+    for ((index, region) in kept.withIndex()) {
+        if (!region.isSponsor || region.id == "main" || region.id in duplicateIds || region.origin in conflicts) continue
+        val raw = byId[region.id] ?: continue
+        if (raw.str("url") != region.origin || !validEndpoint(region.origin, region.pin ?: continue)) continue
+        val marker = raw.rdMarker() ?: continue
+        if (region.rdOrigin(marker) !in conflicts) kept[index] = region.copy(rd = marker)
+    }
+}
+
+/** Unknown RTTs rank after measured paths. Load affects new viewers only. */
+internal fun List<ListedRegion>.preferredRdRegion(rtt: (String) -> Int?): ListedRegion? =
+    minWithOrNull(compareBy(
+        { rtt(it.origin) == null },
+        { (rtt(it.origin) ?: 0).toLong() + it.penaltyMs + 2 * requireNotNull(it.rd).load },
+        { it.id },
+    ))
 
 internal fun ListedRegion.rdOrigin(marker: RdRelayMarker): String =
     origin.substringBeforeLast(':') + ":" + marker.port

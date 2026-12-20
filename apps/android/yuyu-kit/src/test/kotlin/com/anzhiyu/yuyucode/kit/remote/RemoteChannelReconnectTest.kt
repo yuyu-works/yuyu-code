@@ -226,13 +226,25 @@ class RemoteChannelReconnectTest {
         }
     }
 
+    @Test
+    fun `load changes after consent do not move the prepared viewer to a different node`() = runBlocking {
+        exerciseViewer(3, 3, multiple = true) {
+            assertEquals(it.secondId, it.service.rdGrant()?.id)
+            it.marked = false
+            it.serial++
+            assertEquals(it.secondId, it.service.rdGrant()?.id)
+        }
+    }
+
     private suspend fun exerciseViewer(
         host: Int,
         viewer: Int,
         consent: Boolean = true,
+        multiple: Boolean = false,
         revoke: suspend (RdTestCatalog) -> Unit = { it.service.setOfficialOnly(true) },
     ): Unit = withTimeout(10_000L) {
         val fixture = RdTestCatalog("acct_1")
+        if (multiple) fixture.secondLoad = 50
         val service = fixture.service
         fixture.marked = viewer and 1 != 0
         val hostKey = NoiseKeyPair.generate()
@@ -258,7 +270,8 @@ class RemoteChannelReconnectTest {
                 open = { _, _ -> error("No ordinary cloud data socket expected") },
                 rdProbe = { _, _ -> true },
                 rdOpen = { url, _ ->
-                    assertTrue(url.endsWith("/v1/rd/hosts/${relay.id}/connect"))
+                    val origin = fixture.dedicated.replaceFirst("https:", "wss:")
+                    assertEquals("$origin/v1/rd/hosts/${relay.id}/connect", url)
                     opened.incrementAndGet()
                     MemoryRelaySocket(data)
                 },
@@ -292,7 +305,10 @@ class RemoteChannelReconnectTest {
                 sendJson(server, ch, welcomeJson(features = features))
             }
             val lost = CompletableDeferred<HostRpcException>()
-            val request = RdRelayRequest(binding.viewerId, { consent }) { lost.complete(it) }
+            val request = RdRelayRequest(binding.viewerId, {
+                if (multiple) fixture.load = 100
+                consent
+            }) { lost.complete(it) }
             val lane = try {
                 ClientDataLane.dial(via = channel, rd = request.takeIf { viewer and 2 != 0 })
             } catch (error: HostRpcException) {

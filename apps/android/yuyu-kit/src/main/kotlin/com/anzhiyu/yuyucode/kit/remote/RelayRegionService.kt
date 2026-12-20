@@ -459,12 +459,12 @@ class RelayRegionService(
 
     /** Never serialized or populated from a mirror, a peer, or a previous login. */
     private class RdLogin(val account: String, val session: Long, val family: String) {
-        var region: ListedRegion? = null
+        var regions: List<ListedRegion> = emptyList()
         var etag: String? = null
         val refreshes = mutableMapOf<String, Long>()
     }
 
-    private class RdLive(val login: RdLogin, val grant: RdRelayGrant, val mainExpiresAt: Long)
+    private class RdLive(val login: RdLogin, val grants: Map<String, RdRelayGrant>, val mainExpiresAt: Long)
     private var rdLogin: RdLogin? = null
     @Volatile private var rdLive: RdLive? = null
     // Tracks recently issued relay tokens so concurrent rejections of an already-cleared relay
@@ -701,10 +701,11 @@ class RelayRegionService(
     /** Active sockets may survive a token rotation only while their original authorization survives. */
     internal fun isRdGrantCurrent(grant: RdRelayGrant): Boolean {
         val live = rdLive ?: return false
+        val current = live.grants[grant.id] ?: return false
         val now = nowMs()
         return sponsorsOn && rdAccountCurrent(live.login.account) && live.login.session == accountSession() &&
-            live.mainExpiresAt > now && grant.expiresAtMs > now && live.grant.expiresAtMs > now &&
-            grant.sameRoute(live.grant)
+            live.mainExpiresAt > now && grant.expiresAtMs > now && current.expiresAtMs > now &&
+            grant.sameRoute(current)
     }
 
     private fun rdEnabledLocked(): Boolean =
@@ -729,34 +730,65 @@ class RelayRegionService(
             saved.etag = null
         }
         val previous = rdLive
-        val region = login?.region
         var next: RdLive? = null
-        if (login != null && region != null && held != null) {
-            val prior = previous?.takeIf { it.login === login && it.grant.expiresAtMs > now && it.mainExpiresAt > now }
-            val grant = region.rdGrant(held, now, prior?.grant)
-            if (grant != null) next = RdLive(login, grant, held.expiresAtMs)
+        if (login != null && held != null && login.regions.isNotEmpty()) {
+            val prior = previous?.takeIf { it.login === login && it.mainExpiresAt > now }
+            val grants = buildMap {
+                for (region in login.regions) {
+                    val oldGrant = prior?.grants?.get(region.id)?.takeIf { it.expiresAtMs > now }
+                    val grant = region.rdGrant(held, now, oldGrant) ?: continue
+                    put(region.id, grant)
+                }
+            }
+            if (grants.isNotEmpty()) next = RdLive(login, grants, held.expiresAtMs)
         }
         rdLive = next
-        if (previous?.grant?.authorization !== next?.grant?.authorization || previous?.grant?.token != next?.grant?.token) {
-            emitChanged()
-        }
+        if (previous?.grants?.keys != next?.grants?.keys || next?.grants?.any { (id, grant) ->
+                val before = previous?.grants?.get(id)
+                before == null || grant.authorization !== before.authorization || grant.token != before.token
+            } == true
+        ) emitChanged()
+    }
+
+    private fun preferredRdGrantLocked(): RdRelayGrant? {
+        val live = rdLive ?: return null
+        val selected = live.login.regions.filter { region ->
+            live.grants[region.id]?.let(::isRdGrantCurrent) == true
+        }.preferredRdRegion { times[it]?.rtt } ?: return null
+        return live.grants[selected.id]
     }
 
     private fun clearRdViewLocked() {
         val login = rdLogin ?: return
-        login.region = null
+        login.regions = emptyList()
         login.etag = null
         saved.etag = null
         syncRdLocked()
     }
 
-    /** Always read the authenticated main view before preparation. Never fall back to token(). */
-    internal suspend fun rdGrant(): RdRelayGrant? = revalidateRd(null, rejected = false)
+    /** A newer forwarded view can revoke existing grants but can never add one or change its rank. */
+    private fun narrowRdViewLocked(forwarded: RegionList) {
+        val login = rdLogin ?: return
+        login.etag = null
+        login.regions = login.regions.filter { region ->
+            val peer = forwarded.regionById(region.id) ?: return@filter false
+            val marker = peer.rd ?: return@filter false
+            peer.origin == region.origin && peer.pin == region.pin && region.rd?.copy(load = marker.load) == marker
+        }
+        syncRdLocked()
+    }
+
+    /** Consent and preparation bind an exact grant, even when another node becomes faster. */
+    internal suspend fun rdGrant(prepared: RdRelayGrant? = null): RdRelayGrant? = revalidateRd(prepared)
 
     internal suspend fun renewRdGrant(grant: RdRelayGrant, rejected: Boolean = false): RdRelayGrant? =
-        revalidateRd(grant, rejected)
+        revalidateRd(grant, renewal = true, rejected = rejected)
 
-    private suspend fun revalidateRd(previous: RdRelayGrant?, rejected: Boolean): RdRelayGrant? = rdRefreshMutex.withLock {
+    private suspend fun revalidateRd(
+        previous: RdRelayGrant?,
+        renewal: Boolean = false,
+        rejected: Boolean = false,
+    ): RdRelayGrant? = rdRefreshMutex.withLock {
         if (previous != null && !isRdGrantCurrent(previous)) return null
         val gen = mutex.withLock {
             if (!rdEnabledLocked()) return null
@@ -769,28 +801,33 @@ class RelayRegionService(
             rdLogin ?: return null
         }
         if (!readList()) return null
-        val region = mutex.withLock {
+        mutex.withLock {
             syncRdLocked()
             if (rdLogin !== login) return null
-            val candidate = login.region ?: return null
-            val grant = rdLive?.grant
-            if (previous != null && (grant == null || !isRdGrantCurrent(previous))) return null
-            if (grant != null && grant.token != previous?.token) return grant
+            if (previous == null) {
+                preferredRdGrantLocked()?.let { return it }
+            } else {
+                if (!isRdGrantCurrent(previous)) return null
+                val grant = rdLive?.grants?.get(previous.id) ?: return null
+                if (!renewal || grant.token != previous.token) return grant
+            }
+            // A single exchange supplies every missing node token. Rate-limit rejections per node.
             val now = nowMs()
             login.refreshes.entries.removeAll { now - it.value >= NODE_TOKENS_GAP_MS }
-            if (candidate.id in login.refreshes) return null
-            login.refreshes[candidate.id] = now
-            candidate
+            val ids = if (previous != null) listOf(previous.id) else login.regions.map { it.id }
+            if (ids.all { it in login.refreshes }) return null
+            for (id in ids) login.refreshes.putIfAbsent(id, now)
         }
         renewRelayToken(force = true)
         if (mutex.withLock { rdLogin !== login }) return null
         if (!readList()) return null
         mutex.withLock {
             syncRdLocked()
-            if (rdLogin !== login || login.region?.id != region.id) return null
-            val renewed = rdLive?.grant ?: return null
-            if (previous != null && (!isRdGrantCurrent(previous) || renewed.token == previous.token ||
-                    (!rejected && renewed.expiresAtMs <= previous.expiresAtMs))
+            if (rdLogin !== login) return null
+            if (previous == null) return preferredRdGrantLocked()
+            val renewed = rdLive?.grants?.get(previous.id) ?: return null
+            if (!isRdGrantCurrent(previous) || renewed.token == previous.token ||
+                (!rejected && renewed.expiresAtMs <= previous.expiresAtMs)
             ) return null
             renewed
         }
@@ -1483,7 +1520,7 @@ class RelayRegionService(
                 newer = forwarded.serial > (sponsorList?.serial ?: -1)
                 if (newer) {
                     saved.etag = null
-                    clearRdViewLocked()
+                    narrowRdViewLocked(forwarded)
                 }
                 saveLocked()
             }
@@ -2427,7 +2464,7 @@ class RelayRegionService(
             serial = list?.serial,
             knownRegions = knownRegionsList,
             preference = preference,
-            rdRegionId = rdLive?.grant?.takeIf(::isRdGrantCurrent)?.id,
+            rdRegionId = preferredRdGrantLocked()?.id,
         )
     }
 
@@ -2711,13 +2748,16 @@ class RelayRegionService(
             saved.signed = signed
             saved.etag = etag.takeIf { saveEtag && sponsorsGood }
             if (saveEtag && login != null) {
-                val candidate = sponsors?.takeIf { it.serial >= saved.sponsorSerial }?.regions?.singleOrNull { it.rd != null }
-                login.region = candidate?.takeUnless { region ->
-                    val dedicated = region.rdOrigin(requireNotNull(region.rd))
-                    verified.regions.any { it.id == region.id || it.origin == region.origin || it.origin == dedicated }
+                val current = sponsors?.takeIf { it.serial >= saved.sponsorSerial }
+                val before = login.regions
+                login.regions = current?.regions.orEmpty().filter { region ->
+                    val marker = region.rd ?: return@filter false
+                    val dedicated = region.rdOrigin(marker)
+                    verified.regions.none { it.id == region.id || it.origin == region.origin || it.origin == dedicated }
                 }
-                login.etag = etag?.takeIf { sponsors != null && sponsors.serial >= saved.sponsorSerial && RD_ETAG.matches(it) }
+                login.etag = etag?.takeIf { current != null && RD_ETAG.matches(it) }
                 syncRdLocked()
+                if (before != login.regions) emitChanged()
             }
             var knownChanged = false
             for (r in verified.regions) {

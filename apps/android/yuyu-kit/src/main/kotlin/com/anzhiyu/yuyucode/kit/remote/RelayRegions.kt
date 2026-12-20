@@ -503,7 +503,7 @@ object RelayRegions {
             if (kept.any { it.id == region.id || it.origin == region.origin }) continue
             kept.add(region)
         }
-        if (sponsors) attachRdMarker(entries, kept, main)
+        if (sponsors) attachRdMarkers(entries, kept, main)
         val stunServers = ArrayList<String>()
         val seenStun = HashSet<String>()
         val rawStun = json.arr("stun")
