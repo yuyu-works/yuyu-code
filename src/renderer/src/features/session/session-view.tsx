@@ -1075,6 +1075,7 @@ function SessionBody({
                     shown={drop.over}
                     starting={status === 'starting'}
                     agentName={name}
+                    hostId={hostId}
                   />
                 </div>
               </WorkspaceFoldersContext>

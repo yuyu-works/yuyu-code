@@ -806,6 +806,7 @@ const api: YuyuApi = {
   },
   attachments: {
     pick: (kind, defaultPath) => invoke('dialog:add-attachments', kind, defaultPath),
+    pathOf,
     fromFiles,
     // Chromium's paste event can carry fewer files than were copied, so main reads them from the
     // clipboard, and only while it lists the file this paste carried.

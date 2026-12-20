@@ -69,7 +69,12 @@ export function useFileDrop(
         event.preventDefault()
         leave()
         if (starting) return
-        emitAppEvent({ kind: 'drop-attachments', draft, files: [...event.dataTransfer.files] })
+        emitAppEvent({
+          kind: 'drop-files',
+          draft,
+          files: [...event.dataTransfer.files],
+          altKey: event.altKey,
+        })
       },
     },
   }

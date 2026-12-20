@@ -1256,6 +1256,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     attachments: {
       // The page picks and reads files itself and sends their bytes.
       pick: async () => [],
+      pathOf: () => '',
       fromFiles: async (files) => files.map(() => null),
       fromClipboard: () => null,
     },

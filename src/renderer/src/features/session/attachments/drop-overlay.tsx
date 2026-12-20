@@ -1,6 +1,7 @@
 import { Download04Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
+import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
 
@@ -9,10 +10,12 @@ export function DropOverlay({
   shown,
   starting,
   agentName,
+  hostId,
 }: {
   shown: boolean
   starting: boolean
   agentName: string
+  hostId: string | null
 }) {
   const { t } = useTranslation('composer')
   return (
@@ -40,6 +43,11 @@ export function DropOverlay({
         {!starting && (
           <div className="text-small text-tertiary">
             {t('attachments.dropHint', { count: ATTACHMENT_LIMIT })}
+            {hostId !== null ? (
+              <div>{t('attachments.dropRemoteHint')}</div>
+            ) : !isWeb ? (
+              <div>{t('attachments.dropPathHint', { alt: formatShortcut('Alt') })}</div>
+            ) : null}
           </div>
         )}
       </div>
