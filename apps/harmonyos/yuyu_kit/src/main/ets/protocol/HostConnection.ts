@@ -240,7 +240,7 @@ interface FallbackRouteEntry {
   order: number;
 }
 
-class FrameReader {
+export class FrameReader {
   readonly transport: FrameTransport;
   private frames: Uint8Array[] = [];
   private bytes: number = 0;
@@ -303,7 +303,7 @@ class FrameReader {
   }
 }
 
-function localAddress(host: string): boolean {
+export function localAddress(host: string): boolean {
   const address = host.toLowerCase().replace(/^::ffff:/, '');
   return /^(?:0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(address) ||
     /^(?:f[cd][\da-f]{2}:|fe[89ab][\da-f]:)/.test(address) || address === '::1' ||
