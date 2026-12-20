@@ -338,12 +338,17 @@ export function unsetInput(
 /** Uploaded in place of an image, which stays on the computer that has it. */
 export const IMAGE_AVATAR_STAND_IN = { kind: 'preset', preset: 'fox', palette: 'fox' } as const
 
-/** A synced avatar, or the local image it stands for. */
+/**
+ * A synced avatar, or the local image it stands for. Only the bare stand-in keeps the image: an app
+ * that draws sets sends a set and an outfit with every character picked, the default fox included.
+ */
 export function keepOwnAvatar(incoming: BotAvatar, local: BotAvatar): BotAvatar {
   const standsIn =
     incoming.kind === 'preset' &&
     incoming.preset === IMAGE_AVATAR_STAND_IN.preset &&
-    incoming.palette === IMAGE_AVATAR_STAND_IN.palette
+    incoming.palette === IMAGE_AVATAR_STAND_IN.palette &&
+    incoming.set === undefined &&
+    incoming.outfit === undefined
   return local.kind === 'image' && standsIn ? local : incoming
 }
 
