@@ -279,7 +279,7 @@ function hasExplicitQuotaError(text: string): boolean {
 const THROTTLE_RE =
   /\b(?:rate[\s_-]*limit(?:ed|ing|s|[_-]?exceeded)?|too many requests|per (?:second|minute)|(?:requests?|tokens?)\s*\/\s*(?:sec(?:ond)?|min(?:ute)?)s?|rpm|tpm)\b|rate_limit_|请求(?:过于)?频繁|限流|限速|每(?:秒|分钟)/i
 const RETRY_HINT_RE =
-  /\b(?:429|resource_?exhausted|retry[- ]after|(?:try again|retry) (?:later|in|after))\b|稍后(?:再试|重试)/i
+  /\b(?:429|resource_?exhausted|retry-after|(?:try again|retry)\s+(?:later|(?:in|after)\s+\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)))\b|稍后(?:再试|重试)/i
 
 /** Look only at status and error codes, including wrapped ACP and Codex failures. */
 function hasThrottleCode(data: unknown, explicitQuota: boolean, depth = 0): boolean {

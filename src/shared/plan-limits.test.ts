@@ -1429,6 +1429,12 @@ describe('formatPlanPoolTitle and groupPlanCardModelPools', () => {
 })
 
 describe('isNonLimitTurnError', () => {
+  it('distinguishes plan reset retry instructions from short-term throttling', () => {
+    expect(isNonLimitTurnError("You've hit your limit\nTry again after the reset.")).toBe(false)
+    expect(isNonLimitTurnError('Try again after 15 seconds.')).toBe(true)
+    expect(isNonLimitTurnError('Please retry in 250ms.')).toBe(true)
+  })
+
   it('excludes raw and formatted Antigravity inline media budget errors from plan-limit classification', () => {
     expect(
       isNonLimitTurnError(
