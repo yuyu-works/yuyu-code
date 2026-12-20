@@ -10,7 +10,7 @@ import {
 } from '@shared/remote-desktop'
 import vector from '@shared/remote/rd-relay-vectors.json'
 import { RdRelay } from './rd-relay'
-import { certificatePin } from './relay-net'
+import * as relayNet from './relay-net'
 import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
 import { selfSigned } from './testing/certificate'
 import { memoryPorts } from './testing/memory'
@@ -103,7 +103,7 @@ async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'curr
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('No listener')
   const url = 'https://127.0.0.1:' + address.port
-  const pin = certificatePin(new X509Certificate(credentials.cert))
+  const pin = relayNet.certificatePin(new X509Certificate(credentials.cert))
   const issue = (family: string, keyId = 'k1', regionId = vector.regionId): RdRelayGrant => {
     const now = Date.now()
     const expiresAt = now + 3_600_000
@@ -255,6 +255,34 @@ describe('the paired desktop relay path', () => {
     expect(env.live()).toBe(1)
     viewers[1]!.abort()
     await vi.waitFor(() => expect(env.live()).toBe(0))
+  })
+
+  it('bounds concurrent accepts and returns slots on close', async () => {
+    const env = await setup()
+    onTestFinished(env.close)
+    const open = vi.spyOn(relayNet, 'openRelaySocket')
+    onTestFinished(() => {
+      open.mockRestore()
+    })
+    const controller = new AbortController()
+    onTestFinished(() => controller.abort())
+    const host = { id: env.id, key: env.key, accept: () => {}, lost: () => {} }
+    const binding = { generation, regionId: vector.regionId, viewerId: 'viewer' }
+    expect(await env.hostRelay.prepare(host, binding, controller.signal)).toBeNull()
+    const socket = open.mock.results[0]!.value as unknown as WebSocket
+    const incoming = (i: number): void => {
+      socket.emit(
+        'message',
+        Buffer.from(JSON.stringify({ type: 'incoming', token: ticket + i })),
+        false,
+      )
+    }
+    const limit = env.grants.host.maxStreams + 2
+    for (let i = 0; i <= limit; i++) incoming(i)
+    expect(open).toHaveBeenCalledTimes(1 + limit)
+    await vi.waitFor(() => expect(open.mock.results[1]!.value.readyState).toBe(socket.CLOSED))
+    incoming(limit + 1)
+    expect(open).toHaveBeenCalledTimes(2 + limit)
   })
 
   it('registers at the requested node and withdraws only that node, regardless of ranking', async () => {

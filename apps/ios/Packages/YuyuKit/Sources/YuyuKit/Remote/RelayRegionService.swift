@@ -568,8 +568,13 @@ public actor RelayRegionService {
     }
   }
 
-  private func updateRD(_ catalog: RegionList?, owner: PairingAccount, tokens: RelayToken? = nil) {
+  private func updateRD(
+    _ sponsors: RegionList?, official: RegionList, owner: PairingAccount, tokens: RelayToken? = nil
+  ) {
     guard active, sponsorsOn, owner.isCurrent, owner.id != nil else { return }
+    // Check the two signatures from this response before retaining any existing grants.
+    var catalog = sponsors
+    catalog?.rdCandidates.removeAll { $0.conflicts(with: official) }
     guard let catalog, !catalog.rdCandidates.isEmpty else {
       resetRD()
       return
@@ -661,20 +666,25 @@ public actor RelayRegionService {
     request.setValue("Bearer \(tokens.token)", forHTTPHeaderField: "Authorization")
     let answer = try? await fetchEndpoint(RelayEndpoint(origin: main), request)
     guard owner.isCurrent, binding == rdBinding, !Task.isCancelled else { return false }
-    guard let (data, response) = answer, response.statusCode == 200, response.url == url,
+    // An unavailable catalog cannot authorize a new dial or invalidate an existing lease.
+    guard let (data, response) = answer, response.statusCode != 429, !(500...599).contains(response.statusCode)
+    else { return false }
+    guard response.statusCode == 200, response.url == url,
       let body = try? JSONDecoder().decode(JSONValue.self, from: data),
-      let sponsors = body["sponsors"]
+      let signed = SignedRegionList(json: body), let official = RelayRegions.verify(signed, main: main, keys: keys)
     else {
       resetRD()
       return false
     }
-    switch takeSponsors(sponsors) {
+    guard take(official.serial) else { return false }
+    if official.serial > list?.serial ?? -1 { saved.etag = nil }
+    switch takeSponsors(body["sponsors"]) {
     case .stale: return false
     case .invalid, .absent:
       resetRD()
       return false
     case .accepted:
-      updateRD(sponsorList, owner: owner, tokens: tokens)
+      updateRD(sponsorList, official: official, owner: owner, tokens: tokens)
     }
     return binding == rdBinding && currentRD != nil
   }
@@ -870,14 +880,18 @@ public actor RelayRegionService {
       // Taken first and apart, so that neither list costs the other when it is bad.
       let sponsors = takeSponsors(body?["sponsors"])
       let sponsorsGood = sponsors == .accepted || sponsors == .absent
-      if let owner, owner.isCurrent, binding == rdBinding, response.url == url, sponsors != .stale {
-        updateRD(sponsors == .accepted ? sponsorList : nil, owner: owner)
-      }
+      let authenticated = owner?.isCurrent == true && binding == rdBinding && response.url == url
       guard let body, let signed = SignedRegionList(json: body),
         let verified = RelayRegions.verify(signed, main: main, keys: keys)
-      else { throw RegionsError("the list does not verify") }
+      else {
+        if authenticated { resetRD() }
+        throw RegionsError("the list does not verify")
+      }
       guard take(verified.serial) else {
         throw RegionsError("its serial \(verified.serial) is below \(saved.serial)")
+      }
+      if authenticated, let owner, sponsors != .stale {
+        updateRD(sponsors == .accepted ? sponsorList : nil, official: verified, owner: owner)
       }
       let same = saved.signed == signed
       list = verified

@@ -132,6 +132,33 @@ describe('Paired Remote Desktop relay admission', () => {
     expect(await (await env.connect(true, data)).answered).toBe(false)
   })
 
+  it('leaves pending slots for other devices across control reconnects', async () => {
+    const register = vi.fn(async () => null)
+    const env = await setup({ prepareRdRelay: register })
+    const other = await env.server.options.devices.add({
+      publicKey: Buffer.from((await generateKeyPair()).publicKey).toString('base64'),
+      name: 'Other',
+      kind: 'desktop',
+      platform: 'macOS',
+      model: 'Test',
+    })
+    const relay = env.server.rdRelay
+    const control = { device: env.device, supportsRdRelay: true, helloAccount: env.account }
+    const answer = vi.fn()
+    for (let i = 0; i < 8; i++) {
+      await relay.prepare(control, { ...binding, viewerId: 'pending_' + i }, answer)
+    }
+    await relay.prepare({ ...control }, binding, answer)
+    expect(answer).toHaveBeenLastCalledWith({ ...prepared, reason: 'failed' })
+    expect(register).toHaveBeenCalledTimes(8)
+    await relay.prepare({ ...control, device: other }, binding, answer)
+    expect(answer).toHaveBeenLastCalledWith(prepared)
+    relay.cancel(control, { ...binding, viewerId: 'pending_0' })
+    await relay.prepare(control, { ...binding, viewerId: 'replacement' }, answer)
+    expect(answer).toHaveBeenLastCalledWith({ ...prepared, viewerId: 'replacement' })
+    relay.reset()
+  })
+
   it('requires the paired device, dedicated socket, matching generation and data role', async () => {
     const env = await setup()
     const other = await generateKeyPair()

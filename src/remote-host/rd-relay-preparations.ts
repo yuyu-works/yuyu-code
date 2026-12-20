@@ -12,6 +12,7 @@ import type { RemoteServerOptions } from './server'
 
 // Bound memory for unclaimed preparations. Active viewer limits are enforced by the node.
 const MAX_PENDING = 64
+const MAX_PENDING_PER_DEVICE = 8
 
 type Control = {
   device: PairedDevice | null
@@ -68,11 +69,13 @@ export class RdRelayPreparations {
       return
     }
 
-    if (this.offers.size >= MAX_PENDING) {
-      let pending = 0
-      for (const offer of this.offers.values()) {
-        if (!offer.drop && ++pending >= MAX_PENDING) return answer('failed')
-      }
+    let pending = 0
+    let devicePending = 0
+    for (const offer of this.offers.values()) {
+      if (offer.drop) continue
+      pending++
+      if (offer.device.id === device.id) devicePending++
+      if (pending >= MAX_PENDING || devicePending >= MAX_PENDING_PER_DEVICE) return answer('failed')
     }
 
     const offer: RdOffer = {
