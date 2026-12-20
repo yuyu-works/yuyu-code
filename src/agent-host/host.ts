@@ -12114,8 +12114,7 @@ export class AgentHost {
       'providers.get': ({ providerId }) => this.providers.get(providerId),
       'providers.presets': (params) => readVisiblePresets(this.providers, this.settings, params), // yuyu: sponsored presets may be off
       'providers.create': (input) => this.providers.create(input),
-      'providers.update': ({ providerId, patch }, { device }) =>
-        this.providers.update(providerId, patch, device === null ? 'desktop' : 'device'),
+      'providers.update': ({ providerId, patch }) => this.providers.update(providerId, patch),
       'providers.setKey': ({ providerId, apiKey }) => this.providers.setKey(providerId, apiKey),
       'providers.clearKey': ({ providerId }) => this.providers.clearKey(providerId),
       'providers.remove': async ({ providerId }) => {

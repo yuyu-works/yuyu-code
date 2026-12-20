@@ -98,10 +98,7 @@ export function mayReadBalance(
   return !url || mayGoTo(keyOriginsOf(endpoints), { chat: url }, preset, known)
 }
 
-/**
- * What of a provider's credentials stays in use when its addresses change without its user, such
- * as through sync. The rest is held rather than deleted: it counts again for its own addresses.
- */
+/** Hold credentials for their original hosts so they work again if the addresses are restored. */
 export function holdCredentials(
   own: {
     endpoints: ProviderEndpoints

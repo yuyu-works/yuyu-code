@@ -1187,11 +1187,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     return this.toPublicView(stored)
   }
 
-  async update(
-    providerId: string,
-    patch: ProviderUpdatePatch,
-    source: 'desktop' | 'device' = 'desktop',
-  ): Promise<ModelProvider> {
+  async update(providerId: string, patch: ProviderUpdatePatch): Promise<ModelProvider> {
     const result = await this.runSerializedWrite(async () => {
       const current = this.entries.get(providerId)
       if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
@@ -1241,8 +1237,8 @@ export class ProviderLibrary implements ProviderLibraryService {
       let nextHeaders = patch.headers
         ? resolveHeaders(patch.headers, current.headers)
         : current.headers
-      if (patch.endpoints && source === 'device') {
-        // A paired device can supply its own values, but cannot authorize moving saved ones.
+      if (patch.endpoints) {
+        // Saving an address does not authorize sending stored credentials to a new host.
         const rows = Object.entries(nextHeaders)
         const retained = ([name, value]: [string, string]) =>
           current.headers[name] === value && isSensitiveProviderHeader(name, value)
@@ -1257,18 +1253,6 @@ export class ProviderLibrary implements ProviderLibraryService {
           ...moved.headers,
           ...Object.fromEntries(rows.filter((row) => !retained(row))),
         }
-      } else if (patch.endpoints) {
-        // The desktop user authorizes taking the active key to the new addresses.
-        held = { ...current.held }
-        if (this.usableKey(current) !== null) delete held.keyOrigins
-        if (
-          held.headers &&
-          mayGoTo(held.headers.origins, nextEndpoints, preset, current.vendorOrigins)
-        ) {
-          nextHeaders = { ...held.headers.values, ...nextHeaders }
-          delete held.headers
-        }
-        if (Object.keys(held).length === 0) held = undefined
       }
       const endpointsChanged = !sameEndpoints(current.endpoints, nextEndpoints)
       const authKindChanged = nextAuthKind !== current.authKind
@@ -1360,7 +1344,7 @@ export class ProviderLibrary implements ProviderLibraryService {
             { apiKey: this.secretKeys.get(providerId) },
             { apiKey: trimmed },
           )(latest.name),
-          // A paired device may have moved the provider while the key store was writing.
+          // The address may have changed while the key store was writing.
           held: mayGoTo(origins, latest.endpoints, preset, current.vendorOrigins)
             ? keyGiven(latest)
             : { ...latest.held, keyOrigins: origins },
