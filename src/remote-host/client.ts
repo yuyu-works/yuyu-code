@@ -132,6 +132,7 @@ import {
   parseRelayPreference,
   serializeRelayPreference,
   sortOfficialRelayNodes,
+  type ListedRegion,
   type RankedRegion,
   type RelayPreferMessage,
   type RelayPreferSponsorMessage,
@@ -362,6 +363,7 @@ export interface ClientRegions {
   }[]
   /** Whether `url` is a node someone shares. */
   isSponsor?(url: string): boolean
+  proPool?(url: string): ListedRegion['proPool']
   /** Whether `url` is such a node while Use official nodes only is on: none is dialed or kept. */
   barred?(url: string): boolean
 }
@@ -1616,9 +1618,12 @@ class HostLink {
       this.times.recentFailureCount(currentKey) > 0 ||
       this.times.jitterPenalty(currentKey) > 0 ||
       this.times.isCoolingDown(currentKey)
+    const regions = this.client.options.relay?.regions
+    const preferredPool = regions?.proPool?.(current) !== 'sponsor'
     return routes
       .filter(({ url, rtt, penaltyMs }) => {
         if (url === current) return false
+        if (!currentDegraded && preferredPool && regions?.proPool?.(url) === 'sponsor') return false
         if (currentDegraded || rtt === null || currentScore === null) return true
         const candKey = pathKey({ relay: url })
         const candScore =
@@ -4146,7 +4151,12 @@ export class HostClient {
       return idx >= 0 ? idx : order.length
     }
     const idx = order.indexOf('community')
-    return idx >= 0 ? idx : order.length
+    const tier = idx >= 0 ? idx : order.length
+    const regions = this.options.relay?.regions
+    const pref = this.relayPreference
+    if (pref.kind === 'official' && regions?.regionId?.(url) === pref.id) return tier
+    // Keep the fallback in the same policy slot, after its preferred nodes and before the next slot.
+    return regions?.proPool?.(url) === 'sponsor' ? tier + 0.25 : tier
   }
 
   /** Resolves the URL of an official region id from ranked entries, signed list, or main origin. */
@@ -4372,6 +4382,7 @@ export class HostClient {
         entry,
         order,
         healthTier,
+        fallback: !entry.own && client.regions?.proPool?.(entry.url) === 'sponsor',
         coolingDown: coolingDown || drained,
         score,
         unknownPenalty: entry.penaltyMs + failPen,
@@ -4382,6 +4393,7 @@ export class HostClient {
       b: ReturnType<typeof enrich>,
     ): number => {
       if (a.healthTier !== b.healthTier) return a.healthTier - b.healthTier
+      if (a.fallback !== b.fallback) return a.fallback ? 1 : -1
       if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
       if (a.score === null && b.score !== null) return 1
       if (a.score !== null && b.score === null) return -1
@@ -4977,7 +4989,9 @@ export class HostClient {
           return []
         }
         const node = !this.isMainOfficialRelay(endpoint.url)
-        const sponsor = regions?.isSponsor?.(endpoint.url) === true
+        const sponsor =
+          regions?.isSponsor?.(endpoint.url) === true &&
+          regions.proPool?.(endpoint.url) !== 'premium'
         return [
           {
             ...endpoint,

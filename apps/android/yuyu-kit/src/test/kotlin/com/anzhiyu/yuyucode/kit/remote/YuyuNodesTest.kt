@@ -5,6 +5,7 @@ import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.account.RelayToken
 import com.anzhiyu.yuyucode.kit.core.arr
 import com.anzhiyu.yuyucode.kit.core.int
+import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import kotlinx.coroutines.CompletableDeferred
@@ -245,6 +246,113 @@ class YuyuNodesTest {
             delay(10)
         }
         assertEquals(listOf(main), service.authorized(endpoints).map { it.origin })
+    }
+
+    @Test
+    fun `only a boolean Pro flag promotes premium sponsors and demotes unknown pools`() {
+        val fixture = RdTestCatalog("reader")
+        try {
+            fun ranked(pro: Any?): List<String> {
+                val nodes = JsonArray(listOf(
+                    JsonObject(fixture.entry() + jsonObj("pro" to pro, "pool" to "premium")),
+                    JsonObject(fixture.secondEntry(0) + jsonObj("pro" to pro, "pool" to "future")),
+                ))
+                val body = jsonObj("v" to 1, "issuedAt" to 1, "serial" to 1, "regions" to nodes)
+                val sponsors = RelayRegions.parseList(body, fixture.main, sponsors = true)!!
+                val official = ListedRegion(id = "main", name = "Main", origin = fixture.main)
+                val legs = (sponsors.regions + official).map { HostLegRegion(it, hostRtt = 10) }
+                val rtts = mapOf(fixture.id to 90, fixture.secondId to 1, "main" to 100)
+                return RelayRegions.rank(legs, { rtts[it.id] }).map { it.id }
+            }
+            val free = listOf(fixture.secondId, "main", fixture.id)
+            assertEquals(free, ranked(null))
+            assertEquals(free, ranked(false))
+            assertEquals(free, ranked("true"))
+            assertEquals(listOf(fixture.id, "main", fixture.secondId), ranked(true))
+        } finally {
+            fixture.service.close()
+        }
+    }
+
+    private fun withProNodes(test: suspend (RdTestCatalog, HostRelay) -> Unit) = runBlocking {
+        val fixture = RdTestCatalog("reader").apply {
+            official = JsonArray(listOf(jsonObj("id" to "main", "name" to "Main", "url" to main, "state" to "active")))
+            secondLoad = 0
+            marked = false
+            firstRouting = jsonObj("pool" to "premium", "pro" to true)
+            secondRouting = jsonObj("pool" to "sponsor", "pro" to true)
+            val rtts = mapOf(ordinary to 90, secondOrdinary to 1, main to 100)
+            ping = { rtts[it] }
+        }
+        val service = fixture.service
+        try {
+            service.setActive(true)
+            service.setForeground(true)
+            service.token()
+            service.measureAll()
+            service.hostRegions(HOST, message("relay.regions", fixture.response(), listOf("main")))
+            val ids = listOf(fixture.id, fixture.secondId)
+            service.hostSponsors(HOST, message("relay.sponsors", fixture.sponsors().toJson(), ids))
+            test(fixture, HostRelay(id = "a".repeat(26), urls = listOf(fixture.main)))
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun `local Pro view ranks premium like official across host preferences sessions and files`() = withProNodes { f, host ->
+        val service = f.service
+        val expected = listOf(f.ordinary, f.main, f.secondOrdinary)
+        suspend fun sessions() = service.rankedEndpoints(HOST, host, includeOfficial = true).map { it.origin }
+        assertEquals(expected, sessions())
+        val priority = host.copy(policy = RelayPolicy(mode = RelayRoutingMode.PRIORITY, order = listOf("community")))
+        assertEquals(expected, service.rankedEndpoints(HOST, priority, includeOfficial = true).map { it.origin })
+        assertEquals(expected, service.ranked(HOST)!!.map { it.origin })
+        val files = service.rankedDataLaneEndpoints(HOST, host, includeOfficial = true, policy = DataLaneRelayPolicy.ANY)
+        assertEquals(expected, files.endpoints.map { it.origin })
+        assertEquals(JsonPrimitive(f.id), service.preferSponsorMessage().arr("regions")!!.first())
+        assertEquals(f.secondId, service.rdGrant()?.id)
+        service.drained(f.ordinary)
+        assertEquals(listOf(f.main, f.secondOrdinary, f.ordinary), sessions())
+        service.setPreference(RelayPreference.Official(f.secondId))
+        assertEquals(f.secondOrdinary, sessions().first())
+        service.setOfficialOnly(true)
+        assertEquals(listOf(f.main), sessions())
+    }
+
+    @Test
+    fun `signed host view cannot grant Pro to a free client after a refresh`() = withProNodes { f, host ->
+        val forwarded = f.sponsors().toJson()
+        assertEquals(f.ordinary, f.service.ranked(HOST)!!.first().origin)
+        f.service.setForeground(false)
+        f.session++
+        f.service.setActive(true)
+        f.service.token()
+        assertEquals(f.secondOrdinary, f.service.ranked(HOST)!!.first().origin)
+        f.firstRouting = jsonObj("pool" to "premium")
+        f.secondRouting = jsonObj("pool" to "sponsor")
+        f.service.setForeground(true)
+        f.service.measureAll()
+        f.service.hostSponsors(HOST, message("relay.sponsors", forwarded, listOf(f.id, f.secondId)))
+        val expected = listOf(f.secondOrdinary, f.main, f.ordinary)
+        assertEquals(expected, f.service.ranked(HOST)!!.map { it.origin })
+        assertEquals(expected, f.service.rankedEndpoints(HOST, host, includeOfficial = true).map { it.origin })
+    }
+
+    @Test
+    fun `premium starts before ordinary sponsors when racing without an official node`() = withProNodes { f, host ->
+        val relays = f.service.rankedEndpoints(HOST, host, includeOfficial = true)
+            .filter { it.isSponsor }.sortedBy { it.origin == f.ordinary }.map { it.copy(tier = 0) }
+        val opened = CopyOnWriteArrayList<String>()
+        RelayDial.dial(
+            relays = relays, id = host.id, token = f.mainToken, timeoutMs = 2_000,
+            mode = RelayRoutingMode.PRIORITY,
+            open = { url, _ ->
+                opened.add(url.substringAfter("//").substringBefore("/"))
+                RefusingSocket(4404, CopyOnWriteArrayList())
+            },
+        )
+        assertEquals(listOf(f.ordinary, f.secondOrdinary).map { it.substringAfter("//") }, opened.toList())
     }
 
     @Test

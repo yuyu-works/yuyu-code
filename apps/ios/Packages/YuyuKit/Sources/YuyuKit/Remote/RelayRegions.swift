@@ -36,6 +36,11 @@ public struct SignedRegionList: Codable, Hashable, Sendable {
   }
 }
 
+/// Routing preference within a signed Pro view. It never changes who operates a node.
+enum ProPool: Hashable, Sendable {
+  case premium, sponsor
+}
+
 /// A region of a list that verified.
 public struct ListedRegion: Hashable, Sendable {
   public enum State: String, Hashable, Sendable {
@@ -62,6 +67,8 @@ public struct ListedRegion: Hashable, Sendable {
   public var group: RelayGroup?
   /// Whether someone else runs and shares it, as every node of the sponsors' list.
   public var isSponsor: Bool
+  var proPool: ProPool?
+  var isPoolFallback: Bool { proPool == .sponsor }
 
   public init(
     id: String,
@@ -122,6 +129,10 @@ public struct RegionList: Hashable, Sendable {
 
   public func region(id: String) -> ListedRegion? { regions.first { $0.id == id } }
   public func region(origin: String) -> ListedRegion? { regions.first { $0.origin == origin } }
+
+  mutating func clearPoolPreference() {
+    for index in regions.indices { regions[index].proPool = nil }
+  }
 }
 
 /// A relay to try: its origin, optional certificate SPKI pin, whether `Relay.dial` should
@@ -133,8 +144,10 @@ public struct RelayEndpoint: Hashable, Sendable {
   public var sendsToken: Bool
   /// The token this relay alone takes, in place of the caller's; every listed node has its own.
   public var token: String?
-  /// A node someone shares, which starts a little after the others of its tier.
+  /// A node someone shares, even when it races alongside official nodes.
   public var isSponsor = false
+  var proPool: ProPool?
+  var isPoolFallback: Bool { proPool == .sponsor }
   /// The relay picked by hand: unless it is cooling down, it is tried before the rest of its tier.
   public var isPicked = false
   public var penaltyMs: Int
@@ -576,9 +589,13 @@ public enum RelayRegions {
       return nil
     }
     guard let origin = origin(url, pin: pin, main: main) else { return nil }
-    return ListedRegion(
+    var region = ListedRegion(
       id: id, name: name, names: localized, origin: origin, pin: pin, state: state,
       penaltyMs: penaltyMs, bulk: bulk, group: group, isSponsor: sponsors)
+    if sponsors, json["pro"]?.boolValue == true {
+      region.proPool = json["pool"]?.stringValue == "premium" ? .premium : .sponsor
+    }
+    return region
   }
 
   /// Whether a pin is one: the base64url of a SHA-256.
@@ -633,12 +650,13 @@ public enum RelayRegions {
         let rtt = device.flatMap { device in leg.hostRtt.map { device + $0 } }
         let penalty = Double(max(0, leg.region.penaltyMs))
         let failPenalty = PathTimes.failurePenalty(for: failures(leg.region))
-        let handicap = leg.region.isSponsor ? sponsorHandicapMs : 0
+        let handicap = leg.region.isSponsor && leg.region.proPool != .premium ? sponsorHandicapMs : 0
         let fullScore = rtt.map { PathTimes.effectiveRtt(Double($0 + handicap)) + penalty + failPenalty }
         let deviceScore = device.map { PathTimes.effectiveRtt(Double($0 + handicap)) + penalty + failPenalty }
         return (leg.region, fullScore, deviceScore, penalty + failPenalty, order)
       }
     return whole.sorted { a, b in
+      if a.region.isPoolFallback != b.region.isPoolFallback { return !a.region.isPoolFallback }
       switch (a.fullScore, b.fullScore) {
       case (let x?, let y?) where x != y: return x < y
       case (nil, _?): return false
@@ -665,17 +683,18 @@ public enum RelayRegions {
   ) -> [String] {
     let measured = list.regions.enumerated()
       .filter { $0.element.state == .active }
-      .compactMap { order, region -> (id: String, score: Double, coolingDown: Bool, order: Int)? in
+      .compactMap { order, region -> (id: String, fallback: Bool, score: Double, coolingDown: Bool, order: Int)? in
         guard let rtt = deviceRtt(region) else { return nil }
         let score = PathTimes.effectiveRtt(Double(rtt)) + Double(max(0, region.penaltyMs))
-        return (region.id, score, isCoolingDown(region), order)
+        return (region.id, region.isPoolFallback, score, isCoolingDown(region), order)
       }
     let healthy = measured.filter { !$0.coolingDown }
     let pool = healthy.isEmpty ? measured : healthy
     return
       pool
       .sorted { lhs, rhs in
-        lhs.score != rhs.score ? lhs.score < rhs.score : lhs.order < rhs.order
+        if lhs.fallback != rhs.fallback { return !lhs.fallback }
+        return lhs.score != rhs.score ? lhs.score < rhs.score : lhs.order < rhs.order
       }
       .prefix(preferred)
       .map(\.id)

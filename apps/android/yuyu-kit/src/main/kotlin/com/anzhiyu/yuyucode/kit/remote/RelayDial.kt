@@ -279,9 +279,9 @@ object RelayDial {
                     val tierEndpoints = tiers[tierIdx]
                     frontierTierIdx = tierIdx
                     frontierRemaining = tierEndpoints.size
-                    val mixed = tierEndpoints.any { !it.isSponsor }
+                    val hasEarlyStart = tierEndpoints.any { !it.startsLate }
                     for (endpoint in tierEndpoints) {
-                        val wait = if (endpoint.isSponsor && mixed) Relay.SPONSOR_START_DELAY_MS else 0
+                        val wait = if (endpoint.startsLate && hasEarlyStart) Relay.SPONSOR_START_DELAY_MS else 0
                         jobs.add(launchAttempt(endpoint, tierIndex = tierIdx, delayMs = wait))
                     }
                     if (nextTierIdx < tiers.size) {

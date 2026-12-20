@@ -935,9 +935,14 @@ func TestStatsWriteTimeouts(t *testing.T) {
 		readText(t, c)
 
 		// Stop reading and trigger one outbound pong; the pipe blocks until writeTimeout expires.
+		waitFor(t, "challenge sent", func() bool { return p.relay.Stats().WrittenBytes > 0 })
+		written := p.relay.Stats().WrittenBytes
 		send(t, c, websocket.MessageText, []byte(Ping))
 		waitFor(t, "write timeout", func() bool { return p.relay.Stats().WriteTimeouts == 1 })
 		waitFor(t, "socket cleanup", func() bool { return p.relay.Sockets() == 0 })
+		if p.relay.Stats().WrittenBytes != written {
+			t.Fatal("timed-out write inflated measured throughput")
+		}
 		if st := p.relay.Stats(); st.WriteTimeouts != 1 || st.QueueDrops != 0 {
 			t.Fatalf("stats = %+v, want WriteTimeouts=1 QueueDrops=0", st)
 		}

@@ -2202,6 +2202,9 @@ class RemoteChannel private constructor(
                             val rt = rhs.value.tier ?: Int.MAX_VALUE
                             if (lt != rt) return@sortedWith lt.compareTo(rt)
                         }
+                        if (lhs.value.proFallback != rhs.value.proFallback) {
+                            return@sortedWith lhs.value.proFallback.compareTo(rhs.value.proFallback)
+                        }
                         val leftPenalty = PathTimes.failurePenalty(times.recentFailureCount(leftKey, at))
                         val rightPenalty = PathTimes.failurePenalty(times.recentFailureCount(rightKey, at))
                         if (leftPenalty != rightPenalty) return@sortedWith leftPenalty.compareTo(rightPenalty)

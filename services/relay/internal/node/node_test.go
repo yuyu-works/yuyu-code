@@ -320,6 +320,108 @@ func (w *world) pass(from, to *websocket.Conn, size int) {
 	}
 }
 
+func (w *world) heartbeat() map[string]any {
+	w.t.Helper()
+	body := w.api.Update(nodeID, nil).LastHeartbeat
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(body), &fields); err != nil {
+		w.t.Fatal(err)
+	}
+	for name, value := range fields {
+		switch name {
+		case "bootId", "revocationNonce", "version":
+		default:
+			if _, ok := value.(float64); !ok {
+				w.t.Fatalf("unexpected non-numeric heartbeat field %s", name)
+			}
+		}
+	}
+	return fields
+}
+
+func TestHeartbeatLoad(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	w.joined()
+	idle := w.heartbeat()
+	for _, name := range []string{"computers", "devices", "tcpConnections", "udpConnections"} {
+		if idle[name] != 0.0 {
+			t.Fatalf("expected zero %s at startup", name)
+		}
+	}
+	for _, name := range []string{"udpPort", "measuredMbps"} {
+		if _, present := idle[name]; present {
+			t.Fatalf("unexpected %s at startup", name)
+		}
+	}
+
+	token := w.api.Token(region, "private-alias")
+	host, id, answer := w.host(token)
+	if answer != ready {
+		t.Fatal("host did not sign in")
+	}
+	device := w.dial("/v1/hosts/" + id + "/connect")
+	w.send(device, map[string]any{"type": "connect", "token": token})
+	wait(t, "admitted device awaiting its host", func() bool {
+		h := w.heartbeat()
+		return h["computers"] == 1.0 && h["devices"] == 1.0 && h["tcpConnections"] == 2.0
+	})
+	host.CloseNow()
+	device.CloseNow()
+	host, device, accept := w.pair(token, token)
+	wait(t, "joined device and both host sockets", func() bool {
+		w.pass(device, accept, 2000)
+		h := w.heartbeat()
+		speed, _ := h["measuredMbps"].(float64)
+		return h["computers"] == 1.0 && h["devices"] == 1.0 && h["tcpConnections"] == 3.0 && speed > 0 && speed < 200
+	})
+	host.CloseNow()
+	device.CloseNow()
+	accept.CloseNow()
+	wait(t, "empty rooms and an idle sampling interval", func() bool {
+		h := w.heartbeat()
+		_, sampled := h["measuredMbps"]
+		return h["computers"] == 0.0 && h["devices"] == 0.0 && h["tcpConnections"] == 0.0 && !sampled
+	})
+}
+
+func TestHeartbeatSTUNLoad(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	w.stunListen = "127.0.0.1:0"
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.STUNAllowed = true })
+	w.joined()
+	var port float64
+	wait(t, "actual UDP port", func() bool {
+		port, _ = w.heartbeat()["udpPort"].(float64)
+		return port > 0
+	})
+	for range 2 {
+		conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(port)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			req := stun.MustBuild(stun.BindingRequest, stun.TransactionID)
+			if _, err := conn.Write(req.Raw); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stun.New().ReadFrom(conn); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	wait(t, "two distinct UDP endpoints", func() bool { return w.heartbeat()["udpConnections"] == 2.0 })
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.STUNAllowed = false })
+	wait(t, "closed UDP listener", func() bool {
+		h := w.heartbeat()
+		_, open := h["udpPort"]
+		return !open && h["udpConnections"] == 0.0
+	})
+}
+
 func TestSTUNFollowsOperator(t *testing.T) {
 	w := newWorld(t, "sponsor")
 	w.stunListen = "127.0.0.1:0"
@@ -869,7 +971,7 @@ func TestHeartbeatRevocationsOnKeyRotation(t *testing.T) {
 	}
 	n.state.TokenKeys = map[string]string{"previous": relay.Encode(old)}
 	n.applyRole()
-	if err := n.report(t.Context()); err != nil {
+	if err := n.report(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if !n.verifier.Revoked("removed") {

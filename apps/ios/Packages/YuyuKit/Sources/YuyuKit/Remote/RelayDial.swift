@@ -116,8 +116,9 @@ extension Relay {
       var healthyByTier: [Int: [RelayEndpoint]] = [:]
       var coolingByTier: [Int: [RelayEndpoint]] = [:]
       for (idx, endpoint) in relays.enumerated() {
-        // A picked relay goes alone, before the rest of its tier.
-        let key = 2 * (endpoint.tier ?? idx) + (endpoint.isPicked && !endpoint.coolingDown ? 0 : 1)
+        // Within a tier, try a healthy manual pick first and ordinary Pro fallbacks last.
+        let picked = endpoint.isPicked && !endpoint.coolingDown
+        let key = 3 * (endpoint.tier ?? idx) + (picked ? 0 : endpoint.isPoolFallback ? 2 : 1)
         if endpoint.coolingDown {
           coolingByTier[key, default: []].append(endpoint)
         } else {
@@ -153,7 +154,7 @@ extension Relay {
         let mixed = batch.contains { !$0.isSponsor }
         for endpoint in batch {
           group.addTask {
-            if endpoint.isSponsor, mixed {
+            if endpoint.isSponsor, endpoint.proPool != .premium, mixed {
               do {
                 try await Task.sleep(for: Relay.sponsorStartDelay)
               } catch {

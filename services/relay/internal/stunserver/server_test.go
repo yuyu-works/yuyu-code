@@ -96,6 +96,26 @@ func TestGlobalLimit(t *testing.T) {
 	}
 }
 
+func TestRecentEndpoints(t *testing.T) {
+	var activity recentEndpoints
+	a := netip.MustParseAddrPort("192.0.2.1:2300")
+	b := netip.MustParseAddrPort("192.0.2.1:2301")
+	start := time.Now()
+	activity.record(a, start)
+	activity.record(b, start)
+	activity.record(a, start.Add(30*time.Second))
+	if activity.count(start.Add(59*time.Second)) != 2 || activity.count(start.Add(time.Minute)) != 1 ||
+		activity.count(start.Add(90*time.Second)) != 0 {
+		t.Fatal("count distinct endpoints for one minute from the latest response")
+	}
+	for i := range 65535 {
+		activity.record(netip.AddrPortFrom(a.Addr(), uint16(i+1)), start.Add(time.Hour))
+	}
+	if activity.count(start.Add(time.Hour)) > 64*globalPerSecond {
+		t.Fatal("unbounded endpoint tracking")
+	}
+}
+
 func TestListen(t *testing.T) {
 	var logs bytes.Buffer
 	logf := log.New(&logs, "", 0).Printf

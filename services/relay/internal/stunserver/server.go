@@ -7,6 +7,7 @@ import (
 	"hash/maphash"
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/pion/stun/v3"
@@ -19,8 +20,18 @@ const (
 )
 
 type Server struct {
-	conn *net.UDPConn
-	done chan struct{}
+	conn   *net.UDPConn
+	done   chan struct{}
+	recent recentEndpoints
+}
+
+// Load returns the number of distinct endpoints answered in the last minute
+// and the actual UDP port. A disabled listener has neither.
+func (s *Server) Load() (connections, port int) {
+	if s == nil {
+		return 0, 0
+	}
+	return s.recent.count(time.Now()), s.conn.LocalAddr().(*net.UDPAddr).Port
 }
 
 // Start leaves the socket closed unless an operator supplied a listen address.
@@ -68,12 +79,53 @@ func (s *Server) serve(logf func(string, ...any)) {
 			continue
 		}
 		if reply := binding(buf[:n], from); reply != nil {
-			if _, err := s.conn.WriteToUDPAddrPort(reply, from); err == nil {
+			if n, err := s.conn.WriteToUDPAddrPort(reply, from); err == nil && n == len(reply) {
 				answered++
+				s.recent.record(from, time.Now())
 			}
 		}
 	}
 	logf("STUN stopped: received=%d answered=%d", received, answered)
+}
+
+// UDP has no connection lifetime. Keep only per-listener hashes, with a
+// hard bound just above the global request budget for a sliding minute.
+type recentEndpoints struct {
+	mu    sync.Mutex
+	seed  maphash.Seed
+	last  map[uint64]time.Time
+	swept time.Time
+}
+
+func (r *recentEndpoints) record(from netip.AddrPort, now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.last == nil {
+		r.seed, r.last = maphash.MakeSeed(), make(map[uint64]time.Time)
+	}
+	if now.Sub(r.swept) >= time.Second {
+		r.sweep(now)
+	}
+	key := maphash.Comparable(r.seed, from)
+	if _, known := r.last[key]; known || len(r.last) < 64*globalPerSecond {
+		r.last[key] = now
+	}
+}
+
+func (r *recentEndpoints) sweep(now time.Time) {
+	for key, seen := range r.last {
+		if now.Sub(seen) >= time.Minute {
+			delete(r.last, key)
+		}
+	}
+	r.swept = now
+}
+
+func (r *recentEndpoints) count(now time.Time) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sweep(now)
+	return len(r.last)
 }
 
 // One reader owns the counters. The global budget also bounds the number
