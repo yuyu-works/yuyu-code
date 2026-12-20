@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key as compositionKey
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,7 +51,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.voice.VoiceMicButton
+import com.anzhiyu.yuyucode.android.voice.VoicePreview
+import com.anzhiyu.yuyucode.android.voice.VoiceRecordingBar
+import com.anzhiyu.yuyucode.android.voice.rememberVoiceInput
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -80,6 +86,9 @@ private val YuyuBlueDark = Color(0xFF4D8DFF)
  */
 @Composable
 internal fun RemoteDesktopFloatingToolbar(
+    app: AppModel,
+    viewerId: String?,
+    isSample: Boolean,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     isMacHost: Boolean,
@@ -102,6 +111,12 @@ internal fun RemoteDesktopFloatingToolbar(
     var showImeBar by remember { mutableStateOf(false) }
     var showQualityStrip by remember { mutableStateOf(false) }
     var imeDraft by remember { mutableStateOf("") }
+    var voicePreview by remember(viewerId, canControl) { mutableStateOf<String?>(null) }
+    val voice = compositionKey(viewerId, canControl, expanded) {
+        rememberVoiceInput(app, isSample = isSample) { text, _ ->
+            if (canControl && text.isNotBlank()) voicePreview = text
+        }
+    }
     val lastModTapMs = remember { mutableStateMapOf<RemoteDesktopModifier, Long>() }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -118,10 +133,8 @@ internal fun RemoteDesktopFloatingToolbar(
         }
     }
 
-    LaunchedEffect(canControl) {
-        if (!canControl && showImeBar) {
-            showImeBar = false
-        }
+    LaunchedEffect(canControl, voice.active) {
+        if (!canControl || voice.active) showImeBar = false
     }
 
     Box(
@@ -174,6 +187,32 @@ internal fun RemoteDesktopFloatingToolbar(
                     .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val preview = voicePreview
+                if (canControl && (voice.active || preview != null)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.composerCard, RoundedCornerShape(14.dp))
+                            .padding(8.dp),
+                    ) {
+                        if (voice.active || preview == null) {
+                            VoiceRecordingBar(voice, canSend = false, remote = true)
+                        } else {
+                            VoicePreview(
+                                text = preview,
+                                onCancel = { voicePreview = null },
+                                onSend = { text ->
+                                    if (voicePreview != null && text.isNotBlank()) {
+                                        voicePreview = null
+                                        onSendText(text)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    return@Column
+                }
+
                 // 1. Direct IME text input bar (atomic Unicode commit for Chinese Pinyin / voice).
                 AnimatedVisibility(
                     visible = showImeBar && canControl,
@@ -377,6 +416,7 @@ internal fun RemoteDesktopFloatingToolbar(
                             accent = kettuBlue,
                             onClick = { showImeBar = !showImeBar },
                         )
+                        VoiceMicButton(voice, enabled = canControl, tint = GlassInk)
                         ToolbarPillAction(
                             icon = YuyuIcon.Copy,
                             label = YuyuStrings.t("Copy"),

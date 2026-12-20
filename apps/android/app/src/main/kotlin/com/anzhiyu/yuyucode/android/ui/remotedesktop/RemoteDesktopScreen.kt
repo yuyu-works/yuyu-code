@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import android.app.Activity
@@ -795,6 +796,9 @@ fun RemoteDesktopScreen(
         // 4. Collapsible Floating Dark Glass Toolbar.
         if (session.phase is RemoteDesktopSessionUiState.Phase.Live && session.viewerId != null) {
             RemoteDesktopFloatingToolbar(
+                app = app,
+                viewerId = session.viewerId,
+                isSample = host.channel is FixtureChannel,
                 expanded = toolbarExpanded,
                 onExpandedChange = { toolbarExpanded = it },
                 isMacHost = isMacHost,
