@@ -257,6 +257,9 @@
   "nodes": {
     "official": "Official",
     "sponsor": "Sponsored",
+    "remoteDesktop": "Sponsored · Remote Desktop",
+    "remoteDesktopHint": "Available when signed in if direct and P2P connections fail.",
+    "remoteDesktopRelay": "Relays sessions. Only nodes marked “Remote Desktop” can also carry video.",
     "route": "Sponsored node",
     "via": "Sponsored node · {{region}}",
     "officialOnly": {

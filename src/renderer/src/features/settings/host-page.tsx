@@ -98,6 +98,7 @@ import {
   classifyHostActiveRoute,
   hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
+  officialRegionLabel,
   parseHostRelayRouteUi,
   relayHostLabel,
   type HostRelayPreferenceMode,
@@ -125,6 +126,7 @@ import {
   SettingsDialogHeader,
 } from './settings-dialog'
 import { HostAccessChoice } from './two-way-pairing'
+import { useRemoteDesktopNode } from './use-sponsor-nodes'
 import { useComputerName, useHostAccess } from './use-two-way-pairing'
 
 const back = () => openSettingsItem('hosts', null)
@@ -170,7 +172,7 @@ export function HostPage({ id }: { id: string }) {
 }
 
 function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () => void }) {
-  const { t } = useTranslation('settings')
+  const { t, i18n } = useTranslation('settings')
   const name = hostDisplayName(host)
   const original = hostOriginalName(host)
   const online = host.connection.state === 'online'
@@ -181,6 +183,12 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   const multiRelay = hostHasDualRelay(host, mainRelayUrl, relayNodes)
   const activeRoute = classifyHostActiveRoute(host, relayNodes, mainRelayUrl)
   const rdPath = hostRemoteDesktopPath(host, relayNodes, mainRelayUrl)
+  const desktopNode = useRemoteDesktopNode()
+  const rdFallbacks = rdPath.relayFallbacks.map((item) => hostChainItemLabel(t, item))
+  const skipCloud = rdPath.skipsCommunity && !desktopNode
+  if (rdPath.skipsCommunity && desktopNode) {
+    rdFallbacks.push(officialRegionLabel(t, i18n.language, desktopNode))
+  }
   const [browserOpen, setBrowserOpen] = useState(false)
   const saveHostName = (draft: string): Promise<string | null> => renameRemoteHost(t, host, draft)
   return (
@@ -290,29 +298,27 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                     <RowText
                       name={t('hosts.page.rdPath.name')}
                       description={
-                        rdPath.directOrP2pOnly
+                        rdFallbacks.length === 0
                           ? t(
-                              rdPath.skipsCommunity
+                              skipCloud
                                 ? 'hosts.page.rdPath.directOnlySkipCommunity'
                                 : 'hosts.page.rdPath.directOnly',
                             )
                           : t(
-                              rdPath.skipsCommunity
+                              skipCloud
                                 ? 'hosts.page.rdPath.withFallbackSkipCommunity'
                                 : 'hosts.page.rdPath.withFallback',
                               {
-                                relays: rdPath.relayFallbacks
-                                  .map((item) => hostChainItemLabel(t, item))
-                                  .join(' → '),
+                                relays: rdFallbacks.join(' → '),
                               },
                             )
                       }
                     />
                   }
                 >
-                  <Pill tone={rdPath.directOrP2pOnly ? 'neutral' : 'success'}>
+                  <Pill tone={rdFallbacks.length === 0 ? 'neutral' : 'success'}>
                     {t(
-                      rdPath.directOrP2pOnly
+                      rdFallbacks.length === 0
                         ? 'hosts.page.rdPath.badgeDirectP2p'
                         : 'hosts.page.rdPath.badgeRelayReady',
                     )}

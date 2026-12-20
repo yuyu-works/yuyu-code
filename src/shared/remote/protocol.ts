@@ -6,6 +6,7 @@
 import type { Platform } from '../platform'
 import { parseDirectAddress } from './address'
 import { DEVICE_ID, isDeviceModel, normalizeDeviceName } from './device'
+import { parseRdRelayBinding, type RdRelayBinding } from './rd-relay'
 import { parseHostRelay, type HostRelay } from './relay'
 
 /**
@@ -175,6 +176,8 @@ export interface Hello {
   }
   /** 连接角色，缺省等同 `'control'`；设为 `'data'` 时主机将其路由到独立 Data Lane，不创建会话。 */
   role?: HelloRole
+  /** Echoed only on a dedicated, paired Remote Desktop Data Lane. */
+  rd?: RdRelayBinding
   /** While pairing: the name the device suggests for itself and its model, as "iPhone 17 Pro". */
   device?: { name: string; model: string }
   /** What the device serves the host beyond the base protocol, as `browser`. */
@@ -431,7 +434,7 @@ export function isClientId(value: unknown): value is string {
 /** A hello as the host reads it, or null when it is not one, as with an account that is none. */
 export function parseHello(value: unknown): Hello | null {
   if (typeof value !== 'object' || value === null) return null
-  const { type, protocol, client, role, device, resume, features, standby, account } =
+  const { type, protocol, client, role, device, resume, features, standby, account, rd } =
     value as Record<string, unknown>
   if (account !== undefined && !isAccountId(account)) return null
   if (role !== undefined && role !== 'control' && role !== 'data') return null
@@ -446,6 +449,11 @@ export function parseHello(value: unknown): Hello | null {
     protocol: { min, max },
     client: { kind, version, platform },
     ...(role !== undefined ? { role } : {}),
+  }
+  if (rd !== undefined) {
+    const binding = parseRdRelayBinding(rd)
+    if (!binding || role !== 'data' || resume !== undefined || standby !== undefined) return null
+    hello.rd = binding
   }
   const pairing = parsePairingDevice(device)
   if (pairing) hello.device = pairing

@@ -115,6 +115,12 @@ import {
   PUSH_VERSION,
   parseNotificationsUpdate,
 } from '@shared/remote/push'
+import {
+  RD_RELAY_FEATURE,
+  parseRdRelayBinding,
+  type RdRelayBinding,
+  type RdRelayReason,
+} from '@shared/remote/rd-relay'
 import { WEB_PUSH_FEATURE, type NotificationsWithdrawn } from '@shared/remote/web-push'
 import { removalAt } from '@shared/remote/status'
 import { sanitizeInboxFilename } from '@shared/remote/inbox'
@@ -147,7 +153,13 @@ import type { LogFn } from '../agent-host/storage'
 import type { ActivityLog } from './activity'
 import { DataLaneRouter, HostDataLane } from './data-lane'
 import { DeviceDevices, isDeviceMethod } from './device-devices'
-import { DeviceRemoteDesktop, isRemoteDesktopRpcMethod } from './device-remote-desktop'
+import {
+  DeviceRemoteDesktop,
+  isRemoteDesktopRpcMethod,
+  withoutRemoteDesktopFrame,
+  type OpenRemoteDesktopLanePort,
+} from './device-remote-desktop'
+import { RdRelayPreparations, type RdOffer } from './rd-relay-preparations'
 import type { DiscoveryRequests, DiscoverySlot } from './discovery'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
 import type { DeviceStore, RemovedDevice } from './devices'
@@ -275,6 +287,9 @@ export interface RemoteServerOptions {
   openTerminalPort?(device: PortDevice): Promise<PortChannel | null>
   /** A port to the device host for a device's mobile devices, or null while it cannot have one. */
   openDevicePort?(device: PortDevice): Promise<PortChannel | null>
+  /** Resolve with null only after the local registration is ready. Abort releases this viewer. */
+  prepareRdRelay?(binding: RdRelayBinding, signal: AbortSignal): Promise<RdRelayReason | null>
+  openRemoteDesktopLanePort?: OpenRemoteDesktopLanePort
   /** A port to the Remote Desktop host service in main, or null where unsupported. */
   openRemoteDesktopPort?(
     device: PortDevice,
@@ -304,12 +319,13 @@ export interface RemoteServerOptions {
   now?: () => number
 }
 
-/** Authoritative 7-way inbound transport classification for a device connection. */
+/** Authoritative inbound transport, determined before the Noise handshake. */
 export type AcceptVia =
   | 'lan-direct'
   | 'direct'
   | 'ssh'
   | 'p2p'
+  | 'rd-relay'
   | 'own-relay'
   | 'official-relay'
   | 'community-relay'
@@ -318,6 +334,7 @@ export type AcceptVia =
 /** True when a connection arrived through any relay (self-hosted or cloud). */
 export function isViaRelay(via: AcceptVia): boolean {
   return (
+    via === 'rd-relay' ||
     via === 'own-relay' ||
     via === 'official-relay' ||
     via === 'community-relay' ||
@@ -325,18 +342,22 @@ export function isViaRelay(via: AcceptVia): boolean {
   )
 }
 
-/** True when a connection arrived through any Kettu cloud relay (official, community, or main). */
+/** True when a connection arrived through any Kettu cloud relay. */
 export function isViaOfficialRelay(via: AcceptVia): boolean {
-  return via === 'official-relay' || via === 'community-relay' || via === 'main-relay'
+  return (
+    via === 'rd-relay' ||
+    via === 'official-relay' ||
+    via === 'community-relay' ||
+    via === 'main-relay'
+  )
 }
 
 /**
- * True when Remote Desktop streaming is blocked on `via`.
- * Paid `official-relay`, `own-relay`, `p2p`, `ssh`, `direct`, and `lan-direct` are allowed;
- * `community-relay` and `main-relay` are blocked.
+ * Ordinary Remote Desktop requests cannot use community, main or dedicated sockets.
+ * Dedicated sockets have their own restricted data router and never a control session.
  */
 export function isRemoteDesktopBlockedVia(via: AcceptVia): boolean {
-  return via === 'community-relay' || via === 'main-relay'
+  return via === 'rd-relay' || via === 'community-relay' || via === 'main-relay'
 }
 
 /** The host's side of every device connection. */
@@ -350,6 +371,7 @@ export class RemoteServer {
   private readonly dataLanes = new Set<HostDataLane>()
   /** 数据面流路由器，供插件总线、受控端口转发与文件收件箱模块注册流处理器。 */
   readonly dataLaneRouter: DataLaneRouter
+  readonly rdRelay: RdRelayPreparations
   /** Each session's token for its device's next hello to resume it, used once. */
   private readonly tokens = new Map<string, DeviceSession>()
   /** Most recent `sessions.show` ids per device, retained across backgrounding and disconnects. */
@@ -371,6 +393,7 @@ export class RemoteServer {
     this.now = options.now ?? Date.now
     this.uploads = new UploadCounts(MAX_UPLOADS, options.maxUnwritten)
     this.dataLaneRouter = options.dataLaneRouter ?? new DataLaneRouter()
+    this.rdRelay = new RdRelayPreparations(options)
     // 已配对设备默认始终允许使用终端，保留该字段以兼容握手协议与旧版客户端
     this.terminalAllowed = options.terminal ?? true
   }
@@ -380,8 +403,22 @@ export class RemoteServer {
    * Only one the relay joined, and so signed in to the host's account, may ask to be added.
    */
   accept(transport: Transport, via: AcceptVia = 'direct'): void {
-    if (this.stopped) return transport.close()
+    if (this.stopped || via === 'rd-relay') return transport.close()
     this.connections.add(new DeviceConnection(transport, this, via))
+  }
+
+  /** Only the dedicated registration may supply this transport and its verified node. */
+  acceptRdRelay(transport: Transport, node: Pick<RdRelayBinding, 'regionId' | 'generation'>): void {
+    const offers = this.rdRelay.candidates(node)
+    if (this.stopped || !offers.length) return transport.close()
+    this.connections.add(new DeviceConnection(transport, this, 'rd-relay', offers))
+  }
+
+  resetRdRelay(): void {
+    this.rdRelay.reset()
+    for (const connection of this.connections) {
+      if (connection.acceptVia === 'rd-relay') connection.drop()
+    }
   }
 
   /** The host's Kettu account now, null while it is signed in to none. */
@@ -399,6 +436,7 @@ export class RemoteServer {
    * the new one are turned away, their sessions closed, and the next welcomes carry it.
    */
   accountChanged(): void {
+    this.resetRdRelay()
     const account = this.account
     if (account === null) return
     const away = (id: string | undefined): boolean => {
@@ -699,6 +737,7 @@ export class RemoteServer {
   /** Tells every device why, ends every connection and writes the devices' last connections. */
   async stop(reason: 'remote_off' | 'stopping'): Promise<void> {
     this.stopped = true
+    this.resetRdRelay()
     if (this.refusedTimer) clearTimeout(this.refusedTimer)
     this.refusedTimer = null
     if (this.sweeper) clearInterval(this.sweeper)
@@ -879,6 +918,9 @@ class DeviceConnection {
   readsRegions = false
   /** Whether it said it reads `relay.sponsors` too. */
   readsSponsors = false
+  supportsRdRelay = false
+  helloAccount: string | null = null
+  private releaseRdRelay?: () => void
   /** 客户端是否在 hello 中声明支持超过 64 KiB 的大响应走字节流分块传输。 */
   responseStream = false
   /** Whether the device's hello advertised explicit device list watch polling. */
@@ -916,6 +958,7 @@ class DeviceConnection {
     readonly transport: Transport,
     private readonly server: RemoteServer,
     via: AcceptVia,
+    private readonly rdOffers?: RdOffer[],
   ) {
     this.acceptVia = via
     this.viaRelay = isViaRelay(via)
@@ -935,6 +978,13 @@ class DeviceConnection {
       else if (this.channel) void this.channel.receive(message)
       else this.end()
     })
+  }
+
+  /** Apply the current path's policy on every write, including replays from a previous path. */
+  get outboxChannel(): Pick<Channel, 'send'> {
+    const channel = this.channel!
+    if (!this.viaBlockedRdRelay) return channel
+    return { send: (message, options) => channel.send(withoutRemoteDesktopFrame(message), options) }
   }
 
   /** Ends the connection, after telling the device why once the channel is up. */
@@ -970,6 +1020,10 @@ class DeviceConnection {
 
   private async answer(message: Uint8Array): Promise<void> {
     const known = await this.known(message)
+    if (this.rdOffers && !known) {
+      this.server.refusedOne()
+      return this.end()
+    }
     const discovered = known ? null : await this.discover(message)
     const responder =
       known ?? (discovered === 'refused' ? null : (discovered ?? (await this.pair(message))))
@@ -1110,6 +1164,11 @@ class DeviceConnection {
         accept: (publicKey) => {
           named = true
           this.device = options.devices.withKey(publicKey)
+          if (this.rdOffers) {
+            return this.rdOffers.some(
+              (offer) => !offer.abort.signal.aborted && offer.device.id === this.device?.id,
+            )
+          }
           if (!this.device) this.returnApproval = options.twoWay?.returnApproval(publicKey) ?? null
           this.removed =
             this.device || this.returnApproval ? null : options.devices.removedWithKey(publicKey)
@@ -1189,6 +1248,21 @@ class DeviceConnection {
       hello.features?.includes(TWO_WAY_FEATURE) === true
     this.readsRegions = hello.features?.includes(REGIONS_CHANNEL_FEATURE) === true
     this.readsSponsors = hello.features?.includes(SPONSORS_CHANNEL_FEATURE) === true
+    this.supportsRdRelay = hello.features?.includes(RD_RELAY_FEATURE) === true
+    this.helloAccount = hello.account ?? null
+    if (this.rdOffers) {
+      if (
+        hello.role !== 'data' ||
+        !hello.rd ||
+        !this.supportsRdRelay ||
+        !hello.account ||
+        hello.account !== this.server.account
+      ) {
+        return this.close('invalid')
+      }
+    } else if (hello.rd) {
+      return this.close('invalid')
+    }
     this.responseStream = hello.features?.includes(RESPONSE_STREAM_FEATURE) === true
     this.deviceListWatch = hello.features?.includes(DEVICE_LIST_WATCH_FEATURE) === true
     const version = negotiate(hello.protocol)
@@ -1242,11 +1316,27 @@ class DeviceConnection {
     )
       return this.close('unavailable')
     this.device = device
-    if (!joining) {
+    if (!joining && !this.rdOffers) {
       this.server.options.devices.noteAccount(device.id, account)
       if (this.server.options.devices.notePlatform(device.id, hello.client.platform)) {
         this.device = this.server.options.devices.get(device.id) ?? device
       }
+    }
+    let router = this.server.dataLaneRouter
+    if (this.rdOffers) {
+      if (!hello.rd) return this.close('invalid')
+      const claimed = this.server.rdRelay.claim(
+        this.rdOffers,
+        device,
+        hello.rd,
+        () => this.drop(),
+        () => void this.close('unavailable'),
+      )
+      if (!claimed) return this.close('invalid')
+      // Do not retain other viewers' pending handshakes for the life of this stream.
+      this.rdOffers.length = 0
+      this.releaseRdRelay = claimed.release
+      router = claimed.router
     }
     if (hello.role === 'data') {
       this.server.options.log('info', `Data lane: ${this.acceptVia} authenticated`)
@@ -1254,7 +1344,7 @@ class DeviceConnection {
         type: 'welcome',
         protocol: version,
         host: this.server.options.host,
-        features: [DATA_LANE_FEATURE],
+        features: this.rdOffers ? [DATA_LANE_FEATURE, RD_RELAY_FEATURE] : [DATA_LANE_FEATURE],
         role: 'owner',
         device: { id: this.device.id, name: this.device.name },
         terminal: false,
@@ -1275,7 +1365,7 @@ class DeviceConnection {
         version,
         channel: this.channel!,
         transport: this.transport,
-        router: this.server.dataLaneRouter,
+        router,
         log: this.server.options.log,
         idleMs: this.server.options.dataLaneIdleMs,
         keepalive: this.server.options.keepalive,
@@ -1482,6 +1572,8 @@ class DeviceConnection {
       this.server.options.log('info', `Data lane: P2P closed during ${this.state}`)
     }
     this.state = 'closed'
+    this.releaseRdRelay?.()
+    if (this.session) this.server.rdRelay.cancel(this)
     clearTimeout(this.timer)
     this.keepalive?.stop()
     this.transport.close()
@@ -1675,7 +1767,7 @@ class DeviceSession {
     const port = this.port!
     // Sent before the port's listener is set, so nothing from the agent host comes before it.
     this.welcome(connection, null)
-    this.outbox.attach({ channel: connection.channel!, transport: connection.transport }, 0)
+    this.outbox.attach({ channel: connection.outboxChannel, transport: connection.transport })
     this.terminal = this.deviceTerminal(this.device)
     const { server } = this
     this.devices = new DeviceDevices({
@@ -1746,6 +1838,7 @@ class DeviceSession {
     // previous one, even when it is this one, so what it had half sent there it sends again.
     if (previous) {
       if (previous !== connection) {
+        this.server.rdRelay.cancel(previous)
         if (keep && this.standbys) this.standBy(previous)
         else previous.drop()
       }
@@ -1755,7 +1848,10 @@ class DeviceSession {
     // A resumed or promoted connection never inherits the code handshake's authority.
     this.finishPairing()
     this.welcome(connection, { request: this.lastRequest })
-    this.outbox.attach({ channel: connection.channel!, transport: connection.transport }, received)
+    this.outbox.attach(
+      { channel: connection.outboxChannel, transport: connection.transport },
+      received,
+    )
     if (this.readingPaused) connection.transport.pause()
     this.welcomed()
     return true
@@ -1928,6 +2024,7 @@ class DeviceSession {
     const wasForeground = this.foreground
     if (this.connection) this.server.options.twoWay?.disconnected(this.connection)
     this.state = 'closing'
+    if (this.connection) this.server.rdRelay.cancel(this.connection)
     if (wasForeground && !this.foreground) {
       this.server.options.notifications?.()?.deviceChanged()
     }
@@ -2051,6 +2148,9 @@ class DeviceSession {
 
   /** The device's stored record was replaced (e.g. re-added): sync and notify if its name changed. */
   syncDevice(device: PairedDevice): void {
+    if (this.connection?.device && !this.server.options.devices.isCurrent(this.connection.device)) {
+      this.server.rdRelay.cancel(this.connection)
+    }
     const nameChanged = this.device.name !== device.name
     this.device = device
     if (nameChanged && this.live)
@@ -2114,6 +2214,9 @@ class DeviceSession {
         SESSION_SCOPE_FEATURE,
         RESPONSE_STREAM_FEATURE,
         DATA_LANE_FEATURE,
+        ...(this.server.options.prepareRdRelay && this.server.options.openRemoteDesktopLanePort
+          ? [RD_RELAY_FEATURE]
+          : []),
         FILE_TRANSFER_FEATURE,
         HOST_FS_FEATURE,
         ...(this.version >= PUSH_VERSION && this.server.options.notifications?.()
@@ -2182,6 +2285,17 @@ class DeviceSession {
           this.server.options.notifications?.()?.deviceChanged()
         }
         return paced
+      }
+      case 'rd.prepare':
+      case 'rd.cancel': {
+        const binding = parseRdRelayBinding(value)
+        const control = this.connection
+        if (!binding || !control) return
+        if (type === 'rd.cancel') return this.server.rdRelay.cancel(control, binding)
+        void this.server.rdRelay.prepare(control, binding, (reply) => {
+          if (this.connection === control && this.connected) this.send(reply)
+        })
+        return
       }
       case 'relay.prefer':
         if (this.regionsOffered) this.server.options.regions?.preferred(this.device.id, value)

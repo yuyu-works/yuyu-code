@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encodeRelayBytes } from './remote/relay'
+import rdVector from './remote/rd-relay-vectors.json'
 import {
   AccountApi,
   AccountNetworkError,
@@ -21,6 +22,32 @@ const json = (body: unknown, status = 200): Response =>
     status,
     headers: { 'content-type': 'application/json' },
   })
+
+it('requests Remote Desktop grants only when supported and keeps them in the node map', async () => {
+  const { token, ordinary, now, regionId } = rdVector
+  const fetch = vi.fn<AccountFetch>(async (url) => {
+    const expiresAt = now + 3_600_000
+    return json({
+      token: 'kr1.main.signature',
+      expiresAt,
+      nodeTokens: { [regionId]: { token: url.endsWith('?rd=1') ? token : ordinary, expiresAt } },
+    })
+  })
+  const api = new AccountApi('https://accounts.example.test', fetch)
+  expect((await api.relayToken('access')).nodeTokens?.[regionId]?.token).toBe(ordinary)
+  const result = await api.relayToken('access', true)
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    'https://accounts.example.test/api/v1/relay/token',
+    'https://accounts.example.test/api/v1/relay/token?rd=1',
+  ])
+  expect(fetch.mock.calls[1]?.[1]).toMatchObject({
+    method: 'POST',
+    headers: { authorization: 'Bearer access' },
+    redirect: 'error',
+  })
+  expect(result.token).toBe('kr1.main.signature')
+  expect(result.nodeTokens?.[regionId]?.token).toBe(token)
+})
 
 describe('AccountApi refresh timeout and error classification', () => {
   afterEach(() => {

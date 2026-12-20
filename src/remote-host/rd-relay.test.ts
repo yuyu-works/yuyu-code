@@ -1,0 +1,412 @@
+import { X509Certificate } from 'node:crypto'
+import https from 'node:https'
+import { describe, expect, it, vi, onTestFinished } from 'vitest'
+import { WebSocketServer, type WebSocket } from 'ws'
+import { RD_RELAY_FEATURE, type RdRelayGrant } from '@shared/remote/rd-relay'
+import { importRelayKey, relayHostId, signInText, verifyRelaySignature } from '@shared/remote/relay'
+import {
+  encodeRemoteDesktopVideoFrame,
+  type RemoteDesktopViewerInbound,
+} from '@shared/remote-desktop'
+import vector from '@shared/remote/rd-relay-vectors.json'
+import { RdRelay } from './rd-relay'
+import { certificatePin } from './relay-net'
+import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
+import { selfSigned } from './testing/certificate'
+import { memoryPorts } from './testing/memory'
+import { setupRdRelayClient, setupRdRelayServer } from './testing/rd-relay'
+
+const generation = 2 ** 40 + 5
+const nonce = 'test_nonce_for_a_challenge'
+const ticket = 'single_use_join_token'
+const frame = encodeRemoteDesktopVideoFrame({
+  kind: 'key',
+  displayIndex: 0,
+  cursorIncluded: false,
+  hardwareEncoded: true,
+  seq: 1,
+  timestampUs: 1_000,
+  width: 640,
+  height: 480,
+  payload: Uint8Array.of(7, 11, 13),
+})
+
+// A local issuer and pinned TLS listener. The listener sees only encrypted frames.
+// Simulate legacy protocol support independently of the catalog returned to each login.
+type Peer = 'legacy-old' | 'legacy-marked' | 'current-old' | 'current-marked'
+const peers: Peer[] = ['legacy-old', 'legacy-marked', 'current-old', 'current-marked']
+
+async function setup(hostMode: Peer = 'current-marked', viewerMode: Peer = 'current-marked') {
+  const key = await importRelayKey(new Uint8Array(32).fill(1))
+  const id = await relayHostId(key.publicKey)
+  const path = '/v1/rd/hosts/' + id
+  const credentials = selfSigned()
+  const paths: string[] = []
+  const messages: { type: string; token: string; signature?: string }[] = []
+  const policy = { supported: true, redirect: false, code: 0, retry: false }
+  const server = https.createServer(credentials, (req, res) => {
+    paths.push(req.url!)
+    if (policy.redirect) {
+      res.writeHead(302, { Location: '/redirected' })
+      return res.end()
+    }
+    res.end(
+      JSON.stringify({
+        relay: 'yuyu',
+        protocol: 1,
+        features: policy.supported ? [RD_RELAY_FEATURE] : [],
+      }),
+    )
+  })
+  const sockets = new WebSocketServer({ server })
+  let registration: WebSocket | undefined
+  let viewer: WebSocket | undefined
+  let bytes = 0
+  sockets.on('connection', (ws, req) => {
+    paths.push(req.url!)
+    ws.on('error', () => {})
+    if (req.url === path) {
+      registration = ws
+      ws.send(JSON.stringify({ type: 'challenge', nonce }))
+    } else if (req.url === path + '/connect') viewer = ws
+    else if (req.url === path + '/accept/' + ticket && viewer) {
+      const paired = viewer
+      ws.on('close', () => paired.close())
+      paired.on('close', () => ws.close())
+      ws.on('message', (data, binary) => {
+        if (binary) {
+          bytes += Buffer.byteLength(data.toString())
+          paired.send(data)
+        }
+      })
+      paired.on('message', (data, binary) => {
+        if (binary) ws.send(data)
+      })
+      paired.send(JSON.stringify({ type: 'joined' }))
+      return
+    } else return ws.close(4404)
+    ws.on('message', (data, binary) => {
+      if (binary) return
+      if (data.toString() === 'ping') return ws.send('pong')
+      const msg = JSON.parse(data.toString())
+      messages.push(msg)
+      if (msg.type === 'sign-in') ws.send(JSON.stringify({ type: 'ready' }))
+      if (msg.type === 'connect') {
+        if (policy.code) {
+          ws.close(policy.code)
+          if (policy.retry) policy.code = 0
+        } else registration?.send(JSON.stringify({ type: 'incoming', token: ticket }))
+      }
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('No listener')
+  const url = 'https://127.0.0.1:' + address.port
+  const pin = certificatePin(new X509Certificate(credentials.cert))
+  const issue = (family: string, keyId = 'k1'): RdRelayGrant => {
+    const now = Date.now()
+    const expiresAt = now + 3_600_000
+    const claims = {
+      k: keyId,
+      n: vector.regionId,
+      a: vector.a,
+      f: family,
+      rd: generation,
+      i: now,
+      e: expiresAt,
+    }
+    const token =
+      'kr2.' +
+      Buffer.from(JSON.stringify(claims)).toString('base64url') +
+      '.' +
+      Buffer.alloc(64).toString('base64url')
+    return {
+      id: vector.regionId,
+      url,
+      pin,
+      name: 'Bluebird',
+      generation,
+      maxStreams: 3,
+      token,
+      expiresAt,
+      account: vector.a,
+      family,
+    }
+  }
+  const grants = { viewer: issue(vector.f), host: issue('b'.repeat(32)) }
+  const hostRelay = new RdRelay({ rdCurrent: () => grants.host, rdGrant: async () => grants.host })
+  const rdRelay = new RdRelay({
+    rdCurrent: () => grants.viewer,
+    rdGrant: async (rejected) => {
+      if (rejected) grants.viewer = issue(vector.f, 'k2')
+      return grants.viewer
+    },
+  })
+  const env = await setupRdRelayServer({
+    relay: () => ({ id, urls: ['https://main.example.test'], groups: ['community'] }),
+    prepareRdRelay: (binding, signal) =>
+      hostRelay.prepare(
+        {
+          id,
+          key,
+          accept: (transport, grant) =>
+            env.server.acceptRdRelay(transport, {
+              regionId: grant.id,
+              generation: grant.generation,
+            }),
+          lost: () => env.server.resetRdRelay(),
+        },
+        binding,
+        signal,
+      ),
+    openRemoteDesktopLanePort: async ({ channel }) => {
+      const [remote, main] = memoryPorts()
+      main.send({ type: 'lane.ack', ok: true })
+      if (channel === 'rd/video') main.send({ type: 'lane.data', data: frame })
+      return remote
+    },
+  })
+  if (hostMode.startsWith('legacy-')) delete env.server.options.prepareRdRelay
+  if (hostMode.endsWith('-old')) hostRelay.catalog.rdGrant = async () => null
+  if (viewerMode.endsWith('-old')) rdRelay.catalog.rdGrant = async () => null
+  const { client, hostId } = await setupRdRelayClient(
+    env,
+    viewerMode.startsWith('legacy-') ? {} : { rdRelay },
+  )
+  await vi.waitFor(() => expect(client.hostRouteInfo(hostId).online).toBe(true))
+  const view = () => {
+    const [bridge, ui] = memoryPorts()
+    const events: RemoteDesktopViewerInbound[] = []
+    ui.onMessage((raw) => events.push(raw as RemoteDesktopViewerInbound))
+    attachRemoteDesktopViewerPort(client, hostId, {}, bridge, () => {}, env.dir)
+    return { events, ui }
+  }
+  const close = async (): Promise<void> => {
+    for (const socket of sockets.clients) socket.terminate()
+    sockets.close()
+    server.closeAllConnections()
+    server.close()
+    await client.stop()
+    await env.close()
+  }
+  return {
+    key,
+    id,
+    path,
+    url,
+    view,
+    grants,
+    policy,
+    messages,
+    paths,
+    hostRelay,
+    rdRelay,
+    issue,
+    close,
+    disconnect: (code: number) => viewer?.close(code),
+    online: () => client.hostRouteInfo(hostId).online,
+    live: () => sockets.clients.size,
+    videoBytes: () => bytes,
+  }
+}
+
+describe('the paired desktop relay path', () => {
+  it.each(peers.flatMap((host) => peers.map((viewer) => ({ host, viewer }))))(
+    'restricts the paired path for host $host and viewer $viewer',
+    async ({ host, viewer }) => {
+      const env = await setup(host, viewer)
+      onTestFinished(env.close)
+      const { ui, events } = env.view()
+      await vi.waitFor(() => expect(['rd-consent', 'error']).toContain(events.at(-1)?.type))
+      if (events.at(-1)?.type === 'rd-consent') ui.send({ type: 'rd-consent', allow: true })
+      const permitted = host === 'current-marked' && viewer === 'current-marked'
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe(permitted ? 'video' : 'error'))
+      expect(env.videoBytes() > 0).toBe(permitted)
+      expect(env.paths.length > 0).toBe(permitted)
+      expect(env.online()).toBe(true)
+      if (viewer !== 'current-marked')
+        expect(events.some((evt) => evt.type === 'rd-consent')).toBe(false)
+      ui.close()
+    },
+  )
+
+  it('shares a ready registration until the last pending viewer leaves', async () => {
+    const env = await setup()
+    onTestFinished(env.close)
+    const viewers = [new AbortController(), new AbortController()]
+    const host = { id: env.id, key: env.key, accept: () => {}, lost: () => {} }
+    const ready = await Promise.all(
+      viewers.map(({ signal }, i) =>
+        env.hostRelay.prepare(
+          host,
+          {
+            generation,
+            regionId: vector.regionId,
+            viewerId: 'viewer_' + i,
+          },
+          signal,
+        ),
+      ),
+    )
+    expect(ready).toEqual([null, null])
+    expect(env.paths).toEqual(['/v1', env.path])
+    viewers[0]!.abort()
+    expect(env.live()).toBe(1)
+    viewers[1]!.abort()
+    await vi.waitFor(() => expect(env.live()).toBe(0))
+  })
+
+  it('asks before disclosing either grant, then carries both streams over one pinned pair', async () => {
+    const env = await setup()
+    onTestFinished(env.close)
+    const declined = env.view()
+    await vi.waitFor(() =>
+      expect(declined.events).toContainEqual({ type: 'rd-consent', nodeName: 'Bluebird' }),
+    )
+    declined.ui.send({ type: 'rd-consent', allow: false })
+    await vi.waitFor(() => expect(declined.events.at(-1)?.type).toBe('error'))
+    expect(env.paths).toEqual([])
+    const { ui, events } = env.view()
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
+    ui.send({ type: 'rd-consent', allow: true })
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(expect.objectContaining({ type: 'video' })),
+    )
+    expect(events).toContainEqual({
+      type: 'phase',
+      phase: 'live',
+      routeKind: 'rd-relay',
+      nodeName: 'Bluebird',
+    })
+    const video = events.find((v) => v.type === 'video')!
+    expect([...video.packet.payload]).toEqual([7, 11, 13])
+    expect(env.videoBytes()).toBeGreaterThan(frame.length)
+    expect(env.paths).toEqual([
+      '/v1',
+      env.path,
+      '/v1',
+      env.path + '/connect',
+      env.path + '/accept/' + ticket,
+    ])
+    expect(env.messages.map((m) => [m.type, m.token])).toEqual([
+      ['sign-in', env.grants.host.token],
+      ['connect', env.grants.viewer.token],
+    ])
+    expect(
+      await verifyRelaySignature(
+        env.key.publicKey,
+        Buffer.from(env.messages[0]!.signature!, 'base64url'),
+        signInText(env.url, env.id, nonce),
+      ),
+    ).toBe(true)
+    env.grants.host = env.issue(env.grants.host.family, 'k2')
+    env.grants.viewer = env.issue(vector.f, 'k2')
+    env.hostRelay.changed()
+    env.rdRelay.changed()
+    await vi.waitFor(() =>
+      expect(env.messages.slice(2)).toEqual(
+        expect.arrayContaining([
+          { type: 'token', token: env.grants.host.token },
+          { type: 'token', token: env.grants.viewer.token },
+        ]),
+      ),
+    )
+    expect(env.messages).toHaveLength(4)
+    env.grants.host = env.issue('d'.repeat(32))
+    env.hostRelay.changed()
+    await vi.waitFor(() => expect(env.live()).toBe(0))
+    expect(env.online()).toBe(true)
+    const again = env.view()
+    await vi.waitFor(() => expect(again.events.some((m) => m.type === 'video')).toBe(true))
+    expect(again.events.some((m) => m.type === 'rd-consent')).toBe(false)
+    env.grants.viewer.generation++
+    env.rdRelay.changed()
+    await vi.waitFor(() => expect(env.live()).toBe(0))
+  })
+
+  it.each([4430, 4431, 4429, 4403])(
+    'keeps close %i distinct, with no automatic capacity retry',
+    async (code) => {
+      const env = await setup()
+      onTestFinished(env.close)
+      env.policy.code = code
+      const { ui, events } = env.view()
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
+      ui.send({ type: 'rd-consent', allow: true })
+      const reason =
+        code === 4430
+          ? 'busy'
+          : code === 4431
+            ? 'account-limit'
+            : code === 4403
+              ? 'forbidden'
+              : 'failed'
+      await vi.waitFor(() =>
+        expect(events.at(-1)).toMatchObject({
+          type: 'error',
+          error: {
+            relayReason: reason,
+            nodeName: 'Bluebird',
+            maxStreams: 3,
+            directReason: 'failed',
+            p2pReason: 'unsupported',
+          },
+        }),
+      )
+      expect(env.messages.filter((m) => m.type === 'connect')).toHaveLength(code === 4403 ? 2 : 1)
+      expect(env.videoBytes()).toBe(0)
+      expect(env.online()).toBe(true)
+      await vi.waitFor(() => expect(env.live()).toBe(0))
+    },
+  )
+
+  it('rechecks the signed view after the prompt before contacting the node', async () => {
+    const env = await setup()
+    onTestFinished(env.close)
+    const { ui, events } = env.view()
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
+    env.rdRelay.catalog.rdGrant = async () => null
+    ui.send({ type: 'rd-consent', allow: true })
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'))
+    expect(env.messages.some((m) => m.type === 'connect')).toBe(false)
+    await vi.waitFor(() => expect(env.live()).toBe(0))
+  })
+
+  it('refreshes one refusal, then propagates bandwidth pressure after joining', async () => {
+    const env = await setup()
+    onTestFinished(env.close)
+    env.policy.code = 4403
+    env.policy.retry = true
+    const { ui, events } = env.view()
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
+    ui.send({ type: 'rd-consent', allow: true })
+    await vi.waitFor(() => expect(events.some((m) => m.type === 'video')).toBe(true))
+    env.disconnect(4430)
+    await vi.waitFor(() =>
+      expect(events.at(-1)).toMatchObject({ type: 'error', error: { relayReason: 'busy' } }),
+    )
+    await vi.waitFor(() => expect(env.live()).toBe(0))
+  })
+
+  it('does not disclose grants on a redirect, pin mismatch, missing capability or wrong scope', async () => {
+    const env = await setup()
+    onTestFinished(env.close)
+    const attempt = () =>
+      env.rdRelay.connect(env.id, env.grants.viewer, new AbortController().signal, () => {})
+    env.policy.redirect = true
+    await expect(attempt()).rejects.toThrow()
+    env.policy.redirect = false
+    env.policy.supported = false
+    await expect(attempt()).rejects.toThrow()
+    env.policy.supported = true
+    env.grants.viewer.pin = 'wrong'
+    await expect(attempt()).rejects.toThrow()
+    for (const token of ['kr1.access', 'access', vector.ordinary, vector.token]) {
+      env.grants.viewer = { ...env.issue(vector.f), token }
+      await expect(attempt()).rejects.toThrow()
+    }
+    expect(env.paths).toEqual(['/v1', '/v1'])
+    expect(env.messages).toEqual([])
+  })
+})

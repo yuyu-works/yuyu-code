@@ -9,6 +9,7 @@
 import { PRO_RELAY, SPONSOR_NODES } from '@shared/yuyu/features'
 import path from 'node:path'
 import type { P2pFailureReason } from '@shared/remote/p2p'
+import type { RdRelayGrant } from '@shared/remote/rd-relay'
 import { effectiveRtt, failurePenalty } from '@shared/remote/paths'
 import {
   MAX_REGIONS,
@@ -17,6 +18,8 @@ import {
   REGIONS_FEATURE,
   REPORTS_FEATURE,
   parseRelayInfo,
+  rdNodeToken,
+  rdRelaySession,
   relayInfoPath,
   regionsPath,
   reportsPath,
@@ -118,6 +121,12 @@ export interface RemoteRegionsOptions {
   nodeTokens?(): NodeTokens
   /** A listed node has no token here, or one it did not take: new ones are to be had. */
   nodeTokenMissing?(): void
+  /** This login and the local policy must both allow the dedicated route. */
+  rdAccount?(): string | null
+  rdEnabled?(): boolean
+  /** Resolves once the parent has delivered a fresh set of node tokens or timed out. */
+  rdRefresh?(id: string): Promise<void>
+  rdChanged?(): void
   /** Whether Use official nodes only is on: sponsor nodes are neither measured nor used. */
   officialOnly?(): boolean
   /** Whether Use the Kettu relay is on. */
@@ -166,6 +175,8 @@ export class RemoteRegions {
   readonly times: RegionTimes
   readonly devices: DeviceRegions
   private readonly sponsors: SponsorSource | null
+  private rdLogin: string | null = null
+  private rdRefreshes = new Map<string, { at: number; pending: Promise<void> | null }>()
   private readonly preferences = new Map<string, Preference>()
   /** The sponsor nodes each device finds fastest, which it says again whenever it connects. */
   private readonly sponsorPreferences = new Map<string, { seenAt: number; ids: string[] }>()
@@ -208,6 +219,7 @@ export class RemoteRegions {
           keys: options.keys,
           saved: savedSponsors,
           save: (next) => files.sponsors.save({ version: 1, saved: next }),
+          advanced: () => this.rdChanged(),
         })
       : null
     this.source = new RegionSource({
@@ -251,6 +263,7 @@ export class RemoteRegions {
       },
       save: (next) => files.regions.save({ version: 1, saved: next }),
       changed: () => this.listChanged(),
+      rdChanged: () => this.rdChanged(),
       log,
       now: this.now,
     })
@@ -395,8 +408,92 @@ export class RemoteRegions {
     if (this.listed().some((region) => region.url === url)) this.options.nodeTokenMissing?.()
   }
 
+  private rdSession(): string | null {
+    const { options } = this
+    if (!this.running || !this.sponsorsOn || !options.relayOn() || !options.rdEnabled?.())
+      return null
+    return rdRelaySession(options.relayToken(), options.rdAccount?.() ?? null, this.now())
+  }
+
+  private rdChanged(): void {
+    this.options.rdChanged?.()
+    this.options.statusChanged?.()
+  }
+
+  private syncRdSession(): void {
+    const session = this.rdSession()
+    if (session === this.rdLogin) {
+      if (session) this.rdChanged()
+      return
+    }
+    this.rdLogin = session
+    this.rdRefreshes = new Map()
+    this.source.setRdSession(session)
+  }
+
+  /** For live connection checks only. Every new dial goes through rdGrant. */
+  rdCurrent(): RdRelayGrant | null {
+    const session = this.rdSession()
+    const region = session && this.source.rdRegion(session)
+    if (!region || !region.rd || !region.pin) return null
+    const { generation, maxStreams, port } = region.rd
+    const entry = this.options.nodeTokens?.()[region.id]
+    const claims = rdNodeToken(entry, region.id, generation, this.now())
+    if (!entry || !claims) return null
+    const endpoint = new URL(region.url)
+    endpoint.port = String(port)
+    return {
+      id: region.id,
+      url: endpoint.origin,
+      pin: region.pin,
+      name: region.name,
+      ...(region.names ? { names: region.names } : {}),
+      generation,
+      maxStreams,
+      token: entry.token,
+      expiresAt: entry.expiresAt,
+      ...claims,
+    }
+  }
+
+  /** Recheck the signed view, then request a replacement credential at most once per minute. */
+  async rdGrant(rejectedToken?: string): Promise<RdRelayGrant | null> {
+    const session = this.rdSession()
+    if (!session) return null
+    const refreshes = this.rdRefreshes
+    const region = await this.source.revalidateRd(session)
+    if (!region?.rd || refreshes !== this.rdRefreshes || session !== this.rdSession()) return null
+    const grant = this.rdCurrent()
+    if (grant && grant.token !== rejectedToken) return grant
+    const refresh = this.options.rdRefresh
+    if (!refresh) return null
+    let attempt = refreshes.get(region.id)
+    if (!attempt?.pending) {
+      const now = this.now()
+      if (attempt && now - attempt.at < 60_000) return null
+      for (const [id, previous] of refreshes) {
+        if (!previous.pending && now - previous.at >= 60_000) refreshes.delete(id)
+      }
+      attempt = { at: now, pending: refresh(region.id) }
+      refreshes.set(region.id, attempt)
+    }
+    try {
+      await attempt.pending
+    } catch {
+      return null
+    } finally {
+      attempt.pending = null
+    }
+    if (refreshes !== this.rdRefreshes || session !== this.rdSession()) return null
+    const current = await this.source.revalidateRd(session)
+    if (refreshes !== this.rdRefreshes || current?.id !== region.id) return null
+    const renewed = this.rdCurrent()
+    return renewed && renewed.id === region.id && renewed.token !== rejectedToken ? renewed : null
+  }
+
   /** Use official nodes only was turned on or off. */
   officialOnlyChanged(): void {
+    this.syncRdSession()
     this.replan()
     this.options.hostChanged()
     this.options.statusChanged?.()
@@ -429,6 +526,7 @@ export class RemoteRegions {
     } else if (!active && this.running) {
       this.halt()
     }
+    this.syncRdSession()
     this.replan()
     if (this.shouldMeasure && this.source.list !== null) {
       void this.times.measure(this.measurableRegions())
@@ -450,6 +548,7 @@ export class RemoteRegions {
 
   private halt(): void {
     this.running = false
+    this.syncRdSession()
     this.source.stop()
     if (this.tick) clearInterval(this.tick)
     if (this.firstReport) clearTimeout(this.firstReport)
@@ -620,6 +719,7 @@ export class RemoteRegions {
     names?: Record<string, string>
     group?: RelayGroup
     operator?: 'sponsor'
+    remoteDesktop?: boolean
     rtt: number | null
   }[] {
     if (!this.running) return []
@@ -634,9 +734,11 @@ export class RemoteRegions {
       names?: Record<string, string>
       group?: RelayGroup
       operator?: 'sponsor'
+      remoteDesktop?: boolean
       rtt: number | null
     }[] = []
     const listedMain = own.regions.find((region) => region.url === this.options.main)
+    const rd = this.rdCurrent()
     result.push({
       id: listedMain?.id ?? 'main',
       url: this.options.main,
@@ -654,6 +756,7 @@ export class RemoteRegions {
         ...(region.names ? { names: region.names } : {}),
         ...(region.group ? { group: region.group } : {}),
         ...(region.operator ? { operator: region.operator } : {}),
+        ...(region.operator === 'sponsor' && rd?.id === region.id ? { remoteDesktop: true } : {}),
         rtt: this.hostRtt(region),
       })
     }
@@ -738,6 +841,7 @@ export class RemoteRegions {
     }
 
     const result: RelayRegionStatus[] = []
+    const rd = this.rdCurrent()
     const listedMain = own.regions.find((region) => region.url === this.options.main)
     const connectedMain = connectedByUrl.get(this.options.main)
     const mainName = listedMain?.name ?? connectedMain?.name
@@ -764,6 +868,7 @@ export class RemoteRegions {
         ...(relay.names ? { names: relay.names } : {}),
         ...(group !== 'main' ? { group } : {}),
         ...(relay.operator ? { operator: relay.operator } : {}),
+        ...(relay.operator === 'sponsor' && rd?.id === relay.id ? { remoteDesktop: true } : {}),
         connection: status?.connection ?? { state: 'standby' },
         rtt: rttOf(region.url, status),
       })

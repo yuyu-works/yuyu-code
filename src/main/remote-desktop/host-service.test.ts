@@ -1903,6 +1903,55 @@ describe('Remote Desktop Data Lane', () => {
     }
   })
 
+  it('isolates a dedicated viewer from ordinary and concurrent streams of the same device', async () => {
+    const bridge = new MockPluginBridge()
+    let enabled = true
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled }),
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/mock/bin' }),
+      bridge,
+    })
+    const caller = { deviceId: 'paired', deviceName: 'Viewer', via: 'relay' } as const
+    const viewerId = 'rd_dedicated'
+    const attach = (channel: string, rdSessionId?: string) =>
+      new Promise<boolean>((resolve) => {
+        service.connectDataLanePort(
+          { ...caller, ...(rdSessionId ? { rdSessionId } : {}) },
+          channel,
+          { viewerId, mode: 'view', rdSessionId: 'first' },
+          {
+            send: (msg) => {
+              if (msg.type === 'lane.ack') resolve(msg.ok)
+            },
+            onMessage: () => {},
+            onClose: () => {},
+            close: () => {},
+          },
+        )
+      })
+    try {
+      const opening = attach(REMOTE_DESKTOP_CONTROL_CHANNEL, 'first')
+      expect(await attach(REMOTE_DESKTOP_CONTROL_CHANNEL)).toBe(false)
+      expect(await opening).toBe(true)
+      expect(await attach(REMOTE_DESKTOP_CONTROL_CHANNEL, 'second')).toBe(false)
+      expect(await attach(REMOTE_DESKTOP_VIDEO_CHANNEL)).toBe(false)
+      expect(await attach(REMOTE_DESKTOP_VIDEO_CHANNEL, 'second')).toBe(false)
+      await expect(
+        service.handleRequest({ ...caller, kind: 'remote' }, 'remoteDesktop.close', { viewerId }),
+      ).rejects.toMatchObject({ code: 'forbidden' })
+      enabled = false
+      expect(await attach(REMOTE_DESKTOP_VIDEO_CHANNEL, 'first')).toBe(false)
+      enabled = true
+      expect(await attach(REMOTE_DESKTOP_VIDEO_CHANNEL, 'first')).toBe(true)
+      expect(await attach(REMOTE_DESKTOP_VIDEO_CHANNEL, 'first')).toBe(false)
+      expect(bridge.viewerHandles.size).toBe(1)
+    } finally {
+      await service.dispose()
+    }
+  })
+
   it('forwards transportHint in session.start on both legacy RPC and binary Data Lane paths', async () => {
     const bridge = new MockPluginBridge()
     const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }

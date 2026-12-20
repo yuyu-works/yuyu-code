@@ -56,6 +56,7 @@ export type DataLaneRouteKind =
   | 'ssh'
   | 'p2p'
   | 'own-relay'
+  | 'rd-relay'
   | 'official-relay'
   | 'community-relay'
   | 'main-relay'
@@ -98,9 +99,15 @@ export function stricterRelayPolicy(
 
 /** True when a Data Lane satisfies `policy`. */
 export function laneSatisfiesRelayPolicy(
-  lane: { viaOfficialRelay: boolean; viaCommunityRelay?: boolean; viaMainRelay: boolean },
+  lane: {
+    viaOfficialRelay: boolean
+    viaCommunityRelay?: boolean
+    viaMainRelay: boolean
+    routeKind?: DataLaneRouteKind
+  },
   policy: DataLaneRelayPolicy,
 ): boolean {
+  if (lane.routeKind === 'rd-relay') return false
   if (policy === 'no-official') {
     return !lane.viaOfficialRelay && !lane.viaCommunityRelay && !lane.viaMainRelay
   }

@@ -11,6 +11,7 @@ import {
   MAX_REGIONS,
   RELAY_URL,
   decodeRelayBytes,
+  encodeRelayBytes,
   isOwnRelayId,
   isRelayGroup,
   parseRelayGroups,
@@ -93,6 +94,14 @@ export interface SignedRegionList {
 /** `probe` regions are only measured, never signed in to or connected through. */
 export type RegionState = 'active' | 'probe'
 
+/** The dedicated listener in a signed sponsor entry. No browser endpoint in v1. */
+export interface RdRelayMarker {
+  v: 1
+  generation: number
+  port: number
+  maxStreams: number
+}
+
 export interface ListedRegion {
   id: string
   name: string
@@ -111,6 +120,8 @@ export interface ListedRegion {
   group?: RelayGroup
   /** Set on every node of the sponsors' list. */
   operator?: 'sponsor'
+  /** Descriptive only until revalidated at the main relay for this login. */
+  rd?: RdRelayMarker
   /** Server-reported load penalty in ms (0..60_000, default 0 when omitted in signed list). */
   penaltyMs: number
 }
@@ -396,6 +407,34 @@ function parseStun(value: unknown): string | null {
   return port >= 1 && port <= 65535 ? value : null
 }
 
+/** Inspect the original fields before sponsor normalization, truncation and deduplication. */
+function markRdSponsor(entries: unknown[], kept: ListedRegion[], main: string): void {
+  const marked = entries.filter((entry) => Object.hasOwn(record(entry) ?? {}, 'rd'))
+  if (marked.length !== 1) return
+  const entry = record(marked[0])!
+  if (entry.group !== 'community' || entry.operator !== 'sponsor' || entry.state !== 'active')
+    return
+  const region = kept.find((other) => other.id === entry.id && other.url === entry.url)
+  if (!region?.pin || region.url === main || region.id === 'main') return
+  if (encodeRelayBytes(decodeRelayBytes(region.pin)!) !== region.pin) return
+  const rd = record(entry.rd)
+  if (!rd || rd.v !== 1 || Object.hasOwn(rd, 'webOrigin')) return
+  const { generation, port, maxStreams } = rd
+  if (!isCount(generation) || generation === 0) return
+  if (!isCount(maxStreams) || maxStreams === 0 || maxStreams > 0x7fffffff) return
+  if (!isCount(port) || port < 1024 || port > 65535) return
+  const endpoint = new URL(region.url)
+  endpoint.port = String(port)
+  if (endpoint.origin === region.url || endpoint.origin === main) return
+  for (const raw of entries) {
+    const other = record(raw)
+    if (!other || other === entry) continue
+    const origin = typeof other.url === 'string' ? relayOrigin(other.url) : null
+    if (other.id === region.id || origin === region.url || origin === endpoint.origin) return
+  }
+  region.rd = { v: 1, generation, port, maxStreams }
+}
+
 /** The list a verified payload holds, or null when it is not one; bad regions are dropped. */
 export function parseRegionPayload(
   value: unknown,
@@ -415,6 +454,7 @@ export function parseRegionPayload(
     if (kept.some((other) => other.id === region.id || other.url === region.url)) continue
     kept.push(region)
   }
+  if (kind === 'sponsors') markRdSponsor(regions, kept, main)
   return {
     serial,
     issuedAt,

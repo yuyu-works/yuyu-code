@@ -88,13 +88,14 @@ const started = startRemoteHost(
         device,
         via,
       })),
-    openRemoteDesktopLanePort: ({ device, via, channel, meta }) =>
+    openRemoteDesktopLanePort: ({ device, via, channel, meta, rdSessionId }) =>
       askPort((requestId) => ({
         type: 'remote-host:open-remote-desktop-lane-port',
         requestId,
         device,
         via,
         channel,
+        ...(rdSessionId !== undefined ? { rdSessionId } : {}),
         ...(meta !== undefined ? { meta } : {}),
       })) as Promise<PortChannel<
         import('../main/remote-desktop/host-service').RemoteDesktopLanePortMessage

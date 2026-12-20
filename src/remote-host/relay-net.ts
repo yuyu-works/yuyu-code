@@ -109,6 +109,7 @@ export async function relayRequest(url: string, request: RelayRequest): Promise<
     const response = await fetch(url, {
       method,
       headers,
+      redirect: 'error',
       ...(body === undefined ? {} : { body }),
       signal: AbortSignal.timeout(timeoutMs),
     })

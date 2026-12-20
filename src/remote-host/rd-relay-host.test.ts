@@ -1,0 +1,273 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
+import {
+  REMOTE_DESKTOP_CONTROL_CHANNEL,
+  REMOTE_DESKTOP_VIDEO_CHANNEL,
+} from '@shared/remote-desktop'
+import type { LaneTarget } from '@shared/remote/data-lane'
+import { generateKeyPair } from '@shared/remote/noise'
+import { PROTOCOL_VERSION, type Welcome } from '@shared/remote/protocol'
+import {
+  RD_RELAY_FEATURE,
+  parseRdRelayBinding,
+  parseRdRelayPrepared,
+  type RdRelayBinding,
+} from '@shared/remote/rd-relay'
+import type { RemoteServerOptions } from './server'
+import { connectDevice, type TestDevice } from './testing/device'
+import { memoryPorts, memoryTransports } from './testing/memory'
+import { setupRdRelayServer } from './testing/rd-relay'
+
+const binding = { viewerId: 'rd_viewer', regionId: 'test-node', generation: 17 }
+const prepare = { type: 'rd.prepare', ...binding }
+const prepared = { type: 'rd.prepared', ...binding }
+const data = { role: 'data', rd: binding }
+const controlTarget: LaneTarget = {
+  kind: 'plugin',
+  pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+  channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
+}
+const videoTarget: LaneTarget = { ...controlTarget, channel: REMOTE_DESKTOP_VIDEO_CHANNEL }
+const cleanups: (() => Promise<void>)[] = []
+
+afterEach(async () => {
+  vi.useRealTimers()
+  for (const close of cleanups.splice(0).reverse()) await close()
+  vi.restoreAllMocks()
+})
+
+async function setup(options: Partial<RemoteServerOptions> = {}) {
+  const env = await setupRdRelayServer(options)
+  cleanups.push(env.close)
+  const connect = async (
+    dedicated: boolean,
+    hello: Record<string, unknown> = {},
+    key = env.deviceKey,
+  ) => {
+    const [local, remote] = memoryTransports()
+    if (dedicated) env.server.acceptRdRelay(remote, binding)
+    else env.server.accept(remote, 'community-relay')
+    return connectDevice({
+      transport: local,
+      hostKey: env.hostKey.publicKey,
+      key,
+      hello: {
+        protocol: { min: 1, max: PROTOCOL_VERSION },
+        features: [RD_RELAY_FEATURE],
+        account: env.account,
+        ...hello,
+      },
+    })
+  }
+  const reserve = async () => {
+    const control = await connect(false)
+    expect(await control.first).toMatchObject({
+      type: 'welcome',
+      features: expect.arrayContaining([RD_RELAY_FEATURE]),
+    })
+    await control.send(prepare)
+    await received(control, prepared)
+    return control
+  }
+  return { ...env, connect, reserve }
+}
+
+async function received(device: TestDevice, message: unknown): Promise<void> {
+  await vi.waitFor(() => expect(device.messages).toContainEqual(message), { interval: 5 })
+}
+
+describe('Paired Remote Desktop relay admission', () => {
+  it('keeps addresses, route hints and credentials out of the binding', () => {
+    expect(parseRdRelayBinding({ ...binding, url: 'https://example.test', token: 'fake' })).toEqual(
+      binding,
+    )
+    for (const extra of [
+      { regionId: 'main' },
+      { regionId: '../other' },
+      { generation: 0 },
+      { generation: 1.5 },
+      { generation: Number.MAX_SAFE_INTEGER + 1 },
+      { viewerId: ' ' },
+      { viewerId: 'v'.repeat(129) },
+    ]) {
+      expect(parseRdRelayBinding({ ...binding, ...extra })).toBeNull()
+    }
+    expect(parseRdRelayPrepared({ ...prepared, reason: 'unknown' })).toBeNull()
+  })
+
+  it('does not announce readiness until registration succeeds and drops cancelled work', async () => {
+    const ready = Promise.withResolvers<null>()
+    const register = vi.fn<(binding: RdRelayBinding, signal: AbortSignal) => Promise<null>>(
+      () => ready.promise,
+    )
+    const env = await setup({ prepareRdRelay: register })
+    const control = await env.connect(false)
+    await control.first
+    await control.send({ ...prepare, url: 'https://example.test', token: 'fake' })
+    await control.send(prepare)
+    await vi.waitFor(() => expect(register).toHaveBeenCalledTimes(1))
+    const [actual, signal] = register.mock.calls[0]!
+    expect(actual).toEqual(binding)
+    expect(await (await env.connect(true, data)).answered).toBe(false)
+    expect(control.messages).not.toContainEqual(prepared)
+    await control.send({ type: 'rd.cancel', ...binding })
+    await vi.waitFor(() => expect(signal.aborted).toBe(true))
+    ready.resolve(null)
+    expect(await (await env.connect(true, data)).answered).toBe(false)
+    expect(control.messages).not.toContainEqual(prepared)
+  })
+
+  it('refuses non-negotiated or unauthorized requests and reports only the local reason', async () => {
+    const register = vi.fn(async () => 'policy' as const)
+    const env = await setup({ prepareRdRelay: register })
+    const old = await env.connect(false, { features: [] })
+    await old.first
+    await old.send(prepare)
+    await received(old, { ...prepared, reason: 'forbidden' })
+    expect(register).not.toHaveBeenCalled()
+    const control = await env.connect(false)
+    await control.first
+    await control.send(prepare)
+    await received(control, { ...prepared, reason: 'policy' })
+    expect(await (await env.connect(true, data)).answered).toBe(false)
+  })
+
+  it('requires the paired device, dedicated socket, matching generation and data role', async () => {
+    const env = await setup()
+    const other = await generateKeyPair()
+    await env.server.options.devices.add({
+      publicKey: Buffer.from(other.publicKey).toString('base64'),
+      name: 'Other viewer',
+      kind: 'desktop',
+      platform: 'macOS',
+      model: 'Other',
+    })
+    await env.reserve()
+    expect(await (await env.connect(true, data, other)).answered).toBe(false)
+    expect(await (await env.connect(true, data, await generateKeyPair())).answered).toBe(false)
+    for (const hello of [
+      {},
+      { role: 'data' },
+      { ...data, role: 'control' },
+      { ...data, features: [] },
+      { ...data, account: 'another-account' },
+      { ...data, rd: { ...binding, viewerId: 'other' } },
+      { ...data, rd: { ...binding, generation: 18 } },
+      { ...data, rd: { ...binding, regionId: 'other' } },
+    ]) {
+      expect(await (await env.connect(true, hello)).first).toMatchObject({ type: 'closing' })
+    }
+    expect(await (await env.connect(false, data)).first).toMatchObject({ type: 'closing' })
+    expect(await (await env.connect(true, data)).first).toMatchObject({ type: 'welcome' })
+    expect(await (await env.connect(true, data)).answered).toBe(false)
+  })
+
+  it('accepts only one ordered stream pair for this viewer and closes on stream end', async () => {
+    const rpc = vi.fn(async () => memoryPorts()[0])
+    const env = await setup({ openRemoteDesktopPort: rpc })
+    const wildcard = vi.fn()
+    env.server.dataLaneRouter.registerCore('file-transfer', wildcard)
+    env.server.dataLaneRouter.registerPluginWildcard(wildcard)
+    await env.reserve()
+    const lane = await env.connect(true, data)
+    expect(await lane.first).toMatchObject({ type: 'welcome', terminal: false, addresses: [] })
+    const open = async (
+      stream: number,
+      target: LaneTarget,
+      ok: boolean,
+      viewerId = binding.viewerId,
+    ) => {
+      await lane.send({
+        type: 'lane.open',
+        target,
+        stream,
+        initWindow: 262_144,
+        meta: { viewerId, rdSessionId: 'forged' },
+      })
+      await received(lane, expect.objectContaining({ type: 'lane.ack', stream, ok }))
+    }
+    await lane.send({ type: 'request', id: 1, method: 'remoteDesktop.open', params: {} })
+    await open(1, { kind: 'core', service: 'file-transfer' }, false)
+    await open(3, { kind: 'plugin', pluginId: 'other', channel: 'rd/control' }, false)
+    await open(5, videoTarget, false)
+    await open(7, controlTarget, false, 'another')
+    await open(9, controlTarget, true)
+    await open(11, controlTarget, false)
+    await open(13, videoTarget, false, 'another')
+    await open(15, videoTarget, true)
+    await open(17, videoTarget, false)
+    expect(rpc).not.toHaveBeenCalled()
+    expect(wildcard).not.toHaveBeenCalled()
+    expect(env.opens.map((p) => p.channel)).toEqual(['rd/control', 'rd/video'])
+    expect(env.opens[0]!.rdSessionId).toBeTruthy()
+    expect(env.opens[0]!.rdSessionId).not.toBe('forged')
+    expect(env.opens[0]!.rdSessionId).toBe(env.opens[1]!.rdSessionId)
+    await lane.send({ type: 'stream.cancel', stream: 9 })
+    await lane.closing
+    expect(await (await env.connect(true, data)).answered).toBe(false)
+  })
+
+  it('invalidates the old data socket when the control channel resumes', async () => {
+    const env = await setup()
+    const control = await env.reserve()
+    const lane = await env.connect(true, data)
+    await lane.first
+    const { resume } = (await control.first) as Welcome
+    const next = await env.connect(false, {
+      resume: { token: resume, received: control.received() },
+      standby: 'keep',
+    })
+    expect(await next.first).toMatchObject({ type: 'welcome', resumed: expect.any(Object) })
+    await lane.closing
+    expect(await (await env.connect(true, data)).answered).toBe(false)
+  })
+
+  it.each(['logout', 'unpair', 'withdrawal', 'disconnect'])('releases on %s', async (cause) => {
+    const register = vi.fn<(binding: RdRelayBinding, signal: AbortSignal) => Promise<null>>(
+      async () => null,
+    )
+    const env = await setup({ prepareRdRelay: register })
+    const control = await env.reserve()
+    const lane = await env.connect(true, data)
+    await lane.first
+    if (cause === 'logout') {
+      env.server.options.account = () => null
+      env.server.accountChanged()
+    } else if (cause === 'unpair') await env.server.removeDevice(env.device.id)
+    else if (cause === 'withdrawal') env.server.resetRdRelay()
+    else control.close()
+    await lane.closing
+    expect(register.mock.calls[0]![1].aborted).toBe(true)
+  })
+
+  it('expires an unused reservation and releases its registration', async () => {
+    const register = vi.fn<(binding: RdRelayBinding, signal: AbortSignal) => Promise<null>>(
+      async () => null,
+    )
+    const env = await setup({ prepareRdRelay: register })
+    vi.useFakeTimers()
+    const control = { device: env.device, supportsRdRelay: true, helloAccount: env.account }
+    await env.server.rdRelay.prepare(control, binding, () => {})
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(register.mock.calls[0]![1].aborted).toBe(true)
+    expect(env.server.rdRelay.candidates(binding)).toHaveLength(0)
+  })
+
+  it('does not reuse an accepted socket for a later preparation of the same id', async () => {
+    const env = await setup()
+    const control = await env.reserve()
+    const [local, remote] = memoryTransports()
+    env.server.acceptRdRelay(remote, binding)
+    await control.send({ type: 'rd.cancel', ...binding })
+    await control.send(prepare)
+    await vi.waitFor(() => expect(control.messages).toEqual([prepared, prepared]))
+    const stale = await connectDevice({
+      transport: local,
+      hostKey: env.hostKey.publicKey,
+      key: env.deviceKey,
+      hello: { ...data, account: env.account, features: [RD_RELAY_FEATURE] },
+    })
+    expect(await stale.answered).toBe(false)
+    expect(await (await env.connect(true, data)).first).toMatchObject({ type: 'welcome' })
+  })
+})
