@@ -219,11 +219,7 @@ it('CodeBuddy keeps the selected model, key and headers in its own run', async (
 
 it('CodeBuddy drops credentials when switching to a new unauthenticated endpoint', async () => {
   const { id, library, snapshot } = await fixture('codebuddy', { withHeader: true })
-  await library.update(
-    id,
-    { endpoints: { chat: newHost }, authKind: 'none', headers: {} },
-    'desktop',
-  )
+  await library.update(id, { endpoints: { chat: newHost }, authKind: 'none', headers: {} })
   const { child, upstream } = await snapshot()
   expect(child).toContain(newHost)
   expect(child + upstream).not.toContain(key)

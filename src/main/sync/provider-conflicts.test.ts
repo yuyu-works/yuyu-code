@@ -364,6 +364,11 @@ describe('the addresses and the key of one provider', () => {
 
   const point = (of: TestHost, chat: string) => of.providers().update(ID, { endpoints: { chat } })
 
+  async function reenterOldKeyAt(of: TestHost, chat: string) {
+    await point(of, chat)
+    await of.providers().setKey(ID, KEY.old)
+  }
+
   /** The address with the key that goes there. */
   const inUse = (of: TestHost) => [
     of.providers().get(ID)?.endpoints.chat,
@@ -405,7 +410,7 @@ describe('the addresses and the key of one provider', () => {
 
   it.each([
     ['the key', async (of: TestHost) => of.providers().setKey(ID, KEY.b), [AT.old, KEY.b]],
-    ['the address', async (of: TestHost) => point(of, AT.b), [AT.b, KEY.old]],
+    ['the address', (of: TestHost) => reenterOldKeyAt(of, AT.b), [AT.b, KEY.old]],
   ] as const)('wait for the user when only %s was changed here', async (_name, change, mine) => {
     const { a, b } = await pair()
     await point(a, AT.a)
@@ -431,7 +436,7 @@ describe('the addresses and the key of one provider', () => {
   ])('wait for the user when %s changed there and %s here', async (_there, _here, isKeyThere) => {
     const { a, b } = await pair()
     const [addressOn, keyOn] = isKeyThere ? [b, a] : [a, b]
-    await point(addressOn, AT.a)
+    await reenterOldKeyAt(addressOn, AT.a)
     await keyOn.providers().setKey(ID, KEY.b)
     await a.sync.sync()
     const mine = inUse(b)
@@ -487,7 +492,7 @@ describe('the addresses and the key of one provider', () => {
     await point(b, AT.old)
     expect(inUse(b)).toEqual([AT.old, KEY.old])
     await point(b, AT.b)
-    expect(inUse(b)).toEqual([AT.b, KEY.old])
+    expect(inUse(b)).toEqual([AT.b, null])
     await b.sync.sync()
     await a.sync.sync()
     expect(inUse(a)).toEqual([AT.b, null])
@@ -514,6 +519,7 @@ describe('the addresses and the key of one provider', () => {
       const { a, b } = await heldPair()
       await point(b, AT.b)
       await point(a, 'https://c.example/v1')
+      await a.providers().setKey(ID, KEY.a)
       await a.sync.sync()
       await b.sync.sync()
       expect(inUse(b)).toEqual([AT.b, null])
@@ -980,8 +986,8 @@ describe('the addresses and the key of one provider', () => {
     await b.sync.sync()
     await a.sync.sync()
     expect(inUse(a)).toEqual([AT.b, null])
-    await point(a, AT.a)
-    expect(inUse(a)).toEqual([AT.a, KEY.old])
+    await point(a, AT.old)
+    expect(inUse(a)).toEqual([AT.old, KEY.old])
   })
 
   it('leave an address behind that was typed for the balance of another relay', async () => {
@@ -1002,6 +1008,8 @@ describe('the addresses and the key of one provider', () => {
   it('requires local confirmation when a peer moves the same key to a new address', async () => {
     const { a, b } = await pair()
     await point(a, AT.a)
+    expect(inUse(a)).toEqual([AT.a, null])
+    await a.providers().setKey(ID, KEY.old)
     await a.sync.sync()
     expect((await b.sync.sync()).conflicts).toEqual([])
     expect(inUse(a)).toEqual([AT.a, KEY.old])
@@ -1097,7 +1105,7 @@ describe('the addresses and the key of one provider', () => {
 
   it('keeps the working pair while authorization for a new host is still uploading', async () => {
     const { gateway, a, b } = await pair()
-    await point(a, AT.a)
+    await reenterOldKeyAt(a, AT.a)
     let between: ReturnType<typeof inUse> | undefined
     gateway.before = async (request) => {
       if (!isPutOf(request, 'secrets')) return
@@ -1176,7 +1184,7 @@ describe('the addresses and the key of one provider', () => {
     gateway.before = async ({ step, headers }) => {
       if (!isArmed || step !== 'put' || headers['x-sync-device-id'] !== 'dev-b') return
       isArmed = false
-      await point(a, AT.a)
+      await reenterOldKeyAt(a, AT.a)
       gateway.fault = (request) =>
         isPutOf(request, 'secrets') && request.headers['x-sync-device-id'] === 'dev-a'
           ? { status: 500 }
@@ -1198,6 +1206,7 @@ describe('the addresses and the key of one provider', () => {
     const { gateway, a, b } = await pair()
     for (const computer of [a, b]) await computer.providers().setKey(ID, KEY.a)
     await point(a, AT.a)
+    await a.providers().setKey(ID, KEY.a)
     let isArmed = true
     gateway.before = async ({ step, headers }) => {
       if (!isArmed || step !== 'put' || headers['x-sync-device-id'] !== 'dev-a') return
@@ -1213,7 +1222,7 @@ describe('the addresses and the key of one provider', () => {
 
   it('move on without a question while only the hosts of the key are left to upload', async () => {
     const { gateway, a, b } = await pair()
-    await point(a, AT.a)
+    await reenterOldKeyAt(a, AT.a)
     gateway.fault = (request) => (isPutOf(request, 'secrets') ? { status: 500 } : null)
     await a.sync.sync()
     gateway.fault = null
@@ -1231,7 +1240,7 @@ describe('the addresses and the key of one provider', () => {
     gateway.fault = (request) => (isPutOf(request, 'secrets') ? { status: 500 } : null)
     await b.sync.sync()
     b.sync.updateDomainConfig(['optional'], OPTIONAL)
-    await point(a, AT.a)
+    await reenterOldKeyAt(a, AT.a)
     await a.sync.sync()
     gateway.fault = null
     await b.sync.sync()
@@ -1377,7 +1386,7 @@ describe('the addresses and the key of one provider', () => {
       const { a, b } = await pair()
       const [gone, kept] = remover === 'a' ? [a, b] : [b, a]
       await gone.providers().remove(ID)
-      await point(kept, AT.b)
+      await reenterOldKeyAt(kept, AT.b)
       await a.sync.sync()
       await b.sync.sync()
       expect(await b.sync.listConflicts()).toHaveLength(2)
