@@ -66,7 +66,6 @@ func newHarness(t *testing.T, opts Options) *harness {
 		}
 	}
 	opts.Features = func() []string { return []string{FeatureAccessKey, FeatureDrain} }
-	opts.Version = "test"
 	r, err := New(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -204,7 +203,7 @@ func (h *harness) join(host *websocket.Conn, connect any) (device, accept *webso
 }
 
 func TestInfo(t *testing.T) {
-	h := newHarness(t, Options{})
+	h := newHarness(t, Options{Version: "test"})
 	resp, err := http.Get(h.origin + "/v1")
 	if err != nil {
 		t.Fatal(err)
@@ -235,6 +234,26 @@ func TestInfo(t *testing.T) {
 		resp.Body.Close()
 		if resp.StatusCode != status {
 			t.Errorf("%s: %d, want %d", path, resp.StatusCode, status)
+		}
+	}
+}
+
+func TestInfoSource(t *testing.T) {
+	const repo = "https://github.com/yuyu-works/yuyu-code"
+	for version, want := range map[string]string{
+		"0.2.0":        repo + "/tree/v0.2.0/services/relay",
+		"012345abcdef": repo + "/tree/012345abcdef/services/relay",
+		"dev":          repo,
+	} {
+		h := newHarness(t, Options{Version: version})
+		w := httptest.NewRecorder()
+		h.relay.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1", nil))
+		var info map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil {
+			t.Fatal(err)
+		}
+		if info["source"] != want {
+			t.Errorf("version %q: source %v, want %s", version, info["source"], want)
 		}
 	}
 }
