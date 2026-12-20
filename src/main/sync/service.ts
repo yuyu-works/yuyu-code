@@ -334,16 +334,19 @@ type VaultReset =
 
 type ResetTask = Promise<'unchanged' | 'left' | void>
 
-async function readReset(dir: string): Promise<VaultReset | null> {
+async function readReset(dir: string, pausePaths: readonly string[]): Promise<VaultReset | null> {
   const read = await readJsonFile(join(dir, 'reset.json'))
   if (read.kind === 'missing') {
     // A pause alone cannot authorize a request, a remote check or key deletion.
-    try {
-      await access(join(dir, 'reset-pause'))
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    for (const path of pausePaths) {
+      try {
+        await access(path)
+        return { phase: 'paused' }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { phase: 'paused' }
+      }
     }
-    return { phase: 'paused' }
+    return null
   }
   const value = read.kind === 'ok' ? (read.value as VaultReset | null) : null
   if (value?.phase === 'erased') return value
@@ -1175,7 +1178,10 @@ export class ConfigSyncService {
     }
     acct.config.enabled = enabled
     acct.confirmRequested = false
-    if (!enabled) acct.lastError = null
+    if (!enabled) {
+      acct.lastError = null
+      this.activeManagerOf(acct)?.pauseWrites()
+    }
     await this.saveConfig(acct)
     const manager = await this.managerOf(acct)
     if (enabled && manager && !this.needsAccountConfirm(acct)) {
@@ -1470,17 +1476,32 @@ export class ConfigSyncService {
       .digest('hex')
   }
 
+  private pausePaths(accountId: string, dir: string): string[] {
+    const key = accountDirName(accountId)
+    return [
+      join(dir, 'reset-pause'),
+      // Dot-prefixed fallbacks cannot clash with accountDirName(), which never starts with '.'.
+      join(this.syncDir, `.reset-pause-${key}`),
+      join(this.deps.userDataPath, `.sync-reset-pause-${key}`),
+    ]
+  }
+
   private async eraseCloud(acct: AccountSync, manager: ConfigSyncManager): Promise<void> {
     const pause = async (): Promise<void> => {
       this.requireCurrent(acct)
       acct.reset = { phase: 'paused' }
       // Creating the directory is the whole write. Even a crash before the queue drains
-      // leaves uploads blocked, without suggesting a reset was sent.
-      try {
-        await mkdir(join(acct.dir, 'reset-pause'), { recursive: true, mode: 0o700 })
-      } catch {
-        throw resetRecordError()
+      // leaves uploads blocked, without suggesting a reset was sent. Fall back to a
+      // writable parent directory when the account directory itself is read-only.
+      for (const path of this.pausePaths(acct.accountId, acct.dir)) {
+        try {
+          await mkdir(path, { recursive: true, mode: 0o700 })
+          return
+        } catch {
+          // Try the next writable parent directory.
+        }
       }
+      throw resetRecordError()
     }
     try {
       acct.lastVaultGeneration = await manager.eraseVault(async (generation) => {
@@ -1564,9 +1585,11 @@ export class ConfigSyncService {
   }
 
   private async clearReset(acct: AccountSync): Promise<void> {
-    await rmdir(join(acct.dir, 'reset-pause')).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error
-    })
+    for (const path of this.pausePaths(acct.accountId, acct.dir)) {
+      await rmdir(path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error
+      })
+    }
     await rm(join(acct.dir, 'reset.json'), { force: true })
     acct.reset = null
     delete acct.pendingResetId
@@ -1640,7 +1663,7 @@ export class ConfigSyncService {
       if (known) return known
       const dir = join(this.syncDir, accountDirName(accountId))
       const read = await readJsonFile(join(dir, 'config.json'))
-      const reset = await readReset(dir)
+      const reset = await readReset(dir, this.pausePaths(accountId, dir))
       if (!this.accounts.has(accountId)) {
         this.accounts.set(accountId, {
           accountId,

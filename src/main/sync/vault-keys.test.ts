@@ -1,11 +1,12 @@
 // Which vault and which key a computer may write with: after a reset, a lost or an older store, and
 // when several computers set sync up.
 
-import { access, mkdir, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveSyncPageMode } from '@shared/config-sync'
 import type { SyncPeerChangeNotification, SyncPeerNotifier } from '@shared/config-sync'
+import { YuyuCloudSyncBackend } from './cloud-backend'
 import { encodeRecoveryCode, generateMasterKey } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
 import { device, gatewayBackend, manager, pair, removeDevices, service } from './test-devices'
@@ -321,6 +322,234 @@ describe('an interrupted cloud reset', () => {
       expect(await reset).toMatchObject({ code: 'reset_record_failed' })
       expect(gateway.writes('acc')).toEqual([])
       expect(gateway.snapshot('acc')).toEqual(before)
+    },
+  )
+
+  it.each(['upload', 'deletion'])('stops a 429 %s retry once reset pauses sync', async (change) => {
+    const gateway = new FakeSyncGateway()
+    const b = await device()
+    const a = await device()
+    const account = { id: 'acc' }
+    await b.write('kept', 'from b')
+    const syncB = service(b, gateway, account, {
+      getDeviceId: () => 'dev-b',
+      createBackend: (_id, accountId, token) => gatewayBackend(gateway, accountId, 'dev-b', token),
+    })
+    const { recovery } = await syncB.enableFresh()
+
+    const retryEntered = Promise.withResolvers<void>()
+    const retryResume = Promise.withResolvers<void>()
+    const syncA = service(a, gateway, account, {
+      createBackend: (_id, accountId, getAccessToken) =>
+        new YuyuCloudSyncBackend({
+          accountUrl: gateway.baseUrl,
+          accountId,
+          deviceId: 'dev-a',
+          getAccessToken,
+          fetch: gateway.fetch,
+          sleep: async () => {
+            retryEntered.resolve()
+            await retryResume.promise
+          },
+        }),
+    })
+    await syncA.restoreWithRecoveryCode(recovery.recoveryCode)
+    if (change === 'upload') await a.write('kept', 'from a')
+    else await a.remove('kept')
+    const before = gateway.snapshot('acc')
+    gateway.requests.length = 0
+
+    gateway.fault = ({ step }) => {
+      if (step !== 'put' && step !== 'delete') return null
+      gateway.fault = null
+      return { status: 429, headers: { 'Retry-After': '1' } }
+    }
+    const syncing = syncA.syncNow()
+    await retryEntered.promise
+    const dir = join(a.dir, 'sync', 'acc')
+    await mkdir(join(dir, 'reset.json.tmp'))
+    const reset = syncA.resetCloudVault().catch((error: unknown) => error)
+    try {
+      await vi.waitFor(async () => expect((await syncA.getState()).enabled).toBe(false))
+    } finally {
+      retryResume.resolve()
+      await syncing
+      await reset
+      syncA.stop()
+    }
+    try {
+      expect(await reset).toMatchObject({ code: 'reset_record_failed' })
+      expect(gateway.writes('acc')).toHaveLength(1)
+      expect(gateway.snapshot('acc')).toEqual(before)
+      await syncB.syncNow()
+      expect(await b.read('kept')).toBe('from b')
+    } finally {
+      syncB.stop()
+    }
+  })
+
+  it.each(['upload', 'deletion'])(
+    'stops a pending %s waiting on an access token once reset pauses sync',
+    async (change) => {
+      const gateway = new FakeSyncGateway()
+      const b = await device()
+      const a = await device()
+      const account = { id: 'acc' }
+      await b.write('kept', 'from b')
+      const syncB = service(b, gateway, account, {
+        getDeviceId: () => 'dev-b',
+        createBackend: (_id, accountId, token) =>
+          gatewayBackend(gateway, accountId, 'dev-b', token),
+      })
+      const { recovery } = await syncB.enableFresh()
+
+      let holdNextWriteToken = false
+      const tokenEntered = Promise.withResolvers<void>()
+      const tokenResume = Promise.withResolvers<void>()
+      const syncA = service(a, gateway, account, {
+        getAccessToken: async () => {
+          if (holdNextWriteToken && gateway.requests.some((r) => r.step === 'list')) {
+            holdNextWriteToken = false
+            tokenEntered.resolve()
+            await tokenResume.promise
+          }
+          return gateway.tokenOf(account.id)
+        },
+      })
+      await syncA.restoreWithRecoveryCode(recovery.recoveryCode)
+      if (change === 'upload') await a.write('kept', 'from a')
+      else await a.remove('kept')
+      const before = gateway.snapshot('acc')
+      gateway.requests.length = 0
+      holdNextWriteToken = true
+
+      const syncing = syncA.syncNow()
+      await tokenEntered.promise
+      const dir = join(a.dir, 'sync', 'acc')
+      await mkdir(join(dir, 'reset.json.tmp'))
+      const reset = syncA.resetCloudVault().catch((error: unknown) => error)
+      try {
+        await vi.waitFor(async () => expect((await syncA.getState()).enabled).toBe(false))
+      } finally {
+        tokenResume.resolve()
+        await syncing
+        await reset
+        syncA.stop()
+      }
+      try {
+        expect(await reset).toMatchObject({ code: 'reset_record_failed' })
+        expect(gateway.writes('acc')).toEqual([])
+        expect(gateway.snapshot('acc')).toEqual(before)
+        await syncB.syncNow()
+        expect(await b.read('kept')).toBe('from b')
+      } finally {
+        syncB.stop()
+      }
+    },
+  )
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each([
+    { change: 'upload', readonlyDir: 'account' },
+    { change: 'deletion', readonlyDir: 'account' },
+    { change: 'upload', readonlyDir: 'sync' },
+  ] as const)(
+    'keeps $change paused across restart when the $readonlyDir directory is read-only',
+    async ({ change, readonlyDir }) => {
+      const gateway = new FakeSyncGateway()
+      const b = await device()
+      const a = await device()
+      const account = { id: 'acc' }
+      await b.write('kept', 'from b')
+      const syncB = service(b, gateway, account, {
+        getDeviceId: () => 'dev-b',
+        createBackend: (_id, accountId, token) =>
+          gatewayBackend(gateway, accountId, 'dev-b', token),
+      })
+      const { recovery } = await syncB.enableFresh()
+
+      const syncA = service(a, gateway, account)
+      await syncA.restoreWithRecoveryCode(recovery.recoveryCode)
+      const stateA = await syncA.getState()
+      if (change === 'upload') await a.write('kept', 'from a')
+      else await a.remove('kept')
+      const before = gateway.snapshot('acc')
+      gateway.requests.length = 0
+
+      const syncDir = join(a.dir, 'sync')
+      const accountDir = join(syncDir, 'acc')
+      await chmod(accountDir, 0o500)
+      if (readonlyDir === 'sync') await chmod(syncDir, 0o500)
+      try {
+        await expect(syncA.resetCloudVault()).rejects.toMatchObject({ code: 'reset_record_failed' })
+        expect(await syncA.getState()).toMatchObject({
+          enabled: false,
+          status: 'error',
+          errorCode: 'reset_record_failed',
+        })
+        syncA.stop()
+
+        const fallbackPause =
+          readonlyDir === 'sync'
+            ? join(a.dir, '.sync-reset-pause-acc')
+            : join(syncDir, '.reset-pause-acc')
+
+        const scheduled: (() => Promise<void>)[] = []
+        const restarted = service(a, gateway, account, {
+          schedule: (run) => {
+            scheduled.push(run)
+            return () => {}
+          },
+        })
+        await restarted.start()
+        try {
+          await scheduled[0]!()
+          await restarted.syncNow()
+          expect(gateway.requests.map(({ step }) => step)).toEqual([])
+          expect(gateway.snapshot('acc')).toEqual(before)
+          expect(await restarted.getState()).toMatchObject({
+            enabled: false,
+            status: 'error',
+            errorCode: 'reset_record_failed',
+          })
+        } finally {
+          restarted.stop()
+        }
+
+        await syncB.syncNow()
+        expect(await b.read('kept')).toBe('from b')
+        await access(fallbackPause)
+        gateway.requests.length = 0
+
+        if (readonlyDir === 'sync') await chmod(syncDir, 0o700)
+        await chmod(accountDir, 0o700)
+        const recoveredScheduled: (() => Promise<void>)[] = []
+        const recovered = service(a, gateway, account, {
+          schedule: (run) => {
+            recoveredScheduled.push(run)
+            return () => {}
+          },
+        })
+        await recovered.start()
+        try {
+          await recoveredScheduled[0]!()
+          expect(gateway.requests.map(({ step }) => step)).toEqual([])
+          await expect(access(fallbackPause)).rejects.toMatchObject({ code: 'ENOENT' })
+          const current = await recovered.getState()
+          expect(current).toMatchObject({
+            enabled: false,
+            errorCode: null,
+            keyFingerprint: stateA.keyFingerprint,
+          })
+          expect(resolveSyncPageMode(current)).toBe('resume')
+        } finally {
+          recovered.stop()
+        }
+      } finally {
+        await chmod(syncDir, 0o700).catch(() => {})
+        await chmod(accountDir, 0o700).catch(() => {})
+        syncA.stop()
+        syncB.stop()
+      }
     },
   )
 
