@@ -1,9 +1,10 @@
 // Which vault and which key a computer may write with: after a reset, a lost or an older store, and
 // when several computers set sync up.
 
-import { access, mkdir, rm } from 'node:fs/promises'
+import { access, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { resolveSyncPageMode } from '@shared/config-sync'
 import type { SyncPeerChangeNotification, SyncPeerNotifier } from '@shared/config-sync'
 import { encodeRecoveryCode, generateMasterKey } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
@@ -71,7 +72,7 @@ describe('setting up a key', () => {
     sync.stop()
   })
 
-  it('lets one of two computers win when both set up a key at once', async () => {
+  async function simultaneousSetup() {
     const gateway = new FakeSyncGateway()
     const computers = [await device(), await device()]
     for (const [index, computer] of computers.entries()) {
@@ -97,6 +98,26 @@ describe('setting up a key', () => {
     })
     expect(await computers[loser]!.keys.hasKey('acc')).toBe(false)
 
+    return { gateway, services, computers, winner, loser }
+  }
+
+  it('keeps the confirmed generation after losing a setup race drops the new key', async () => {
+    const { gateway, services, loser } = await simultaneousSetup()
+    const original = gateway.vault('acc').generation
+    gateway.before = ({ step }) => {
+      if (step !== 'reset' && step !== 'status') return
+      gateway.before = null
+      gateway.renew('acc', original + 1)
+    }
+    await expect(services[loser]!.resetCloudVault()).rejects.toMatchObject({
+      code: 'vault_generation_mismatch',
+    })
+    expect(gateway.vault('acc').generation).toBe(original + 1)
+    for (const sync of services) sync.stop()
+  })
+
+  it('lets one of two computers win when both set up a key at once', async () => {
+    const { services, computers, winner, loser } = await simultaneousSetup()
     const { recoveryCode } = await services[winner]!.getRecoveryCode()
     await services[loser]!.restoreWithRecoveryCode(recoveryCode)
     await services[winner]!.syncNow()
@@ -161,6 +182,10 @@ describe('an interrupted cloud reset', () => {
       status: 'error',
       errorCode: 'reset_cleanup_pending',
     })
+    expect((await restarted.getState()).pendingResetId).toBeUndefined()
+    await expect(restarted.leavePendingReset('stale')).rejects.toMatchObject({
+      code: 'reset_cleanup_pending',
+    })
     expect(attempts).toBe(2)
     await expect(restarted.setEnabled(true)).rejects.toMatchObject({
       code: 'reset_cleanup_pending',
@@ -207,6 +232,34 @@ describe('an interrupted cloud reset', () => {
     expect(await computer.keys.hasKey('acc')).toBe(true)
     expect((await sync.getState()).enabled).toBe(true)
     sync.stop()
+  })
+
+  it('offers to resume with the original key after restarting an unsent reset', async () => {
+    const gateway = new FakeSyncGateway()
+    const computer = await device()
+    const account = { id: 'acc' }
+    await computer.write('kept', 'local')
+    const sync = service(computer, gateway, account)
+    const { state } = await sync.enableFresh()
+    gateway.offline = true
+    await expect(sync.resetCloudVault()).rejects.toMatchObject({ code: 'reset_unconfirmed' })
+    sync.stop()
+
+    gateway.offline = false
+    gateway.requests.length = 0
+    const restarted = service(computer, gateway, account)
+    await restarted.start()
+    const off = await restarted.getState()
+    expect(off).toMatchObject({ enabled: false, keyFingerprint: state.keyFingerprint })
+    expect(gateway.requests.map(({ step }) => step)).toEqual(['status'])
+    expect(resolveSyncPageMode(off)).toBe('resume')
+    expect(await restarted.setEnabled(true)).toMatchObject({
+      enabled: true,
+      keyFingerprint: state.keyFingerprint,
+    })
+    expect(gateway.writes('acc')).toEqual([])
+    expect(resolveSyncPageMode(await restarted.setEnabled(false))).toBe('active')
+    restarted.stop()
   })
 
   it('reports that an offline reset did not run when the generation is unchanged', async () => {
@@ -398,6 +451,108 @@ describe('an interrupted cloud reset', () => {
     restarted.stop()
   })
 
+  it.each(['damaged marker', 'different endpoint'])(
+    'leaves a stuck reset on this computer only (%s)',
+    async (reason) => {
+      const { computer, gateway, account, recovery } = await loseResetResponse()
+      const marker = join(computer.dir, 'sync', 'acc', 'reset.json')
+      if (reason === 'damaged marker') await writeFile(marker, '{')
+      const sync = service(computer, gateway, account, {
+        accountBaseUrl: 'https://different.example.test',
+      })
+      await sync.start()
+      const pending = await sync.getState()
+      expect(pending.errorCode).toBe('reset_unconfirmed')
+      expect(resolveSyncPageMode(pending)).toBe('reset')
+      expect(pending.pendingResetId).toBeTruthy()
+      const before = gateway.snapshot('acc')
+      const leaving = sync.leavePendingReset(pending.pendingResetId!)
+      // A concurrent reset cannot treat stopping the local check as a successful erase.
+      await expect(sync.resetCloudVault()).rejects.toMatchObject({ code: 'reset_unconfirmed' })
+      const left = await leaving
+      expect(left).toMatchObject({ status: 'disabled', enabled: false, keyInitialized: true })
+      expect(left.pendingResetId).toBeUndefined()
+      expect(resolveSyncPageMode(left)).toBe('resume')
+      await expect(access(marker)).rejects.toMatchObject({ code: 'ENOENT' })
+      sync.stop()
+
+      const restarted = service(computer, gateway, account)
+      await restarted.start()
+      expect(await restarted.syncNow()).toMatchObject({ enabled: false, errorCode: null })
+      expect(resolveSyncPageMode(await restarted.getState())).toBe('resume')
+      expect((await restarted.getRecoveryCode()).recoveryCode).toBe(recovery.recoveryCode)
+      expect(await computer.read('kept')).toBe('local')
+      expect(gateway.requests).toEqual([])
+      expect(gateway.snapshot('acc')).toEqual(before)
+      restarted.stop()
+    },
+  )
+
+  it('keeps the reset block if leaving cannot persist sync off', async () => {
+    const { computer, gateway, account } = await loseResetResponse()
+    const dir = join(computer.dir, 'sync', 'acc')
+    await writeFile(join(dir, 'reset.json'), '{')
+    const sync = service(computer, gateway, account)
+    await sync.start()
+    const pending = await sync.getState()
+    await mkdir(join(dir, 'config.json.tmp'))
+    await expect(sync.leavePendingReset(pending.pendingResetId!)).rejects.toMatchObject({
+      code: 'reset_leave_failed',
+    })
+    await access(join(dir, 'reset.json'))
+    await expect(sync.setEnabled(true)).rejects.toMatchObject({ code: 'reset_unconfirmed' })
+    expect(gateway.requests).toEqual([])
+    sync.stop()
+  })
+
+  it('cannot leave a reset for another account or interrupt an active check', async () => {
+    const { computer, gateway, account } = await loseResetResponse()
+    const sync = service(computer, gateway, account)
+    const pending = await sync.getState()
+    account.id = 'other'
+    await mkdir(join(computer.dir, 'sync', 'other'), { recursive: true })
+    await writeFile(join(computer.dir, 'sync', 'other', 'reset.json'), '{')
+    const other = await sync.getState()
+    await expect(sync.leavePendingReset(pending.pendingResetId!)).rejects.toMatchObject({
+      code: 'account_changed',
+    })
+    expect((await sync.getState()).pendingResetId).toBe(other.pendingResetId)
+    account.id = 'acc'
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    gateway.before = async ({ step }) => {
+      if (step !== 'status') return
+      entered.resolve()
+      await resume.promise
+    }
+    const checking = sync.onAccountChanged()
+    await entered.promise
+    await expect(sync.leavePendingReset(pending.pendingResetId!)).rejects.toMatchObject({
+      code: 'reset_unconfirmed',
+    })
+    resume.resolve()
+    await checking
+    expect(await computer.keys.hasKey('acc')).toBe(false)
+    expect(gateway.requests.map(({ step }) => step)).toEqual(['status'])
+    sync.stop()
+  })
+
+  it('does not return the previous account state after leaving a reset', async () => {
+    const { computer, gateway, account } = await loseResetResponse()
+    const sync = service(computer, gateway, account)
+    const pending = await sync.getState()
+    const load = computer.keys.loadKey.bind(computer.keys)
+    computer.keys.loadKey = async (id) => {
+      account.id = 'other'
+      return load(id)
+    }
+    await expect(sync.leavePendingReset(pending.pendingResetId!)).rejects.toMatchObject({
+      code: 'account_changed',
+    })
+    expect(gateway.requests).toEqual([])
+    sync.stop()
+  })
+
   it('refuses a startup key handoff while a reset is pending on disk', async () => {
     const { computer, gateway, account } = await loseResetResponse()
     const answer = Promise.withResolvers<boolean>()
@@ -473,6 +628,32 @@ describe('a vault that was replaced', () => {
     }
     return { sync, gateway, replace, original }
   }
+
+  it('pins the vault seen during setup before a new computer queues a reset', async () => {
+    const { sync, gateway, replace } = await twoDevices()
+    sync.stop()
+    const fresh = manager(await device(), gateway, 'dev-c')
+    expect(await fresh.isVaultInUse()).toBe(true)
+    expect((await fresh.getStatus()).vaultGeneration).toBe(0)
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    gateway.before = async ({ step }) => {
+      if (step !== 'status') return
+      gateway.before = null
+      entered.resolve()
+      await resume.promise
+    }
+    const checking = fresh.isVaultInUse()
+    await entered.promise
+    const reset = fresh.eraseVault(async () => {}).catch((error: unknown) => error)
+    const replacement = await replace()
+    resume.resolve()
+    await checking
+    const result = await reset
+    expect(gateway.snapshot('acc')).toEqual(replacement)
+    expect(result).toMatchObject({ code: 'vault_generation_mismatch' })
+    await fresh.dispose()
+  })
 
   it('never retargets a queued reset when a background sync finds a replacement', async () => {
     const { sync, gateway, replace, original } = await twoDevices()

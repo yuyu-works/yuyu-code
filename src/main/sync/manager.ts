@@ -498,6 +498,8 @@ interface UploadItem {
 
 export interface ConfigSyncManagerOptions {
   accountId: string
+  /** Setup can outlive the manager when another computer creates the key first. */
+  setupVault?: { generation: number }
   deviceId: string
   dataDir: string
   keyStore: SyncKeyStore
@@ -716,6 +718,7 @@ export class ConfigSyncManager {
   private pendingCursorReset = false
   private cursorResetVersion = 0
   private runState: SyncStateKind = 'idle'
+  private readonly setupVault: { generation: number }
   private resetRetryGeneration?: number
   private lastError: string | null = null
   private lastErrorCode: SyncBackendErrorCode | null = null
@@ -736,6 +739,7 @@ export class ConfigSyncManager {
   } | null = null
 
   constructor(private readonly options: ConfigSyncManagerOptions) {
+    this.setupVault = options.setupVault ?? { generation: 0 }
     this.now = options.now ?? (() => Date.now())
     this.backend = bindBackend(options.backend, this.lifetime.signal)
     this.maxRounds = Math.max(1, options.maxRounds ?? DEFAULT_MAX_ROUNDS)
@@ -1165,6 +1169,8 @@ export class ConfigSyncManager {
       this.checkLive()
       const status = await this.backend.status()
       if (status.proRequired) return false
+      // Setup can offer a reset before the first sync has established a local generation.
+      this.setupVault.generation = status.vaultGeneration
       if (status.keyId) return true
       if (status.itemCount !== undefined) return status.itemCount > 0
       const list = await this.backend.list({ since: 0, includeDeleted: false })
@@ -2034,7 +2040,8 @@ export class ConfigSyncManager {
   private takeResetGeneration(): number {
     const retry = this.resetRetryGeneration
     this.resetRetryGeneration = undefined
-    return this.runState === 'generation_mismatch' && retry ? retry : this.state.vaultGeneration
+    if (this.runState === 'generation_mismatch' && retry) return retry
+    return this.state.vaultGeneration || this.setupVault.generation
   }
 
   private async resetRemote(target: number, beforeErase?: (generation: number) => Promise<void>) {

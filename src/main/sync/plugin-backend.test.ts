@@ -306,6 +306,53 @@ function createSandboxDispatcher(
   return { manager, dispatcher, decls }
 }
 
+it('does not dispatch a plugin reset after the generation check was aborted', async () => {
+  const actions: string[] = []
+  const backend = new PluginSyncStorageBackend({
+    backendId: 'plugin:test:store',
+    invoke: async ({ action }) => {
+      actions.push(action)
+      return {
+        ok: true,
+        result: {
+          generation: 1,
+          nextRevision: 1,
+          itemCount: 1,
+          usedBytes: 1,
+          quotaBytes: null,
+          updatedAt: 1,
+        },
+      }
+    },
+  })
+  const resetting = backend.reset({ vaultGeneration: 1 })
+  backend.abort?.()
+  await expect(resetting).rejects.toMatchObject({ code: 'aborted' })
+  expect(actions).toEqual(['getStatus'])
+})
+
+it('refuses a queued plugin reset when the generation has changed', async () => {
+  const actions: string[] = []
+  const backend = new PluginSyncStorageBackend({
+    backendId: 'plugin:test:store',
+    invoke: async ({ action }) => {
+      actions.push(action)
+      return {
+        ok: true,
+        result:
+          action === 'resetVault'
+            ? { generation: 3, nextRevision: 1, updatedAt: 1 }
+            : { generation: 2, nextRevision: 1, itemCount: 1, usedBytes: 1, quotaBytes: null },
+      }
+    },
+  })
+  await expect(backend.reset({ vaultGeneration: 1 })).rejects.toMatchObject({
+    code: 'vault_generation_mismatch',
+    serverGeneration: 2,
+  })
+  expect(actions).toEqual(['getStatus'])
+})
+
 describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零知识 + 严格校验）', () => {
   it('Free 账号选中第三方插件后端完成初始化、加密上传、分页增量拉取、冲突检测、重置加密库与动态刷新', async () => {
     const pluginId = 'p112233445566'

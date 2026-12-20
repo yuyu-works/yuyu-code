@@ -847,6 +847,7 @@ export interface IpcInvokeContract {
   }
   'config-sync:restore-snapshot': { args: [snapshotId: string]; result: ConfigSyncState }
   'config-sync:reset-cloud-vault': { args: []; result: ConfigSyncState }
+  'config-sync:leave-pending-reset': { args: [pendingResetId: string]; result: ConfigSyncState }
   'hosts:status': { args: []; result: HostsStatus }
   'hosts:answer-add': { args: [answer: AddDecision]; result: boolean }
   'hosts:answer-reapproval': { args: [answer: ReapprovalDecision]; result: boolean }

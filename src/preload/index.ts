@@ -466,6 +466,7 @@ const api: YuyuApi = {
     resolveConflict: (input) => invoke('config-sync:resolve-conflict', input),
     restoreSnapshot: (snapshotId) => invoke('config-sync:restore-snapshot', snapshotId),
     resetCloudVault: () => invoke('config-sync:reset-cloud-vault'),
+    leavePendingReset: (id) => invoke('config-sync:leave-pending-reset', id),
     onChange: onConfigSyncChanged,
   },
   hosts: {

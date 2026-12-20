@@ -64,12 +64,18 @@ export function createInstalledPluginSyncBackend(
 export class PluginSyncStorageBackend implements SyncStorageBackend {
   readonly id: string
   private lastKnownGeneration = 1
+  private aborted = false
 
   constructor(private readonly options: PluginSyncStorageBackendOptions) {
     this.id = options.backendId
   }
 
+  abort(): void {
+    this.aborted = true
+  }
+
   private async callPlugin(call: PluginSyncBackendCall): Promise<unknown> {
+    if (this.aborted) throw new SyncBackendError('aborted', 'Cloud sync was stopped')
     const answer = await this.options.invoke(call)
     if (!answer.ok) {
       throw new SyncBackendError(
@@ -268,7 +274,19 @@ export class PluginSyncStorageBackend implements SyncStorageBackend {
     }
   }
 
-  async reset(): Promise<{ vaultGeneration: number; usedBytes: number }> {
+  async reset(params?: {
+    vaultGeneration: number
+  }): Promise<{ vaultGeneration: number; usedBytes: number }> {
+    // The plugin API has no conditional reset. Refuse a change visible before dispatch.
+    if (params) {
+      const { vaultGeneration } = await this.status()
+      if (vaultGeneration !== params.vaultGeneration) {
+        throw new SyncBackendError('vault_generation_mismatch', 'The sync vault has changed', {
+          status: 409,
+          serverGeneration: vaultGeneration,
+        })
+      }
+    }
     const raw = await this.callPlugin({
       backendId: this.id,
       action: 'resetVault',

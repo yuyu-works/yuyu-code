@@ -845,6 +845,12 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     await expect(
       ipc.invoke('config-sync:set-domain-enabled', 'invalid-domain', true),
     ).rejects.toThrow()
+    await expect(ipc.invoke('config-sync:leave-pending-reset', ' ')).rejects.toThrow(
+      /pendingResetId is invalid/,
+    )
+    await expect(ipc.invoke('config-sync:leave-pending-reset', 'stale')).rejects.toMatchObject({
+      code: 'account_changed',
+    })
     await expect(ipc.invoke('config-sync:set-enabled', 'yes')).rejects.toThrow()
     await expect(
       ipc.invoke('config-sync:resolve-conflict', { id: 'c1', strategy: 'drop-all' }),

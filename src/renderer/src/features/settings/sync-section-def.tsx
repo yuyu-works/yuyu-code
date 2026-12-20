@@ -180,12 +180,12 @@ export function useSyncSection(visible: boolean): SectionDef {
   }
 
   // ---- 形态二：Pro 或已选定第三方存储后端插件的首次开启引导态
-  if (mode === 'onboarding') {
+  if (mode !== 'active') {
     const heroGroup = group('onboarding-hero', t('sync.onboarding.heroGroup'), {
       unlabeled: true,
       card: () => (
         <>
-          <SyncOnboardingHeroCard />
+          <SyncOnboardingHeroCard mode={mode} />
           <SyncDialogsHost />
         </>
       ),
