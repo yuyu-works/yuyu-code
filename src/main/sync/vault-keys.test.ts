@@ -217,22 +217,112 @@ describe('an interrupted cloud reset', () => {
     recovered.stop()
   })
 
-  it('does not erase anything if the reset cannot be recorded', async () => {
-    const gateway = new FakeSyncGateway()
-    const computer = await device()
-    await computer.write('kept', 'local')
-    const sync = service(computer, gateway, { id: 'acc' })
-    await sync.enableFresh()
-    const before = gateway.snapshot('acc')
-    gateway.requests.length = 0
-    await mkdir(join(computer.dir, 'sync', 'acc', 'reset.json.tmp'))
-    await expect(sync.resetCloudVault()).rejects.toMatchObject({ code: 'reset_record_failed' })
-    expect(gateway.requests.map(({ step }) => step)).toEqual([])
-    expect(gateway.snapshot('acc')).toEqual(before)
-    expect(await computer.keys.hasKey('acc')).toBe(true)
-    expect((await sync.getState()).enabled).toBe(true)
-    sync.stop()
-  })
+  it.each([
+    { choice: 'resume', configBlocked: false },
+    { choice: 'retry reset', configBlocked: false },
+    { choice: 'resume', configBlocked: true },
+  ])(
+    'keeps uploads off after a reset write fails until $choice (config blocked: $configBlocked)',
+    async ({ choice, configBlocked }) => {
+      const gateway = new FakeSyncGateway()
+      const computer = await device()
+      const account = { id: 'acc' }
+      await computer.write('kept', 'original')
+      const sync = service(computer, gateway, account)
+      const { state } = await sync.enableFresh()
+      const before = gateway.snapshot('acc')
+      await computer.write('kept', 'pending edit')
+      gateway.requests.length = 0
+      const dir = join(computer.dir, 'sync', 'acc')
+      const blocked = configBlocked ? ['reset.json.tmp', 'config.json.tmp'] : ['reset.json.tmp']
+      for (const name of blocked) await mkdir(join(dir, name))
+      await expect(sync.resetCloudVault()).rejects.toMatchObject({ code: 'reset_record_failed' })
+      const failed = await sync.getState()
+      if (choice === 'resume') await sync.syncNow()
+      sync.stop()
+
+      for (const name of blocked) await rm(join(dir, name), { recursive: true })
+      const scheduled: (() => Promise<void>)[] = []
+      const restarted = service(computer, gateway, account, {
+        schedule: (run) => {
+          scheduled.push(run)
+          return () => {}
+        },
+      })
+      await restarted.start()
+      try {
+        await scheduled[0]!()
+        expect(gateway.requests.map(({ step }) => step)).toEqual([])
+        expect(gateway.snapshot('acc')).toEqual(before)
+        expect(await computer.read('kept')).toBe('pending edit')
+        expect(failed.enabled).toBe(false)
+        if (configBlocked) expect(failed.errorCode).toBe('reset_record_failed')
+        const current = await restarted.getState()
+        expect(current).toMatchObject({ enabled: false, keyFingerprint: state.keyFingerprint })
+        expect(resolveSyncPageMode(current)).toBe('resume')
+        if (choice === 'resume') {
+          expect(await restarted.setEnabled(true)).toMatchObject({
+            status: 'idle',
+            keyFingerprint: state.keyFingerprint,
+            conflicts: [],
+          })
+          expect(gateway.writes('acc')).toHaveLength(1)
+          expect(gateway.writes('acc')[0]).toMatch(/^PUT /)
+        } else {
+          expect(await restarted.resetCloudVault()).toMatchObject({
+            enabled: false,
+            keyInitialized: false,
+          })
+          expect(gateway.writes('acc')).toEqual(['RESET'])
+        }
+        expect(await computer.read('kept')).toBe('pending edit')
+      } finally {
+        restarted.stop()
+      }
+    },
+  )
+
+  it.each(['upload', 'deletion'])(
+    'pauses on disk and stops a pending %s before writing the reset record',
+    async (change) => {
+      const gateway = new FakeSyncGateway()
+      const computer = await device()
+      const sync = service(computer, gateway, { id: 'acc' })
+      await computer.write('kept', 'original')
+      await sync.enableFresh()
+      if (change === 'upload') await computer.write('kept', 'pending edit')
+      else await computer.remove('kept')
+      const before = gateway.snapshot('acc')
+      gateway.requests.length = 0
+
+      // Hold the preceding round open until the reset is queued behind it.
+      const entered = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      gateway.before = async ({ step }) => {
+        if (step !== 'status') return
+        gateway.before = null
+        entered.resolve()
+        await resume.promise
+      }
+      const checking = sync.syncNow()
+      await entered.promise
+      const dir = join(computer.dir, 'sync', 'acc')
+      await mkdir(join(dir, 'reset.json.tmp'))
+      const reset = sync.resetCloudVault().catch((error: unknown) => error)
+      try {
+        await vi.waitFor(() => access(join(dir, 'reset-pause')))
+        await expect(access(join(dir, 'reset.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+      } finally {
+        resume.resolve()
+        await checking
+        await reset
+        sync.stop()
+      }
+      expect(await reset).toMatchObject({ code: 'reset_record_failed' })
+      expect(gateway.writes('acc')).toEqual([])
+      expect(gateway.snapshot('acc')).toEqual(before)
+    },
+  )
 
   it('offers to resume with the original key after restarting an unsent reset', async () => {
     const gateway = new FakeSyncGateway()

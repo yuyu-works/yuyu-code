@@ -2016,8 +2016,13 @@ export class ConfigSyncManager {
 
   /** A service reset discards the key and the entire local index. Never pair the new
    * generation with the old key on disk, even briefly. */
-  async eraseVault(beforeErase: (generation: number) => Promise<void>): Promise<number> {
+  async eraseVault(
+    beforeErase: (generation: number) => Promise<void>,
+    pause?: () => Promise<void>,
+  ): Promise<number> {
     const target = this.takeResetGeneration()
+    // Pin the generation before any wait. Unsupported backends never start a reset.
+    if (this.backend.reset && pause) await pause()
     return this.runSerialized(async () => {
       const result = await this.resetRemote(target, beforeErase)
       this.abort()
@@ -2264,6 +2269,7 @@ export class ConfigSyncManager {
       const pushStopped = await this.pushChanges(round, latest)
       this.collectIssues(round, latest)
       if (pushStopped) {
+        if (pushStopped.status === 'disabled') this.runState = 'idle'
         await this.saveState(masterKey)
         return { result: pushStopped, rerun: false }
       }
@@ -4984,6 +4990,7 @@ export class ConfigSyncManager {
       delete entry.remoteItemId
       delete entry.pendingUpload
     }
+    if (this.isStopped()) return this.disabledSyncResult()
     const result = await this.backend.delete({
       domain,
       itemId: wireItemId,
@@ -5067,6 +5074,7 @@ export class ConfigSyncManager {
       })
       const trackedRemoteId = entry.remoteItemId ?? itemId
       const ifMatch = entry.etag !== null && trackedRemoteId === wireItemId ? entry.etag : null
+      if (this.isStopped()) return this.disabledSyncResult()
       const result = await this.backend.put({
         domain,
         itemId: wireItemId,

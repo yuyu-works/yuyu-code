@@ -4,7 +4,7 @@
 // 并发冲突处理、本地回滚快照及状态实时广播。
 
 import { createHash, randomBytes } from 'node:crypto'
-import { access, mkdir, readdir, rename, rm } from 'node:fs/promises'
+import { access, mkdir, readdir, rename, rm, rmdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { AccountStatus } from '@shared/account'
 import { CLOUD_SYNC } from '@shared/yuyu/features'
@@ -327,6 +327,7 @@ export interface ConfigSyncServiceDeps {
 
 // Separate from config so a failed or concurrent preference write cannot lift the block.
 type VaultReset =
+  | { phase: 'paused' }
   | { phase: 'requested'; generation: number; backend: string }
   | { phase: 'erased' }
   | { phase: 'unknown' }
@@ -335,7 +336,15 @@ type ResetTask = Promise<'unchanged' | 'left' | void>
 
 async function readReset(dir: string): Promise<VaultReset | null> {
   const read = await readJsonFile(join(dir, 'reset.json'))
-  if (read.kind === 'missing') return null
+  if (read.kind === 'missing') {
+    // A pause alone cannot authorize a request, a remote check or key deletion.
+    try {
+      await access(join(dir, 'reset-pause'))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    }
+    return { phase: 'paused' }
+  }
   const value = read.kind === 'ok' ? (read.value as VaultReset | null) : null
   if (value?.phase === 'erased') return value
   if (
@@ -466,7 +475,15 @@ export class ConfigSyncServiceError extends Error {
   }
 }
 
+function resetRecordError(): ConfigSyncServiceError {
+  return new ConfigSyncServiceError(
+    'reset_record_failed',
+    'Could not save the reset request on this computer. The cloud copy was not erased. Free up disk space or check the data folder permissions, then confirm the reset again.',
+  )
+}
+
 function resetError(acct: AccountSync): ConfigSyncServiceError {
+  if (acct.reset?.phase === 'paused') return resetRecordError()
   return acct.reset?.phase === 'erased'
     ? new ConfigSyncServiceError(
         'reset_cleanup_pending',
@@ -1454,6 +1471,17 @@ export class ConfigSyncService {
   }
 
   private async eraseCloud(acct: AccountSync, manager: ConfigSyncManager): Promise<void> {
+    const pause = async (): Promise<void> => {
+      this.requireCurrent(acct)
+      acct.reset = { phase: 'paused' }
+      // Creating the directory is the whole write. Even a crash before the queue drains
+      // leaves uploads blocked, without suggesting a reset was sent.
+      try {
+        await mkdir(join(acct.dir, 'reset-pause'), { recursive: true, mode: 0o700 })
+      } catch {
+        throw resetRecordError()
+      }
+    }
     try {
       acct.lastVaultGeneration = await manager.eraseVault(async (generation) => {
         this.requireCurrent(acct)
@@ -1461,16 +1489,20 @@ export class ConfigSyncService {
         try {
           await this.writeSyncFile(join(acct.dir, 'reset.json'), marker)
         } catch {
-          throw new ConfigSyncServiceError(
-            'reset_record_failed',
-            'Could not save the reset request on this computer. The cloud copy was not erased. Free up disk space or check the data folder permissions, then confirm the reset again.',
-          )
+          throw resetRecordError()
         }
         acct.reset = marker
         this.requireCurrent(acct)
-      })
+      }, pause)
     } catch (error) {
       if (!acct.reset) rethrowWithCode(error)
+      if (acct.reset.phase === 'paused') {
+        // Save the preference before removing the pause. Startup retries if this fails.
+        await this.stopResetChecks(acct).catch((failure: unknown) => {
+          this.deps.log?.warn(`Could not persist sync off: ${syncErrorKind(failure)}`)
+        })
+        rethrowWithCode(error)
+      }
       // An explicit refusal leaves the old vault intact. A lost response proves nothing.
       if (
         error instanceof SyncBackendError &&
@@ -1491,6 +1523,10 @@ export class ConfigSyncService {
     return this.runReset(acct, async () => {
       const marker = acct.reset
       if (!marker || marker.phase === 'unknown') return
+      if (marker.phase === 'paused') {
+        await this.stopResetChecks(acct)
+        return 'unchanged'
+      }
       if (marker.phase === 'requested') {
         const manager = await this.reconcileManager()
         if (manager?.accountId !== acct.accountId || marker.backend !== this.resetBackend()) return
@@ -1528,6 +1564,9 @@ export class ConfigSyncService {
   }
 
   private async clearReset(acct: AccountSync): Promise<void> {
+    await rmdir(join(acct.dir, 'reset-pause')).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    })
     await rm(join(acct.dir, 'reset.json'), { force: true })
     acct.reset = null
     delete acct.pendingResetId
