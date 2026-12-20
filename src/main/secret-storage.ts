@@ -26,7 +26,11 @@ export function desktopCipher(
     async encrypt(value) {
       await requireKeyring()
       const encrypted = await storage.encryptStringAsync(value)
-      if (plainText()) throw new Error('System keyring unavailable')
+      // Linux can return a readable v10 fallback even while reporting gnome_libsecret.
+      // Reject new writes here so a refresh stops before it spends the saved token.
+      if (plainText() || (platform === 'linux' && encrypted.toString('utf8', 0, 3) === 'v10')) {
+        throw new Error('System keyring unavailable')
+      }
       return encrypted
     },
     async decrypt(value) {

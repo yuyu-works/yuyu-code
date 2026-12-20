@@ -203,14 +203,13 @@ struct BotPage: View {
             .id(defaultChat.id)
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
               if dismissable && online {
-                Button {
+                let closes = defaultChat.sessionId == nil
+                SwipeButton(
+                  title: closes ? Text("Close") : Text("Archive"), icon: closes ? .close : .archive,
+                  color: closes ? Palette.ink3 : Palette.violet
+                ) {
                   archiveChat(defaultChat, bot: bot)
-                } label: {
-                  Label(
-                    defaultChat.sessionId == nil ? "Close" : "Archive",
-                    image: defaultChat.sessionId == nil ? .close : .archive)
                 }
-                .tint(Palette.ink3)
               }
             }
         }
@@ -220,14 +219,13 @@ struct BotPage: View {
           chatRow(chat, bot: bot, isDefault: false, canDismiss: dismissable)
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
               if dismissable && online {
-                Button {
+                let closes = chat.sessionId == nil
+                SwipeButton(
+                  title: closes ? Text("Close") : Text("Archive"), icon: closes ? .close : .archive,
+                  color: closes ? Palette.ink3 : Palette.violet
+                ) {
                   archiveChat(chat, bot: bot)
-                } label: {
-                  Label(
-                    chat.sessionId == nil ? "Close" : "Archive",
-                    image: chat.sessionId == nil ? .close : .archive)
                 }
-                .tint(Palette.ink3)
               }
             }
         }
@@ -239,12 +237,9 @@ struct BotPage: View {
             chatRow(chat, bot: bot, isDefault: false, canDismiss: true)
               .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                 if online {
-                  Button {
+                  SwipeButton(title: Text("Archive"), icon: .archive, color: Palette.violet) {
                     archiveChat(chat, bot: bot)
-                  } label: {
-                    Label("Archive", image: .archive)
                   }
-                  .tint(Palette.ink3)
                 }
               }
           }

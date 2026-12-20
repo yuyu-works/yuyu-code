@@ -359,22 +359,16 @@ struct BotMemoryView: View {
     }
     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
       if canDelete {
-        Button {
+        SwipeButton(title: Text("Delete"), icon: .trash, color: Palette.dangerStrong) {
           pendingDelete = entry
-        } label: {
-          Label("Delete", image: .trash)
         }
-        .tint(Palette.danger)
         .disabled(!online)
       }
 
       if canEdit {
-        Button {
+        SwipeButton(title: Text("Edit"), icon: .edit, color: Palette.primaryInk) {
           editingEntryId = entry.id
-        } label: {
-          Label("Edit", image: .edit)
         }
-        .tint(Palette.primaryInk)
         .disabled(!online)
       }
     }

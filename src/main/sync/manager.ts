@@ -22,6 +22,7 @@ import {
   type PendingExecutableApproval,
   type SyncBackupSnapshot,
   type SyncConflictCopy,
+  type SyncDeleteResult,
   type SyncedRemoteBotBackup,
   type SyncIssue,
   type SyncIssueReason,
@@ -29,6 +30,7 @@ import {
   type SyncPeerChangeEntry,
   type SyncPeerChangeNotification,
   type SyncPeerNotifier,
+  type SyncPutResult,
   type SyncRemoteItemMeta,
   type SyncStateKind,
   type SyncStatusSummary,
@@ -437,6 +439,8 @@ interface SyncRound {
   rerun: false | 'write' | 'folder'
   /** The cursor may not move past this revision, since something above it did not land. */
   holdBelow: number | null
+  /** An older relay's list also supplies the cursor needed to open the vault. */
+  earlyList?: { since: number; list: Awaited<ReturnType<SyncStorageBackend['list']>> }
   peerChanges: SyncPeerChangeEntry[]
   deferredSettings: Set<string>
 }
@@ -680,6 +684,7 @@ function emptyPersistedState(): PersistedSyncState {
 
 /** Runs every call of `backend` only while `signal` is live, and lets go of one that hangs. */
 function bindBackend(backend: SyncStorageBackend, signal: AbortSignal): SyncStorageBackend {
+  const reset = backend.reset?.bind(backend)
   const run = <T>(call: () => Promise<T>): Promise<T> =>
     new Promise<T>((resolve, reject) => {
       const stop = (): void => reject(new SyncBackendError('aborted', 'Cloud sync was stopped'))
@@ -696,7 +701,7 @@ function bindBackend(backend: SyncStorageBackend, signal: AbortSignal): SyncStor
     get: (domain, itemId) => run(() => backend.get(domain, itemId)),
     put: (params) => run(() => backend.put(params)),
     delete: (params) => run(() => backend.delete(params)),
-    reset: (params) => run(() => backend.reset(params)),
+    reset: reset && ((params) => run(() => reset(params))),
   }
 }
 
@@ -731,6 +736,7 @@ export class ConfigSyncManager {
   private activeOperations = 0
   private disposed = false
   private readonly lifetime = new AbortController()
+  private writeAbort: AbortController | null = null
   private readonly backend: SyncStorageBackend
   private pendingPeerSync: {
     promise: Promise<SyncRunResult | null>
@@ -769,9 +775,15 @@ export class ConfigSyncManager {
   /** Stops requests in flight and every later write to this computer, the state and the keys. */
   abort(): void {
     this.disposed = true
+    this.writeAbort?.abort()
     this.lifetime.abort()
     this.options.backend.abort?.()
     this.stopPeerListening()
+  }
+
+  /** Wakes pending write waits (retries or token fetches) without aborting the manager lifetime. */
+  pauseWrites(): void {
+    this.writeAbort?.abort()
   }
 
   private checkLive(): void {
@@ -2015,8 +2027,19 @@ export class ConfigSyncManager {
 
   /** A service reset discards the key and the entire local index. Never pair the new
    * generation with the old key on disk, even briefly. */
-  async eraseVault(beforeErase: (generation: number) => Promise<void>): Promise<number> {
+  async eraseVault(
+    beforeErase: (generation: number) => Promise<void>,
+    pause?: () => Promise<void>,
+  ): Promise<number> {
     const target = this.takeResetGeneration()
+    // Pin the generation before any wait. Unsupported backends never start a reset.
+    if (this.backend.reset && pause) {
+      try {
+        await pause()
+      } finally {
+        if (this.isStopped()) this.writeAbort?.abort()
+      }
+    }
     return this.runSerialized(async () => {
       const result = await this.resetRemote(target, beforeErase)
       this.abort()
@@ -2046,6 +2069,13 @@ export class ConfigSyncManager {
 
   private async resetRemote(target: number, beforeErase?: (generation: number) => Promise<void>) {
     this.checkLive()
+    // Refuse before recording a pending reset that recovery would later try to confirm.
+    if (!this.backend.reset) {
+      throw new SyncBackendError(
+        'reset_unsupported',
+        'This storage backend cannot safely reset the cloud vault.',
+      )
+    }
     await this.ensureLoaded()
     const vaultGeneration =
       target ||
@@ -2209,6 +2239,8 @@ export class ConfigSyncManager {
       deferredSettings: new Set(),
     }
     let committed = false
+    const writes = new AbortController()
+    this.writeAbort = writes
 
     try {
       const handledCursorResetVersion = this.cursorResetVersion
@@ -2227,7 +2259,10 @@ export class ConfigSyncManager {
       const relearn = this.coverNewDomains(round.state)
       this.reconcileLocal(round, first, { includeUnknown: false, relearn })
 
-      const list = await this.backend.list({ since: round.state.cursor, includeDeleted: true })
+      const list =
+        round.earlyList?.since === round.state.cursor
+          ? round.earlyList.list
+          : await this.backend.list({ since: round.state.cursor, includeDeleted: true })
       if (list.vaultGeneration > 0 && list.vaultGeneration !== round.state.vaultGeneration) {
         const result = this.generationMismatch(round, list.vaultGeneration)
         return { result, rerun: false }
@@ -2256,7 +2291,12 @@ export class ConfigSyncManager {
       const pushStopped = await this.pushChanges(round, latest)
       this.collectIssues(round, latest)
       if (pushStopped) {
-        await this.saveState(masterKey)
+        if (pushStopped.status === 'disabled') {
+          this.runState = 'idle'
+          await this.saveState(masterKey).catch(() => {})
+        } else {
+          await this.saveState(masterKey)
+        }
         return { result: pushStopped, rerun: false }
       }
 
@@ -2294,6 +2334,10 @@ export class ConfigSyncManager {
         return { result: this.disabledSyncResult(), rerun: false }
       }
       if (committed) await this.saveState(masterKey).catch(() => {})
+      if (error instanceof SyncBackendError && error.code === 'aborted' && this.isStopped()) {
+        this.runState = 'idle'
+        return { result: this.disabledSyncResult(), rerun: false }
+      }
       const code = error instanceof SyncBackendError ? error.code : null
       this.lastErrorCode = code
       this.lastError = error instanceof Error ? error.message : String(error)
@@ -2303,6 +2347,8 @@ export class ConfigSyncManager {
         result: { ...this.roundResult(status), error: this.lastError },
         rerun: false,
       }
+    } finally {
+      if (this.writeAbort === writes) this.writeAbort = null
     }
   }
 
@@ -2360,7 +2406,17 @@ export class ConfigSyncManager {
     const known = state.vaultGeneration > 0
     const replaced =
       known && status.vaultGeneration > 0 && status.vaultGeneration !== state.vaultGeneration
-    if (replaced || (known && isAheadOf(state, status.cursor))) {
+    let cursor = status.cursor
+    if (known && !replaced && cursor === null) {
+      const since = state.cursor
+      const list = await this.backend.list({ since, includeDeleted: true })
+      if (list.vaultGeneration !== status.vaultGeneration) {
+        return this.generationMismatch(round, list.vaultGeneration)
+      }
+      round.earlyList = { since, list }
+      cursor = list.nextCursor
+    }
+    if (replaced || (known && cursor !== null && isAheadOf(state, cursor))) {
       if (!options.acceptGenerationReset) {
         return this.generationMismatch(round, status.vaultGeneration)
       }
@@ -4976,13 +5032,24 @@ export class ConfigSyncManager {
       delete entry.remoteItemId
       delete entry.pendingUpload
     }
-    const result = await this.backend.delete({
-      domain,
-      itemId: wireItemId,
-      vaultGeneration: state.vaultGeneration,
-      ifMatch: entry.etag!,
-      ...(this.writeKeyId ? { keyId: this.writeKeyId } : {}),
-    })
+    if (this.isStopped()) return this.disabledSyncResult()
+    let result: SyncDeleteResult
+    try {
+      result = await this.backend.delete({
+        domain,
+        itemId: wireItemId,
+        vaultGeneration: state.vaultGeneration,
+        ifMatch: entry.etag!,
+        ...(this.writeKeyId ? { keyId: this.writeKeyId } : {}),
+        canWrite: () => !this.isStopped(),
+        ...(this.writeAbort ? { signal: this.writeAbort.signal } : {}),
+      })
+    } catch (error) {
+      if (error instanceof SyncBackendError && error.code === 'aborted' && this.isStopped()) {
+        return this.disabledSyncResult()
+      }
+      throw error
+    }
     if (result.ok) {
       finish(result.revision)
       if (result.usedBytes !== undefined) state.usedBytes = result.usedBytes
@@ -5059,16 +5126,27 @@ export class ConfigSyncManager {
       })
       const trackedRemoteId = entry.remoteItemId ?? itemId
       const ifMatch = entry.etag !== null && trackedRemoteId === wireItemId ? entry.etag : null
-      const result = await this.backend.put({
-        domain,
-        itemId: wireItemId,
-        schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
-        vaultGeneration: state.vaultGeneration,
-        ciphertext: encrypted.ciphertext,
-        ...(ifMatch ? { ifMatch } : { ifNoneMatch: '*' }),
-        deviceId: this.options.deviceId,
-        ...(this.writeKeyId ? { keyId: this.writeKeyId } : {}),
-      })
+      if (this.isStopped()) return this.disabledSyncResult()
+      let result: SyncPutResult
+      try {
+        result = await this.backend.put({
+          domain,
+          itemId: wireItemId,
+          schemaVersion: CONFIG_SYNC_SCHEMA_VERSION,
+          vaultGeneration: state.vaultGeneration,
+          ciphertext: encrypted.ciphertext,
+          ...(ifMatch ? { ifMatch } : { ifNoneMatch: '*' }),
+          deviceId: this.options.deviceId,
+          ...(this.writeKeyId ? { keyId: this.writeKeyId } : {}),
+          canWrite: () => !this.isStopped(),
+          ...(this.writeAbort ? { signal: this.writeAbort.signal } : {}),
+        })
+      } catch (error) {
+        if (error instanceof SyncBackendError && error.code === 'aborted' && this.isStopped()) {
+          return this.disabledSyncResult()
+        }
+        throw error
+      }
       if (result.ok) {
         entry.etag = result.etag
         entry.revision = result.revision

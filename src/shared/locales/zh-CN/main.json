@@ -181,6 +181,8 @@
       "checkFailedWith": "这个版本没有通过 Kettu 市场的检查：\n{{problems}}",
       "moreProblems": "……另有 {{count}} 条",
       "tooLarge": "这个版本太大：一个版本的大小和文件数量都有上限。",
+      "unreviewedQuota": "未通过审核的私有版和待审版共用的空间不足。请缩小上传内容、删除不用的条目或等审核通过。",
+      "unreviewedQuotaUsed": "未通过审核的私有版和待审版共用的空间不足（已用 {{used}}，上限 {{limit}}）。请缩小上传内容、删除不用的条目或等审核通过。",
       "storageFull": "这个账号的云存储不够用了。",
       "storageFullUsed": "这个账号的云存储不够用了：已用 {{used}}，上限 {{limit}}。",
       "versionExists": "版本 {{version}} 已经发布过了。",

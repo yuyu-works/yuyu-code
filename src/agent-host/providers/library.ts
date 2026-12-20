@@ -8,7 +8,12 @@ import { addLogSecret, removeLogSecret } from '@shared/log/process-log'
 import { uniqueAtomicTempPath } from '../settings-file'
 import { corruptName } from '../storage'
 import type { HostSyncModelProviderItem, HostSyncSnapshot } from '@shared/config-sync-bridge'
-import { isSensitiveProviderHeader, LEFT_OUT, sanitizeProviderUrl } from '@shared/left-out-values'
+import {
+  isSensitiveProviderHeader,
+  LEFT_OUT,
+  providerQueryCredentials,
+  sanitizeProviderUrl,
+} from '@shared/left-out-values'
 import { providerNameMask } from '@shared/yuyu/provider-secrets'
 import {
   PROVIDER_ID_RE,
@@ -59,6 +64,7 @@ import { clientProvider, clientTestResult, resolveProviderUrl } from './client-v
 import { maskProviderSecretsInLogs, providerErrorRedactor, resolveHeaders } from './headers'
 import type { ProviderLibraryService } from './index'
 import {
+  allowedOrigins,
   holdCredentials,
   mayGoTo,
   mayReadBalance,
@@ -262,6 +268,49 @@ function resolveEndpoints(input: ProviderEndpoints, stored?: ProviderEndpoints):
   return next
 }
 
+/** As with headers, swap the held credentials on return. A local sync snapshot takes precedence. */
+function moveEndpointQueries(
+  input: ProviderEndpoints,
+  current: ProviderEndpoints,
+  held: ProviderEndpoints | undefined,
+  original?: ProviderEndpoints,
+): { endpoints: ProviderEndpoints; queries: ProviderEndpoints } {
+  const sources = { ...current }
+  const queries = { ...held }
+  for (const protocol of PROVIDER_PROTOCOLS) {
+    const origin = URL.parse(input[protocol] ?? '')?.origin
+    const waiting = queries[protocol]
+    if (waiting && origin && URL.parse(waiting)?.origin === origin) {
+      sources[protocol] = waiting
+      // Consume it even when the incoming URL explicitly replaces or clears the key.
+      delete queries[protocol]
+    }
+    const previous = URL.parse(current[protocol] ?? '')
+    if (previous?.search && previous.origin !== origin) {
+      const credentials = providerQueryCredentials(previous)
+      if (credentials) queries[protocol] = credentials
+    }
+  }
+  return { endpoints: resolveEndpoints(input, original ?? sources), queries }
+}
+
+/** Cached probe results can still contain the old URL, including its credentials. */
+function clearChangedProbes(
+  status: ProviderStatus,
+  previous: ProviderEndpoints,
+  next: ProviderEndpoints,
+): void {
+  if (status.protocols) {
+    for (const protocol of PROVIDER_PROTOCOLS) {
+      if ((previous[protocol]?.trim() ?? '') !== (next[protocol]?.trim() ?? '')) {
+        delete status.protocols[protocol]
+      }
+    }
+    if (Object.keys(status.protocols).length === 0) delete status.protocols
+  }
+  if (previous.responses !== next.responses) delete status.codexCatalog
+}
+
 function sameBalanceSpec(
   a: ProviderBalanceSpec | null | undefined,
   b: ProviderBalanceSpec | null | undefined,
@@ -345,8 +394,8 @@ function cloneProvider(provider: StoredProvider): StoredProvider {
 
 /**
  * Reconciles a provider's cached models against a fresh upstream `/v1/models` listing:
- * - When `complete` is true (default), removes `synced` models that disappeared upstream and flags
- *   `preset`/`custom` models as `missingUpstream` (clearing the flag if they reappear).
+ * - When `complete` is true (default), removes missing `synced` models only if unedited.
+ *   Other missing models keep their settings and are marked `missingUpstream` until they return.
  * - When `complete` is false (partial discovery across multi-endpoint providers), preserves absent
  *   models and their flags/enabled state while still refreshing matched models and adding new ones.
  * - Refreshes metadata on unchanged models unless the user edited them (`userModified`).
@@ -413,7 +462,7 @@ export function mergeUpstreamModels(
         nextModels.push(model)
         continue
       }
-      if (model.source === 'synced') {
+      if (model.source === 'synced' && !model.userModified) {
         continue
       }
       nextModels.push(model.missingUpstream ? model : { ...model, missingUpstream: true })
@@ -469,6 +518,8 @@ export class ProviderLibrary implements ProviderLibraryService {
   private refreshTimer: ReturnType<typeof setTimeout> | null = null
   private stopped = false
   private readonly entries = new Map<string, StoredProvider>()
+  // Keep inactive URL credentials out of providers.json and sync snapshots.
+  private readonly heldQueries = new Map<string, ProviderEndpoints>()
   private readonly secretKeys = new Map<string, string>()
   private nextConfigGeneration = 0
   private readonly configGeneration = new Map<string, number>()
@@ -496,6 +547,11 @@ export class ProviderLibrary implements ProviderLibraryService {
     const next = ++this.nextConfigGeneration
     this.configGeneration.set(providerId, next)
     return next
+  }
+
+  private setHeldQueries(providerId: string, queries: ProviderEndpoints): void {
+    if (Object.keys(queries).length > 0) this.heldQueries.set(providerId, queries)
+    else this.heldQueries.delete(providerId)
   }
 
   private invalidateConnectionCache(providerId: string): void {
@@ -606,6 +662,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         ? parsed.providers
         : null
     this.entries.clear()
+    this.heldQueries.clear()
     this.configGeneration.clear()
     this.modelsCheckedAt.clear()
     this.inFlightModelRefresh.clear()
@@ -821,6 +878,8 @@ export class ProviderLibrary implements ProviderLibraryService {
   private toHostView(stored: StoredProvider): ModelProvider {
     const isLocal = isLocalEndpoints(stored.endpoints)
     const secret = this.usableKey(stored)
+    const keyOrigins = secret === null ? undefined : stored.held?.keyOrigins
+    const preset = stored.presetId ? this.findPreset(stored.presetId) : null
     const activeHeaders = new Set(Object.keys(stored.headers).map((name) => name.toLowerCase()))
     const headersHeld = Object.keys(stored.held?.headers?.values ?? {}).some(
       (name) => !activeHeaders.has(name.toLowerCase()),
@@ -846,6 +905,11 @@ export class ProviderLibrary implements ProviderLibraryService {
           : {}),
         ...(headersHeld ? { headersHeld: true } : {}),
       },
+      credentialOrigins: allowedOrigins(
+        keyOrigins ?? keyOriginsOf(stored.endpoints),
+        preset,
+        stored.vendorOrigins,
+      ),
       currency: stored.currency,
       balanceSpec: isLocal ? null : cloneBalanceSpec(stored.balanceSpec),
       balance: isLocal ? null : stored.balance ? structuredClone(stored.balance) : null,
@@ -1187,18 +1251,16 @@ export class ProviderLibrary implements ProviderLibraryService {
     return this.toPublicView(stored)
   }
 
-  async update(
-    providerId: string,
-    patch: ProviderUpdatePatch,
-    source: 'desktop' | 'device' = 'desktop',
-  ): Promise<ModelProvider> {
+  async update(providerId: string, patch: ProviderUpdatePatch): Promise<ModelProvider> {
     const result = await this.runSerializedWrite(async () => {
       const current = this.entries.get(providerId)
       if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
 
-      const nextEndpoints = patch.endpoints
-        ? resolveEndpoints(patch.endpoints, current.endpoints)
-        : current.endpoints
+      const heldQueries = this.heldQueries.get(providerId)
+      const movedQueries = patch.endpoints
+        ? moveEndpointQueries(patch.endpoints, current.endpoints, heldQueries)
+        : undefined
+      const nextEndpoints = movedQueries?.endpoints ?? current.endpoints
       const isLocal = isLocalEndpoints(nextEndpoints)
       const preset = current.presetId ? this.findPreset(current.presetId) : null
       const inferredRoute = preset
@@ -1219,30 +1281,13 @@ export class ProviderLibrary implements ProviderLibraryService {
           ? !this.isPresetStandardEndpoints(preset, nextEndpoints)
           : (current.endpointsModified ?? false)
 
-      const nextStatus: ProviderStatus = structuredClone(current.status)
-      if (patch.endpoints && nextStatus.protocols) {
-        for (const proto of PROVIDER_PROTOCOLS) {
-          const prevUrl = current.endpoints[proto]?.trim() ?? ''
-          const nextUrl = nextEndpoints[proto]?.trim() ?? ''
-          if (prevUrl !== nextUrl) {
-            delete nextStatus.protocols[proto]
-          }
-        }
-        if (Object.keys(nextStatus.protocols).length === 0) {
-          delete nextStatus.protocols
-        }
-      }
-      if (patch.endpoints && current.endpoints.responses !== nextEndpoints.responses) {
-        delete nextStatus.codexCatalog
-      }
-
       const nextAuthKind = patch.authKind ?? current.authKind
       let held = current.held
       let nextHeaders = patch.headers
         ? resolveHeaders(patch.headers, current.headers)
         : current.headers
-      if (patch.endpoints && source === 'device') {
-        // A paired device can supply its own values, but cannot authorize moving saved ones.
+      if (patch.endpoints) {
+        // Saving an address does not authorize sending stored credentials to a new host.
         const rows = Object.entries(nextHeaders)
         const retained = ([name, value]: [string, string]) =>
           current.headers[name] === value && isSensitiveProviderHeader(name, value)
@@ -1257,18 +1302,6 @@ export class ProviderLibrary implements ProviderLibraryService {
           ...moved.headers,
           ...Object.fromEntries(rows.filter((row) => !retained(row))),
         }
-      } else if (patch.endpoints) {
-        // The desktop user authorizes taking the active key to the new addresses.
-        held = { ...current.held }
-        if (this.usableKey(current) !== null) delete held.keyOrigins
-        if (
-          held.headers &&
-          mayGoTo(held.headers.origins, nextEndpoints, preset, current.vendorOrigins)
-        ) {
-          nextHeaders = { ...held.headers.values, ...nextHeaders }
-          delete held.headers
-        }
-        if (Object.keys(held).length === 0) held = undefined
       }
       const endpointsChanged = !sameEndpoints(current.endpoints, nextEndpoints)
       const authKindChanged = nextAuthKind !== current.authKind
@@ -1292,7 +1325,6 @@ export class ProviderLibrary implements ProviderLibraryService {
           ? { followPresetUpdates: patch.followPresetUpdates }
           : {}),
         endpoints: nextEndpoints,
-        status: nextStatus,
         authKind: nextAuthKind,
         headers: { ...nextHeaders },
         held,
@@ -1317,13 +1349,16 @@ export class ProviderLibrary implements ProviderLibraryService {
         updatedAt: this.now(),
       }
 
+      if (patch.endpoints) clearChangedProbes(updated.status, current.endpoints, nextEndpoints)
       updated.name = providerNameMask(current, updated, {
         apiKey: this.secretKeys.get(providerId),
+        endpoints: heldQueries,
       })(updated.name)
       if (headersChanged || endpointsChanged || balanceSpecChanged)
         maskProviderSecretsInLogs(updated)
       await this.writeEntriesSnapshot(this.withEntry(providerId, updated))
       this.entries.set(providerId, updated)
+      if (movedQueries) this.setHeldQueries(providerId, movedQueries.queries)
       if (connectionConfigChanged) {
         this.invalidateConnectionCache(providerId)
       }
@@ -1360,7 +1395,7 @@ export class ProviderLibrary implements ProviderLibraryService {
             { apiKey: this.secretKeys.get(providerId) },
             { apiKey: trimmed },
           )(latest.name),
-          // A paired device may have moved the provider while the key store was writing.
+          // The address may have changed while the key store was writing.
           held: mayGoTo(origins, latest.endpoints, preset, current.vendorOrigins)
             ? keyGiven(latest)
             : { ...latest.held, keyOrigins: origins },
@@ -1498,6 +1533,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       this.modelsCheckedAt.delete(providerId)
       this.inFlightModelRefresh.delete(providerId)
       this.configGeneration.delete(providerId)
+      this.heldQueries.delete(providerId)
       this.pendingRemovalNotify.add(providerId)
     }
 
@@ -1538,24 +1574,32 @@ export class ProviderLibrary implements ProviderLibraryService {
     }>(async () => {
       const current = this.entries.get(item.id)
       const own = item.original ?? current
-      const name = providerNameMask(item, own, { apiKey: this.secretKeys.get(item.id) })(
-        item.name.trim(),
-      )
-      const endpoints: ProviderEndpoints = {}
+      const heldQueries = current && this.heldQueries.get(item.id)
+      const name = providerNameMask(item, current, item.original, {
+        apiKey: this.secretKeys.get(item.id),
+        endpoints: heldQueries,
+      })(item.name.trim())
+      const input: ProviderEndpoints = {}
       for (const protocol of PROVIDER_PROTOCOLS) {
         const raw = item.endpoints?.[protocol]
         if (typeof raw === 'string' && raw.trim().length > 0) {
           const clean = sanitizeProviderUrl(raw)
-          if (clean) endpoints[protocol] = resolveProviderUrl(clean.url, own?.endpoints[protocol])
+          if (clean) input[protocol] = clean.url
         }
       }
-      if (Object.keys(endpoints).length === 0) {
+      if (Object.keys(input).length === 0) {
         return {
           status: 'skipped',
           warning: `Skipped synced model provider "${item.id}" without valid endpoints`,
         }
       }
 
+      const { endpoints, queries } = moveEndpointQueries(
+        input,
+        current?.endpoints ?? {},
+        heldQueries,
+        item.original?.endpoints,
+      )
       const remoteSafeHeaders: Record<string, string> = {}
       for (const [k, v] of Object.entries(item.headers ?? {})) {
         if (typeof v !== 'string' || isSensitiveProviderHeader(k, v)) continue
@@ -1694,9 +1738,11 @@ export class ProviderLibrary implements ProviderLibraryService {
           balance: isLocal || connectionConfigChanged ? null : current.balance,
           updatedAt: now,
         }
+        clearChangedProbes(updated.status, current.endpoints, endpoints)
         maskProviderSecretsInLogs(updated)
         await this.writeEntriesSnapshot(this.withEntry(item.id, updated))
         this.entries.set(item.id, updated)
+        this.setHeldQueries(item.id, queries)
         if (connectionConfigChanged) {
           this.invalidateConnectionCache(item.id)
         }

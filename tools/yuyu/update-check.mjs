@@ -1,5 +1,5 @@
 // Installs a released version of the app, gives it data, moves it to a newer version and checks
-// that the newer one starts with the same sessions, projects and settings. The update check
+// that the newer one starts with the same sessions, projects, settings and memory. The update check
 // workflow runs it on each platform:
 //
 //   node tools/yuyu/update-check.mjs --old <installer> --new <installer> --from <version>
@@ -54,6 +54,12 @@ const SETTINGS = {
 }
 // Fake agent scenarios that only answer in text, so no turn waits for a permission.
 const PROMPTS = ['/tables', '/chinese', '/tables']
+const MEMORY_SCOPE = { layer: 'global' }
+const MEMORY_DRAFT = {
+  title: 'Upgrade smoke memory',
+  description: 'A memory entry used by the upgrade smoke test.',
+  body: 'This memory must survive an upgrade without changing its text.',
+}
 
 const { values: args } = parseArgs({
   options: {
@@ -432,7 +438,18 @@ function screen(name) {
 
 const valueAt = (object, key) => key.split('.').reduce((o, k) => o?.[k], object)
 
-/** The version, the settings the check set, the projects and the sessions with their entries. */
+/** Keep message content while dropping timestamps and other runtime-only fields. */
+function messageShape(entry) {
+  if (entry.kind === 'user' || entry.kind === 'session_message') {
+    return { kind: entry.kind, id: entry.id, content: entry.content }
+  }
+  if (entry.kind === 'agent' || entry.kind === 'thought') {
+    return { kind: entry.kind, id: entry.id, markdown: entry.markdown }
+  }
+  return null
+}
+
+/** The version, settings, projects, sessions, messages and memory the check set. */
 async function snapshot(url) {
   const info = await evaluate(url, 'window.kettu.app.getInfo()')
   const all = await evaluate(url, 'window.kettu.settings.get()')
@@ -440,16 +457,34 @@ async function snapshot(url) {
   const projects = (await host(url, 'projects.list')).map((p) => p.path).sort()
   const sessions = []
   for (const session of await host(url, 'sessions.list', {})) {
-    let entries
+    let entryCount
+    let messages
     try {
-      entries = (await host(url, 'sessions.snapshot', { sessionId: session.id })).entries.length
+      const entries = (await host(url, 'sessions.snapshot', { sessionId: session.id })).entries
+      entryCount = entries.length
+      messages = entries.map(messageShape).filter(Boolean)
     } catch (error) {
-      entries = `unreadable: ${error instanceof Error ? error.message : error}`
+      entryCount = `unreadable: ${error instanceof Error ? error.message : error}`
+      messages = []
     }
-    sessions.push({ id: session.id, title: session.title, project: session.projectPath, entries })
+    sessions.push({
+      id: session.id,
+      title: session.title,
+      project: session.projectPath,
+      entryCount,
+      messages,
+    })
   }
   sessions.sort((a, b) => (a.id < b.id ? -1 : 1))
-  return { version: info.version, settings, projects, sessions }
+  const memory = (await host(url, 'memory.list', { scope: MEMORY_SCOPE }))
+    .map((entry) => ({
+      id: entry.id,
+      title: entry.title,
+      description: entry.description,
+      body: entry.body,
+    }))
+    .sort((a, b) => (a.id < b.id ? -1 : 1))
+  return { version: info.version, settings, projects, sessions, memory }
 }
 
 /** Waits until a session's status passes `ok`, and returns it. */
@@ -463,7 +498,7 @@ async function untilSession(url, id, ok, what, ms = 90_000) {
   throw new Error(`session ${id} did not ${what}: it is ${status}`)
 }
 
-/** Sets the settings, and adds two projects with a session each and a session without one. */
+/** Sets the settings, adds projects and fills a fake-agent session with several messages. */
 async function seed(url) {
   const patch = {}
   for (const [key, value] of Object.entries(SETTINGS)) {
@@ -486,21 +521,25 @@ async function seed(url) {
     const session = await host(url, 'sessions.create', { agentId: 'fake-agent', projectPath })
     await host(url, 'sessions.open', { sessionId: session.id })
     await untilSession(url, session.id, (s) => s.status === 'ready', 'start')
-    await host(url, 'sessions.prompt', {
-      sessionId: session.id,
-      content: [{ type: 'text', text: PROMPTS[i] }],
-    })
-    await untilSession(
-      url,
-      session.id,
-      (s) => s.status === 'running',
-      'take the prompt',
-      30_000,
-    ).catch(() => {})
-    await untilSession(url, session.id, (s) => s.status === 'ready', 'finish its turn')
-    await host(url, 'sessions.rename', { sessionId: session.id, title: `Update check ${i + 1}` })
+    const prompts = i === 0 ? PROMPTS : [PROMPTS[i]]
+    for (const prompt of prompts) {
+      await host(url, 'sessions.prompt', {
+        sessionId: session.id,
+        content: [{ type: 'text', text: prompt }],
+      })
+      await untilSession(
+        url,
+        session.id,
+        (s) => s.status === 'running',
+        'take the prompt',
+        30_000,
+      ).catch(() => {})
+      await untilSession(url, session.id, (s) => s.status === 'ready', 'finish its turn')
+    }
+    await host(url, 'sessions.rename', { sessionId: session.id, title: `Upgrade check ${i + 1}` })
     ids.push(session.id)
   }
+  await host(url, 'memory.save', { scope: MEMORY_SCOPE, id: null, draft: MEMORY_DRAFT })
   return ids
 }
 
@@ -510,6 +549,38 @@ const logFolders = [
   path.join(data, 'logs'),
   ...(platform === 'darwin' ? [path.join(home, 'Library', 'Logs', PRODUCT)] : []),
 ]
+
+/** Returns migration failures, while ignoring successful "Migrated ..." info messages. */
+function migrationErrors() {
+  const errors = []
+  for (const folder of logFolders) {
+    if (!existsSync(folder)) continue
+    for (const name of readdirSync(folder).filter((file) => file.endsWith('.log'))) {
+      const file = path.join(folder, name)
+      for (const line of readFileSync(file, 'utf8').split('\n')) {
+        if (!/migrat/i.test(line)) continue
+        let message = line
+        try {
+          const parsed = JSON.parse(line)
+          message = parsed.message ?? line
+          if (
+            parsed.level &&
+            parsed.level !== 'error' &&
+            !/fail|cannot|could not|unable|error/i.test(message)
+          ) {
+            continue
+          }
+        } catch {
+          // Plain-text lines are checked by the failure words below.
+        }
+        if (/fail|cannot|could not|unable|error/i.test(message)) {
+          errors.push(`${name}: ${message}`)
+        }
+      }
+    }
+  }
+  return errors
+}
 
 /** The versions the app wrote at each start, from its logs. */
 function started() {
@@ -623,7 +694,9 @@ async function main() {
     for (const [key, value] of Object.entries(SETTINGS)) {
       if (before.settings[key] !== value) throw new Error(`${key} did not take ${value} on ${from}`)
     }
-    say(`made ${before.sessions.length} sessions and ${before.projects.length} projects`)
+    say(
+      `made ${before.sessions.length} session(s), ${before.projects.length} project(s) and ${before.memory.length} memory entr(y/ies)`,
+    )
 
     if (feed) {
       await update(app.page)
@@ -668,10 +741,40 @@ async function main() {
     )
     for (const session of before.sessions) {
       const kept = after.sessions.find((s) => s.id === session.id)
-      const said = (s) => (s ? `${JSON.stringify(s.title)}, ${s.entries} entries` : 'gone')
-      const same = !!kept && kept.title === session.title && kept.entries === session.entries
+      const said = (s) =>
+        s
+          ? `${JSON.stringify(s.title)}, ${s.entryCount} entries, ${s.messages.length} messages`
+          : 'gone'
+      const same =
+        !!kept &&
+        kept.title === session.title &&
+        kept.project === session.project &&
+        kept.entryCount === session.entryCount &&
+        JSON.stringify(kept.messages) === JSON.stringify(session.messages)
       expect(`Session ${session.id.slice(0, 8)}`, same, said(session), said(kept))
     }
+    expect(
+      'Memory entries',
+      before.memory.length === after.memory.length,
+      before.memory.length,
+      after.memory.length,
+    )
+    const missingMemory = before.memory.filter(
+      (entry) => !after.memory.some((kept) => JSON.stringify(kept) === JSON.stringify(entry)),
+    )
+    expect(
+      'Every memory entry is kept',
+      missingMemory.length === 0,
+      '',
+      missingMemory.map((m) => m.id).join(', ') || 'all kept',
+    )
+    const migrationFailures = migrationErrors()
+    expect(
+      'No migration errors in logs',
+      migrationFailures.length === 0,
+      '',
+      migrationFailures.join(' | ').slice(0, 600) || 'none',
+    )
   } catch (error) {
     expect(`The check ran to the end: ${error instanceof Error ? error.message : error}`, false)
     if (app) await screenshot(app.page, 'failed.png')

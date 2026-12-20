@@ -568,6 +568,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'browser.originSettled': HOST_MS,
   'browser.handedBack': HOST_MS,
   'browser.askSettled': HOST_MS,
+  'browser.bind': HOST_MS,
   'browser.tabs': HOST_MS,
   'browser.reportTabs': HOST_MS,
   'control.answerAsk': HOST_MS,

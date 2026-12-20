@@ -304,7 +304,9 @@ public struct AccountService: Sendable {
       throw AccountServiceError(
         code: "server_error", message: "\(path) answered \(response.statusCode)", status: response.statusCode)
     }
-    let message = body?["error_description"]?.stringValue ?? body?["message"]?.stringValue ?? code
+    // The report quota's error_description only spells out the code. Only message is localized.
+    let description = code == "report_quota_exceeded" ? nil : body?["error_description"]?.stringValue
+    let message = description ?? body?["message"]?.stringValue ?? code
     throw AccountServiceError(
       code: code, message: message, status: response.statusCode,
       reason: body?["reason"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },

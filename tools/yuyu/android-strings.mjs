@@ -142,9 +142,46 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    [
+      'The %@ data connection opened, but the host blocked Remote Desktop. Other route results are unavailable.',
+      '已通过 %@ 建立数据通道，但电脑拒绝了远程桌面连接。其他线路的尝试结果未知。',
+    ],
+    ['The direct connection timed out.', '直连超时。'],
+    ['Direct skipped. The host provided no addresses.', '跳过直连。电脑没有提供直连地址。'],
+    [
+      'Direct skipped. Only LAN addresses were available on cellular.',
+      '跳过直连。当前使用蜂窝网络，电脑只提供了局域网地址。',
+    ],
+    ['Direct failed. No host address was reachable.', '直连失败。无法连接到电脑提供的任何地址。'],
+    ['Direct connected, but the secure handshake failed.', '直连已接通，但安全握手失败。'],
+    ['P2P skipped. The control connection was offline.', '跳过 P2P。与电脑的控制连接已断开。'],
+    ['P2P skipped. One device does not support it.', '跳过 P2P。手机或电脑不支持此连接方式。'],
+    ['P2P opened, but the secure handshake failed.', 'P2P 通道已建立，但安全握手失败。'],
+    [
+      'P2P received no STUN responses. This network may block UDP.',
+      'P2P 未收到 STUN 响应，当前网络可能限制了 UDP。',
+    ],
+    [
+      'Relay skipped. No supported relay was available.',
+      '跳过中继。没有可传输远程桌面画面的中继。',
+    ],
+    ['Could not connect through a supported relay.', '尝试了受支持的中继，但未能连接。'],
+    ['P2P closed before the connection was ready.', 'P2P 在连接就绪前已关闭。'],
+    [
+      'The host blocked this route without reporting direct, P2P or relay attempts.',
+      '电脑拒绝了当前线路，未返回直连、P2P 或中继的尝试详情。',
+    ],
+    [
+      'Change remote access, permissions, direct connections and relays on the host computer.',
+      '请在电脑上修改远程访问开关、权限、直连和中继设置。',
+    ],
     ['Retry with %@', '用 %@ 重试'],
     ['Retries the failed turn immediately', '选择后立即重试失败的这一轮'],
     ['Publish a theme', '发布主题'],
+    [
+      'There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.',
+      '问题报告和回复附件共用的空间不足。请到官网的「我的账号 › 反馈」删除不再需要的报告后重试。',
+    ],
     // Upstream dropped the translation but still shows the text.
     [
       'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
@@ -265,6 +302,8 @@ function brandTable(source) {
       'The name, line and about are reviewed, so they can’t be edited here. Change your files and publish them with “New version…”. The new text replaces this once approved.',
       '名字、一句话描述和介绍都要审核，不能直接改。先改文件，再点「新版本…」发布，审核通过后一起换上。',
     ],
+    // The link to the website's guide to running a relay, which upstream has no text for.
+    ['How to set up your own relay', '如何自建中继'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {

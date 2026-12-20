@@ -375,6 +375,58 @@ private final class LinkedMuxTransport: StreamMuxTransport {
     #expect(scheduler.deferredCount == 0)
   }
 
+  @Test func directLaneWaitsForAnAuthenticatedAddress() async throws {
+    let host = TestHost()
+    let device = NoiseKeyPair()
+    await host.pair(device.publicKey)
+    await host.offer(features: [dataLaneFeature])
+    let first = DirectAddress(host: "192.168.1.10", port: 47123)
+    let second = DirectAddress(host: "192.168.1.11", port: 47123)
+    let (tcp, proxy) = MemoryTransport.pair()
+    let (ready, signal) = AsyncStream.makeStream(of: Void.self)
+    let drop = Task {
+      _ = try await proxy.receive()
+      proxy.close()
+      signal.finish()
+    }
+    defer { drop.cancel() }
+    let remote = RemoteChannel(
+      host: KnownHost(name: "Studio", publicKey: host.key.publicKey, addresses: [first, second]),
+      client: ClientInfo(version: "1", platform: "iOS"), deviceKey: { device },
+      connect: { address in
+        if address == first { return tcp }
+        for await _ in ready {}
+        try Task.checkCancellation()
+        return await host.connect()
+      })
+    let lane = try await ClientDataLane.dial(via: remote)
+    defer { lane.close() }
+    #expect(lane.routeKind == .lanDirect)
+    #expect(tcp.isClosed)
+  }
+
+  @Test func localNetworkDenialSurvivesOtherFailedAddresses() async throws {
+    let first = DirectAddress(host: "192.168.1.20", port: 47123)
+    let second = DirectAddress(host: "192.168.1.21", port: 47123)
+    let relay = HostRelay(id: "0123456789abcdef0123456789abcdef", urls: [Relay.main])
+    let host = KnownHost(name: "Studio", publicKey: NoiseKeyPair().publicKey, addresses: [first, second], relay: relay)
+    let remote = RemoteChannel(
+      host: host, client: ClientInfo(version: "1", platform: "iOS"), deviceKey: { NoiseKeyPair() },
+      connect: { address in
+        throw address == first ? TransportError.localNetworkDenied : TransportError.closed
+      })
+    do {
+      _ = try await ClientDataLane.dial(via: remote)
+      Issue.record("Expected a restriction")
+    } catch let error as HostRequestError {
+      #expect(error.isOfficialRelayRestricted)
+      #expect(error.dataLaneFailure?.direct == .localNetworkDenied)
+      #expect(error.dataLaneFailure?.peer == .offline)
+      #expect(error.dataLaneFailure?.relay == .unavailable)
+      #expect(error.p2pReason == .closed)
+    }
+  }
+
   @Test func officialRelayBanIsStrictFailClosedWithZeroFallback() async throws {
     // Set up a mock host reachable ONLY over the official relay (`relay.kettu.sh`), no LAN, no P2P.
     let hostKey = NoiseKeyPair()
@@ -436,6 +488,9 @@ private final class LinkedMuxTransport: StreamMuxTransport {
       switch event {
       case .error(let err):
         if err.isOfficialRelayRestricted { sawRestrictedError = true }
+        #expect(err.dataLaneFailure?.direct == .noAddresses)
+        #expect(err.dataLaneFailure?.peer == .unsupported)
+        #expect(err.dataLaneFailure?.relay == .unavailable)
       case .fallbackRpc:
         sawFallbackRpc = true
       default:

@@ -82,8 +82,19 @@ import java.util.UUID
 
 suspend fun HostClient.hostSettings(): HostSettings = call("settings.get")
 
-suspend fun HostClient.updateHostSettings(patch: HostSettingsPatch): HostSettings =
-    call("settings.update", buildJsonObject { put("patch", patch.json) })
+// Keep in sync with HOST_SETTING_KEYS.remote. An owner phone is not a local or web admin.
+fun canUpdateRemoteSetting(key: String): Boolean = when (key) {
+    "name", "relayRegions", "allowUserForwards", "allowLanForwards", "inbox" -> true
+    else -> false
+}
+
+suspend fun HostClient.updateHostSettings(patch: HostSettingsPatch): HostSettings {
+    val remote = patch.json["remote"]
+    if (remote != null && (remote !is JsonObject || !remote.keys.all(::canUpdateRemoteSetting))) {
+        throw HostRpcException("forbidden", "Change remote access, permissions, direct connections and relays on the host computer.")
+    }
+    return call("settings.update", buildJsonObject { put("patch", patch.json) })
+}
 
 suspend fun HostClient.setAgentBinary(harnessId: String, path: String): HostSettings =
     call("settings.setAgentBinary", buildJsonObject {
@@ -454,7 +465,7 @@ suspend fun HostClient.submitReport(ref: String): SubmittedReport {
     val answer = channel.request("host.submitReport", buildJsonObject { put("ref", ref) }) as? JsonObject
     val id = answer?.str("id")
     if (answer?.bool("ok") != true || id == null) {
-        throw ReportNotSubmittedException(answer?.str("reason") ?: "failed")
+        throw ReportNotSubmittedException(answer?.str("reason") ?: "failed", answer?.str("message"))
     }
     return SubmittedReport(
         id = id,

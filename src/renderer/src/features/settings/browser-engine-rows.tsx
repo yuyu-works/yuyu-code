@@ -18,6 +18,7 @@ import { useTranslation } from 'react-i18next'
 import {
   browserExtensionDocsUrl,
   browserExtensionDownloadUrl,
+  browserProfileLabel,
   classifyExternalChromeError,
   filterRemainingInstalledBrowsers,
   type BrowserEngineMode,
@@ -41,6 +42,7 @@ import {
   useBrowserExtensionUpdatesStore,
 } from '@renderer/stores/browser-extension-updates'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { loadSources } from '@renderer/stores/sign-ins'
 import {
   ControlError,
@@ -102,6 +104,8 @@ function ExtensionProfileRow({
   updateTarget?: BrowserExtensionDownloadTarget
 }) {
   const { t } = useTranslation('settings')
+  const hostName = useHostsStore((s) => s.status?.self.name)
+  const label = browserProfileLabel(inst.browserName, inst.profileName, hostName)
   const pingRefresh = useRefresh()
   const [ping, setPing] = useState<{ result: ExternalExtensionPingResult; seq: number } | null>(
     null,
@@ -141,8 +145,8 @@ function ExtensionProfileRow({
         }
         name={
           <span className="k-ext-row-title">
-            <span className="truncate">
-              {inst.browserName} · {inst.profileName}
+            <span className="truncate" title={label}>
+              {label}
             </span>
             {inst.isDefault && (
               <span className="k-ext-pill-badge">{t('browser.engine.defaultExternalTarget')}</span>

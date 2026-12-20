@@ -66,10 +66,6 @@ final class HostAdminModel {
   private(set) var sshLeases: [SshAccessLease] = []
   /// Why the last read failed, as when the host is older than these requests.
   private(set) var readError: String?
-  /// The code this device opened under Add device.
-  private(set) var pairingCode: Int?
-  /// How that code is going; nil until the host first says.
-  private(set) var pairing: HostPairing?
 
   /// Callback notified whenever the host reports a new update status, used by fleet orchestration.
   @ObservationIgnored var onUpdateStatusChanged: ((HostUpdateStatus) -> Void)?
@@ -77,8 +73,6 @@ final class HostAdminModel {
   @ObservationIgnored private weak var host: HostModel?
   @ObservationIgnored private var following: Task<Void, Never>?
   @ObservationIgnored private var reading: Task<Void, Never>?
-  /// A code's progress may come before the answer that names the code.
-  @ObservationIgnored private var heard: [Int: HostPairing] = [:]
 
   init(host: HostModel) {
     self.host = host
@@ -315,9 +309,7 @@ final class HostAdminModel {
       if let host {
         ThemeStore.shared.receive(hostThemes, from: host)
       }
-    case .pairing(let codeId, let state):
-      heard[codeId] = state
-      if pairingCode == codeId { pairing = state }
+    case .pairing: break
     // The app's pairing requests answer these, wherever the user is.
     case .discovery, .deviceJoined: break
     }
@@ -646,33 +638,5 @@ final class HostAdminModel {
   func unpublish(_ artifactId: String) async throws {
     guard let client else { return }
     sharing = try await client.unpublish(artifactId).available()
-  }
-
-  // MARK: Pairing a device from here
-
-  /// Opens a code for one device, which voids the one opened before; false while remote access
-  /// is off.
-  func openPairing() async throws -> Bool {
-    guard let client else { return false }
-    pairingCode = nil
-    pairing = nil
-    guard let codeId = try await client.openPairing() else { return false }
-    pairingCode = codeId
-    pairing = heard[codeId]
-    return true
-  }
-
-  func answerPairing(add: Bool, name: String) async throws {
-    guard let client, let codeId = pairingCode else { return }
-    try await client.answerPairing(codeId, add: add, name: name)
-  }
-
-  /// Leaving Add device voids its code.
-  func closePairing() {
-    guard let client, let codeId = pairingCode else { return }
-    pairingCode = nil
-    pairing = nil
-    heard = [:]
-    Task { try? await client.closePairing(codeId) }
   }
 }

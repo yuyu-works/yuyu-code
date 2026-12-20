@@ -57,6 +57,7 @@ import { Projects } from './projects'
 import { ScratchFolders } from './scratch'
 import { HostError } from './errors'
 import { SessionTools, type SessionToolsDeps } from './session-tools'
+import { createValidators } from './validate'
 import { SYNTHETIC_MODE_ID } from './session-updates'
 import {
   carriedBoundaryIndex,
@@ -17335,6 +17336,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       ],
     })
 
+    let nextSession = 0
     const app = agent({ name: 'agy-3463' })
       .onRequest(methods.agent.initialize, () => ({
         protocolVersion: 1,
@@ -17349,7 +17351,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
         const meta = params._meta as Record<string, unknown> | undefined
         fullAccessProcess = meta?.['sh.kettu/session-flag'] === true
         sessionMode = 'default'
-        return { sessionId: 'agy-s1', configOptions: [modeOption()] }
+        return { sessionId: `agy-s${++nextSession}`, configOptions: [modeOption()] }
       })
       .onRequest(methods.agent.session.resume, async (ctx) => {
         const params = ctx.params as Record<string, unknown>
@@ -17454,6 +17456,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       db,
       sessionId: created.id,
       acpSessionId: 'agy-s1',
+      repo,
       sent,
       isFullAccessProcess: () => fullAccessProcess,
       client: () => clientCtx!,
@@ -17490,6 +17493,196 @@ describe('Antigravity full-access switching under prompts, background work, and 
       },
     }
   }
+
+  async function checkAgyApproval(
+    fx: Awaited<ReturnType<typeof setupAgyFixture>>,
+    id: string,
+    expected: 'ask' | 'allow',
+  ) {
+    await fx.waitForHeldPrompt()
+    const { session } = await fx.sessions.open(id)
+    expect(session.config.find((o) => o.id === 'mode')?.value).toBe(AGY_FULL)
+    expect(fx.isFullAccessProcess()).toBe(true)
+    let answered = false
+    const answer = fx
+      .client()
+      .request(methods.client.session.requestPermission, {
+        sessionId: session.acpSessionId,
+        toolCall: {
+          toolCallId: 'run',
+          name: 'run_command',
+          kind: 'execute',
+          title: 'Run tests',
+          rawInput: { CommandLine: 'npm test' },
+        },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      })
+      .then((result) => {
+        answered = true
+        return result
+      })
+    await vi.waitFor(() =>
+      expect(answered || fx.sessions.summary(id).status === 'awaiting_permission').toBe(true),
+    )
+    const card = (await fx.sessions.open(id)).entries.find((e) => e.kind === 'tool' && e.permission)
+    if (card?.kind === 'tool' && card.permission) {
+      await fx.sessions.respond(id, card.permission.requestId, { optionId: 'deny' })
+    }
+    expect(await answer).toEqual({
+      outcome: { outcome: 'selected', optionId: expected === 'ask' ? 'deny' : 'allow' },
+    })
+    expect(Boolean(card)).toBe(expected === 'ask')
+    expect(fx.sessions.isSessionFullAccess(id)).toBe(false)
+    expect(fx.sessions.sshSessionMode(id).mode).toBe('ask')
+    fx.finishPrompt()
+  }
+
+  it.each(['inherit', 'explicit', 'child'] as const)(
+    'honors owner-delegated agy Full access (%s) without granting other tools',
+    async (kind) => {
+      const fx = await setupAgyFixture()
+      try {
+        const { sessions, repo } = fx
+        await sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+        const caller =
+          kind === 'child'
+            ? (
+                await sessions.create({
+                  agentId: 'antigravity',
+                  projectPath: repo,
+                  parentId: fx.sessionId,
+                })
+              ).id
+            : fx.sessionId
+        fx.holdPrompt()
+        const id = await sessions.startFromTool(caller, {
+          prompt: 'Build',
+          options: {},
+          report: false,
+          ...(kind === 'explicit' ? { mode: AGY_FULL } : {}),
+          ...(kind === 'child' ? { projectPath: dir } : {}),
+        })
+        await checkAgyApproval(fx, id, 'allow')
+        await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+        fx.holdPrompt()
+        await sessions.sendFromTool(id, 'Report', { sessionId: 'other', title: 'Other' }, false)
+        await checkAgyApproval(fx, id, 'ask')
+      } finally {
+        await fx.cleanup()
+      }
+    },
+  )
+
+  it.each(['owner', 'unknown', 'no tier', 'mismatched', 'external', 'plugin', 'unpaired'] as const)(
+    'checks the paired starter before skipping agy Full access approval (%s)',
+    async (kind) => {
+      const fx = await setupAgyFixture()
+      try {
+        const sessionId =
+          kind === 'external' ? 'external:mcp' : kind === 'plugin' ? 'plugin:sample' : 'caller'
+        const params = createValidators('darwin')['sessions.create']({
+          agentId: 'antigravity',
+          projectPath: fx.repo,
+          options: { mode: AGY_FULL },
+          ...(kind === 'no tier' ? {} : { permissionMode: 'full-access' }),
+          prompt: [{ type: 'text', text: 'Build' }],
+          from: {
+            hostId: 'peer',
+            sessionId: kind === 'mismatched' ? 'other' : sessionId,
+            title: 'Owner',
+          },
+          remoteStartedBy: {
+            hostId: 'peer',
+            sessionId,
+            ...(kind === 'unknown' ? {} : { ownerInitiated: true }),
+          },
+        })
+        fx.holdPrompt()
+        const { id } = await fx.sessions.create({
+          ...params,
+          ...(kind !== 'unpaired' ? { device: { id: 'paired', name: 'Desktop' } } : {}),
+        })
+        await checkAgyApproval(fx, id, kind === 'owner' ? 'allow' : 'ask')
+      } finally {
+        await fx.cleanup()
+      }
+    },
+  )
+
+  it.each(['channel', 'webhook', 'main', 'routine', 'task'] as const)(
+    'keeps agy Full access approval for a child started by %s',
+    async (origin) => {
+      const fx = await setupAgyFixture()
+      try {
+        const { sessions, repo } = fx
+        const start = {
+          agentId: 'antigravity',
+          projectPath: repo,
+          prompt: 'Build',
+          options: {},
+        } as const
+        fx.holdPrompt()
+        let caller: string
+        if (origin === 'routine') {
+          caller = (
+            await sessions.createRun({
+              ...start,
+              routine: { routineId: 'daily', runId: 'run', trigger: 'schedule', scheduledFor: 1 },
+              scope: { level: 'commands', web: false },
+              mode: 'default',
+              permissionMode: 'full-access',
+              allowSubsessions: true,
+            })
+          ).id
+        } else if (origin === 'task') {
+          caller = (
+            await sessions.createStep({
+              ...start,
+              worktree: null,
+              prepare: false,
+              title: 'Step',
+              permission: { source: 'explicit', level: 'full-access' },
+              task: { taskId: 'task', stepId: 'step', roundId: 'round' },
+            })
+          ).id
+        } else {
+          caller = (
+            await sessions.createBotWorkSession({
+              ...start,
+              model: null,
+              title: 'Work',
+              level: 'full',
+              mode: AGY_FULL,
+              worktree: false,
+              bot: {
+                botId: 'bot',
+                role: 'work',
+                requestId: 'req',
+                homeHostId: null,
+                botName: 'Bot',
+                botHandle: 'bot',
+                sourceKind: origin,
+              },
+            })
+          ).sessionId
+        }
+        await checkAgyApproval(fx, caller, 'ask')
+        await vi.waitFor(() => expect(sessions.summary(caller).status).toBe('ready'))
+        fx.holdPrompt()
+        const id = await sessions.startFromTool(caller, {
+          prompt: 'Check',
+          options: {},
+          report: false,
+        })
+        await checkAgyApproval(fx, id, 'ask')
+      } finally {
+        await fx.cleanup()
+      }
+    },
+  )
 
   it('auto-approves plain tool permissions when entering Full access during a turn, and rejects leaving Full access while awaiting permission', async () => {
     const fx = await setupAgyFixture()

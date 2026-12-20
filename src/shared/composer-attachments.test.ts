@@ -5,8 +5,10 @@ import zhComposer from './locales/zh-CN/composer.json'
 import zhSession from './locales/zh-CN/session.json'
 import {
   filterAddSectionsForAttachmentPolicy,
+  formatDroppedPaths,
   isAttachmentAddAction,
   lastVisibleComposerAttachment,
+  resolveComposerDropAction,
   resolveComposerPasteAction,
   resolveEmptyBackspaceAttachment,
   resolveRemoteFileAttachmentPath,
@@ -335,6 +337,35 @@ describe('resolveRemoteFileAttachmentPath', () => {
       ok: false,
       reason: 'host_mismatch',
     })
+  })
+})
+
+describe('resolveComposerDropAction', () => {
+  it('inserts paths only for an Alt or Option drop on the local desktop', () => {
+    const local = { altKey: true, remote: false, isWeb: false }
+    expect(resolveComposerDropAction(local)).toBe('insert-paths')
+    expect(resolveComposerDropAction({ ...local, altKey: false })).toBe('attach')
+    expect(resolveComposerDropAction({ ...local, remote: true })).toBe('attach')
+    expect(resolveComposerDropAction({ ...local, isWeb: true })).toBe('attach')
+  })
+})
+
+describe('formatDroppedPaths', () => {
+  it('quotes files and folders in drop order, one per line without a trailing separator', () => {
+    expect(formatDroppedPaths(['/work/my folder', '/work/a.txt', 'C:\\Project Files\\b.md'])).toBe(
+      '"/work/my folder"\n"/work/a.txt"\n"C:\\Project Files\\b.md"',
+    )
+  })
+
+  it('chooses quotes for each path and escapes every double quote when both kinds occur', () => {
+    expect(formatDroppedPaths([`/work/it's here`, '/work/"notes"', `/work/it's "new"`])).toBe(
+      `"/work/it's here"\n'/work/"notes"'\n"/work/it's \\"new\\""`,
+    )
+  })
+
+  it('omits files without a path on disk', () => {
+    expect(formatDroppedPaths(['', '/work/src', ''])).toBe('"/work/src"')
+    expect(formatDroppedPaths([''])).toBe('')
   })
 })
 

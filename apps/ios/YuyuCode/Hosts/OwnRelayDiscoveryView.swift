@@ -466,6 +466,12 @@ private struct OwnRelayDiscoveryConfigForm: View {
       }
       .labelStyle(TintedLabelStyle())
 
+      if existing == nil {
+        OutLink(
+          title: Text("How to set up your own relay", tableName: "Yuyu"), icon: .book,
+          url: app.account.relayGuideURL)
+      }
+
       if activePin != nil {
         LabeledContent {
           Pill("Cert pinned", tone: .blue)

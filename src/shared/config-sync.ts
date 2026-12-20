@@ -394,7 +394,8 @@ export interface SyncRemoteStatus {
   enabled: boolean
   proRequired?: boolean
   vaultGeneration: number
-  cursor: number
+  /** Older self-hosted relays report the revision only in the item list. */
+  cursor: number | null
   usedBytes: number
   quotaBytes: number | null
   itemCount?: number
@@ -497,6 +498,8 @@ export interface SyncStorageBackend {
     ifNoneMatch?: '*'
     deviceId?: string
     keyId?: string
+    canWrite?: () => boolean
+    signal?: AbortSignal
   }): Promise<SyncPutResult>
   delete(params: {
     domain: ConfigSyncDomain
@@ -504,9 +507,11 @@ export interface SyncStorageBackend {
     vaultGeneration: number
     ifMatch?: string
     keyId?: string
+    canWrite?: () => boolean
+    signal?: AbortSignal
   }): Promise<SyncDeleteResult>
-  /** Empties the vault; `vaultGeneration` is the generation the caller means to empty. */
-  reset(params?: { vaultGeneration: number }): Promise<{
+  /** Only backends that atomically check the generation and empty the vault can offer reset. */
+  reset?(params: { vaultGeneration: number }): Promise<{
     vaultGeneration: number
     usedBytes: number
   }>

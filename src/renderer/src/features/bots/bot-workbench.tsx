@@ -2661,7 +2661,7 @@ export function BotEmptyComposer({
             </div>
           </div>
         </div>
-        <DropOverlay shown={drop.over} starting={sending} agentName={bot.name} />
+        <DropOverlay shown={drop.over} starting={sending} agentName={bot.name} hostId={hostId} />
       </div>
     )
   }
@@ -2733,7 +2733,7 @@ export function BotEmptyComposer({
         </div>
       </div>
 
-      <DropOverlay shown={drop.over} starting={sending} agentName={bot.name} />
+      <DropOverlay shown={drop.over} starting={sending} agentName={bot.name} hostId={hostId} />
     </div>
   )
 }

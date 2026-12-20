@@ -376,23 +376,23 @@ struct BotsListView: View {
         }
       }
       .swipeActions(edge: .leading, allowsFullSwipe: true) {
-        Button {
+        SwipeButton(
+          title: pinned ? Text("Unpin") : Text("Pin"), icon: pinned ? .unpin : .pin, color: Palette.usageOrange
+        ) {
           withAnimation(.snappy(duration: 0.2)) {
             savedPins = BotPinStore.toggle(item.id, saved: savedPins)
           }
-        } label: {
-          Label(pinned ? "Unpin" : "Pin", image: pinned ? .unpin : .pin)
         }
-        .tint(Palette.control)
       }
       .swipeActions(edge: .trailing, allowsFullSwipe: true) {
         if item.host.state.isConnected {
-          Button {
-            item.host.setBotPaused(item.bot.id, paused: !item.bot.paused)
-          } label: {
-            Label(item.bot.paused ? "Resume" : "Pause", image: item.bot.paused ? .play : .pause)
+          let paused = item.bot.paused
+          SwipeButton(
+            title: paused ? Text("Resume") : Text("Pause"), icon: paused ? .play : .pause,
+            color: paused ? Palette.online : Palette.warning
+          ) {
+            item.host.setBotPaused(item.bot.id, paused: !paused)
           }
-          .tint(item.bot.paused ? Palette.online : Palette.warning)
         }
       }
       .plainRow()

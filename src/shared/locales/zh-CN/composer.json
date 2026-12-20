@@ -453,6 +453,8 @@
     "sentLinkedFolder": "以文件夹链接发送",
     "dropTitle": "松手即可添加",
     "dropHint": "图片、文件和文件夹 · 一次最多 {{count}} 个",
+    "dropPathHint": "按住 {{alt}} 插入路径",
+    "dropRemoteHint": "会话在另一台电脑上，只能添加附件",
     "notOnDisk": "它不是磁盘上的文件，无法添加。",
     "theAgent": "智能体",
     "folderOtherHost": "这台电脑上的文件夹不能发到另一台电脑上的会话，请改为添加里面的文件。",

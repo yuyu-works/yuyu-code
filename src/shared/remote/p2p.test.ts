@@ -230,6 +230,23 @@ describe('STUN-only selection (ZERO TURN) and multi-STUN NAT diagnostics', () =>
 })
 
 describe('Host PeerAnswers rate limiting, candidate cap, and single-PC dual-channel', () => {
+  it('reports ICE failure before the first channel opens', async () => {
+    const sys = fakeSystem()
+    const sent: P2pMessage[] = []
+    const host = new PeerAnswers({
+      system: sys,
+      send: (message) => sent.push(message),
+      accept: () => {},
+    })
+    host.signal({ type: 'p2p.offer', id: 'test', sdp: DATA_SDP })
+    await flush()
+    const peer = sys.peers[0]!
+    peer.iceConnectionState = 'failed'
+    peer.oniceconnectionstatechange?.(null)
+    expect(sent.at(-1)).toEqual({ type: 'p2p.close', id: 'test', reason: 'ice_failed' })
+    expect(peer.closed).toBe(true)
+  })
+
   it('enforces per-device rate limit (max 6 offers/min) and candidate cap (max 32)', async () => {
     let now = 1_000
     const sys = fakeSystem(['stun1.kettu.sh:3478'])

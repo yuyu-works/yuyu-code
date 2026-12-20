@@ -2,6 +2,7 @@ import { useState, type ComponentProps } from 'react'
 import { RefreshIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { REPOSITORY_URL } from '@shared/yuyu/brand'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
@@ -78,7 +79,7 @@ export function RefreshCacheFooter({
   className?: string
   onRefresh?: () => Promise<void> | void
 }) {
-  const { t } = useTranslation('web')
+  const { t } = useTranslation(['web', 'marketplace'])
   const [busy, setBusy] = useState(false)
 
   const handleClick = (): void => {
@@ -96,6 +97,21 @@ export function RefreshCacheFooter({
     >
       {version && <span className="tabular-nums">{t('cache.version', { version })}</span>}
       {version && <span aria-hidden>·</span>}
+      {window.kettu?.relayPage && (
+        <>
+          <a
+            href={
+              version && version !== '0.0.0' ? `${REPOSITORY_URL}/tree/v${version}` : REPOSITORY_URL
+            }
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-2"
+          >
+            {t('marketplace:redesign.item.sourceCode')}
+          </a>
+          <span aria-hidden>·</span>
+        </>
+      )}
       <Button
         type="button"
         variant="link"

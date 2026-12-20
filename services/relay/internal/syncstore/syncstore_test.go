@@ -161,6 +161,26 @@ func TestSyncStoreFullLifecycleAndIsolation(t *testing.T) {
 	srv2 := httptest.NewServer(store2)
 	defer srv2.Close()
 
+	checkStatus := func(generation, cursor int) {
+		t.Helper()
+		resp := doReq(t, srv2, http.MethodGet, "/v1/sync/status", "krk_alice", nil, nil)
+		defer resp.Body.Close()
+		var status struct {
+			VaultGeneration int  `json:"vaultGeneration"`
+			Cursor          *int `json:"cursor"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
+			t.Fatal(err)
+		}
+		if status.Cursor == nil {
+			t.Fatal("missing cursor in sync status")
+		}
+		if status.VaultGeneration != generation || *status.Cursor != cursor {
+			t.Fatalf("got generation %d cursor %d, want %d and %d", status.VaultGeneration, *status.Cursor, generation, cursor)
+		}
+	}
+	checkStatus(listOut.VaultGeneration, listOut.NextCursor)
+
 	resp = doReq(t, srv2, http.MethodPost, "/v1/sync/reset", "krk_alice", nil, map[string]string{
 		"X-Sync-Vault-Generation": "1",
 	})
@@ -170,6 +190,7 @@ func TestSyncStoreFullLifecycleAndIsolation(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || int(resetOut["vaultGeneration"].(float64)) != 2 {
 		t.Fatalf("unexpected reset result: %d %+v", resp.StatusCode, resetOut)
 	}
+	checkStatus(2, 0)
 }
 
 func TestSyncStoreResetRequiresCurrentGeneration(t *testing.T) {

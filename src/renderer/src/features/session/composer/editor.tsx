@@ -301,7 +301,7 @@ export function ComposerEditor({
             EditorView.domEventHandlers({
               keydown: (event) => keyDown(event),
               paste: (event) => pasted(event),
-              // Files dropped on the box are attachments, which the column's drop handler adds;
+              // The column handles file drops as attachments or paths at the active caret,
               // board references are inserted at the active caret by the composer's drop handler,
               // and artifact rows become references through the box's.
               drop: (event) =>

@@ -2118,10 +2118,11 @@ public struct SubmittedReport: Hashable, Sendable {
   public var system: String
 }
 
-/// Why the host could not submit a report: `too_large`, `rate_limited`, `unauthorized`,
-/// `signed_out`, `network` or `failed`.
+/// Why the host could not submit a report: `too_large`, `rate_limited`, `report_quota_exceeded`,
+/// `unauthorized`, `signed_out`, `network` or `failed`.
 public struct ReportNotSubmitted: Error, Hashable, Sendable {
   public var reason: String
+  public var message: String?
 }
 
 // MARK: Events

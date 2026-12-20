@@ -18,7 +18,7 @@ import type { Locale } from '@shared/locale'
 import type { MarketAccount } from '@shared/market-publish'
 import { sitePrefix } from '@shared/yuyu/brand'
 import { parseAccountRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
-import type { ReportSubmitFailure } from '@shared/report'
+import type { ReportUploadResult } from '@shared/report'
 import type { BetaVerificationStatus, BetaVoteInput } from '@shared/updates'
 import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
@@ -982,9 +982,7 @@ export class Account {
   }
 
   /** Submits a problem report with this sign-in: its id, or why not. */
-  async submitReport(
-    upload: ReportUpload,
-  ): Promise<{ ok: true; id: string } | { ok: false; reason: ReportSubmitFailure }> {
+  async submitReport(upload: ReportUpload): Promise<ReportUploadResult> {
     if (!this.stored || !this.options.cloud()) return { ok: false, reason: 'signed_out' }
     const generation = this.generation
     const submit = (token: string): Promise<string> => {
@@ -1006,7 +1004,7 @@ export class Account {
       }
       if (error instanceof TokenUnreadable || isRevokedRefreshError(error)) await this.failed(error)
       else this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
-      return { ok: false, reason: submitFailure(error) }
+      return submitFailure(error)
     }
   }
 

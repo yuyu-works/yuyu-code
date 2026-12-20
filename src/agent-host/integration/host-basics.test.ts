@@ -342,7 +342,7 @@ describe('model-refresh', () => {
   })
 })
 
-it('uses the RPC port to distinguish desktop and device provider moves', async () => {
+it('holds credentials on both desktop and device provider moves', async () => {
   const host = await startTestHost()
   try {
     const desktop = host.connect()
@@ -357,10 +357,17 @@ it('uses the RPC port to distinguish desktop and device provider moves', async (
     })
     const move = (port: TestPort, chat: string) =>
       port.request('providers.update', { providerId: id, patch: { endpoints: { chat }, headers } })
-    expect((await move(desktop, 'https://moved.example')).key.set).toBe(true)
-    const changed = await move(phone, 'https://other.example')
-    expect(changed.key).toMatchObject({ set: false, held: true, headersHeld: true })
-    expect(changed.headers).toEqual({})
+    for (const port of [desktop, phone]) {
+      const changed = await move(port, 'https://moved.example')
+      expect(changed.key).toMatchObject({ set: false, held: true, headersHeld: true })
+      expect(changed.headers).toEqual({})
+      const restored = await port.request('providers.update', {
+        providerId: id,
+        patch: { endpoints: { chat: 'https://relay.example/v2' } },
+      })
+      expect(restored.key.set).toBe(true)
+      expect(restored.headers).toEqual(headers)
+    }
   } finally {
     await host.stop()
   }

@@ -1,7 +1,7 @@
 // 可插拔 E2EE 云同步存储后端插件端到端测试：
 // 将模拟第三方 syncBackend 插件脚本运行在真实 QuickJS PluginManager 沙箱内，串联
 // PluginSyncBackendDispatcher -> PluginSyncStorageBackend -> ConfigSyncService，验证：
-// 1. Free 账号选中第三方插件后端不依赖 Pro 订阅完成 E2EE 初始化、加密上传、分页增量拉取、冲突检测与重置加密库；
+// 1. A free account can sync through a plugin, but cannot reset a vault unconditionally.
 // 2. 零知识约束：插件侧只收到密文 Base64 与元数据，绝无明文配置或主密钥泄露；
 // 3. 宿主严格校验：拦截非法 domain、超过 2 MiB 的密文 Base64、非法返回结构与插件抛错，绝不崩主进程；
 // 4. 动态刷新：插件启停/增删触发 onPluginBackendsChanged() 实时更新 availableBackends。
@@ -34,7 +34,7 @@ import { loadEngine, type Engine } from '../../plugin-host/engine'
 import { HOST_FUNCTIONS } from '../../plugin-host/host-functions'
 import { PluginManager } from '../../plugin-host/plugins'
 import { InMemorySyncKeyStore } from './crypto'
-import type { LocalSyncAdapter, SyncApplyBatch } from './manager'
+import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
 import { createInstalledPluginSyncBackend, PluginSyncStorageBackend } from './plugin-backend'
 import {
   applyPortableSettings,
@@ -135,12 +135,11 @@ class MemoryLocalAdapter implements LocalSyncAdapter {
 
 /**
  * 运行在 QuickJS 沙箱内的零知识内存存储后端插件脚本：
- * - 实现全部 6 个 `sync.*` 事件；
  * - 刻意每次 `sync.listItems` 最多返回 1 条并设置 `hasMore: true`，顺带测试宿主自动分页；
  * - 通过 `exports.dumpObserved()` 暴露插件实际见到的全部入参用于零知识断言。
  */
 const MOCK_WEBDAV_PLUGIN_SCRIPT = `
-  let generation = 1
+  const generation = 1
   let nextRevision = 1
   const items = new Map()
   const observedPuts = []
@@ -259,13 +258,6 @@ const MOCK_WEBDAV_PLUGIN_SCRIPT = `
     return { ok: true, revision, etag, tombstoneExpiresAt }
   })
 
-  kettu.on('sync.resetVault', () => {
-    items.clear()
-    generation += 1
-    nextRevision = 1
-    return { generation, nextRevision, updatedAt: Date.now() }
-  })
-
   exports.dumpObserved = () => observedPuts
 `
 
@@ -306,55 +298,48 @@ function createSandboxDispatcher(
   return { manager, dispatcher, decls }
 }
 
-it('does not dispatch a plugin reset after the generation check was aborted', async () => {
+it('refuses plugin resets before recording or sending a request', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'kettu-sync-plugin-reset-'))
+  tempDirs.push(dataDir)
   const actions: string[] = []
   const backend = new PluginSyncStorageBackend({
-    backendId: 'plugin:test:store',
+    backendId: 'plugin:p112233445566:store',
     invoke: async ({ action }) => {
       actions.push(action)
-      return {
-        ok: true,
-        result: {
-          generation: 1,
-          nextRevision: 1,
-          itemCount: 1,
-          usedBytes: 1,
-          quotaBytes: null,
-          updatedAt: 1,
-        },
+      if (action === 'getStatus') {
+        return {
+          ok: true,
+          result: { generation: 1, nextRevision: 1, itemCount: 0, usedBytes: 0, quotaBytes: null },
+        }
       }
+      throw new Error(`Unexpected plugin call: ${action}`)
     },
   })
-  const resetting = backend.reset({ vaultGeneration: 1 })
-  backend.abort?.()
-  await expect(resetting).rejects.toMatchObject({ code: 'aborted' })
-  expect(actions).toEqual(['getStatus'])
-})
-
-it('refuses a queued plugin reset when the generation has changed', async () => {
-  const actions: string[] = []
-  const backend = new PluginSyncStorageBackend({
-    backendId: 'plugin:test:store',
-    invoke: async ({ action }) => {
-      actions.push(action)
-      return {
-        ok: true,
-        result:
-          action === 'resetVault'
-            ? { generation: 3, nextRevision: 1, updatedAt: 1 }
-            : { generation: 2, nextRevision: 1, itemCount: 1, usedBytes: 1, quotaBytes: null },
-      }
-    },
+  const manager = new ConfigSyncManager({
+    accountId: 'acc',
+    deviceId: 'dev',
+    setupVault: { generation: 1 },
+    dataDir,
+    backend,
+    adapter: new MemoryLocalAdapter(),
+    keyStore: new InMemorySyncKeyStore(),
   })
-  await expect(backend.reset({ vaultGeneration: 1 })).rejects.toMatchObject({
-    code: 'vault_generation_mismatch',
-    serverGeneration: 2,
-  })
-  expect(actions).toEqual(['getStatus'])
+  try {
+    const record = async () => {
+      actions.push('record')
+    }
+    await expect(manager.eraseVault(record)).rejects.toMatchObject({ code: 'reset_unsupported' })
+    await expect(manager.resetVault()).rejects.toMatchObject({ code: 'reset_unsupported' })
+    manager.abort()
+    await expect(manager.eraseVault(record)).rejects.toMatchObject({ code: 'aborted' })
+    expect(actions).toEqual([])
+  } finally {
+    await manager.dispose()
+  }
 })
 
 describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零知识 + 严格校验）', () => {
-  it('Free 账号选中第三方插件后端完成初始化、加密上传、分页增量拉取、冲突检测、重置加密库与动态刷新', async () => {
+  it('syncs a free account through a plugin and keeps the key after refusing a reset', async () => {
     const pluginId = 'p112233445566'
     const backendId = pluginSyncBackendId(pluginId, 'webdav')
     const { manager, dispatcher } = createSandboxDispatcher({
@@ -532,25 +517,30 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
       domain: 'commands-roles',
     })
 
-    // 6. 重置加密库：触发 sync.resetVault 递增代次清空远端，且页面回退到 onboarding 态等待重新初始化
-    const afterReset = await serviceA.resetCloudVault()
-    expect(afterReset.vaultGeneration).toBe(2)
-    expect(resolveSyncPageMode(afterReset)).toBe('onboarding')
+    await expect(serviceA.resetCloudVault()).rejects.toMatchObject({ code: 'reset_unsupported' })
+    const afterReset = await serviceA.getState()
+    expect(afterReset).toMatchObject({
+      enabled: true,
+      keyInitialized: true,
+      keyFingerprint: enabledState.keyFingerprint,
+      vaultGeneration: enabledState.vaultGeneration,
+    })
+    expect(afterReset.pendingResetId).toBeUndefined()
 
-    // 7. 插件禁用后调用 onPluginBackendsChanged()，availableBackends 实时移除该插件后端；切回官方后端后 Free 账号仍可直接进入 onboarding 态
+    // Disabling the plugin or switching backends must still keep the existing key.
     const observedStates: ConfigSyncState[] = []
     serviceA.onChange((s) => observedStates.push(s))
     pluginEnabled = false
     await serviceA.onPluginBackendsChanged()
     const afterDisable = observedStates.at(-1)!
     expect(afterDisable.availableBackends.some((b) => b.id === backendId)).toBe(false)
-    expect(resolveSyncPageMode(afterDisable)).toBe('onboarding')
+    expect(resolveSyncPageMode(afterDisable)).toBe('active')
     expect(resolveFreePluginBackendRowState(afterDisable).hasInstalledPlugins).toBe(false)
 
     const backToOfficial = await serviceA.setBackend('kettu-cloud')
     expect(backToOfficial.backendId).toBe('kettu-cloud')
     expect(backToOfficial.status).not.toBe('pro_required')
-    expect(resolveSyncPageMode(backToOfficial)).toBe('onboarding')
+    expect(resolveSyncPageMode(backToOfficial)).toBe('active')
 
     serviceA.stop()
     serviceB.stop()

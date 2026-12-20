@@ -227,12 +227,9 @@ struct HostNotificationsPage: View {
               MutedRow(host: host, sessionId: sessionId)
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                   if editable {
-                    Button {
+                    SwipeButton(title: Text("Unmute"), icon: .bell, color: Palette.control) {
                       change { try await notifications.setMuted(false, session: sessionId, on: host) }
-                    } label: {
-                      Label("Unmute", image: .bell)
                     }
-                    .tint(Palette.control)
                   }
                 }
             }

@@ -44,11 +44,7 @@ export interface ProviderLibraryService {
   get(providerId: string): ModelProvider | null
   presets(options?: { refresh?: boolean }): Promise<ProviderPresetsState>
   create(input: ProviderCreateInput): Promise<ModelProvider>
-  update(
-    providerId: string,
-    patch: ProviderUpdatePatch,
-    source?: 'desktop' | 'device',
-  ): Promise<ModelProvider>
+  update(providerId: string, patch: ProviderUpdatePatch): Promise<ModelProvider>
   setKey(providerId: string, apiKey: string): Promise<ModelProvider>
   clearKey(providerId: string): Promise<ModelProvider>
   remove(providerId: string): Promise<void>

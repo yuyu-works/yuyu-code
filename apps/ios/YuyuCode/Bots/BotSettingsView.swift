@@ -893,7 +893,7 @@ private struct BotAccessSettingsContent: View {
       }
     }
     .swipeActions(edge: .trailing) {
-      Button("Remove", role: .destructive) {
+      SwipeButton(title: Text("Remove"), icon: .trash, color: Palette.dangerStrong) {
         removeGrant(grant)
       }
       .disabled(!online)
@@ -924,7 +924,7 @@ private struct BotAccessSettingsContent: View {
       .disabled(!online)
     }
     .swipeActions(edge: .trailing) {
-      Button("Revoke", role: .destructive) {
+      SwipeButton(title: Text("Revoke"), icon: .trash, color: Palette.dangerStrong) {
         removeGrant(grant)
       }
       .disabled(!online)

@@ -545,6 +545,30 @@ describe('ACP v2 mapper', () => {
 })
 
 describe('ACP v2 connection end-to-end', () => {
+  it.each(['antigravity', 'gemini'] as const)(
+    'limits delegated Full access command approval to agy (%s)',
+    async (agentId) => {
+      const createFakeV2Agent = await loadFakeV2Agent()
+      const { hooks } = makeHooks({ agentId })
+      const conn = AcpV2Connection.connect(inProcessTransport(createFakeV2Agent()), hooks)
+      try {
+        await conn.initialize('1.0.0')
+        const { sessionId } = await conn.newSession('/repo')
+        const state = makeTarget({ onPermission: async () => ({ optionId: 'deny' }) })
+        conn.register(sessionId, {
+          ...state.target,
+          isOwnerDirect: () => false,
+          isOwnerDelegatedFullAccess: () => true,
+        })
+        await conn.setConfigOption(sessionId, 'mode', 'full-access')
+        await conn.prompt(sessionId, [{ type: 'text', text: '[v2:permission-command]' }])
+        expect(state.permissions).toHaveLength(agentId === 'antigravity' ? 0 : 1)
+      } finally {
+        conn.close()
+      }
+    },
+  )
+
   it.each(['user', 'bot_work'] as const)(
     'checks the target before skipping Full access command confirmation for %s',
     async (origin) => {

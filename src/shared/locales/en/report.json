@@ -50,6 +50,7 @@
   "signInToSubmit": "Sign in to submit reports to Kettu and get an id for an issue.",
   "signIn": "Sign in",
   "notSubmitted": {
+    "quotaExceeded": "There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.",
     "tooLarge": "The report is too large to submit. Choose a shorter range or fewer extras, or save it and attach it to an issue.",
     "rateLimited": "Too many reports were submitted today. Save this one and attach it to an issue, or submit it tomorrow.",
     "unauthorized": "Your sign-in has ended. Sign in again, then submit.",

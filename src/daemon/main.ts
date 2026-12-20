@@ -709,6 +709,8 @@ function stamp(date: Date): string {
 
 /** What `kettu report` says when a report was saved but not submitted. */
 const NOT_SUBMITTED: Record<ReportSubmitFailure, string> = {
+  report_quota_exceeded:
+    'There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.',
   too_large:
     'The report is too large to submit; attach the saved file to an issue, or choose a shorter range or fewer extras',
   rate_limited:
@@ -821,7 +823,7 @@ async function report(
     // Submitting from the CLI may have rotated or cleared the stored refresh token; notify a
     // running daemon so it reloads the newest token instead of reusing the superseded one.
     await callControl(socket, 'account.reload', undefined, 5000).catch(() => null)
-    if (!submitted.ok) throw new Failure(NOT_SUBMITTED[submitted.reason])
+    if (!submitted.ok) throw new Failure(submitted.message ?? NOT_SUBMITTED[submitted.reason])
     out(
       `Submitted as ${submitted.id}. To tell us what happened, open an issue with it:\n` +
         `  ${reportIssueUrl(submitted)}\n`,

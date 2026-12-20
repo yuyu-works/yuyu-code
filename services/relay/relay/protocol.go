@@ -375,6 +375,24 @@ type Info struct {
 	Features []string          `json:"features"`
 	// Version is the relay program's, which clients may show; older relays have none.
 	Version string `json:"version,omitempty"`
+	Source  string `json:"source,omitempty"`
+}
+
+var (
+	releaseVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+$`)
+	commitVersion  = regexp.MustCompile(`^([0-9a-f]{12}|[0-9a-f]{40})$`)
+)
+
+func sourceURL(version string) string {
+	const repo = "https://github.com/yuyu-works/yuyu-code"
+	switch {
+	case releaseVersion.MatchString(version):
+		return repo + "/tree/v" + strings.TrimPrefix(version, "v") + "/services/relay"
+	case commitVersion.MatchString(version):
+		return repo + "/tree/" + version + "/services/relay"
+	default:
+		return repo
+	}
 }
 
 // SocketPath is the socket a request path names.

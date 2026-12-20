@@ -17,6 +17,7 @@ const ERROR_KEYS = [
   'vault_generation_mismatch',
   'reset_cleanup_pending',
   'reset_unconfirmed',
+  'reset_unsupported',
   'reset_not_applied',
   'reset_record_failed',
   'reset_leave_failed',
@@ -37,7 +38,11 @@ export function useSyncActionError(action?: string): string | null {
   )
   // The restart can leave sync off on the setup page, with no action in this renderer.
   const pending = useConfigSyncStore((s) => (action ? null : s.state?.errorCode))
-  if (pending === 'reset_cleanup_pending' || pending === 'reset_unconfirmed') {
+  if (
+    pending === 'reset_cleanup_pending' ||
+    pending === 'reset_unconfirmed' ||
+    pending === 'reset_record_failed'
+  ) {
     return t(`sync.errors.${pending}`)
   }
   if (!error) return null

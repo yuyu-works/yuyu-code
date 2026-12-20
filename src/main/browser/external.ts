@@ -4,6 +4,7 @@
 // origin approval, natural desktop sizing, orange Kettu tab groups, and idle CDP detachment.
 
 import {
+  browserProfileLabel,
   canonicalBrowserUrl,
   idleDetachMs,
   inferExternalBrowserIdFromName,
@@ -138,6 +139,8 @@ export interface ExternalBrowserDeps {
   env: AutoConnectEnv
   appVersion?: string
   helperBinaryPath?: string
+  hostName?(): string
+  onTabShared?(sessionId: string): void
   settings(): SettingsFile
   control(sessionId: string): SurfaceControl
   isInjecting(tabId: string): boolean
@@ -194,13 +197,6 @@ function isAllowedExternalUrl(url: string): boolean {
 
 function isControllablePageUrl(url: string): boolean {
   return !url || isAllowedExternalUrl(url)
-}
-
-/** 生成与设置页一致的外部扩展 Profile 显示名（如 `Google Chrome · test2`）。 */
-function extensionDisplayName(
-  conn: Pick<ExtensionConnection, 'browserName' | 'profileName'>,
-): string {
-  return `${conn.browserName} · ${conn.profileName}`
 }
 
 /** 归一化目标名称以便匹配（去除首尾空白、折叠多余空格并统一分隔符与大小写）。 */
@@ -279,6 +275,7 @@ export class ExternalBrowserManager {
   private readonly extensionServer: ExtensionServer
   private readonly extTargets = new Map<string, ExtensionCdpTarget>()
   private readonly extKnownTabs = new Map<string, ExtensionKnownTab>()
+  private readonly lastAppliedTabList = new WeakMap<ExtensionConnection, number>()
   /** Bidirectional mapping between extension tab IDs (ext:<instanceId>:<tabId>) and CDP targetIds. */
   private readonly extToCdpTargetId = new Map<string, string>()
   private readonly cdpToExtTabIds = new Map<string, Set<string>>()
@@ -582,7 +579,7 @@ export class ExternalBrowserManager {
         currentTarget = {
           id: conn.instanceId,
           engine: 'extension',
-          name: extensionDisplayName(conn),
+          name: this.extensionDisplayName(conn),
           profileName: conn.profileName,
           browserId: conn.browserId ?? inferExternalBrowserIdFromName(conn.browserName),
           browserName: conn.browserName,
@@ -623,7 +620,7 @@ export class ExternalBrowserManager {
       .listConnections()
       .map((conn) => ({
         id: conn.instanceId,
-        name: extensionDisplayName(conn),
+        name: this.extensionDisplayName(conn),
         profileName: conn.profileName,
         browserId: conn.browserId ?? inferExternalBrowserIdFromName(conn.browserName),
         browserName: conn.browserName,
@@ -749,7 +746,7 @@ export class ExternalBrowserManager {
 
     const targetId = resolved.kind === 'extension' ? resolved.conn.instanceId : 'autoconnect'
     const targetName =
-      resolved.kind === 'extension' ? extensionDisplayName(resolved.conn) : resolved.name
+      resolved.kind === 'extension' ? this.extensionDisplayName(resolved.conn) : resolved.name
 
     const prevEngine = this.engineOf(sessionId)
     const prevSession = this.sessions.get(sessionId)
@@ -1385,6 +1382,7 @@ export class ExternalBrowserManager {
       // 显式共享新标签时，默认将其置为当前操作标签，确保紧接着的对话直接读取该页面登录态。
       if (options?.makeActive || !session.agentTab) this.setAgentTab(session, extId)
       await this.ensureAttached(sessionId, extId)
+      if (this.sessionActivelyOwnsTab(sessionId, extId)) this.deps.onTabShared?.(sessionId)
       const state = this.sessionState(sessionId)
       this.deps.onSessionState(state)
       this.syncExtensionStates()
@@ -1424,6 +1422,7 @@ export class ExternalBrowserManager {
     session.allowedTabs.add(targetId)
     if (options?.makeActive || !session.agentTab) this.setAgentTab(session, targetId)
     await this.ensureAttached(sessionId, targetId)
+    if (this.sessionActivelyOwnsTab(sessionId, targetId)) this.deps.onTabShared?.(sessionId)
     const state = this.sessionState(sessionId)
     this.deps.onSessionState(state)
     return state
@@ -2376,7 +2375,14 @@ export class ExternalBrowserManager {
   }
 
   private async refreshExtensionTabs(conn: ExtensionConnection): Promise<ExtensionTabRecord[]> {
+    const generation = ++this.nextGeneration
     const res = await conn.request<{ tabs?: ExtensionTabRecord[] }>('tabs.list')
+    // A popup share can refresh the same profile while an older list is still in flight.
+    // Applying the older snapshot would make pruneDeadTabs revoke the new share.
+    if (generation < (this.lastAppliedTabList.get(conn) ?? 0)) {
+      return [...this.extKnownTabs.values()].filter((tab) => tab.instanceId === conn.instanceId)
+    }
+    this.lastAppliedTabList.set(conn, generation)
     const tabs = Array.isArray(res?.tabs) ? res.tabs : []
     const liveIds = new Set<string>()
     for (const tab of tabs) {
@@ -4765,6 +4771,10 @@ export class ExternalBrowserManager {
     return attached.size
   }
 
+  private extensionDisplayName(conn: ExtensionConnection): string {
+    return browserProfileLabel(conn.browserName, conn.profileName, this.deps.hostName?.())
+  }
+
   /** 按用户输入解析待切换的外部浏览器目标（支持 default / autoconnect / targetId / 显示名 / Profile 名）。 */
   private async resolveExternalTargetQuery(
     query: string,
@@ -4833,16 +4843,19 @@ export class ExternalBrowserManager {
 
     // 2. 按完整显示名（如 "Google Chrome · test2" 或 "Google Chrome test2"）忽略大小写匹配。
     const byDisplay = connections.filter((conn) => {
-      const full = normalizeTargetLabel(extensionDisplayName(conn))
+      const full = normalizeTargetLabel(this.extensionDisplayName(conn))
+      const legacy = normalizeTargetLabel(browserProfileLabel(conn.browserName, conn.profileName))
       const spaced = `${conn.browserName} ${conn.profileName}`
         .replace(/\s+/g, ' ')
         .trim()
         .toLowerCase()
-      return full === normalized || spaced === normalized
+      return full === normalized || legacy === normalized || spaced === normalized
     })
     if (byDisplay.length === 1) return { kind: 'extension', conn: byDisplay[0]! }
     if (byDisplay.length > 1) {
-      const choices = byDisplay.map((c) => `"${extensionDisplayName(c)}" (id: ${c.instanceId})`)
+      const choices = byDisplay.map(
+        (c) => `"${this.extensionDisplayName(c)}" (id: ${c.instanceId})`,
+      )
       return {
         error: {
           code: 'invalid',
@@ -4855,7 +4868,9 @@ export class ExternalBrowserManager {
     const byProfile = connections.filter((conn) => conn.profileName.trim().toLowerCase() === lower)
     if (byProfile.length === 1) return { kind: 'extension', conn: byProfile[0]! }
     if (byProfile.length > 1) {
-      const choices = byProfile.map((c) => `"${extensionDisplayName(c)}" (id: ${c.instanceId})`)
+      const choices = byProfile.map(
+        (c) => `"${this.extensionDisplayName(c)}" (id: ${c.instanceId})`,
+      )
       return {
         error: {
           code: 'invalid',

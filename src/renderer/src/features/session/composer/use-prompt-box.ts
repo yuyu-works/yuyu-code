@@ -9,7 +9,11 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
-import { resolveComposerPasteAction } from '@shared/composer-attachments'
+import {
+  formatDroppedPaths,
+  resolveComposerDropAction,
+  resolveComposerPasteAction,
+} from '@shared/composer-attachments'
 import type { SessionMentionRef } from '@shared/bot-session-mentions'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import type { PluginMentionRef } from '@shared/plugin-refs'
@@ -437,9 +441,19 @@ export function usePromptBox({
   const onEvent = useEffectEvent((event: AppEvent) => {
     if (event.kind === 'add-attachments' && focused.current) pick('files')
     if (event.kind === 'open-add-menu' && focused.current) setAddRequest((n) => n + 1)
-    if (event.kind === 'drop-attachments' && event.draft === draft && !disabled) {
+    if (event.kind === 'drop-files' && event.draft === draft && !disabled) {
       if (attachmentsDisabled) {
         notifyAttachmentsDisabled()
+        return
+      }
+      if (resolveComposerDropAction({ altKey: event.altKey, remote, isWeb }) === 'insert-paths') {
+        const text = formatDroppedPaths(
+          event.files.map((file) => window.kettu.attachments.pathOf(file)),
+        )
+        if (text) {
+          editor.current?.insert(text)
+          editor.current?.focus()
+        }
         return
       }
       onActivity?.()

@@ -61,6 +61,22 @@ public final class NoiseStreamMuxTransport: StreamMuxTransport {
   }
 }
 
+/// How far this device got on each path before a desktop dial failed.
+public struct DataLaneFailure: Hashable, Sendable {
+  public enum Direct: Error, Hashable, Sendable {
+    case noAddresses, cellular, localNetworkDenied, unreachable, timedOut, handshake
+  }
+  public enum Peer: Hashable, Sendable {
+    case offline, unsupported, negotiation, handshake
+  }
+  public enum Relay: Hashable, Sendable {
+    case unavailable, failed
+  }
+  public var direct: Direct
+  public var peer: Peer
+  public var relay: Relay
+}
+
 /// Active client-side independent Data Lane (`role: "data"`).
 public final class ClientDataLane: Sendable {
   /// Stage reported while dialing a new Data Lane.
@@ -186,6 +202,24 @@ public final class ClientDataLane: Sendable {
     idleTimeout: Duration = DataLaneConstants.idleTimeout,
     onEnded: (@Sendable () -> Void)? = nil
   ) async throws -> ClientDataLane {
+    try await open(
+      transport: transport, client: client, routeKind: routeKind, p2pFeature: p2pFeature,
+      welcomeTimeout: welcomeTimeout, idleTimeout: idleTimeout, onEnded: onEnded
+    ) {
+      var handshake = try NoiseHandshake(
+        pattern: .ik, role: .initiator(remoteStaticKey: hostKey), staticKey: deviceKey)
+      try transport.send(try handshake.writeMessage())
+      _ = try handshake.readMessage(try await transport.receive())
+      return try handshake.split()
+    }
+  }
+
+  private static func open(
+    transport: any Transport, client: ClientInfo, routeKind: DataLaneRouteKind, p2pFeature: Bool,
+    welcomeTimeout: Duration = DataLaneConstants.welcomeTimeout,
+    idleTimeout: Duration = DataLaneConstants.idleTimeout, onEnded: (@Sendable () -> Void)?,
+    authenticate: () async throws -> NoiseTransportCiphers
+  ) async throws -> ClientDataLane {
     let deadline = Task {
       guard (try? await Task.sleep(for: welcomeTimeout)) != nil else { return }
       transport.close()
@@ -193,17 +227,7 @@ public final class ClientDataLane: Sendable {
     defer { deadline.cancel() }
 
     do {
-      var handshake = try NoiseHandshake(
-        pattern: .ik,
-        role: .initiator(remoteStaticKey: hostKey),
-        staticKey: deviceKey
-      )
-      try transport.send(try handshake.writeMessage())
-      let reply = try await transport.receive()
-      _ = try handshake.readMessage(reply)
-      let ciphers = try handshake.split()
-
-      var channel = NoiseChannel(ciphers: ciphers)
+      var channel = NoiseChannel(ciphers: try await authenticate())
       let hello = helloMessage(client, role: .data, p2p: p2pFeature)
       for frame in try channel.seal(.json(hello)) {
         try transport.send(frame)
@@ -305,7 +329,11 @@ public final class ClientDataLane: Sendable {
     }()
 
     if policy == .noCommunity {
-      // Stage 1: Direct LAN / VPN addresses first.
+      var failure = DataLaneFailure(
+        direct: ctx.host.addresses.isEmpty ? .noAddresses : .cellular,
+        peer: ctx.isConnected ? .unsupported : .offline, relay: .unavailable)
+
+      // Stage 1: a proxy accepting TCP is not proof that it can reach the paired host.
       if !ctx.addresses.isEmpty {
         onStage?(.dialingDirect)
         let directProbeTimeout: Duration =
@@ -313,27 +341,12 @@ public final class ClientDataLane: Sendable {
           ? min(timeout, DataLaneConstants.officialRelayDirectTimeout)
           : timeout
         do {
-          let (transport, routeKind) = try await dialNonOfficialTransport(
-            addresses: ctx.addresses,
-            connect: ctx.connect,
-            ownRelay: nil,
-            hostRelayId: nil,
-            relayOpen: nil,
-            timeout: directProbeTimeout
-          )
-          guard routeKind.satisfies(policy) else {
-            transport.close()
-            throw officialRelayRestrictedError(p2pReason: .unsupported)
-          }
-          return try await handshake(
-            transport: transport,
-            hostKey: hostKey,
-            deviceKey: key,
-            client: ctx.client,
-            routeKind: routeKind,
-            p2pFeature: ctx.hasLocalPeers,
-            onEnded: onEnded
-          )
+          let (transport, address, ciphers) = try await RemoteChannel.openDirectDataPath(
+            ctx, key: key, timeout: directProbeTimeout)
+          return try await open(
+            transport: transport, client: ctx.client, routeKind: address.isPrivateLAN ? .lanDirect : .direct,
+            p2pFeature: ctx.hasLocalPeers, onEnded: onEnded
+          ) { ciphers }
         } catch is CancellationError {
           throw CancellationError()
         } catch let error as HostRequestError
@@ -341,17 +354,20 @@ public final class ClientDataLane: Sendable {
         {
           throw error
         } catch {
-          Logger.remote.debug("Direct Data Lane dial failed: \(String(describing: error))")
+          try Task.checkCancellation()
+          failure.direct = error as? DataLaneFailure.Direct ?? .handshake
         }
       }
 
       // Stage 2: WebRTC P2P NAT Traversal before falling back to permitted relays.
       var p2pError: HostRequestError?
       if ctx.isConnected && ctx.supportsP2p {
+        failure.peer = .negotiation
         do {
           return try await dialP2p(
             via: remote, ctx: ctx, hostKey: hostKey, deviceKey: key,
-            bypassBackoff: bypassP2pBackoff, onStage: onStage, onEnded: onEnded
+            bypassBackoff: bypassP2pBackoff, onStage: onStage, onOpened: { failure.peer = .handshake },
+            onEnded: onEnded
           )
         } catch is CancellationError {
           throw CancellationError()
@@ -368,6 +384,7 @@ public final class ClientDataLane: Sendable {
       // Stage 3: Permitted relays in effective chain order (self-hosted & paid Official Pro ONLY).
       if !permittedRelays.isEmpty, let hostRelayId, let access = ctx.relay {
         onStage?(.dialingRelay)
+        failure.relay = .failed
         do {
           let (transport, routeKind) = try await dialPermittedRelays(
             relays: permittedRelays,
@@ -401,9 +418,10 @@ public final class ClientDataLane: Sendable {
         }
       }
 
-      if let p2pError { throw p2pError }
-      if ctx.isOnBlockedRdRelay || hasCloudHostRelay {
-        throw officialRelayRestrictedError(p2pReason: ctx.supportsP2p ? .iceFailed : .unsupported)
+      if p2pError != nil || ctx.isOnBlockedRdRelay || hasCloudHostRelay {
+        var error = p2pError ?? officialRelayRestrictedError(p2pReason: ctx.isConnected ? .unsupported : .closed)
+        error.dataLaneFailure = failure
+        throw error
       }
       throw HostRequestError(code: "host_offline", message: "The host is unreachable.")
     }
@@ -585,6 +603,7 @@ public final class ClientDataLane: Sendable {
     deviceKey: NoiseKeyPair,
     bypassBackoff: Bool,
     onStage: (@Sendable (DialStage) -> Void)?,
+    onOpened: () -> Void = {},
     onEnded: (@Sendable () -> Void)?
   ) async throws -> ClientDataLane {
     guard ctx.isConnected else {
@@ -606,6 +625,7 @@ public final class ClientDataLane: Sendable {
       throw officialRelayRestrictedError(p2pReason: .iceFailed)
     }
 
+    onOpened()
     do {
       return try await handshake(
         transport: transport,
@@ -624,11 +644,11 @@ public final class ClientDataLane: Sendable {
       if error.code == "unavailable" || error.code == "forbidden" || error.isOfficialRelayRestricted {
         throw error
       }
-      throw officialRelayRestrictedError(p2pReason: .closed)
     } catch {
       transport.close()
-      throw officialRelayRestrictedError(p2pReason: .iceFailed)
+      try Task.checkCancellation()
     }
+    throw officialRelayRestrictedError(p2pReason: .closed)
   }
 
   /// Races direct LAN/VPN TCP addresses and (after a short direct head-start) owner-hosted

@@ -6,6 +6,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Surface
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -45,6 +47,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
 import com.anzhiyu.yuyucode.kit.remote.HostReach
+import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
 import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
 
 /**
@@ -93,6 +96,8 @@ internal data class RemoteDesktopSessionUiState(
         data object Live : Phase
         data object Paused : Phase
         data class Restricted(
+            val openedRoute: RemoteDesktopRouteKind? = null,
+            val attempts: DataLaneAttempts? = null,
             val p2pReason: P2pFailureReason? = null,
             val retryAfterMs: Int? = null,
             val message: String = "",
@@ -568,7 +573,7 @@ internal class RemoteDesktopSessionController(
                         // Strict fail-closed: NEVER allow legacy RPC fallback over blocked RD relay tiers (community / main).
                         if (remote.isOnBlockedRdRelay()) {
                             enterRestricted(
-                                ClientDataLane.officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED),
+                                ClientDataLane.officialRelayRestrictedError(),
                             )
                             return@launch
                         }
@@ -582,7 +587,7 @@ internal class RemoteDesktopSessionController(
                         if (binarySession === session) binarySession = null
                         session.close()
                         if (event.error.isOfficialRelayRestricted) {
-                            enterRestricted(event.error)
+                            enterRestricted(event.error, openedRoute = session.routeKind)
                         } else {
                             _uiState.update {
                                 it.copy(
@@ -788,7 +793,7 @@ internal class RemoteDesktopSessionController(
         val remote = host.remote
         if (remote?.isOnBlockedRdRelay() == true) {
             enterRestricted(
-                ClientDataLane.officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED),
+                ClientDataLane.officialRelayRestrictedError(),
             )
             return
         }
@@ -811,7 +816,7 @@ internal class RemoteDesktopSessionController(
                     if (reach is HostReach.Relay && remote.isOnBlockedRdRelay()) {
                         tearDownSession(closeRemoteViewer = true, resetPhase = false)
                         enterRestricted(
-                            ClientDataLane.officialRelayRestrictedError(p2pReason = P2pFailureReason.CLOSED),
+                            ClientDataLane.officialRelayRestrictedError(),
                         )
                     }
                 }
@@ -1155,18 +1160,40 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    private fun enterRestricted(err: HostRpcException) {
+    private fun enterRestricted(err: HostRpcException, openedRoute: RemoteDesktopRouteKind? = null) {
         tearDownSession(closeRemoteViewer = false, resetPhase = false)
+        val gen = generation
         _uiState.update {
-            it.copy(
-                phase = RemoteDesktopSessionUiState.Phase.Restricted(
+            it.copy(phase = RemoteDesktopSessionUiState.Phase.Connecting, viewerId = null, takingOver = false)
+        }
+        sessionJob = scope.launch {
+            // A previously ready host may have turned Remote Desktop off during a reconnect.
+            // Status is allowed over the control lane even when video is blocked.
+            val enabled = try {
+                withTimeoutOrNull(2_000L) { host.remoteDesktop.enabledOnHost() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (stopped || generation != gen) return@launch
+            val phase = if (enabled == false) {
+                RemoteDesktopSessionUiState.Phase.Failed(
+                    YuyuStrings.tf(
+                        "Turn on Remote Desktop in Settings › Remote access on %@. Remote devices cannot enable it.",
+                        host.state.value.name,
+                    ),
+                )
+            } else {
+                RemoteDesktopSessionUiState.Phase.Restricted(
+                    openedRoute = openedRoute,
+                    attempts = err.dataLaneAttempts,
                     p2pReason = err.p2pReason,
                     retryAfterMs = err.retryAfterMs,
                     message = err.message,
-                ),
-                viewerId = null,
-                takingOver = false,
-            )
+                )
+            }
+            _uiState.update { it.copy(phase = phase) }
         }
     }
 
