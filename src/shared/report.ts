@@ -245,11 +245,8 @@ export type ReportSubmitError = { ok: false; reason: ReportSubmitFailure; messag
 export type ReportUploadResult = { ok: true; id: string } | ReportSubmitError
 
 /** Only a report quota refusal can carry a localized service message across hosts. */
-export function reportSubmitError(
-  reason: ReportSubmitFailure,
-  message?: unknown,
-): ReportSubmitError {
-  const text = typeof message === 'string' ? message.trim() : ''
+export function reportSubmitError(reason: ReportSubmitFailure, value?: unknown): ReportSubmitError {
+  const text = typeof value === 'string' ? value.trim() : ''
   if (reason === 'report_quota_exceeded' && text && text !== reason) {
     return { ok: false, reason, message: text.slice(0, 500) }
   }
