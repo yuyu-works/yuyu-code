@@ -207,7 +207,7 @@ export class RemoteDesktopBinarySession {
 
   private receiveControl(bytes: Uint8Array): void {
     const result = this.controlDecoder.push(bytes);
-    if (!result.ok) throw new Error(result.message);
+    if (result.ok === false) throw new Error(result.message);
     for (const raw of result.messages) {
       if (this.ended) break;
       const message = raw as Record<string, unknown>;
@@ -247,7 +247,7 @@ export class RemoteDesktopBinarySession {
 
   private receiveVideo(bytes: Uint8Array): void {
     const result = this.videoDecoder.push(bytes);
-    if (!result.ok) throw new Error(result.message);
+    if (result.ok === false) throw new Error(result.message);
     for (const packet of result.packets) {
       if (this.ended) break;
       const now = this.sink.nowUs();
