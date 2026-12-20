@@ -18,8 +18,8 @@ struct SessionTitleLabel: View {
   var hostInfo: HostInfo? = nil
   var subagentOf: String? = nil
   var subSessionOf: String? = nil
-  /// The computer while it is being reached, or just back, which the line under the title says
-  /// in place of the branch.
+  /// The computer while it is being reached, slow to answer or just back, which the line under
+  /// the title says in place of the branch.
   var connecting: HostModel? = nil
   var back = false
   /// How many clients have the session open, this one included, once another has.
@@ -29,6 +29,14 @@ struct SessionTitleLabel: View {
   var showViewers: (() -> Void)? = nil
 
   private var inlineOpenOn: Int { hideViewersInSubtitle ? 0 : openOn }
+
+  /// What the line under the title says of the connection.
+  private var connection: (signal: HostSignal, words: String)? {
+    guard let connecting else { return nil }
+    if back { return (.online, String(localized: "Back online")) }
+    if connecting.isSlow { return (.reconnecting, connecting.slowSentence) }
+    return (connecting.signal, connecting.signalSentence)
+  }
 
   private var showsGitSubtitle: Bool { branch != nil || pr != nil }
 
@@ -51,10 +59,10 @@ struct SessionTitleLabel: View {
             .background(Palette.selected, in: Circle())
         }
       }
-      if let connecting {
+      if let connection {
         HStack(spacing: 6) {
-          ConnectionMark(signal: back ? .online : connecting.signal, size: 6)
-          Text(verbatim: back ? String(localized: "Back online") : connecting.signalSentence).lineLimit(1)
+          ConnectionMark(signal: connection.signal, size: 6)
+          Text(verbatim: connection.words).lineLimit(1)
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -158,7 +166,7 @@ struct SessionTitleLabel: View {
 
   private var accessibilityValue: String {
     var parts: [String] = []
-    if let connecting { parts.append(back ? String(localized: "Back online") : connecting.signalSentence) }
+    if let connection { parts.append(connection.words) }
     if let branch { parts.append(branch) }
     if let pr {
       parts.append(String(localized: "Pull request \(pr.number), \(PullRequestLook.stateName(pr.state))"))

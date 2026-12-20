@@ -56,7 +56,7 @@ struct SubagentBar: View {
         Button(action: model.stop) {
           Label("Stop", image: .stop)
         }
-        .buttonStyle(.danger(.small, pill: true))
+        .buttonStyle(.asking(.danger(.small, pill: true)))
         .contentShape(Capsule().inset(by: -5))
         .disabled(!connected)
       } else if let usage = session.usage, usage.size > 0 {

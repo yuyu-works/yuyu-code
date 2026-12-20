@@ -2632,13 +2632,24 @@
         }
       }
     },
-    "Slow connection. Waiting for %@ to answer.": {
+    "Slow connection": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "线路较慢，正在等 %@ 回应。"
+            "value": "线路较慢"
+          }
+        }
+      }
+    },
+    "Slow connection. Waiting for %@…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "线路较慢，正在等 %@ 回应…"
           }
         }
       }

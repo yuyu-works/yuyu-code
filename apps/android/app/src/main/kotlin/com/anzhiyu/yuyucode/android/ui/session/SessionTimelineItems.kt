@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -125,6 +126,8 @@ import com.anzhiyu.yuyucode.android.ui.genui.GenUiActionRow
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketIconTile
 import com.anzhiyu.yuyucode.android.ui.marketplace.rememberPublishingAccount
 import com.anzhiyu.yuyucode.android.ui.requests.CompactDiffPreview
+import com.anzhiyu.yuyucode.android.ui.requests.LocalAnswerSent
+import com.anzhiyu.yuyucode.android.ui.requests.LocalGivenAnswers
 import com.anzhiyu.yuyucode.android.ui.requests.heading
 import com.anzhiyu.yuyucode.android.ui.requests.previewRows
 import com.anzhiyu.yuyucode.android.ui.requests.toolKindIcon
@@ -192,6 +195,7 @@ import com.anzhiyu.yuyucode.kit.model.TakeoverEntry
 import com.anzhiyu.yuyucode.kit.model.TaskDeliveryEntry
 import com.anzhiyu.yuyucode.kit.model.ThoughtEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.TurnEndEntry
@@ -4097,6 +4101,22 @@ internal fun ThreadRequestTimelineCard(
     val pending = entry.toPendingRequest { requestId ->
         liveBotRequests.firstOrNull { it.id == requestId }?.delivery
     }
+    CompositionLocalProvider(
+        LocalAnswerSent provides (pending != null && LocalGivenAnswers.current.hides(pending)),
+    ) {
+        RequestEntryCard(entry, pending, onJumpToPendingRequest, onUndoMemory, onUndoSettings, liveBotRequests)
+    }
+}
+
+@Composable
+private fun RequestEntryCard(
+    entry: ThreadEntry,
+    pending: ThreadRequest?,
+    onJumpToPendingRequest: (requestId: String) -> Unit,
+    onUndoMemory: (String) -> Unit,
+    onUndoSettings: (String) -> Unit,
+    liveBotRequests: List<com.anzhiyu.yuyucode.kit.model.BotRequest>,
+) {
     when (entry) {
         is ThreadEntry.Tool -> {
             val t = entry.entry
@@ -4733,6 +4753,19 @@ private fun RequestTimelineCardFrame(
     onFocusPending: (() -> Unit)?,
     trailingAction: Pair<String, () -> Unit>? = null,
 ) {
+    if (tone == HistoryTone.Waiting && LocalAnswerSent.current) {
+        RequestTimelineCardFrame(
+            icon = icon,
+            title = title,
+            detail = detail,
+            statusText = YuyuStrings.t("Sending…"),
+            tone = HistoryTone.Neutral,
+            device = device,
+            onFocusPending = null,
+            trailingAction = trailingAction,
+        )
+        return
+    }
     val colors = Palette.colors
     val isWaiting = tone == HistoryTone.Waiting
     val badgeColor = when (tone) {

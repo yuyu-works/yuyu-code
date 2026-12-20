@@ -175,7 +175,7 @@ struct ComposerQueue: View {
           Button("Resume") { model.resumeQueue() }
             .fontWeight(.semibold)
             .foregroundStyle(Palette.control)
-            .buttonStyle(.plain)
+            .buttonStyle(.asking)
         }
       }
       .font(.system(size: 11.5, weight: .medium))
@@ -275,7 +275,7 @@ struct ComposerQueue: View {
             },
             sendNow: { model.sendNow(item.id) },
             edit: { model.edit(item) },
-            remove: { model.unqueue(item.id) }
+            remove: { await model.unqueue(item.id) }
           )
           .padding(.horizontal, CGFloat(ComposerQueueStackLayout.horizontalMargin + placement.horizontalInset))
           .offset(y: baseTopY + CGFloat(placement.offsetY))
@@ -412,7 +412,7 @@ private struct QueueStackCard: View {
   let onTap: () -> Void
   let sendNow: () -> Void
   let edit: () -> Void
-  let remove: () -> Void
+  let remove: () async -> Void
 
   @State private var dragX: CGFloat = 0
   @Environment(\.colorScheme) private var colorScheme
@@ -520,7 +520,7 @@ private struct QueueStackCard: View {
             action(.send, label: "Send now", primary: true, disabled: sendingNow, run: sendNow)
           }
           action(.edit, label: "Edit", run: edit)
-          action(.close, label: "Remove", run: remove)
+          action(.close, label: "Remove") { Task { await remove() } }
         }
       }
     }
@@ -556,7 +556,11 @@ private struct QueueStackCard: View {
           let isHorizontal = abs(drag.translation.width) > abs(drag.translation.height) * 1.3
           if isHorizontal && drag.translation.width < -90 {
             withAnimation(.easeOut(duration: 0.18)) { dragX = -400 }
-            remove()
+            Task {
+              await remove()
+              // One that is still queued comes back into view.
+              withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { dragX = 0 }
+            }
           } else if dragX != 0 {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { dragX = 0 }
           }
@@ -564,7 +568,7 @@ private struct QueueStackCard: View {
     )
     .accessibilityElement(children: showFoldedCount ? .combine : .contain)
     .accessibilityHint(showFoldedCount ? Text("Expands the queued messages") : Text(verbatim: ""))
-    .accessibilityAction(named: "Remove", remove)
+    .accessibilityAction(named: "Remove") { Task { await remove() } }
   }
 
   private func action(
@@ -575,14 +579,13 @@ private struct QueueStackCard: View {
     run: @escaping () -> Void
   ) -> some View {
     Button(action: run) {
-      Image(icon: icon)
-        .font(Typography.icon(15))
+      AskingIcon { Image(icon: icon).font(Typography.icon(15)) }
         .foregroundStyle(primary ? Palette.primaryInk : Palette.ink2)
         .frame(width: 28, height: 28)
         .background(primary ? Palette.primaryBg : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(Rectangle().inset(by: -5))
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.asking)
     .disabled(disabled)
     .opacity(disabled ? 0.45 : 1)
     .accessibilityLabel(Text(label))

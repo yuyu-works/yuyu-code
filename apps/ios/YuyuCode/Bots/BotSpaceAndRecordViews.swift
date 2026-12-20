@@ -445,7 +445,7 @@ struct BotSpaceFilePreview: View {
             Label("Share", image: .share)
               .frame(maxWidth: .infinity)
           }
-          .buttonStyle(.card(.primary))
+          .buttonStyle(YuyuButtonStyle(kind: .primary, fill: true, card: true))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

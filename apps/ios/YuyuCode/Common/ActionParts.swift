@@ -21,7 +21,7 @@ struct DangerStop: View {
       }
       .frame(maxWidth: wide ? .infinity : nil)
     }
-    .buttonStyle(YuyuButtonStyle(kind: .danger, size: height > 40 ? .large : .small, fill: wide, pill: true))
+    .buttonStyle(.asking(.danger(height > 40 ? .large : .small, fill: wide, pill: true)))
   }
 }
 

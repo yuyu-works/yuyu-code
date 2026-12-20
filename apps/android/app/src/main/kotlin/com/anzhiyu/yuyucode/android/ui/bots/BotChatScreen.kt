@@ -224,6 +224,7 @@ import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionCompareSheet
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionThreadCard
 import com.anzhiyu.yuyucode.android.ui.requests.InlineQuestionsThreadCard
+import com.anzhiyu.yuyucode.android.ui.requests.LocalGivenAnswers
 import com.anzhiyu.yuyucode.android.ui.requests.RequestDock
 import com.anzhiyu.yuyucode.android.ui.requests.RequestInteractiveContent
 import com.anzhiyu.yuyucode.android.ui.requests.rememberProblemReportCardController
@@ -1247,7 +1248,10 @@ fun BotChatScreen(
         botProjectsChipText(bot)
     }
 
-    CompositionLocalProvider(LocalYuyuHazeState provides hazeState) {
+    CompositionLocalProvider(
+        LocalYuyuHazeState provides hazeState,
+        LocalGivenAnswers provides (sessionState?.answers ?: SessionAnswers()),
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1931,7 +1935,7 @@ fun BotChatScreen(
                                                 selectedOptionId = selectedId,
                                                 onSelectOption = { optId -> decisionSelections[d.id] = optId },
                                                 onOpenCompare = { comparingDecision = d },
-                                                onJumpToDock = if (d.isWaiting && d.blocking) {
+                                                onJumpToDock = if (d.isWaiting && d.blocking && !sessionState.answers.hides(ThreadRequest.Decision(d))) {
                                                     {
                                                         val idx = dockMainPendingRequests.indexOfFirst { it.id == d.id }
                                                         if (idx >= 0) {
@@ -2276,6 +2280,7 @@ fun BotChatScreen(
                         hostName = hostState.name,
                         hostPlatform = hostState.platform,
                         linkVisual = hostState.linkVisual,
+                        slowNotice = hostState.slowNotice,
                         botProjectsLabel = botProjectsLabel,
                         footerMetrics = botFooterMetrics,
                         onOpenSessionInfo = if (sessionModel != null) ({ showSessionInfo = true }) else null,
@@ -3402,6 +3407,7 @@ private fun BotComposerBar(
     hostName: String,
     hostPlatform: String?,
     linkVisual: HostLinkVisual,
+    slowNotice: String?,
     botProjectsLabel: String,
     footerMetrics: List<ComposerFooterMetric>,
     onOpenSessionInfo: (() -> Unit)?,
@@ -3640,7 +3646,7 @@ private fun BotComposerBar(
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
-            HandoverBanner(agentId = agentId, name = agentNameOf(agentId), computer = hostName)
+            HandoverBanner(agentId = agentId, name = agentNameOf(agentId), slowNotice = slowNotice)
         }
 
         // 3.6. Pending permission mode switch banner (matches Desktop ModeSwitchStrip)
@@ -3676,6 +3682,7 @@ private fun BotComposerBar(
                     hostPlatform = hostPlatform,
                     linkVisual = linkVisual,
                     isOnline = isOnline,
+                    isSlow = slowNotice != null && !handingOver,
                     projectsLabel = botProjectsLabel,
                     metrics = footerMetrics,
                     horizontalPadding = trayFooterHorizontalPadding,
@@ -3983,6 +3990,7 @@ private fun BotComposerFooterRow(
     hostPlatform: String?,
     linkVisual: HostLinkVisual,
     isOnline: Boolean,
+    isSlow: Boolean,
     projectsLabel: String,
     metrics: List<ComposerFooterMetric>,
     horizontalPadding: Dp,
@@ -4017,9 +4025,16 @@ private fun BotComposerFooterRow(
         val plan: com.anzhiyu.yuyucode.android.ui.composer.ComposerFooterTierPlan
         val totalWidth: Int
 
-        if (!isOnline) {
+        if (!isOnline || isSlow) {
             val badgePlaceables = subcompose("bot_trailing_offline") {
-                TrayConnectionBadge(signal = linkVisual)
+                if (isOnline) {
+                    TrayConnectionBadge(
+                        signal = HostLinkVisual.Reconnecting,
+                        words = YuyuStrings.t("Slow connection"),
+                    )
+                } else {
+                    TrayConnectionBadge(signal = linkVisual)
+                }
             }.map { it.measure(unconstrained) }
             val badgeWidth = badgePlaceables.maxOfOrNull { it.width } ?: 0
             totalWidth = if (constraints.hasBoundedWidth) {

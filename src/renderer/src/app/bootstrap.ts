@@ -30,6 +30,7 @@ import {
   reloadAppWindow,
   sessionHost,
 } from '@renderer/lib/host'
+import { watchPresses } from '@renderer/lib/asks' // yuyu
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { syncPlatformStyles } from '@renderer/lib/conditional-styles'
@@ -830,6 +831,7 @@ export function bootstrap(): Promise<unknown> {
   document.documentElement.dataset.platform = platform
   syncPlatformStyles(platform)
   document.documentElement.dataset.client = window.kettu.client
+  watchPresses() // yuyu
   registerOpenSessionIdsReader(() => {
     const state = useViewStore.getState()
     const ids = new Set<string>(layoutSessions(state.layout))

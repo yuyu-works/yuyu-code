@@ -41,7 +41,7 @@ import type { AgentAccount, HostParams, YuyuRole, SessionSummary } from '@shared
 import type { BotView } from '@shared/bots'
 import type { ModelProvider } from '@shared/providers'
 import type { PaneSelection } from '@renderer/stores/artifacts'
-import type { Handover, PendingSwitch } from '@renderer/stores/agent-switch'
+import type { PendingSwitch } from '@renderer/stores/agent-switch'
 import {
   QUEUED_COMMENTS_TEXT,
   type AgentId,
@@ -562,7 +562,7 @@ const PromptBoxTop = memo(function PromptBoxTop({
   onSwitchModelFromCredit: () => void
   heldOutside: boolean
   hostId: string | null
-  handover: Handover | null
+  handover: string | null
   pending: PendingSwitch | null
   pendingProvider: SessionProviderView | null
   pendingProviders: readonly ModelProvider[]
@@ -610,7 +610,7 @@ const PromptBoxTop = memo(function PromptBoxTop({
       </AnimatePresence>
       <AnimatePresence initial={false}>{heldOutside && <HeldStrip key="held" />}</AnimatePresence>
       <AnimatePresence initial={false}>
-        {handover && <HandoverStrip key="switch" handover={handover} hostId={hostId} />}
+        {handover && <HandoverStrip key="switch" to={handover} hostId={hostId} />}
         {pending && !handover && (
           <SwitchStrip
             key="switch"
@@ -1379,7 +1379,7 @@ function ComposerInner({
   }
   // Why the send key does nothing now, for the line under the box.
   const unsendable = handover
-    ? own('handover.to', { agent: handover.to })
+    ? own('handover.to', { agent: handover })
     : mustSwitch && !pending
       ? tSession('newSession.chooseAgentFirst')
       : starting

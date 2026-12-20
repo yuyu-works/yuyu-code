@@ -132,6 +132,7 @@ import com.anzhiyu.yuyucode.kit.client.updateProject
 import com.anzhiyu.yuyucode.kit.client.updateProjectIcon
 import com.anzhiyu.yuyucode.kit.client.updateStatus
 import com.anzhiyu.yuyucode.kit.client.watchLoad
+import com.anzhiyu.yuyucode.kit.core.AskingChannel
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.AgentDefaultProviderChoice
@@ -338,7 +339,16 @@ data class HostUiState(
     val sessionViewers: Map<String, List<SessionViewer>> = emptyMap(),
     val loaded: Boolean = false,
     val actionError: String? = null,
+    private val answersSlowly: Boolean = false,
 ) {
+    /** What to say while it is connected, but slow to answer what the user waits for; else null. */
+    val slowNotice: String?
+        get() = if (answersSlowly && linkVisual == HostLinkVisual.Online) {
+            YuyuStrings.tf("Slow connection. Waiting for %@…", name)
+        } else {
+            null
+        }
+
     internal fun marketPublishedChanged(accountChanged: Boolean) = copy(
         marketRoutes = if (accountChanged) MarketRouteCache() else marketRoutes,
         marketPublishedRevision = marketPublishedRevision + 1,
@@ -821,12 +831,13 @@ class HostModel(
     internal val sessionOutputsCache = SessionOutputsCache(nowMs = nowMs)
     val sessionOutputs: StateFlow<Map<String, SessionOutputs>> get() = sessionOutputsCache.outputs
     val remote: RemoteChannel? = channel as? RemoteChannel
-    val client = HostClient(channel)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val asking = AskingChannel(channel, scope)
+    val client = HostClient(asking)
     val terminals = TerminalClient(channel)
     val devices = MobileDeviceClient(channel)
     val remoteDesktop = RemoteDesktopClient(channel)
 
-    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     val botScreens = BotScreens(client, scope)
     val deviceListWatcher = MobileDeviceListWatcher(devices, scope)
     private val hostCache = HostCache()
@@ -1061,6 +1072,7 @@ class HostModel(
         loadFromOfflineCache()
         observeHostEvents()
         observeRegionSnapshot()
+        scope.launch { asking.slow.collect { slow -> _state.update { it.copy(answersSlowly = slow) } } }
         if (remote != null) {
             observeRemote(remote)
         } else {
