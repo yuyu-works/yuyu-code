@@ -22,9 +22,10 @@ func TestRDWire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	type signedCatalog struct{ Payload, Signature string }
 	var example struct {
 		RegionID, RegionKey, Token, Ordinary, A, F, SecondToken string
-		Sponsors                                                struct{ Payload, Signature string }
+		Sponsors, MultiSponsors                                 signedCatalog
 		Heartbeat                                               struct {
 			PublicKey, XNodeTime, XNodeSignature, Body string
 			LastTime, Now                              int64
@@ -40,7 +41,7 @@ func TestRDWire(t *testing.T) {
 		t.Fatal("heartbeat signature")
 	}
 	var req heartbeatRequest
-	if json.Unmarshal([]byte(h.Body), &req) != nil || req.RDVersion != 1 || req.RDGeneration <= 0 || req.RDBytesOut == 0 ||
+	if json.Unmarshal([]byte(h.Body), &req) != nil || req.RDCores < 1 || req.RDMemoryBytes < 1 || req.RDVersion != 1 || req.RDGeneration <= 0 || req.RDBytesOut == 0 ||
 		req.RDBytesOut > req.BytesOut || req.RDStreams < 1 || req.RDRejectedBandwidth < 1 || req.RDRejectedStreams < 1 {
 		t.Fatal("heartbeat fields")
 	}
@@ -49,31 +50,49 @@ func TestRDWire(t *testing.T) {
 	if !ok || p.Generation != req.RDGeneration || a.Revocations == nil {
 		t.Fatal("policy")
 	}
-	s := example.Sponsors
-	pk, _ := relay.Decode(example.RegionKey)
-	sig, _ := relay.Decode(s.Signature)
-	if len(pk) != ed25519.PublicKeySize || !ed25519.Verify(pk, []byte("yuyu-sponsor-regions/1\n"+s.Payload), sig) ||
-		ed25519.Verify(pk, []byte("kettu-regions/1\n"+s.Payload), sig) {
-		t.Fatal("catalog signature context")
+	catalogs := []signedCatalog{example.Sponsors}
+	if example.MultiSponsors.Payload != "" {
+		catalogs = append(catalogs, example.MultiSponsors)
 	}
-	var list struct {
-		Regions []struct {
-			ID, Operator, Group, State string
-			RD                         struct {
-				V, Port, MaxStreams int
-				Generation          int64
-				WebOrigin           json.RawMessage
+	pk, _ := relay.Decode(example.RegionKey)
+	for _, s := range catalogs {
+		sig, _ := relay.Decode(s.Signature)
+		if len(pk) != ed25519.PublicKeySize || !ed25519.Verify(pk, []byte("yuyu-sponsor-regions/1\n"+s.Payload), sig) ||
+			ed25519.Verify(pk, []byte("kettu-regions/1\n"+s.Payload), sig) {
+			t.Fatal("catalog signature context")
+		}
+		var list struct {
+			Regions []struct {
+				ID, Operator, Group, State string
+				RD                         struct {
+					V, Port, MaxStreams, Load int
+					Generation                int64
+					WebOrigin                 json.RawMessage
+				}
 			}
 		}
-	}
-	raw, _ := relay.Decode(s.Payload)
-	if json.Unmarshal(raw, &list) != nil || len(list.Regions) != 1 {
-		t.Fatal("sponsor list")
-	}
-	entry := list.Regions[0]
-	if entry.ID != example.RegionID || entry.Operator != "sponsor" || entry.Group != "community" || entry.State != "active" ||
-		entry.RD.V != 1 || entry.RD.Port != p.Port || entry.RD.MaxStreams != p.MaxStreams || entry.RD.Generation != p.Generation || entry.RD.WebOrigin != nil {
-		t.Fatal("catalog scope")
+		raw, _ := relay.Decode(s.Payload)
+		if json.Unmarshal(raw, &list) != nil {
+			t.Fatal("sponsor list")
+		}
+		found := false
+		for _, entry := range list.Regions {
+			if entry.ID != example.RegionID {
+				continue
+			}
+			if found {
+				t.Fatal("duplicate node ID")
+			}
+			found = true
+			if entry.Operator != "sponsor" || entry.Group != "community" || entry.State != "active" ||
+				entry.RD.V != 1 || entry.RD.Load < 0 || entry.RD.Load > 100 || entry.RD.Port != p.Port ||
+				entry.RD.MaxStreams != p.MaxStreams || entry.RD.Generation != p.Generation || entry.RD.WebOrigin != nil {
+				t.Fatal("catalog scope")
+			}
+		}
+		if !found {
+			t.Fatal("missing desktop entry")
+		}
 	}
 	keys, err := tokencheck.ParsePublicKeys(a.TokenKeys)
 	if err != nil {
