@@ -363,6 +363,14 @@ struct SessionScreen: View {
     return session.isActivelyRunning ? .running : .ended
   }
 
+  private var coversComposer: Bool {
+    menu != nil || planOpen || outlineOpen || renaming || renameAlertOpen || deleting
+      || removingWorktree != nil || pullRequest != nil || pluginLink != nil || openedFile != nil || openedAudio != nil
+      || model.reportDraft != nil || model.pendingEditFacts != nil || model.viewing != nil
+      || workbenchSheetOpen || outlineSheetOpen || branchesSheetOpen || exportSheetOpen || delegateSheetOpen
+      || forkChoice != nil
+  }
+
   var body: some View {
     Group {
       if let thread = model.thread {
@@ -380,6 +388,7 @@ struct SessionScreen: View {
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
+    .coversVoiceInput(coversComposer, sessionInfo: model.infoOpen, sideChat: model.sideChatOpen)
     // Split long modifier chains across concrete ViewModifier boundaries so Swift's runtime
     // TypeDecoder never overflows the main-thread stack when instantiating SessionScreen.body.
     .modifier(

@@ -372,9 +372,14 @@ enum VoiceIssueText {
   }
 }
 
-/// Attaches the Apple server speech-recognition consent alert to any host view using `VoiceInputController`.
-struct VoiceAppleServerConsentModifier: ViewModifier {
+extension EnvironmentValues {
+  @Entry fileprivate var voiceInputCoverage = VoiceInputCoverage()
+}
+
+private struct VoiceInputModifier: ViewModifier {
   @Bindable var controller: VoiceInputController
+  @Environment(\.voiceInputCoverage) var coverage
+  let keyboard: KeyboardInsetObserver?
 
   func body(content: Content) -> some View {
     content.alert(
@@ -402,12 +407,25 @@ struct VoiceAppleServerConsentModifier: ViewModifier {
         tableName: "Yuyu"
       )
     }
+    .onChange(of: controller.phase.isActive ? coverage : VoiceInputCoverage(), initial: true) { _, next in
+      next.cancelIfCovered(controller.cancel)
+    }
+    .onAppear {
+      let anchor = keyboard
+      controller.isCoveredByModal = { [weak anchor] in anchor?.isCoveredByModal == true }
+    }
   }
 }
 
 extension View {
-  func voiceAppleServerConsent(_ controller: VoiceInputController) -> some View {
-    modifier(VoiceAppleServerConsentModifier(controller: controller))
+  func voiceInput(_ controller: VoiceInputController, keyboard: KeyboardInsetObserver? = nil) -> some View {
+    modifier(VoiceInputModifier(controller: controller, keyboard: keyboard))
+  }
+
+  // Apply before the presentation so a sheet with its own microphone can still record.
+  func coversVoiceInput(_ presented: Bool, sessionInfo: Bool = false, sideChat: Bool = false) -> some View {
+    let cover = VoiceInputCoverage(sessionInfo: sessionInfo, sideChat: sideChat, otherPresentation: presented)
+    return transformEnvironment(\.voiceInputCoverage) { if cover.isCovered { $0 = cover } }
   }
 }
 

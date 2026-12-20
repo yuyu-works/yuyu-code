@@ -871,7 +871,13 @@ struct NewSessionView: View {
       } row: {
         EmptyView()
       }
-      .voiceAppleServerConsent(voice)
+      .voiceInput(voice, keyboard: keyboard)
+      .coversVoiceInput(
+        failure != nil || route != nil || picking != nil || choosingWorkflow || openingFolder || importingProject != nil
+          || choosingComputer || choosingProject || choosingWorktree || choosingAgent
+          || choosingPhotos || takingPhoto || choosingFiles || choosingModePopover || choosingModelPopover
+          || card != nil
+      )
       .onAppear {
         voice.onAutoFinish = { text in
           let inserted = VoiceTranscriptInsertion.insert(text, into: prompt, caretUTF16Offset: caret)

@@ -17,6 +17,10 @@ final class KeyboardInsetObserver {
   private(set) var bottomInset: CGFloat = 0
   /// Whether a docked keyboard is currently occupying space above the bottom safe area.
   private(set) var isVisible = false
+  var isCoveredByModal: Bool {
+    guard let anchorView else { return false }
+    return Self.coveringPresentedModal(from: anchorView) != nil
+  }
   /// 键盘收起时底部悬浮栏向硬件底部安全区下沉的距离（pt）；仅在窗口挂载或屏幕旋转/安全区变化时更新，
   /// 键盘动画期间保持不变，避免引发外层容器额外重组。
   private(set) var bottomSafeAreaSink: CGFloat = 0

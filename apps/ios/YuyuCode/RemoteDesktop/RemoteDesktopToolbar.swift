@@ -91,7 +91,7 @@ struct RemoteDesktopToolbar: View {
     .animation(.snappy(duration: 0.24), value: collapsed)
     .animation(.snappy(duration: 0.24), value: imeBarVisible)
     .animation(.snappy(duration: 0.24), value: voicePanelVisible)
-    .voiceAppleServerConsent(voice)
+    .voiceInput(voice)
     .onAppear {
       voice.onAutoFinish = { text in
         voicePreviewText = text

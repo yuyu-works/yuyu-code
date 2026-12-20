@@ -79,6 +79,7 @@ final class VoiceInputController {
   static let maxDurationSeconds = VoiceInputPreferences.maxRecordingDurationSeconds
 
   @ObservationIgnored var onAutoFinish: ((String) -> Void)?
+  @ObservationIgnored var isCoveredByModal: (() -> Bool)?
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var pendingLanguage: AppLanguage = .system
   @ObservationIgnored private var preparation: Task<Void, Never>?
@@ -148,6 +149,10 @@ final class VoiceInputController {
     do {
       let result = try await finishRecognition()
       guard generation == id else { return "" }
+      if isCoveredByModal?() == true {
+        cancel()
+        return ""
+      }
       generation += 1
       timer?.cancel()
       timer = nil
@@ -252,7 +257,7 @@ final class VoiceInputController {
       do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
       guard generation == id else { return }
     }
-    guard UIApplication.shared.applicationState == .active else { return cancel() }
+    guard UIApplication.shared.applicationState == .active, isCoveredByModal?() != true else { return cancel() }
     observeResignActive(id: id)
     switch engine {
     case .volcengine:
@@ -476,7 +481,8 @@ final class VoiceInputController {
     let sender = Task { @MainActor [weak self] in
       do {
         for await pcm in audio {
-          guard !Task.isCancelled else { return }
+          guard !Task.isCancelled, let self, self.generation == id else { return }
+          guard self.isCoveredByModal?() != true else { return self.cancel() }
           try await client.appendPcm(pcm)
         }
       } catch {
@@ -537,7 +543,7 @@ final class VoiceInputController {
     speechRequest: SFSpeechAudioBufferRecognitionRequest? = nil,
     consume: @escaping @Sendable (AVAudioPCMBuffer) -> Void = { _ in }
   ) {
-    guard UIApplication.shared.applicationState == .active else { return cancel() }
+    guard UIApplication.shared.applicationState == .active, isCoveredByModal?() != true else { return cancel() }
     let node = engine.inputNode
     let format = node.outputFormat(forBus: 0)
     guard format.sampleRate > 0, format.channelCount > 0,
@@ -567,6 +573,8 @@ final class VoiceInputController {
       while !Task.isCancelled {
         do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
         guard let self, self.generation == id, self.phase == .recording else { return }
+        // Thread cards can present their own sheets without changing the screen's presentation state.
+        guard self.isCoveredByModal?() != true else { return self.cancel() }
         let elapsed = Int(startTime.duration(to: .now).components.seconds)
         if self.elapsedSeconds != elapsed { self.elapsedSeconds = elapsed }
         if elapsed >= Self.maxDurationSeconds {

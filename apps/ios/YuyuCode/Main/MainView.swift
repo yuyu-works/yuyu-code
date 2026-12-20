@@ -173,6 +173,11 @@ struct MainView: View {
       }
     }
     .animation(.snappy, value: app.toast?.id)
+    .coversVoiceInput(
+      app.newSession != nil || requests.sheet || app.pairingRequests.front != nil || app.pairing != nil
+        || app.remoteDesktop != nil || app.pairingLinks.needsDeviceReview
+        || app.hosts.contains { $0.actionError != nil }
+    )
     .sheet(item: $app.newSession) { target in
       NewSessionView(target: target)
     }
@@ -364,6 +369,7 @@ private struct TabsMain: View {
       }
     }
     .onChange(of: app.section, initial: true) { tab = .section(app.section) }
+    .coversVoiceInput(showingShortcuts)
     .yuyuKeyboardShortcuts(
       handlers: KeyboardShortcutHandlers(
         newSession: { app.startNewSession() },
@@ -837,6 +843,7 @@ private struct SplitMain: View {
         }
       }
     }
+    .coversVoiceInput(showingShortcuts || showsDrawerSidebar || showsFloatingColumn3)
     .yuyuKeyboardShortcuts(handlers: shortcutHandlers, showingHelp: $showingShortcuts)
   }
 

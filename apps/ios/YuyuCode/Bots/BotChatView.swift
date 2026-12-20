@@ -248,6 +248,10 @@ struct BotChatView: View {
         .background(Palette.app)
       }
     }
+    .coversVoiceInput(
+      showPausedCalls || showChatSwitcher || showBotColumn || showQuickDispatch || renameTarget != nil
+        || deleteTarget != nil || firstChoosingPhotos || firstTakingPhoto || firstChoosingFiles || firstCard != nil
+    )
     .sheet(isPresented: $showPausedCalls) {
       if let bot { BotPausedCallsSheet(bot: bot) }
     }
@@ -984,7 +988,7 @@ struct BotChatView: View {
           }
         }
       }
-      .voiceAppleServerConsent(firstVoice)
+      .voiceInput(firstVoice, keyboard: firstKeyboard)
       .onAppear {
         firstVoice.onAutoFinish = { text in
           firstDraft = VoiceTranscriptInsertion.insert(text, into: firstDraft).text

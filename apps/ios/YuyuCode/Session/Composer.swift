@@ -532,7 +532,10 @@ struct ComposerArea: View {
       .yuyuSheet()
     }
     .keyboardAway(while: modelSheetOpen, focused: $focused)
-    .voiceAppleServerConsent(voice)
+    .voiceInput(voice, keyboard: keyboard)
+    .coversVoiceInput(
+      modelSheetOpen || attachDialogOpen || choosingPhotos || takingPhoto || choosingFiles || card != nil
+    )
     .animation(.easeOut(duration: 0.2), value: voice.phase)
     .onAppear {
       voice.onAutoFinish = { text in

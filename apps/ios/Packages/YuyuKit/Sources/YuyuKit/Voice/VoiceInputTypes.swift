@@ -1,5 +1,18 @@
 import Foundation
 
+/// A presented sheet may leave the underlying microphone controls mounted.
+public struct VoiceInputCoverage: Equatable, Sendable {
+  public let isCovered: Bool
+
+  public init(sessionInfo: Bool = false, sideChat: Bool = false, otherPresentation: Bool = false) {
+    isCovered = sessionInfo || sideChat || otherPresentation
+  }
+
+  public func cancelIfCovered(_ cancel: () -> Void) {
+    if isCovered { cancel() }
+  }
+}
+
 /// Speech recognition backend selected in device-local Voice input settings.
 public enum VoiceInputEngine: String, Codable, CaseIterable, Hashable, Sendable {
   case system

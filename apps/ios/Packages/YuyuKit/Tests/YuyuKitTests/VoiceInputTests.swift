@@ -544,6 +544,35 @@ private final class FakeVolcengineWebSocketServer: Sendable {
 
   // MARK: - End-to-end streaming client against fake loopback WebSocket server
 
+  @Test func coveringComposerCancelsVoiceStream() async throws {
+    for cover in [
+      VoiceInputCoverage(sessionInfo: true),
+      VoiceInputCoverage(sideChat: true),
+      VoiceInputCoverage(otherPresentation: true),
+    ] {
+      let server = try await FakeVolcengineWebSocketServer.start(
+        mode: .streaming(partialText: "partial", finalText: "unexpected draft", logId: "test-cover")
+      )
+      defer { server.stop() }
+      let client = VolcengineAsrClient(
+        credentials: VolcengineCredentials(authMode: .apiKey, apiKey: "fake-only"), endpointURL: server.url)
+      try await client.start { _ in }
+      let pcm = VolcengineTestAudio.generateSamplePcm(durationMs: 240)
+      try await client.appendPcm(pcm)
+
+      var cancellation: Task<Void, Never>?
+      let cancel = { cancellation = Task { await client.cancel() } }
+      VoiceInputCoverage().cancelIfCovered(cancel)
+      #expect(cancellation == nil)
+      cover.cancelIfCovered(cancel)
+      await cancellation?.value
+      try await client.appendPcm(pcm)
+      await #expect(throws: CancellationError.self) { try await client.finish() }
+      // At most the initial request and one full pre-cancellation packet can reach the server.
+      #expect(server.captured.frames.count <= 2)
+    }
+  }
+
   @Test func streamsChunksAndFinalNegativePacketAgainstFakeServer() async throws {
     let server = try await FakeVolcengineWebSocketServer.start(
       mode: .streaming(
