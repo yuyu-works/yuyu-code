@@ -1,11 +1,9 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { HostStatus } from '@shared/remote/hosts'
-import { ACCOUNT_ATTACH_FEATURE } from '@shared/remote/protocol'
 import {
-  TWO_WAY_FEATURE,
-  canPairTwoWay,
   twoWayDefault,
+  twoWayHostSupport,
   type TwoWayResult,
   type TwoWayTarget,
 } from '@shared/remote/two-way'
@@ -41,19 +39,12 @@ export function useHostAccess(host: HostStatus, updated = false, discoveredAccou
   )
   const ready = useRemoteStore((s) => s.status?.state === 'on')
   const [choice, setChoice] = useState<boolean | null>(null)
-  const { connection } = host
-  const features = connection.state === 'online' ? connection.features : undefined
-  const kind = features?.includes(ACCOUNT_ATTACH_FEATURE) ? 'daemon' : 'desktop'
-  const eligible = !isWeb && !updated && canPairTwoWay({ kind, ssh: host.ssh })
+  const support = twoWayHostSupport(host)
+  const eligible = !isWeb && !updated && support !== 'ineligible'
   const request = useTwoWayRequest({ kind: 'host', id: host.id })
-  const supported = features?.includes(TWO_WAY_FEATURE) === true
   const result =
     request.result ??
-    (eligible && !supported
-      ? connection.state === 'online'
-        ? ('unsupported' as const)
-        : ('offline' as const)
-      : null)
+    (eligible && (support === 'offline' || support === 'unsupported') ? support : null)
   const checked = eligible && !result && (choice ?? twoWayDefault(host, account, discoveredAccount))
   return {
     ...request,

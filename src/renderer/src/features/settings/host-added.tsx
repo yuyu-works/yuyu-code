@@ -84,7 +84,7 @@ export function Added({
         }
       />
       <SettingsDialogBody>
-        <div className="k-inset kettu-sd__row">
+        <div className="k-inset kettu-sd__row kettu-sd__device">
           <DeviceTile large icon={<HostIcon platform={host.platform} />} />
           <span className="ui-sg-label">
             <b className="k-row-title">

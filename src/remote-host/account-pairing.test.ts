@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   accountComputers,
   attachClientKinds,
+  DISCOVERY_COOLDOWN_MS,
   parseReverseHost,
   type DiscoveryRequestEvent,
   type ReverseGrant,
@@ -1292,6 +1293,35 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     t.oneWay()
   })
 
+  it.each(['host', 'device'] as const)(
+    'distinguishes a pending request from peer cooldown (%s)',
+    async (kind) => {
+      const t = await pairedDesktops()
+      const request = () => (kind === 'host' ? t.a.request(t.host) : t.b.request(t.device))
+      const owner = kind === 'host' ? t.b : t.a
+      const start = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start)
+      const first = request()
+      await expect.poll(() => t.prompts.length, POLL).toBe(1)
+      const duplicate = await request()
+      owner.answer(t.prompts[0]!.requestId, false)
+      expect(await first).toBe('rejected')
+      clock.mockReturnValue(start + DISCOVERY_COOLDOWN_MS - 1)
+      const retry = await request()
+      expect([duplicate, retry]).toEqual(['pending', 'cooldown'])
+      expect(t.prompts).toHaveLength(1)
+      t.oneWay()
+
+      clock.mockReturnValue(start + DISCOVERY_COOLDOWN_MS)
+      const next = request()
+      await expect.poll(() => t.prompts.length, POLL).toBe(2)
+      owner.answer(t.prompts[0]!.requestId, true)
+      t.oneWay()
+      owner.answer(t.prompts[1]!.requestId, true)
+      expect(await next).toBe('added')
+    },
+  )
+
   it.each(['rejected', 'timeout'] as const)(
     'cools only the peer whose prompt ended as %s',
     async (reason) => {
@@ -1306,7 +1336,7 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
       if (reason === 'timeout') clock.mockReturnValue(start + 60_001)
       t.b.answer(t.prompts[0]!.requestId, false)
       t.b.receive({ ...peer, session: {}, send }, offer)
-      expect(send).toHaveBeenCalledWith(expect.objectContaining({ result: 'busy' }))
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ result: 'busy', cooldown: true }))
       expect(t.prompts).toHaveLength(1)
       t.b.receive({ ...peer, target: { kind: 'device', id: 'd'.repeat(32) }, send }, offer)
       expect(t.prompts).toHaveLength(2)

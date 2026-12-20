@@ -1,5 +1,6 @@
 import { DEVICE_ID } from './device'
-import type { KnownHost } from './hosts'
+import type { HostStatus, KnownHost } from './hosts'
+import { ACCOUNT_ATTACH_FEATURE } from './protocol'
 
 export const TWO_WAY_FEATURE = 'two-way-pairing-v1'
 
@@ -24,6 +25,8 @@ const results = [
   'unsupported',
   'disabled',
   'failed',
+  'pending',
+  'cooldown',
   'busy',
 ] as const
 export type TwoWayResult = (typeof results)[number]
@@ -40,6 +43,17 @@ export function isTwoWayTarget(value: unknown): value is TwoWayTarget {
 
 export function canPairTwoWay(peer: { kind: string; ssh?: unknown }): boolean {
   return peer.kind === 'desktop' && !peer.ssh
+}
+
+export function twoWayHostSupport({
+  connection,
+  ssh,
+}: Pick<HostStatus, 'connection' | 'ssh'>): 'ineligible' | 'offline' | 'unsupported' | 'supported' {
+  const features = connection.state === 'online' ? connection.features : undefined
+  const kind = features?.includes(ACCOUNT_ATTACH_FEATURE) ? 'daemon' : 'desktop'
+  if (!canPairTwoWay({ kind, ssh })) return 'ineligible'
+  if (connection.state !== 'online') return 'offline'
+  return features?.includes(TWO_WAY_FEATURE) ? 'supported' : 'unsupported'
 }
 
 export function twoWayDefault(
