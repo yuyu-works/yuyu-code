@@ -2028,7 +2028,7 @@ export struct SettingsPage {
       // Our license, with the notice of what we modified and since when (AGPL section 5).
       { name: yuyuShownName(this.isZh()), license: 'AGPL-3.0', url: YUYU_LICENSE_NOTICE_URL },
       { name: 'OpenHarmony SDK', license: 'Apache-2.0' },
-      { name: 'JetBrains Mono & Source Serif 4', license: 'OFL-1.1' },
+      { name: 'JetBrains Mono & Frost UI Serif', license: 'OFL-1.1' },
       { name: 'Hugeicons', license: 'MIT' },
     ];
   }

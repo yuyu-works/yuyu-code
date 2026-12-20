@@ -37,7 +37,7 @@ export function systemScaleStepIndex(scale: number = systemFontScale): number {
 }
 
 // Bundled fonts (SIL OFL 1.1) registered in Index.aboutToAppear from rawfile/fonts.
-export const SERIF_FONT_FAMILY: string = 'Source Serif 4';
+export const SERIF_FONT_FAMILY: string = 'Frost UI Serif';
 export const MONO_FONT_FAMILY: string = 'JetBrains Mono';
 
 export type ReadingFontChoice = 'system' | 'serif' | 'mono';

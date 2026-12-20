@@ -30,6 +30,10 @@ yuyu_kit/.test-build/
 *.cer
 *.csr
 *.keystore
+*.key
+*.pem
+*.pfx
+*.profile
 *.jks
 signingConfigs.json
 

@@ -52,6 +52,19 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Check that the project stays unsigned
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          try {
+            const profile = JSON.parse(readFileSync('apps/harmonyos/build-profile.json5', 'utf8'))
+            const configs = profile.app.signingConfigs
+            if (!Array.isArray(configs) || configs.length !== 0) throw new Error()
+          } catch {
+            console.error('Keep build-profile.json5 valid JSON with an empty app.signingConfigs array.')
+            process.exit(1)
+          }
+          JS
       - name: Test HarmonyOS kit
         run: npm --offline --ignore-scripts test --prefix apps/harmonyos/yuyu_kit
       - name: Check HarmonyOS strings

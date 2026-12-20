@@ -400,7 +400,7 @@ test('Resolution maps colors, gradient fallbacks, clamped radii, fonts, backgrou
   assert.deepEqual(resolved.fonts.ui.assetPaths, ['assets/fonts/sans.ttf']);
   assert.equal(resolved.fonts.code.kind, 'builtin');
   assert.equal(resolved.fonts.prose.kind, 'bundled');
-  assert.equal(resolved.fonts.prose.familyName, 'Source Serif 4');
+  assert.equal(resolved.fonts.prose.familyName, 'Frost UI Serif');
 
   // Backgrounds: PNG window resolves, MP4 video & SVG vector cleanly ignored!
   assert.equal(resolved.backgrounds.window?.assetPath, 'assets/bg/hero.png');

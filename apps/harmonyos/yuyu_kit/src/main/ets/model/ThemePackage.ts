@@ -4153,7 +4153,7 @@ export function resolveThemeFonts(fonts: ThemeFonts | undefined): ResolvedThemeF
       return { kind: 'system', familyName: '', assetPaths: [] };
     }
     if (raw === 'source-serif-4') {
-      return { kind: 'bundled', familyName: 'Source Serif 4', assetPaths: [] };
+      return { kind: 'bundled', familyName: 'Frost UI Serif', assetPaths: [] };
     }
     if (raw === 'jetbrains-mono') {
       return { kind: 'bundled', familyName: 'JetBrains Mono', assetPaths: [] };
