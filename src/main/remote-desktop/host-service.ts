@@ -296,6 +296,10 @@ function agentStoppedFailure(): RemoteComputerCallResult {
   )
 }
 
+function agentWindowBusy(): RemoteComputerCallResult {
+  return agentFailure('busy', 'The user holds a window on this computer. Wait for hand-back.')
+}
+
 const EMPTY_U8 = new Uint8Array(0)
 
 const SILENT_LOG: NativePluginLogger = {
@@ -700,6 +704,12 @@ export class RemoteDesktopHostService {
     }
   }
 
+  /** The window's pause outlives its input port, including for the agent's own session. */
+  private userHoldsWindow(): boolean {
+    const hold = this.deps.getComputerHold?.()
+    return this.windowController !== null || (hold?.control === 'you' && !hold.targetHostName)
+  }
+
   /**
    * Executes a `computer_screen_snapshot` or `computer_screen_act` call from a local or paired
    * computer's Agent using `caller.kind = 'agent'`, sharing the single-controller mutex with human
@@ -764,6 +774,7 @@ export class RemoteDesktopHostService {
       return agentFailure('invalid', error instanceof Error ? error.message : String(error))
     }
 
+    if (this.userHoldsWindow()) return agentWindowBusy()
     const wasAlreadyRunning = this.bridge.runState.state === 'running'
     let pluginState: RemoteDesktopPluginState
     try {
@@ -789,6 +800,7 @@ export class RemoteDesktopHostService {
       )
     }
 
+    if (this.userHoldsWindow()) return agentWindowBusy()
     let session = this.agentSessions.get(key)
     let viewer = session ? this.viewers.get(session.viewerId) : undefined
 
@@ -818,9 +830,9 @@ export class RemoteDesktopHostService {
       }
     }
 
+    if (this.userHoldsWindow()) return agentWindowBusy()
     if (!session || !viewer || viewer.closing) {
       // Shared single-controller mutex: never steal control from an active human viewer or another Agent.
-      if (this.windowController) return agentFailure('busy', 'A window viewer holds control.')
       if (this.activeControllerId !== null) {
         const active = this.viewers.get(this.activeControllerId)
         if (active && active.viewerId !== session?.viewerId) {
@@ -856,14 +868,17 @@ export class RemoteDesktopHostService {
         caller,
         parsed.displayIndex ?? 0,
       )
+      if (!opened) return agentWindowBusy()
       session = opened.session
       viewer = opened.viewer
     }
 
     this.touchAgentIdleTimer(session)
+    if (this.userHoldsWindow()) return agentWindowBusy()
 
     if (parsed.displayIndex !== undefined && parsed.displayIndex !== viewer.displayIndex) {
       await this.handleSelectDisplay(viewer, parsed.displayIndex).catch(() => {})
+      if (this.userHoldsWindow()) return agentWindowBusy()
     }
 
     if (parsed.tool === 'computer_screen_act' && parsed.action === 'ask_user') {
@@ -970,6 +985,7 @@ export class RemoteDesktopHostService {
       if (parsed.tool === 'computer_screen_snapshot') {
         session.lastAction = 'read'
         const frame = await this.captureAgentJpegFrame(session, viewer)
+        if (!frame || this.userHoldsWindow()) return agentWindowBusy()
         const displays = this.pluginState.displays.map((d) => ({
           index: d.index,
           name: d.name,
@@ -1006,6 +1022,7 @@ export class RemoteDesktopHostService {
         )
       }
       await this.reacquireAgentControlIfFree(viewer)
+      if (this.userHoldsWindow()) return agentWindowBusy()
       if (viewer.mode !== 'control') {
         const active = this.activeControllerInfo()
         return agentFailure(
@@ -1023,7 +1040,7 @@ export class RemoteDesktopHostService {
         y: parsed.actPoint?.y ?? null,
       }
       for (const event of parsed.events) {
-        if (this.activeControllerId !== viewer.viewerId || this.windowController)
+        if (this.activeControllerId !== viewer.viewerId || this.userHoldsWindow())
           return agentFailure('busy', 'Desktop control changed.')
         await viewer.pluginStreams.sendControl({ type: 'input', event })
       }
@@ -1041,6 +1058,7 @@ export class RemoteDesktopHostService {
       }
       if (parsed.includeScreenshot) {
         const frame = await this.captureAgentJpegFrame(session, viewer)
+        if (!frame || this.userHoldsWindow()) return agentWindowBusy()
         content.push({
           type: 'image',
           data: Buffer.from(frame.payload).toString('base64'),
@@ -2909,7 +2927,7 @@ export class RemoteDesktopHostService {
     deviceId: string,
     caller: RemoteComputerCaller,
     requestedDisplay: number,
-  ): Promise<{ session: AgentVisionSession; viewer: ViewerRecord }> {
+  ): Promise<{ session: AgentVisionSession; viewer: ViewerRecord } | null> {
     const displays = this.pluginState.displays
     const activeDisplay = displays.find((d) => d.index === requestedDisplay) ??
       displays.find((d) => d.primary) ??
@@ -2945,10 +2963,12 @@ export class RemoteDesktopHostService {
       via: fullCaller.via === 'p2p' ? 'direct' : fullCaller.via,
     })
 
+    if (this.userHoldsWindow()) {
+      await pluginStreams.close().catch(() => {})
+      return null
+    }
     const initialMode: RemoteDesktopMode =
-      this.hasDesktopControlPermission() && !this.windowController && !this.activeControllerId
-        ? 'control'
-        : 'view'
+      this.hasDesktopControlPermission() && !this.activeControllerId ? 'control' : 'view'
     const viewer: ViewerRecord = {
       viewerId,
       caller: fullCaller,
@@ -3042,26 +3062,28 @@ export class RemoteDesktopHostService {
   private async captureAgentJpegFrame(
     session: AgentVisionSession,
     viewer: ViewerRecord,
-  ): Promise<RemoteDesktopVideoPacket> {
+  ): Promise<RemoteDesktopVideoPacket | null> {
+    if (this.userHoldsWindow()) return null
     const timeoutMs = this.deps.agentFrameTimeoutMs ?? DEFAULT_AGENT_FRAME_TIMEOUT_MS
-    const framePromise = new Promise<RemoteDesktopVideoPacket>((resolve, reject) => {
-      const waiter: AgentFrameWaiter = {
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          session.frameWaiters.delete(waiter)
-          reject(new Error('Timed out waiting for a Remote Desktop frame'))
-        }, timeoutMs),
-      }
-      session.frameWaiters.add(waiter)
-    })
+    // The viewer can close or time out while a control write is still pending.
+    const frame = Promise.withResolvers<RemoteDesktopVideoPacket | Error>()
+    const waiter: AgentFrameWaiter = {
+      resolve: frame.resolve,
+      reject: frame.resolve,
+      timer: setTimeout(() => {
+        frame.resolve(new Error('Timed out waiting for a Remote Desktop frame'))
+      }, timeoutMs),
+    }
+    session.frameWaiters.add(waiter)
 
     viewer.paused = false
     this.syncDisplaySleepBlocker()
     try {
       await viewer.pluginStreams.sendControl({ type: 'video.pause', paused: false })
+      if (this.userHoldsWindow()) return null
       await viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' })
-      const packet = await framePromise
+      const packet = await frame.promise
+      if (packet instanceof Error) throw packet
       if (packet.payload.byteLength > MAX_AGENT_SNAPSHOT_BYTES) {
         throw new Error('Captured screenshot exceeded the 3 MiB limit')
       }
@@ -3070,6 +3092,8 @@ export class RemoteDesktopHostService {
       viewer.displayIndex = packet.displayIndex
       return packet
     } finally {
+      clearTimeout(waiter.timer)
+      session.frameWaiters.delete(waiter)
       viewer.paused = true
       this.syncDisplaySleepBlocker()
       if (!viewer.closing) {
@@ -3095,7 +3119,7 @@ export class RemoteDesktopHostService {
   }
 
   private async reacquireAgentControlIfFree(viewer: ViewerRecord): Promise<void> {
-    if (viewer.closing || this.windowController || !this.hasDesktopControlPermission()) return
+    if (viewer.closing || this.userHoldsWindow() || !this.hasDesktopControlPermission()) return
     if (this.activeControllerId === null || this.activeControllerId === viewer.viewerId) {
       this.activeControllerId = viewer.viewerId
       if (viewer.mode !== 'control') {

@@ -398,6 +398,14 @@ export class ComputerUse {
     return this.deps.settings().enabled
   }
 
+  /** Releasing the phone's input port does not hand the window back to the agent. */
+  windowPause(sessionId: string): CallToolResult | null {
+    const hold = this.hold
+    return hold?.sessionId === sessionId && hold.control === 'you'
+      ? stillTheirs(hold.app ?? 'the computer')
+      : null
+  }
+
   onLiveChange(listener: (sessionId: string, change: LiveChange) => void): () => void {
     this.liveListeners.add(listener)
     return () => this.liveListeners.delete(listener)

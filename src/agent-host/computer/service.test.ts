@@ -604,12 +604,14 @@ describe('live window binding', () => {
 })
 
 describe('live window control', () => {
-  async function ready() {
+  async function ready(always = false) {
     vi.useFakeTimers()
     const h = harness()
+    if (always) await answered(h, 'a', 'computer_get_window_state', READ, 'always')
     h.settings.allowedApps = [{ id: 'com.apple.textedit', name: 'TextEdit' }]
+    h.service.settingsChanged()
     const read = () => h.service.call('a', 'computer_get_window_state', READ)
-    await read()
+    if (!always) await read()
     const target = h.service.liveTarget('a')
     if (typeof target === 'string') throw new Error(target)
     const { epoch } = target
@@ -618,8 +620,8 @@ describe('live window control', () => {
     return { ...h, epoch, take, controlled, read }
   }
 
-  it('takes over a live hold, clicks once and returns it to the waiting agent', async () => {
-    const h = await ready()
+  async function controlling(always = false) {
+    const h = await ready(always)
     const bounds = { x: 50, y: 30, width: 1440, height: 900 }
     h.driver.override = (tool) =>
       tool === 'list_windows'
@@ -674,6 +676,25 @@ describe('live window control', () => {
     expect(last()).toMatchObject({ type: 'result', id: 1, ok: true })
     const { controlId } = last()
     expect(h.controlled()).toBe(true)
+    return { h, command, ack, input, controlId, messages, last, bounds, gate }
+  }
+
+  it('rejects a click against a confirmed takeover frame after Always allow is revoked', async () => {
+    const { h, command, ack, input, controlId, messages, gate } = await controlling(true)
+    await vi.advanceTimersByTimeAsync(500)
+    const shown = ack()
+    h.settings.allowedApps = []
+    h.service.settingsChanged()
+    command({ type: 'click', id: 2, controlId, ...shown, u: 0.75, v: 0.5 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(input).not.toHaveBeenCalled()
+    expect(h.controlled()).toBe(false)
+    expect(gate.close).toHaveBeenCalledOnce()
+    expect(messages.at(-1)).toMatchObject({ type: 'status', state: { reason: 'forbidden' } })
+  })
+
+  it('takes over a live hold, clicks once and returns it to the waiting agent', async () => {
+    const { h, command, ack, input, controlId, last, bounds, gate } = await controlling()
     const waiting = h.read()
     await vi.advanceTimersByTimeAsync(500)
     command({ type: 'click', id: 2, controlId, ...ack(), u: 0.75, v: 0.5 })

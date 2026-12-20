@@ -2330,6 +2330,7 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
   }
 
   function createAgentHarness(opts?: {
+    platform?: 'darwin' | 'linux'
     enabled?: boolean
     computerUseEnabled?: boolean
     allowRemote?: boolean
@@ -2354,7 +2355,7 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     const lockScreen = vi.fn()
     const service = new RemoteDesktopHostService({
       supported: true,
-      platform: 'darwin',
+      platform: opts?.platform ?? 'darwin',
       getSettings: () => settings,
       getComputerUseEnabled: () => computerUseEnabled,
       getAllowRemoteAgentAutomation: () => allowRemote,
@@ -2408,6 +2409,111 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       emitJpegOnKeyframe,
     }
   }
+
+  const pausedWindow: ComputerHold = {
+    sessionId: AGENT_CALLER.sourceSessionId,
+    agentId: AGENT_CALLER.agentId,
+    agentName: AGENT_CALLER.agentName,
+    app: 'TextEdit',
+    appPath: null,
+    window: { pid: 10, id: 1, title: 'Example' },
+    control: 'you',
+    act: null,
+  }
+
+  it('honors a paused window even after the phone leaves and its control port closes', async () => {
+    const h = createAgentHarness({ computerHold: pausedWindow, platform: 'linux' })
+    const click = () =>
+      h.service.handleAgentCall('local', AGENT_CALLER, 'computer_screen_act', {
+        action: 'click',
+        x: 0.4,
+        y: 0.6,
+      })
+    try {
+      expect((await click()).structuredContent?.code).toBe('busy')
+      const snap = await h.service.handleAgentCall(
+        'local',
+        AGENT_CALLER,
+        'computer_screen_snapshot',
+        {},
+      )
+      expect(snap.structuredContent?.code).toBe('busy')
+      expect(h.bridge.runState.state).toBe('off')
+
+      h.setComputerHold({ ...pausedWindow, control: 'agent' })
+      expect((await click()).isError).toBeUndefined()
+      const viewer = [...h.bridge.viewerHandles.values()][0]!
+      h.setComputerHold(pausedWindow)
+      expect((await click()).structuredContent?.code).toBe('busy')
+      expect(viewer.sentControls.filter((event) => event.type === 'input')).toHaveLength(1)
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+  it('rechecks a window pause after asynchronous setup and before each screen input', async () => {
+    const h = createAgentHarness({ platform: 'linux' })
+    const open = h.bridge.openViewerStreams.bind(h.bridge)
+    h.bridge.openViewerStreams = async (params) => {
+      const viewer = (await open(params)) as MockViewerHandle
+      const send = viewer.sendControl
+      viewer.sendControl = async (event) => {
+        await send(event)
+        if (event.type === 'session.start' || event.type === 'input')
+          h.setComputerHold(pausedWindow)
+      }
+      return viewer
+    }
+    const drag = () =>
+      h.service.handleAgentCall('local', AGENT_CALLER, 'computer_screen_act', {
+        action: 'drag',
+        x: 0.1,
+        y: 0.2,
+        to_x: 0.4,
+        to_y: 0.6,
+      })
+    try {
+      expect((await drag()).structuredContent?.code).toBe('busy')
+      const viewer = [...h.bridge.viewerHandles.values()][0]!
+      expect(viewer.sentControls.some((event) => event.type === 'input')).toBe(false)
+      h.setComputerHold({ ...pausedWindow, control: 'agent' })
+      expect((await drag()).structuredContent?.code).toBe('busy')
+      expect(viewer.sentControls.filter((event) => event.type === 'input')).toHaveLength(1)
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+  it('stops an on-demand capture if a user takes the window during unpause', async () => {
+    const h = createAgentHarness({ platform: 'linux' })
+    const open = h.bridge.openViewerStreams.bind(h.bridge)
+    h.bridge.openViewerStreams = async (params) => {
+      const viewer = (await open(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(viewer)
+      const send = viewer.sendControl
+      viewer.sendControl = async (event) => {
+        await send(event)
+        if (event.type === 'video.pause' && !event.paused) h.setComputerHold(pausedWindow)
+      }
+      return viewer
+    }
+    try {
+      const result = await h.service.handleAgentCall(
+        'local',
+        AGENT_CALLER,
+        'computer_screen_snapshot',
+        {},
+      )
+      expect(result.structuredContent?.code).toBe('busy')
+      const viewer = [...h.bridge.viewerHandles.values()][0]!
+      expect(viewer.sentControls.some((event) => event.type === 'video.requestKeyframe')).toBe(
+        false,
+      )
+      expect(viewer.sentControls.at(-1)).toMatchObject({ type: 'video.pause', paused: true })
+    } finally {
+      await h.service.dispose()
+    }
+  })
 
   it('enforces local-only allowRemoteAgentAutomation switch, Bot refusal, permissions, and Remote Desktop enabled gate', async () => {
     const offSwitch = createAgentHarness({ allowRemote: false })

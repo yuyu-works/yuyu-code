@@ -162,6 +162,10 @@ export class ComputerToolsRouter {
     if (this.stoppedRemote.get(sessionId)?.has(target.hostId)) {
       return stoppedError()
     }
+    if (isComputerScreenToolName(name)) {
+      const paused = this.deps.local?.windowPause(sessionId)
+      if (paused) return paused
+    }
 
     // If this session held a different remote computer earlier in the turn, release the old one.
     const previous = this.activeRemote.get(sessionId)
@@ -241,6 +245,7 @@ export class ComputerToolsRouter {
       } else {
         void this.sendLocalScreenControl(sessionId, action).then((hold) => {
           if (!this.activeLocalScreen.has(sessionId)) return
+          if (this.deps.local?.windowPause(sessionId)) return
           if (hold) {
             this.deps.using(sessionId, toView(hold, null))
           } else {
@@ -337,6 +342,9 @@ export class ComputerToolsRouter {
     const refusal = this.deps.turnRefusal(sessionId)
     if (refusal) return failure('unavailable', refusal)
     if (this.stoppedLocalScreen.has(sessionId)) return stoppedError()
+    // The bridge switches the live surface to the whole screen, invalidating the window.
+    const paused = this.deps.local?.windowPause(sessionId)
+    if (paused) return paused
 
     let answer: HostBridgeAnswer
     try {
@@ -373,11 +381,16 @@ export class ComputerToolsRouter {
       if (this.activeLocalScreen.delete(sessionId)) {
         this.deps.using(sessionId, null)
       }
-    } else if (result.hold) {
-      this.activeLocalScreen.add(sessionId)
-      this.deps.using(sessionId, toView(result.hold, null))
-    } else if (this.activeLocalScreen.delete(sessionId)) {
-      this.deps.using(sessionId, null)
+    } else {
+      // A late screen reply must not replace the window the user has since taken over.
+      const nowPaused = this.deps.local?.windowPause(sessionId)
+      if (result.hold) this.activeLocalScreen.add(sessionId)
+      if (nowPaused) return nowPaused
+      if (result.hold) {
+        this.deps.using(sessionId, toView(result.hold, null))
+      } else if (this.activeLocalScreen.delete(sessionId)) {
+        this.deps.using(sessionId, null)
+      }
     }
 
     return {
