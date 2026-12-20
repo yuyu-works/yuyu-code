@@ -2755,13 +2755,20 @@ class SessionModel(
     }
 
     /** 发送侧聊（/btw）提问。 */
-    fun askSideChat(question: String, quote: String? = null, agentId: String? = null) {
+    fun askSideChat(
+        question: String,
+        quote: String? = null,
+        agentId: String? = null,
+        onRefused: () -> Unit = {},
+    ) {
         if (question.isBlank()) return
         scope.launch {
-            runCatching {
-                host.client.sideAsk(ref.sessionId, question, quote = quote, agentId = agentId)
-                reloadSnapshot()
-            }.onFailure { host.reportActionError(it.message) }
+            runCatching { host.client.sideAsk(ref.sessionId, question, quote = quote, agentId = agentId) }
+                .onSuccess { reloadSnapshot() }
+                .onFailure {
+                    onRefused()
+                    host.reportActionError(it.message)
+                }
         }
     }
 

@@ -41,6 +41,9 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.common.AskingIcon
+import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
+import com.anzhiyu.yuyucode.android.ui.common.rememberAskingPress
 import com.anzhiyu.yuyucode.kit.model.QueuedPrompt
 import com.anzhiyu.yuyucode.kit.model.QueuedPromptPreview
 import com.anzhiyu.yuyucode.kit.model.canSendNow
@@ -333,16 +336,23 @@ private fun ExpandedQueuePanel(
             }
 
             if (paused) {
-                Text(
-                    text = YuyuStrings.t("Resume"),
-                    style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.control,
+                val press = rememberAskingPress()
+                Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .background(colors.primaryBg)
-                        .clickable(role = Role.Button, onClick = onResumeQueue)
+                        .clickable(role = Role.Button) { press.run(onResumeQueue) }
                         .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (press.shows) DotMatrix(size = 11.dp, color = colors.control)
+                    Text(
+                        text = YuyuStrings.t("Resume"),
+                        style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.control,
+                    )
+                }
             }
 
             Row(
@@ -474,13 +484,14 @@ private fun ExpandedQueueRow(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (canSendNow) {
+                val press = rememberAskingPress()
                 val sendNowLabel = YuyuStrings.t("Send now")
                 Box(
                     modifier = Modifier
                         .size(30.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(colors.primaryBg)
-                        .alpha(if (sendingBusy) 0.45f else 1f)
+                        .alpha(if (sendingBusy && !press.waits) 0.45f else 1f)
                         .semantics {
                             role = Role.Button
                             contentDescription = sendNowLabel
@@ -489,18 +500,14 @@ private fun ExpandedQueueRow(
                             enabled = !sendingBusy,
                             role = Role.Button,
                             onClickLabel = sendNowLabel,
-                            onClick = onSendNow,
-                        ),
+                        ) { press.run(onSendNow) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    YuyuIconView(
-                        icon = YuyuIcon.Send,
-                        size = 14.dp,
-                        tint = colors.control,
-                    )
+                    AskingIcon(press, icon = YuyuIcon.Send, size = 14.dp, tint = colors.control)
                 }
             }
 
+            val editPress = rememberAskingPress()
             val editLabel = YuyuStrings.t("Edit")
             Box(
                 modifier = Modifier
@@ -513,17 +520,13 @@ private fun ExpandedQueueRow(
                     .clickable(
                         role = Role.Button,
                         onClickLabel = editLabel,
-                        onClick = onEdit,
-                    ),
+                    ) { editPress.run(onEdit) },
                 contentAlignment = Alignment.Center,
             ) {
-                YuyuIconView(
-                    icon = YuyuIcon.Edit,
-                    size = 14.dp,
-                    tint = colors.ink2,
-                )
+                AskingIcon(editPress, icon = YuyuIcon.Edit, size = 14.dp, tint = colors.ink2)
             }
 
+            val removePress = rememberAskingPress()
             val removeLabel = YuyuStrings.t("Remove")
             Box(
                 modifier = Modifier
@@ -536,15 +539,10 @@ private fun ExpandedQueueRow(
                     .clickable(
                         role = Role.Button,
                         onClickLabel = removeLabel,
-                        onClick = onRemove,
-                    ),
+                    ) { removePress.run(onRemove) },
                 contentAlignment = Alignment.Center,
             ) {
-                YuyuIconView(
-                    icon = YuyuIcon.Close,
-                    size = 14.dp,
-                    tint = colors.ink3,
-                )
+                AskingIcon(removePress, icon = YuyuIcon.Close, size = 14.dp, tint = colors.ink3)
             }
         }
     }

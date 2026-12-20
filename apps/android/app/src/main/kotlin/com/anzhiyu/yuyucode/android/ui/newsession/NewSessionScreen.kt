@@ -115,6 +115,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
@@ -1451,6 +1452,23 @@ private fun NewSessionComposerBar(
                 SelectionContainer(modifier = Modifier.weight(1f)) {
                     Text(text = err, style = YuyuType.facts, color = colors.dangerStrong)
                 }
+            }
+        }
+
+        selectedHostState?.slowNotice?.takeIf { form.submitting }?.let { notice ->
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                ConnectionStatusDot(state = HostLinkVisual.Reconnecting, size = 6.dp)
+                Text(
+                    text = notice,
+                    style = YuyuType.facts,
+                    color = colors.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 

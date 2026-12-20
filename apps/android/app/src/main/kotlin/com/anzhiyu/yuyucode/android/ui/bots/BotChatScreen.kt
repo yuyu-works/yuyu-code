@@ -2276,6 +2276,7 @@ fun BotChatScreen(
                         hostName = hostState.name,
                         hostPlatform = hostState.platform,
                         linkVisual = hostState.linkVisual,
+                        slowNotice = hostState.slowNotice,
                         botProjectsLabel = botProjectsLabel,
                         footerMetrics = botFooterMetrics,
                         onOpenSessionInfo = if (sessionModel != null) ({ showSessionInfo = true }) else null,
@@ -3402,6 +3403,7 @@ private fun BotComposerBar(
     hostName: String,
     hostPlatform: String?,
     linkVisual: HostLinkVisual,
+    slowNotice: String?,
     botProjectsLabel: String,
     footerMetrics: List<ComposerFooterMetric>,
     onOpenSessionInfo: (() -> Unit)?,
@@ -3640,7 +3642,7 @@ private fun BotComposerBar(
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
-            HandoverBanner(agentId = agentId, name = agentNameOf(agentId), computer = hostName)
+            HandoverBanner(agentId = agentId, name = agentNameOf(agentId), slowNotice = slowNotice)
         }
 
         // 3.6. Pending permission mode switch banner (matches Desktop ModeSwitchStrip)
@@ -3676,6 +3678,7 @@ private fun BotComposerBar(
                     hostPlatform = hostPlatform,
                     linkVisual = linkVisual,
                     isOnline = isOnline,
+                    isSlow = slowNotice != null && !handingOver,
                     projectsLabel = botProjectsLabel,
                     metrics = footerMetrics,
                     horizontalPadding = trayFooterHorizontalPadding,
@@ -3983,6 +3986,7 @@ private fun BotComposerFooterRow(
     hostPlatform: String?,
     linkVisual: HostLinkVisual,
     isOnline: Boolean,
+    isSlow: Boolean,
     projectsLabel: String,
     metrics: List<ComposerFooterMetric>,
     horizontalPadding: Dp,
@@ -4017,9 +4021,16 @@ private fun BotComposerFooterRow(
         val plan: com.anzhiyu.yuyucode.android.ui.composer.ComposerFooterTierPlan
         val totalWidth: Int
 
-        if (!isOnline) {
+        if (!isOnline || isSlow) {
             val badgePlaceables = subcompose("bot_trailing_offline") {
-                TrayConnectionBadge(signal = linkVisual)
+                if (isOnline) {
+                    TrayConnectionBadge(
+                        signal = HostLinkVisual.Reconnecting,
+                        words = YuyuStrings.t("Slow connection"),
+                    )
+                } else {
+                    TrayConnectionBadge(signal = linkVisual)
+                }
             }.map { it.measure(unconstrained) }
             val badgeWidth = badgePlaceables.maxOfOrNull { it.width } ?: 0
             totalWidth = if (constraints.hasBoundedWidth) {

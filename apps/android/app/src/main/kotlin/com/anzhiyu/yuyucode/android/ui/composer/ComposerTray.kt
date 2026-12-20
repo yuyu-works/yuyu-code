@@ -141,6 +141,7 @@ import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuRaise
+import com.anzhiyu.yuyucode.android.ui.common.rememberAskingPress
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
@@ -261,13 +262,14 @@ internal fun resolveSendFaceColors(
 
 /**
  * Circular composer send / queue / steer / stop face with `160ms` scale + opacity cross-fade
- * between faces.
+ * between faces. [stopping] while the computer has not answered a Stop.
  */
 @Composable
 fun ComposerSendFace(
     face: SendFace,
     modifier: Modifier = Modifier,
     size: Dp = 34.dp,
+    stopping: Boolean = false,
 ) {
     val colors = Palette.colors
     val target = resolveSendFaceColors(face = face, colors = colors)
@@ -300,12 +302,16 @@ fun ComposerSendFace(
             label = "sendFaceGlyph",
         ) { currentFace ->
             when (currentFace) {
-                SendFace.Stop -> Box(
-                    modifier = Modifier
-                        .size(11.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(fg),
-                )
+                SendFace.Stop -> if (stopping) {
+                    DotMatrix(size = 14.dp, color = fg)
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(11.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(fg),
+                    )
+                }
                 SendFace.Sending -> DotMatrix(size = 14.dp, color = fg)
                 SendFace.Queue -> YuyuIconView(icon = YuyuIcon.Queue, size = 16.dp, tint = fg)
                 SendFace.Steer -> YuyuIconView(icon = YuyuIcon.Bolt, size = 16.dp, tint = fg)
@@ -996,7 +1002,7 @@ fun ComposerTray(
                 agentId = effectiveAgentId,
                 name = providerNotice?.let { "${it.targetProviderName} \u00B7 ${it.targetModelName}" }
                     ?: hostState.agents.firstOrNull { it.id == effectiveAgentId }?.name ?: effectiveAgentId,
-                computer = hostState.name,
+                slowNotice = hostState.slowNotice,
             )
         }
 
@@ -2108,16 +2114,11 @@ internal fun SwitchAgentBanner(
 
 /**
  * Shown while the message that hands the session to another agent waits for the computer's answer,
- * which it says when that takes long.
+ * with [slowNotice] while that is long in coming.
  */
 @Composable
-internal fun HandoverBanner(agentId: String, name: String, computer: String) {
+internal fun HandoverBanner(agentId: String, name: String, slowNotice: String?) {
     val colors = Palette.colors
-    var slow by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay(4_000)
-        slow = true
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2144,9 +2145,9 @@ internal fun HandoverBanner(agentId: String, name: String, computer: String) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (slow) {
+            if (slowNotice != null) {
                 Text(
-                    text = YuyuStrings.tf("Slow connection. Waiting for %@ to answer.", computer),
+                    text = slowNotice,
                     style = YuyuType.tag,
                     color = colors.ink3,
                 )
@@ -3110,6 +3111,7 @@ internal fun ComposerActionControls(
 ) {
     val colors = Palette.colors
     val haptics = rememberYuyuHaptics()
+    val stopPress = rememberAskingPress()
     var showRunningMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.primaryShowsRunningMenu) {
@@ -3146,12 +3148,12 @@ internal fun ComposerActionControls(
                     .clickable(
                         interactionSource = stopInteraction,
                         indication = null,
-                        onClick = onStop,
-                    ),
+                    ) { stopPress.run(onStop) },
                 contentAlignment = Alignment.Center,
             ) {
                 ComposerSendFace(
                     face = SendFace.Stop,
+                    stopping = stopPress.shows,
                     modifier = Modifier.yuyuPressScale(
                         pressedScale = 0.90f,
                         interactionSource = stopInteraction,
@@ -3197,7 +3199,7 @@ internal fun ComposerActionControls(
                                 enabled = state.primaryEnabled,
                             ) {
                                 if (state.primaryFace == SendFace.Stop) {
-                                    onStop()
+                                    stopPress.run(onStop)
                                 } else {
                                     onSendDefault()
                                 }
@@ -3208,6 +3210,7 @@ internal fun ComposerActionControls(
             ) {
                 ComposerSendFace(
                     face = state.primaryFace,
+                    stopping = stopPress.shows,
                     modifier = Modifier.yuyuPressScale(
                         pressedScale = 0.90f,
                         enabled = state.primaryEnabled,
@@ -3849,14 +3852,18 @@ internal fun HostSystemIconWithSignal(
     }
 }
 
-/** Offline / reconnecting status pill rendered on the right of the composer tray row. */
+/**
+ * Offline / reconnecting status pill rendered on the right of the composer tray row, with [words]
+ * in place of the state's name.
+ */
 @Composable
 internal fun TrayConnectionBadge(
     signal: HostLinkVisual,
     modifier: Modifier = Modifier,
+    words: String? = null,
 ) {
     val colors = Palette.colors
-    val label = when (signal) {
+    val label = words ?: when (signal) {
         HostLinkVisual.Connecting -> YuyuStrings.t("Connecting…")
         HostLinkVisual.Reconnecting -> YuyuStrings.t("Reconnecting…")
         HostLinkVisual.Offline -> YuyuStrings.t("Offline")

@@ -815,7 +815,9 @@ fun YuyuButton(
         if (compact) 8.dp else 12.dp
     }
     val shape = RoundedCornerShape(buttonRadius)
-    val interactive = enabled && !loading
+    val press = rememberAskingPress()
+    val busy = loading || press.shows
+    val interactive = enabled && !busy
     val effectiveAlpha = if (enabled) 1f else 0.45f
     val allowMultiLine = maxLines > 1
 
@@ -824,7 +826,7 @@ fun YuyuButton(
             .yuyuPressScale(pressedScale = 0.97f, enabled = interactive)
             .heightIn(min = if (compact) 32.dp else 44.dp)
             .clip(shape)
-            .clickable(enabled = interactive, onClick = onClick),
+            .clickable(enabled = interactive) { press.run(onClick) },
         shape = shape,
         color = bg.copy(alpha = bg.alpha * effectiveAlpha),
         border = border,
@@ -837,7 +839,7 @@ fun YuyuButton(
             horizontalArrangement = if (textAlign == TextAlign.Start) Arrangement.Start else Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (loading) {
+            if (busy) {
                 DotMatrix(
                     size = if (compact) 13.dp else 15.dp,
                     color = fg.copy(alpha = effectiveAlpha),

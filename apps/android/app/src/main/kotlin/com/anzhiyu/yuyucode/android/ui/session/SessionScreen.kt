@@ -142,6 +142,7 @@ import com.anzhiyu.yuyucode.android.ui.bots.resolveBotSessionSourceLabel
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkApprovalRoute
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkExecutionLevel
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.AskingIcon
 import com.anzhiyu.yuyucode.android.ui.common.AttentionCountBadge
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
@@ -169,6 +170,7 @@ import com.anzhiyu.yuyucode.android.ui.common.createRemoteMediaViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.yuyuHazeSource
 import com.anzhiyu.yuyucode.android.ui.common.yuyuPressScale
+import com.anzhiyu.yuyucode.android.ui.common.rememberAskingPress
 import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
 import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHazeState
@@ -490,6 +492,8 @@ fun SessionScreen(
         openOn = openOnCount,
         isRepository = resolvedProject?.isRepository == true,
         isScratch = isScratch,
+        // The bar over the composer says it where a message hands the session over.
+        slowNotice = hostState.slowNotice.takeUnless { sessionState.handingOver },
     )
 
     // Live Swarm state (shared counts with Swarm panel lanes header + teammate pending approvals).
@@ -3908,6 +3912,7 @@ private fun SideChatSheet(
                     )
                 }
                 val canSend = inputText.isNotBlank() && host.isOnline && !answering
+                val press = rememberAskingPress()
                 Box(
                     modifier = Modifier
                         .size(32.dp)
@@ -3916,13 +3921,21 @@ private fun SideChatSheet(
                         .clickable(enabled = canSend) {
                             val q = inputText.trim()
                             val quote = quoteText?.trim()?.takeIf { it.isNotEmpty() }
-                            inputText = ""
-                            quoteText = null
-                            sessionModel.askSideChat(question = q, quote = quote, agentId = selectedAgentId)
+                            press.run {
+                                inputText = ""
+                                quoteText = null
+                                sessionModel.askSideChat(question = q, quote = quote, agentId = selectedAgentId) {
+                                    // Not taken: back into the box, unless the next one is being written there.
+                                    if (inputText.isEmpty()) {
+                                        inputText = q
+                                        quoteText = quote
+                                    }
+                                }
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    YuyuIconView(icon = YuyuIcon.ArrowUp, size = 16.dp, tint = Color.White)
+                    AskingIcon(press, icon = YuyuIcon.ArrowUp, size = 16.dp, tint = Color.White)
                 }
             }
         }
