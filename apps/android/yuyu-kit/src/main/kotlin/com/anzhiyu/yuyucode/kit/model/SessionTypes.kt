@@ -880,6 +880,7 @@ data class LastTurn(
     val limit: Limit? = null,
     /** Scheduled auto-continue timestamp (epoch ms) after a rate-limit reset; null when not scheduled. */
     val continuesAt: Double? = null,
+    val switchAgentNoticeId: String? = null,
 ) {
     @Serializable(with = LastTurnReasonSerializer::class)
     enum class Reason(val rawValue: String) {

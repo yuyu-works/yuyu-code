@@ -15,6 +15,12 @@ import type { AgentToPluginHost } from '@shared/plugin-host'
 import { isProtocolBridgeFailureCode } from '@shared/protocol-bridge'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
+import { isComputerLiveReason } from '@shared/remote/computer-live'
+import type {
+  ComputerLiveBinding,
+  ComputerLiveGate,
+  FromComputerLive,
+} from '@shared/remote/computer-live-port'
 import type { PortDevice } from '@shared/remote/device'
 import { configureAgyWorker } from './acp/agy-worker-client'
 import type { ProtocolBridgeAnswer } from './bridge'
@@ -36,6 +42,11 @@ export interface StartedAgentHost {
   ): void
   /** The plugin host's port, once that process is ready. */
   connectPluginHost(port: PortChannel<AgentToPluginHost>): void
+  connectComputerLive(
+    binding: ComputerLiveBinding,
+    port: PortChannel<FromComputerLive>,
+    gate: ComputerLiveGate,
+  ): void
 }
 
 function isGrant(value: unknown): value is AttachmentGrant {
@@ -589,6 +600,10 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         }
         break
       }
+      case 'host:revoke-computer-live':
+        if (isComputerLiveReason(message.reason))
+          withHost((h) => h.revokeComputerLive(message.reason))
+        break
       case 'host:power':
         withHost((h) => h.power(message.state))
         break
@@ -664,6 +679,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     },
     connectPluginHost: (port) => {
       if (!withCreatedHost((h) => h.connectPluginHost(port))) port.close()
+    },
+    connectComputerLive: (binding, port, gate) => {
+      if (!withHost((h) => h.connectComputerLive(binding, port, gate))) {
+        gate.close()
+        port.close()
+      }
     },
   }
 }

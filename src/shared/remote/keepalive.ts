@@ -30,6 +30,8 @@ export interface KeepaliveTimings {
    * comparison so a healthy standby or alternate relay can take over seamlessly.
    */
   waitingEarlyCompareMs?: number
+  /** How often a side pings while something long comes in, BEAT_MS unless a test shortens it. */
+  beatMs?: number
 }
 
 /** Direct / SSH waiting-for-request-answer keepalive: 2s quiet -> ping -> 3s answer (5s drop). */
@@ -75,6 +77,18 @@ export const TRANSFER_PATIENCE_MS = 15_000
  */
 export const TRANSFER_BEAT_MS = 5_000
 
+/**
+ * How often a side pings while something long comes in: sooner than a device that waits for an
+ * answer does once it hears nothing.
+ */
+export const BEAT_MS = 1_500
+
+/**
+ * How long a side goes on pinging after the last part of something long: with nothing more for
+ * this long, the other side sends no longer, or cannot.
+ */
+export const COMING_MS = 10_000
+
 /** Whether `value` is a ping or a pong, which only the connection reads. */
 export function keepaliveMessage(value: unknown): 'ping' | 'pong' | null {
   const type = (value as { type?: unknown } | null)?.type
@@ -83,6 +97,11 @@ export function keepaliveMessage(value: unknown): 'ping' | 'pong' | null {
 
 export interface KeepaliveOptions extends KeepaliveTimings {
   ping(): void
+  /**
+   * Pings only to be heard while something long comes in. Its answer waits behind that, so it
+   * tells nothing of the route; `ping` when not given.
+   */
+  beat?(): void
   /** Nothing came within `answerMs` of a ping: the connection is to be ended. */
   silent(): void
   /**
@@ -109,6 +128,8 @@ export class Keepalive {
   private waiting = false
   private waitingSince: number | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
+  private beat: ReturnType<typeof setInterval> | null = null
+  private comingUntil = 0
   private stopped = false
 
   constructor(private readonly options: KeepaliveOptions) {
@@ -124,6 +145,24 @@ export class Keepalive {
   /** Something came from the other side. */
   heard(): void {
     this.heardAt = this.now()
+  }
+
+  /**
+   * A part of something long came, such as a picture or a big answer. The side that sends it hears
+   * nothing meanwhile, as its own ping waits behind it, and on a slow link would give this side up
+   * and start over. So this side pings at once and then every beat, until COMING_MS after the last
+   * part: what follows, such as the request an upload is for, takes as long to show its first part.
+   */
+  coming(): void {
+    this.heard()
+    this.comingUntil = this.heardAt + COMING_MS
+    if (this.stopped || this.beat) return
+    const beat = (): void => (this.options.beat ? this.options.beat() : this.options.ping())
+    beat()
+    this.beat = setInterval(() => {
+      if (this.now() < this.comingUntil) return beat()
+      this.stopBeat()
+    }, this.options.beatMs ?? BEAT_MS)
   }
 
   /** Switches between idle keepalive and shorter waiting-for-request-answer keepalive timings. */
@@ -158,6 +197,12 @@ export class Keepalive {
     this.stopped = true
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
+    this.stopBeat()
+  }
+
+  private stopBeat(): void {
+    if (this.beat) clearInterval(this.beat)
+    this.beat = null
   }
 
   private now(): number {

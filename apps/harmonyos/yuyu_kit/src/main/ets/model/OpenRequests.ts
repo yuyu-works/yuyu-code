@@ -1,6 +1,7 @@
 // Waiting request extraction, dock eligibility, calm/inline classification, risky command
 // detection, and countdown formatting — ported from Kettu for iOS OpenRequest.swift & RequestChoices.swift.
 
+import { KETTU_ALLOW_SESSION_OPTION_ID } from './DomainModels';
 import type { PermissionOption, PermissionRequest, PermissionRisk, ThreadEntry, ToolKind } from './DomainModels';
 import { botDeliveryAwaitsAction, botWorkRequestWaits } from './BotModelsV2';
 import {
@@ -212,6 +213,23 @@ export function permissionSubject(permission: PermissionRequest, folder?: string
 export function permissionAllows(kind?: string): boolean {
   if (kind === undefined) return false;
   return kind === 'allow_once' || kind === 'allow_always';
+}
+
+export function isSessionApproval(optionId?: string, kind?: string): boolean {
+  // Codex and ACP use allow_always for both session and persistent grants.
+  if (optionId === KETTU_ALLOW_SESSION_OPTION_ID) return true;
+  return kind === 'allow_always' && (optionId === 'allow_session' || optionId === 'allow_for_session' ||
+    optionId === 'allow_permissions_session' || optionId === 'kettu:allow-session');
+}
+
+export function isPermissionCancelled(optionId?: string, kind?: string): boolean {
+  // Codex sends both decline and dismiss as reject_once, but dismiss returns a cancellation.
+  return kind === 'cancelled' || (kind === 'reject_once' && optionId === 'dismiss');
+}
+
+export function isPlanApproval(request: PermissionRequest): boolean {
+  // Settlement clears the pending plan but keeps its version on the tool entry.
+  return request.plan !== undefined || (request.resolvedOptionId !== undefined && request.planVersion !== undefined);
 }
 
 export function permissionWasAllowed(request: PermissionRequest): boolean {

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/pion/stun/v3"
 
 	"github.com/yuyu-works/yuyu-code/services/relay/internal/node/fakeapi"
 	"github.com/yuyu-works/yuyu-code/services/relay/relay"
@@ -103,14 +104,15 @@ func (l *logs) String() string {
 
 // world is an account service with one node on this computer.
 type world struct {
-	t      *testing.T
-	api    *fakeapi.Server
-	srv    *httptest.Server
-	dir    string
-	port   int
-	log    *logs
-	ahead  *atomic.Int64
-	timing Timing
+	t          *testing.T
+	api        *fakeapi.Server
+	srv        *httptest.Server
+	dir        string
+	port       int
+	stunListen string
+	log        *logs
+	ahead      *atomic.Int64
+	timing     Timing
 }
 
 const nodeID, region = "nd_0123456789abcdef", "s-1a2b3c4d"
@@ -151,7 +153,8 @@ func (w *world) putCode(code string) {
 func (w *world) start() (n *Node, stop func() error) {
 	w.t.Helper()
 	n, err := New(Options{
-		Account: w.srv.URL, Dir: w.dir, Listen: net.JoinHostPort("127.0.0.1", strconv.Itoa(w.port)), Port: w.port,
+		STUNListen: w.stunListen,
+		Account:    w.srv.URL, Dir: w.dir, Listen: net.JoinHostPort("127.0.0.1", strconv.Itoa(w.port)), Port: w.port,
 		Version: "0.2.0", Logf: w.log.logf, Timing: w.timing,
 		Now: func() time.Time { return time.Now().Add(time.Duration(w.ahead.Load())) },
 	})
@@ -315,6 +318,105 @@ func (w *world) pass(from, to *websocket.Conn, size int) {
 	if got, err := w.read(to); err != nil || len(got) != size {
 		w.t.Fatalf("read %d bytes, %v", len(got), err)
 	}
+}
+
+func TestSTUNFollowsOperator(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	w.stunListen = "127.0.0.1:0"
+	w.joined()
+	if strings.Contains(w.log.String(), "STUN listening") {
+		t.Fatal("a sponsor started STUN")
+	}
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.Operator = operatorOfficial })
+	wait(t, "official STUN", func() bool { return strings.Contains(w.log.String(), "STUN listening") })
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.Operator = operatorSponsor })
+	wait(t, "STUN shutdown", func() bool { return strings.Contains(w.log.String(), "STUN stopped") })
+}
+
+func TestSTUNFollowsApproval(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	w.stunListen = "127.0.0.1:0"
+	w.joined()
+	approve := func(enabled bool) {
+		w.api.Update(nodeID, func(n *fakeapi.Node) { n.STUNAllowed = enabled })
+	}
+	waitFor := func(event string, count int) {
+		t.Helper()
+		wait(t, event, func() bool { return strings.Count(w.log.String(), event) == count })
+	}
+	approve(true)
+	waitFor("STUN listening", 1)
+	approve(false)
+	waitFor("STUN stopped", 1)
+	if !w.taking() {
+		t.Fatal("withdrawing STUN approval stopped the relay")
+	}
+	approve(true)
+	waitFor("STUN listening", 2)
+	w.api.Fail("heartbeat", fakeapi.Failure{Status: 503, Code: "unavailable"})
+	waitFor("STUN stopped", 2)
+	w.api.Fail("heartbeat", fakeapi.Failure{})
+	waitFor("STUN listening", 3)
+}
+
+func TestSTUNStopsBeforeDrain(t *testing.T) {
+	w := newWorld(t, "sponsor")
+	w.timing.Leave = time.Minute
+	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := socket.LocalAddr()
+	w.stunListen = addr.String()
+	socket.Close()
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.STUNAllowed = true })
+	w.joined()
+	wait(t, "STUN listener", func() bool { return strings.Contains(w.log.String(), "STUN listening") })
+	token := w.api.Token(region, "alias")
+	_, device, accept := w.pair(token, token)
+
+	client, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	binding := func(timeout time.Duration) bool {
+		t.Helper()
+		req := stun.MustBuild(stun.BindingRequest, stun.TransactionID)
+		if err := client.SetDeadline(time.Now().Add(timeout)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.WriteTo(req.Raw, addr); err != nil {
+			t.Fatal(err)
+		}
+		var buf [512]byte
+		n, _, err := client.ReadFrom(buf[:])
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return false
+		}
+		reply := stun.Message{Raw: buf[:n]}
+		if err != nil || reply.Decode() != nil || reply.Type != stun.BindingSuccess || reply.TransactionID != req.TransactionID {
+			t.Fatalf("invalid Binding response: %v", err)
+		}
+		return true
+	}
+	if !binding(5 * time.Second) {
+		t.Fatal("no Binding response before removal")
+	}
+	w.api.Update(nodeID, func(n *fakeapi.Node) { n.Status = "removed" })
+	wait(t, "removal", func() bool { return strings.Contains(w.status(), "state=removed") })
+	if binding(200 * time.Millisecond) {
+		t.Error("received a Binding response after removal")
+	}
+	reopened, err := net.ListenPacket("udp4", w.stunListen)
+	if err != nil {
+		t.Fatalf("UDP port still in use during drain: %v", err)
+	}
+	defer reopened.Close()
+	if got, err := w.read(device); err != nil || got != `{"type":"drain"}` {
+		t.Fatalf("expected drain, got %q %v", got, err)
+	}
+	w.pass(accept, device, 10)
 }
 
 func TestN02TokensAtNodes(t *testing.T) {

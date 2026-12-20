@@ -12,6 +12,9 @@ final class HostModel: Identifiable {
   /// The connection to a real host, which follows the app into the background and back.
   let remote: RemoteChannel?
   private(set) var state: ConnectionState = .connecting
+  /// An answer the user waits for is long in coming because of the connection.
+  private var answersSlowly = false
+  var isSlow: Bool { answersSlowly && state.isConnected }
   /// How the host is reached now, directly or through the relay and which, or why the last try
   /// reached it by no route; nil until the channel first says.
   private(set) var reach: HostReach?
@@ -444,7 +447,8 @@ final class HostModel: Identifiable {
   ) {
     self.info = info
     let artifactCache = ArtifactCache(diskFolder: deviceCache != nil ? ArtifactCache.diskFolder(for: info.id) : nil)
-    client = HostClient(channel: channel, artifactCache: artifactCache)
+    let asking = AskingChannel(channel)
+    client = HostClient(channel: asking, artifactCache: artifactCache)
     screens = SessionScreens(client: client)
     botScreens = BotScreens(client: client)
     deviceListWatcher = MobileDeviceListWatcher(devices: MobileDeviceClient(channel: channel))
@@ -462,6 +466,7 @@ final class HostModel: Identifiable {
       self?.sessionModels[sessionId]?.unwatched()
       self?.scheduleReleaseThreads()
     }
+    asking.onSlow { [weak self] in self?.answersSlowly = $0 }
   }
 
   /// The thread this device saved of a session, to draw while the host is not connected.
@@ -1850,6 +1855,7 @@ final class HostModel: Identifiable {
         }
         maybeBackfillDaemonAccount()
         resuming = false
+        sessionModels.values.forEach { $0.sendHeld() }
       }
     case .reach(let reach):
       self.reach = reach

@@ -68,6 +68,19 @@ export interface ResolvedLimitReachedNotice {
   continuesAt: number | null
 }
 
+export function offersRetryWithAgent(
+  summary: Pick<SessionSummary, 'origin' | 'lastTurn' | 'canRetryBotWorkWithAgent'> | undefined,
+  noticeId?: string,
+): boolean {
+  if (summary?.origin === 'bot_work') return summary.canRetryBotWorkWithAgent === true
+  return (
+    summary?.origin === 'user' &&
+    noticeId !== undefined &&
+    summary.lastTurn?.reason === 'failed' &&
+    summary.lastTurn.switchAgentNoticeId === noticeId
+  )
+}
+
 export interface SwitchAgentCandidate {
   id: AgentId
   registered?: boolean

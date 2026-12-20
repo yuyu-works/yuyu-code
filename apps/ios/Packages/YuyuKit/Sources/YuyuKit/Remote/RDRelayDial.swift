@@ -146,8 +146,16 @@ private final class RDRelayTransport: Transport {
           if delay > 0 {
             guard (try? await Task.sleep(for: .seconds(delay))) != nil else { return }
           }
-          guard !Task.isCancelled, old.expiresAt > now(), await valid(old),
-            let next = await renew(old), next.sameRoute(as: old), next.expiresAt > old.expiresAt,
+          guard !Task.isCancelled, old.expiresAt > now(), await valid(old) else {
+            self?.end(code: nil)
+            return
+          }
+          guard let next = await renew(old) else {
+            // A failed read cannot extend the grant. The expiry and revocation watches stay active.
+            if await !valid(old) || old.expiresAt <= now() { self?.end(code: nil) }
+            return
+          }
+          guard next.sameRoute(as: old), next.expiresAt > old.expiresAt,
             next.usable(at: now()),
             await valid(next), !Task.isCancelled,
             let message = try? JSONEncoder().encode(["type": "token", "token": next.token]),

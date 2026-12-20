@@ -2681,6 +2681,7 @@ export function BotEmptyComposer({
               botId={bot.id}
               size={56}
               status={bot.status}
+              interactive
             />
             <h2 className="kbw-hero__title">{bot.name}</h2>
             {description && <p className="kbw-hero__desc">{description}</p>}

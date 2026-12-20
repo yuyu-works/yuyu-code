@@ -14,6 +14,7 @@ import { openReport } from '@renderer/stores/report'
 import { RefreshCacheButton } from '@renderer/web/refresh-cache-action'
 import { Glyph } from './glyph'
 import { useHostAwaySaid } from './host-notice'
+import { SlowLinePill } from './slow-line-pill'
 
 /**
  * The agent host's state while it is away, and a recording of steps to reproduce: small status
@@ -130,6 +131,7 @@ export function HostBanner() {
           </motion.div>
         )}
       </AnimatePresence>
+      {state === 'connected' && <SlowLinePill />}
       <RecordingPill />
     </div>
   )

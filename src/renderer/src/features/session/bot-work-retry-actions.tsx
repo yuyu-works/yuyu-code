@@ -5,7 +5,7 @@ import type { AgentStatus, RetrySwitchAgentParams } from '@shared/agent-host'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { isWorktreeUnreadable } from '@shared/git'
 import { isCandidateAccountReady, selectLimitBackupAccount } from '@shared/limit-account-fallback'
-import { evaluateSwitchAgentAvailability } from '@shared/limit-reached-notice'
+import { evaluateSwitchAgentAvailability, offersRetryWithAgent } from '@shared/limit-reached-notice'
 import type { AgentId } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -33,14 +33,15 @@ interface Props {
   onChoose: (target: RetrySwitchAgentParams) => void
   /** Startup and sign-in failures have no retryable turn notice. */
   tray?: boolean
+  /** Notice id marked by the host as an account or model failure. */
+  noticeId?: string
 }
 
-/** The work thread has no composer to consume a pending switch. Choose and retry in one request. */
+/** Choose an agent and retry the failed turn in one request. */
 export function BotWorkRetryActions(props: Props) {
-  const available = useSessionsStore((s) => {
-    const summary = s.byId[props.sessionId]
-    return summary?.origin === 'bot_work' && summary.canRetryBotWorkWithAgent === true
-  })
+  const available = useSessionsStore((s) =>
+    offersRetryWithAgent(s.byId[props.sessionId], props.noticeId),
+  )
   return available ? <WorkAgentMenu {...props} /> : null
 }
 

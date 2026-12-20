@@ -373,5 +373,44 @@
     "findLead": "这台电脑上装好的智能体会列在这里，沿用你在终端里已有的登录。",
     "slow": "比平时久一些。可以先跳过，找到以后会自动出现。",
     "failed": "没能查找智能体"
+  },
+  "handover": {
+    "to": "正在交给 {{agent}}…"
+  },
+  "connection": {
+    "slow": "线路较慢，正在等 {{computer}} 回应…",
+    "reconnecting": "连接断了，正在重连 {{computer}}…",
+    "unanswered": "{{computer}} 没有回应。如果其实已经送到，这里会自动清空。"
+  },
+  "avatar": {
+    "set": "套装",
+    "sets": {
+      "geo": "几何小怪",
+      "blob": "毛绒萌团"
+    },
+    "outfit": "装扮",
+    "outfits": {
+      "none": "不戴",
+      "glasses": "眼镜",
+      "phones": "耳机",
+      "party": "派对帽",
+      "crown": "皇冠",
+      "bowtie": "领结"
+    },
+    "noOutfit": "只有几何小怪能戴装扮",
+    "plush": {
+      "whale": "胶囊豆",
+      "fox": "鹅卵石",
+      "elephant": "小菱晶",
+      "penguin": "圆绒球",
+      "rabbit": "小水母",
+      "bear": "软棉云",
+      "owl": "三角包",
+      "lion": "六角球",
+      "turtle": "小章鱼",
+      "snail": "小露珠",
+      "bat": "小幽灵",
+      "lamb": "软方枕"
+    }
   }
 }

@@ -176,6 +176,7 @@ export class RemoteRegions {
   readonly devices: DeviceRegions
   private readonly sponsors: SponsorSource | null
   private rdLogin: string | null = null
+  private heldRdTokens: NodeTokens | null = null
   private rdRefreshes = new Map<string, { at: number; pending: Promise<void> | null }>()
   private readonly preferences = new Map<string, Preference>()
   /** The sponsor nodes each device finds fastest, which it says again whenever it connects. */
@@ -416,6 +417,9 @@ export class RemoteRegions {
   }
 
   private rdChanged(): void {
+    // Token rotation alone cannot renew an unconfirmed route.
+    if (this.source.rdSuspended) this.heldRdTokens ??= this.options.nodeTokens?.() ?? {}
+    else this.heldRdTokens = null
     this.options.rdChanged?.()
     this.options.statusChanged?.()
   }
@@ -457,9 +461,15 @@ export class RemoteRegions {
     const region = session && this.source.rdRegions(session).find((entry) => entry.id === regionId)
     if (!region || !region.rd || !region.pin) return null
     const { generation, maxStreams, port } = region.rd
-    const entry = this.options.nodeTokens?.()[region.id]
-    const claims = rdNodeToken(entry, region.id, generation, this.now())
+    const current = this.options.nodeTokens?.()[region.id]
+    const entry = this.heldRdTokens ? this.heldRdTokens[region.id] : current
+    const now = this.now()
+    const claims = rdNodeToken(entry, region.id, generation, now)
     if (!entry || !claims) return null
+    if (entry !== current) {
+      const fresh = rdNodeToken(current, region.id, generation, now)
+      if (fresh?.account !== claims.account || fresh.family !== claims.family) return null
+    }
     const endpoint = new URL(region.url)
     endpoint.port = String(port)
     return {

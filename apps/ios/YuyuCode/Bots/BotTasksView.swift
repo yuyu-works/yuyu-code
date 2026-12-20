@@ -1037,7 +1037,7 @@ struct BotTaskDetailView: View {
     let hasAnyAction = showNotDoneRetry || hasSession || showWaitingHost || showDismiss || showCancel
 
     if hasAnyAction {
-      let openSessionStyle: YuyuButtonStyle = showNotDoneRetry ? .card(.secondary) : .card(.primary)
+      let openSessionStyle: AskingButtonStyle<YuyuButtonStyle> = showNotDoneRetry ? .card(.secondary) : .card(.primary)
       let compactQuietStyle = YuyuButtonStyle(kind: .quiet, size: .regular, fill: false, card: true)
       let fillQuietStyle = YuyuButtonStyle(kind: .quiet, size: .regular, fill: true, card: true)
 

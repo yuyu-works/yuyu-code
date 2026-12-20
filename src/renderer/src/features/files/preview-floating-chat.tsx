@@ -52,14 +52,10 @@ import {
   usePreviewChatStore,
   type PreviewChatContext,
 } from '@renderer/stores/preview-chat'
+import { followMessage } from '@renderer/stores/sent-messages'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import {
-  focusSession,
-  showSending,
-  useLiveSessionViewer,
-  useThreadsStore,
-} from '@renderer/stores/threads'
+import { focusSession, useLiveSessionViewer, useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
 import { useNoteSendAvailability, type NoteDisabledReason } from './file-note-send'
 import {
@@ -233,20 +229,21 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
     setError(null)
     const content: UserContent[] = [{ type: 'text', text }]
     const optimistic = availability.canSend && availability.mode === 'send'
-    const unshow = optimistic ? showSending(sessionId, content) : null
+    const message = followMessage(sessionId, content, { shown: optimistic })
+    const sent = () => {
+      setPreviewChatDraft(sessionId, '')
+      clearPreviewChatContexts(sessionId)
+      setPreviewChatMode(panel, 'expanded')
+    }
     void host('sessions.queue', { sessionId, content })
       .then(({ itemId }) => {
-        if (itemId) {
-          unshow?.()
-          toast(t('files:floatingChat.queuedToast'))
-        }
-        setPreviewChatDraft(sessionId, '')
-        clearPreviewChatContexts(sessionId)
-        setPreviewChatMode(panel, 'expanded')
+        message.answered(Boolean(itemId))
+        if (itemId) toast(t('files:floatingChat.queuedToast'))
+        sent()
       })
       .catch((reason: unknown) => {
-        unshow?.({ restoreSuggestion: true })
-        setError(errorMessage(reason))
+        if (message.failed(reason)) setError(errorMessage(reason))
+        else sent()
       })
       .finally(() => {
         setSending(false)

@@ -46,15 +46,16 @@ struct CardRule: View {
 
 /// A card's answer, on the kit's buttons: white with a hairline and its icon in color, or the
 /// blue-tint primary that does the thing; 36 points tall, 48 from a height of 44.
-struct RequestButtonStyle: ButtonStyle {
+struct RequestButtonStyle: PrimitiveButtonStyle {
   var primary = false
   var kind: YuyuButtonStyle.Kind?
   var height: CGFloat = 36
   var fill = false
 
   func makeBody(configuration: Configuration) -> some View {
-    YuyuButtonStyle(
-      kind: kind ?? (primary ? .primary : .secondary), size: height >= 44 ? .large : .regular, fill: fill
+    AskingButtonStyle(
+      look: YuyuButtonStyle(
+        kind: kind ?? (primary ? .primary : .secondary), size: height >= 44 ? .large : .regular, fill: fill)
     )
     .makeBody(configuration: configuration)
   }
@@ -68,8 +69,10 @@ struct AnswerLabel: View {
 
   var body: some View {
     HStack(spacing: 6) {
-      let mark = Image(icon: icon).font(Typography.icon(17))
-      if let color { mark.foregroundStyle(color) } else { mark }
+      AskingIcon {
+        let mark = Image(icon: icon).font(Typography.icon(17))
+        if let color { mark.foregroundStyle(color) } else { mark }
+      }
       title
         .lineLimit(1)
         .minimumScaleFactor(0.85)
@@ -186,12 +189,7 @@ struct AnswerButtons: View {
       Button {
         answer(item)
       } label: {
-        if item.id == busy {
-          HStack(spacing: 5) {
-            ProgressView().controlSize(.mini)
-            Text(item.title).fixedSize()
-          }
-        } else {
+        Group {
           switch item.look {
           case .deny: AnswerLabel(title: Text(item.title), icon: item.icon ?? .close, color: Palette.dangerStrong)
           case .always:
@@ -201,6 +199,7 @@ struct AnswerButtons: View {
           case .quiet: AnswerLabel(title: Text(item.title), icon: item.icon ?? .more, color: .secondary)
           }
         }
+        .transformEnvironment(\.isAsking) { if item.id == busy { $0 = true } }
       }
       .buttonStyle(
         RequestButtonStyle(
@@ -481,20 +480,17 @@ struct LineButton: View {
   var body: some View {
     Button(action: action) {
       HStack(spacing: 4) {
-        if busy {
-          ProgressView().controlSize(.mini)
-        } else if let icon {
-          Image(icon: icon).font(Typography.icon(14))
-        }
+        if let icon { AskingIcon { Image(icon: icon).font(Typography.icon(14)) } } else { AskingMark() }
         title.threadFont(13, .medium, relativeTo: .footnote)
       }
+      .showsAsking()
       .foregroundStyle(Palette.ink)
       .padding(.horizontal, 10)
       .frame(height: 26)
       .background(Palette.subtle, in: Capsule())
       .contentShape(Capsule())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.asking)
     .disabled(busy)
     .fixedSize()
   }

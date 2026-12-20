@@ -32,6 +32,7 @@ import type { FromHosts } from '@shared/host-sessions'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import { DirectWindowEvents } from './window-events'
 import { isPortError, PortRequestError } from '@shared/port-rpc'
+import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import { DEVICE_ID, deviceId, type PairedDevice, type PortDevice } from '@shared/remote/device'
 import type { InboxOffer } from '@shared/remote/inbox'
@@ -187,6 +188,8 @@ async function fetchRelayJson(
 export interface RemoteHostDeps {
   /** A port to the agent host for a device's session, or null while the agent host is down. */
   openAgentPort(device: PortDevice): Promise<PortChannel | null>
+  /** Electron-only. A headless host never advertises window streams. */
+  openComputerLive?(binding: ComputerLiveBinding): Promise<PortChannel | null>
   /**
    * A port to the terminal host for a device's terminals, or null while devices may not use it or
    * it cannot run.
@@ -1177,6 +1180,7 @@ export function startRemoteHost(
       },
       uploads,
       openAgentPort: (device) => deps.openAgentPort(device),
+      ...(deps.openComputerLive ? { openComputerLive: deps.openComputerLive } : {}),
       terminal,
       openTerminalPort: (device) => deps.openTerminalPort(device),
       openDevicePort: (device) => deps.openDevicePort?.(device) ?? Promise.resolve(null),

@@ -5,6 +5,7 @@ import {
   FILE_ACCESS_TOOL,
   isKettuDividerEvent,
   isKettuInlineEvent,
+  isPlanApproval,
   kettuEventOf,
   mediaCarriedSourceKey,
   stepCheckDataOf,
@@ -514,7 +515,7 @@ export struct StoreThreadEntryView {
   build() {
     Column({ space: 5 }) {
       if (this.row.entries[0].kind === 'permission' && this.row.entries[0].permission !== undefined) {
-        if (this.row.entries[0].permission.plan !== undefined) {
+        if (isPlanApproval(this.row.entries[0].permission)) {
           PlanApprovalCard({
             request: this.row.entries[0].permission,
             palette: this.palette,

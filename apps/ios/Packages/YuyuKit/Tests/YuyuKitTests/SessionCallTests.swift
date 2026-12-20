@@ -373,6 +373,19 @@ private let session: JSONObject = [
     return try ThreadState(snapshot: SessionSnapshot(session: view, entries: entries, seq: 1))
   }
 
+  @Test func onlyTheMarkedFailureOffersAnAgentSwitch() throws {
+    var json = summary
+    json["lastTurn"] = ["reason": "failed", "endedAt": 10, "switchAgentNoticeId": "n"]
+    var failed: SessionSummary = try JSONValue.object(json).decode()
+    #expect(failed.canSwitchAgent(after: "n"))
+    #expect(!failed.canSwitchAgent(after: "previous"))
+    failed.lastTurn?.reason = .limit
+    #expect(!failed.canSwitchAgent(after: "n"))
+    json["lastTurn"] = ["reason": "failed", "endedAt": 10]
+    let legacy: SessionSummary = try JSONValue.object(json).decode()
+    #expect(!legacy.canSwitchAgent(after: "n"))
+  }
+
   @Test func retryWithAgentRequiresTheExecutingHostsCapabilityAndCurrentFailure() throws {
     var json = summary
     json["origin"] = "bot_work"

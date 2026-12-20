@@ -994,12 +994,11 @@ describe('continuing after a plan limit resets', () => {
   })
 })
 
-describe('auto-switching to a same-model backup account on plan limit', () => {
-  it('defaults to false, splits to host, and registers under Agents settings', () => {
+describe('legacy automatic account switching on plan limits', () => {
+  it('still reads the legacy field but does not offer automatic account switching', () => {
     expect(DEFAULT_SETTINGS.general.autoSwitchAccountOnLimit).toBe(false)
     expect(hostSettings(DEFAULT_SETTINGS, 'en').autoSwitchAccountOnLimit).toBe(false)
-    expect(CATALOG['conversation.auto-switch-account-on-limit']?.section).toBe('agents')
-    expect(CATALOG['conversation.auto-switch-account-on-limit']?.part).toBe('host')
+    expect(CATALOG).not.toHaveProperty(['conversation.auto-switch-account-on-limit'])
     expect(splitSettingsPatch({ general: { autoSwitchAccountOnLimit: true } })).toEqual({
       host: { general: { autoSwitchAccountOnLimit: true } },
       client: null,

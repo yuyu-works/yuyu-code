@@ -1,13 +1,16 @@
 import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import {
-  CancelSignal, currentCryptoPrimitives, decodeBase64Url, EffectiveRelayPolicy, FrameTransport, HostConnection, HostLink,
+  CancelSignal, currentCryptoPrimitives, DaemonClientInfo, decodeBase64Url, DelegatedDaemon,
+  EffectiveRelayPolicy, FrameTransport, HostConnection, HostLink,
   HarmonyChannelCompression, HarmonyTransportDialer, HostRelay, HostRelayRoutePreference, HostSignal,
   LiveHostCallbacks, LiveHostOptions, P2pPunchError, PairedHost, parseHostRelayRoutePreference, parsePairingLink,
   registerHarmonyCrypto, RelayGroup, utf8Decode, utf8Encode, X25519KeyPair,
 } from '@yuyu/kit';
 import { LibDataChannelPeerSystem } from './LibDataChannelPeerSystem';
 import { relayRegions } from './RelayRegionStore';
+import { HostSessions } from './HostSessions';
+import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 
 /** A dialer that pins certificate-pinned relay nodes against the verified region list. */
 function regionPinningDialer(): HarmonyTransportDialer {
@@ -19,6 +22,18 @@ function regionPinningDialer(): HarmonyTransportDialer {
 export { LiveHostCallbacks, LiveHostOptions, PairedHost } from '@yuyu/kit';
 
 const HOST_ASSET_GROUP = 'kettu.paired-host.v1';
+
+interface PairingStatus {
+  state: string;
+  service: boolean;
+  account: string | null;
+}
+
+interface PairingReceipt {
+  status: string;
+  accountId: string | null;
+  clientId: string | null;
+}
 
 export interface NativeHostCallbacks extends LiveHostCallbacks {
   onState: (signal: HostSignal, reason?: string) => void;
@@ -35,6 +50,8 @@ function assetQuery(id?: string): asset.AssetMap {
 /** Native host service. Credentials are retained in the OS Asset Store after approval. */
 export class LiveHost {
   private connection: HostConnection | null = null;
+  private pairingCalls: HostSessions | null = null;
+  private attachState: 'idle' | 'checking' | 'verified' | 'sent' = 'idle';
   private link: HostLink | null = null;
   private foreground: boolean = true;
   private cellularOnly: boolean = false;
@@ -116,6 +133,12 @@ export class LiveHost {
       this.checkActive(generation);
       await LiveHost.savePairedHost(host, key.privateKey);
       this.checkActive(generation);
+      if (connection.pairingDaemon !== null) {
+        // The pairing socket owns both calls. A HostLink could replay them on a later connection.
+        this.pairingCalls = new HostSessions(host.id, host.name,
+          (raw: string): Promise<void> => connection.send(raw), (): void => {});
+        this.attachState = 'idle';
+      }
       return host;
     } catch (error) {
       this.fail(generation, error as Error);
@@ -194,6 +217,52 @@ export class LiveHost {
   confirmPairing(matches: boolean): void {
     if (this.connection === null) throw new Error('Pairing has not started');
     this.connection.confirmPairing(matches);
+  }
+
+  get pairingDaemon(): DaemonClientInfo | null {
+    if (this.pairingCalls === null ||
+      (this.options.getAccount !== undefined && this.options.getAccount() !== this.options.account)) return null;
+    return this.connection?.pairingDaemon ?? null;
+  }
+
+  private async pairingCall(calls: HostSessions, request: LiveSessionRequest): Promise<LiveSessionUpdate | null> {
+    const timer = setTimeout((): void => calls.close(), 15000);
+    try {
+      const update = await calls.call(request);
+      return this.pairingCalls === calls && this.pairingDaemon !== null ? update : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async pairingSignedOut(): Promise<boolean> {
+    const calls = this.pairingCalls;
+    if (calls === null || this.pairingDaemon === null || this.attachState === 'checking' || this.attachState === 'sent') {
+      return false;
+    }
+    this.attachState = 'checking';
+    const update = await this.pairingCall(calls, calls.wire.remoteStatus());
+    if (this.pairingCalls !== calls) return false;
+    const status = update?.result as PairingStatus | undefined;
+    const signedOut = status?.state === 'on' && status.service === true && status.account === null;
+    this.attachState = signedOut ? 'verified' : 'idle';
+    return signedOut;
+  }
+
+  async attachPairedDaemon(grant: DelegatedDaemon): Promise<boolean> {
+    const calls = this.pairingCalls;
+    const owner = grant.account.id;
+    const family = grant.familyId;
+    if (calls === null || this.pairingDaemon === null || this.attachState !== 'verified' ||
+      owner.length === 0 || family.length === 0 || this.options.account !== owner) return false;
+    // Even a lost reply may mean the host committed the attachment.
+    this.attachState = 'sent';
+    const update = await this.pairingCall(calls, calls.wire.accountAttach(grant));
+    const result = update?.result as PairingReceipt | undefined;
+    return this.pairingCalls === calls && (result?.status === 'attached' || result?.status === 'already_signed_in') &&
+      result.accountId === owner && (result.clientId === null || result.clientId === family);
   }
 
   get carriesBytes(): boolean {
@@ -285,6 +354,8 @@ export class LiveHost {
   disconnect(): void {
     this.generation++;
     this.busy = false;
+    this.pairingCalls?.close();
+    this.pairingCalls = null;
     this.link?.close();
     this.link = null;
     const connection = this.connection;
@@ -305,10 +376,16 @@ export class LiveHost {
   private createConnection(generation: number): HostConnection {
     this.checkActive(generation);
     const callbacks: LiveHostCallbacks = {
-      onReceive: (json: string): void => this.callbacks.onReceive(json),
+      onReceive: (json: string): void => {
+        if (this.generation !== generation) return;
+        if (this.pairingCalls !== null) this.pairingCalls.receive(json);
+        else this.callbacks.onReceive(json);
+      },
       onVerificationCode: (code: string): void => this.callbacks.onVerificationCode(code),
       onDisconnect: (error: Error): void => {
         if (this.generation === generation) {
+          this.pairingCalls?.close();
+          this.pairingCalls = null;
           this.busy = false;
           this.callbacks.onDisconnect(error);
         }

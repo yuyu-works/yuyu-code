@@ -101,7 +101,7 @@ internal fun computeWaitingElsewhereCount(
 
 /**
  * Resolved 4-tier fallback subtitle for the session top bar (1:1 parity with iOS `SessionTitleLabel`):
- * 1. Connection status (`Connecting…` / `Reconnecting…` / brief `Back online`)
+ * 1. Connection status (`Connecting…` / `Reconnecting…` / brief `Back online` / slow to answer)
  * 2. Sub-agent / Sub-session parent attribution
  * 3. Git branch + colored GitHub PR `#N` badge + viewer count
  * 4. Project icon + project name + host name + viewer count
@@ -152,6 +152,7 @@ internal fun resolveSessionTitleSubtitle(
     openOn: Int,
     isRepository: Boolean = false,
     isScratch: Boolean = false,
+    slowNotice: String? = null,
 ): SessionTitleSubtitle {
     // Tier 1: live connection state transitions
     when {
@@ -171,6 +172,12 @@ internal fun resolveSessionTitleSubtitle(
             return SessionTitleSubtitle.LinkNotice(
                 visual = HostLinkVisual.Online,
                 label = YuyuStrings.t("Back online"),
+            )
+        }
+        slowNotice != null -> {
+            return SessionTitleSubtitle.LinkNotice(
+                visual = HostLinkVisual.Reconnecting,
+                label = slowNotice,
             )
         }
     }

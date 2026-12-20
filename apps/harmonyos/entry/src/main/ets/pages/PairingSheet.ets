@@ -204,6 +204,71 @@ export struct PairingSheet {
     .alignItems(VerticalAlign.Center);
   }
 
+  private addExplanation(): string {
+    if (this.store.pairing.failure === 'request_revoked') {
+      return this.isZh() ? '上次登录已撤销。只有你想让这台电脑重新登录时，才点「添加」。' :
+        'The previous sign-in was revoked. Choose Add only if you want to sign this computer in again.';
+    }
+    if (this.store.pairing.failure === 'request_expired') {
+      return this.isZh() ? '上次请求已过期。请先核对账号里的设备，确认要重新申请后再点「添加」。' :
+        'The previous request expired. Check your devices before choosing Add to request a new sign-in.';
+    }
+    return this.isZh() ? '添加会让这台电脑登录以下账号，可能占用一个设备名额。跳过也能保持配对。' :
+      'Add signs this computer in to the account below and may use a device slot. Skip to keep it paired without signing in.';
+  }
+
+  private addFailure(): string {
+    switch (this.store.pairing.failure) {
+      case 'device_limit':
+        return this.isZh() ? '设备名额已满，请到账号里管理设备。' : 'Device limit reached. Manage the devices on your account.';
+      case 'device_conflict':
+        return this.isZh() ? '设备信息冲突，请先到账号里核对这台电脑。' :
+          'Device conflict. Check this computer in your account’s device list.';
+      case 'invalid_request':
+        return this.isZh() ? '登录请求无效，请检查电脑端版本。' : 'Invalid sign-in request. Check the app version on your computer.';
+      case 'unconfirmed':
+        return this.isZh() ? '未收到登录确认。请先在电脑上查看是否已经登录。' :
+          'Sign-in was not confirmed. Check whether the computer is already signed in.';
+      default:
+        return this.isZh() ? '未能添加到账号。请在电脑上检查登录状态。' :
+          'Could not add this computer. Check sign-in on the computer.';
+    }
+  }
+
+  @Builder
+  private DaemonAdd(decisionId: number) {
+    Column({ space: 12 }) {
+      Text(this.isZh() ? '将这台电脑添加到账号？' : 'Add this computer to your account?')
+        .fontSize(this.ts(17))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink);
+      Text(this.store.pairing.computerName ?? '')
+        .fontSize(this.ts(16))
+        .fontColor(this.palette.ink);
+      Text(this.addExplanation())
+        .fontSize(this.ts(13.5))
+        .fontColor(this.palette.ink2)
+        .textAlign(TextAlign.Center);
+      Text(this.store.pairing.accountLabel ?? '')
+        .fontSize(this.ts(14))
+        .fontColor(this.palette.ink);
+      YuyuButton({
+        text: this.isZh() ? '添加' : 'Add',
+        palette: this.palette,
+        textSizeIndex: this.store.textSizeIndex,
+        onTap: (): void => this.store.answerDaemonAdd(decisionId, true),
+      });
+      YuyuButton({
+        text: this.isZh() ? '跳过' : 'Skip',
+        buttonStyle: 'subtle',
+        palette: this.palette,
+        textSizeIndex: this.store.textSizeIndex,
+        onTap: (): void => this.store.answerDaemonAdd(decisionId, false),
+      });
+    }
+    .width('100%');
+  }
+
   build() {
     Column({ space: 14 }) {
       // Sheet header
@@ -243,7 +308,14 @@ export struct PairingSheet {
 
       Scroll() {
         Column({ space: 14 }) {
-          if (this.store.pairing.step === 'connecting') {
+          if (this.store.pairing.step === 'daemonAdd') {
+            this.DaemonAdd(this.store.pairing.decisionId ?? 0);
+          } else if (this.store.pairing.step === 'adding') {
+            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18, reduceMotion: this.store.reduceMotion });
+            Text(this.isZh() ? '正在检查电脑登录状态…' : 'Checking computer sign-in…')
+              .fontSize(this.ts(14))
+              .fontColor(this.palette.ink2);
+          } else if (this.store.pairing.step === 'connecting') {
             Column({ space: 14 }) {
               Stack({ alignContent: Alignment.Center }) {
                 YuyuIcon({ icon: 'computer', iconSize: 24, tint: this.palette.ink });
@@ -410,11 +482,23 @@ export struct PairingSheet {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink);
 
-              Text(this.st().pairAddedOneWayNote)
+              Text(this.store.pairing.failure.length > 0 ? this.addFailure() : this.st().pairAddedOneWayNote)
                 .fontSize(this.ts(13))
                 .fontColor(this.palette.ink3)
                 .textAlign(TextAlign.Center);
 
+              if (this.store.pairing.failure === 'device_conflict' || this.store.pairing.failure === 'device_limit') {
+                YuyuButton({
+                  text: this.st().onbManageDevices,
+                  icon: 'external',
+                  buttonStyle: 'subtle',
+                  palette: this.palette,
+                  textSizeIndex: this.store.textSizeIndex,
+                  onTap: (): void => {
+                    void openAccountDevices(this.getUIContext().getHostContext(), this.isZh()).catch((): void => {});
+                  },
+                });
+              }
               YuyuButton({
                 text: this.st().onbDone,
                 palette: this.palette,

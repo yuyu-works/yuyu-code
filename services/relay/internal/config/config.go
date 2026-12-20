@@ -52,6 +52,8 @@ type Config struct {
 	IP net.IP
 	// Listen is the address the relay serves on.
 	Listen string
+	// STUNListen is the optional UDP address for Binding requests.
+	STUNListen string
 	// HTTPListen serves ACME's http-01 challenges and the redirect to https in Domain mode; ""
 	// for none.
 	HTTPListen string
@@ -122,11 +124,12 @@ func Parse(getenv func(string) string) (Config, error) {
 		return parseNode(get)
 	}
 	c := Config{
-		Listen:    get("KETTU_RELAY_LISTEN"),
-		DataDir:   get("KETTU_RELAY_DATA"),
-		AccessKey: get("KETTU_RELAY_ACCESS_KEY"),
-		ACMEEmail: get("KETTU_RELAY_ACME_EMAIL"),
-		Domain:    strings.ToLower(strings.TrimSuffix(get("KETTU_RELAY_DOMAIN"), ".")),
+		Listen:     get("KETTU_RELAY_LISTEN"),
+		STUNListen: get("KETTU_RELAY_STUN_LISTEN"),
+		DataDir:    get("KETTU_RELAY_DATA"),
+		AccessKey:  get("KETTU_RELAY_ACCESS_KEY"),
+		ACMEEmail:  get("KETTU_RELAY_ACME_EMAIL"),
+		Domain:     strings.ToLower(strings.TrimSuffix(get("KETTU_RELAY_DOMAIN"), ".")),
 	}
 	if c.DataDir == "" {
 		dir, err := os.UserConfigDir()

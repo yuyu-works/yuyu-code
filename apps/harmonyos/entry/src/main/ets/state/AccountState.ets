@@ -12,6 +12,8 @@ import {
 import { SecureAccountVault } from './AccountVault';
 import { loadAppearancePrefs } from './AppearancePrefs';
 import { getAppVersionName } from './AppVersion';
+import { DaemonRequestStore } from './DaemonRequestStore';
+import { DaemonRequests } from './DaemonRequests';
 
 export const ACCOUNT_STATE_KEY: string = 'kettu_account_state';
 
@@ -69,7 +71,13 @@ export const accountSession: AccountSession = new AccountSession(
   },
 );
 
+const daemonRequestStore: DaemonRequestStore = new DaemonRequestStore();
+export const daemonRequests: DaemonRequests = new DaemonRequests(
+  daemonRequestStore, new HarmonyAccountCrypto(), ACCOUNT_ORIGIN,
+);
+
 export function initializeAccount(filesDir: string): void {
+  daemonRequestStore.initialize(filesDir);
   accountVault.initialize(filesDir);
   accountSession.setLanguage(accountLanguage());
   accountSession.initialize();

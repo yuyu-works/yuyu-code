@@ -266,7 +266,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.dispatchRemote': AGENT_MS,
   'sessions.context': AGENT_MS,
   'sessions.contextEstimates': AGENT_MS,
-  'sessions.queue': HOST_MS,
+  // yuyu: a slow connection holds the answer back far longer than the host takes over it.
+  'sessions.queue': AGENT_MS,
   'sessions.runCommand': AGENT_MS,
   'sessions.runProjectScript': AGENT_MS,
   'sessions.unqueue': HOST_MS,

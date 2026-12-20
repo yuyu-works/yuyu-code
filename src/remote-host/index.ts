@@ -77,6 +77,8 @@ const started = startRemoteHost(
   {
     openAgentPort: (device) =>
       askPort((requestId) => ({ type: 'remote-host:open-port', requestId, device })),
+    openComputerLive: (binding) =>
+      askPort((requestId) => ({ type: 'remote-host:open-computer-live', requestId, binding })),
     openTerminalPort: (device) =>
       askPort((requestId) => ({ type: 'remote-host:open-terminal-port', requestId, device })),
     openDevicePort: (device) =>

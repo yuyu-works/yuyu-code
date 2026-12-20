@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Unified rate-limit card shown above the composer when the session's active agent/model window
 /// is exhausted (`g3-session/limit.html` and `limit-reset.html`): red ring, window & account reset
@@ -29,7 +29,9 @@ struct RateLimitCard: View {
   /// `PlanLimit` readings first and falling back to `summary.lastTurn.limit`.
   @MainActor
   static func resolve(_ model: SessionModel, _ session: SessionView) -> Resolved? {
-    guard model.switchingTo == nil, session.origin != .subagent, session.origin != .botWork else { return nil }
+    guard model.switchingTo == nil, model.effectiveProvider == nil, session.origin != .subagent,
+      session.origin != .botWork
+    else { return nil }
     let now = Date.now.timeIntervalSince1970 * 1000
     let agent = model.host.agents.first { $0.id == session.agentId }
     if let live = LimitReachedNotice.limit(model, session) {
@@ -71,6 +73,7 @@ struct RateLimitCard: View {
     case "five_hour", "5h": String(localized: "5-hour")
     case "seven_day", "7d", "weekly": String(localized: "Weekly")
     case "monthly": String(localized: "Monthly")
+    case "quota": String(localized: "Usage")
     default: resolved.label
     }
   }
@@ -80,6 +83,7 @@ struct RateLimitCard: View {
     case "five_hour", "5h": String(localized: "5-hour limit")
     case "seven_day", "7d", "weekly": String(localized: "Weekly limit")
     case "monthly": String(localized: "Monthly limit")
+    case "quota": String(localized: "Usage limit")
     default: String(localized: "\(resolved.label) limit")
     }
   }

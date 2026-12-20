@@ -111,8 +111,11 @@ final class SessionModel {
   var forked: String?
   /// The pictures and videos the viewer shows over the conversation.
   var viewing: MediaTarget?
-  /// Another agent picked to take over with the next message, between turns.
-  var switchingTo: String?
+  /// Another agent picked to take over with the next message, between turns. It stays until the
+  /// switch is undone or the thread shows it made.
+  private(set) var switchingTo: String?
+  /// The computer made the switch, which the thread here does not show yet.
+  private(set) var switched = false
   /// A passage of a reply the user is answering, shown over the reply box until it is sent.
   var replyQuote: String?
   /// A message to scroll to once the thread is on screen, as a search hit opens it: its entry and
@@ -148,10 +151,20 @@ final class SessionModel {
   private(set) var puttingBack = false
   /// Pending Edit from here confirmation facts presented as a sheet on `SessionScreen`.
   var pendingEditFacts: EditFromFacts?
-  /// Messages written while the computer was being reached again, sent in order once it is back.
+  /// The messages the computer has not answered, oldest first: those written while it was being
+  /// reached again, which go in order once it is back, and those on their way.
   private(set) var held: [HeldMessage] = [] {
     didSet { keepDraft() }
   }
+  /// `sendHeld` is at work.
+  @ObservationIgnored private var sendingHeld = false
+
+  /// Those of `held` to say over the box: the others are in the thread, or only just went.
+  var heldCards: [HeldMessage] { held.filter { $0.bubble == nil && ($0.isWaiting || $0.isLate) } }
+
+  /// The message that hands the session to `switchingTo`, until the computer answers it. The
+  /// switch cannot be changed meanwhile.
+  var handover: HeldMessage? { held.first { $0.switchTo != nil } }
 
   /// The thread's entries in order.
   var entries: [ThreadEntry] {
@@ -255,11 +268,12 @@ final class SessionModel {
       attachments.restore(saved)
       draft = saved.text
       held = saved.held.map(HeldMessage.init(saved:))
+      if let switchTo = handover?.switchTo { pick(switchTo) }
     }
     attachments.changed = { [weak self] in self?.keepDraft() }
   }
 
-  /// Keeps what the box holds and the messages held on disk, so they outlive the app.
+  /// Keeps what the box holds and the messages not answered yet on disk, so they outlive the app.
   private func keepDraft() {
     let (items, surfaces) = attachments.saved
     host.keepDraft(
@@ -614,11 +628,11 @@ final class SessionModel {
     if screensAlive == 0 { host.scheduleReleaseThreads() }
   }
 
-  /// Lets the thread go, and the rows made of it, while no screen holds the session and the host
-  /// no longer sends it; the draft and what was held to send stay. A screen that shows it again
+  /// Lets the thread go, and the rows made of it, while no screen holds the session, the host no
+  /// longer sends it and no message still has to go; the draft stays. A screen that shows it again
   /// draws the copy saved on this device, then reads the host's.
   func releaseThread() {
-    guard thread != nil, screensAlive == 0, opening == nil, !awaitingSnapshot else { return }
+    guard thread != nil, screensAlive == 0, opening == nil, !awaitingSnapshot, held.isEmpty else { return }
     host.settleThread(of: self)
     // The times this device saw its calls take, which no snapshot gives back.
     var times = toolTimes
@@ -754,7 +768,11 @@ final class SessionModel {
       cachedAt = nil
       droppedLive = false
       failure = nil
+      settleHeld()
+      // It has every patch that came before the answer, so it is past the switch.
+      if switched { clearSwitch() }
       host.saveThread(of: self)
+      sendHeld()
       return true
     } catch is CancellationError {
       return false
@@ -843,6 +861,7 @@ final class SessionModel {
       thread = current
       seq = result.lastSeq
       threadChanged(result.structural ? .whole : .entries(result.touchedIds))
+      settleHeld()
       host.saveThread(of: self)
     } catch {
       // A gap, as when something was dropped on the way, or a patch that does not apply: the
@@ -937,41 +956,30 @@ final class SessionModel {
     return hasText || !attachments.isEmpty || !comments.isEmpty
   }
 
-  /// Whether the draft can go: text or attachments, every attachment added, to a live thread.
+  /// Whether the draft can go: text or attachments, every attachment added, to a live thread that
+  /// is not being handed to another agent just now.
   var canSend: Bool {
-    hasDraftContent && attachments.isReady && (cachedAt == nil || host.signal.isBusy)
+    hasDraftContent && attachments.isReady && (cachedAt == nil || host.signal.isBusy) && handover?.isSending != true
   }
 
-  /// What a message took out of the box, to put back as it was if the computer refuses it.
-  private struct Taken {
-    /// The box's text as typed.
-    let draft: String
-    let attachments: DraftAttachments.Taken
-    let comments: [PassageComment]
-    /// The agent picked to take over with it, and its values.
-    var switchTo: (agentId: String, options: [String: ConfigValue], summarize: Bool, provider: SessionProviderArg?)?
-  }
-
-  /// Empties the box for a message.
-  private func take() -> Taken {
-    let taken = Taken(draft: draft, attachments: attachments.take(), comments: comments)
+  /// Empties the box for a message, which hands the session to the agent picked with `switching`.
+  private func take(switching: Bool = false) -> HeldMessage {
+    let message = HeldMessage(
+      text: draft.trimmingCharacters(in: .whitespacesAndNewlines), taken: attachments.take(), comments: comments,
+      switchTo: switching ? picked : nil)
     draft = ""
     comments = []
-    return taken
+    return message
   }
 
-  /// Puts back a message that did not go, ahead of anything written since, and says why.
-  private func putBack(_ taken: Taken, because error: any Error) {
-    draft = draft.isEmpty ? taken.draft : "\(taken.draft)\n\(draft)"
-    attachments.putBack(taken.attachments)
-    comments = taken.comments + comments
-    if let picked = taken.switchTo, switchingTo == nil {
-      switchingTo = picked.agentId
-      switchOptions = picked.options
-      switchSummarize = picked.summarize
-      switchProvider = picked.provider
+  /// Puts messages back into the box, ahead of anything written since.
+  private func putBack(_ messages: [HeldMessage]) {
+    for message in messages.reversed() {
+      draft = draft.isEmpty ? message.text : "\(message.text)\n\(draft)"
+      attachments.putBack(message.taken)
+      comments = message.comments + comments
+      if let switchTo = message.switchTo, switchingTo == nil { pick(switchTo) }
     }
-    fail(error, notSent: true)
   }
 
   /// Current next-message suggestion eligible to display, accounting for dismissal and in-flight
@@ -990,20 +998,6 @@ final class SessionModel {
     guard let accepted = PromptSuggestion.acceptedText(text) else { return }
     draft = accepted
     send(runningMode: runningMode)
-  }
-
-  /// Runs what sends a message the box held; a failure puts the message back.
-  private func send(_ taken: Taken, _ action: @escaping () async throws -> Void) {
-    let hold = suggestionState.beginSend(current: session?.suggestion)
-    Task {
-      do {
-        try await action()
-        suggestionState.endSend(hold, failed: false)
-      } catch {
-        suggestionState.endSend(hold, failed: true)
-        putBack(taken, because: error)
-      }
-    }
   }
 
   /// The session's active agent status from the host's agent list, if known.
@@ -1123,127 +1117,152 @@ final class SessionModel {
       let question = String(text.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
       guard !question.isEmpty else { return }
       // The attachments stay in the box, since a side question takes none.
-      let taken = Taken(draft: draft, attachments: .empty, comments: [])
       draft = ""
       sideChatOpen = true
-      send(taken) { try await self.host.client.sideAsk(self.id, question: question) }
-      return
-    }
-    var taken = take()
-    let refs = taken.attachments.content
-    let commented = taken.comments
-    if !host.state.isConnected {
-      // Kept on the phone while the computer is reached again, and sent as typed once it is back.
-      held.append(HeldMessage(text: text, taken: taken.attachments, comments: commented))
-      return
-    }
-    let message = Self.commentedMessage(commented, text)
-    let content: [UserContent] = (message.isEmpty ? [] : [.text(message)]) + refs
-    if !commented.isEmpty, switchingTo == nil {
-      let marker = QueuedComments(
-        count: commented.count, text: String((text.isEmpty ? commented[0].note : text).prefix(QueuedComments.maxText)))
-      if session.isActivelyRunning {
-        let effectiveMode = (runningMode ?? RunningSendMode.current()).effectiveMode(supportsSteering: supportsSteering)
-        if effectiveMode == .steer {
-          queueAndSteer(taken, content: content, comments: marker)
-        } else {
-          send(taken) { _ = try await self.host.client.queue(self.id, content: content, comments: marker) }
-        }
-      } else {
-        let optimisticId = appendOptimistic(content: content)
-        let hold = suggestionState.beginSend(current: session.suggestion)
-        Task {
-          do {
-            let queuedId = try await self.host.client.queue(self.id, content: content, comments: marker)
-            self.suggestionState.endSend(hold, failed: false)
-            if queuedId != nil { self.rollbackOptimistic(optimisticId) }
-          } catch {
-            self.suggestionState.endSend(hold, failed: true)
-            self.rollbackOptimistic(optimisticId)
-            self.putBack(taken, because: error)
-          }
-        }
-      }
-    } else if session.isActivelyRunning {
-      let effectiveMode = (runningMode ?? RunningSendMode.current()).effectiveMode(supportsSteering: supportsSteering)
-      if effectiveMode == .steer {
-        queueAndSteer(taken, content: content)
-      } else {
-        send(taken) { _ = try await self.host.client.queue(self.id, content: content) }
-      }
-    } else if session.isWaitingBackground {
-      // 后台任务空闲等待态下，追问直接通过 `sessions.queue` 投递为新回合（与桌面端一致）。
-      let optimisticId = appendOptimistic(content: content)
-      let hold = suggestionState.beginSend(current: session.suggestion)
       Task {
         do {
-          let queuedId = try await self.host.client.queue(self.id, content: content)
-          self.suggestionState.endSend(hold, failed: false)
-          if queuedId != nil { self.rollbackOptimistic(optimisticId) }
+          try await host.client.sideAsk(id, question: question)
         } catch {
-          self.suggestionState.endSend(hold, failed: true)
-          self.rollbackOptimistic(optimisticId)
-          self.putBack(taken, because: error)
+          putBack([HeldMessage(text: text)])
+          fail(error, notSent: true)
         }
       }
-    } else if let agent = switchingTo {
-      let options = switchOptions
-      let summarize = switchSummarize
-      let provider: SessionProviderArg? =
-        if let switchProvider {
-          if case .official = switchProvider, host.isOfficialDisabled(for: agent) {
-            host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
-          } else {
-            switchProvider
-          }
-        } else if agent != session.agentId {
-          host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
-        } else {
-          nil
-        }
-      taken.switchTo = (agent, options, summarize, provider)
-      cancelSwitch()
-      send(taken) {
-        try await self.host.client.switchAgent(
-          self.id, agentId: agent, content: content, options: options, summarize: summarize, provider: provider)
-      }
+      return
+    }
+    let running = session.isActivelyRunning
+    let mode = (runningMode ?? RunningSendMode.current()).effectiveMode(supportsSteering: supportsSteering)
+    post(
+      take(switching: handover == nil && !switched && !running && !session.isWaitingBackground),
+      then: running && mode == .steer ? .steer : .wait)
+  }
+
+  /// What becomes of a message the computer queued behind the running turn.
+  private enum Follow {
+    case wait
+    /// It goes into the turn.
+    case steer
+    /// It goes into the turn where the agent can take it; otherwise the turn stops and it is next.
+    case sendNow
+  }
+
+  /// Sends a message, or keeps it on the phone while the computer is reached again, to go as typed
+  /// once it is back.
+  private func post(_ message: HeldMessage, then follow: Follow = .wait) {
+    if host.state.isConnected, !held.contains(where: \.isWaiting) {
+      start(message, then: follow)
     } else {
-      let optimisticId = appendOptimistic(content: content)
-      let hold = suggestionState.beginSend(current: session.suggestion)
-      Task {
-        do {
-          try await self.host.client.prompt(self.id, content: content)
-          self.suggestionState.endSend(hold, failed: false)
-        } catch {
-          self.suggestionState.endSend(hold, failed: true)
-          self.rollbackOptimistic(optimisticId)
-          self.putBack(taken, because: error)
-        }
+      held.append(message)
+      sendHeld()
+    }
+  }
+
+  /// Sends a message, which stays in `held` until the computer answers. It shows in the thread at
+  /// once where it starts a turn or goes into one. Gives whether the computer took it.
+  @discardableResult
+  private func start(_ message: HeldMessage, then follow: Follow = .wait) -> Task<Bool, Never> {
+    var message = message
+    // Behind one still on its way it joins the queue.
+    let isNext =
+      session?.isActivelyRunning != true && optimisticSends.isEmpty && !held.contains(where: \.isSending)
+    if isNext || follow != .wait {
+      message.bubble = appendOptimistic(content: message.content, steered: follow != .wait)
+    }
+    let going = track(message)
+    let hold = suggestionState.beginSend(current: session?.suggestion)
+    return Task {
+      do {
+        let queued = try await deliver(going, then: follow)
+        suggestionState.endSend(hold, failed: false)
+        if queued { rollbackOptimistic(going.bubble) }
+        arrived(going)
+        return true
+      } catch {
+        suggestionState.endSend(hold, failed: true)
+        return refused(going, because: error)
       }
     }
   }
 
-  /// Queues the message and steers it into the running turn. If queueing fails, the draft is
-  /// restored; once queued, a failed steer rolls back the optimistic bubble and leaves the
-  /// message safely in the queue.
-  private func queueAndSteer(_ taken: Taken, content: [UserContent], comments: QueuedComments? = nil) {
-    let optimisticId = appendOptimistic(content: content, steered: true)
-    Task {
-      do {
-        guard let itemId = try await self.host.client.queue(self.id, content: content, comments: comments) else {
-          return
-        }
-        do {
-          try await self.host.client.steer(self.id, itemId: itemId)
-        } catch {
-          self.rollbackOptimistic(optimisticId)
-          self.fail(error)
-        }
-      } catch {
-        self.rollbackOptimistic(optimisticId)
-        self.putBack(taken, because: error)
-      }
+  /// Whether the message waits in the computer's queue, rather than in the thread.
+  private func deliver(_ message: HeldMessage, then follow: Follow) async throws -> Bool {
+    if let switchTo = message.switchTo, !has(switchTo) {
+      try await host.client.switchAgent(
+        id, agentId: switchTo.agentId, content: message.content, options: switchTo.options,
+        summarize: switchTo.summarize, provider: switchTo.provider)
+      return false
     }
+    // Through the queue, which sends at once when no turn runs and keeps their order.
+    guard let itemId = try await host.client.queue(id, content: message.content, comments: message.marker) else {
+      return false
+    }
+    do {
+      switch follow {
+      case .wait: return true
+      case .steer: try await host.client.steer(id, itemId: itemId)
+      case .sendNow: try await host.client.sendNow(id, itemId: itemId)
+      }
+      return false
+    } catch {
+      // It is in the queue all the same, and goes when the turn ends.
+      fail(error)
+      return true
+    }
+  }
+
+  /// Keeps a message that goes now in `held`, with where the thread was.
+  private func track(_ message: HeldMessage) -> HeldMessage {
+    var message = message
+    message.sent = thread.map { SentMark(in: $0) }
+    message.isSending = true
+    if let at = held.firstIndex(where: { $0.id == message.id }) {
+      message.isLate = true
+      held[at] = message
+      return message
+    }
+    held.append(message)
+    Task { [id = message.id] in
+      try? await Task.sleep(for: .milliseconds(400))
+      if let at = held.firstIndex(where: { $0.id == id }) { held[at].isLate = true }
+    }
+    return message
+  }
+
+  /// The computer has the message.
+  private func arrived(_ message: HeldMessage) {
+    guard held.contains(where: { $0.id == message.id }) else { return }
+    held.removeAll { $0.id == message.id }
+    guard message.switchTo != nil else { return }
+    switched = true
+    settleSwitch()
+  }
+
+  /// A message did not go, or its answer was lost with the connection. True when the thread has it
+  /// all the same.
+  private func refused(_ message: HeldMessage, because error: any Error) -> Bool {
+    guard let at = held.firstIndex(where: { $0.id == message.id }) else { return true }
+    rollbackOptimistic(message.bubble)
+    switch (error as? HostRequestError)?.code {
+    case "offline", "host_restarted":
+      // It waits for the computer to be back. One the computer may have taken keeps where the
+      // thread was, so that `sendHeld` looks for it first.
+      held[at].isSending = false
+      held[at].bubble = nil
+      if (error as? HostRequestError)?.code == "offline" { held[at].sent = nil }
+    default:
+      // What waits behind it was written to follow it.
+      let back = held.filter { $0.id == message.id || $0.isWaiting }
+      held.removeAll { gone in back.contains { $0.id == gone.id } }
+      putBack(back)
+      fail(error, notSent: true)
+    }
+    return false
+  }
+
+  /// Lets go of the messages whose copies are in the thread now, whatever became of their answers.
+  private func settleHeld() {
+    let settled = optimisticSends.takeSettled()
+    for message in held where message.bubble.map(settled.contains) == true { arrived(message) }
+    settleSwitch()
   }
 
   func stop() { run { try await self.host.client.cancel(self.id) } }
@@ -1251,16 +1270,8 @@ final class SessionModel {
   /// Sends the draft into the running turn where the agent can steer; otherwise the host stops the
   /// turn and sends it as the next one. Once queued, a failed steer leaves it in the queue.
   func sendIntoTurn() {
-    guard let drafted = takeDraft() else { return }
-    let optimisticId = appendOptimistic(content: drafted.content, steered: true)
-    Task {
-      do {
-        try await self.steer(drafted.content, comments: drafted.marker, optimisticId: optimisticId)
-      } catch {
-        self.rollbackOptimistic(optimisticId)
-        self.putBack(drafted.taken, because: error)
-      }
-    }
+    guard canSend else { return }
+    post(take(), then: .sendNow)
   }
 
   /// Denies the request in the dock with the draft as what to do instead: the denial first, then
@@ -1269,68 +1280,60 @@ final class SessionModel {
     guard let permission = tool.permission else { return }
     let deny =
       permission.options.first { $0.kind == .rejectOnce } ?? permission.options.first { $0.kind == .rejectAlways }
-    guard let deny, let drafted = takeDraft() else { return }
-    let content = drafted.content
-    let marker = drafted.marker
-    let note = deny.note == true ? content.plainText : nil
-    send(drafted.taken) {
-      try await self.host.client.respondToPermission(
-        self.id, requestId: permission.requestId, optionId: deny.id, note: note)
-      if note == nil { try await self.steer(content, comments: marker) }
+    guard let deny, canSend else { return }
+    let message = track(take())
+    let note = deny.note == true ? message.content.plainText : nil
+    Task {
+      do {
+        try await host.client.respondToPermission(
+          id, requestId: permission.requestId, optionId: deny.id, note: note)
+      } catch {
+        held.removeAll { $0.id == message.id }
+        putBack([message])
+        fail(error, notSent: true)
+        return
+      }
+      if note == nil { start(message, then: .sendNow) } else { arrived(message) }
     }
   }
 
-  /// The draft, comments, and attachments as content, emptying the box; nil when it cannot go.
-  private func takeDraft() -> (taken: Taken, content: [UserContent], marker: QueuedComments?)? {
-    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard canSend else { return nil }
-    let taken = take()
-    let message = Self.commentedMessage(taken.comments, text)
-    let content: [UserContent] = (message.isEmpty ? [] : [.text(message)]) + taken.attachments.content
-    let marker = taken.comments.first.map { first in
-      QueuedComments(
-        count: taken.comments.count,
-        text: String((text.isEmpty ? first.note : text).prefix(QueuedComments.maxText)))
-    }
-    return (taken, content, marker)
-  }
-
-  /// Queues the message and sends it now (steering where supported, else stopping and sending next).
-  /// Once it is queued only a failed send-now can follow, which leaves it in the queue.
-  private func steer(_ content: [UserContent], comments: QueuedComments? = nil, optimisticId: String? = nil)
-    async throws
-  {
-    guard let itemId = try await host.client.queue(id, content: content, comments: comments) else { return }
-    do {
-      try await host.client.sendNow(id, itemId: itemId)
-    } catch {
-      rollbackOptimistic(optimisticId)
-      fail(error)
-    }
-  }
-
-  /// Drops a message held while the computer was away, and the attachments it added there.
+  /// Drops a message that waits for the computer, and the attachments it added there.
   func removeHeld(_ message: HeldMessage) {
     held.removeAll { $0.id == message.id }
     host.removeAttachments(message.taken.records)
   }
 
-  /// Sends what was held while the computer was away, oldest first, through the usual path; one
-  /// the computer refuses goes back into the box.
+  /// Sends what waits for the computer, oldest first. One whose answer was lost is looked for in
+  /// the thread first, once that is read again, and goes only when it is not there.
   func sendHeld() {
-    guard host.state.isConnected, session != nil, !held.isEmpty else { return }
-    let waiting = held
-    held = []
+    guard host.state.isConnected, !sendingHeld, held.contains(where: \.isWaiting) else { return }
+    sendingHeld = true
     Task {
-      for message in waiting {
-        let content: [UserContent] =
-          (message.message.isEmpty ? [] : [.text(message.message)]) + message.taken.content
-        do {
-          // Through the queue, which sends at once when no turn runs and keeps their order.
-          _ = try await host.client.queue(id, content: content, comments: message.marker)
-        } catch {
-          putBack(Taken(draft: message.text, attachments: message.taken, comments: message.comments), because: error)
+      defer { sendingHeld = false }
+      var taken: Set<String> = []
+      while host.state.isConnected, let thread, let next = held.first(where: \.isWaiting) {
+        if let sent = next.sent {
+          guard cachedAt == nil, !awaitingSnapshot, !needsRead else { return }
+          switch sent.delivery(
+            of: next.content, in: thread, whole: older == nil, ownDeviceId: ownDeviceId, taken: &taken)
+          {
+          case .arrived:
+            arrived(next)
+            if switched { clearSwitch() }
+            continue
+          case .unknown:
+            held.removeAll { $0.id == next.id }
+            putBack([next])
+            fail(
+              String(
+                localized:
+                  "The connection dropped before \(host.displayName) answered. Check the conversation before you send this again.",
+                table: "Yuyu"))
+            continue
+          case .missing: break
+          }
         }
+        guard await start(next).value else { return }
       }
     }
   }
@@ -1364,6 +1367,8 @@ final class SessionModel {
   /// Picks the agent that takes over with the next message, with the values chosen for it; the
   /// session's own agent undoes the switch.
   func switchTo(_ agentId: String, options: [String: ConfigValue], provider: SessionProviderArg? = nil) {
+    guard handover == nil else { return }
+    switched = false
     guard agentId != session?.agentId || provider != nil else {
       cancelSwitch()
       for (id, value) in options { setOption(id, value) }
@@ -1386,11 +1391,56 @@ final class SessionModel {
   }
 
   func cancelSwitch() {
+    guard handover == nil else { return }
+    clearSwitch()
+  }
+
+  private func clearSwitch() {
+    switched = false
     switchingTo = nil
     switchOptions = [:]
     switchSummarize = false
     switchProvider = nil
     providerSwitchNotice = nil
+  }
+
+  private func pick(_ switchTo: SessionDraft.Switch) {
+    switchingTo = switchTo.agentId
+    switchOptions = switchTo.options
+    switchSummarize = switchTo.summarize
+    switchProvider = switchTo.provider
+  }
+
+  /// The switch picked, as a message takes it along.
+  private var picked: SessionDraft.Switch? {
+    guard let agent = switchingTo else { return nil }
+    let provider: SessionProviderArg? =
+      if let switchProvider {
+        if case .official = switchProvider, host.isOfficialDisabled(for: agent) {
+          host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
+        } else {
+          switchProvider
+        }
+      } else if agent != session?.agentId {
+        host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
+      } else {
+        nil
+      }
+    return SessionDraft.Switch(
+      agentId: agent, options: switchOptions, summarize: switchSummarize, provider: provider)
+  }
+
+  /// Whether the session has the agent and the provider a switch is to.
+  private func has(_ switchTo: SessionDraft.Switch) -> Bool {
+    guard let session, session.agentId == switchTo.agentId else { return false }
+    guard let provider = switchTo.provider else { return true }
+    return provider.view?.providerId == session.provider?.providerId && provider.view?.model == session.provider?.model
+  }
+
+  /// Forgets the switch picked once the session has it, whoever made it.
+  private func settleSwitch() {
+    guard handover == nil, let picked, let session, session.agentId == picked.agentId else { return }
+    if has(picked) || (switched && session.isActivelyRunning) { clearSwitch() }
   }
 
   func dismissProviderSwitchNotice() {
@@ -1403,7 +1453,8 @@ final class SessionModel {
 
   /// Applies a picked custom provider or official model in this session, following desktop policy.
   func selectProvider(_ selection: ModelMenuProviderSelection) {
-    guard let currentAgentId = session?.agentId ?? agentId else { return }
+    guard handover == nil, let currentAgentId = session?.agentId ?? agentId else { return }
+    if switched { clearSwitch() }
     let running = session?.isActivelyRunning == true
     let nextView: SessionProviderView? = selection.provider.map { provider in
       SessionProviderView(providerId: provider.id, model: selection.modelId, protocol: selection.protocol)
@@ -1623,7 +1674,7 @@ final class SessionModel {
   func edit(_ item: QueuedPrompt) {
     let text = item.content.plainText
     draft = draft.isEmpty ? text : "\(text)\n\(draft)"
-    unqueue(item.id)
+    Task { await unqueue(item.id) }
   }
 
   private(set) var retrying = false
@@ -1889,7 +1940,9 @@ final class SessionModel {
     }
   }
 
-  func unqueue(_ itemId: String) { run { try await self.host.client.unqueue(self.id, itemId: itemId) } }
+  func unqueue(_ itemId: String) async {
+    do { try await host.client.unqueue(id, itemId: itemId) } catch { fail(error) }
+  }
 
   /// Shows the value at once and sends it; a value the host refuses goes back to the host's.
   func setOption(_ optionId: String, _ value: ConfigValue) {
@@ -1988,18 +2041,35 @@ struct PassageComment: Identifiable, Hashable {
   let note: String
 }
 
-/// A message written while the computer was being reached again.
+/// A message the computer has not answered: it waits until the computer is back, or is on its way.
 struct HeldMessage: Identifiable {
   let id = UUID()
   let text: String
   /// Its attachments, which go back into the box if the computer refuses it.
   let taken: DraftAttachments.Taken
   let comments: [PassageComment]
+  /// The agent it hands the session to.
+  let switchTo: SessionDraft.Switch?
+  /// Where the thread was when it went. One that has it and waits lost its answer, and may have
+  /// arrived.
+  var sent: SentMark?
+  /// Its answer is awaited.
+  var isSending = false
+  /// It has been on its way long enough to say so.
+  var isLate = false
+  /// Its bubble in the thread.
+  var bubble: String?
 
-  init(text: String, taken: DraftAttachments.Taken, comments: [PassageComment]) {
+  var isWaiting: Bool { !isSending }
+
+  init(
+    text: String, taken: DraftAttachments.Taken = .empty, comments: [PassageComment] = [],
+    switchTo: SessionDraft.Switch? = nil
+  ) {
     self.text = text
     self.taken = taken
     self.comments = comments
+    self.switchTo = switchTo
   }
 
   /// As the session's saved draft kept it.
@@ -2007,6 +2077,8 @@ struct HeldMessage: Identifiable {
     text = saved.text
     taken = DraftAttachments.Taken(saved: saved.items, surfaces: saved.surfaces)
     comments = saved.comments.map { PassageComment(passage: $0.passage, note: $0.note) }
+    switchTo = saved.switchTo
+    sent = saved.sent
   }
 
   /// What the session's saved draft keeps of it.
@@ -2014,8 +2086,10 @@ struct HeldMessage: Identifiable {
     let (items, surfaces) = taken.saved
     return SessionDraft.Held(
       text: text, comments: comments.map { .init(passage: $0.passage, note: $0.note) }, items: items,
-      surfaces: surfaces)
+      surfaces: surfaces, switchTo: switchTo, sent: sent)
   }
+
+  var content: [UserContent] { (message.isEmpty ? [] : [.text(message)]) + taken.content }
 
   /// What goes, comments first, as `send` writes it.
   var message: String { SessionModel.commentedMessage(comments, text) }

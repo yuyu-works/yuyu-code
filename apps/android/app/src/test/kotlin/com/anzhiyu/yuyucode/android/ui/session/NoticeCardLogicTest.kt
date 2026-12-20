@@ -6,7 +6,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.model.AgentEntry
 import com.anzhiyu.yuyucode.kit.model.GitEntry
+import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
+import com.anzhiyu.yuyucode.android.ui.composer.resolveComposerTightestLimitWindow
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.StopReason
@@ -48,6 +50,34 @@ class NoticeCardLogicTest {
             cause = cause,
         ),
     )
+
+    @Test
+    fun `only the current marked account or model failure offers an inline switch`() {
+        val turn = LastTurn(LastTurn.Reason.FAILED, 1.0, switchAgentNoticeId = "n")
+        fun actions(last: LastTurn?, cause: String = NoticeCauses.TURN_FAILED) = resolveNoticeCardActionsMap(
+            entries = listOf(user("u"), notice("n", cause = cause)),
+            hasOlder = false, status = SessionStatus.READY, origin = SessionOrigin.USER,
+            isOnline = true, lastTurn = last,
+        ).getValue("n")
+        assertTrue(actions(turn).allowAgentSwitch)
+        assertFalse(actions(null).allowAgentSwitch)
+        assertFalse(actions(turn.copy(switchAgentNoticeId = "old")).allowAgentSwitch)
+        assertFalse(actions(turn.copy(reason = LastTurn.Reason.LIMIT)).allowAgentSwitch)
+        assertFalse(actions(turn, NoticeCauses.PROTOCOL_CONVERSION_FAILED).allowAgentSwitch)
+    }
+
+    @Test
+    fun `a quota stop without a live reading or reset still produces the limit card`() {
+        val limit = LastTurn.Limit("quota", "Quota", "Antigravity")
+        val turn = LastTurn(LastTurn.Reason.LIMIT, 1.0, limit = limit)
+        fun reached(last: LastTurn, pending: String? = null) = resolveComposerTightestLimitWindow(
+            "antigravity", pending, emptyList(), null, "gemini", emptyList(), 3.0, lastTurn = last,
+        )?.reached == true
+        assertTrue(reached(turn))
+        assertFalse(reached(turn, "codex"))
+        assertFalse(reached(turn.copy(reason = LastTurn.Reason.FAILED)))
+        assertFalse(reached(turn.copy(limit = limit.copy(resetsAt = 2.0))))
+    }
 
     @Test
     fun `resolveNoticePresentation maps semantic causes without exposing raw cause names`() {

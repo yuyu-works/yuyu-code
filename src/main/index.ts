@@ -1307,10 +1307,20 @@ async function start(): Promise<void> {
   })
   registerProtocolBridge(nativePlugins, { appVersion: app.getVersion() })
   const remoteDesktopSupported = process.platform === 'darwin' || process.platform === 'win32'
+  let screenLocked = false
+  let suspended = false
   const remoteDesktop = new RemoteDesktopHostService({
     supported: remoteDesktopSupported,
     platform: process.platform,
     getSettings: () => settings.get().remoteDesktop,
+    isScreenLocked: () => {
+      if (screenLocked || suspended) return true
+      const state = powerMonitor.getSystemIdleState(1)
+      return state === 'locked' || state === 'unknown'
+    },
+    revokeComputerLive: (reason) => hostRef.current?.revokeComputerLive(reason),
+    hasAccessibility: () => systemPreferences.isTrustedAccessibilityClient(false),
+    hasScreenRecording: () => systemPreferences.getMediaAccessStatus('screen') === 'granted',
     getComputerUseEnabled: () => settings.get().computerUse.enabled,
     getAllowRemoteAgentAutomation: () => settings.get().computerUse.allowRemoteAgentAutomation,
     getHostName: () => settings.get().remote.name?.trim() || hostname(),
@@ -2392,6 +2402,14 @@ async function start(): Promise<void> {
       agentHost.deliverPluginRemoteMessage(msg.pluginId, msg.fromHostId, msg.channel, msg.payload)
     },
     openPort: (device) => agentHost.connectDevice(device),
+    computerLive: {
+      unavailable: () => remoteDesktop.computerLiveUnavailable(),
+      connect: (binding) => {
+        const { port1, port2 } = new MessageChannelMain()
+        remoteDesktop.connectComputerLiveGate(portChannelOf(port1))
+        return agentHost.connectComputerLive(binding, port2)
+      },
+    },
     openTerminalPort: (device) => terminalHost.connectDevice(device),
     openDevicePort: (device) => deviceHost.connectDevice(device),
     openRemoteDesktopPort: (device, via) => {
@@ -3236,6 +3254,7 @@ async function start(): Promise<void> {
     }
     if (changed.has('marketplace')) marketKeys.prune()
     if (changed.has('remote')) {
+      if (!next.remote.enabled) remoteDesktop.revokeComputerLive('remote_disabled')
       if (orderedEnabledOwnRelays(next.remote).length > 0) {
         void refreshOwnRelayCapabilities()
       } else {
@@ -3605,7 +3624,16 @@ async function start(): Promise<void> {
     })
   })
   powerMonitor.on('shutdown', () => handleSystemShutdown())
+  powerMonitor.on('lock-screen', () => {
+    screenLocked = true
+    remoteDesktop.revokeComputerLive('locked')
+  })
+  powerMonitor.on('unlock-screen', () => {
+    screenLocked = false
+  })
   powerMonitor.on('suspend', () => {
+    suspended = true
+    remoteDesktop.revokeComputerLive('locked')
     betaVerification.pause()
     account.onSuspend()
     agentHost.power('suspend')
@@ -3641,6 +3669,7 @@ async function start(): Promise<void> {
     resumeConnections(jumpMs)
   })
   powerMonitor.on('resume', () => {
+    suspended = false
     clockJump?.reset()
     resumeConnections()
   })

@@ -147,6 +147,7 @@ internal fun resolveNoticeCardActionsMap(
     isOnline: Boolean,
     isArchived: Boolean = false,
     botWorkRetry: SessionSummary? = null,
+    lastTurn: LastTurn? = null,
 ): Map<String, NoticeCardActions> {
     if (!isOnline || isArchived || origin == SessionOrigin.SUBAGENT) return emptyMap()
     val canSwitch = origin == SessionOrigin.BOT_WORK && botWorkRetry?.canRetryBotWorkWithAgent == true
@@ -167,7 +168,10 @@ internal fun resolveNoticeCardActionsMap(
             retryable.id to NoticeCardActions(
                 // A process exit is actionable only through the failed Bot work handoff.
                 primaryAction = if (retryable.cause == NoticeCauses.AGENT_STOPPED) null else NoticePrimaryAction.RETRY,
-                allowAgentSwitch = canSwitch,
+                allowAgentSwitch = canSwitch || (
+                    origin == SessionOrigin.USER && retryable.cause == NoticeCauses.TURN_FAILED &&
+                        lastTurn?.reason == LastTurn.Reason.FAILED && lastTurn.switchAgentNoticeId == retryable.id
+                    ),
                 showUsageAction = retryable.cause == NoticeCauses.OUT_OF_CREDIT,
                 showCopyDetails = true,
             ),

@@ -39,7 +39,7 @@ import {
   type ToolEntry,
 } from '@shared/thread'
 import type { AgentManager } from '../agents'
-import type { PermissionRequest, SessionTarget } from '../connection'
+import type { PermissionRequest, PromptBlock, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import { HostError } from '../errors'
 import type { Projects } from '../projects'
@@ -263,7 +263,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
 
     let releasePrompt: ((reason?: StopReason) => void) | null = null
     let rejectPrompt: ((error: Error) => void) | null = null
-    let promptCalls = 0
+    const prompts: (readonly PromptBlock[])[] = []
     const configs = new Map<string, ConfigOption[]>()
     const makeClaudeConfig = (): ConfigOption[] => [
       {
@@ -318,8 +318,8 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
         configs.set(acpSessionId, next)
         return structuredClone(next)
       },
-      prompt: () => {
-        promptCalls++
+      prompt: (_acpId: string, blocks: readonly PromptBlock[]) => {
+        prompts.push(blocks)
         return new Promise<{ stopReason: StopReason; tokens: null; models: [] }>(
           (resolve, reject) => {
             releasePrompt = (reason: StopReason = 'end_turn') => {
@@ -416,7 +416,9 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       diagnostics: new Diagnostics(),
       git: () => null,
       events,
-      settings: () => ({ startModes: {}, continueAfterLimit: true }) as never,
+      // BotManager handles reports separately from the test's work-session connection.
+      settings: () =>
+        ({ startModes: {}, continueAfterLimit: true, startedSessions: { reports: 0 } }) as never,
       botWorkSuperseded: options?.superseded,
       checkRemoteWorkRetry: options?.checkRemoteWorkRetry,
       botWorkHasActiveRequest: () => activeWorkRequest,
@@ -459,7 +461,8 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       hasPendingPrompt: () => releasePrompt !== null,
       finishPrompt: () => releasePrompt?.(),
       failPrompt: (error: Error) => rejectPrompt?.(error),
-      promptCallCount: () => promptCalls,
+      promptCallCount: () => prompts.length,
+      prompts,
       setUnfinishedWorkSession: (value: boolean) => {
         unfinishedWorkSession = value
       },
@@ -726,7 +729,12 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     })
     await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
     h.failPrompt(new Error('Usage limit reached'))
-    await vi.waitFor(() => expect(h.sessions.summary(sessionId).lastTurn?.reason).toBe('failed'))
+    await vi.waitFor(() =>
+      expect(h.sessions.summary(sessionId).lastTurn).toMatchObject({
+        reason: 'limit',
+        limit: { resetsAt: null },
+      }),
+    )
     const resetsAt = Date.now() + 100000
     h.sessions.turnLimited(sessionId, fakeAgent('claude-code', 'A'), {
       window: 'seven_day',
@@ -905,10 +913,9 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     }
   })
 
-  it('keeps reworked and stop-resumed bot_work running across addPrompt and setBotWorkVisibility summaries (#5710, #5801)', async () => {
+  async function createReworkHarness(readLatestReply: () => Promise<string | null>) {
     const botManagerRef: { current: BotManager | null } = { current: null }
     const mainMessages: Array<{ sessionId: string; text: string; kettu?: boolean }> = []
-    let latestReply: string | null = 'Turn 1 reply'
 
     const h = createSessionHarness({
       cancelStopReason: 'cancelled',
@@ -952,7 +959,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
             .join('\n')
           mainMessages.push({ sessionId: sid, text, kettu: opts?.kettu })
         },
-        readLatestReply: async () => latestReply,
+        readLatestReply,
         archiveSession: async (sid) => {
           await h.sessions.archive(sid, true)
         },
@@ -986,6 +993,101 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       reportDebounceMs: 10,
     })
     botManagerRef.current = botManager
+    return { h, botManager, mainMessages }
+  }
+
+  it.each(['retry', 'reset'] as const)(
+    'keeps the user queue paused in collaborative Bot work after handoff and %s',
+    async (next) => {
+      const { h, botManager } = await createReworkHarness(async () => null)
+      const { sessions } = h
+      try {
+        await botManager.load()
+        const bot = await botManager.create({
+          name: 'Dev',
+          handle: 'dev-retry',
+          agentId: 'claude-code',
+          showWorkInProjects: true,
+          grants: [{ kind: 'project', hostId: null, path: projectDir, level: 'commands' }],
+        })
+        const { sessionId } = await botManager.sendMain({ botId: bot.id, text: 'Start' })
+        const request = await botManager.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: projectDir,
+          title: 'Compile',
+          prompt: 'Compile the project',
+          source: { kind: 'main', sessionId, hostId: null },
+        })
+        const id = request.sessionId!
+        await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+        expect(sessions.botRefOf(id)?.visibility).toBe('project')
+        sessions.assertUserWritable(id)
+        const text = 'Hold this until I resume'
+        const queued = await sessions.queue(
+          id,
+          [{ type: 'text', text }],
+          'user-port',
+          next === 'reset' ? { id: 'phone', name: 'Phone' } : undefined,
+        )
+        expect(queued.itemId).toBeTruthy()
+        h.failPrompt(new Error('Usage limit reached'))
+        await vi.waitFor(async () =>
+          expect((await botManager.workOf(bot.id))[0]?.status).toBe('failed'),
+        )
+        const before = (await sessions.snapshot(id)).session
+        expect(before.queuePaused).toBe(true)
+        expect(before.queue.map((item) => item.id)).toEqual([queued.itemId])
+
+        await sessions.assertUserRetryableBotWork(id, true)
+        expect(await botManager.rearmForRework(null, id)).not.toBeNull()
+        const backup = 'claude-code~backup'
+        await sessions.retryBotWork(id, 'user-port', { agentId: backup })
+        await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
+        expect(sessions.summary(id).agentId).toBe(backup)
+        expect(h.prompts[1]).toContainEqual({ type: 'text', text: 'Compile the project' })
+        if (next === 'reset') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+        h.failPrompt(new Error('Quota exhausted. Resets in 1m.'))
+        await vi.waitFor(() =>
+          expect(sessions.summary(id).lastTurn?.continuesAt).toBeTypeOf('number'),
+        )
+        if (next === 'retry') {
+          await vi.waitFor(async () =>
+            expect((await botManager.workOf(bot.id))[0]?.status).toBe('failed'),
+          )
+          await sessions.assertUserRetryableBotWork(id)
+          expect(await botManager.rearmForRework(null, id)).not.toBeNull()
+          await sessions.retryBotWork(id, 'user-port')
+        } else {
+          await vi.advanceTimersByTimeAsync(90_000)
+        }
+        await vi.waitFor(() => expect(h.prompts).toHaveLength(3))
+        expect(sessions.summary(id).agentId).toBe(backup)
+        h.finishPrompt()
+        await vi.waitFor(() =>
+          expect(sessions.summary(id).status === 'ready' || h.prompts.length > 3).toBe(true),
+        )
+        expect(JSON.stringify(h.prompts)).not.toContain(text)
+        const after = (await sessions.snapshot(id)).session
+        expect(after.queuePaused).toBe(true)
+        expect(after.queue).toEqual(before.queue)
+        expect(h.prompts).toHaveLength(3)
+        await sessions.resumeQueue(id)
+        await vi.waitFor(() => expect(h.prompts).toHaveLength(4))
+        expect(h.prompts[3]).toContainEqual({ type: 'text', text })
+        expect((await sessions.snapshot(id)).session.queue).toEqual([])
+        h.finishPrompt()
+        await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      } finally {
+        if (next === 'reset') vi.useRealTimers()
+        await botManager.dispose()
+      }
+    },
+  )
+
+  it('keeps reworked and stop-resumed bot_work running across addPrompt and setBotWorkVisibility summaries (#5710, #5801)', async () => {
+    let latestReply: string | null = 'Turn 1 reply'
+    const { h, botManager, mainMessages } = await createReworkHarness(async () => latestReply)
 
     try {
       await botManager.load()

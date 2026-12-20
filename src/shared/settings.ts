@@ -255,7 +255,7 @@ export interface SettingsFile {
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
     /** Automatically resume interrupted sessions after an app update restart (on by default). */
     autoResumeAfterUpdate: boolean
-    /** 遇限额时自动切换至同 Harness 同模型就绪备用账号（默认关闭）。 */
+    /** Legacy setting retained for compatibility. Account changes require an explicit retry. */
     autoSwitchAccountOnLimit: boolean
     /** 允许智能体按需归档普通顶层会话（默认开启，授予归档权限而非做完直接归档）。 */
     autoArchiveFinishedSessions: boolean
@@ -1415,7 +1415,7 @@ export interface HostSettings {
   sponsoredProviders?: boolean // yuyu: `providers.presets` lists sponsored presets; omitted lists them
   /** Automatically resume interrupted sessions after an app update restart; omitted/true means enabled. */
   autoResumeAfterUpdate?: boolean
-  /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；缺省或 false 表示不自动切换。 */
+  /** Legacy setting retained for compatibility. Account changes require an explicit retry. */
   autoSwitchAccountOnLimit?: boolean
   /** 允许智能体按需归档普通顶层会话；缺省或 true 表示授予归档权限，false 表示禁止。 */
   autoArchiveFinishedSessions?: boolean

@@ -367,6 +367,15 @@ function brandTable(source) {
     ],
     // The link to the website's guide to running a relay, which upstream has no text for.
     ['How to set up your own relay', '如何自建中继'],
+    // A message on its way over a slow or broken connection, worded as Yuyu.xcstrings is.
+    ['Handing over to %@…', '正在交给 %@…'],
+    ['Slow connection. Waiting for %@…', '线路较慢，正在等 %@ 回应…'],
+    ['Slow connection', '线路较慢'],
+    ['Goes to %@ when it is back', '恢复连接后交给 %@'],
+    [
+      'The connection dropped before %@ answered. Check the conversation before you send this again.',
+      '%@ 还没回应，连接就断了。再发之前，先看看对话里有没有这条。',
+    ],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {

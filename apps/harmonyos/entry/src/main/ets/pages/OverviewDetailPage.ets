@@ -21,6 +21,7 @@ import {
   findBotDeliveryStuck,
   formatWaitingDuration,
   homeMessageViewModeOf,
+  isSessionApproval,
   parseMarkdown,
   permissionRiskOf,
   planBuildOptions,
@@ -281,10 +282,15 @@ export struct OverviewDetailPage {
     return req !== undefined && req.kind === 'plan' && req.entry?.permission?.plan !== undefined;
   }
 
+  private grantLabel(opt: PermissionOption): string {
+    const s = overviewStrings(this.lang);
+    return isSessionApproval(opt.optionId, opt.kind) ? s.detailAllowSession : s.detailAllowAlways;
+  }
+
   private findAllowAlwaysOption(perm: PermissionRequest): PermissionOption | undefined {
     for (let i = 0; i < perm.options.length; i++) {
       const opt = perm.options[i];
-      if (opt.kind === 'allow_always' || opt.optionId === '__kettu_allow_session__') {
+      if (opt.kind === 'allow_always' || isSessionApproval(opt.optionId, opt.kind)) {
         return opt;
       }
     }
@@ -1608,9 +1614,7 @@ export struct OverviewDetailPage {
       }
 
       if (this.findAllowAlwaysOption(perm) !== undefined) {
-        Text(this.findAllowAlwaysOption(perm)!.optionId === '__kettu_allow_session__'
-          ? overviewStrings(this.lang).detailAllowSession
-          : overviewStrings(this.lang).detailAllowAlways)
+        Text(this.grantLabel(this.findAllowAlwaysOption(perm)!))
           .fontSize(scaledFont(13, this.textStep()))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)

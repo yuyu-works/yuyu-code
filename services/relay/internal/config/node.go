@@ -35,10 +35,11 @@ func parseNode(get func(string) string) (Config, error) {
 		return Config{}, errors.New("KETTU_RELAY_NODE is the account service's https origin, as https://account.example.com")
 	}
 	c := Config{
-		Mode:    IP,
-		Node:    u.Scheme + "://" + u.Host,
-		Listen:  get("KETTU_RELAY_LISTEN"),
-		DataDir: get("KETTU_RELAY_DATA"),
+		Mode:       IP,
+		Node:       u.Scheme + "://" + u.Host,
+		Listen:     get("KETTU_RELAY_LISTEN"),
+		STUNListen: get("KETTU_RELAY_STUN_LISTEN"),
+		DataDir:    get("KETTU_RELAY_DATA"),
 	}
 	if !filepath.IsAbs(c.DataDir) {
 		return Config{}, errors.New("KETTU_RELAY_NODE needs KETTU_RELAY_DATA, an absolute path")

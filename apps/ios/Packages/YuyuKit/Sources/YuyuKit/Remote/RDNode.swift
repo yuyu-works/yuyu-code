@@ -27,6 +27,10 @@ struct RDCandidate: Hashable, Sendable {
     origin == other.origin && node.sameRoute(as: other.node)
   }
 
+  func conflicts(with official: RegionList) -> Bool {
+    official.regions.contains { $0.id == node.id || $0.origin == origin || $0.origin == node.origin }
+  }
+
   static func ranked(_ candidates: [Self], rtt: (String) -> Int?) -> [Self] {
     func rank(_ candidate: Self) -> (Int, Int, String) {
       let latency = rtt(candidate.origin)
@@ -102,12 +106,16 @@ extension RDGrant {
       let payload = Data(base64URL: String(parts[1])),
       let claims = try? JSONDecoder().decode(JSONValue.self, from: payload),
       claims["n"]?.stringValue == node.id, case .int(let rd)? = claims["rd"], Int64(rd) == node.generation,
-      let account = claims["a"]?.stringValue, !account.isEmpty,
-      let family = claims["f"]?.stringValue, !family.isEmpty,
-      case .int(let expiry)? = claims["e"]
+      let key = claims["k"]?.stringValue, key.wholeMatch(of: /[A-Za-z0-9_-]{1,16}/) != nil,
+      let account = claims["a"]?.stringValue, account.wholeMatch(of: /[0-9a-f]{32}/) != nil,
+      let family = claims["f"]?.stringValue, family.wholeMatch(of: /[0-9a-f]{32}/) != nil,
+      case .int(let issued)? = claims["i"], issued > 0,
+      case .int(let expiry)? = claims["e"], expiry <= 9_007_199_254_740_991,
+      expiry > issued, expiry - issued <= 3_600_000,
+      Date(timeIntervalSince1970: Double(issued) / 1000) <= now.addingTimeInterval(300)
     else { return nil }
-    let end = min(credential.expiresAt, Date(timeIntervalSince1970: Double(expiry) / 1000))
-    guard end > now else { return nil }
+    let end = Date(timeIntervalSince1970: Double(expiry) / 1000)
+    guard end == credential.expiresAt, end > now else { return nil }
     self.init(node: node, token: credential.token, expiresAt: end, account: account, family: family)
   }
 }

@@ -1461,6 +1461,14 @@ describe('Codex credit overage coverage and limit rejection classification (#681
     expect(recovered.limits[0]?.extraUsage).toBeUndefined()
   })
 
+  it.each([
+    { status: 429 },
+    { codexErrorInfo: 'rateLimitExceeded' },
+    { error: { type: 'rate_limit_exceeded' } },
+  ])('does not revoke credit coverage for short-term throttling: %j', (data) => {
+    expect(isCodexLimitRejectionError({ message: 'Busy', data }, { data })).toBe(false)
+  })
+
   it('classifies Codex quota and credit exhaustion errors without false positives on network/auth/context errors', () => {
     expect(
       isCodexLimitRejectionError(
@@ -1473,7 +1481,7 @@ describe('Codex credit overage coverage and limit rejection classification (#681
         { message: 'Too many requests', data: { status: 429 } },
         { code: 'agent_error', message: 'Too many requests' },
       ),
-    ).toBe(true)
+    ).toBe(false)
     expect(
       isCodexLimitRejectionError(new Error('You have exceeded your current quota'), {
         code: 'agent_error',

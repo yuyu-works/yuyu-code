@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { LastTurn, PlanLimit } from './agent-host'
 import {
   evaluateSwitchAgentAvailability,
+  offersRetryWithAgent,
   formatLimitResetTime,
   resolveLimitReachedNotice,
   type SessionLimitNoticeInput,
@@ -66,7 +67,37 @@ function baseSwitchInput(
   }
 }
 
+describe('offersRetryWithAgent', () => {
+  it('only offers a switch for the current account or model failure', () => {
+    const lastTurn: LastTurn = { reason: 'failed', endedAt: NOW, switchAgentNoticeId: 'n2' }
+    const session = { origin: 'user', lastTurn } as const
+    expect(offersRetryWithAgent(session, 'n2')).toBe(true)
+    expect(offersRetryWithAgent(session, 'n1')).toBe(false)
+    expect(offersRetryWithAgent(session)).toBe(false)
+    expect(offersRetryWithAgent({ ...session, origin: 'subagent' }, 'n2')).toBe(false)
+    expect(
+      offersRetryWithAgent({ ...session, lastTurn: { ...lastTurn, reason: 'limit' } }, 'n2'),
+    ).toBe(false)
+    expect(
+      offersRetryWithAgent({ ...session, lastTurn: { reason: 'failed', endedAt: NOW } }, 'n2'),
+    ).toBe(false)
+    expect(
+      offersRetryWithAgent({ ...session, origin: 'bot_work', canRetryBotWorkWithAgent: true }),
+    ).toBe(true)
+  })
+})
+
 describe('resolveLimitReachedNotice', () => {
+  it('shows the quota card without a live reading or reset time', () => {
+    const limit = { window: 'quota', label: 'Quota', account: 'Google Antigravity', resetsAt: null }
+    const lastTurn: LastTurn = { reason: 'limit', endedAt: NOW, limit }
+    expect(resolveLimitReachedNotice(baseNoticeInput({ accountLabel: null, lastTurn }))).toEqual({
+      ...limit,
+      source: 'last_turn',
+      continuesAt: null,
+    })
+  })
+
   it('returns the reached live window holding back the session', () => {
     const notice = resolveLimitReachedNotice(
       baseNoticeInput({

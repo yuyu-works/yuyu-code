@@ -2609,6 +2609,61 @@
           }
         }
       }
+    },
+    "Goes to %@ when it is back": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复连接后交给 %@"
+          }
+        }
+      }
+    },
+    "Handing over to %@…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在交给 %@…"
+          }
+        }
+      }
+    },
+    "Slow connection": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "线路较慢"
+          }
+        }
+      }
+    },
+    "Slow connection. Waiting for %@…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "线路较慢，正在等 %@ 回应…"
+          }
+        }
+      }
+    },
+    "The connection dropped before %@ answered. Check the conversation before you send this again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 还没回应，连接就断了。再发之前，先看看对话里有没有这条。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

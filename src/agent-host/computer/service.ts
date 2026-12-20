@@ -1,6 +1,7 @@
 // The computer use service: whether a call may use the computer, which app it touches, the user's
 // approval of that app, the one session that holds the computer, and the driver that acts.
 
+import { randomUUID } from 'node:crypto'
 import { release as osRelease } from 'node:os'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type {
@@ -29,6 +30,7 @@ import {
 } from '@shared/computer-use'
 import { CONTROL_WAIT_MS, ControlWait, SurfaceControls } from '@shared/control'
 import type { Platform } from '@shared/platform'
+import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import type { ComputerUseView } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { t } from '../i18n'
@@ -171,6 +173,25 @@ interface Waiting {
   resolve: (answer: ComputerAppAnswer) => void
 }
 
+/** Established by a local tool call, never by a viewer or the last displayed app name. */
+export interface LiveWindowTarget {
+  pid: number
+  windowId: number
+  appId: string
+  /** Start of the first authorized call on this window, for checking process lifetime. */
+  since: number
+  epoch: string
+}
+
+type LiveChange = 'refresh' | 'invalidate' | 'end' | 'forbidden'
+type OtherSurface = 'screen_only' | 'remote_target'
+
+interface LiveClaim {
+  epoch: string
+  ready: boolean
+  wake(): void
+}
+
 interface Hold {
   sessionId: string
   remote?: RemoteHoldMeta
@@ -178,6 +199,14 @@ interface Hold {
   appPath: string | null
   action: 'read' | 'act' | null
   window: ComputerWindowRef | null
+  live?: { target: LiveWindowTarget; ready: boolean }
+  /** Bridge only the settings round trip after an explicit Always allow answer. */
+  pendingAlways?: Map<string, number>
+  /** Local driver calls already dispatched before the user paused the agent. */
+  agentCalls: number
+  /** A disconnected viewer leaves the surface paused, without retaining input rights. */
+  liveOwner?: LiveClaim | 'released'
+  liveInput?: 'active' | 'hand-back'
   /** Who has the app, as last told; the session's surface in `controls` decides it. */
   control: ComputerControl
   act: ComputerAct | null
@@ -301,6 +330,8 @@ function toRemoteResult(
 
 export class ComputerUse {
   private hold: Hold | null = null
+  private readonly liveListeners = new Set<(sessionId: string, change: LiveChange) => void>()
+  private readonly otherSurfaces = new Map<string, OtherSurface>()
   /**
    * Who has the app each session uses, by session, under the shared control model: from the
    * session's first call until the hold ends, the agent's, until the user takes it over.
@@ -354,6 +385,7 @@ export class ComputerUse {
         hold.control = state.kind
         this.arm(hold)
         this.emit(hold)
+        if (hold.live?.ready) this.notifyLive(sessionId, 'refresh')
       },
       handedBack: (sessionId, durationMs) => {
         if (!isRemoteComputerSessionKey(sessionId)) deps.handedBack(sessionId, durationMs)
@@ -364,6 +396,84 @@ export class ComputerUse {
   /** Whether Computer use is currently enabled in host settings. */
   isEnabled(): boolean {
     return this.deps.settings().enabled
+  }
+
+  /** Releasing the phone's input port does not hand the window back to the agent. */
+  windowPause(sessionId: string): CallToolResult | null {
+    const hold = this.hold
+    return hold?.sessionId === sessionId && hold.control === 'you'
+      ? stillTheirs(hold.app ?? 'the computer')
+      : null
+  }
+
+  onLiveChange(listener: (sessionId: string, change: LiveChange) => void): () => void {
+    this.liveListeners.add(listener)
+    return () => this.liveListeners.delete(listener)
+  }
+
+  /** Screen tools and outgoing remote calls are routed outside this service. */
+  setLiveSurface(sessionId: string, reason: OtherSurface | null): void {
+    if (reason) this.otherSurfaces.set(sessionId, reason)
+    else if (!this.otherSurfaces.delete(sessionId)) return
+    this.notifyLive(sessionId, 'invalidate')
+  }
+
+  /** Recheck the hold and grant on every use, including after asynchronous capture. */
+  liveTarget(sessionId: string): LiveWindowTarget | ComputerLiveReason {
+    if (isRemoteComputerSessionKey(sessionId)) return 'remote_target'
+    if (!this.isEnabled()) return 'disabled'
+    if (this.deps.turnRefusal(sessionId)) return 'forbidden'
+    const surface = this.otherSurfaces.get(sessionId)
+    if (surface) return surface
+    if (this.approvalPending(sessionId)) return 'approval_pending'
+    const hold = this.hold
+    if (!hold || hold.sessionId !== sessionId || !hold.live?.ready) return 'no_window'
+    const { target } = hold.live
+    if (hold.remote || hold.window?.pid !== target.pid || hold.window.id !== target.windowId)
+      return 'no_window'
+    // The original tool call can finish while main persists Always allow.
+    // Viewing and input require the grant to have come back in settings.
+    if (this.stopped.has(sessionId)) return 'forbidden'
+    if (!this.allowed(sessionId, target.appId)) {
+      return this.persisting(hold, target.appId) ? 'no_window' : 'forbidden'
+    }
+    return target
+  }
+
+  private notifyLive(sessionId: string, change: LiveChange): void {
+    if ((change === 'invalidate' || change === 'forbidden') && this.hold?.sessionId === sessionId) {
+      this.releaseLive(sessionId)
+      this.hold.live = undefined
+    }
+    if (change === 'end') this.otherSurfaces.delete(sessionId)
+    for (const listener of this.liveListeners) listener(sessionId, change)
+  }
+
+  private approvalPending(sessionId: string): boolean {
+    if (this.setups.has(sessionId)) return true
+    for (const waiting of this.waiting.values()) if (waiting.sessionId === sessionId) return true
+    return false
+  }
+
+  private bindLive(hold: Hold, call: ComputerCall, appId: string | null): Hold['live'] {
+    const { sessionId, live } = hold
+    const { pid, windowId } = call
+    if (call.elementToken) {
+      const snapshot = this.snapshots.get(tokenSnapshot(call.elementToken))
+      if (snapshot?.pid !== pid || snapshot?.windowId !== windowId) appId = null
+    }
+    this.otherSurfaces.delete(sessionId)
+    if (live) {
+      const { target } = live
+      if (target.pid === pid && target.windowId === windowId && target.appId === appId) return live
+      this.notifyLive(sessionId, 'invalidate')
+    }
+    if (!appId || pid === null || windowId === null || this.approvalPending(sessionId)) return
+    hold.live = {
+      target: { pid, windowId, appId, since: Date.now(), epoch: randomUUID() },
+      ready: false,
+    }
+    return hold.live
   }
 
   /** Serves a tool call of `sessionId`, a subagent's already counted as the session above it. */
@@ -541,7 +651,8 @@ export class ComputerUse {
     this.appCrashes.delete(sessionId)
     this.notSetUp.delete(sessionId)
     this.settleSession(sessionId)
-    this.release(sessionId)
+    if (this.hold?.sessionId === sessionId) this.release(sessionId)
+    else this.notifyLive(sessionId, 'end')
   }
 
   /** The session left memory: what it was allowed goes with it. */
@@ -554,6 +665,13 @@ export class ComputerUse {
   settingsChanged(): void {
     this.syncWatch()
     const current = this.deps.settings()
+    // A settings update supersedes provisional approval. A permanent grant must
+    // never leave a second, session-scoped grant behind when removed.
+    const confirming = this.hold?.live && this.persisting(this.hold, this.hold.live.target.appId)
+    if (this.hold) this.hold.pendingAlways = undefined
+    for (const app of current.allowedApps) {
+      for (const grants of this.granted.values()) grants.delete(app.id)
+    }
     if (!current.enabled) {
       for (const setup of [...this.setups.values()]) this.settleSetup(setup, 'declined')
       for (const requestId of [...this.waiting.keys()]) this.settle(requestId, 'timeout')
@@ -563,20 +681,111 @@ export class ComputerUse {
     }
     // A setup waiting on a missing OS permission goes on at once rather than at its next check.
     if (this.setups.size > 0) void this.check().catch(() => {})
+    if (this.hold?.live) {
+      if (!this.allowed(this.hold.sessionId, this.hold.live.target.appId)) {
+        this.notifyLive(this.hold.sessionId, 'forbidden')
+      } else if (confirming && this.hold.live.ready) {
+        this.notifyLive(this.hold.sessionId, 'refresh')
+      }
+    }
     if (!current.allowRemoteAgentAutomation && this.hold?.remote) {
       this.release(this.hold.sessionId)
       void this.deps.driver?.stop().catch(() => {})
     }
   }
 
-  /** Take over: the session's calls to its app wait until the user hands it back. */
-  takeOver(sessionId: string): void {
-    if (this.hold?.sessionId === sessionId) this.controls.takeOver(sessionId)
+  /** Pause the agent first. Grant input only once earlier driver calls have finished. */
+  async takeLive(sessionId: string, epoch: string, signal: AbortSignal): Promise<boolean> {
+    const hold = this.hold
+    if (signal.aborted || hold?.sessionId !== sessionId || hold.remote || hold.liveInput)
+      return false
+    if (hold.control === 'you' && hold.liveOwner !== 'released') return false
+    const target = this.liveTarget(sessionId)
+    if (typeof target === 'string' || target.epoch !== epoch) return false
+
+    const drained = Promise.withResolvers<void>()
+    const claim: LiveClaim = { epoch, ready: false, wake: () => drained.resolve() }
+    hold.liveOwner = claim
+    if (hold.control === 'agent' && !this.controls.takeOver(sessionId)) {
+      hold.liveOwner = undefined
+      return false
+    }
+    if (hold.agentCalls && !signal.aborted) {
+      signal.addEventListener('abort', claim.wake, { once: true })
+      await drained.promise
+      signal.removeEventListener('abort', claim.wake)
+    }
+    if (hold !== this.hold || hold.liveOwner !== claim) return false
+    if (signal.aborted || this.liveTarget(sessionId) !== target) {
+      this.releaseLive(sessionId)
+      return false
+    }
+    claim.ready = true
+    return true
   }
 
-  /** Hand back: the calls that waited go on, and so does the agent. */
+  liveControlled(sessionId: string, epoch: string): boolean {
+    const hold = this.hold
+    if (hold?.sessionId !== sessionId || hold.control !== 'you') return false
+    const claim = hold.liveOwner
+    if (!claim || claim === 'released' || !claim.ready || claim.epoch !== epoch) return false
+    const target = this.liveTarget(sessionId)
+    return typeof target !== 'string' && target.epoch === epoch
+  }
+
+  /** Disconnect or revoke input without handing the app back to the agent. */
+  releaseLive(sessionId: string): void {
+    const hold = this.hold
+    if (hold?.sessionId !== sessionId || !hold.liveOwner || hold.liveOwner === 'released') return
+    hold.liveOwner.wake()
+    hold.liveOwner = 'released'
+  }
+
+  async withLiveInput(
+    sessionId: string,
+    epoch: string,
+    run: () => Promise<ComputerLiveReason | null>,
+  ): Promise<ComputerLiveReason | null> {
+    const hold = this.hold
+    if (!hold || !this.liveControlled(sessionId, epoch)) return 'not_controller'
+    if (hold.liveInput) return 'control_busy'
+    hold.liveInput = 'active'
+    try {
+      return await run()
+    } finally {
+      this.finishLiveInput(hold)
+    }
+  }
+
+  private finishLiveInput(hold: Hold): void {
+    const handBack = hold.liveInput === 'hand-back'
+    hold.liveInput = undefined
+    if (handBack && this.hold === hold) this.controls.handBack(hold.sessionId)
+  }
+
+  /** A local takeover has priority even when the surface already reads "you". */
+  takeOver(sessionId: string): void {
+    const hold = this.hold
+    if (hold?.sessionId !== sessionId) return
+    if (hold.liveOwner || hold.liveInput === 'hand-back') {
+      this.releaseLive(sessionId)
+      hold.liveOwner = undefined
+      if (hold.liveInput) hold.liveInput = 'active'
+      this.notifyLive(sessionId, 'refresh')
+    }
+    this.controls.takeOver(sessionId)
+  }
+
+  /** Revoke input immediately. A dispatched action finishes before the agent resumes. */
   handBack(sessionId: string): void {
-    if (this.hold?.sessionId === sessionId) this.controls.handBack(sessionId)
+    const hold = this.hold
+    if (hold?.sessionId !== sessionId) return
+    this.releaseLive(sessionId)
+    hold.liveOwner = undefined
+    if (hold.liveInput) {
+      hold.liveInput = 'hand-back'
+      this.notifyLive(sessionId, 'refresh')
+    } else this.controls.handBack(sessionId)
   }
 
   /** What the floating label and the stop shortcut ask for the session holding the computer. */
@@ -612,9 +821,16 @@ export class ComputerUse {
     const driver = this.deps.driver
     if (!hold?.window || !driver) return null
     const { pid, id } = hold.window
-    const key = windowKey(pid, id)
+    const live = hold.live
+    const current = (): boolean =>
+      this.hold === hold && hold.live === live && hold.window?.pid === pid && hold.window.id === id
+    const key = live?.target.epoch ?? windowKey(pid, id)
     if (this.framing) {
-      return this.framing.key === key ? this.framing.promise : null
+      if (this.framing.key === key) return this.framing.promise
+      if (!live) return null
+      // A previous window's poll is still in flight. Serialize, but never reuse its result.
+      await this.framing.promise.catch(() => null)
+      return current() ? this.frame() : null
     }
     const request = (async (): Promise<ComputerFrame | null> => {
       let result: CallToolResult
@@ -631,11 +847,12 @@ export class ComputerUse {
         }
         throw error
       }
+      if (!current()) return null
       const found = windowsOf(result).find((entry) => entry.window_id === id)
       const bounds = found ? boundsOf(found.bounds) : null
       if (!found || !bounds) return null
       const title = typeof found.title === 'string' ? found.title : null
-      if (title !== null && title !== hold.window?.title && this.hold === hold && hold.window) {
+      if (title !== null && hold.window && title !== hold.window.title) {
         hold.window = { ...hold.window, title }
         this.emit(hold)
       }
@@ -678,9 +895,13 @@ export class ComputerUse {
     await this.setUp(sessionId)
     if (!this.deps.settings().enabled) throw disabledError()
     if (this.stopped.has(sessionId)) throw stoppedError()
-    this.take(sessionId)
-    if (call.pid === null) return this.listApps(driver)
-    const { app, path } = await this.appOf(driver, call.pid)
+    const hold = this.take(sessionId)
+    if (call.pid === null) {
+      if (hold.live) this.notifyLive(sessionId, 'invalidate')
+      return this.listApps(driver)
+    }
+    const { app, path, identified } = await this.appOf(driver, call.pid)
+    if (hold !== this.hold) throw stoppedError()
     const blocked = blockedApp(app, call.pid, this.deps.self)
     if (blocked) throw new ComputerToolError('blocked', BLOCKED[blocked])
     if (call.keys && refusedShortcut(call.keys, this.deps.platform)) {
@@ -708,9 +929,7 @@ export class ComputerUse {
     }
     await this.approve(sessionId, app)
     // The user may have pressed Stop, or another session taken over, while the card waited.
-    if (this.stopped.has(sessionId)) throw stoppedError()
-    const using: Using = { name: app.name, path, action: call.acts ? 'act' : 'read' }
-    this.take(sessionId, using, call)
+    if (this.stopped.has(sessionId) || hold !== this.hold) throw stoppedError()
     // While the user holds the app, the call waits in segments under the harnesses' time limits.
     let end: () => void
     try {
@@ -720,12 +939,25 @@ export class ComputerUse {
       if (error.reason === 'held') return stillTheirs(this.hold?.app ?? app.name)
       throw stoppedError()
     }
+    let binding: Hold['live']
+    let succeeded = false
+    hold.agentCalls++
     try {
-      if (this.stopped.has(sessionId)) throw stoppedError()
+      if (this.stopped.has(sessionId) || hold !== this.hold) throw stoppedError()
+      // Another takeover may win between waking from begin() and this continuation.
+      if (hold.control === 'you') return stillTheirs(hold.app ?? app.name)
       if (!this.deps.settings().enabled) throw disabledError()
+      if (this.deps.turnRefusal(sessionId)) throw stoppedError()
+      if (!this.allowed(sessionId, app.id) && !this.persisting(hold, app.id)) {
+        throw notAllowed(app, 'deny')
+      }
       if (call.acts && this.appCrashCount(sessionId, app.id) >= APP_ACT_CRASH_LIMIT) {
         throw new ComputerToolError('failed', this.appCrashPausedMessage(app.name))
       }
+      // A queued call must not retarget the window while the user still has it.
+      const using: Using = { name: app.name, path, action: call.acts ? 'act' : 'read' }
+      this.take(sessionId, using, call)
+      binding = this.bindLive(hold, call, identified ? app.id : null)
       if (call.acts) this.acted(sessionId, call)
       const read = call.tool === 'computer_get_window_state'
       // Every row's frame comes back too, for placing the agent's pointer; the agent sees none.
@@ -738,10 +970,18 @@ export class ComputerUse {
         this.remember(result, call.pid, call.windowId, call.args.since !== undefined)
         this.titled(call.pid, call.windowId)
       }
+      succeeded = !result.isError
       return passed(result)
     } finally {
       this.quietSince = Math.max(this.quietSince, Date.now())
       end()
+      hold.agentCalls--
+      if (!hold.agentCalls && hold.liveOwner && hold.liveOwner !== 'released') hold.liveOwner.wake()
+      // The driver can finish after a switch or release. Never publish that completion.
+      if (binding && hold === this.hold && binding === hold.live) {
+        binding.ready = succeeded
+        this.notifyLive(sessionId, succeeded ? 'refresh' : 'invalidate')
+      }
     }
   }
 
@@ -918,6 +1158,7 @@ export class ComputerUse {
     this.apps = null
     this.snapshots.clear()
     this.windows.clear()
+    if (this.hold?.live) this.notifyLive(this.hold.sessionId, 'invalidate')
   }
 
   private appCrashCount(sessionId: string, appId: string): number {
@@ -1028,6 +1269,7 @@ export class ComputerUse {
     timer.unref?.()
     const setup: Setup = { sessionId, requestId, steps, done: [], timer, outcome, resolve }
     this.setups.set(sessionId, setup)
+    if (!isRemoteComputerSessionKey(sessionId)) this.notifyLive(sessionId, 'invalidate')
     this.deps.setupAsked(sessionId, requestId, steps)
     this.schedule()
     return setup
@@ -1077,7 +1319,7 @@ export class ComputerUse {
   }
 
   /** Takes the computer for the session, or fails naming the session that has it. */
-  private take(sessionId: string, app?: Using, call?: ComputerCall, remote?: RemoteHoldMeta): void {
+  private take(sessionId: string, app?: Using, call?: ComputerCall, remote?: RemoteHoldMeta): Hold {
     const hold = this.hold
     if (hold && hold.sessionId !== sessionId) {
       const title = hold.remote
@@ -1096,6 +1338,7 @@ export class ComputerUse {
       appPath: null,
       action: null,
       window: null,
+      agentCalls: 0,
       control: 'agent',
       act: null,
       timer: null,
@@ -1120,6 +1363,7 @@ export class ComputerUse {
     }
     this.hold = next
     if (changed) this.emit(next)
+    return next
   }
 
   /** An action of the agent's goes ahead: its pointer and its light show where it lands. */
@@ -1179,11 +1423,15 @@ export class ComputerUse {
     const hold = this.hold
     if (hold?.sessionId !== sessionId) return
     if (hold.timer) clearTimeout(hold.timer)
+    this.releaseLive(sessionId)
     this.hold = null
     this.syncWatch()
     // Calls waiting on the user end as stopped.
     this.controls.turnEnded(sessionId)
-    if (!hold.remote) this.deps.using(sessionId, null)
+    if (!hold.remote) {
+      this.notifyLive(sessionId, 'end')
+      this.deps.using(sessionId, null)
+    }
     this.deps.held(null)
   }
 
@@ -1290,10 +1538,20 @@ export class ComputerUse {
     this.emit(hold)
   }
 
+  private persisting(hold: Hold, appId: string): boolean {
+    return (hold.pendingAlways?.get(appId) ?? 0) > Date.now()
+  }
+
+  private allowed(sessionId: string, appId: string): boolean {
+    return (
+      this.deps.settings().allowedApps.some((allowed) => allowed.id === appId) ||
+      this.granted.get(sessionId)?.has(appId) === true
+    )
+  }
+
   /** The user's leave to use the app in the session, asking them on its first use. */
   private async approve(sessionId: string, app: ComputerApp): Promise<void> {
-    if (this.deps.settings().allowedApps.some((allowed) => allowed.id === app.id)) return
-    if (this.granted.get(sessionId)?.has(app.id)) return
+    if (this.allowed(sessionId, app.id)) return
     if (this.denied.get(sessionId)?.has(app.id)) throw notAllowed(app, 'deny')
     if (this.deps.allowAppsDirectly?.(sessionId)) {
       const apps = this.granted.get(sessionId) ?? new Set<string>()
@@ -1320,6 +1578,7 @@ export class ComputerUse {
       const timer = setTimeout(() => this.settle(requestId, 'timeout'), COMPUTER_APP_WAIT_MS)
       timer.unref?.()
       this.waiting.set(requestId, { sessionId, app, timer, resolve })
+      if (!isRemoteComputerSessionKey(sessionId)) this.notifyLive(sessionId, 'invalidate')
       this.deps.asked(sessionId, requestId, app)
     })
   }
@@ -1330,11 +1589,16 @@ export class ComputerUse {
     this.waiting.delete(requestId)
     clearTimeout(waiting.timer)
     const { sessionId, app } = waiting
-    if (answer === 'session' || answer === 'always') {
+    if (answer === 'session') {
       const apps = this.granted.get(sessionId) ?? new Set<string>()
       apps.add(app.id)
       this.granted.set(sessionId, apps)
-      if (answer === 'always') this.deps.allowAlways(app)
+    } else if (answer === 'always') {
+      if (this.hold?.sessionId === sessionId) {
+        this.hold.pendingAlways ??= new Map()
+        this.hold.pendingAlways.set(app.id, Date.now() + 5000)
+      }
+      this.deps.allowAlways(app)
     } else if (answer === 'deny') {
       const apps = this.denied.get(sessionId) ?? new Set<string>()
       apps.add(app.id)
@@ -1369,7 +1633,7 @@ export class ComputerUse {
   private async appOf(
     driver: DriverLike,
     pid: number,
-  ): Promise<{ app: ComputerApp; path: string | null }> {
+  ): Promise<{ app: ComputerApp; path: string | null; identified: boolean }> {
     const found = (await this.listedApps(driver)).find((app) => app.pid === pid)
     const app = found ? appIdentity(found, this.deps.platform) : null
     if (!found || !app) {
@@ -1378,7 +1642,9 @@ export class ComputerUse {
         `No running app has process id ${pid}. List the apps again with computer_list_apps.`,
       )
     }
-    return { app, path: found.launchPath }
+    // The regular app policy can also use a display name. It cannot identify a capture target.
+    const identity = this.deps.platform === 'darwin' ? found.bundleId : found.launchPath
+    return { app, path: found.launchPath, identified: Boolean(identity?.trim()) }
   }
 
   private async listApps(driver: DriverLike): Promise<CallToolResult> {

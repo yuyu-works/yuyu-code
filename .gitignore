@@ -11,3 +11,5 @@ dist
 
 # Cua Driver for computer use, fetched by tools/install/cua-driver.mjs
 resources/cua-driver/
+# Single-window capture helper, built from native/computer-window on macOS
+resources/computer-window/

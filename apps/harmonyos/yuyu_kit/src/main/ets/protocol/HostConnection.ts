@@ -3,6 +3,7 @@ import { NoiseHandshake } from '../crypto/Noise';
 import type { X25519KeyPair } from '../crypto/Primitives';
 import { EncryptedChannel, MAX_CHANNEL_BYTES } from './Channel';
 import { findStreamPlaceholders, HostDownloads } from './HostDownloads';
+import type { DaemonClientInfo } from './AccountClient';
 import type { ChannelCompression, ChannelMessage } from './Channel';
 import { linkPairingCode } from './Pairing';
 import type { PairingPayload } from './Pairing';
@@ -315,6 +316,27 @@ function objectValue(value: unknown): Record<string, unknown> | null {
     ? value as Record<string, unknown> : null;
 }
 
+// Only copy the reported client fields. Neither the approval nor its device ID comes from the host.
+function pairingDaemonInfo(daemon: Object | null): DaemonClientInfo | null {
+  const report = objectValue(daemon);
+  if (report?.ownRelayOnly !== false) return null;
+  const info = objectValue(report.clientInfo);
+  if (info === null || info.kind !== 'daemon') return null;
+  const name = info.name;
+  const os = info.os;
+  const arch = info.arch;
+  const version = info.version;
+  const user = info.user;
+  if (typeof name !== 'string' || name.trim().length === 0 || name.length > 100 ||
+    typeof os !== 'string' || os.trim().length === 0 || os.length > 64 ||
+    typeof arch !== 'string' || arch.trim().length === 0 || arch.length > 64 ||
+    (version !== null && (typeof version !== 'string' || version.trim().length === 0 || version.length > 64)) ||
+    (user !== undefined && (typeof user !== 'string' || user.trim().length === 0 || user.length > 64))) return null;
+  const client: DaemonClientInfo = { name, os, arch, version: typeof version === 'string' ? version : null };
+  if (typeof user === 'string') client.user = user;
+  return client;
+}
+
 export function parseHostAddresses(value: unknown): DirectAddress[] {
   const addresses: DirectAddress[] = [];
   if (!Array.isArray(value)) return addresses;
@@ -400,6 +422,7 @@ export class HostConnection {
   private terminalPermitted: boolean = false;
   private pushPermitted: boolean = false;
   private accountAttachPermitted: boolean = false;
+  private daemonInfo: DaemonClientInfo | null = null;
   private loadPermitted: boolean = false;
   private sessionListDeltaPermitted: boolean = false;
   private hostFeatures: string[] = [];
@@ -500,6 +523,12 @@ export class HostConnection {
 
   get accountAttachSupported(): boolean {
     return this.online && this.accountAttachPermitted;
+  }
+
+  /** This identity belongs to one authenticated pairing and is never persisted with the host. */
+  get pairingDaemon(): DaemonClientInfo | null {
+    return this.pairing && this.compared && this.accountAttachSupported && !this.isOwnRelay
+      ? this.daemonInfo : null;
   }
 
   get loadSupported(): boolean {
@@ -1658,6 +1687,10 @@ export class HostConnection {
       this.terminalPermitted = value.terminal === true;
       this.pushPermitted = featureList.includes(PUSH_FEATURE);
       this.accountAttachPermitted = featureList.includes(ACCOUNT_ATTACH_FEATURE);
+      if (this.pairing && this.accountAttachPermitted && value.role === 'owner' &&
+        value.account === undefined && value.clientId === undefined && value.resumed === undefined) {
+        this.daemonInfo = pairingDaemonInfo(objectValue(value.daemon));
+      }
       this.loadPermitted = featureList.includes(LOAD_FEATURE);
       this.sessionListDeltaPermitted = featureList.includes(SESSION_LIST_DELTA_FEATURE);
       this.standbySupported = this.protocol >= 3 && featureList.includes(STANDBY_FEATURE);

@@ -26,9 +26,14 @@ export interface PendingSwitch {
 interface AgentSwitchStore {
   /** By session id. */
   pending: Record<string, PendingSwitch>
+  /**
+   * Who takes a session over with a message on its way, by session id: the agent, role or provider
+   * as the composer names it, until the session has the message.
+   */
+  handovers: Record<string, string>
 }
 
-export const useAgentSwitchStore = create<AgentSwitchStore>(() => ({ pending: {} }))
+export const useAgentSwitchStore = create<AgentSwitchStore>(() => ({ pending: {}, handovers: {} }))
 
 export function setPendingSwitch(sessionId: string, next: PendingSwitch | null): void {
   useAgentSwitchStore.setState((s) => {
@@ -42,4 +47,17 @@ export function setPendingSwitch(sessionId: string, next: PendingSwitch | null):
 export function updatePendingSwitch(sessionId: string, changes: Partial<PendingSwitch>): void {
   const current = useAgentSwitchStore.getState().pending[sessionId]
   if (current) setPendingSwitch(sessionId, { ...current, ...changes })
+}
+
+export function startHandover(sessionId: string, to: string): void {
+  useAgentSwitchStore.setState((s) => ({ handovers: { ...s.handovers, [sessionId]: to } }))
+}
+
+export function endHandover(sessionId: string): void {
+  useAgentSwitchStore.setState((s) => {
+    if (!(sessionId in s.handovers)) return s
+    const handovers = { ...s.handovers }
+    delete handovers[sessionId]
+    return { handovers }
+  })
 }

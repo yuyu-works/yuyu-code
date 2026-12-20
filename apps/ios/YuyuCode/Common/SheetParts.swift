@@ -160,14 +160,14 @@ struct DockActions<Primary: View, Others: View>: View {
   }
 }
 
-extension ButtonStyle where Self == YuyuButtonStyle {
+extension PrimitiveButtonStyle where Self == AskingButtonStyle<YuyuButtonStyle> {
   /// A dock's answer: 50 points high, radius 17, stretched.
-  static func dock(_ kind: YuyuButtonStyle.Kind) -> YuyuButtonStyle {
-    YuyuButtonStyle(kind: kind, size: .large, fill: true, dock: true)
+  static func dock(_ kind: YuyuButtonStyle.Kind) -> Self {
+    .asking(YuyuButtonStyle(kind: kind, size: .large, fill: true, dock: true))
   }
 
   /// An answer on a request card: 42 points high, radius 13, stretched.
-  static func card(_ kind: YuyuButtonStyle.Kind) -> YuyuButtonStyle {
-    YuyuButtonStyle(kind: kind, size: .regular, fill: true, card: true)
+  static func card(_ kind: YuyuButtonStyle.Kind) -> Self {
+    .asking(YuyuButtonStyle(kind: kind, size: .regular, fill: true, card: true))
   }
 }

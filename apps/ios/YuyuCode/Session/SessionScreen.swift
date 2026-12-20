@@ -1219,6 +1219,9 @@ struct SessionScreen: View {
 
   private var reconnecting: Bool { model.host.state == .reconnecting || model.host.state == .connecting }
 
+  /// The bar over the composer says it where a message hands the session over.
+  private var saysSlow: Bool { model.host.isSlow && model.handover?.isSending != true }
+
   /// Only earlier entries came, put before the ones there.
   private static func olderOnly(_ old: EntriesMark, _ new: EntriesMark) -> Bool {
     new.count > old.count && new.edits == old.edits
@@ -1694,7 +1697,7 @@ struct SessionScreen: View {
           projectName: project?.name, projectIcon: project?.icon,
           hostName: hostName, hostInfo: model.host.info,
           subSessionOf: parent?.shownTitle,
-          connecting: model.host.signal.isBusy || backOnline ? model.host : nil, back: backOnline,
+          connecting: model.host.signal.isBusy || backOnline || saysSlow ? model.host : nil, back: backOnline,
           openOn: (viewers?.count ?? 0) + 1,
           hideViewersInSubtitle: showsAlsoOpenPill,
           showViewers: { toggle(.viewers) }
@@ -2908,11 +2911,6 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
       .onChange(of: model.host.state.isConnected) { was, now in
         guard now, !was else { return }
         backOnline = true
-        Task {
-          // Once the session is live again, what was written meanwhile goes in order.
-          try? await Task.sleep(for: .seconds(1))
-          model.sendHeld()
-        }
         Task {
           try? await Task.sleep(for: .seconds(2.5))
           backOnline = false

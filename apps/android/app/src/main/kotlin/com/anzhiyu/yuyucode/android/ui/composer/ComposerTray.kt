@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -135,10 +136,12 @@ import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.ContextPie
 import com.anzhiyu.yuyucode.android.ui.common.DashedFolderMark
+import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuRaise
+import com.anzhiyu.yuyucode.android.ui.common.rememberAskingPress
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
@@ -227,6 +230,7 @@ private const val PASTE_COLLAPSE_THRESHOLD = 10_000
  * - [Idle]: disabled / empty draft (`selected` ground + `disabled` arrow)
  * - [Send], [Queue], [Steer]: active primary action (`primaryBg` ground + `primaryInk` glyph)
  * - [Stop]: active turn cancellation (`inkFill` ground + `onFill` rounded square)
+ * - [Sending]: turns until the computer takes what was sent, where nothing else can go meanwhile
  */
 enum class SendFace {
     Idle,
@@ -234,6 +238,7 @@ enum class SendFace {
     Queue,
     Steer,
     Stop,
+    Sending,
 }
 
 internal data class SendFacePalette(
@@ -245,7 +250,9 @@ internal fun resolveSendFaceColors(
     face: SendFace,
     colors: YuyuColors,
 ): SendFacePalette = when (face) {
-    SendFace.Idle -> SendFacePalette(background = colors.selected, foreground = colors.disabled)
+    SendFace.Idle,
+    SendFace.Sending,
+    -> SendFacePalette(background = colors.selected, foreground = colors.disabled)
     SendFace.Send,
     SendFace.Queue,
     SendFace.Steer,
@@ -255,13 +262,14 @@ internal fun resolveSendFaceColors(
 
 /**
  * Circular composer send / queue / steer / stop face with `160ms` scale + opacity cross-fade
- * between faces.
+ * between faces. [stopping] while the computer has not answered a Stop.
  */
 @Composable
 fun ComposerSendFace(
     face: SendFace,
     modifier: Modifier = Modifier,
     size: Dp = 34.dp,
+    stopping: Boolean = false,
 ) {
     val colors = Palette.colors
     val target = resolveSendFaceColors(face = face, colors = colors)
@@ -294,12 +302,17 @@ fun ComposerSendFace(
             label = "sendFaceGlyph",
         ) { currentFace ->
             when (currentFace) {
-                SendFace.Stop -> Box(
-                    modifier = Modifier
-                        .size(11.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(fg),
-                )
+                SendFace.Stop -> if (stopping) {
+                    DotMatrix(size = 14.dp, color = fg)
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(11.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(fg),
+                    )
+                }
+                SendFace.Sending -> DotMatrix(size = 14.dp, color = fg)
                 SendFace.Queue -> YuyuIconView(icon = YuyuIcon.Queue, size = 16.dp, tint = fg)
                 SendFace.Steer -> YuyuIconView(icon = YuyuIcon.Bolt, size = 16.dp, tint = fg)
                 SendFace.Send,
@@ -896,12 +909,14 @@ fun ComposerTray(
 
         // 2. 离线待发队列条
         AnimatedVisibility(
-            visible = sessionState.unsent.isNotEmpty(),
+            visible = sessionState.unsent.isNotEmpty() || sessionState.slowSends.isNotEmpty(),
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
             UnsentMessagesStrip(
                 messages = sessionState.unsent,
+                sending = sessionState.slowSends,
+                agentName = { id -> hostState.agents.firstOrNull { it.id == id }?.name ?: id },
                 isOnline = isOnline,
                 onSendNow = { sessionModel.flushOfflineOutbox() },
                 onRetry = { sessionModel.retryUnsent(it) },
@@ -937,7 +952,8 @@ fun ComposerTray(
         // 3.9 Pending next-turn or handoff provider switch banner
         val providerNotice = sessionState.providerSwitchNotice
         AnimatedVisibility(
-            visible = providerNotice != null && switchTargetId == null,
+            visible = providerNotice != null && switchTargetId == null &&
+                (providerNotice.mode != SessionProviderNotice.Mode.HANDOFF || sessionState.switchWaits),
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -952,7 +968,7 @@ fun ComposerTray(
 
         // 4. 换 Agent 确认横幅（含目标模型与推理强度摘要、Summarize context 开关与取消按钮）
         AnimatedVisibility(
-            visible = switchTargetId != null,
+            visible = switchTargetId != null && sessionState.switchWaits,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -975,6 +991,19 @@ fun ComposerTray(
                     onCancel = { sessionModel.cancelAgentSwitch() },
                 )
             }
+        }
+
+        AnimatedVisibility(
+            visible = sessionState.handingOver,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            HandoverBanner(
+                agentId = effectiveAgentId,
+                name = providerNotice?.let { "${it.targetProviderName} \u00B7 ${it.targetModelName}" }
+                    ?: hostState.agents.firstOrNull { it.id == effectiveAgentId }?.name ?: effectiveAgentId,
+                slowNotice = hostState.slowNotice,
+            )
         }
 
         // 4.1. Pending permission mode switch banner (matches Desktop ModeSwitchStrip)
@@ -1369,7 +1398,7 @@ fun ComposerTray(
                     ),
                 contentAlignment = Alignment.TopStart,
             ) {
-                val canReturnSubmit = hasPayload && !isArchived && !uploading
+                val canReturnSubmit = hasPayload && !isArchived && !uploading && !sessionState.handingOver
                 BasicTextField(
                     value = effectiveTextFieldValue,
                     onValueChange = { incomingValue ->
@@ -1501,7 +1530,7 @@ fun ComposerTray(
                         pending = modeOption.pending,
                         pendingModeName = modeOption.pendingValueName,
                         open = showModePicker,
-                        enabled = !isArchived,
+                        enabled = !isArchived && !sessionState.switchTaken,
                         showShortLabel = true,
                         onClick = {
                             haptics.contextClick()
@@ -1548,6 +1577,7 @@ fun ComposerTray(
                             compactSpeed = compactSpeed,
                             online = isOnline,
                             open = showModelPicker,
+                            enabled = !sessionState.switchTaken,
                             onClick = { showModelPicker = true },
                         )
                     }
@@ -1571,6 +1601,7 @@ fun ComposerTray(
                     canSendPayload = !uploading && !isArchived,
                     steersByDefault = steersByDefault,
                     isArchived = isArchived,
+                    handingOver = sessionState.handingOver,
                 )
                 ComposerActionControls(
                     state = actionState,
@@ -1756,12 +1787,15 @@ fun ComposerTray(
 // ============================================================================
 
 /**
- * Messages sent while the computer was away, which go once it is back, and those it did not take,
- * each with why: Retry sends one again, tapping it puts it back in the box to change it.
+ * Messages on their way for a while, those sent while the computer was away, which go once it is
+ * back, and those it did not take, each with why: Retry sends one again, tapping it puts it back
+ * in the box to change it.
  */
 @Composable
 internal fun UnsentMessagesStrip(
     messages: List<UnsentMessage>,
+    sending: List<UnsentMessage> = emptyList(),
+    agentName: (String) -> String = { it },
     isOnline: Boolean,
     onSendNow: () -> Unit,
     onRetry: (String) -> Unit,
@@ -1779,6 +1813,28 @@ internal fun UnsentMessagesStrip(
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        sending.forEach { item ->
+            Row(
+                modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DotMatrix(size = 14.dp, color = colors.warning)
+                Column(
+                    modifier = Modifier.weight(1f).padding(vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Text(
+                        text = unsentLabel(item),
+                        style = YuyuType.facts,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(text = YuyuStrings.t("Sending…"), style = YuyuType.tag, color = colors.ink3, maxLines = 1)
+                }
+            }
+        }
         messages.forEach { item ->
             val failure = item.failure
             Row(
@@ -1822,7 +1878,8 @@ internal fun UnsentMessagesStrip(
                         }
                     } else {
                         Text(
-                            text = YuyuStrings.t("Sends when it is back"),
+                            text = item.switchAgentId?.let { YuyuStrings.tf("Goes to %@ when it is back", agentName(it)) }
+                                ?: YuyuStrings.t("Sends when it is back"),
                             style = YuyuType.tag,
                             color = colors.ink3,
                             maxLines = 2,
@@ -2052,6 +2109,51 @@ internal fun SwitchAgentBanner(
             }
             YuyuSwitch(checked = summarize, onCheckedChange = onToggleSummarize)
         }
+    }
+}
+
+/**
+ * Shown while the message that hands the session to another agent waits for the computer's answer,
+ * with [slowNotice] while that is long in coming.
+ */
+@Composable
+internal fun HandoverBanner(agentId: String, name: String, slowNotice: String?) {
+    val colors = Palette.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(top = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.composerCard)
+            .border(0.5.dp, colors.line, RoundedCornerShape(12.dp))
+            .semantics(mergeDescendants = true) {}
+            .animateContentSize()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AgentMark(agentId = agentId, size = 18.dp)
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = YuyuStrings.tf("Handing over to %@…", name),
+                style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (slowNotice != null) {
+                Text(
+                    text = slowNotice,
+                    style = YuyuType.tag,
+                    color = colors.ink3,
+                )
+            }
+        }
+        DotMatrix(size = 14.dp, color = colors.ink3)
     }
 }
 
@@ -2968,16 +3070,18 @@ internal fun resolveComposerActionControls(
     canSendPayload: Boolean,
     steersByDefault: Boolean,
     isArchived: Boolean = false,
+    handingOver: Boolean = false,
 ): ComposerActionControlsState {
-    val showSeparateStop = isRunning && hasPayload && canSendPayload && !isArchived
+    val showSeparateStop = isRunning && hasPayload && canSendPayload && !isArchived && !handingOver
     val primaryFace = when {
+        handingOver -> SendFace.Sending
         showSeparateStop -> if (steersByDefault) SendFace.Steer else SendFace.Queue
         isRunning -> SendFace.Stop
         hasPayload && canSendPayload && !isArchived -> SendFace.Send
         else -> SendFace.Idle
     }
     val primaryEnabled = when (primaryFace) {
-        SendFace.Idle -> false
+        SendFace.Idle, SendFace.Sending -> false
         SendFace.Stop -> !isArchived
         SendFace.Send, SendFace.Queue, SendFace.Steer -> canSendPayload && !isArchived
     }
@@ -3007,6 +3111,7 @@ internal fun ComposerActionControls(
 ) {
     val colors = Palette.colors
     val haptics = rememberYuyuHaptics()
+    val stopPress = rememberAskingPress()
     var showRunningMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.primaryShowsRunningMenu) {
@@ -3043,12 +3148,12 @@ internal fun ComposerActionControls(
                     .clickable(
                         interactionSource = stopInteraction,
                         indication = null,
-                        onClick = onStop,
-                    ),
+                    ) { stopPress.run(onStop) },
                 contentAlignment = Alignment.Center,
             ) {
                 ComposerSendFace(
                     face = SendFace.Stop,
+                    stopping = stopPress.shows,
                     modifier = Modifier.yuyuPressScale(
                         pressedScale = 0.90f,
                         interactionSource = stopInteraction,
@@ -3062,6 +3167,7 @@ internal fun ComposerActionControls(
             SendFace.Stop -> YuyuStrings.t("Stop")
             SendFace.Queue -> YuyuStrings.t("Queue it")
             SendFace.Steer -> YuyuStrings.t("Send now")
+            SendFace.Sending -> YuyuStrings.t("Sending…")
             SendFace.Send, SendFace.Idle -> YuyuStrings.t("Send")
         }
         val primaryInteraction = remember { MutableInteractionSource() }
@@ -3093,7 +3199,7 @@ internal fun ComposerActionControls(
                                 enabled = state.primaryEnabled,
                             ) {
                                 if (state.primaryFace == SendFace.Stop) {
-                                    onStop()
+                                    stopPress.run(onStop)
                                 } else {
                                     onSendDefault()
                                 }
@@ -3104,6 +3210,7 @@ internal fun ComposerActionControls(
             ) {
                 ComposerSendFace(
                     face = state.primaryFace,
+                    stopping = stopPress.shows,
                     modifier = Modifier.yuyuPressScale(
                         pressedScale = 0.90f,
                         enabled = state.primaryEnabled,
@@ -3518,6 +3625,7 @@ internal fun planLimitBarName(limit: PlanLimit): String {
 }
 
 private fun planLimitLengthName(limit: PlanLimit): String = when (limit.window) {
+    "quota" -> YuyuStrings.t("Usage")
     "five_hour", "rolling" -> YuyuStrings.t("5h")
     "seven_day", "weekly" -> YuyuStrings.t("7d")
     "monthly" -> YuyuStrings.t("30d")
@@ -3745,14 +3853,18 @@ internal fun HostSystemIconWithSignal(
     }
 }
 
-/** Offline / reconnecting status pill rendered on the right of the composer tray row. */
+/**
+ * Offline / reconnecting status pill rendered on the right of the composer tray row, with [words]
+ * in place of the state's name.
+ */
 @Composable
 internal fun TrayConnectionBadge(
     signal: HostLinkVisual,
     modifier: Modifier = Modifier,
+    words: String? = null,
 ) {
     val colors = Palette.colors
-    val label = when (signal) {
+    val label = words ?: when (signal) {
         HostLinkVisual.Connecting -> YuyuStrings.t("Connecting…")
         HostLinkVisual.Reconnecting -> YuyuStrings.t("Reconnecting…")
         HostLinkVisual.Offline -> YuyuStrings.t("Offline")
