@@ -55,6 +55,8 @@ type joinAnswer struct {
 }
 
 type heartbeatRequest struct {
+	RDCores             int    `json:"rdCores,omitempty"`
+	RDMemoryBytes       int64  `json:"rdMemoryBytes,omitempty"`
 	RDVersion           int    `json:"rdVersion"`
 	RDGeneration        int64  `json:"rdGeneration"`
 	RDBytesOut          uint64 `json:"rdBytesOut"`

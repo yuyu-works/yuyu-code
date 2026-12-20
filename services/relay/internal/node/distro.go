@@ -2,6 +2,7 @@ package node
 
 import (
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -23,4 +24,24 @@ func distro(path string) string {
 		name = name[:64]
 	}
 	return name
+}
+
+// Read the total reported by Linux. Missing data must not imply eligibility.
+func memoryBytes(path string) int64 {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	for line := range strings.Lines(string(data)) {
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[0] != "MemTotal:" || fields[2] != "kB" {
+			continue
+		}
+		kb, err := strconv.ParseUint(fields[1], 10, 43)
+		if err != nil {
+			return 0
+		}
+		return int64(kb) * 1024
+	}
+	return 0
 }

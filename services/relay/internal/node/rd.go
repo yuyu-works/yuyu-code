@@ -43,7 +43,7 @@ func (a heartbeatAnswer) desktopPolicy(port int) (rdPolicy, bool) {
 	var p rdPolicy
 	if a.State != "online" || a.Operator != operatorSponsor || a.Yield || a.ServerTime <= 0 ||
 		json.Unmarshal(a.RDPolicy, &p) != nil || p.V != 1 || !p.Enabled || p.Generation < 1 || p.Generation > 1<<53-1 ||
-		p.Port < 1024 || p.Port > 65535 || p.Port == port || p.LimitMbps < 1 || p.LimitMbps > math.MaxInt32 ||
+		p.Port < 1024 || p.Port > 65535 || p.Port == port || p.LimitMbps < 1 || p.LimitMbps >= a.LimitMbps || p.LimitMbps > math.MaxInt32 ||
 		p.MaxStreams < 1 || p.MaxStreams > math.MaxInt32 || p.ExpiresAt <= a.ServerTime || p.ExpiresAt-a.ServerTime > rdLease.Milliseconds() {
 		return rdPolicy{}, false
 	}

@@ -643,7 +643,8 @@ func (n *Node) report(ctx context.Context) error {
 	nonce := relay.NewToken()
 	body, err := json.Marshal(heartbeatRequest{
 		RevocationNonce: nonce,
-		RDVersion:       1, RDGeneration: rd.Generation, RDBytesOut: rd.BytesOut, RDStreams: rd.Streams,
+		RDCores:         runtime.NumCPU(), RDMemoryBytes: memoryBytes("/proc/meminfo"),
+		RDVersion: 1, RDGeneration: rd.Generation, RDBytesOut: rd.BytesOut, RDStreams: rd.Streams,
 		RDRejectedBandwidth: rd.RejectedBandwidth, RDRejectedStreams: rd.RejectedStreams,
 		BootID: n.bootID, Version: n.opts.Version, BytesOut: out, BytesIn: in,
 		Computers: st.Hosts, Devices: st.Pairs, Uptime: int64(time.Since(n.started).Seconds()),

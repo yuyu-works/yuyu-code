@@ -39,6 +39,8 @@ type RDPolicy struct {
 }
 
 type RDReport struct {
+	RDCores             int   `json:"rdCores,omitempty"`
+	RDMemoryBytes       int64 `json:"rdMemoryBytes,omitempty"`
 	RDVersion           int   `json:"rdVersion"`
 	RDGeneration        int64 `json:"rdGeneration"`
 	RDBytesOut          int64 `json:"rdBytesOut"`

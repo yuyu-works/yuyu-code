@@ -32,7 +32,7 @@ func startRD(t *testing.T) (*rdWorld, func() error) {
 	w := newWorld(t, "sponsor")
 	_, stop := w.joined()
 	row := w.api.Update(nodeID, nil)
-	if row.RDVersion != 1 || row.RDGeneration != 0 {
+	if row.RDCores < 1 || row.RDVersion != 1 || row.RDGeneration != 0 {
 		t.Fatalf("unexpected initial report: %+v", row.RDReport)
 	}
 	// Use the ordinary listener's SPKI pin for discovery and every upgrade.

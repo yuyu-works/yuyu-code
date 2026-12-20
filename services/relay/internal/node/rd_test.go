@@ -23,9 +23,9 @@ func TestRDWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	var example struct {
-		RegionID, RegionKey, Token, Ordinary, A, F string
-		Sponsors                                   struct{ Payload, Signature string }
-		Heartbeat                                  struct {
+		RegionID, RegionKey, Token, Ordinary, A, F, SecondToken string
+		Sponsors                                                struct{ Payload, Signature string }
+		Heartbeat                                               struct {
 			PublicKey, XNodeTime, XNodeSignature, Body string
 			LastTime, Now                              int64
 		}
@@ -97,13 +97,18 @@ func TestRDWire(t *testing.T) {
 	if account != example.A || family != example.F || generation != p.Generation {
 		t.Fatal("wrong token scope")
 	}
+	if example.SecondToken != "" {
+		if _, err := admission.Host(t.Context(), "", example.SecondToken); err != relay.ErrUnauthorized {
+			t.Fatal("another node grant accepted")
+		}
+	}
 	if _, err := admission.Host(t.Context(), "", example.Ordinary); err != relay.ErrUnauthorized {
 		t.Fatal("ordinary token accepted")
 	}
 }
 
 func TestRDPolicyLimits(t *testing.T) {
-	a := heartbeatAnswer{ServerTime: 1000, Operator: operatorSponsor, State: "online", TokenKeys: map[string]string{"k1": relay.NewToken()}}
+	a := heartbeatAnswer{LimitMbps: 81, ServerTime: 1000, Operator: operatorSponsor, State: "online", TokenKeys: map[string]string{"k1": relay.NewToken()}}
 	good := rdPolicy{V: 1, Enabled: true, Generation: 7, Port: 35443, MaxStreams: 3, LimitMbps: 37, ExpiresAt: 151000}
 	for name, change := range map[string]func(*rdPolicy){
 		"disabled":       func(p *rdPolicy) { p.Enabled = false },
@@ -113,6 +118,8 @@ func TestRDPolicyLimits(t *testing.T) {
 		"ordinary port":  func(p *rdPolicy) { p.Port = 34443 },
 		"reserved port":  func(p *rdPolicy) { p.Port = 80 },
 		"out of range":   func(p *rdPolicy) { p.Port = 65536 },
+		"no headroom":    func(p *rdPolicy) { p.LimitMbps = a.LimitMbps },
+		"exceeds budget": func(p *rdPolicy) { p.LimitMbps = a.LimitMbps + 1 },
 		"missing rate":   func(p *rdPolicy) { p.LimitMbps = 0 },
 		"negative rate":  func(p *rdPolicy) { p.LimitMbps = -1 },
 		"negative count": func(p *rdPolicy) { p.MaxStreams = -1 },
@@ -138,5 +145,20 @@ func TestRDPolicyLimits(t *testing.T) {
 	a.Yield, a.Operator = false, operatorOfficial
 	if _, ok := a.desktopPolicy(34443); ok {
 		t.Fatal("accepted for official node")
+	}
+}
+
+func TestRDMemory(t *testing.T) {
+	file := t.TempDir() + "/meminfo"
+	if memoryBytes(file) != 0 {
+		t.Fatal("missing report")
+	}
+	for input, want := range map[string]int64{"MemTotal:   8388608 kB\nMemFree: 0 kB\n": 8589934592, "MemTotal: -1 kB": 0, "MemTotal: 123 MB": 0, "MemFree: 100 kB": 0, "MemTotal: 18446744073709551615 kB": 0} {
+		if err := os.WriteFile(file, []byte(input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := memoryBytes(file); got != want {
+			t.Errorf("got %d, want %d", got, want)
+		}
 	}
 }

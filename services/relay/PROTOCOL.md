@@ -379,8 +379,8 @@ clients.
 
 ### Remote Desktop on a sponsor node
 
-The optional `rd` member of **one** active, non-main `community` region operated by a
-`sponsor` belongs exclusively to the signed `sponsors` payload. An example is
+Any number of active, non-main `community` regions operated by a `sponsor` may
+independently carry `rd` in the signed `sponsors` payload. An example is
 `{"v":1,"generation":7,"port":35443,"maxStreams":3}`. The version must be 1, the
 generation a positive safe integer, the stream count a positive signed 32-bit integer
 per account, and the dedicated port in 1024..65535, distinct from the ordinary port.
@@ -389,15 +389,25 @@ browser endpoint. The main catalog, ordinary routing and `official` checks are u
 
 Both peers must independently revalidate the current catalog at the main relay using
 their own `kr1.` (a 304 is valid only for the same account and verified view). Check the
-sponsor signature context, nondecreasing serial, unique marker and region ID, original
-group, operator, state, IP, pin and all fields. On failure, duplicates, stale disk data
-or a missing sponsor list, keep ordinary routing and disable this path. Discard the view
+sponsor signature context, nondecreasing serial and each entry's unique region ID,
+original group, operator, state, IP, pin and all fields. Exclude invalid markers and
+all entries involved in duplicate IDs or conflicting ordinary or dedicated endpoints.
+On signature failure, stale disk data or a missing sponsor list, keep ordinary routing
+and disable this path. Discard the view
 and ETag on account change. A peer, node or historical address cannot confer permission.
 Both peers must support `rd-relay-v1` on their paired control connection. Only try this
 path if settings allow it and direct and P2P attempts failed.
 
+The optional signed `rd.load` is integer egress utilization in percent (0..100,
+default 0). It affects ranking only. The viewer ranks eligible nodes with measured
+latency first, by RTT in milliseconds plus `penaltyMs` plus twice `load`. For unmeasured
+nodes omit the RTT term. Break ties by ascending ASCII region ID. The host independently
+checks the requested ID and generation against its own eligible set. Renewals stay on
+that binding even when rankings change. Each grant, stream count, budget, lease and
+withdrawal applies to one node only.
+
 Each peer calls `POST /api/v1/relay/token?rd=1` itself. An eligible account gets the
-same single `nodeTokens[id].token` for this node, with an additional signed integer
+usual `nodeTokens[id].token` for each eligible node, with an additional signed integer
 claim `rd` equal to the catalog generation. The one-hour `kr2.` still works for ordinary
 traffic. A legacy request or ineligible account gets no such claim. Free and paid
 accounts use the same rules. The request parameter alone grants nothing.
@@ -437,6 +447,7 @@ The signed heartbeat adds these top-level integers:
 
 | Field | Meaning |
 | --- | --- |
+| `rdCores`, `rdMemoryBytes` | Logical CPUs and total physical memory reported by the node. Omit unavailable values. Never accept applicant-supplied measurements. |
 | `rdVersion` | Supported protocol version, currently 1 |
 | `rdGeneration` | Applied generation, zero at boot or while disabled |
 | `rdBytesOut` | Successfully written application bytes on this listener since boot, already included in `bytesOut` |
@@ -446,7 +457,8 @@ The signed heartbeat adds these top-level integers:
 The response can include `rdPolicy` with `v: 1`, `enabled: true`, `generation`,
 `port`, `maxStreams`, `limitMbps` (positive signed 32-bit integer) and `expiresAt`
 (Unix milliseconds, at most 150 seconds after `serverTime`). Apply only with valid
-node identity, keys and revocations. A missing, disabled, invalid or expired policy
+node identity, keys and revocations. The dedicated rate must be strictly below
+the whole-node `limitMbps` in that same response. A missing, disabled, invalid or expired policy
 turns this path off. Start closed, bind the listener and enforce both limits before
 acknowledging on the next heartbeat. Only advertise and issue grants after that
 acknowledgement. On withdrawal or generation change close old pairs immediately.
