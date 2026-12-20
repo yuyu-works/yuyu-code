@@ -251,6 +251,29 @@ test('a forwarded newer serial raises the persisted floor without replacing the 
   assert.equal(f.store.lastListSuccess, null);
 });
 
+test('STUN uses verified current lists only while active and never falls back below the serial floor', async () => {
+  const f = setup();
+  f.lists.get(f.answer.payload).stun = ['local.invalid:17001'];
+  await f.start();
+  assert.deepEqual(f.store.stunServers(), ['local.invalid:17001']);
+  const forwarded = f.signed(2, [region('remote')]);
+  f.lists.get(forwarded.payload).stun = ['forwarded.invalid:17002'];
+  await f.store.adoptHostRegions('host', f.message(forwarded, [{ id: 'remote', rtt: 2 }]));
+  assert.deepEqual(f.store.stunServers(), ['forwarded.invalid:17002']);
+  f.account.state.status = 'signedOut';
+  assert.deepEqual(f.store.stunServers(), []);
+  f.account.state.status = 'signedIn';
+  f.store.relayOn = false;
+  assert.deepEqual(f.store.stunServers(), []);
+  f.store.relayOn = true;
+  f.store.setForeground(false);
+  assert.deepEqual(f.store.stunServers(), []);
+  f.store.setForeground(true);
+  assert.deepEqual(f.store.stunServers(), ['forwarded.invalid:17002']);
+  await f.store.adoptHostRegions('host', f.message(f.signed(3, [region('remote')]), [{ id: 'remote', rtt: 1 }]));
+  assert.deepEqual(f.store.stunServers(), []);
+});
+
 test('manual pin choice leads relay.prefer while official:main never wastes a regional slot', async () => {
   const f = setup();
   f.answer = f.signed(1, [

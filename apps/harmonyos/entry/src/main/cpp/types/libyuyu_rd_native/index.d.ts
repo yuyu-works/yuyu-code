@@ -14,3 +14,24 @@ export interface VideoDecoder {
 }
 
 export function createDecoder(surfaceId: string): VideoDecoder;
+
+export interface PeerEvent {
+  type: string;
+  id: number;
+  text: string;
+  mid: string;
+  data?: Uint8Array;
+}
+
+export interface NativePeer {
+  createChannel(label: string): number;
+  offer(): boolean;
+  answer(sdp: string): boolean;
+  candidate(candidate: string, mid: string): boolean;
+  send(id: number, data: Uint8Array): boolean;
+  bufferedAmount(id: number): number;
+  closeChannel(id: number): void;
+  close(): void;
+}
+
+export function createPeer(servers: string[], callback: (event: PeerEvent) => void): NativePeer;

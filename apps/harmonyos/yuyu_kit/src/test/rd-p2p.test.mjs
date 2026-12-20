@@ -5,9 +5,8 @@ import {
   MAX_P2P_CANDIDATES, P2P_DATA_LABEL, P2P_LABEL, P2pBackoff, P2pPunchError, PeerOffer,
   diagnoseNatFromCandidates, normalizeStunUrl, onlyDataSection, parseP2p, selectStunServers,
 } from '../main/ets/remote-desktop/P2P.ts';
+import { candidate, FakeChannel, FakePeer, sdp } from './rd-p2p-fixture.mjs';
 
-const sdp = 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:0\r\n';
-const candidate = 'candidate:1 1 UDP 100 local.invalid 12001 typ host';
 const mapped = 'candidate:2 1 udp 101 mapped.invalid 11000 typ srflx raddr local.invalid rport 12001';
 const shifted = mapped.replace('11000', '11001');
 const servers = ['a.invalid:17001', 'stuns:b.invalid', 'turn:blocked.invalid:17002'];
@@ -68,55 +67,6 @@ test('P2P exponential backoff resets on success, doubles on rate limit and caps 
   backoff.recordSuccess();
   assert.equal(backoff.recordFailure('rate_limited'), 4000);
 });
-
-class FakeChannel {
-  isOpen = false;
-  isClosed = false;
-  ordered = true;
-  writes = [];
-  attached = 0;
-  constructor(label) { this.label = label; }
-  setCallbacks(callbacks) {
-    this.events = callbacks;
-    if (callbacks?.onOpen) this.register?.(callbacks);
-    if (callbacks?.onMessage) {
-      this.attached++;
-      this.attach?.(callbacks);
-    }
-  }
-  open() {
-    this.isOpen = true;
-    this.events?.onOpen?.();
-  }
-  async send(data) { this.writes.push(data); }
-  close() {
-    this.isOpen = false;
-    this.isClosed = true;
-    this.events?.onClose();
-  }
-}
-
-class FakePeer {
-  channels = [];
-  remoteIce = [];
-  answers = [];
-  isClosed = false;
-  setCallbacks(callbacks) { this.events = callbacks; }
-  createDataChannel(label, ordered) {
-    assert.equal(ordered, true);
-    const channel = new FakeChannel(label);
-    this.setup?.(channel);
-    this.channels.push(channel);
-    return channel;
-  }
-  createOffer() {
-    this.events.onIceCandidate('a=' + candidate, '0');
-    this.events.onLocalOffer(sdp);
-  }
-  setRemoteAnswer(sdp) { this.answers.push(sdp); }
-  addIceCandidate(candidate, mid) { this.remoteIce.push([candidate, mid]); }
-  close() { this.isClosed = true; }
-}
 
 function fixture(t, options = {}) {
   const sent = [];

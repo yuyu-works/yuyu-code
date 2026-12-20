@@ -1,11 +1,13 @@
 import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import {
-  currentCryptoPrimitives, DaemonClientInfo, decodeBase64Url, DelegatedDaemon, EffectiveRelayPolicy, HostConnection,
-  HostLink, HostSignal, HarmonyChannelCompression, HarmonyTransportDialer, HostRelay, HostRelayRoutePreference, LiveHostCallbacks,
-  LiveHostOptions, PairedHost, parseHostRelayRoutePreference, parsePairingLink, registerHarmonyCrypto, RelayGroup,
-  utf8Decode, utf8Encode, X25519KeyPair,
+  CancelSignal, currentCryptoPrimitives, DaemonClientInfo, decodeBase64Url, DelegatedDaemon,
+  EffectiveRelayPolicy, FrameTransport, HostConnection, HostLink,
+  HarmonyChannelCompression, HarmonyTransportDialer, HostRelay, HostRelayRoutePreference, HostSignal,
+  LiveHostCallbacks, LiveHostOptions, P2pPunchError, PairedHost, parseHostRelayRoutePreference, parsePairingLink,
+  registerHarmonyCrypto, RelayGroup, utf8Decode, utf8Encode, X25519KeyPair,
 } from '@yuyu/kit';
+import { LibDataChannelPeerSystem } from './LibDataChannelPeerSystem';
 import { relayRegions } from './RelayRegionStore';
 import { HostSessions } from './HostSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
@@ -188,6 +190,7 @@ export class LiveHost {
         isOwnRelayConnected: (hostId: string, origin: string): boolean | null =>
           relayRegions.isOwnRelayConnected(hostId, origin) ?? null,
       };
+      const peers = new LibDataChannelPeerSystem((): ReadonlyArray<string> => relayRegions.stunServers());
       const link = new HostLink(regionPinningDialer(), options, {
         onReceive: (raw: string): void => this.callbacks.onReceive(raw),
         onState: (signal: HostSignal, reason?: string): void => this.callbacks.onState(signal, reason),
@@ -200,7 +203,7 @@ export class LiveHost {
           attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(encoded));
           void asset.update(assetQuery(host.id), attributes).catch((): void => {});
         },
-      }, new HarmonyChannelCompression());
+      }, new HarmonyChannelCompression(), peers);
       this.link = link;
       link.setForeground(this.foreground);
       link.networkChanged(this.cellularOnly);
@@ -302,6 +305,11 @@ export class LiveHost {
   async sendControl(rawJson: string): Promise<void> {
     if (this.link === null) throw new Error('offline');
     await this.link.sendControl(rawJson);
+  }
+
+  async openPeerData(signal?: CancelSignal, bypassBackoff: boolean = false): Promise<FrameTransport> {
+    if (this.link === null) throw new P2pPunchError('closed');
+    return this.link.openPeerData(signal, bypassBackoff);
   }
 
   setForeground(foreground: boolean): void {

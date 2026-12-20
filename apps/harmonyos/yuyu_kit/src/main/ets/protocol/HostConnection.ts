@@ -453,6 +453,7 @@ export class HostConnection {
   private readonly callbacks: LiveHostCallbacks;
   private readonly compression?: ChannelCompression;
   private readonly pathTimes?: PathTimes;
+  private readonly helloFeatures: string[];
   private readonly keepaliveTimings: HostKeepaliveTimings;
 
   constructor(
@@ -461,12 +462,14 @@ export class HostConnection {
     callbacks: LiveHostCallbacks,
     compression?: ChannelCompression,
     pathTimes?: PathTimes,
+    linkFeatures: string[] = [],
   ) {
     this.dialer = dialer;
     this.options = options;
     this.callbacks = callbacks;
     this.compression = compression;
     this.pathTimes = pathTimes;
+    this.helloFeatures = (options.features ?? []).concat(linkFeatures);
     const custom = options.keepaliveTimings;
     this.keepaliveTimings = {
       quietMs: custom?.quietMs ?? DEFAULT_HOST_KEEPALIVE_TIMINGS.quietMs,
@@ -1429,7 +1432,7 @@ export class HostConnection {
       this.channel = channel;
       const account = this.options.getAccount === undefined ? this.options.account : this.options.getAccount();
       const hello = buildHarmonyHello(this.options.appVersion, this.options.osVersion,
-        this.pairing ? this.options.device : undefined, account, this.options.features);
+        this.pairing ? this.options.device : undefined, account, this.helloFeatures);
       if (this.resume !== undefined) {
         hello.resume = this.resume;
         if (standby !== undefined) {

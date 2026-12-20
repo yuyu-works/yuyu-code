@@ -31,6 +31,20 @@ ohpm install --all
 hvigorw assembleHap --mode module -p module=entry@default -p product=default
 ```
 
+### Native peer transport
+
+The first HAP build downloads the source archives pinned in
+[PeerSources.cmake](../entry/src/main/cpp/cmake/PeerSources.cmake) from GitHub and verifies
+their SHA-256 digests. CMake builds libdatachannel 0.25.0 with Mbed TLS 3.6.8, libjuice,
+usrsctp and plog for each ABI (arm64-v8a and x86_64). Only the data channel is enabled.
+The native module links the libraries statically. [Licenses and source links](../entry/src/main/resources/rawfile/licenses/Peer-LICENSES.txt)
+ship in the HAP.
+
+Both ABIs share the downloaded archives under `entry/.cxx/peer-archives`. Set
+`YUYU_RTC_CACHE` to an absolute directory before running hvigorw or the preview script
+to reuse the downloads across clean builds or exported source trees. Once populated,
+the cache also works offline for the native dependencies.
+
 ## Session Verification
 
 `npm test --prefix yuyu_kit` includes live session snapshots/patches, structured permissions, history cursors, optimistic echoes, Markdown, tool groups, composer decisions and reconnect tests over real Noise handshakes using in-memory transports.
