@@ -95,6 +95,17 @@ const isSensitiveParam = (name: string, value: string): boolean =>
   isSensitiveFieldName(name) ||
   looksLikeSecretValue(value)
 
+/** Only the origin and nonempty query credentials, without the old path or other URL fields. */
+export function providerQueryCredentials(url: URL): string | undefined {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
+  const query = new URLSearchParams()
+  url.searchParams.forEach((value, name) => {
+    if (value && isSensitiveParam(name, value)) query.append(name, value)
+  })
+  const params = query.toString()
+  return params ? url.origin + '/?' + params : undefined
+}
+
 /** Collect both wire and decoded forms: an error can echo just a path or an escaped URL. */
 export function providerUrlSecrets(raw: string, includeUsername = false): string[] {
   const parsed = URL.parse(raw)
@@ -174,8 +185,11 @@ export function keepUrlSecrets(incoming: string, local: string | undefined): str
   next.username = own.username
   next.password = own.password
   if (!next.hash && next.origin === own.origin) next.hash = own.hash
+  const explicit = new Set([...next.searchParams.keys()].map((name) => name.toLowerCase()))
   own.searchParams.forEach((value, name) => {
-    if (isSensitiveParam(name, value)) next.searchParams.append(name, value)
+    if (isSensitiveParam(name, value) && !explicit.has(name.toLowerCase())) {
+      next.searchParams.append(name, value)
+    }
   })
   return next.toString()
 }
