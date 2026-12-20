@@ -39,14 +39,15 @@ type RDPolicy struct {
 }
 
 type RDReport struct {
-	RDCores             int   `json:"rdCores,omitempty"`
-	RDMemoryBytes       int64 `json:"rdMemoryBytes,omitempty"`
-	RDVersion           int   `json:"rdVersion"`
-	RDGeneration        int64 `json:"rdGeneration"`
-	RDBytesOut          int64 `json:"rdBytesOut"`
-	RDStreams           int64 `json:"rdStreams"`
-	RDRejectedBandwidth int64 `json:"rdRejectedBandwidth"`
-	RDRejectedStreams   int64 `json:"rdRejectedStreams"`
+	RDCores             int     `json:"rdCores,omitempty"`
+	RDMemoryBytes       int64   `json:"rdMemoryBytes,omitempty"`
+	RDVersion           int     `json:"rdVersion"`
+	RDGeneration        int64   `json:"rdGeneration"`
+	RDBytesOut          int64   `json:"rdBytesOut"`
+	RDStreams           int64   `json:"rdStreams"`
+	RDTopAccount        *string `json:"rdTopAccount,omitempty"`
+	RDRejectedBandwidth int64   `json:"rdRejectedBandwidth"`
+	RDRejectedStreams   int64   `json:"rdRejectedStreams"`
 }
 
 // Node is one node's row. Change it only within Server.Update.

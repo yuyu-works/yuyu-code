@@ -1178,7 +1178,7 @@ func (s *socket) writeFrame(f frame) bool {
 		return false
 	}
 	if s.rd != nil {
-		s.rd.writtenRD(len(f.data))
+		s.rd.writtenRD(s, len(f.data))
 	}
 	if s.slots != nil && f.typ == websocket.MessageBinary {
 		<-s.slots

@@ -61,6 +61,7 @@ type heartbeatRequest struct {
 	RDGeneration        int64  `json:"rdGeneration"`
 	RDBytesOut          uint64 `json:"rdBytesOut"`
 	RDStreams           int    `json:"rdStreams"`
+	RDTopAccount        string `json:"rdTopAccount,omitempty"`
 	RDRejectedBandwidth uint64 `json:"rdRejectedBandwidth"`
 	RDRejectedStreams   uint64 `json:"rdRejectedStreams"`
 	RevocationNonce     string `json:"revocationNonce"`
