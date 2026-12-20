@@ -730,14 +730,17 @@ export class AccountApi {
    * A relay token for the access token: only the relays take it, and only for about an hour, so
    * the relays never hold anything that can act on the account.
    */
-  async relayToken(accessToken: string): Promise<{
+  async relayToken(
+    accessToken: string,
+    rd = false,
+  ): Promise<{
     token: string
     expiresAt: number
     relayGroups?: RelayGroup[]
     /** What each listed relay node gets instead, by region id. */
     nodeTokens?: NodeTokens
   }> {
-    const body = await this.request('/api/v1/relay/token', {
+    const body = await this.request(rd ? '/api/v1/relay/token?rd=1' : '/api/v1/relay/token', {
       method: 'POST',
       headers: { authorization: `Bearer ${accessToken}` },
     })

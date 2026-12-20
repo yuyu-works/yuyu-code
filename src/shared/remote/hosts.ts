@@ -271,6 +271,8 @@ export interface ClientRelayOfficialNode {
   group?: RelayGroup
   /** Set on a node someone else runs and shares; absent on the project's own. */
   operator?: 'sponsor'
+  /** Display only. Dialers must independently revalidate the signed list. */
+  remoteDesktop?: boolean
   rtt: number | null
   inUse: boolean
 }
@@ -916,6 +918,9 @@ export function parseClientRelayNodes(value: unknown): ClientRelayNodes | null {
       ...(names ? { names } : {}),
       ...(entry.group !== undefined ? { group: entry.group as RelayGroup } : {}),
       ...(entry.operator === 'sponsor' ? { operator: 'sponsor' as const } : {}),
+      ...(entry.operator === 'sponsor' && entry.remoteDesktop === true
+        ? { remoteDesktop: true }
+        : {}),
       rtt: entry.rtt,
       inUse: entry.inUse,
     })

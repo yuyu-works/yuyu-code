@@ -248,6 +248,7 @@ export interface RemoteHostDeps {
   ): MessagePortMain | null
   /** A binary Data Lane bridge port to main for `sh.kettu.remote-desktop`. */
   openRemoteDesktopLanePort?(params: {
+    rdSessionId?: string
     device: PortDevice
     via: 'direct' | 'p2p' | 'relay'
     channel: string
@@ -2387,6 +2388,7 @@ export class RemoteHost {
             device,
             via,
             channel: message.channel,
+            ...(message.rdSessionId !== undefined ? { rdSessionId: message.rdSessionId } : {}),
             ...(message.meta !== undefined ? { meta: message.meta } : {}),
           }) ?? null
         const answer: MainToRemoteHost = { type: 'remote-host:port', requestId: message.requestId }

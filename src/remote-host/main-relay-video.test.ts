@@ -486,6 +486,42 @@ describe('Primary fallback relay video streaming restriction (#5736)', () => {
     }
   })
 
+  it.each(['main-relay', 'community-relay'] as const)(
+    'does not replay unacknowledged Remote Desktop frames when resuming over %s',
+    async (via) => {
+      const env = await setupServer()
+      const direct = await env.connect('direct', undefined, { acks: false })
+      const welcome = (await direct.first) as Welcome
+      await rpcCall(direct, 'remoteDesktop.open', { mode: 'view' })
+      await direct.ack()
+      const received = direct.received()
+      env.rdPortEnds[0]!.port.send({
+        type: 'event',
+        event: { type: 'remoteDesktop.frame', viewerId: 'v1', seq: 1, data: Uint8Array.of(1, 2) },
+      })
+      // Simulate losing the last frame on the old path just before a route change.
+      await vi.waitFor(() => expect(direct.received()).toBe(received + 1))
+      const resumed = await env.connect(
+        via,
+        { resume: { token: welcome.resume!, received } },
+        { received },
+      )
+      expect(await resumed.first).toMatchObject({ resumed: expect.any(Object) })
+      await expect(rpcCall(resumed, 'remoteDesktop.status', {})).resolves.toMatchObject({
+        supported: true,
+      })
+      expect(resumed.port.events).not.toContainEqual(
+        expect.objectContaining({ type: 'remoteDesktop.frame' }),
+      )
+      expect(resumed.port.events).toContainEqual({
+        type: 'remoteDesktop.closed',
+        viewerId: 'v1',
+        reason: 'host_disconnected',
+      })
+      expect(resumed.received()).toBe(received + 2)
+    },
+  )
+
   it('immediately closes active Remote Desktop port (while keeping devices.watch open) when session.resume moves onto community-relay', async () => {
     const env = await setupServer()
     const directDevice = await env.connect('direct')

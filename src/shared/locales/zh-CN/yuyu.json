@@ -257,6 +257,9 @@
   "nodes": {
     "official": "官方",
     "sponsor": "赞助",
+    "remoteDesktop": "赞助 · 可传远程桌面",
+    "remoteDesktopHint": "直连和 P2P 失败后使用，登录即可。",
+    "remoteDesktopRelay": "转发会话。只有标有「远程桌面」的节点也能转发画面。",
     "route": "赞助节点",
     "via": "赞助节点 · {{region}}",
     "officialOnly": {

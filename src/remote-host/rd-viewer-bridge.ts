@@ -1,7 +1,10 @@
 // Bridges a Desktop renderer Remote Desktop viewer MessagePort directly to a remote host's
 // binary Data Lane (`rd/control` + `rd/video`) with zero base64, zero main-process hop, and
-// strict fail-closed semantics (never falls back to official relays).
+// a separate, opt-in connection for authorized sponsor relays.
 
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
+import { writeFileAtomic } from '../agent-host/storage'
 import { randomUUID } from 'node:crypto'
 import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
@@ -38,6 +41,14 @@ function viewerErrorOf(error: unknown): RemoteDesktopViewerError {
         ? (error.data as Record<string, unknown>)
         : null
     return {
+      ...(data?.directReason === 'unavailable' || data?.directReason === 'failed'
+        ? { directReason: data.directReason }
+        : {}),
+      ...(typeof data?.nodeName === 'string' ? { nodeName: data.nodeName } : {}),
+      ...(typeof data?.maxStreams === 'number' ? { maxStreams: data.maxStreams } : {}),
+      ...(typeof data?.relayReason === 'string'
+        ? { relayReason: data.relayReason as NonNullable<RemoteDesktopViewerError['relayReason']> }
+        : {}),
       code: error.code,
       message: error.message,
       ...(data?.officialRelayRestricted === true ? { officialRelayRestricted: true } : {}),
@@ -55,7 +66,7 @@ function viewerErrorOf(error: unknown): RemoteDesktopViewerError {
 
 /**
  * Runs one Desktop binary Remote Desktop viewer session over `port`, connecting to `hostId` via
- * `rd/control` + `rd/video` binary Data Lane streams (strictly `'no-official'`).
+ * `rd/control` + `rd/video` binary Data Lane streams.
  */
 export function attachRemoteDesktopViewerPort(
   client: HostClient | null,
@@ -63,7 +74,28 @@ export function attachRemoteDesktopViewerPort(
   params: RemoteDesktopBinaryViewerOpenParams | undefined,
   port: PortChannel<RemoteDesktopViewerInbound>,
   log: LogFn,
+  userDataPath?: string,
 ): void {
+  let answerConsent: ((allow: boolean) => void) | undefined
+  let nodeName: string | undefined
+  const consent = async (name: string, signal: AbortSignal): Promise<boolean> => {
+    sendToRenderer({ type: 'phase', phase: 'connecting', routeKind: 'rd-relay' })
+    const file = userDataPath && path.join(userDataPath, 'remote', 'rd-relay-notice')
+    if (file && (await readFile(file, 'utf8').catch(() => '')) === 'v1') return true
+    if (closed || signal.aborted) return false
+    const allow = await new Promise<boolean>((resolve) => {
+      const cancel = (): void => answerConsent?.(false)
+      answerConsent = (value) => {
+        signal.removeEventListener('abort', cancel)
+        answerConsent = undefined
+        resolve(value)
+      }
+      signal.addEventListener('abort', cancel, { once: true })
+      sendToRenderer({ type: 'rd-consent', nodeName: name })
+    })
+    if (allow && file && !signal.aborted) await writeFileAtomic(file, 'v1').catch(() => {})
+    return allow && !signal.aborted
+  }
   const aborting = new AbortController()
   let closed = false
   let controlStream: MuxStream | null = null
@@ -97,6 +129,10 @@ export function attachRemoteDesktopViewerPort(
 
   const writeControl = (msg: RemoteDesktopViewerOutbound): void => {
     if (closed) return
+    if (msg.type === 'rd-consent') {
+      answerConsent?.(msg.allow === true)
+      return
+    }
     if (msg.type === 'close') {
       cleanup()
       return
@@ -120,6 +156,7 @@ export function attachRemoteDesktopViewerPort(
       cleanup()
       return
     }
+    if (msg.type === 'rd-consent') return writeControl(msg)
     if (msg.type === 'control' && msg.message && typeof msg.message === 'object') {
       writeControl(msg)
     }
@@ -152,7 +189,7 @@ export function attachRemoteDesktopViewerPort(
     })
 
     const viewerId = `rd_${randomUUID().replaceAll('-', '').slice(0, 16)}`
-    const controlMeta: Record<string, unknown> = {
+    const controlMeta = {
       viewerId,
       mode: params?.mode ?? 'control',
       ...(params?.takeOver === true ? { takeOver: true } : {}),
@@ -195,9 +232,25 @@ export function attachRemoteDesktopViewerPort(
         cleanup()
         return
       }
-      sendToRenderer({ type: 'error', error: viewerErrorOf(error) })
-      cleanup()
-      return
+      try {
+        const opened = await client.openRdRelay(
+          hostId,
+          controlMeta,
+          error,
+          aborting.signal,
+          consent,
+          (detail) => {
+            sendToRenderer({ type: 'error', error: detail })
+            cleanup()
+          },
+        )
+        openedControl = opened
+        nodeName = opened.nodeName
+      } catch (failure) {
+        sendToRenderer({ type: 'error', error: viewerErrorOf(failure) })
+        cleanup()
+        return
+      }
     }
 
     if (closed) {
@@ -293,6 +346,11 @@ export function attachRemoteDesktopViewerPort(
       cleanup()
     })
 
-    sendToRenderer({ type: 'phase', phase: 'live', routeKind: activeRoute })
+    sendToRenderer({
+      type: 'phase',
+      phase: 'live',
+      routeKind: activeRoute,
+      ...(nodeName ? { nodeName } : {}),
+    })
   })()
 }

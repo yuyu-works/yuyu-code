@@ -91,6 +91,8 @@ export interface RemoteDesktopCaller {
   deviceId: string
   deviceName: string
   via: 'direct' | 'p2p' | 'relay' | 'local'
+  /** Opaque, host-only identity of the dedicated socket owning both streams. */
+  rdSessionId?: string
   /** Caller authorization role; isolated external Bot sessions are always rejected. */
   role?: 'owner' | 'bot'
   /** Present when `kind === 'agent'`: identifies the calling Agent & session for overlay/hub provenance. */
@@ -348,6 +350,7 @@ export class RemoteDesktopHostService {
 
   private readonly ports = new Set<ClientPortEntry>()
   private readonly viewers = new Map<string, ViewerRecord>()
+  private readonly openingViewerIds = new Set<string>()
   private readonly agentSessions = new Map<string, AgentVisionSession>()
   private readonly agentByViewerId = new Map<string, AgentVisionSession>()
   private readonly stoppedAgentKeys = new Set<string>()
@@ -1563,7 +1566,9 @@ export class RemoteDesktopHostService {
   ): Promise<void> {
     const blockedRdRelay =
       request.acceptVia !== undefined
-        ? request.acceptVia === 'community-relay' || request.acceptVia === 'main-relay'
+        ? request.acceptVia === 'rd-relay' ||
+          request.acceptVia === 'community-relay' ||
+          request.acceptVia === 'main-relay'
         : request.viaCommunityRelay === true ||
           request.viaMainRelay === true ||
           request.viaOfficialRelay === true
@@ -1640,6 +1645,9 @@ export class RemoteDesktopHostService {
     const requestedViewerId =
       typeof meta?.viewerId === 'string' && meta.viewerId.trim() ? meta.viewerId.trim() : null
 
+    if (caller.rdSessionId !== undefined && (!requestedViewerId || caller.via !== 'relay')) {
+      throw new PortRequestError({ code: 'forbidden', message: 'Missing dedicated viewer' })
+    }
     if (channel === REMOTE_DESKTOP_VIDEO_CHANNEL) {
       if (!requestedViewerId) {
         throw new PortRequestError({
@@ -1648,6 +1656,9 @@ export class RemoteDesktopHostService {
         })
       }
       const viewer = this.requireOwnedViewer(caller, requestedViewerId)
+      if (caller.rdSessionId !== undefined && (!viewer.dataLaneControl || viewer.dataLaneVideo)) {
+        throw new PortRequestError({ code: 'forbidden', message: 'Invalid dedicated video stream' })
+      }
       viewer.dataLaneVideo?.close()
       viewer.dataLaneVideo = sink
       viewer.dataLanePacketRemaining = 0
@@ -1672,10 +1683,14 @@ export class RemoteDesktopHostService {
     // `rd/control`: attach to an existing viewer if owned, or open a fresh standalone viewer session.
     let viewer = requestedViewerId ? this.viewers.get(requestedViewerId) : undefined
     if (viewer) {
-      if (viewer.caller.deviceId !== caller.deviceId) {
+      if (
+        viewer.caller.deviceId !== caller.deviceId ||
+        viewer.caller.rdSessionId !== undefined ||
+        caller.rdSessionId !== undefined
+      ) {
         throw new PortRequestError({
           code: 'forbidden',
-          message: 'Viewer belongs to another device',
+          message: 'Viewer belongs to another device or connection',
         })
       }
     } else {
@@ -1693,8 +1708,22 @@ export class RemoteDesktopHostService {
           : {}),
         ...(typeof meta?.localCursor === 'boolean' ? { localCursor: meta.localCursor } : {}),
       }
-      const opened = await this.handleOpen(caller, openParams, null, requestedViewerId ?? undefined)
-      viewer = this.viewers.get(opened.viewerId)
+      // Plugin startup can yield. Reserve the id across all paths until the viewer exists.
+      if (requestedViewerId && this.openingViewerIds.has(requestedViewerId)) {
+        throw new PortRequestError({ code: 'conflict', message: 'Viewer already opening' })
+      }
+      if (requestedViewerId) this.openingViewerIds.add(requestedViewerId)
+      try {
+        const opened = await this.handleOpen(
+          caller,
+          openParams,
+          null,
+          requestedViewerId ?? undefined,
+        )
+        viewer = this.viewers.get(opened.viewerId)
+      } finally {
+        if (requestedViewerId) this.openingViewerIds.delete(requestedViewerId)
+      }
       if (!viewer) {
         throw new PortRequestError({ code: 'internal', message: 'Failed to create viewer' })
       }
@@ -2663,7 +2692,11 @@ export class RemoteDesktopHostService {
         message: `Remote Desktop viewer "${viewerId}" is not active`,
       })
     }
-    if (caller.kind === 'remote' && viewer.caller.deviceId !== caller.deviceId) {
+    if (
+      caller.kind === 'remote' &&
+      (viewer.caller.deviceId !== caller.deviceId ||
+        viewer.caller.rdSessionId !== caller.rdSessionId)
+    ) {
       throw new PortRequestError({
         code: 'forbidden',
         message: 'You may only control your own Remote Desktop viewer session',

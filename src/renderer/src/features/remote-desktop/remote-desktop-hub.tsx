@@ -33,6 +33,7 @@ import {
   routeName,
 } from '@renderer/features/settings/host-text'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
+import { useRemoteDesktopNodes } from '@renderer/features/settings/use-sponsor-nodes'
 import { useCornered } from '@renderer/features/shell/corner'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
@@ -465,7 +466,9 @@ export function RemoteDesktopHub() {
                     <div className="k-rd-hub__row-main">
                       <div className="k-rd-hub__row-desc">
                         <strong className="font-medium text-primary">{item.hostName}</strong>
-                        {item.routeKind && ` · ${t(`viewer.route.${item.routeKind}`)}`}
+                        {item.nodeName
+                          ? ` · ${t('viewer.relay.via', { node: item.nodeName })}`
+                          : item.routeKind && ` · ${t(`viewer.route.${item.routeKind}`)}`}
                         {item.status === 'paused'
                           ? ` · ${t('hub.state.paused')}`
                           : item.status === 'live'
@@ -501,7 +504,11 @@ function ActiveSessionCard({
   const { t } = useTranslation('remoteDesktop')
   const isPaused = session.phase === 'paused'
   const isAgent = Boolean(session.agentOperator)
-  const routeLabel = session.routeKind ? t(`viewer.route.${session.routeKind}`) : null
+  const routeLabel = session.nodeName
+    ? t('viewer.relay.via', { node: session.nodeName })
+    : session.routeKind
+      ? t(`viewer.route.${session.routeKind}`)
+      : null
   const displayCount = session.displays.length
 
   const detailParts: string[] = []
@@ -604,9 +611,12 @@ function DesktopHostRow({
 }) {
   const { t } = useTranslation('remoteDesktop')
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
+  const desktopNodes = useRemoteDesktopNodes()
   const away = isAway(host.connection)
   const communityRelayOnly =
-    !away && isHostOnCommunityRelay(host, relayNodes, mainRelayOrigin(relayNodes))
+    !away &&
+    desktopNodes.length === 0 &&
+    isHostOnCommunityRelay(host, relayNodes, mainRelayOrigin(relayNodes))
   const sessionAlive = session !== null && isRemoteDesktopSessionAlive(session.phase)
   const isPaused = session?.phase === 'paused'
 

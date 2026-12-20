@@ -150,7 +150,7 @@ export interface RemoteDesktopDisplay {
 }
 
 export type RemoteDesktopRouteKind =
-  'lan-direct' | 'direct' | 'p2p' | 'own-relay' | 'ssh' | 'local' | 'relay'
+  'lan-direct' | 'direct' | 'p2p' | 'own-relay' | 'ssh' | 'local' | 'relay' | 'rd-relay'
 
 export type RemoteDesktopTransportHint = 'direct' | 'p2p' | 'relay'
 
@@ -605,6 +605,17 @@ export interface RemoteDesktopViewerError {
   message: string
   officialRelayRestricted?: boolean
   p2pReason?: string
+  directReason?: 'failed' | 'unavailable'
+  relayReason?:
+    | 'busy'
+    | 'account-limit'
+    | 'failed'
+    | 'forbidden'
+    | 'unsupported'
+    | 'host-disabled'
+    | 'host-signed-out'
+  nodeName?: string
+  maxStreams?: number
   retryAfterMs?: number
 }
 
@@ -615,9 +626,11 @@ export interface RemoteDesktopBinaryViewerOpenParams extends RemoteDesktopOpenPa
 
 /** Messages flowing from the binary viewer bridge (`remote-host` or `WebDataLane`) to the viewer UI. */
 export type RemoteDesktopViewerInbound =
+  | { type: 'rd-consent'; nodeName: string }
   | {
       type: 'phase'
       phase: 'connecting' | 'p2p' | 'live'
+      nodeName?: string
       routeKind?: RemoteDesktopRouteKind
     }
   | { type: 'control'; message: RemoteDesktopHostToViewerControl }
@@ -633,10 +646,13 @@ export type RemoteDesktopViewerInbound =
 
 /** Messages flowing from the viewer UI to the binary viewer bridge. */
 export type RemoteDesktopViewerOutbound =
-  { type: 'control'; message: RemoteDesktopViewerToHostControl } | { type: 'close' }
+  | { type: 'rd-consent'; allow: boolean }
+  | { type: 'control'; message: RemoteDesktopViewerToHostControl }
+  | { type: 'close' }
 
 /** Live binary viewer session handle (raw `Uint8Array` frames, zero base64, fire-and-forget input). */
 export interface RemoteDesktopBinaryViewerHandle {
+  answerConsent?(allow: boolean): void
   send(message: RemoteDesktopViewerToHostControl): void
   onMessage(listener: (message: RemoteDesktopViewerInbound) => void): () => void
   close(): void
