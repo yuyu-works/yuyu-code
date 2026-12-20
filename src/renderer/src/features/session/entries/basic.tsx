@@ -23,6 +23,7 @@ import { LOCALES } from '@shared/locale' // yuyu: recognize stored turn failure 
 import { parseReplyRunNotice } from '@shared/terminal-agent'
 import {
   entryTextLineage,
+  localizeTurnFailedTitle,
   isYuyuDividerEvent,
   parseAgyInlineWarning,
   sessionReportFrom,
@@ -463,11 +464,14 @@ export const NoticeEntry = memo(function NoticeEntry({
   if (!entry || entry.dismissed) return null
   // yuyu: the host stores notice.turnFailed in its language. Agent-initiated turns omit
   // the retry cause, and provider errors can have the same cause but their own title.
+  const genericTitle = t('turnFailure.generic')
   const title =
-    entry.severity === 'error' &&
-    (entry.cause === 'turn_failed' || entry.cause === undefined) &&
-    LOCALES.some((lng) => entry.title === t('turnFailure.generic', { lng }))
-      ? t('turnFailure.generic')
+    entry.severity === 'error' && (entry.cause === 'turn_failed' || entry.cause === undefined)
+      ? localizeTurnFailedTitle(
+          entry.title,
+          LOCALES.map((lng) => t('turnFailure.generic', { lng })),
+          genericTitle,
+        )
       : entry.title
   if (entry.cause === 'turn_failed' && turnFailedState === 'recovered') {
     return (

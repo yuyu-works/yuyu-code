@@ -12,6 +12,8 @@ import {
   advanceWritingActivity,
   effectiveTurnPhase,
   effectiveWritingEntryId,
+  turnEndAnnouncement,
+  turnHasFailed,
   isWritingStalled,
   syncWritingActivitySnapshot,
   turnPhase,
@@ -291,6 +293,59 @@ describe('isWaitingBackground and isActivelyRunning', () => {
     const groups = groupSessions([botWork, botMain])
     expect(groups.needsYou.map((s) => s.id)).toEqual(['s-main'])
     expect(groups.running.map((s) => s.id)).toEqual(['s-work'])
+  })
+})
+
+describe('turnEndAnnouncement', () => {
+  it('reports a read failure when only the last turn changed', () => {
+    expect(
+      turnEndAnnouncement(
+        summary('s', { lastTurn: { reason: 'end_turn', endedAt: 10 } }),
+        summary('s', { lastTurn: { reason: 'failed', endedAt: 11 } }),
+      ),
+    ).toBe('failed')
+  })
+
+  it('reports failures from a running turn, including a retry merged into one summary', () => {
+    const failed = summary('s', { lastTurn: { reason: 'failed', endedAt: 11 } })
+    expect(turnEndAnnouncement(summary('s', { status: 'running' }), failed)).toBe('failed')
+    expect(
+      turnEndAnnouncement(
+        summary('s', { lastTurn: { reason: 'failed', endedAt: 11 } }),
+        summary('s', { lastTurn: { reason: 'failed', endedAt: 12 } }),
+      ),
+    ).toBe('failed')
+  })
+
+  it('reports successful, cancelled and interrupted turns as finished', () => {
+    expect(
+      turnEndAnnouncement(
+        summary('s', { status: 'running' }),
+        summary('s', { lastTurn: { reason: 'end_turn', endedAt: 11 } }),
+      ),
+    ).toBe('finished')
+    expect(
+      turnEndAnnouncement(
+        summary('s', { lastTurn: { reason: 'end_turn', endedAt: 10 } }),
+        summary('s', { lastTurn: { reason: 'cancelled', endedAt: 11 } }),
+      ),
+    ).toBe('finished')
+    expect(
+      turnEndAnnouncement(
+        summary('s', { status: 'running' }),
+        summary('s', { status: 'ready', interrupted: { at: 11, reason: 'restart' } }),
+      ),
+    ).toBe('finished')
+  })
+
+  it('shares failure classification with the pickup row', () => {
+    expect(turnHasFailed(summary('s', { lastTurn: { reason: 'failed', endedAt: 11 } }))).toBe(true)
+    expect(turnHasFailed(summary('s', { lastTurn: { reason: 'end_turn', endedAt: 11 } }))).toBe(
+      false,
+    )
+    expect(turnHasFailed(summary('s', { lastTurn: { reason: 'cancelled', endedAt: 11 } }))).toBe(
+      false,
+    )
   })
 })
 

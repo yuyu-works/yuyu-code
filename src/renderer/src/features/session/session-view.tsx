@@ -14,9 +14,9 @@ import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
-import { lastTurnError } from '@shared/bots' // yuyu: announce the outcome of the turn
 import { isWorktreeUnreadable } from '@shared/git'
 import type { AgentId } from '@shared/thread'
+import { turnEndAnnouncement } from '@shared/turn-phase'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { retrySession } from '@renderer/app/actions'
 import { onAppEvent } from '@renderer/app/events'
@@ -1288,31 +1288,26 @@ function Announcer({ summary, name }: { summary: SessionSummary; name: string })
     } else if (!isActivelyRunning(before) && isActivelyRunning(summary)) {
       // yuyu: clear the live region so an identical outcome on retry is announced again.
       setEvent(null)
-    } else if (
-      isActivelyRunning(before) &&
-      !isActivelyRunning(summary) &&
-      (summary.status === 'ready' || summary.phase === 'waiting_background')
-    ) {
-      setEvent(
-        lastTurnError(summary.lastTurn) !== null || summary.attention === 'error'
-          ? 'failed'
-          : 'finished',
-      )
+    } else {
+      const ended = turnEndAnnouncement(before, summary)
+      if (ended) setEvent(ended)
     }
   }, [summary, asked])
   // The thread can arrive after the summary that counted the request.
   if (event === 'approval' && asked && summary.permissionCount > 0) setEvent('question')
   return (
     <div aria-live="polite" className="sr-only">
-      {event === 'approval'
-        ? t('view.announceApproval', { agent: name })
-        : event === 'question'
-          ? t('view.announceQuestion', { agent: name })
-          : event === 'finished'
-            ? t('view.announceFinished', { agent: name })
-            : event === 'failed'
-              ? t('sessionReport.failed', { agent: name })
-              : ''}
+      {event ? (
+        <span key={`${event}:${summary.lastTurn?.endedAt ?? ''}`}>
+          {event === 'approval'
+            ? t('view.announceApproval', { agent: name })
+            : event === 'question'
+              ? t('view.announceQuestion', { agent: name })
+              : event === 'finished'
+                ? t('view.announceFinished', { agent: name })
+                : t('sessionReport.failed', { agent: name })}
+        </span>
+      ) : null}
     </div>
   )
 }

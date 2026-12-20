@@ -19,6 +19,7 @@ import {
   isToolContent,
   lastVisibleEntry,
   latestErrorNotice,
+  localizeTurnFailedTitle,
   outOfCreditTurn,
   parseAgyInlineWarning,
   parseFromYuyuEvent,
@@ -1811,6 +1812,23 @@ describe('turnFailedNoticeState and dismissal eligibility (#5765)', () => {
     expect(lastVisibleEntry(trailingDismissed)?.id).toBe('e:u1')
     expect(retryableTurn(trailingDismissed)).toBeNull()
     expect(trailingRetryableNotice(trailingDismissed)).toBeNull()
+  })
+})
+
+describe('localizeTurnFailedTitle', () => {
+  const english = 'The turn failed'
+  const chinese = '本轮对话失败'
+
+  it('switches a stored generic title in either direction', () => {
+    expect(localizeTurnFailedTitle(english, [english, chinese], chinese)).toBe(chinese)
+    expect(localizeTurnFailedTitle(chinese, [english, chinese], english)).toBe(english)
+  })
+
+  it('keeps provider-specific titles and details unchanged', () => {
+    const providerTitle = 'Example API declined this model'
+    const details = 'The provider returned 403'
+    expect(localizeTurnFailedTitle(providerTitle, [english, chinese], chinese)).toBe(providerTitle)
+    expect(details).toBe('The provider returned 403')
   })
 })
 
