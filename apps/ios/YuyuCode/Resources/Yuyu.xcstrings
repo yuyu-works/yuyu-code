@@ -1,6 +1,17 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "The computer reported an ICE failure.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "被控电脑报告 ICE 连接失败。"
+          }
+        }
+      }
+    },
     "There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.": {
       "extractionState": "manual",
       "localizations": {

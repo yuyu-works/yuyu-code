@@ -76,6 +76,7 @@ public struct DataLaneFailure: Hashable, Sendable {
   }
   public enum Peer: Hashable, Sendable {
     case offline, unsupported, negotiation, handshake
+    case hostICEFailed(local: P2pFailureReason)
   }
   public enum Relay: Hashable, Sendable {
     case unavailable, failed
@@ -401,6 +402,7 @@ public final class ClientDataLane: Sendable {
           return try await dialP2p(
             via: remote, ctx: ctx, hostKey: hostKey, deviceKey: key,
             bypassBackoff: bypassP2pBackoff, onStage: onStage, onOpened: { failure.peer = .handshake },
+            onLocalDiagnosis: { failure.peer = .hostICEFailed(local: $0) },
             onEnded: onEnded
           )
         } catch is CancellationError {
@@ -638,6 +640,7 @@ public final class ClientDataLane: Sendable {
     bypassBackoff: Bool,
     onStage: (@Sendable (DialStage) -> Void)?,
     onOpened: () -> Void = {},
+    onLocalDiagnosis: (P2pFailureReason) -> Void = { _ in },
     onEnded: (@Sendable () -> Void)?
   ) async throws -> ClientDataLane {
     guard ctx.isConnected else {
@@ -654,6 +657,7 @@ public final class ClientDataLane: Sendable {
     } catch is CancellationError {
       throw CancellationError()
     } catch let error as P2pPunchError {
+      if let local = error.localDiagnosis { onLocalDiagnosis(local) }
       throw officialRelayRestrictedError(p2pReason: error.reason, retryAfterMs: error.retryAfterMs)
     } catch {
       throw officialRelayRestrictedError(p2pReason: .iceFailed)

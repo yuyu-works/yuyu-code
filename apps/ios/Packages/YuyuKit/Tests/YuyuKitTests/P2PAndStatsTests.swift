@@ -96,6 +96,11 @@ import Testing
     #expect(
       P2PValidation.diagnoseNatFromCandidates(symmetric, hadStunServers: true, fallback: .timeout) == .symmetricNat)
 
+    let peer = P2pPunchError.fromPeer(.iceFailed, candidates: symmetric, hadStun: true)
+    #expect(peer.reason == .iceFailed)
+    #expect(peer.localDiagnosis == .symmetricNat)
+    #expect(P2pPunchError.fromPeer(.closed, candidates: symmetric, hadStun: true).localDiagnosis == nil)
+
     // 3. Consistent external port across STUN servers (cone NAT) -> preserves fallback reason
     let cone = [
       "candidate:1 1 UDP 1694498815 198.51.100.2 41001 typ srflx raddr 192.168.1.10 rport 50001",

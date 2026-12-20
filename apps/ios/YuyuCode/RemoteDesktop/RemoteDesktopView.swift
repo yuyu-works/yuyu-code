@@ -790,6 +790,8 @@ struct RemoteDesktopView: View {
       String(localized: "P2P opened, but the secure handshake failed.", table: "Yuyu")
     case .unsupported:
       String(localized: "P2P skipped. One device does not support it.", table: "Yuyu")
+    case .hostICEFailed(let local):
+      String(localized: "The computer reported an ICE failure.", table: "Yuyu") + " " + p2pDiagnosisText(for: local)
     case .negotiation:
       p2pDiagnosisText(for: reason)
     }
