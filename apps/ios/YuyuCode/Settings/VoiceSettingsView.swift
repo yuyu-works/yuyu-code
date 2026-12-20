@@ -6,6 +6,15 @@ import YuyuKit
 /// user's own Volcengine Doubao Speech streaming ASR credentials stored exclusively in Keychain.
 struct VoiceSettingsView: View {
   @Environment(AppModel.self) private var app
+
+  var body: some View {
+    // A server-side sign-out can leave this page open with a cached credential.
+    VoiceSettingsForm().id(app.account.account?.profile.id)
+  }
+}
+
+private struct VoiceSettingsForm: View {
+  @Environment(AppModel.self) private var app
   @AppStorage(VoiceInputPreferences.engineKey) private var engineRaw = VoiceInputEngine.system.rawValue
   @AppStorage(VoiceInputPreferences.enablePuncKey) private var enablePunc = true
   @AppStorage(VoiceInputPreferences.enableItnKey) private var enableItn = true

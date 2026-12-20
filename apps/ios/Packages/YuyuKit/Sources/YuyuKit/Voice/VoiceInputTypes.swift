@@ -156,8 +156,8 @@ public struct VolcengineCredentials: Codable, Hashable, Sendable, CustomStringCo
 
 /// Persists Volcengine credentials exclusively in a device-only `SecretStore` (Keychain).
 public struct VoiceInputSecretStore: Sendable {
-  public static let defaultService = "\(YuyuBrand.bundleId).voice"
-  public static let accountKey = "volcengine-credentials-v1"
+  public static let defaultService = VoiceInputStorage.service
+  public static let accountKey = VoiceInputStorage.credentials
 
   private let store: any SecretStore
   private let account: String
@@ -201,7 +201,7 @@ public struct VoiceInputSecretStore: Sendable {
 
 /// Non-secret device-local voice input preferences stored in `UserDefaults`.
 public enum VoiceInputPreferences {
-  public static let engineKey = "voiceInput.engine"
+  public static let engineKey = VoiceInputStorage.engine
   public static let enablePuncKey = "voiceInput.volcengine.enablePunc"
   public static let enableItnKey = "voiceInput.volcengine.enableItn"
   public static let enableDdcKey = "voiceInput.volcengine.enableDdc"
