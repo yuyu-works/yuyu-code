@@ -975,8 +975,9 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     expect(external.hasPendingSharedTabs()).toBe(false)
   })
 
-  it('uses the first focused chat even when it opens during the popup tab lookup', async () => {
-    const { external, server } = await setup()
+  async function setupPendingShare() {
+    const onTabShared = vi.fn()
+    const { external, server, onExternalNotice } = await setup({ onTabShared })
     const ext = new MockExtensionClient()
     ext.tabs.set(91, {
       tabId: 91,
@@ -992,22 +993,60 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     ext.hello('prof-main', 'Default')
     await vi.waitFor(() => expect(external.sessionState('background').privateTabCount).toBe(1))
     external.setSessionEngine('background', 'extension')
+    external.setActiveSession(null)
+    return { external, ext, onTabShared, onExternalNotice }
+  }
+
+  it('keeps the first focused chat when focus changes during the popup tab lookup', async () => {
+    const { external, ext, onTabShared } = await setupPendingShare()
     const delayed = Promise.withResolvers<() => void>()
     ext.delayNextList = delayed.resolve
     ext.send({ type: 'userAction', action: 'shareTab', tabId: 91 })
     const reply = await delayed.promise
-    external.setActiveSession({
-      sessionId: 'chat',
-      title: 'Chat',
-      agentName: null,
-      readOnly: false,
-    })
+    external.setActiveSession({ sessionId: 'bot', title: 'Bot', agentName: null, readOnly: true })
+    external.setActiveSession({ sessionId: 'chat', title: 'A', agentName: null, readOnly: false })
+    external.setActiveSession({ sessionId: 'other', title: 'B', agentName: null, readOnly: false })
+    await external.waitForPendingShare('other')
     reply()
-    await vi.waitFor(() =>
-      expect(external.sessionState('chat').tabs).toMatchObject([{ shared: true }]),
-    )
+    await vi.waitFor(() => expect(onTabShared).toHaveBeenCalledTimes(1))
+    expect(onTabShared).toHaveBeenCalledWith('chat')
+    expect(external.sessionState('chat').tabs).toMatchObject([{ shared: true }])
+    expect(external.sessionState('other').tabs).toEqual([])
+    expect(external.sessionState('bot').tabs).toEqual([])
     expect(external.sessionState('background').tabs).toEqual([])
   })
+
+  it.each(['revoke', 'close', 'archive'])(
+    'discards a late pending tab claim after %s',
+    async (action) => {
+      const { external, ext, onTabShared, onExternalNotice } = await setupPendingShare()
+      ext.send({ type: 'userAction', action: 'shareTab', tabId: 91 })
+      await vi.waitFor(() =>
+        expect(onExternalNotice).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: 'pending-shared' }),
+        ),
+      )
+      const delayed = Promise.withResolvers<() => void>()
+      ext.delayNextList = delayed.resolve
+      external.setActiveSession({ sessionId: 'chat', title: 'A', agentName: null, readOnly: false })
+      const reply = await delayed.promise
+      const finished = external.waitForPendingShare('chat')
+      if (action === 'revoke') ext.send({ type: 'userAction', action: 'revokeTab', tabId: 91 })
+      if (action === 'close') {
+        ext.tabs.delete(91)
+        ext.send({ type: 'tabRemoved', tabId: 91 })
+      }
+      if (action === 'archive') external.endSessions(['chat'])
+      reply()
+      await finished
+      expect(external.sessionState('chat').tabs).toEqual([])
+      if (action === 'close') expect(external.sessionState('chat').privateTabCount).toBe(0)
+      expect(external.hasPendingSharedTabs()).toBe(false)
+      expect(ext.attached.has(91)).toBe(false)
+      expect(onTabShared).not.toHaveBeenCalled()
+      expect(onExternalNotice).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'shared' }))
+    },
+  )
 
   it('rejects popup shareTab with explicit error feedback when focused on an isolated Bot work session', async () => {
     const { external, onExternalNotice, server } = await setup({ transport: 'tcp' })
