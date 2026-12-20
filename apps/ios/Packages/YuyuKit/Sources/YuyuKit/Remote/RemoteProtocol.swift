@@ -368,7 +368,7 @@ enum StandbyRequest: String, Sendable {
 func helloMessage(
   _ client: ClientInfo, pairing device: PairingDevice? = nil, resume: ResumeRequest? = nil, regions: Bool = false,
   standby: StandbyRequest? = nil, deviceListWatch: Bool = false, role: HelloRole = .control, p2p: Bool = false,
-  pairingRollback: Bool = false
+  pairingRollback: Bool = false, rd: RDViewerBinding? = nil
 ) -> JSONValue {
   var features: [JSONValue] = [
     .string(imageRefsFeature), .string(toolDigestsFeature), .string(toolOutputAppendFeature),
@@ -380,6 +380,9 @@ func helloMessage(
     features.append(.string(RelayRegions.channelFeature))
     if YuyuBrand.SPONSOR_NODES { features.append(.string(RelayRegions.sponsorsFeature)) }
   }
+  if (role == .control && regions || role == .data && rd != nil) && YuyuBrand.SPONSOR_NODES {
+    features.append(.string(rdRelayFeature))
+  }
   if p2p {
     features.append(.string(P2PConstants.feature))
     features.append(.string(P2PConstants.dataFeature))
@@ -390,7 +393,7 @@ func helloMessage(
     "client": ["kind": .string(client.kind), "version": .string(client.version), "platform": .string(client.platform)],
     "features": .array(features),
   ]
-  if role == .data { hello["role"] = .string(role.rawValue) }
+  if role == .data { hello["role"] = .string(role.rawValue); hello["rd"] = rd?.message() }
   if let account = client.account, isAccountId(account) { hello["account"] = .string(account) }
   if let device { hello["device"] = ["name": .string(device.name), "model": .string(device.model)] }
   if let resume {

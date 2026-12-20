@@ -701,6 +701,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     var closed = false
     var receivedServerClose = false
     var dialStages: [ClientDataLane.DialStage] = []
+    var rdNodeName: String?
     var routeKind: RemoteDesktopRouteKind?
     var lane: ClientDataLane?
     var ownsLane = false
@@ -728,6 +729,8 @@ public final class RemoteDesktopBinarySession: Sendable {
     state.withLock { $0.dialStages }
   }
 
+  public var rdNodeName: String? { state.withLock { $0.rdNodeName } }
+
   public var routeKind: RemoteDesktopRouteKind? {
     state.withLock { $0.routeKind }
   }
@@ -739,12 +742,13 @@ public final class RemoteDesktopBinarySession: Sendable {
   /// Opens a new binary Remote Desktop session against `remote`, strictly enforcing `.noCommunity`.
   public static func open(
     via remote: RemoteChannel,
-    params: RemoteDesktopBinaryOpenParams = RemoteDesktopBinaryOpenParams()
+    params: RemoteDesktopBinaryOpenParams = RemoteDesktopBinaryOpenParams(),
+    approveNode: (@Sendable (RDNode) async -> Bool)? = nil
   ) -> RemoteDesktopBinarySession {
     let session = RemoteDesktopBinarySession(viewerId: generateViewerId())
     let task = Task<Void, Never> { [weak session] in
       guard let session else { return }
-      await session.runDial(remote: remote, params: params)
+      await session.runDial(remote: remote, params: params, approveNode: approveNode)
     }
     session.registerTask(task)
     return session
@@ -800,7 +804,9 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   // MARK: - Internal lifecycle
 
-  private func runDial(remote: RemoteChannel, params: RemoteDesktopBinaryOpenParams) async {
+  private func runDial(
+    remote: RemoteChannel, params: RemoteDesktopBinaryOpenParams, approveNode: (@Sendable (RDNode) async -> Bool)?
+  ) async {
     let ctx = await remote.dataLaneContext()
     guard !isClosed else { return }
 
@@ -842,6 +848,32 @@ public final class RemoteDesktopBinarySession: Sendable {
       close()
       return
     } catch let error as HostRequestError {
+      // Only the local failure of all earlier stages permits a dedicated attempt.
+      // No host-supplied restriction or stream rejection can trigger this path.
+      if let approveNode, error.isOfficialRelayRestricted, error.dataLaneFailure != nil {
+        let original = error
+        do {
+          let (dedicated, name) = try await ClientDataLane.dialViewer(
+            via: remote, context: ctx, viewerId: viewerId, original: error, approve: approveNode,
+            onAttempt: { [weak self] in
+              self?.state.withLock { if $0.dialStages.last != .dialingRelay { $0.dialStages.append(.dialingRelay) } }
+              self?.emit(.phase(.connecting, routeKind: nil))
+            },
+            onClose: { [weak self] failure in
+              self?.emit(.error(failure))
+              self?.close()
+            })
+          state.withLock { $0.rdNodeName = name }
+          await runAttached(lane: dedicated, params: params, ownsLane: true)
+        } catch let failure as HostRequestError {
+          emit(.error(failure))
+          close()
+        } catch {
+          if !Task.isCancelled { emit(.error(original)) }
+          close()
+        }
+        return
+      }
       // Fall back to legacy RPC ONLY if an older host responded `unavailable` on an allowed path.
       if error.code == "unavailable", !ctx.isOnBlockedRdRelay {
         let route: RemoteDesktopRouteKind = {
@@ -875,7 +907,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     }
 
     // Defense-in-depth fail-closed check: never stream Remote Desktop over Community Pool or main relay.
-    guard lane.routeKind.satisfies(.noCommunity) else {
+    guard lane.routeKind.satisfies(.noCommunity) || (lane.routeKind == .rdRelay && ownsLane && rdNodeName != nil) else {
       if ownsLane { lane.close() }
       emit(.error(ClientDataLane.officialRelayRestrictedError(p2pReason: .unsupported)))
       close()
@@ -883,11 +915,14 @@ public final class RemoteDesktopBinarySession: Sendable {
     }
 
     let viewerRoute = RemoteDesktopRouteKind(dataLaneRoute: lane.routeKind)
-    state.withLock {
-      $0.lane = lane
-      $0.ownsLane = ownsLane
-      $0.routeKind = viewerRoute
+    let attached = state.withLock { state -> Bool in
+      guard !state.closed else { return false }
+      state.lane = lane
+      state.ownsLane = ownsLane
+      state.routeKind = viewerRoute
+      return true
     }
+    guard attached else { if ownsLane { lane.close() }; return }
 
     let controlMeta = Self.buildControlMeta(viewerId: viewerId, params: params)
 

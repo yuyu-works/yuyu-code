@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 import os
 
 extension RelayUse {
@@ -691,6 +691,9 @@ private struct OfficialRelayRegionSheet: View {
     let rttMs = regions.roundTripMs(origin)
     let fallback = RelayRegionStatus.reachFallback(for: origin, in: app.hosts)
     let label = regions.name(origin, main: main, fallbackRegion: fallback.region, fallbackNames: fallback.names)
+    let videoNode = regions.snapshot.regions.contains {
+      $0.id == app.account.desktopNode?.id && $0.isSponsor && $0.origin == origin
+    }
     return Button {
       guard let regionId, !locked else { return }
       app.setPreferredRelay(.official(id: regionId))
@@ -704,13 +707,24 @@ private struct OfficialRelayRegionSheet: View {
         } else {
           radioIcon(selected: isSelected)
         }
-        HStack(spacing: 7) {
-          Text(verbatim: label)
-            .foregroundStyle(locked ? Palette.ink3 : Palette.ink)
-            .lineLimit(1)
-          if app.account.showsSponsorNodes { OperatorPill(sponsor: regions.isSponsor(origin)) }
-          if inUse {
-            ConnectionMark(signal: .online, size: 7)
+        VStack(alignment: .leading, spacing: 3) {
+          HStack(spacing: 7) {
+            Text(verbatim: label)
+              .foregroundStyle(locked ? Palette.ink3 : Palette.ink)
+              .lineLimit(1)
+            if app.account.showsSponsorNodes { OperatorPill(sponsor: regions.isSponsor(origin)) }
+            if inUse {
+              ConnectionMark(signal: .online, size: 7)
+            }
+          }
+          if videoNode {
+            Text("Supports Remote Desktop", tableName: "Yuyu")
+              .font(Typography.facts)
+              .foregroundStyle(Palette.primaryInk)
+            Text("Used after direct and P2P fail. Sign in on both devices. Free accounts work too.", tableName: "Yuyu")
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink3)
+              .fixedSize(horizontal: false, vertical: true)
           }
         }
         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }

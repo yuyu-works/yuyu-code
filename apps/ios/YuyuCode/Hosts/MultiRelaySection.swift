@@ -122,13 +122,15 @@ struct HostMultiRelaySections: View {
       Divider()
 
       VStack(alignment: .leading, spacing: 4) {
+        let node = preview.communitySkippedForRd ? app.account.desktopNode(for: host) : nil
         previewRow(
           label: Text("Remote Desktop"),
           prefix: [String(localized: "Direct / LAN"), String(localized: "P2P")],
           chips: preview.rdChain,
-          emptyNote: String(localized: "Direct / P2P only"))
-        if preview.communitySkippedForRd {
-          Text("Community Sponsored Pool does not carry Remote Desktop video.")
+          emptyNote: String(localized: "Direct / P2P only"),
+          node: node)
+        if node != nil {
+          Text("Both devices must be signed in and allow sponsored nodes.", tableName: "Yuyu")
             .font(Typography.scaled(11.5, relativeTo: .caption2))
             .foregroundStyle(Palette.ink3)
             .fixedSize(horizontal: false, vertical: true)
@@ -143,7 +145,8 @@ struct HostMultiRelaySections: View {
     label: Text,
     prefix: [String],
     chips: [RelayUIModel.PreviewChip],
-    emptyNote: String
+    emptyNote: String,
+    node: RDNode? = nil
   ) -> some View {
     VStack(alignment: .leading, spacing: 5) {
       label
@@ -151,12 +154,8 @@ struct HostMultiRelaySections: View {
         .foregroundStyle(Palette.ink3)
         .textCase(.uppercase)
 
-      let steps: [String] =
-        if chips.isEmpty {
-          [emptyNote]
-        } else {
-          prefix + chips.map(chipTitle)
-        }
+      let relays = chips.map(chipTitle) + (node.map { [$0.name] } ?? [])
+      let steps = relays.isEmpty ? [emptyNote] : prefix + relays
       Text(verbatim: steps.joined(separator: " → "))
         .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
         .foregroundStyle(Palette.ink)

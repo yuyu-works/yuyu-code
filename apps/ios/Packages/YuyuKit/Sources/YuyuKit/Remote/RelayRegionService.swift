@@ -64,6 +64,8 @@ public actor RelayRegionService {
     public var ownNames: [String: String] = [:]
     /// The origins of the nodes other people share.
     public var sponsorOrigins: Set<String> = []
+    /// Only a live, authenticated reading from the main relay may show this marker.
+    public var rdNode: RDNode?
     /// The serial of this device's list, nil before it has one.
     public var serial: Int?
     /// Current user-selected relay node preference.
@@ -174,6 +176,13 @@ public actor RelayRegionService {
   private var sponsorList: RegionList?
   private var officialOnly: Bool
   private var nodeTokensAskedAt: Date?
+  private let rdAccount: YuyuAccount?
+  private var relayOwner: PairingAccount?
+  private var etagOwner: PairingAccount?
+  private var rdView: (owner: PairingAccount, node: RDNode, serial: Int)?
+  private var rdBinding = UUID()
+  private var rdRetries: [String: Date] = [:]
+  private var rdRefresh: (node: RDNode, task: Task<RDGrant?, Never>)?
   /// The main relay's features, nil until read.
   private var features: Set<String>?
   private var featuresAt: Date?
@@ -222,8 +231,10 @@ public actor RelayRegionService {
     exchange: @escaping @Sendable () async throws -> RelayToken, fetch: Fetch? = nil,
     pinnedFetch: PinnedFetch? = nil, ping: Ping? = nil,
     timing: Timing = Timing(), now: @escaping @Sendable () -> Date = Date.init,
-    preference: RelayPreference = .automatic, officialOnly: Bool = false, proRelay: Bool = YuyuBrand.PRO_RELAY
+    preference: RelayPreference = .automatic, officialOnly: Bool = false, proRelay: Bool = YuyuBrand.PRO_RELAY,
+    rdAccount: YuyuAccount? = nil
   ) {
+    self.rdAccount = rdAccount
     self.officialOnly = officialOnly
     self.proRelay = proRelay
     self.main = main
@@ -242,6 +253,8 @@ public actor RelayRegionService {
       do {
         let kept = try JSONDecoder().decode(Saved.self, from: data)
         saved = kept
+        // A persisted ETag has no proof of the current login.
+        if rdAccount != nil { saved.etag = nil }
         var maxSerial = kept.serial
         var loadedSignedList: RegionList?
         if let signed = kept.signed, let verified = RelayRegions.verify(signed, main: main, keys: keys) {
@@ -337,6 +350,11 @@ public actor RelayRegionService {
     guard self.active != active else { return }
     self.active = active
     if !active {
+      resetRD()
+      rdRetries.removeAll()
+      saved.etag = nil
+      etagOwner = nil
+      relayOwner = nil
       relay = nil
       exchanging?.cancel()
       exchanging = nil
@@ -367,8 +385,15 @@ public actor RelayRegionService {
   public func setOfficialOnly(_ officialOnly: Bool) {
     guard self.officialOnly != officialOnly else { return }
     self.officialOnly = officialOnly
+    resetRD()
+    saved.etag = nil
     changed()
-    if !officialOnly { Task { await measure(usableSponsors) } }
+    if !officialOnly {
+      Task {
+        if active, foreground, rdAccount != nil { await read() }
+        await measure(usableSponsors)
+      }
+    }
   }
 
   /// Whether sponsor nodes are used now.
@@ -475,6 +500,129 @@ public actor RelayRegionService {
     if reporting { await report() }
   }
 
+  // MARK: Remote Desktop
+
+  /// Only a current main-relay response can grant a node. Disk and forwarded lists can raise
+  /// the serial floor but cannot restore permission, even after a sign-in to the same account.
+  private var currentRD: RDNode? {
+    guard active, sponsorsOn, let view = rdView, view.owner.isCurrent,
+      view.serial >= saved.sponsorSerial
+    else { return nil }
+    return view.node
+  }
+
+  func rdAllowed(hostId: String, hostRelay: HostRelay) -> Bool {
+    guard active, sponsorsOn, let owner = rdAccount?.pairingAccount, owner.id != nil, owner.isCurrent else {
+      return false
+    }
+    if let groups = hostOwn[hostId]?.groups ?? hostRelay.groups { return groups.contains(.community) }
+    return !hostRelay.isOwn(main: main, officialOrigins: officialOrigins())
+  }
+
+  /// The transport owns the expiry timer and renewals. This binding outlives token rotation,
+  /// but cannot survive a change of account, endpoint, policy or eligibility.
+  func rdValid(_ grant: RDGrant) -> Bool {
+    grant.binding == rdBinding && currentRD == grant.node && grant.expiresAt > now()
+  }
+
+  private func endRD(_ binding: UUID) {
+    guard binding == rdBinding else { return }
+    rdRetries.removeAll()
+    resetRD()
+  }
+
+  private func resetRD() {
+    rdView?.owner.removeObserver(rdBinding)
+    rdBinding = UUID()
+    rdRefresh?.task.cancel()
+    rdRefresh = nil
+    if rdView != nil {
+      rdView = nil
+      changed()
+    }
+  }
+
+  private func updateRD(_ catalog: RegionList?, owner: PairingAccount) {
+    guard active, sponsorsOn, owner.isCurrent, owner.id != nil else { return }
+    guard let catalog, let node = catalog.rdNode else {
+      resetRD()
+      return
+    }
+    if let view = rdView, view.node != node || view.owner !== owner { resetRD() }
+    if rdView == nil {
+      let binding = rdBinding
+      guard
+        owner.observeEnd(
+          binding,
+          { [weak self] in
+            Task { await self?.endRD(binding) }
+          })
+      else { return }
+    }
+    let different = currentRD != node
+    rdView = (owner, node, catalog.serial)
+    if different { changed() }
+  }
+
+  /// A fresh exchange is separate from the ordinary token cache. A missing node grant or a
+  /// 4401/4403 can trigger only one further exchange for this node per minute.
+  func rdGrant(refresh: Bool = false) async -> RDGrant? {
+    guard active, sponsorsOn, !Task.isCancelled, let account = rdAccount else { return nil }
+    let owner = account.pairingAccount
+    guard owner.id != nil, owner.isCurrent else { return nil }
+    if let view = rdView, view.owner !== owner { endRD(rdBinding) }
+    if !refresh { return await fetchRDGrant(account, owner: owner, retryMissing: true) }
+    guard let node = currentRD else { return nil }
+    if let pending = rdRefresh, pending.node == node {
+      guard let grant = await pending.task.value, !Task.isCancelled, rdValid(grant), grant.node == node else {
+        return nil
+      }
+      return grant
+    }
+    let at = now()
+    rdRetries = rdRetries.filter { at.timeIntervalSince($0.value) < 60 }
+    guard rdRetries[node.id] == nil else { return nil }
+    rdRetries[node.id] = at
+    let task = Task { await self.fetchRDGrant(account, owner: owner, retryMissing: false) }
+    rdRefresh = (node, task)
+    let grant = await task.value
+    if !task.isCancelled { rdRefresh = nil }
+    guard !Task.isCancelled, !task.isCancelled, let grant, rdValid(grant), grant.node == node else { return nil }
+    return grant
+  }
+
+  private func fetchRDGrant(_ account: YuyuAccount, owner: PairingAccount, retryMissing: Bool) async -> RDGrant? {
+    let binding = rdBinding
+    guard owner.isCurrent, active, sponsorsOn, !Task.isCancelled,
+      let tokens = try? await account.relayToken(remoteDesktop: true),
+      owner.isCurrent, binding == rdBinding, !Task.isCancelled,
+      tokens.token.hasPrefix(Relay.relayTokenPrefix), tokens.expiresAt > now(),
+      let url = URL(string: main + Relay.regionsPath)
+    else { return nil }
+    // Do not consult mirrors or reuse a disk ETag. Only the main relay receives kr1.
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    request.setValue("Bearer \(tokens.token)", forHTTPHeaderField: "Authorization")
+    let answer = try? await fetchEndpoint(RelayEndpoint(origin: main), request)
+    guard owner.isCurrent, binding == rdBinding, !Task.isCancelled else { return nil }
+    guard let (data, response) = answer, response.statusCode == 200, response.url == url,
+      let body = try? JSONDecoder().decode(JSONValue.self, from: data),
+      let sponsors = body["sponsors"], takeSponsors(sponsors)
+    else {
+      resetRD()
+      return nil
+    }
+    updateRD(sponsorList, owner: owner)
+    guard let node = currentRD, binding == rdBinding else { return nil }
+    guard let credential = tokens.nodeTokens[node.id],
+      var grant = RDGrant(node: node, credential: credential, now: now())
+    else {
+      return retryMissing ? await rdGrant(refresh: true) : nil
+    }
+    grant.binding = binding
+    return grant
+  }
+
   // MARK: Tokens
 
   /// What the relays get now: the relay token where the main relay takes them, else the access
@@ -501,6 +649,7 @@ public actor RelayRegionService {
   private func renewRelayToken() async -> RelayToken? {
     if let exchanging { return await exchanging.value }
     let exchange = exchange
+    let owner = rdAccount?.pairingAccount
     let task = Task { () -> RelayToken? in
       do {
         return try await exchange()
@@ -511,12 +660,15 @@ public actor RelayRegionService {
     }
     exchanging = task
     let fresh = await task.value
+    guard !task.isCancelled else { return nil }
     exchanging = nil
+    guard owner?.isCurrent != false else { return nil }
     if fresh != nil { Logger.remote.info("Got a relay token") }
     let had = relay != nil
     let prevGroups = relay?.relayGroups
     let prevNodes = relay?.nodeTokens.keys
     if let fresh {
+      relayOwner = owner
       relay = fresh
     } else if let held = relay, held.expiresAt.timeIntervalSince(now()) <= timing.retryGap {
       relay = nil
@@ -639,21 +791,31 @@ public actor RelayRegionService {
     guard let url = URL(string: endpoint.origin + Relay.regionsPath) else { return false }
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
     request.setValue("application/json", forHTTPHeaderField: "Accept")
-    // Without a sponsors' list yet, the answer is read whole.
-    if useETag, let etag = saved.etag, list != nil, sponsorList != nil || !YuyuBrand.SPONSOR_NODES {
+    let owner =
+      endpoint.origin == main && hasRelayToken && relay?.token.hasPrefix(Relay.relayTokenPrefix) == true
+      ? relayOwner : nil
+    // Without a sponsors' list and an ETag from this same sign-in, read the whole response.
+    if useETag, let etag = saved.etag, list != nil, sponsorList != nil || !YuyuBrand.SPONSOR_NODES,
+      rdAccount == nil || (owner?.isCurrent == true && owner === etagOwner)
+    {
       request.setValue(etag, forHTTPHeaderField: "If-None-Match")
     }
+    let binding = rdBinding
     // The main relay alone hears who asks, to order the list for the account's plan.
-    if endpoint.origin == main, hasRelayToken, let token = relay?.token {
+    if endpoint.origin == main, hasRelayToken, let token = relay?.token, rdAccount == nil || owner?.isCurrent == true {
       request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     }
     do {
       let (data, response) = try await fetchEndpoint(endpoint, request)
+      if let owner, !owner.isCurrent { return false }
       if response.statusCode == 304 { return true }
       guard response.statusCode == 200 else { throw RegionsError("it answered \(response.statusCode)") }
       let body = try? JSONDecoder().decode(JSONValue.self, from: data)
       // Taken first and apart, so that neither list costs the other when it is bad.
       let sponsorsGood = takeSponsors(body?["sponsors"])
+      if let owner, owner.isCurrent, binding == rdBinding, response.url == url {
+        updateRD(sponsorsGood && body?["sponsors"] != nil ? sponsorList : nil, owner: owner)
+      }
       guard let body, let signed = SignedRegionList(json: body),
         let verified = RelayRegions.verify(signed, main: main, keys: keys)
       else { throw RegionsError("the list does not verify") }
@@ -663,6 +825,7 @@ public actor RelayRegionService {
       let same = saved.signed == signed
       list = verified
       saved.signed = signed
+      etagOwner = owner
       saved.etag = useETag && sponsorsGood ? response.value(forHTTPHeaderField: "ETag") : nil
       let knownChanged = rememberRegions(from: verified)
       save()
@@ -897,6 +1060,7 @@ public actor RelayRegionService {
     if let serial = forwarded?.serial, serial < saved.sponsorSerial { forwarded = nil }
     if let forwarded {
       saved.sponsorSerial = forwarded.serial
+      if let view = rdView, forwarded.serial > view.serial { resetRD() }
       rememberRegions(from: forwarded)
       if forwarded.serial > sponsorList?.serial ?? -1 {
         saved.etag = nil
@@ -1861,6 +2025,7 @@ public actor RelayRegionService {
       }
     }
 
+    snapshot.rdNode = currentRD
     snapshot.sponsorOrigins = Set(known.values.filter(\.region.isSponsor).map(\.region.origin))
     let orderedKnown = known.values.sorted { lhs, rhs in
       if lhs.serial != rhs.serial { return lhs.serial < rhs.serial }
@@ -2026,7 +2191,7 @@ public actor RelayRegionService {
   }()
 
   private static let urlSession: Fetch = { request in
-    let (data, response) = try await session.data(for: request)
+    let (data, response) = try await session.data(for: request, delegate: NoRedirects())
     guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
     return (data, http)
   }

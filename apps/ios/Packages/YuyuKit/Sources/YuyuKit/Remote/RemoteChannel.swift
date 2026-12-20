@@ -102,6 +102,7 @@ public actor RemoteChannel: HostChannel {
     /// (Community Sponsored Pool or primary fallback main relay). False on direct, self-hosted,
     /// and paid Official Relay (Pro).
     public let isOnBlockedRdRelay: Bool
+    let controlConnection: Int
     public let hostFeatures: Set<String>
     public let hasLocalPeers: Bool
     public let isConnected: Bool
@@ -345,6 +346,7 @@ public actor RemoteChannel: HostChannel {
   private var session: Session?
   /// Counts connections, so an upload stops once its connection ends.
   private var connection = 0
+  private var rdViewers: [String: RDPreparation] = [:]
   /// Rising on the session in the order the requests go, so the host's last one read says which
   /// went before it; the stream ids rise on it too.
   private var nextId = 1
@@ -723,6 +725,7 @@ public actor RemoteChannel: HostChannel {
   public func relayChanged() {
     guard !stopped, !ended else { return }
     guard relay?.allowed() == false else { return networkChanged() }
+    releaseRDViewers()
     if onKettuRelay(aside?.reach) {
       aside?.close()
       aside = nil
@@ -2471,6 +2474,13 @@ public actor RemoteChannel: HostChannel {
       let type = value["type"]?.stringValue
       if type != "closing" && type != "ping" && type != "pong" { counted() }
       switch type {
+      case "rd.prepared":
+        if let id = value["viewerId"]?.stringValue, let pending = rdViewers[id],
+          pending.connection == connection, pending.binding.matches(value)
+        {
+          pending.reply.continuation.yield(value)
+          pending.reply.continuation.finish()
+        }
       case "response":
         if let wire = value["id"]?.intValue, let id = inFlight.removeValue(forKey: wire) {
           received(value["result"] ?? .null, for: id)
@@ -2523,6 +2533,7 @@ public actor RemoteChannel: HostChannel {
           } else {
             continue
           }
+          releaseRDViewers()
           host.lastRelay = nil
           keep()
           continuation.yield(.host(host))
@@ -2565,6 +2576,7 @@ public actor RemoteChannel: HostChannel {
               changedHost = true
             }
             if let nextGroups = message.groups, nextGroups != updated.groups {
+              if !nextGroups.contains(.community) { releaseRDViewers() }
               updated.groups = nextGroups
               changedHost = true
             }
@@ -3277,6 +3289,7 @@ public actor RemoteChannel: HostChannel {
     for (id, call) in calls where call.method == "account.attach" {
       finish(id, .failure(Self.dropped))
     }
+    releaseRDViewers(notify: false)
     if closingTransport { session?.transport.close() }
     session = nil
     pingSentAt = nil
@@ -3467,6 +3480,48 @@ public actor RemoteChannel: HostChannel {
 
   // MARK: Data Lane & WebRTC P2P
 
+  func rdCurrent(_ context: DataLaneContext) -> Bool {
+    !stopped && !ended && !holdsRequests && session != nil && connection == context.controlConnection
+      && host.id == context.host.id && host.relay?.id == context.host.relay?.id
+      && host.relay?.groups?.contains(.community) != false && relay?.allowed() == true
+      && account() == context.client.account
+  }
+
+  func prepareRD(_ request: RDPreparation, context: DataLaneContext) async throws -> JSONValue {
+    let id = request.binding.viewerId
+    guard rdCurrent(context), session?.features.contains(rdRelayFeature) == true,
+      request.connection == connection, rdViewers[id] == nil, !Task.isCancelled
+    else { throw TransportError.closed }
+    rdViewers[id] = request
+    guard sendJSON(request.binding.message("rd.prepare")) else { throw TransportError.closed }
+    let timeout = Task {
+      guard (try? await Task.sleep(for: .seconds(15))) != nil else { return }
+      request.reply.continuation.finish()
+    }
+    defer { timeout.cancel() }
+    for await result in request.reply.stream {
+      try Task.checkCancellation()
+      guard rdCurrent(context), rdViewers[id] === request else { throw TransportError.closed }
+      return result
+    }
+    try Task.checkCancellation()
+    throw TransportError.closed
+  }
+
+  func releaseRD(_ request: RDPreparation, notify: Bool = true) {
+    let id = request.binding.viewerId
+    guard rdViewers[id] === request else { return }
+    rdViewers[id] = nil
+    if notify && connection == request.connection && !holdsRequests {
+      sendJSON(request.binding.message("rd.cancel"))
+    }
+    request.invalidate()
+  }
+
+  private func releaseRDViewers(notify: Bool = true) {
+    for request in rdViewers.values { releaseRD(request, notify: notify) }
+  }
+
   /// Returns a snapshot of connection parameters for dialing an independent `role: "data"` lane.
   public func dataLaneContext() async -> DataLaneContext {
     let main = relay?.main ?? Relay.main
@@ -3523,6 +3578,7 @@ public actor RemoteChannel: HostChannel {
       currentReach: session?.reach,
       isOnOfficialRelay: isOnCloud,
       isOnBlockedRdRelay: isOnBlockedRdRelay,
+      controlConnection: connection,
       hostFeatures: session?.features ?? [],
       hasLocalPeers: peers != nil,
       isConnected: !stopped && !ended && session != nil

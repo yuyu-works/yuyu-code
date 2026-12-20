@@ -1,8 +1,8 @@
 import AuthenticationServices
-import YuyuKit
 import Observation
 import SwiftUI
 import Synchronization
+import YuyuKit
 import os
 
 /// The signed-in account's id, which every connection's hello names, readable off the main thread.
@@ -134,7 +134,7 @@ final class AccountModel {
         file: (AppGroup.container ?? URL.applicationSupportDirectory).appending(path: "relay-regions.json"),
         accessToken: { await core.accessToken(refused: $0) }, exchange: { try await core.relayToken() },
         preference: initialPreference,
-        officialOnly: UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey))
+        officialOnly: UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey), rdAccount: core)
     self.regions = regions
     regionStatus = RelayRegionStatus(regions)
     relayAccess = RemoteChannel.RelayAccess(

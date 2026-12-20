@@ -1,0 +1,50 @@
+{
+  "a": "775d8c45def313515a27ff42ae34eabe",
+  "answer": {
+    "operator": "sponsor",
+    "rdPolicy": {
+      "enabled": true,
+      "expiresAt": 1797500150000,
+      "generation": 7,
+      "limitMbps": 37,
+      "maxStreams": 3,
+      "port": 35443,
+      "v": 1
+    },
+    "revocations": {
+      "families": [],
+      "key": "k1",
+      "signature": "6MkFbpCs5H045NDYTxw3qH8bVL-tNCtVgQi-HTwjn16HN27K2DP0jPtigkP2vAN8fTxGc3B5UCjKkSt54sbGCg"
+    },
+    "serverTime": 1797500000000,
+    "state": "online",
+    "tokenKeys": {
+      "k1": "AAqxTfW7QJduba-lE-GCtgFVpotl3L96fkwcWYJXWrQ"
+    },
+    "yield": false
+  },
+  "f": "b509d2ba72eb607a7d145da4ac19e069",
+  "heartbeat": {
+    "name": "applied policy",
+    "publicKey": "NuFW8Qb14Zbkz597Bq83X6b0k1BA1bqPRT5VeJ_Q-EU",
+    "lastTime": 1797499940000,
+    "now": 1797500000000,
+    "xNode": "nd_0000000000000000",
+    "xNodeTime": "1797500000000",
+    "xNodeSignature": "YSbU4p37Z-z0_MAj2NbNoAFQzwEGwc90KWdHoUERzvpzNIr76SAihTuF0eaRzOpZGRGByiofhcJfr8a3Qz56BA",
+    "body": "{\"revocationNonce\":\"G5Wo6T7cWKpYPg_E8h5NUCbyHwSelB9TleBFrCP4Pew\",\"bootId\":\"b7Jm2cQe5nR8tUxY\",\"version\":\"1.0.0\",\"bytesOut\":400000,\"bytesIn\":390000,\"computers\":4,\"devices\":5,\"uptimeSeconds\":60,\"rdVersion\":1,\"rdGeneration\":7,\"rdBytesOut\":310000,\"rdStreams\":1,\"rdRejectedBandwidth\":8,\"rdRejectedStreams\":4}",
+    "status": 200,
+    "expect": "ok"
+  },
+  "now": 1797500000000,
+  "ordinary": "kr2.eyJrIjoiazEiLCJuIjoicy0xYTJiM2M0ZCIsImEiOiI3NzVkOGM0NWRlZjMxMzUxNWEyN2ZmNDJhZTM0ZWFiZSIsImYiOiJiNTA5ZDJiYTcyZWI2MDdhN2QxNDVkYTRhYzE5ZTA2OSIsImkiOjE3OTc1MDAwMDAwMDAsImUiOjE3OTc1MDM2MDAwMDB9.42l7dcnMrcp-evzC2OE65AoeYPhmHi6xe0hr5dn-uxhF21xSZQw5Iu_izFmk5DwCZ_lFs70HZ7hwO3w5pEOvDQ",
+  "regionId": "s-1a2b3c4d",
+  "regionKey": "phy5l0MTNShm5IBvxtqs1oBtGZ100GCNG5TSqayP6_0",
+  "sponsors": {
+    "key": "yr1",
+    "payload": "eyJ2IjoxLCJzZXJpYWwiOjE3OTc1MDAwMDAsImlzc3VlZEF0IjoxNzk3NTAwMDAwMDAwLCJwbGFjZSI6eyJjb3VudHJ5IjoiQ04ifSwicmVnaW9ucyI6W3siaWQiOiJzLTFhMmIzYzRkIiwibmFtZSI6IlNhbXBsZSIsInVybCI6Imh0dHBzOi8vMTkyLjAuMi40OjM0NDQzIiwicGluIjoicE1tY2dLbHI5YWFOYTRBM3VGcmYyNlFHY3FTWkZWZGM1UTBrRmhDSmVTcyIsInN0YXRlIjoiYWN0aXZlIiwiZ3JvdXAiOiJjb21tdW5pdHkiLCJvcGVyYXRvciI6InNwb25zb3IiLCJyZCI6eyJ2IjoxLCJnZW5lcmF0aW9uIjo3LCJwb3J0IjozNTQ0MywibWF4U3RyZWFtcyI6M319XSwic3R1biI6W119",
+    "signature": "yRcKnxiORUBdtqXUMqgl_sbSHElqCQxds2pC21E_4yIfrfjCP2q3-t7n1xV69tJ59ddF48F3Dn4VCowR8zoWCw"
+  },
+  "token": "kr2.eyJrIjoiazEiLCJuIjoicy0xYTJiM2M0ZCIsImEiOiI3NzVkOGM0NWRlZjMxMzUxNWEyN2ZmNDJhZTM0ZWFiZSIsImYiOiJiNTA5ZDJiYTcyZWI2MDdhN2QxNDVkYTRhYzE5ZTA2OSIsImkiOjE3OTc1MDAwMDAwMDAsImUiOjE3OTc1MDM2MDAwMDAsInJkIjo3fQ.Os3xwH5UXqAsnrlHROZU-8ukyXyMBZ044qAO2O4YYDpTMmXmDWeS4K97c2l3v7G3WVqpko9eVPMIeQJJajfRAA",
+  "tokenKey": "AAqxTfW7QJduba-lE-GCtgFVpotl3L96fkwcWYJXWrQ"
+}

@@ -200,8 +200,10 @@ public struct AccountService: Sendable {
 
   /// A relay token for the access token: only the relays take it, and only for about an hour, so
   /// the relays never hold anything that can act on the account.
-  public func relayToken(_ accessToken: String) async throws -> RelayToken {
-    var request = URLRequest(url: base.appending(path: "api/v1/relay/token"))
+  public func relayToken(_ accessToken: String, remoteDesktop: Bool = false) async throws -> RelayToken {
+    let url = base.appending(path: "api/v1/relay/token")
+    var request = URLRequest(
+      url: remoteDesktop ? url.appending(queryItems: [URLQueryItem(name: "rd", value: "1")]) : url)
     request.httpMethod = "POST"
     request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
     let body = try await send(request, path: "/api/v1/relay/token")
@@ -338,7 +340,7 @@ public struct AccountService: Sendable {
   }
 }
 
-private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
   func urlSession(
     _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
     newRequest request: URLRequest
