@@ -25,6 +25,8 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
+import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
+import com.anzhiyu.yuyucode.kit.voice.VolcengineCredentials
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -364,6 +366,60 @@ class AccountTest {
                 "${AccountService.DEFAULT_REDIRECT_URI}?error=device_limit&state=$state"
             },
         )
+    }
+
+    @Test
+    fun signOutResetsVoice() = runBlocking {
+        for (revoked in listOf(false, true)) {
+            val server = FakeAccountServer()
+            val secrets = MemorySecretStore()
+            val voice = VoiceInputSecretStore(secrets)
+            voice.save(VolcengineCredentials(apiKey = "synthetic"))
+            secrets.write(byteArrayOf(42), "unrelated")
+            var useVolcengine = true
+            val account = YuyuAccount(
+                service = server.service(),
+                store = AccountStore(secrets, voice) { useVolcengine = false },
+                client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+            )
+            account.signIn { throw SignInCancelledException() }
+            assertNotNull(voice.load())
+            assertTrue(useVolcengine)
+            assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
+            val session = account.sessionGeneration
+            if (revoked) {
+                server.accessTokens.clear()
+                server.revokedFamilies[1] = "signed_out"
+                account.check()
+            } else {
+                account.signOut()
+            }
+            assertTrue(account.status.value is AccountStatus.SignedOut)
+            assertNull(account.commitIfCurrent(session) { voice.save(VolcengineCredentials(apiKey = "stale")) })
+            assertNull(voice.load())
+            assertFalse(useVolcengine)
+            assertArrayEquals(byteArrayOf(42), secrets.read("unrelated"))
+        }
+    }
+
+    @Test
+    fun voiceDeletionFailureDoesNotBlockSignOutOrEngineReset() = runBlocking {
+        val server = FakeAccountServer()
+        val secrets = MemorySecretStore()
+        val voice = VoiceInputSecretStore(object : SecretStore by secrets {
+            override fun delete(account: String) = error("Simulated storage failure")
+        })
+        var useVolcengine = true
+        val account = YuyuAccount(
+            service = server.service(),
+            store = AccountStore(secrets, voice) { useVolcengine = false },
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+        )
+        assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
+        account.signOut()
+        assertFalse(useVolcengine)
+        assertNull(secrets.read(AccountStore.ITEM_KEY))
+        assertEquals(AccountStatus.PlainSignedOut, account.status.value)
     }
 
     private fun account(server: FakeAccountServer, secrets: SecretStore) = YuyuAccount(

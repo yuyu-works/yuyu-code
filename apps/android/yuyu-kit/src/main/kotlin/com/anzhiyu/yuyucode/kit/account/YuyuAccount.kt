@@ -23,6 +23,7 @@ import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
 import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
+import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
@@ -32,6 +33,8 @@ import java.net.URLDecoder
  */
 class AccountStore(
     private val store: SecretStore,
+    private val voice: VoiceInputSecretStore = VoiceInputSecretStore(store),
+    private val resetVoiceEngine: () -> Unit = {},
 ) {
     @Serializable
     internal data class Stored(
@@ -51,6 +54,14 @@ class AccountStore(
 
     internal fun remove() {
         store.delete(ITEM_KEY)
+    }
+
+    internal fun clearVoiceInput() {
+        try {
+            voice.clear()
+        } finally {
+            resetVoiceEngine()
+        }
     }
 
     /** A browser sign-in waiting for its callback: its PKCE verifier and state. */
@@ -316,18 +327,13 @@ class YuyuAccount(
         val revoking = withStoredLock {
             // 立即递增 generation 并清空本地登录态：
             // 若此时有在途 refresh，它返回后检测到 refreshGen != generation 会自动 revoke 刚换出的新令牌，绝不覆盖登出态。
-            generation += 1L
             if (_status.value is AccountStatus.SigningIn) {
+                generation += 1L
                 setStatusLocked(AccountStatus.PlainSignedOut)
                 return@withStoredLock null
             }
             val currentToken = stored?.refreshToken
-            stored = null
-            access = null
-            dirtyStored = false
-            resetClientMetadataSyncLocked()
-            setStatusLocked(AccountStatus.PlainSignedOut)
-            runCatching { store.remove() }
+            forgetStateLocked(null)
             // On its own, so leaving the page that signed out does not leave the token valid.
             currentToken?.let { backgroundScope.launch { runCatching { service.revoke(it) } } }
         }
@@ -918,17 +924,18 @@ class YuyuAccount(
                 else -> return@withStoredLock
             }
             forgetStateLocked(reason)
-            runCatching { store.remove() }
         }
     }
 
     private fun forgetStateLocked(reason: SignedOutReason?) {
         generation += 1L
+        if (stored != null) runCatching { store.clearVoiceInput() }
         stored = null
         access = null
         dirtyStored = false
         resetClientMetadataSyncLocked()
         setStatusLocked(AccountStatus.SignedOut(reason = reason, failure = null))
+        runCatching { store.remove() }
     }
 
     private fun setStatusLocked(next: AccountStatus): AccountStatus {
