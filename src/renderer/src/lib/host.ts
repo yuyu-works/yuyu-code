@@ -1639,6 +1639,12 @@ export function reloadAppWindow(): void {
   window.location.reload()
 }
 
+/** Whether a request went without an answer, not refused: the host may have done it all the same. */
+export function isAnswerLost(error: unknown): boolean {
+  const code = errorCode(error)
+  return code === 'host_offline' || code === 'host_restarted' || code === 'timeout'
+}
+
 /** What to show for a failed request: the host's own words, or the port's in the user's language. */
 export function errorMessage(error: unknown): string {
   // The preload cannot translate, so its one error a user meets is worded here.
