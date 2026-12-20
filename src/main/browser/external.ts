@@ -279,6 +279,7 @@ export class ExternalBrowserManager {
   private readonly extensionServer: ExtensionServer
   private readonly extTargets = new Map<string, ExtensionCdpTarget>()
   private readonly extKnownTabs = new Map<string, ExtensionKnownTab>()
+  private readonly lastAppliedTabList = new WeakMap<ExtensionConnection, number>()
   /** Bidirectional mapping between extension tab IDs (ext:<instanceId>:<tabId>) and CDP targetIds. */
   private readonly extToCdpTargetId = new Map<string, string>()
   private readonly cdpToExtTabIds = new Map<string, Set<string>>()
@@ -2376,7 +2377,14 @@ export class ExternalBrowserManager {
   }
 
   private async refreshExtensionTabs(conn: ExtensionConnection): Promise<ExtensionTabRecord[]> {
+    const generation = ++this.nextGeneration
     const res = await conn.request<{ tabs?: ExtensionTabRecord[] }>('tabs.list')
+    // A popup share can refresh the same profile while an older list is still in flight.
+    // Applying the older snapshot would make pruneDeadTabs revoke the new share.
+    if (generation < (this.lastAppliedTabList.get(conn) ?? 0)) {
+      return [...this.extKnownTabs.values()].filter((tab) => tab.instanceId === conn.instanceId)
+    }
+    this.lastAppliedTabList.set(conn, generation)
     const tabs = Array.isArray(res?.tabs) ? res.tabs : []
     const liveIds = new Set<string>()
     for (const tab of tabs) {
