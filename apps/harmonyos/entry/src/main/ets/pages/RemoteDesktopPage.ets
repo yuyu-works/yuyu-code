@@ -159,13 +159,13 @@ struct DesktopStage {
     this.viewer?.release();
   }
 
-  private enabled(): boolean {
+  private canSendInput(): boolean {
     return this.visible && this.foreground && !this.inactive && !this.security.locked &&
       this.info.phase === 'live' && this.info.control;
   }
 
   private input(event: RemoteDesktopInputEvent, canvas: boolean): void {
-    if (!this.enabled()) return;
+    if (!this.canSendInput()) return;
     if (canvas && (event.kind === 'key' || event.kind === 'mouseButton') && event.action !== 'up') {
       const modifiers = this.sticky.activeModifiers();
       if (modifiers.length > 0) {
@@ -376,14 +376,17 @@ struct DesktopStage {
     Column() {
       RemoteDesktopToolbar({
         palette: this.palette, language: this.language, platform: this.store.hostById(this.hostId)?.platform ?? '',
-        canControl: this.enabled(), trackpad: this.trackpad, quality: this.info.quality,
+        canControl: this.canSendInput(), trackpad: this.trackpad, quality: this.info.quality,
         displayIndex: this.info.screens.indexOf(this.info.screen), displayCount: this.info.screens.length,
         imeOpen: this.ime, sticky: this.sticky, stickyRevision: $stickyRevision,
         onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
         onIme: (open: boolean): void => { this.ime = open; },
         onTrackpad: (trackpad: boolean): void => { this.trackpad = trackpad; },
         onQuality: (quality: RemoteDesktopQuality): void => this.viewer?.setQuality(quality),
-        onDisplay: (index: number): void => this.viewer?.selectDisplay(this.info.screens[index]),
+        onDisplay: (index: number): void => {
+          this.clearModifiers();
+          this.viewer?.selectDisplay(this.info.screens[index]);
+        },
         onMode: (): void => this.viewer?.setMode(this.info.control ? 'view' : 'control'),
         onRelease: (): void => this.release(),
       });
@@ -397,7 +400,7 @@ struct DesktopStage {
       } else {
         RemoteDesktopCanvas({
           controller: this.video, videoWidth: this.videoWidth, videoHeight: this.videoHeight, trackpad: this.trackpad,
-          canControl: this.enabled(), imeOpen: this.ime, cursorX: this.cursorX, cursorY: this.cursorY,
+          canControl: this.canSendInput(), imeOpen: this.ime, cursorX: this.cursorX, cursorY: this.cursorY,
           cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, resetId: this.resetId,
           onInput: (event: RemoteDesktopInputEvent): void => this.input(event, true),
           onRelease: (): void => this.release(),

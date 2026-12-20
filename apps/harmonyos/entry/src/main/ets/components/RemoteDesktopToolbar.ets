@@ -67,7 +67,7 @@ export struct RemoteDesktopToolbar {
     this.locked = this.active.filter((mod: RemoteDesktopModifier): boolean => this.sticky.modeOf(mod) === 'locked');
   }
 
-  private key(code: string): void {
+  private sendKey(code: string): void {
     if (!this.canControl) return;
     this.onInput(toolbarKey(code, this.sticky));
     this.stickyRevision++;
@@ -164,7 +164,7 @@ export struct RemoteDesktopToolbar {
       .textAlign(TextAlign.Center).backgroundColor(this.palette.card)
       .border({ width: 0.75, color: this.palette.line }).borderRadius(9)
       .accessibilityText(code === 'Backspace' ? this.copy().backspace : code === 'Enter' ? this.copy().enter : code)
-      .onClick((): void => this.key(code));
+      .onClick((): void => this.sendKey(code));
   }
 
   @Builder
@@ -272,7 +272,6 @@ export struct RemoteDesktopToolbar {
           .selected(this.displayIndex === index).selectIcon(true)
           .onClick((): void => {
             if (index === this.displayIndex || index >= this.displayCount) return;
-            this.onRelease();
             this.onDisplay(index);
           });
       }, (index: number): string => index.toString());
@@ -333,7 +332,6 @@ export struct RemoteDesktopToolbar {
         .accessibilityText(this.canControl ? this.copy().lock : this.copy().readOnly)
         .onClick((): void => {
           this.resetInput();
-          this.onRelease();
           this.onMode();
         });
       Row() { this.Pill('chevron-down', '', false); }
@@ -366,12 +364,12 @@ export struct RemoteDesktopToolbar {
         })
         .onWillDelete((value: DeleteValue): boolean => {
           if (this.composing || this.draft.length > 0 || value.direction !== TextDeleteDirection.BACKWARD) return true;
-          this.key('Backspace');
+          this.sendKey('Backspace');
           return false;
         })
         .onKeyEvent((event: KeyEvent): boolean => {
           if (this.composing || this.draft.length > 0 || harmonyKeyCodeToW3C(event.keyCode) !== 'Backspace') return false;
-          if (event.type === KeyType.Down) this.key('Backspace');
+          if (event.type === KeyType.Down) this.sendKey('Backspace');
           return true;
         })
         .onPaste((text: string, event: PasteEvent): void => {

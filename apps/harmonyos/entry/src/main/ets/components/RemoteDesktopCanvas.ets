@@ -179,9 +179,9 @@ export struct RemoteDesktopCanvas {
     }
   }
 
-  private key(event: KeyEvent): boolean {
+  private handleHardwareKey(event: KeyEvent): boolean {
     if (!this.canControl || this.imeOpen) return false;
-    if (event.type === KeyType.CANCEL) {
+    if (event.type !== KeyType.Down && event.type !== KeyType.Up) {
       this.gestures.cancel();
       return false;
     }
@@ -214,7 +214,7 @@ export struct RemoteDesktopCanvas {
     .onTouch((event: TouchEvent): void => this.touch(event))
     .onMouse((event: MouseEvent): void => this.mouse(event))
     .onAxisEvent((event: AxisEvent): void => this.axis(event))
-    .onKeyEvent((event: KeyEvent): boolean => this.key(event))
+    .onKeyEvent((event: KeyEvent): boolean => this.handleHardwareKey(event))
     .onBlur((): void => this.gestures.cancel())
   }
 }
