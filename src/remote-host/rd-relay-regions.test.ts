@@ -71,8 +71,8 @@ const official = signed(REGION_LIST_CONTEXT, 1, [
   { id: 'backup', name: 'Backup', url: backup, state: 'active' },
 ])
 
-function relayToken(a: string): string {
-  const payload = Buffer.from(JSON.stringify({ a, f: 'login', e: expiresAt })).toString('base64url')
+function relayToken(a: string, e = expiresAt): string {
+  const payload = Buffer.from(JSON.stringify({ a, f: 'login', e })).toString('base64url')
   return `kr1.${payload}.signature`
 }
 
@@ -82,6 +82,8 @@ async function setup(initialStatus = 200, dir?: string) {
   const state = {
     now,
     status: initialStatus,
+    official,
+    backupSponsors: vector.sponsors as SignedRegionList,
     account: 'alpha',
     relay: relayToken('alpha'),
     sponsors: vector.sponsors as SignedRegionList | undefined,
@@ -100,9 +102,10 @@ async function setup(initialStatus = 200, dir?: string) {
     if (pathname === '/v1') return reply(200, { relay: 'yuyu', protocol: 1, features: ['regions'] })
     if (pathname !== '/v1/regions') return reply(204)
     reads.push({ origin, headers: options.headers ?? {} })
-    if (origin === backup) return reply(200, { ...official, sponsors: vector.sponsors })
+    if (origin === backup) return reply(200, { ...official, sponsors: state.backupSponsors })
     await state.wait
-    return reply(state.status, { ...official, sponsors: state.sponsors })
+    if (!state.status) throw new Error('Offline')
+    return reply(state.status, { ...state.official, sponsors: state.sponsors })
   })
   const rdRefresh = vi.fn<(id: string) => Promise<void>>(async () => {})
   const rdChanged = vi.fn()
@@ -285,6 +288,92 @@ describe('a desktop Remote Desktop catalog', () => {
     expect(regions.tokenFor(sponsor.url)).toBe(token)
     expect(regions.officialNodes().find((node) => node.id === id)?.remoteDesktop).toBeUndefined()
   })
+
+  it.each([0, 429, 500, 503])(
+    'keeps the current viewer but refuses new dials on a temporary main failure (%i)',
+    async (status) => {
+      const { regions, state, reads, rdRefresh } = await setup()
+      const current = await regions.rdGrant()
+      expect(current?.token).toBe(token)
+      state.status = status
+      expect(await regions.rdGrant(id)).toBeNull()
+      expect(regions.rdCurrent(id)).toEqual(current)
+      const refresh = regions.source.refresh()
+      expect(await regions.rdGrant()).toBeNull()
+      await refresh
+      expect(reads.at(-1)).toEqual({ origin: backup, headers: {} })
+      expect(regions.rdCurrent(id)).toEqual(current)
+      expect(rdRefresh).not.toHaveBeenCalled()
+      state.status = 200
+      expect(await regions.rdGrant()).toEqual(current)
+    },
+  )
+
+  it('does not extend a held credential before main revalidates the route', async () => {
+    const { regions, state } = await setup()
+    const current = await regions.rdGrant()
+    state.status = 429
+    expect(await regions.rdGrant()).toBeNull()
+    state.now += 60_000
+    const nextExpiry = expiresAt + 60_000
+    const payload = Buffer.from(
+      JSON.stringify({
+        k: 'test',
+        n: id,
+        rd: sponsor.rd.generation,
+        a: vector.a,
+        f: vector.f,
+        i: state.now,
+        e: nextExpiry,
+      }),
+    ).toString('base64url')
+    const nextToken = `kr2.${payload}.${Buffer.alloc(64, 1).toString('base64url')}`
+    state.relay = relayToken(state.account, nextExpiry)
+    state.nodes = { [id]: { token: nextToken, expiresAt: nextExpiry } }
+    regions.update()
+    expect(regions.rdCurrent(id)).toEqual(current)
+    state.now = expiresAt
+    expect(regions.rdCurrent(id)).toBeNull()
+    expect(await regions.rdGrant(id)).toBeNull()
+    state.status = 304
+    expect((await regions.rdGrant(id))?.token).toBe(nextToken)
+  })
+
+  it('lets a newer signed fallback narrow a held view and still honors token withdrawal', async () => {
+    const { regions, state } = await setup()
+    state.sponsors = vector.multiSponsors
+    state.nodes = bothTokens
+    expect((await regions.rdGrant(id))?.token).toBe(token)
+    expect(regions.rdCurrent(secondSponsor.id)?.token).toBe(vector.secondToken)
+    state.backupSponsors = signed(SPONSOR_LIST_CONTEXT, original.serial + 1, [sponsor])
+    state.status = 503
+    await regions.source.refresh()
+    expect(regions.rdCurrent(secondSponsor.id)).toBeNull()
+    expect(regions.rdCurrent(id)?.token).toBe(token)
+    expect(await regions.rdGrant(id)).toBeNull()
+    state.nodes = {}
+    regions.update()
+    expect(regions.rdCurrent(id)).toBeNull()
+  })
+
+  it.each(['withdrawn', 'sponsor signature', 'official signature', 'denied'])(
+    'invalidates a live route immediately after a temporary outage (%s)',
+    async (failure) => {
+      const { regions, state } = await setup()
+      state.status = 503
+      expect(await regions.rdGrant()).toBeNull()
+      expect(regions.rdCurrent(id)?.token).toBe(token)
+      state.status = 200
+      if (failure === 'withdrawn')
+        state.sponsors = signed(SPONSOR_LIST_CONTEXT, original.serial + 1, [])
+      if (failure === 'sponsor signature')
+        state.sponsors = { ...vector.sponsors, signature: 'AAAA' }
+      if (failure === 'official signature') state.official = { ...official, signature: 'AAAA' }
+      if (failure === 'denied') state.status = 403
+      expect(await regions.rdGrant()).toBeNull()
+      expect(regions.rdCurrent(id)).toBeNull()
+    },
+  )
 
   it('drops a stale serial, withdrawn marker, changed generation or login, including in-flight responses', async () => {
     const { regions, state, reads, rdChanged } = await setup()
