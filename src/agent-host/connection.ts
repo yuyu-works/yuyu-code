@@ -93,6 +93,10 @@ export type RequeuedMessage =
 /** What a live session gives the connection; Kettu types only. */
 export interface SessionTarget {
   context(): MapperContext
+  /** Re-evaluate the current segment, since a background report can resume a live turn. */
+  isOwnerDirect?(): boolean
+  /** Only agy may honor an owner's delegated Full access for this segment. */
+  isOwnerDelegatedFullAccess?(): boolean
   apply(output: MapperOutput): void
   /** Resolves with the user's answer; rejects with `signal.reason` once the agent withdraws it. */
   requestPermission(request: PermissionRequest, signal: AbortSignal): Promise<PermissionAnswer>
@@ -139,6 +143,13 @@ export interface SessionTarget {
    * 确保增量更新接续既有历史位置且不重复回放旧消息。
    */
   prepareSubagent?(acpSessionId: string): Promise<void>
+}
+
+export function isOwnerDirectTarget(target: SessionTarget | undefined | null): boolean {
+  if (!target) return false
+  if (target.isOwnerDirect) return target.isOwnerDirect()
+  const { origin, parentId } = target.context().thread.session
+  return origin === 'user' && parentId === null
 }
 
 export interface ConnectionHooks {
@@ -646,6 +657,8 @@ export type HiddenPurpose =
 
 /** How a session is opened, loaded, resumed or forked. */
 export interface SessionOptions {
+  /** An imported Claude transcript has no usable original working directory. */
+  searchAllProjects?: true
   mcpServers?: readonly McpServer[]
   /** Folders whose subfolders are skills Kettu adds, for an agent that takes extra skill roots. */
   skillRoots?: readonly string[]
@@ -719,6 +732,12 @@ export interface SessionOptions {
    * scope check.
    */
   enforcedPermissionMode?: WorkflowPermissionMode
+  /**
+   * Allows fine-grained per-session grants (`mcp_tool`, `write_dir`, `command_prefix`) inside the
+   * adapter's permission gate for user-owned enforced sessions without an outer `routineScope`
+   * (such as delegated Pi user sub-sessions). Omitted for `routine` and `bot_work` sessions.
+   */
+  enforcedSessionGrants?: boolean
   /**
    * Set when attaching after Kettu's own clean idle release (with no local turns, commands, or
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.
@@ -820,6 +839,12 @@ export interface AgentConnection {
   defaultMode?(cwd: string): Promise<string>
   /** Whether this live connection currently supports Full access mode. */
   offersFullAccess?(): boolean
+  /**
+   * How an open session titles itself, when a specific session differs from the connection-wide
+   * `capabilities.ownTitles` (for example, a Claude Code session on a custom gateway whose model
+   * cannot run `generate_session_title`). Returns `undefined` when the session is not open.
+   */
+  ownTitlesFor?(sessionId: string): OwnTitles | null | undefined
 
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */

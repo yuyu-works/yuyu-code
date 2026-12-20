@@ -74,6 +74,8 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
   public var officialRelayRestricted: Bool
   /// Structured P2P NAT failure reason when an automatic P2P punch failed.
   public var p2pReason: P2pFailureReason?
+  /// Local observations only. A peer cannot supply these through an error payload.
+  public var dataLaneFailure: DataLaneFailure?
   /// Optional cooldown wait in milliseconds before the next automatic P2P attempt.
   public var retryAfterMs: Int?
   /// What a check found, with the file it is in, where the host passes the Marketplace's on.

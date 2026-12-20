@@ -5,6 +5,7 @@
 // - `remote.stream.send`（权限：`remote.stream`，单条消息 UTF-8 JSON 上限 256 KiB）
 // 每项调用均由 `PluginHostClient` 强制走 `missingPermission` 鉴权，并在此层完成严格参数校验后桥接至主进程与 `remote-host`。
 
+import { PluginCallError, pluginCallErrorCode } from '@shared/plugin-host'
 import {
   PLUGIN_REMOTE_INBOX_MAX_BYTES,
   type PluginRemoteAnswer,
@@ -36,7 +37,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function parseHostId(value: unknown): string {
   if (typeof value !== 'string' || value.trim().length === 0 || value.length > MAX_HOST_ID_CHARS) {
-    throw new Error('hostId must be a non-empty string')
+    throw new PluginCallError('invalid_params', 'hostId must be a non-empty string')
   }
   return value.trim()
 }
@@ -47,7 +48,7 @@ function parseTunnelId(value: unknown): string {
     value.trim().length === 0 ||
     value.length > MAX_TUNNEL_ID_CHARS
   ) {
-    throw new Error('tunnelId must be a non-empty string')
+    throw new PluginCallError('invalid_params', 'tunnelId must be a non-empty string')
   }
   return value.trim()
 }
@@ -63,11 +64,15 @@ export function remoteCalls(
     name: string,
   ): Promise<unknown> => {
     if (!deps) {
-      throw new Error(`${name} is unavailable in this host`)
+      throw new PluginCallError('unavailable', `${name} is unavailable in this host`)
     }
     const answer = await deps.call(pluginId, call)
     if (!answer.ok) {
-      throw new Error(`${answer.code}: ${answer.message}`)
+      throw new PluginCallError(
+        pluginCallErrorCode(answer.code),
+        // Plugins written before `error.code` read the code off the front of the message.
+        `${answer.code}: ${answer.message}`,
+      )
     }
     return answer.result
   }
@@ -93,11 +98,17 @@ export function remoteCalls(
       permission: 'remote.forward',
       run: async ({ pluginId }, [params]) => {
         if (!isRecord(params)) {
-          throw new Error('remote.forward.open expects an options object')
+          throw new PluginCallError(
+            'invalid_params',
+            'remote.forward.open expects an options object',
+          )
         }
         const hostId = parseHostId(params.hostId)
         if (!isValidForwardPort(params.remotePort)) {
-          throw new Error('remotePort must be an integer between 1 and 65535')
+          throw new PluginCallError(
+            'invalid_params',
+            'remotePort must be an integer between 1 and 65535',
+          )
         }
         let localPort: number | undefined
         if (params.localPort !== undefined) {
@@ -107,7 +118,10 @@ export function remoteCalls(
             params.localPort < 0 ||
             params.localPort > 65535
           ) {
-            throw new Error('localPort must be 0 or an integer between 1 and 65535')
+            throw new PluginCallError(
+              'invalid_params',
+              'localPort must be 0 or an integer between 1 and 65535',
+            )
           }
           if (params.localPort > 0) localPort = params.localPort
         }
@@ -157,33 +171,46 @@ export function remoteCalls(
         // consuming the one-time handle so invalid or unauthorized calls never burn a valid handle.
         const missing = missingPermission('remote.stream', permissions)
         if (missing) {
-          throw new Error(`remote.inbox.send requires the ${missing} permission`)
+          throw new PluginCallError(
+            'permission_denied',
+            `remote.inbox.send requires the ${missing} permission`,
+          )
         }
         if (!isRecord(params)) {
-          throw new Error('remote.inbox.send expects an options object')
+          throw new PluginCallError('invalid_params', 'remote.inbox.send expects an options object')
         }
         if ('filePath' in params && params.filePath !== undefined) {
-          throw new Error(
+          throw new PluginCallError(
+            'invalid_params',
             'remote.inbox.send does not accept local file paths; pass a plugin-owned file handle instead',
           )
         }
         const hostId = parseHostId(params.hostId)
         const fileName = sanitizeInboxFilename(params.fileName)
         if (!fileName) {
-          throw new Error('fileName must be a valid safe file name')
+          throw new PluginCallError('invalid_params', 'fileName must be a valid safe file name')
         }
         if (!deps || !files) {
-          throw new Error('remote.inbox.send is unavailable in this host')
+          throw new PluginCallError('unavailable', 'remote.inbox.send is unavailable in this host')
         }
         if (typeof params.handle !== 'string' || !files.has(pluginId, params.handle)) {
-          throw new Error('A file handle is unknown, already used or expired')
+          throw new PluginCallError(
+            'not_found',
+            'A file handle is unknown, already used or expired',
+          )
         }
         const bytes = files.take(pluginId, params.handle)
         if (!bytes) {
-          throw new Error('A file handle is unknown, already used or expired')
+          throw new PluginCallError(
+            'not_found',
+            'A file handle is unknown, already used or expired',
+          )
         }
         if (bytes.byteLength === 0 || bytes.byteLength > PLUGIN_REMOTE_INBOX_MAX_BYTES) {
-          throw new Error(`File payload must be 1 byte to ${PLUGIN_REMOTE_INBOX_MAX_BYTES} bytes`)
+          throw new PluginCallError(
+            'too_large',
+            `File payload must be 1 byte to ${PLUGIN_REMOTE_INBOX_MAX_BYTES} bytes`,
+          )
         }
         const dataBase64 = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(
           'base64',
@@ -204,17 +231,24 @@ export function remoteCalls(
       permission: 'remote.stream',
       run: async ({ pluginId }, [params]) => {
         if (!isRecord(params)) {
-          throw new Error('remote.stream.send expects an options object')
+          throw new PluginCallError(
+            'invalid_params',
+            'remote.stream.send expects an options object',
+          )
         }
         const hostId = parseHostId(params.hostId)
         if (!isValidChannelName(params.channel)) {
-          throw new Error(`Invalid channel name: ${String(params.channel)}`)
+          throw new PluginCallError(
+            'invalid_params',
+            `Invalid channel name: ${String(params.channel)}`,
+          )
         }
         // 在 agent-host 侧提前校验可序列化性与 256 KiB UTF-8 JSON 硬上限，避免超大载荷跨进程复制。
         try {
           encodeTier2Message(params.payload)
         } catch (error) {
-          throw new Error(
+          throw new PluginCallError(
+            params.payload === undefined ? 'invalid_params' : 'too_large',
             error instanceof Error
               ? error.message
               : `Payload must be JSON-serializable within ${TIER2_MAX_MESSAGE_BYTES} bytes`,

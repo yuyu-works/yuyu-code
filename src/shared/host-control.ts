@@ -62,6 +62,7 @@ import type {
   PluginSyncBackendInfo,
 } from './plugin-sync'
 import type { ClientForwardTunnel, RemoteTransferItem } from './remote/transfers'
+import type { TwoWayPrompt, TwoWayResult, TwoWayTarget } from './remote/two-way'
 import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from './remote/user-forwards'
 import type { InboxRecentItem } from './remote/inbox'
 import type { PairingState } from './remote/pairing'
@@ -1070,11 +1071,10 @@ export type MainToRemoteHost =
        */
       account?: string | null
       daemonEpoch?: number | null
-      /**
-       * The desktop app's client takes another computer as a host when a device asks, so
-       * welcomes offer `remote.addReverseHost`. Absent, as under the daemon, they do not.
-       */
+      /** Legacy reverse pairing for the daemon CLI. */
       reverseHosts?: boolean
+      /** Only a desktop with a local owner prompt can negotiate mutual access. */
+      twoWay?: boolean
       /** Initial outbound patch pace (ms) for connected remote hosts; 0 for foreground streaming. */
       clientPaceMs?: number
       /** 启用桌面窗口直连事件 MessagePort（高频事件直接从 remote-host 发往窗口，不再经主进程中转）。 */
@@ -1191,6 +1191,8 @@ export type MainToRemoteHost =
   // A device that added this computer keeps the device's own host as a host here; answered by
   // remote-host:reverse-host under the same id.
   | { type: 'remote-host:add-reverse-host'; requestId: number; host: ReverseHost }
+  | { type: 'remote-host:two-way'; requestId: number; target: TwoWayTarget }
+  | { type: 'remote-host:two-way-answer'; requestId: string; allow: boolean }
   // This computer's user saw the same code on both screens, or not, which ends the pairing;
   // `reverse`: once added, that host is let use this computer too.
   | { type: 'remote-host:pair-match'; pairId: number; match: boolean; reverse?: boolean }
@@ -1241,8 +1243,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:host-addresses'; id: string; addresses: DirectAddress[] }
   // Per-host relay route preference ('auto', 'own', or 'official') for a known host.
   | { type: 'remote-host:host-relay-route'; id: string; route: HostRelayRoute }
-  // Forgets a host here; nothing changes on it.
-  | { type: 'remote-host:remove-host'; id: string }
+  // Forget the host and its linked grant. A delayed peer revocation only applies to a removed host.
+  | { type: 'remote-host:remove-host'; id: string; ifRemoved?: true }
   // An action of the page of a host added over SSH, run there over SSH; answered by
   // remote-host:ssh-managed under the same id.
   | { type: 'remote-host:manage-ssh'; requestId: number; id: string; action: SshManageAction }
@@ -1263,7 +1265,13 @@ export type MainToRemoteHost =
   // and the hosts not connected are tried at once.
   | { type: 'remote-host:resume' }
   // Renames a paired device; answered by remote-host:device-renamed when requestId is given.
-  | { type: 'remote-host:rename-device'; requestId?: number; id: string; name: string }
+  | {
+      type: 'remote-host:rename-device'
+      requestId?: number
+      id: string
+      name: string
+      by?: 'device'
+    }
   // Opens a pairing code for the asker `codeId` names, voiding any code still open; its progress
   // comes back as remote-host:pairing under the same id.
   | { type: 'remote-host:pair'; codeId: number }
@@ -1385,6 +1393,13 @@ export type MainToRemoteHost =
             overwrite?: 'rename' | 'replace'
             name: string
           }
+    }
+  | {
+      type: 'remote-host:file-transfer-probe'
+      requestId: number
+      hostId: string
+      path: string
+      projectPath?: string
     }
   | { type: 'remote-host:file-transfer-cancel'; transferId: string }
   // Tells every device why, then stops.
@@ -1579,6 +1594,9 @@ export type RemoteHostToMain =
   | { type: 'remote-host:device-joined'; device: JoinedDevice; via: JoinedVia }
   // The answer to remote-host:add-reverse-host: this computer's device, or null when it could not.
   | { type: 'remote-host:reverse-host'; requestId: number; grant: ReverseGrant | null }
+  | { type: 'remote-host:two-way-result'; requestId: number; result: TwoWayResult }
+  | { type: 'remote-host:two-way-prompt'; prompt: TwoWayPrompt | null }
+  | { type: 'remote-host:two-way-revoked'; hostId: string }
   // The known hosts, their connections, and client relay node snapshots, whenever they change.
   | { type: 'remote-host:hosts'; hosts: HostStatus[]; relayNodes?: ClientRelayNodes }
   // Whether the file holds every known host as it is in memory.
@@ -1639,6 +1657,12 @@ export type RemoteHostToMain =
     }
   // 内置文件/目录传输的实时进度与终态事件。
   | { type: 'remote-host:file-transfer-event'; item: RemoteTransferItem }
+  // Result of probing whether a remote download target is a file or directory.
+  | {
+      type: 'remote-host:file-transfer-probe-result'
+      requestId: number
+      kind: 'file' | 'directory' | 'unknown'
+    }
   // 收件箱成功校验并原子落盘一个新文件后上报给主进程。
   | { type: 'remote-host:inbox-received'; item: InboxRecentItem }
   // 收到同账号其他在线配对主机推送的配置同步变更通知。

@@ -140,7 +140,7 @@ function connect(
 }
 
 /** A session's thread, with every permission request allowed once; `files` are the project's. */
-function threadTarget(files: Record<string, string> = {}) {
+function threadTarget(files: Record<string, string> = {}, origin: 'user' | 'bot_work' = 'user') {
   let thread: ThreadState = threadFromSnapshot({
     session: {
       id: 's',
@@ -158,7 +158,7 @@ function threadTarget(files: Record<string, string> = {}) {
       createdAt: 0,
       updatedAt: 0,
       parentId: null,
-      origin: 'user',
+      origin,
       subagent: null,
       routine: null,
       queue: [],
@@ -1365,6 +1365,40 @@ describe("agy's ACP mode", () => {
     connection.close()
   })
 
+  it('recognizes Google Workspace Team plans without consumer Ultra multiplier badges (#7264)', async () => {
+    const reported: Array<{ label: string; tier?: string }> = []
+    const { connection, signIns } = connect(
+      '1.5.31',
+      undefined,
+      [
+        {
+          name: 'Team Premium',
+          id: 'ws-gemini-teams-premium-tier',
+          upgradeUri: '',
+          description: '5x Team Standard',
+        } as unknown as typeof TIER,
+        {
+          name: 'Workspace Pay-As-You-Go',
+          id: 'agy-business-paygo-tier',
+          upgradeUri: '',
+        },
+      ],
+      true,
+      'end_turn',
+      {
+        account: (account) => {
+          reported.push({ label: account.label, ...(account.tier ? { tier: account.tier } : {}) })
+        },
+      },
+    )
+    await connection.initialize('1.0.0')
+    await connection.newSession('/repo')
+    await connection.newSession('/repo')
+    expect(reported).toEqual([{ label: 'Team Premium' }, { label: 'Workspace Pay-As-You-Go' }])
+    expect(signIns).toEqual(['oauth-personal', 'oauth-personal'])
+    connection.close()
+  })
+
   it('reads none of it on an earlier version', async () => {
     const { connection, accounts, signIns } = connect('1.4.3')
     const init = await connection.initialize('1.0.0')
@@ -1944,6 +1978,85 @@ const valueOf = (config: { id: string; value: unknown }[], id: string) =>
   config.find((option) => option.id === id)?.value
 
 describe("agy's full access", () => {
+  it('skips edit approval only during an owner-delegated Full access turn', async () => {
+    const agy = flaggedAgy('1.6.1', '--dangerously-skip-permissions')
+    const { connection } = agy
+    try {
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/repo', { fullAccess: true })
+      const { target, asked } = threadTarget()
+      let delegated = true
+      let block = false
+      connection.register(sessionId, {
+        ...target,
+        isOwnerDirect: () => false,
+        isOwnerDelegatedFullAccess: () => delegated,
+        hasPermissionPlugins: () => block,
+        checkPermissionPlugin: async () => ({ optionId: 'deny' }),
+      })
+      const requestEdit = async (toolCallId: string) => {
+        let response: unknown
+        agy.send(async (client, id) => {
+          response = await client.request(methods.client.session.requestPermission, {
+            sessionId: id,
+            toolCall: { ...edit.toolCall, toolCallId },
+            options: edit.options,
+          } as never)
+        })
+        await connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+        return response
+      }
+      expect(await requestEdit('delegated')).toMatchObject({ outcome: { optionId: 'allow' } })
+      expect(asked).toEqual([])
+      block = true
+      expect(await requestEdit('blocked')).toMatchObject({ outcome: { optionId: 'deny' } })
+      block = false
+      delegated = false
+      await requestEdit('report')
+      expect(asked).toEqual(['report'])
+      await connection.setConfigOption(sessionId, 'mode', 'default')
+      delegated = true
+      await requestEdit('narrowed')
+      expect(asked).toEqual(['report', 'narrowed'])
+    } finally {
+      connection.close()
+    }
+  })
+
+  it.each(['user', 'bot_work'] as const)(
+    'checks the agy target before skipping Full access approval for %s',
+    async (origin) => {
+      const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+      const { connection } = agy
+      try {
+        await connection.initialize('1.0.0')
+        const { sessionId } = await connection.newSession('/repo', { fullAccess: true })
+        const { target, asked } = threadTarget({}, origin)
+        connection.register(sessionId, target)
+        agy.send(async (client, id) => {
+          await client.request(methods.client.session.requestPermission, {
+            sessionId: id,
+            toolCall: {
+              toolCallId: 'tc-exec',
+              name: 'run_command',
+              kind: 'execute',
+              title: 'Run tests',
+              rawInput: { CommandLine: 'npm test' },
+            } as ToolCallUpdate,
+            options: [
+              { optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
+              { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+            ],
+          })
+        })
+        await connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+        expect(asked).toEqual(origin === 'user' ? [] : ['tc-exec'])
+      } finally {
+        connection.close()
+      }
+    },
+  )
+
   it("lists Full access after agy's modes only from 1.5.9 with the flag the router found", async () => {
     for (const [version, flag, listed] of [
       ['1.5.9', '--dangerously-skip-permissions', true],

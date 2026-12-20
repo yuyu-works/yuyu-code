@@ -233,6 +233,7 @@ import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.WorktreeInspection
+import com.anzhiyu.yuyucode.kit.model.botPrompt
 import com.anzhiyu.yuyucode.kit.model.computeEditFromFacts
 import com.anzhiyu.yuyucode.kit.model.editableUserEntryIds
 import com.anzhiyu.yuyucode.kit.model.knownPromptCacheExpiry
@@ -359,6 +360,8 @@ fun SessionScreen(
     }
     val sessionStatus = view?.status ?: summary?.status
     val sessionOrigin = view?.origin ?: summary?.origin
+    val sessionBot = view?.bot ?: summary?.bot
+    val firstEntryId = if (sessionState.hasOlder) null else sessionState.entries.firstOrNull()?.id
     val pendingRequests = sessionState.pendingRequestsWith(hostState.botRequests)
     val workRetry = hostState.session(sessionRef.sessionId)?.takeIf {
         isOnline && host.hasLiveListsSnapshot && !isArchived && pendingRequests.isEmpty() &&
@@ -1425,6 +1428,9 @@ fun SessionScreen(
                                         } else {
                                             UserMessageBubble(
                                                 entry = entry.entry,
+                                                botPrompt = remember(entry.entry, firstEntryId, sessionOrigin, sessionBot) {
+                                                    entry.entry.botPrompt(firstEntryId, sessionOrigin, sessionBot)
+                                                },
                                                 sessionId = sessionRef.sessionId,
                                                 host = host,
                                                 highlightQuery = if (sessionState.findOpen) sessionState.findQuery else "",
@@ -1936,6 +1942,7 @@ fun SessionScreen(
 
                                     // 全部请求条目在对话流中的历史回执 / 未回答待办卡
                                     is ThreadEntry.DeviceAccess,
+                                    is ThreadEntry.ExtensionChange,
                                     is ThreadEntry.ProjectMcp,
                                     is ThreadEntry.HostRequest,
                                     is ThreadEntry.Memory,
@@ -4035,6 +4042,9 @@ private fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
             entry.entry.routine.prompt.contains(query, ignoreCase = true) ||
             (entry.entry.before?.name?.contains(query, ignoreCase = true) == true) ||
             (entry.entry.before?.prompt?.contains(query, ignoreCase = true) == true)
+        is ThreadEntry.ExtensionChange -> entry.entry.install?.let {
+            it.title.contains(query, true) || it.sourceLabel.contains(query, true) || it.version?.contains(query, true) == true
+        } ?: entry.entry.items.any { it.title.contains(query, true) }
         is ThreadEntry.McpChange -> mcpChangeMatchesQuery(entry.entry, query)
         is ThreadEntry.GenUi -> entry.entry.title.contains(query, ignoreCase = true) ||
             (entry.entry.spec?.subtitle?.contains(query, ignoreCase = true) == true) ||

@@ -1062,11 +1062,28 @@ final class AppModel {
     open(.taskDocument(task, roundId: roundId))
   }
 
+  func openArtifact(_ link: ArtifactLink, on host: HostModel?) {
+    guard let host else {
+      toast = Toast(message: String(localized: "Could not open this artifact"), action: String(localized: "Close")) {}
+      return
+    }
+    guard host.state.isConnected else {
+      host.actionError = String(localized: "\(host.displayName) is offline.")
+      return
+    }
+    open(.artifact(hostId: host.id, id: link.id, sheet: nil, place: link.place))
+  }
+
   /// 处理来自小组件、灵动岛或推送通知的深链：`kettu://usage?host=<id>`、
   /// `kettu://session?host=<id>&id=<id>`、`kettu://task?host=<id>&id=<id>`、`kettu://routines?host=<id>` 或配对链接。
   func handle(_ url: URL, regular: Bool) {
     if isSample {
       leaveSample?(.link(url))
+      return
+    }
+    if let link = ArtifactLink(url) {
+      let id = focusedSession?.hostId ?? selection?.hostId ?? (hosts.count == 1 ? hosts.first?.id : nil)
+      openArtifact(link, on: id.flatMap(host))
       return
     }
     if openPairing(url) { return }

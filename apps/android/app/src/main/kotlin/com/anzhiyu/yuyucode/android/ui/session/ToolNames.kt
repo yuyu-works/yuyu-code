@@ -8,6 +8,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.kit.model.PluginToolName
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.Locale
 
 /**
@@ -40,6 +41,39 @@ internal data class McpCall(
                 calls.add(parsed)
             }
             return calls
+        }
+
+        private val wrapped = Regex("^mcp__?kettu_")
+
+        fun builtinToolName(name: String): String = when (name) {
+            "read_kettu_guide" -> "read_guide"
+            "call_kettu_tool" -> "call_tool"
+            else -> name
+        }
+
+        fun builtinTitle(tool: String): String {
+            val zh = YuyuStrings.isChinese()
+            return YuyuBrand.shownName(zh) + (if (zh) "：" else ": ") + builtinToolName(tool)
+        }
+
+        // Keep the original title for tool dispatch and permission matching.
+        fun displayTitle(title: String): String {
+            if (!title.contains(KETTU)) return title
+            val names = title.split(',').map { part ->
+                val name = part.trim()
+                val call = one(name) ?: one(name.replaceFirst(wrapped, "kettu: "))
+                when {
+                    call?.server == KETTU -> builtinTitle(call.tool)
+                    call != null || builtinToolName(name) != name -> builtinToolName(name)
+                    else -> return title
+                }
+            }
+            return names.joinToString(", ")
+        }
+
+        fun permissionBody(body: String): String {
+            val prefix = listOf("Wants to use ", "想使用 ").firstOrNull { body.startsWith(it) }.orEmpty()
+            return prefix + displayTitle(body.removePrefix(prefix))
         }
 
         private fun one(raw: String): McpCall? {
@@ -222,7 +256,7 @@ internal object ToolNames {
             if (resolved != null) {
                 return ToolDisplayName(
                     name = YuyuStrings.t(spec.key),
-                    target = resolved.first,
+                    target = if (first.tool == "call_kettu_tool") McpCall.builtinToolName(resolved.first) else resolved.first,
                     mono = resolved.second,
                     icon = icon,
                 )
@@ -256,7 +290,7 @@ internal object ToolNames {
         val fallbackIcon = defaultIcon(tool.toolKind)
         if (verb == null) {
             val fallbackName = tool.label?.takeIf { it.isNotBlank() } ?: tool.title.ifBlank { tool.toolKind.rawValue }
-            return ToolDisplayName(name = fallbackName, target = null, mono = false, icon = fallbackIcon)
+            return ToolDisplayName(name = McpCall.displayTitle(fallbackName), target = null, mono = false, icon = fallbackIcon)
         }
 
         val firstPath = tool.locations.firstOrNull()?.path?.takeIf { it.isNotBlank() }

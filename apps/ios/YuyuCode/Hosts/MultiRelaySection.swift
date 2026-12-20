@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Unified multi-relay combination & failover settings sections for hosts with `multiRelay == true`.
 /// Covers Official Relay (Pro), Community Sponsored Pool (Free · Unlimited), and 0–8 self-hosted
@@ -9,7 +9,7 @@ struct HostMultiRelaySections: View {
   let host: HostModel
   let settings: HostSettings
   let status: RemoteAccessStatus
-  let isOwner: Bool
+  let canManageRelays: Bool
   let measuringRelays: Bool
   let activeOfficialOrigin: String?
   let onChange: (@escaping () async throws -> Void) -> Void
@@ -53,7 +53,7 @@ struct HostMultiRelaySections: View {
   var body: some View {
     modeAndPreviewSection
     relayChainSection
-    offlineWarningSection
+    if canManageRelays { offlineWarningSection }
     connectedRegionsSection
   }
 
@@ -62,7 +62,7 @@ struct HostMultiRelaySections: View {
   @ViewBuilder private var modeAndPreviewSection: some View {
     Section {
       VStack(alignment: .leading, spacing: 10) {
-        if isOwner {
+        if canManageRelays {
           Segmented(
             selection: Binding(
               get: { mode },
@@ -180,7 +180,7 @@ struct HostMultiRelaySections: View {
         entryRow(entry, index: index, total: entries.count)
       }
 
-      if isOwner {
+      if canManageRelays {
         Button {
           onOpenOwnRelayForm(OwnRelayForm(mode: .multiAdd, name: "", url: "", pin: nil, focus: .address))
         } label: {
@@ -225,7 +225,11 @@ struct HostMultiRelaySections: View {
       }
     } footer: {
       FormFootnoteMark {
-        Text("Save up to 8 self-hosted relays (up to 5 enabled at once). Reorder rows to set failover priority.")
+        if canManageRelays {
+          Text("Save up to 8 self-hosted relays (up to 5 enabled at once). Reorder rows to set failover priority.")
+        } else {
+          Text("Change routing mode and manage relays on the host computer.", tableName: "Yuyu")
+        }
       }
     }
   }
@@ -271,7 +275,7 @@ struct HostMultiRelaySections: View {
 
       Spacer(minLength: 4)
 
-      if isOwner {
+      if canManageRelays {
         HStack(spacing: 6) {
           if mode == .priority && total > 1 {
             VStack(spacing: 2) {

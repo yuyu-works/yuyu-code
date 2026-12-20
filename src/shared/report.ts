@@ -231,6 +231,7 @@ export function reportBuildResult(value: unknown): ReportBuildResult {
 export const REPORT_ID = /^KR-[0-9A-HJKMNP-TV-Z]{6}$/
 
 export const REPORT_SUBMIT_FAILURES = [
+  'report_quota_exceeded',
   'too_large',
   'rate_limited',
   'unauthorized',
@@ -240,10 +241,21 @@ export const REPORT_SUBMIT_FAILURES = [
 ] as const
 export type ReportSubmitFailure = (typeof REPORT_SUBMIT_FAILURES)[number]
 
+export type ReportSubmitError = { ok: false; reason: ReportSubmitFailure; message?: string }
+export type ReportUploadResult = { ok: true; id: string } | ReportSubmitError
+
+/** Only a report quota refusal can carry a localized service message across hosts. */
+export function reportSubmitError(reason: ReportSubmitFailure, value?: unknown): ReportSubmitError {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (reason === 'report_quota_exceeded' && text && text !== reason) {
+    return { ok: false, reason, message: text.slice(0, 500) }
+  }
+  return { ok: false, reason }
+}
+
 /** A submitted report's id, with the version and system of the host that sent it, or why not. */
 export type ReportSubmitResult =
-  | { ok: true; id: string; version: string; system: string }
-  | { ok: false; reason: ReportSubmitFailure }
+  { ok: true; id: string; version: string; system: string } | ReportSubmitError
 
 /** An answer as it came over a process boundary or a device's channel, or a failure in its place. */
 export function reportSubmitResult(value: unknown): ReportSubmitResult {
@@ -251,7 +263,7 @@ export function reportSubmitResult(value: unknown): ReportSubmitResult {
   const answer = value as Record<string, unknown>
   if (answer.ok === false) {
     const reason = REPORT_SUBMIT_FAILURES.find((known) => known === answer.reason)
-    return { ok: false, reason: reason ?? 'failed' }
+    return reportSubmitError(reason ?? 'failed', answer.message)
   }
   const text = (field: unknown): field is string =>
     typeof field === 'string' && field.length > 0 && field.length <= 200

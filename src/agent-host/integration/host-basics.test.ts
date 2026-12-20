@@ -372,6 +372,37 @@ describe('openclaw', () => {
   })
 })
 
+it('holds credentials on both desktop and device provider moves', async () => {
+  const host = await startTestHost()
+  try {
+    const desktop = host.connect()
+    const phone = host.connect({ id: 'a'.repeat(32), name: 'Phone' })
+    const { id, headers } = await desktop.request('providers.create', {
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example' },
+      headers: { 'X-Api-Key': 'fake-header' },
+    })
+    host.host.setMarketKeys({}, undefined, undefined, undefined, undefined, undefined, undefined, {
+      [id]: 'fake-key',
+    })
+    const move = (port: TestPort, chat: string) =>
+      port.request('providers.update', { providerId: id, patch: { endpoints: { chat }, headers } })
+    for (const port of [desktop, phone]) {
+      const changed = await move(port, 'https://moved.example')
+      expect(changed.key).toMatchObject({ set: false, held: true, headersHeld: true })
+      expect(changed.headers).toEqual({})
+      const restored = await port.request('providers.update', {
+        providerId: id,
+        patch: { endpoints: { chat: 'https://relay.example/v2' } },
+      })
+      expect(restored.key.set).toBe(true)
+      expect(restored.headers).toEqual(headers)
+    }
+  } finally {
+    await host.stop()
+  }
+})
+
 describe('device-images', () => {
   const hosts: TestHost[] = []
   let dir: string | null = null

@@ -144,6 +144,43 @@ describe('kettu sync CLI parsing', () => {
 })
 
 describe('kettu sync CLI report formatting', () => {
+  it('explains sync issues without printing the conflict notice storage ID', () => {
+    const slot = 'conflict-notice-' + 'a'.repeat(64)
+    const report = syncStatusReport(
+      makeState({
+        issues: [
+          { domain: 'settings', itemId: slot, title: slot, reason: 'item_limit' },
+          { domain: 'settings', itemId: 'other', title: 'Other', reason: 'invalid' },
+          {
+            domain: 'optional',
+            itemId: 'model-provider:relay',
+            title: 'Studio Relay',
+            reason: 'legacy_provider_headers',
+          },
+        ],
+      }),
+    )
+    expect(report).toContain('Sync conflict notice: cloud item limit reached.')
+    expect(report).not.toContain(slot)
+    expect(report).toContain('settings Other: invalid')
+    expect(report).toContain('Provider Studio Relay: custom request headers')
+    expect(report).toContain('remove those headers')
+  })
+
+  it.each([
+    ['Studio Mac', 'Studio Mac'],
+    ['', 'Another computer'],
+  ])('explains where to resolve a sync conflict reported by "%s"', (deviceName, label) => {
+    const slot = 'conflict-notice-' + 'b'.repeat(64)
+    const report = syncStatusReport(
+      makeState({ peerConflictNotices: [{ id: 'notice', slot, deviceName }] }),
+    )
+    expect(report).toContain(
+      `${label} has a sync conflict. Choose which copy to keep on that computer.`,
+    )
+    expect(report).not.toContain(slot)
+  })
+
   it('formats byte sizes and complete sync reports', () => {
     expect(formatSyncBytes(0)).toBe('0 B')
     expect(formatSyncBytes(512)).toBe('512 B')
@@ -199,5 +236,20 @@ describe('kettu sync CLI report formatting', () => {
     )
     expect(mismatchReport).toContain('Cloud sync: on (generation_mismatch)')
     expect(mismatchReport).toContain('kettu sync confirm generation')
+
+    const missingPluginReport = syncStatusReport(
+      makeState({
+        enabled: false,
+        status: 'error',
+        backendId: 'plugin:p112233445566:webdav',
+        availableBackends: [
+          { id: 'kettu-cloud', name: 'Kettu Cloud', kind: 'official', requiresPro: false },
+        ],
+        error: 'Sync backend plugin "plugin:p112233445566:webdav" is not installed or enabled',
+      }),
+    )
+    expect(missingPluginReport).toContain('Cloud sync: off (error)')
+    expect(missingPluginReport).toContain('Backend:    plugin:p112233445566:webdav (unavailable)')
+    expect(missingPluginReport).toContain('kettu sync backend <id>')
   })
 })

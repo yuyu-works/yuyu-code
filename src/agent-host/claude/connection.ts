@@ -32,6 +32,7 @@ import {
   type McpServer,
   type ModelTokens,
   type OpenedSession,
+  type OwnTitles,
   type PermissionAnswer,
   type PromptBlock,
   type PromptResult,
@@ -54,8 +55,10 @@ import { frontmatter } from '../marketplace/frontmatter'
 import {
   addTokenTotals,
   firstUserMessage,
+  isPreambleSummaryTitle,
   mergeConfig,
   repeatsFirstMessage,
+  titleWithoutAhead,
   toolEntryId,
   type MapperContext,
   type MapperEffect,
@@ -82,6 +85,7 @@ import {
   DEFAULT_MODEL,
   defaultModeFromSettings,
   effortLevelsForModel,
+  modelInfo,
   OPTION_IDS,
   resolveListedModel,
   settingsModel,
@@ -121,6 +125,7 @@ import { folderHooks, heldEnv, heldHelpers } from './project-hooks'
 import { declaredServers } from './project-mcp'
 import {
   configuredClaudeAccount,
+  effectiveClaudeEnv,
   hasClaudeAuthToken,
   hasCustomClaudeBaseUrl,
   mapAccount,
@@ -236,6 +241,79 @@ function hiddenUserSettings(settings: Record<string, unknown>): Record<string, u
 /** How Claude Code says a request failed for want of a sign-in. */
 const SIGN_IN_TEXT =
   /please run \/login|not logged in|invalid api key|oauth token (has expired|revoked)|authentication_failed/i
+
+const CLAUDE_MODEL_ALIASES: ReadonlySet<string> = new Set([
+  'default',
+  'haiku',
+  'sonnet',
+  'opus',
+  'fable',
+  'best',
+  'opusplan',
+])
+
+const RECOGNIZED_CLAUDE_MODEL_ID =
+  /^(?:(?:[a-z0-9-]+\.)?anthropic\.)?claude-(?:\d+(?:[.-]\d+)?-)?(?:haiku|sonnet|opus|fable|instant)(?:[-@.\w:]*)$/i
+
+const UNRECOGNIZED_MODEL_ERROR = /\bunrecognized_model\b|unrecognized model/i
+
+/**
+ * Whether `raw` names a standard Anthropic/Bedrock/Vertex Claude model or alias that Claude Code's
+ * internal `generate_session_title` recognizes without logging `unrecognized_model`.
+ */
+export function isRecognizedClaudeModel(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.includes('/')) return false
+  const base = trimmed
+    .replace(/\[[^\]]*\]$/, '')
+    .trim()
+    .toLowerCase()
+  if (!base) return false
+  return CLAUDE_MODEL_ALIASES.has(base) || RECOGNIZED_CLAUDE_MODEL_ID.test(base)
+}
+
+export interface SessionTitleConfig {
+  customGateway: boolean
+  smallFastModel: string | null
+  defaultHaikuModel: string | null
+  configuredModel: string | null
+}
+
+/**
+ * Whether Claude Code's `generate_session_title` control request can run safely for this session
+ * without hitting `[claude-code:unrecognized_model]` on custom gateways or non-Anthropic model ids.
+ */
+export function canUseClaudeGenerateSessionTitle(params: {
+  customGateway: boolean
+  smallFastModel: string | null
+  defaultHaikuModel: string | null
+  configuredModel: string | null
+  choiceModel: string
+  observedModel: string | null
+  listedModels: readonly ModelInfo[]
+  nativeTitleFailed?: boolean
+}): boolean {
+  if (params.nativeTitleFailed) return false
+  if (params.smallFastModel !== null && !isRecognizedClaudeModel(params.smallFastModel)) {
+    return false
+  }
+  if (params.defaultHaikuModel !== null && !isRecognizedClaudeModel(params.defaultHaikuModel)) {
+    return false
+  }
+  if (!params.customGateway) return true
+  if (params.choiceModel && params.choiceModel !== DEFAULT_MODEL) {
+    if (!isRecognizedClaudeModel(params.choiceModel)) return false
+    const listed = modelInfo(params.listedModels, params.choiceModel)
+    if (listed?.resolvedModel && !isRecognizedClaudeModel(listed.resolvedModel)) return false
+    return true
+  }
+  const defaultResolved =
+    params.listedModels.find((model) => model.value === DEFAULT_MODEL)?.resolvedModel ?? null
+  for (const candidate of [params.observedModel, defaultResolved, params.configuredModel]) {
+    if (candidate && !isRecognizedClaudeModel(candidate)) return false
+  }
+  return true
+}
 
 /**
  * Classifies whether a Claude Code turn error requires sign-in.
@@ -364,6 +442,10 @@ interface Session {
   titleForRev: number | null
   /** A title request already running. */
   titling: Promise<void> | null
+  /** Effective gateway and model env used to decide whether `generate_session_title` is safe. */
+  titleConfig: SessionTitleConfig
+  /** Set once `generateSessionTitle` failed on a custom gateway or with `unrecognized_model`. */
+  nativeTitleFailed: boolean
   /** The value ultracode inherits from Claude Code's settings; null until resolved. */
   ultracodeDefault: boolean | null
   /** What a session at its default effort runs at, besides the model's own default. */
@@ -392,6 +474,12 @@ interface Session {
   suggestionsEnabled: boolean
   /** Last pause state sent via `set_prompt_suggestions_paused` (a new CLI process starts unpaused). */
   suggestionsPaused: boolean
+}
+
+interface PendingPrompt {
+  cancelled: boolean
+  cancel(): void
+  reject(error: Error): void
 }
 
 interface Pending {
@@ -779,6 +867,10 @@ export class ClaudeConnection implements AgentConnection {
   private readonly sessions = new Map<string, Session>()
   private readonly targets = new Map<string, SessionTarget>()
   private readonly pending = new Map<string, Pending>()
+  /** Prompts awaiting `ready()` by session id so `cancel()` aborts dispatch even across reopens. */
+  private readonly pendingPrompts = new Map<string, PendingPrompt>()
+  /** Shared in-flight `ready()` handles so retries after pre-dispatch cancel avoid duplicate reopens. */
+  private readonly readying = new Map<string, { active: boolean; promise: Promise<Session> }>()
   private readonly unregistered = new Set<string>()
   /** The session each subagent's task runs under. */
   private readonly children = new Map<string, string>()
@@ -823,6 +915,12 @@ export class ClaudeConnection implements AgentConnection {
     return this.hiddenSessions
   }
 
+  ownTitlesFor(sessionId: string): OwnTitles | null | undefined {
+    const session = this.sessions.get(sessionId)
+    if (!session) return undefined
+    return this.canGenerateSessionTitle(session) ? 'sent' : null
+  }
+
   offersFullAccess(): boolean {
     return allowsBypassPermissions(this.env)
   }
@@ -830,6 +928,12 @@ export class ClaudeConnection implements AgentConnection {
   close(): void {
     if (this.done) return
     this.done = true
+    for (const entry of this.readying.values()) entry.active = false
+    this.readying.clear()
+    for (const pending of this.pendingPrompts.values()) {
+      pending.reject(this.closedError())
+    }
+    this.pendingPrompts.clear()
     for (const session of this.sessions.values()) {
       const turn = session.turn
       session.turn = null
@@ -1024,7 +1128,8 @@ export class ClaudeConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const sdk = this.requireSdk()
-    const history = await this.withConfigDir(() => sdk.getSessionMessages(sessionId, { dir: cwd }))
+    const lookup = options.searchAllProjects ? {} : { dir: cwd }
+    const history = await this.withConfigDir(() => sdk.getSessionMessages(sessionId, lookup))
     if (history.length === 0) {
       throw new AgentRequestError(
         'agent_error',
@@ -1041,7 +1146,7 @@ export class ClaudeConnection implements AgentConnection {
       let messages: StoredMessage[] = []
       try {
         messages = await this.withConfigDir(() =>
-          sdk.getSubagentMessages(sessionId, child.taskId, { dir: cwd }),
+          sdk.getSubagentMessages(sessionId, child.taskId, lookup),
         )
       } catch (error) {
         this.context.hooks.log(
@@ -1164,7 +1269,26 @@ export class ClaudeConnection implements AgentConnection {
     return same[point.occurrence - 1]?.uuid ?? null
   }
 
+  private dropReadying(sessionId: string): void {
+    const entry = this.readying.get(sessionId)
+    if (entry) {
+      entry.active = false
+      this.readying.delete(sessionId)
+    }
+    const pending = this.pendingPrompts.get(sessionId)
+    if (pending) {
+      pending.reject(
+        new AgentRequestError(
+          'agent_error',
+          t('agentRun.notOpen', { id: sessionId }),
+          RESOURCE_NOT_FOUND,
+        ),
+      )
+    }
+  }
+
   async closeSession(sessionId: string): Promise<void> {
+    this.dropReadying(sessionId)
     const session = this.sessions.get(sessionId)
     if (!session) return
     this.sessions.delete(sessionId)
@@ -1172,6 +1296,7 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   async deleteSession(sessionId: string): Promise<void> {
+    this.dropReadying(sessionId)
     const session = this.sessions.get(sessionId)
     if (session) {
       this.sessions.delete(sessionId)
@@ -1371,6 +1496,9 @@ export class ClaudeConnection implements AgentConnection {
     const bare = hidden === 'sample' || hidden === 'titles'
     const sources = hidden === 'titles' || hidden === 'limits' || bare ? [] : USER_SOURCES
     const settings = await this.settings(cwd, sources)
+    const cliPlatform: Platform =
+      this.context.platform ??
+      (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
     const allowBypass = allowsBypassPermissions(this.env)
     const modes = availableModes(allowBypass)
     const mode =
@@ -1418,6 +1546,13 @@ export class ClaudeConnection implements AgentConnection {
       titleRev: 0,
       titleForRev: null,
       titling: null,
+      titleConfig: {
+        customGateway: false,
+        smallFastModel: null,
+        defaultHaikuModel: null,
+        configuredModel: null,
+      },
+      nativeTitleFailed: false,
       ultracodeDefault: settings.known ? settings.values.ultracode === true : null,
       inheritedEffort: {
         env: this.env.CLAUDE_CODE_EFFORT_LEVEL,
@@ -1439,11 +1574,7 @@ export class ClaudeConnection implements AgentConnection {
     const providerFlagEnv =
       options.providerLaunch?.claudeFlagEnv ??
       (options.officialProviderIsolation
-        ? buildOfficialClaudeIsolationEnv(
-            settings.values,
-            this.env,
-            process.platform as import('@shared/platform').Platform,
-          )
+        ? buildOfficialClaudeIsolationEnv(settings.values, this.env, cliPlatform)
         : undefined)
     const env: QueryOptions['env'] = {
       ...this.env,
@@ -1518,6 +1649,43 @@ export class ClaudeConnection implements AgentConnection {
         }
       }
     }
+    const baseSettingsEnv =
+      typeof settings.values.env === 'object' &&
+      settings.values.env !== null &&
+      !Array.isArray(settings.values.env)
+        ? (settings.values.env as Record<string, unknown>)
+        : {}
+    const flagEnv =
+      typeof flags.env === 'object' && flags.env !== null && !Array.isArray(flags.env)
+        ? (flags.env as Record<string, unknown>)
+        : {}
+    const effectiveTitleSettings: Record<string, unknown> = {
+      ...settings.values,
+      env: { ...baseSettingsEnv, ...flagEnv },
+    }
+    session.titleConfig = {
+      customGateway:
+        Boolean(options.providerLaunch) ||
+        hasCustomClaudeBaseUrl(env as Env, effectiveTitleSettings, cliPlatform),
+      smallFastModel: effectiveClaudeEnv(
+        env as Env,
+        effectiveTitleSettings,
+        'ANTHROPIC_SMALL_FAST_MODEL',
+        cliPlatform,
+      ),
+      defaultHaikuModel: effectiveClaudeEnv(
+        env as Env,
+        effectiveTitleSettings,
+        'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+        cliPlatform,
+      ),
+      configuredModel:
+        (typeof flags.model === 'string' && flags.model.trim() ? flags.model.trim() : null) ??
+        effectiveClaudeEnv(env as Env, effectiveTitleSettings, 'ANTHROPIC_MODEL', cliPlatform) ??
+        (typeof settings.values.model === 'string' && settings.values.model.trim()
+          ? settings.values.model.trim()
+          : null),
+    }
     const servers = bare ? [] : (options.mcpServers ?? [])
     const provided = new Set(servers.map((server) => server.name))
     // Additional copies in Claude Code's own config that share an endpoint under another name are
@@ -1567,9 +1735,6 @@ export class ClaudeConnection implements AgentConnection {
           ...(options.botContext ? [options.botContext] : []),
         ]
     const cli = await this.runnableCli()
-    const cliPlatform: Platform =
-      this.context.platform ??
-      (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
     if (getEnv(env as Env, CLI_VARIABLE, cliPlatform) !== undefined) {
       deleteEnv(env as Env, CLI_VARIABLE, cliPlatform)
       env[CLI_VARIABLE] = cli
@@ -1617,6 +1782,7 @@ export class ClaudeConnection implements AgentConnection {
           ...(spawn.cwd ? { cwd: spawn.cwd } : {}),
           env: spawn.env as Env,
           signal: spawn.signal,
+          serves: () => session.id,
         })
         spawned = true
         session.process = child
@@ -1980,6 +2146,8 @@ export class ClaudeConnection implements AgentConnection {
         this.setChoice(session, 'mode', system.permissionMode)
       } else if (system.subtype === 'elicitation_complete') {
         this.pageDone(message as ElicitationCompleteMessage)
+      } else if (system.subtype === 'session_title_changed') {
+        if (session.options.hidden) return
       }
     } else if (message.type === 'user') {
       // 某些 CLI 路径在后台任务完成后可能跳过 init/running 直接回放 <task-notification> 唤醒新一轮。
@@ -2058,7 +2226,27 @@ export class ClaudeConnection implements AgentConnection {
       this.context.hooks.ignored(session.id, what)
       return
     }
-    for (const delivery of deliveries) this.deliverWithWakeupHandoff(session, delivery, holdWakeup)
+    const isTitleChange =
+      message.type === 'system' && (message as SystemMessage).subtype === 'session_title_changed'
+    for (const delivery of deliveries) {
+      const wrapped = isTitleChange
+        ? {
+            ...delivery,
+            map: (ctx: MapperContext): MapperOutput => {
+              const mapped = delivery.map(ctx)
+              if (
+                mapped.effects.some((effect) => effect.kind === 'title' && effect.title !== null)
+              ) {
+                // Claude Code already pushed a title; stop local generation from clobbering it.
+                session.titleText = null
+                session.titleForRev = null
+              }
+              return mapped
+            },
+          }
+        : delivery
+      this.deliverWithWakeupHandoff(session, wrapped, holdWakeup)
+    }
   }
 
   /** 判断当前系统事件是否表示回合间隙有后台任务自然结束，需要短暂保活等待 Claude Code 推送唤醒回合。 */
@@ -2304,6 +2492,23 @@ export class ClaudeConnection implements AgentConnection {
     return run
   }
 
+  private canGenerateSessionTitle(session: Session): boolean {
+    return canUseClaudeGenerateSessionTitle({
+      ...session.titleConfig,
+      choiceModel: session.choices.model,
+      observedModel: session.model,
+      listedModels: session.models,
+      nativeTitleFailed: session.nativeTitleFailed,
+    })
+  }
+
+  private emitTitleFallback(session: Session): void {
+    this.deliver({
+      sessionId: session.id,
+      map: () => ({ patches: [], effects: [{ kind: 'titleFallback' }] }),
+    })
+  }
+
   /** Asks once. A title is kept only once it is accepted, so a failed ask can be repeated. */
   private async askTitle(session: Session): Promise<void> {
     const asked = session.titleText?.trim() ?? ''
@@ -2319,22 +2524,32 @@ export class ClaudeConnection implements AgentConnection {
       )
       const stored = info?.customTitle?.trim() ? info.customTitle : null
       if (stored && !repeatsFirstMessage(stored, asked)) title = stored
-      if (!title && query?.generateSessionTitle) {
+      if (!title && query?.generateSessionTitle && this.canGenerateSessionTitle(session)) {
         generated = true
         // Not persisted yet: a title that only repeats the message must not block the next ask.
         title = await query.generateSessionTitle(asked, { persist: false })
       }
     } catch (error) {
-      this.context.hooks.log(
-        'warn',
-        `Could not read the title of ${session.id}: ${errorText(error)}`,
-      )
+      const detail = errorText(error)
+      this.context.hooks.log('warn', `Could not read the title of ${session.id}: ${detail}`)
+      if (
+        generated &&
+        (session.titleConfig.customGateway || UNRECOGNIZED_MODEL_ERROR.test(detail))
+      ) {
+        session.nativeTitleFailed = true
+        this.emitTitleFallback(session)
+      }
       return
     }
-    const value = title?.replace(/\s+/g, ' ').trim() ?? ''
+    if (session.titleText === null) return
+    const value = title ? titleWithoutAhead(title).replace(/\s+/g, ' ').trim() : ''
     if (!value || !this.keepTitle(session, value, asked)) {
       // The same text gets one answer. Text that arrived while asking, after a repeat, is asked.
       if (!value || session.titleRev === rev) session.titleForRev = session.titleRev
+      if (generated && !value && session.titleConfig.customGateway) {
+        session.nativeTitleFailed = true
+        this.emitTitleFallback(session)
+      }
       return
     }
     session.titleText = null
@@ -2357,9 +2572,11 @@ export class ClaudeConnection implements AgentConnection {
     this.deliver({
       sessionId: session.id,
       map: (ctx) => {
+        const firstMessage = firstUserMessage(ctx.thread)
         if (
-          repeatsFirstMessage(value, firstUserMessage(ctx.thread)) ||
-          repeatsFirstMessage(value, asked)
+          repeatsFirstMessage(value, firstMessage) ||
+          repeatsFirstMessage(value, asked) ||
+          isPreambleSummaryTitle(value, firstMessage)
         ) {
           return { patches: [], effects: [] }
         }
@@ -2444,7 +2661,21 @@ export class ClaudeConnection implements AgentConnection {
   // Turns.
 
   /** The session, its query opened again when it ended or its sign-in failed. */
-  private async ready(sessionId: string): Promise<Session> {
+  private ready(sessionId: string): Promise<Session> {
+    const existing = this.readying.get(sessionId)
+    if (existing) return existing.promise
+    const entry: { active: boolean; promise: Promise<Session> } = {
+      active: true,
+      promise: Promise.resolve() as unknown as Promise<Session>,
+    }
+    this.readying.set(sessionId, entry)
+    entry.promise = this.ensureReady(sessionId, () => entry.active).finally(() => {
+      if (this.readying.get(sessionId) === entry) this.readying.delete(sessionId)
+    })
+    return entry.promise
+  }
+
+  private async ensureReady(sessionId: string, isCurrent: () => boolean): Promise<Session> {
     const session = this.sessions.get(sessionId)
     if (!session) {
       throw new AgentRequestError(
@@ -2454,7 +2685,23 @@ export class ClaudeConnection implements AgentConnection {
       )
     }
     if (session.query && !session.stale && (session.turn || !(await this.released(session)))) {
+      if (this.done) throw this.closedError()
+      if (!isCurrent() || this.sessions.get(sessionId) !== session) {
+        throw new AgentRequestError(
+          'agent_error',
+          t('agentRun.notOpen', { id: sessionId }),
+          RESOURCE_NOT_FOUND,
+        )
+      }
       return session
+    }
+    if (this.done) throw this.closedError()
+    if (!isCurrent() || this.sessions.get(sessionId) !== session) {
+      throw new AgentRequestError(
+        'agent_error',
+        t('agentRun.notOpen', { id: sessionId }),
+        RESOURCE_NOT_FOUND,
+      )
     }
     if (session.options.hidden) {
       throw new AgentRequestError('agent_error', t('agentRun.ended', { id: sessionId }))
@@ -2465,10 +2712,40 @@ export class ClaudeConnection implements AgentConnection {
     } catch (error) {
       // Claude Code keeps no history for a session never prompted, so it starts again as new.
       if (!(error instanceof AgentRequestError) || error.code !== RESOURCE_NOT_FOUND) throw error
+      if (this.done) throw this.closedError()
+      if (!isCurrent()) {
+        throw new AgentRequestError(
+          'agent_error',
+          t('agentRun.notOpen', { id: sessionId }),
+          RESOURCE_NOT_FOUND,
+        )
+      }
       reopened = await this.open(sessionId, session.cwd, session.options, { resume: false })
+    }
+    if (this.done || !isCurrent()) {
+      if (this.sessions.get(sessionId) === reopened) this.sessions.delete(sessionId)
+      void this.stop(reopened)
+      throw this.done
+        ? this.closedError()
+        : new AgentRequestError(
+            'agent_error',
+            t('agentRun.notOpen', { id: sessionId }),
+            RESOURCE_NOT_FOUND,
+          )
     }
     // What the user chose before goes back to the reopened query.
     await this.restoreChoices(reopened, session.choices)
+    if (this.done || !isCurrent()) {
+      if (this.sessions.get(sessionId) === reopened) this.sessions.delete(sessionId)
+      void this.stop(reopened)
+      throw this.done
+        ? this.closedError()
+        : new AgentRequestError(
+            'agent_error',
+            t('agentRun.notOpen', { id: sessionId }),
+            RESOURCE_NOT_FOUND,
+          )
+    }
     reopened.buildMode = session.buildMode
     reopened.titleText = session.titleText
     return reopened
@@ -2594,12 +2871,73 @@ export class ClaudeConnection implements AgentConnection {
     this.deliver({ sessionId: session.id, map: () => ({ patches: [], effects: [effect] }) })
   }
 
+  private beginPendingPrompt(sessionId: string): {
+    pending: PendingPrompt
+    settled: Promise<null>
+  } {
+    let resolveSettled!: () => void
+    let rejectSettled!: (error: Error) => void
+    const settled = new Promise<null>((resolve, reject) => {
+      resolveSettled = () => resolve(null)
+      rejectSettled = reject
+    })
+    // Avoid unhandled rejections if ready() settles before close() rejects the pending prompt.
+    settled.catch(() => {})
+    let done = false
+    const pending: PendingPrompt = {
+      cancelled: false,
+      cancel: () => {
+        if (done) return
+        done = true
+        pending.cancelled = true
+        if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
+        resolveSettled()
+      },
+      reject: (error: Error) => {
+        if (done) return
+        done = true
+        if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
+        rejectSettled(error)
+      },
+    }
+    this.pendingPrompts.set(sessionId, pending)
+    return { pending, settled }
+  }
+
   async prompt(
     sessionId: string,
     prompt: readonly PromptBlock[],
     sent?: (ref: string) => void,
   ): Promise<PromptResult> {
-    const session = await this.ready(sessionId)
+    const current = this.sessions.get(sessionId)
+    if (!current) {
+      throw new AgentRequestError(
+        'agent_error',
+        t('agentRun.notOpen', { id: sessionId }),
+        RESOURCE_NOT_FOUND,
+      )
+    }
+    if (this.pendingPrompts.has(sessionId) || (current.turn && !current.turn.byAgent)) {
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    }
+    const { pending, settled } = this.beginPendingPrompt(sessionId)
+    let session: Session | null
+    try {
+      const ready = this.ready(sessionId)
+      // Avoid unhandled rejections if cancellation settles before a shared reopen fails.
+      ready.catch(() => {})
+      session = await Promise.race([ready, settled])
+    } catch (error) {
+      if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
+      if (pending.cancelled) return { stopReason: 'cancelled', tokens: null, models: [] }
+      throw error
+    }
+    if (pending.cancelled || !session) {
+      if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
+      return { stopReason: 'cancelled', tokens: null, models: [] }
+    }
+    // Hand off synchronously to `startTurn` with no await gap so `cancel()` always sees one.
+    if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
     const turn = this.startTurn(session, null)
     const uuid = this.send(session, prompt)
     sent?.(uuid)
@@ -2727,7 +3065,49 @@ export class ClaudeConnection implements AgentConnection {
     options?: CollectOptions,
   ): Promise<CollectedTurn> {
     const startedAt = performance.now()
-    const session = await this.ready(sessionId)
+    const current = this.sessions.get(sessionId)
+    if (!current) {
+      throw new AgentRequestError(
+        'agent_error',
+        t('agentRun.notOpen', { id: sessionId }),
+        RESOURCE_NOT_FOUND,
+      )
+    }
+    if (this.pendingPrompts.has(sessionId) || current.turn) {
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    }
+    const { pending, settled } = this.beginPendingPrompt(sessionId)
+    let session: Session | null
+    try {
+      const ready = this.ready(sessionId)
+      ready.catch(() => {})
+      session = await Promise.race([ready, settled])
+    } catch (error) {
+      if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
+      if (pending.cancelled) {
+        return {
+          texts: [],
+          tokens: null,
+          model: current.model ?? null,
+          models: [],
+          durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+          coldStartMs: null,
+        }
+      }
+      throw error
+    }
+    if (pending.cancelled || !session) {
+      if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
+      return {
+        texts: [],
+        tokens: null,
+        model: current.model ?? null,
+        models: [],
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        coldStartMs: null,
+      }
+    }
+    if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
     const texts: string[] = []
     const turn = this.startTurn(session, texts)
     if (session.turn && options?.onActivity) session.turn.onActivity = options.onActivity
@@ -2760,6 +3140,10 @@ export class ClaudeConnection implements AgentConnection {
     if (root) {
       await this.sessions.get(root)?.query?.stopTask(sessionId)
       return
+    }
+    const pending = this.pendingPrompts.get(sessionId)
+    if (pending) {
+      pending.cancel()
     }
     const session = this.sessions.get(sessionId)
     if (!session?.turn || !session.query) return

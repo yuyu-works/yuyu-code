@@ -13,6 +13,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,7 +78,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -123,6 +126,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.files.highlightCodeBlock
 import com.anzhiyu.yuyucode.kit.highlight.CodeLanguage
+import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import java.io.File
 import java.util.UUID
 import kotlin.math.abs
@@ -555,9 +559,19 @@ fun YuyuMarkdown(
     onLinkClick: ((String) -> Unit)? = null,
     onRunShellCommand: ((command: String, mode: String) -> Unit)? = null,
     streaming: Boolean = false,
+    initialSection: YuyuLink.Artifact.Place.Section? = null,
+    documentScroll: ScrollState? = null,
 ) {
     val parser = remember { IncrementalMarkdownParser() }
     val blocks = remember(markdown, streaming) { parser.parse(markdown, streaming = streaming) }
+    val target = if (initialSection != null && documentScroll != null) {
+        remember(blocks, initialSection) { documentBlockIndex(blocks, initialSection) }
+    } else null
+    val anchor = if (target != null && documentScroll != null) {
+        var offset by remember(initialSection) { mutableStateOf<Int?>(null) }
+        LaunchedEffect(offset) { offset?.let { documentScroll.scrollTo(it) } }
+        Modifier.onGloballyPositioned { if (offset == null) offset = it.positionInParent().y.roundToInt() }
+    } else Modifier
     val colors = Palette.colors
     // Match ReplyType: 16sp system body text with 1.65x line height (26.4sp).
     val proseStyle = YuyuType.body.copy(fontSize = 16.sp, lineHeight = 26.4.sp)
@@ -568,6 +582,7 @@ fun YuyuMarkdown(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             blocks.forEachIndexed { blockIdx, block ->
+                val blockModifier = if (blockIdx == target) anchor else Modifier
                 when (block) {
                     is MdBlock.Heading -> {
                         val size = when (block.level) {
@@ -581,6 +596,7 @@ fun YuyuMarkdown(
                         if (blockIdx > 0) Spacer(Modifier.height(4.dp))
                         InlineMarkdownText(
                             text = block.text,
+                            modifier = blockModifier,
                             style = proseStyle.copy(
                                 fontSize = size,
                                 lineHeight = (size.value * 1.38f).sp,
@@ -594,6 +610,7 @@ fun YuyuMarkdown(
                     is MdBlock.Paragraph -> {
                         InlineMarkdownText(
                             text = block.text,
+                            modifier = blockModifier,
                             style = proseStyle,
                             color = colors.prose,
                             highlightQuery = highlightQuery,
@@ -610,7 +627,7 @@ fun YuyuMarkdown(
                             MarkdownAlertKind.CAUTION -> colors.danger
                             null -> colors.lineStrong
                         }
-                        val barModifier = Modifier
+                        val barModifier = blockModifier
                             .fillMaxWidth()
                             .drawBehind {
                                 val barWidth = 2.dp.toPx()
@@ -674,7 +691,7 @@ fun YuyuMarkdown(
                         }
                     }
                     is MdBlock.BulletList -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Column(modifier = blockModifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             block.entries.forEach { entry ->
                                 val checked = entry.taskChecked
                                 Row(
@@ -744,26 +761,28 @@ fun YuyuMarkdown(
                         }
                     }
                     is MdBlock.Rule -> {
-                        HorizontalDivider(color = colors.line, thickness = 0.5.dp)
+                        HorizontalDivider(modifier = blockModifier, color = colors.line, thickness = 0.5.dp)
                     }
                     is MdBlock.Table -> {
                         MarkdownTableView(
                             table = block,
+                            modifier = blockModifier,
                             highlightQuery = highlightQuery,
                             onLinkClick = onLinkClick,
                         )
                     }
                     is MdBlock.MathBlock -> {
-                        RichRenderCard(kind = "math", source = block.latex)
+                        RichRenderCard(kind = "math", source = block.latex, modifier = blockModifier)
                     }
                     is MdBlock.CodeBlock -> {
                         val langLower = block.language.lowercase()
                         if (langLower == "mermaid" || langLower == "svg" || (langLower == "math" && block.code.isNotBlank())) {
-                            RichRenderCard(kind = langLower, source = block.code, closed = block.closed)
+                            RichRenderCard(kind = langLower, source = block.code, closed = block.closed, modifier = blockModifier)
                         } else {
                             MarkdownCodeCard(
                                 language = block.language,
                                 code = block.code,
+                                modifier = blockModifier,
                                 closed = block.closed,
                                 title = block.title,
                                 onRunShellCommand = onRunShellCommand,
@@ -774,6 +793,40 @@ fun YuyuMarkdown(
             }
         }
     }
+}
+
+/** A link names a unique heading, then an optional one-based block within that section. */
+internal fun documentBlockIndex(blocks: List<MdBlock>, section: YuyuLink.Artifact.Place.Section): Int? {
+    val used = mutableSetOf<String>()
+    val next = mutableMapOf<String, Int>()
+    val heading = blocks.indexOfFirst { block ->
+        if (block !is MdBlock.Heading) return@indexOfFirst false
+        val base = YuyuLink.headingSlug(block.text)
+        var slug = base
+        var count = next[base] ?: 1
+        while (!used.add(slug)) slug = "$base-${count++}"
+        next[base] = count
+        slug == section.slug
+    }
+    if (heading < 0) return null
+    val number = section.paragraphNumber ?: return heading
+    val indices = (heading + 1 until blocks.size).takeWhile { blocks[it] !is MdBlock.Heading }
+    val named = section.paragraphSlug?.let { slug ->
+        indices.filter { index ->
+            val text = when (val block = blocks[index]) {
+                is MdBlock.Paragraph -> block.text
+                is MdBlock.Quote -> block.lines.joinToString(" ")
+                is MdBlock.BulletList -> block.items.joinToString(" ")
+                is MdBlock.Table -> block.headers.joinToString(" ")
+                is MdBlock.CodeBlock -> block.code
+                is MdBlock.MathBlock -> block.latex
+                else -> return@filter false
+            }
+            val words = text.trim().split(Regex("\\s+"), limit = 7).take(6).joinToString(" ")
+            YuyuLink.headingSlug(words).take(48).trimEnd('-') == slug
+        }.minByOrNull { abs(it - heading - number) }
+    }
+    return named ?: indices.getOrNull(number - 1) ?: heading
 }
 
 private fun containsInlineMath(nodes: List<InlineMdNode>): Boolean {
@@ -1407,6 +1460,7 @@ fun MarkdownCodeCard(
 @Composable
 private fun MarkdownTableView(
     table: MdBlock.Table,
+    modifier: Modifier = Modifier,
     highlightQuery: String = "",
     onLinkClick: ((String) -> Unit)? = null,
 ) {
@@ -1438,7 +1492,7 @@ private fun MarkdownTableView(
         }
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

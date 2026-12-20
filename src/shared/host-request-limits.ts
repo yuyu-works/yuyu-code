@@ -10,11 +10,14 @@ const HOST_MS = 30_000
  * program, git or a network service.
  */
 const AGENT_MS = 120_000
+/** yuyu: on a loaded Windows computer, listing the processes and ending one take 90 s each. */
+const STOP_MS = 300_000
 /** Long operations, which run as long as they take: installs, sign-ins, git's network work. */
 const NONE = null
 
 export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = {
-  'agents.list': HOST_MS,
+  // yuyu: the first one waits for every harness program to be looked for.
+  'agents.list': AGENT_MS,
   'agents.check': AGENT_MS,
   'agents.reloadEnvironment': AGENT_MS,
   'agents.detectedPrograms': AGENT_MS,
@@ -185,6 +188,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.prepare': AGENT_MS,
   'sessions.discard': HOST_MS,
   'sessions.import': AGENT_MS,
+  'sessions.importLocal': NONE,
   'sessions.open': AGENT_MS,
   'sessions.snapshot': HOST_MS,
   'sessions.page': HOST_MS,
@@ -211,6 +215,9 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.idleRelease': HOST_MS,
   'host.load.watch': HOST_MS,
   'host.load.unwatch': HOST_MS,
+  'host.shortage.watch': HOST_MS, // yuyu: ours
+  'host.shortage.unwatch': HOST_MS, // yuyu: ours
+  'host.shortage.stop': STOP_MS, // yuyu: ours
   'sessions.stopTask': AGENT_MS,
   'sessions.taskOutput': AGENT_MS,
   'sessions.taskLog': AGENT_MS,

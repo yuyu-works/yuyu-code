@@ -18,9 +18,20 @@ struct DocumentViewer: View {
   var showSource = false
   /// How far the page moved down since the last call; up is negative.
   var onScroll: ((CGFloat) -> Void)?
+  var initialPlace: ArtifactLink.Place?
   @State private var blocks: [DocumentBlock] = []
+  @State private var openedPlace = false
 
   var body: some View {
+    ScrollViewReader { proxy in
+      paper
+        .onChange(of: blocks.first(where: \.linked)?.id) { _, target in
+          if let target { proxy.scrollTo(target, anchor: .top) }
+        }
+    }
+  }
+
+  private var paper: some View {
     ScrollView {
       let (title, rest) = DocumentBlock.title(blocks)
       VStack(alignment: .leading, spacing: 0) {
@@ -64,12 +75,14 @@ struct DocumentViewer: View {
     .background(Palette.desk)
     .task(id: markdown) {
       let source = markdown
+      let place = openedPlace ? nil : initialPlace
       // 在后台线程解析长文档 Markdown，避免打开文档时阻塞主线程。
       let parsed = await Task.detached(priority: .userInitiated) {
-        DocumentBlock.parse(source)
+        DocumentBlock.parse(source, place: place)
       }.value
       guard !Task.isCancelled else { return }
       blocks = parsed
+      openedPlace = true
     }
   }
 }
@@ -119,6 +132,7 @@ nonisolated struct DocumentBlock: Identifiable, Sendable {
 
   let id: Int
   let kind: Kind
+  var linked = false
 
   /// The document's title, its leading top-level heading, and the blocks after it.
   static func title(_ blocks: [DocumentBlock]) -> (String?, [DocumentBlock]) {
@@ -130,16 +144,51 @@ nonisolated struct DocumentBlock: Identifiable, Sendable {
     return (String(first.text.characters), head + blocks.dropFirst())
   }
 
-  static func parse(_ markdown: String) -> [DocumentBlock] {
-    let prepared = MediaReferences.prepareMarkdown(markdown)
+  static func parse(_ markdown: String, place: ArtifactLink.Place? = nil) -> [DocumentBlock] {
+    let stripped = MarkdownHtmlComments.strip(markdown)
+    let prepared = MediaReferences.prepareMarkdown(stripped)
     let options = AttributedString.MarkdownParsingOptions(
       interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
     guard let parsed = try? AttributedString(markdown: prepared, options: options) else {
-      return [DocumentBlock(id: 0, kind: .text(MarkdownBlock.parse(markdown)))]
+      return [DocumentBlock(id: 0, kind: .text(MarkdownBlock.parse(stripped)))]
     }
-    return splitImages(MarkdownBlock.blocks(in: parsed)).enumerated().map {
-      DocumentBlock(id: $0.offset, kind: $0.element)
+    let blocks = MarkdownBlock.blocks(in: parsed)
+    var kinds: [Kind]
+    var linked: Int?
+    if case .section(let slug, let paragraph) = place,
+      let index = section(slug, paragraph: paragraph, in: blocks)
+    {
+      // Split only the run containing the destination so the scroll view can address it.
+      kinds = splitImages(Array(blocks[..<index]))
+      linked = kinds.count
+      kinds += splitImages(Array(blocks[index...]))
+    } else {
+      kinds = splitImages(blocks)
     }
+    return kinds.enumerated().map { DocumentBlock(id: $0.offset, kind: $0.element, linked: $0.offset == linked) }
+  }
+
+  private static func section(_ slug: String, paragraph: ArtifactLink.Numbered?, in blocks: [MarkdownBlock]) -> Int? {
+    var used: Set<String> = []
+    var counts: [String: Int] = [:]
+    for (index, block) in blocks.enumerated() {
+      guard case .heading = block.kind else { continue }
+      let base = ArtifactLink.slug(String(block.text.characters))
+      var name = base
+      while !used.insert(name).inserted {
+        counts[base, default: 0] += 1
+        name = "\(base)-\(counts[base]!)"
+      }
+      guard name == slug else { continue }
+      guard let paragraph else { return index }
+      let text = blocks.dropFirst(index + 1).prefix { block in
+        if case .heading = block.kind { return false }
+        return true
+      }
+      let titles = text.map { String($0.text.characters) }
+      return paragraph.index(in: titles, paragraph: true).map { index + 1 + $0 } ?? index
+    }
+    return nil
   }
 
   /// A paragraph's pictures stand apart from its text, each as a picture of its own.

@@ -35,6 +35,7 @@ import {
   type StepPick,
 } from '@shared/workflow'
 import { diffWorkflows } from '@shared/workflow-diff'
+import { builtinSkillName } from '@shared/yuyu-builtin'
 import type { AgentId } from '@shared/thread'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -64,9 +65,11 @@ import {
   openWorkflowEditor,
   type MarketplaceTab,
 } from '@renderer/stores/view'
+import { cleanItemCopy } from '@shared/marketplace-item'
 import { ConfirmDialog } from './dialogs'
 import { checkCommunityListingUpdate } from './detail-update-check'
 import { useChoosableAgents } from './hooks'
+import { backLabelForTab } from './item-page-model'
 import { catalogServers, homeShort, itemKey, parentPath } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton } from './parts'
 import { PublishFolderDialog } from './publish-dialogs'
@@ -127,9 +130,17 @@ export function WorkflowListing({
   const [duplicating, setDuplicating] = useState(false)
   const [toggling, setToggling] = useState(false)
 
+  const backLabel = backLabelForTab(tab, t)
+  const wfCrumb = t('page.tabs.workflow')
+  const openWfCrumb = () =>
+    openMarketplace({
+      tab: tab === 'installed' ? 'installed' : 'workflow',
+      ...(tab === 'installed' ? { subtab: 'workflows' as const } : {}),
+    })
+
   if (!entry) {
     return (
-      <ListingFrame back={back}>
+      <ListingFrame back={back} label={backLabel} crumb={wfCrumb} onCrumb={openWfCrumb}>
         {!loaded ? (
           <ListingSkeleton />
         ) : (
@@ -158,12 +169,12 @@ export function WorkflowListing({
   const listed = listingOrigin(entry)
   const kettu = kettuPublisher(entry)
   const name = workflowName(entry, locale)
-  const description = workflowDescription(entry, locale)
+  const description = cleanItemCopy(workflowDescription(entry, locale))
   const related = entries
     .filter((e) => e.id !== entry.id && workflowGroup(e) === workflowGroup(entry))
     .slice(0, RELATED)
   return (
-    <ListingFrame back={back} rise>
+    <ListingFrame back={back} label={backLabel} crumb={wfCrumb} onCrumb={openWfCrumb} rise>
       <header className="k-mkt-head">
         <ItemTile subject={workflowSubject(entry)} size="big" />
         <span className="k-mkt-head__title">
@@ -844,13 +855,12 @@ function Problems({ entry }: { entry: WireWorkflowEntry }) {
     const found = step && entry.workflow?.steps[Number(step[1])]
     return found ? `${at} · ${stepName(entry.workflow!, found.id, i18n.language)}` : at
   }
+  const title = entry.workflow
+    ? t('workflow.problems.title', { count: entry.problems.length })
+    : t('workflow.problems.unreadable')
   return (
-    <div className="k-workflow-problems" role="group" aria-label={t('workflow.problems.title')}>
-      <b>
-        {entry.workflow
-          ? t('workflow.problems.title', { count: entry.problems.length })
-          : t('workflow.problems.unreadable')}
-      </b>
+    <div className="k-workflow-problems" role="group" aria-label={title}>
+      <b>{title}</b>
       <ul>
         {entry.problems.map((problem, i) => (
           <li key={i}>
@@ -901,7 +911,7 @@ function Facts({ entry }: { entry: WireWorkflowEntry }) {
       {origin?.kind === 'community' && (
         <span>
           <small>{t('listing.facts.version')}</small>
-          <b className="k-mkt-mono">{origin.version}</b>
+          <b>{origin.version}</b>
         </span>
       )}
       {entry.addedAt !== null && (
@@ -1303,10 +1313,13 @@ function Needs({ workflow, pending }: { workflow: Workflow; pending: boolean }) 
   const { mcp, skills } = workflowTools(workflow)
 
   const installedMcpNames = new Set(keptMcp.map((s) => s.name.toLowerCase()))
-  const installedSkillNames = new Set([
-    ...keptSkills.map((s) => s.name.toLowerCase()),
-    ...(skillsData?.builtIn ?? []).map((s) => s.name.toLowerCase()),
-  ])
+  const installedSkillNames = new Set(keptSkills.map((s) => s.name.toLowerCase()))
+  const builtins = new Map<string, string>()
+  for (const skill of skillsData?.builtIn ?? []) {
+    const name = builtinSkillName(skill.name)
+    builtins.set(skill.name.toLowerCase(), name)
+    builtins.set(name.toLowerCase(), name)
+  }
 
   const openMissingMcp = (name: string) => {
     const match = catalogServers(catalog).find(
@@ -1376,13 +1389,14 @@ function Needs({ workflow, pending }: { workflow: Workflow; pending: boolean }) 
           )
         })}
         {skills.map((skillName) => {
-          const hasIt = installedSkillNames.has(skillName.toLowerCase())
+          const builtin = builtins.get(skillName.toLowerCase())
+          const hasIt = builtin !== undefined || installedSkillNames.has(skillName.toLowerCase())
           return (
             <div key={`skill:${skillName}`} className="k-mkt-item k-plug-line">
               <Icon icon={SparklesIcon} size={15} />
               <span>
                 <b>
-                  {skillName}
+                  {builtin ?? skillName}
                   <span className="k-v2-tag" data-tone={hasIt ? 'success' : 'attention'}>
                     {hasIt ? t('listing.installed') : t('workflow.needs.missingBadge')}
                   </span>

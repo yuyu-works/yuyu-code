@@ -56,7 +56,7 @@ import type { BusySession, BusyTerminal } from './host-control'
 import type { HostSessionChange } from './host-sessions'
 import type { Locale } from './locale'
 import type { MarketKeysPatch, MarketKeyState } from './marketplace'
-import type { CarriedMedia } from './media'
+import type { CarriedMedia, CopyImageOptions } from './media'
 import type { NotificationSoundPreset, NotificationSoundScenario } from './notification-sounds'
 import type { Platform } from './platform'
 import type { DeviceActivity } from './remote/activity'
@@ -83,6 +83,7 @@ import type { PairingState } from './remote/pairing'
 import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
 import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
+import type { TwoWayPrompt, TwoWayResult, TwoWayTarget } from './remote/two-way'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './remote/user-forwards'
 import type { HostInboxStatus } from './remote/inbox'
 import type {
@@ -256,6 +257,8 @@ export interface QuitRequest {
   sessions: BusySession[]
   terminals: BusyTerminal[]
   unsaved: UnsavedFile[]
+  /** Dirty unsaved-guard editor names when main asks this window to confirm them first. */
+  unsavedGuards?: string[]
   /** The work may keep running in the background, with the windows closed, instead of stopping. */
   keepRunning: boolean
   /** A restart to update may wait for the working sessions to finish instead of stopping them. */
@@ -539,7 +542,10 @@ export interface IpcInvokeContract {
   'editors:choose': { args: [path: string]; result: EditorApp | null }
   // A media URL main still grants, never a path; copy and save also take the bytes the thread
   // carries. `media:save-as` is false when the save dialog was cancelled.
-  'media:copy-image': { args: [source: string | CarriedMedia]; result: void }
+  'media:copy-image': {
+    args: [source: string | CarriedMedia, options: CopyImageOptions | null]
+    result: void
+  }
   'media:save-as': { args: [source: string | CarriedMedia]; result: boolean }
   'media:reveal': { args: [url: string]; result: void }
   'media:open-external': { args: [url: string]; result: void }
@@ -841,9 +847,13 @@ export interface IpcInvokeContract {
   }
   'config-sync:restore-snapshot': { args: [snapshotId: string]; result: ConfigSyncState }
   'config-sync:reset-cloud-vault': { args: []; result: ConfigSyncState }
+  'config-sync:leave-pending-reset': { args: [pendingResetId: string]; result: ConfigSyncState }
   'hosts:status': { args: []; result: HostsStatus }
   'hosts:answer-add': { args: [answer: AddDecision]; result: boolean }
   'hosts:answer-reapproval': { args: [answer: ReapprovalDecision]; result: boolean }
+  'hosts:request-two-way': { args: [target: TwoWayTarget]; result: TwoWayResult }
+  'hosts:pending-two-way': { args: []; result: TwoWayPrompt | null }
+  'hosts:answer-two-way': { args: [requestId: string, allow: boolean]; result: void }
   'hosts:pair-redeemed': {
     args: [link: string, hostId: string | null, redemptionId: string]
     result: HostPairStart
@@ -1164,6 +1174,7 @@ export interface IpcEventContract {
   'hosts:changed': HostsStatus
   /** Sent only to the page that pasted the link. */
   'hosts:confirm-add': AddConfirmation
+  'hosts:two-way-prompt': TwoWayPrompt | null
   'hosts:pairing': HostPairingEvent
   'browser:state': BrowserState
   /** Updated external browser state (tabs, connection, control, private count) for a session. */
@@ -1230,6 +1241,8 @@ export interface IpcSendContract {
   'app:confirm-quit-unhandled': [id: number]
   /** Every file with unsaved edits, whenever that changes, so quitting can ask without a round trip. */
   'app:set-unsaved': [files: UnsavedFile[]]
+  /** Dirty shared unsaved-guard editor names (e.g. Role editor, Bot memory) for close/quit checks. */
+  'app:set-unsaved-guards': [names: string[]]
   /** 渲染进程上报当前窗口页面的 document.hidden 状态，用于按窗口独立控制隐藏态推流节拍。 */
   'app:page-visibility': [hidden: boolean]
   /** Windows 渲染端在主题翻转帧上报生效明暗模式，用于将 titleBarOverlay 符号色与页面过渡对齐。 */
@@ -1301,6 +1314,7 @@ export interface YuyuApi {
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void
     onConfirmQuitResolved(listener: (id: number) => void): () => void
     setUnsaved(files: UnsavedFile[]): void
+    setUnsavedGuards(names: string[]): void
     setPageVisibility?(hidden: boolean): void
     /** 渲染端在主题翻转帧通知主进程对齐原生窗口主题色（仅 Windows 桌面端生效）。 */
     syncColorMode?(mode: 'light' | 'dark'): void
@@ -1591,6 +1605,9 @@ export interface YuyuApi {
     onConfirmAdd(listener: (request: AddConfirmation) => void): () => void
     answerAdd(answer: AddDecision): Promise<boolean>
     answerReapproval(answer: ReapprovalDecision): Promise<boolean>
+    requestTwoWay(target: TwoWayTarget): Promise<TwoWayResult>
+    answerTwoWay(requestId: string, allow: boolean): Promise<void>
+    onTwoWay(listener: (prompt: TwoWayPrompt | null) => void): () => void
     pair(link: string, hostId?: string, redemptionId?: string): Promise<HostPairStart>
     /** The machines of the user's SSH config, resolved by the system's ssh. */
     sshConfig(): Promise<SshConfigHosts>
@@ -1817,7 +1834,7 @@ export interface YuyuApi {
   /** Actions on a file served on the media scheme, by its URL, or on bytes the thread carries. */
   media: {
     /** Puts the picture on the clipboard as an image. */
-    copyImage(source: string | CarriedMedia): Promise<void>
+    copyImage(source: string | CarriedMedia, options?: CopyImageOptions): Promise<void>
     /** Saves a copy where the save dialog says; false when cancelled. */
     saveAs(source: string | CarriedMedia): Promise<boolean>
     /** Shows the file in the system file manager. */
@@ -2072,10 +2089,12 @@ export interface YuyuApi {
     offer(url: string): Promise<SignInOffer | null>
     onChanged(listener: (sites: BroughtSite[]) => void): () => void
   }
-  /** What the user chose to attach, granted to the agent host by main; never a path. */
+  /** Files and folders the user supplies to the composer. */
   attachments: {
     /** Shows the system's file or folder dialog, opening in `defaultPath`. */
     pick(kind: 'files' | 'folder', defaultPath: string | null): Promise<GrantedAttachment[]>
+    /** The path behind a dropped File, or an empty string on web or for an in-memory file. */
+    pathOf(file: File): string
     /** Dropped or pasted files, in their order; null for one with no file on disk behind it. */
     fromFiles(files: File[]): Promise<(GrantedAttachment | null)[]>
     /**

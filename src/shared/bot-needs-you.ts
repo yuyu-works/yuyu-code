@@ -5,6 +5,7 @@ import { botDeliveryWaits } from '@shared/bot-delivery'
 import {
   botChannelConnection,
   botChats,
+  isBotRequestAwaitingApproval,
   type BotChannelGroupView,
   type BotChannelReplyWait,
   type BotChannelView,
@@ -114,9 +115,6 @@ export interface BotNeedsYouAggregation {
 /**
  * Aggregates every active source that requires user input or decision for a Bot (matching
  * `BotManager.toView().needsYouCount`, plus Bot-owned workflows waiting for user input).
- *
- * Historical `failed` and `approval_timeout` requests are excluded so they stay in the Not done
- * dock without driving timezone-dependent or stale Needs-you indicators.
  */
 export function aggregateBotNeedsYou(input: AggregateBotNeedsYouInput): BotNeedsYouAggregation {
   const { bot, requests, channels = [], sessionsById = {}, workflowTasks = [] } = input
@@ -139,7 +137,7 @@ export function aggregateBotNeedsYou(input: AggregateBotNeedsYouInput): BotNeeds
     }
     if (req.archivedAt !== null || req.supersededBy) continue
 
-    if (req.status === 'waiting_user') {
+    if (isBotRequestAwaitingApproval(req)) {
       items.push({
         key: `req:waiting:${req.id}`,
         kind: 'request_waiting_user',
@@ -148,7 +146,8 @@ export function aggregateBotNeedsYou(input: AggregateBotNeedsYouInput): BotNeeds
         request: req,
         sessionId: req.sessionId,
       })
-      if (req.escalatedSessionId) noteChatItem(req.escalatedSessionId)
+      // A routine's session owns its card, so the chat count covers other waits.
+      if (req.source.kind !== 'routine') noteChatItem(req.escalatedSessionId)
       continue
     }
 

@@ -93,6 +93,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
 import com.anzhiyu.yuyucode.android.ui.requests.formatProblemReportFailure
+import com.anzhiyu.yuyucode.android.ui.requests.reportQuotaMessage
 import com.anzhiyu.yuyucode.kit.account.AccountNetworkException
 import com.anzhiyu.yuyucode.kit.account.AccountNotSignedInException
 import com.anzhiyu.yuyucode.kit.account.AccountServiceException
@@ -1826,6 +1827,7 @@ internal fun formatReportFailure(error: Throwable, hostName: String? = null): St
     -> formatProblemReportFailure(error, hostName ?: YuyuStrings.t("Computer"))
     is AccountServiceException -> when (error.code) {
         "rate_limited" -> YuyuStrings.t("Too many reports for now. Try again later.")
+        "report_quota_exceeded" -> reportQuotaMessage(error.message)
         "report_too_large" -> YuyuStrings.t("The bundle is too large to send.")
         else -> YuyuStrings.t("The report wasn't sent. Try again.")
     }

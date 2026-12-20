@@ -7,6 +7,7 @@
 
 import { lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { botSyncMode, isBlankBotClone } from '@shared/bots'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
@@ -50,13 +51,15 @@ import { mergeSettings, SettingsError, validateSettingsPatch } from '../settings
 import type { SshSecretsStore } from '../ssh-secrets'
 import type { SshVault } from '../ssh-vault'
 import type { ThemeStore } from '../themes'
-import { optionalDomainKeyOf, SyncGaps } from './availability'
-import { canCopyConflictValue, canonicalJson } from './merge'
+import { folderScope, optionalDomainKeyOf, SyncGaps } from './availability'
+import { canCopyConflictValue, canonicalJson, computeSyncChecksum } from './merge'
 import { hasPlaces, placeNameOf, SyncRanges } from './read-ranges'
 import { SyncBackendError, syncErrorKind } from './cloud-backend'
 import {
   lossesOf,
+  noteRestoredFolder,
   noteReturned,
+  type FolderIssue,
   rememberFiles,
   writeForSync,
   type SyncedFilesLoss,
@@ -129,7 +132,7 @@ export interface DesktopLocalSyncAdapterDeps {
   marketKeys?: Pick<MarketKeys, 'contentsForHost' | 'isReadOnly' | 'applySyncSecrets'> &
     Partial<Pick<MarketKeys, 'serversReturned'>>
   /** 可选：本机 SSH 凭据密钥库（用于 `secrets` E2EE 凭据库域）。 */
-  sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete' | 'flushWritten'>
+  sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete' | 'flushWritten' | 'readOnly'>
   /** Legacy single self-hosted relay access key reader/writer (kept for older callers). */
   ownRelayKey?: {
     read(): Promise<string | null>
@@ -380,6 +383,7 @@ function workflowExtRank(name: string): number {
 async function readWorkflowsDir(
   dir: string,
   pluginWorkflowIds: ReadonlySet<string>,
+  wanted?: ReadonlySet<string>,
 ): Promise<{
   state: FolderState
   entries: LocalWorkflowInput[]
@@ -402,6 +406,7 @@ async function readWorkflowsDir(
     if (pluginWorkflowIds.has(stem) || pluginWorkflowIds.has(lowerStem)) continue
     if (seenStems.has(lowerStem)) continue
     seenStems.add(lowerStem)
+    if (wanted && !wanted.has(stem)) continue
     try {
       const content = await readListedFile(join(dir, name))
       if (content === null) continue
@@ -426,6 +431,13 @@ function buildPortableSettingsPatch(
     if (!portableSet.has(key) || key === 'memory.providers') continue
     const dot = key.indexOf('.')
     if (dot < 0) {
+      // Sync sends a complete map, but settings patches merge modes by agent. A missing
+      // mode revokes it. applyPortableSettings already retained the local accounts.
+      if (key === 'startModes' && isRecord(current.startModes) && isRecord(next.startModes)) {
+        for (const id of Object.keys(current.startModes)) {
+          if (!Object.hasOwn(next.startModes, id)) next.startModes[id] = null
+        }
+      }
       patch[key] = next[key]
       continue
     }
@@ -490,6 +502,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
   private readonly workflowsDir: string
   private readonly workflowsStateFile: string
   private botSyncContext: DesktopBotSyncContext | null = null
+  private readonly unstampedFolders = new Set<string>()
+  private themeDigests = new Map<
+    string,
+    { item: LocalThemeInput | LocalThemeTweakInput; checksum: string }
+  >()
 
   constructor(private readonly deps: DesktopLocalSyncAdapterDeps) {
     this.commandsDir = join(deps.userDataPath, USER_COMMANDS_DIR)
@@ -525,9 +542,87 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
   }
 
-  async readLocalInput(): Promise<LocalSyncInput> {
+  /** Exports have fresh objects on every read, including base64 for each package asset.
+   * Compare their contents and retain only the most recent set of packages. */
+  private themeChecksums(themes: LocalThemeInput[], tweaks: LocalThemeTweakInput[]) {
+    const previous = this.themeDigests
+    this.themeDigests = new Map()
+    const digest = (item: LocalThemeInput | LocalThemeTweakInput): string => {
+      const id = 'themeId' in item ? `tweak:${item.themeId}` : item.id
+      const cached = previous.get(id)
+      const entry =
+        cached && isDeepStrictEqual(cached.item, item)
+          ? cached
+          : { item, checksum: computeSyncChecksum(item) }
+      this.themeDigests.set(id, entry)
+      return entry.checksum
+    }
+    return {
+      themes: computeSyncChecksum(themes.map(digest)),
+      'theme-tweaks': computeSyncChecksum(tweaks.map(digest)),
+    }
+  }
+
+  private async reloadFolder(name: string): Promise<boolean> {
+    if (name === 'bots') {
+      const result = await this.deps.agentHost?.applyChanges({ restoreBotPersonas: true })
+      return result?.botPersonasRestored === true
+    }
+    if (!this.deps.themes || (name !== 'themes' && name !== 'theme-tweaks')) return false
+    await this.deps.themes.reloadSyncedFolder(name)
+    return true
+  }
+
+  /** Keep the affected folders paused for this round. Only the next pull can forget old metadata
+   * before comparing the newly read contents, including after a failed pull. */
+  async resumeRestoredFolders(issues: readonly FolderIssue[]): Promise<boolean> {
+    let resumed = false
+    for (const issue of issues) {
+      if (issue.reason !== 'folder_restored') continue
+      try {
+        if (!(await this.reloadFolder(issue.name))) continue
+        if (await noteRestoredFolder(this.deps.userDataPath, issue.name, issue.stamp))
+          resumed = true
+      } catch (error) {
+        // Keep the old marker as evidence and retry just this folder next round.
+        this.deps.log?.warn(`Could not reload ${issue.name}: ${syncErrorKind(error)}`)
+      }
+    }
+    return resumed
+  }
+
+  providerKeyForMasking(id: string): string | undefined {
+    return this.deps.marketKeys?.contentsForHost().providerKeys?.[id]
+  }
+
+  async readConflictWorkflows(ids: ReadonlySet<string>): Promise<LocalSyncInput> {
+    if (this.deps.settings.readOnly) return {}
+    const host = await this.deps.agentHost?.readSnapshot().catch(() => null)
+    const plugins = await readPluginWorkflowIdsFromState(
+      this.workflowsStateFile,
+      host?.pluginWorkflowIds,
+    )
+    const workflows = await readWorkflowsDir(this.workflowsDir, plugins, ids)
+    return {
+      workflows: workflows.entries,
+      unavailableScopes: host?.unavailableScopes ?? [],
+      unavailableItems: [...workflows.unreadable, ...(host?.unavailableItems ?? [])],
+    }
+  }
+
+  async readLocalInput(canReloadFolder?: (name: string) => boolean): Promise<LocalSyncInput> {
     if (this.deps.settings.readOnly) {
       throw new Error('settings.json is from a newer version, so this computer does not sync')
+    }
+    // A backup can replace the folder without changing its stamp while a write is
+    // pending. Do not certify cached contents as the contents of that backup.
+    for (const name of this.unstampedFolders) {
+      if (!canReloadFolder?.(name)) continue
+      try {
+        if (await this.reloadFolder(name)) this.unstampedFolders.delete(name)
+      } catch (error) {
+        this.deps.log?.warn(`Could not reload ${name}: ${syncErrorKind(error)}`)
+      }
     }
     const file = this.deps.settings.get()
     const themes: LocalThemeInput[] = this.deps.themes ? await this.deps.themes.syncInputs() : []
@@ -619,7 +714,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           if (push.botChannelSecrets) vault.botChannelSecrets = push.botChannelSecrets
         }
       }
-      if (this.deps.sshSecrets) {
+      if (this.deps.sshSecrets?.readOnly) {
+        unavailableScopes.push('secrets.ssh')
+      } else if (this.deps.sshSecrets) {
         try {
           vault.sshSecrets = this.deps.sshSecrets.pushPayload().byId
         } catch {
@@ -668,6 +765,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         unavailableScopes.push('hostsNetwork.hostAliases')
       }
     }
+    const pending = this.deps.settings.pendingRelayChoices()
     const hostsNetwork: LocalHostsNetworkInput = {
       sshBookmarks,
       sshCredentials,
@@ -677,8 +775,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         relayMode: file.remote.relayMode,
         officialRelay: file.remote.officialRelay,
         communityRelay: file.remote.communityRelay,
-        relayOrder: portableRelayOrder(file.remote.relayOrder, file.remote.ownRelays),
-        webhookRelayId: file.remote.webhookRelayId,
+        relayOrder:
+          pending.relayOrder ?? portableRelayOrder(file.remote.relayOrder, file.remote.ownRelays),
+        webhookRelayId: pending.webhookRelayId ?? file.remote.webhookRelayId,
         allowUserForwards: file.remote.allowUserForwards,
         allowLanForwards: file.remote.allowLanForwards,
         inboxRequireConfirm: file.remote.inbox.requireConfirm,
@@ -689,9 +788,25 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     const botOwner = await this.resolveHostIdentity()
     await this.settle()
-    await rememberFiles(this.deps.userDataPath).catch((error: unknown) => {
+    const folderIssues = await rememberFiles(
+      this.deps.userDataPath,
+      this.deps.settings.syncChoices(),
+      {
+        ...(this.deps.themes ? this.themeChecksums(themes, themeTweaks) : {}),
+        ...(hostSnapshot && !unavailableScopes.includes('optional.botPersonas')
+          ? { bots: computeSyncChecksum(hostSnapshot.botPersonas) }
+          : {}),
+      },
+      this.unstampedFolders,
+    ).catch((error: unknown) => {
       throw new SyncBackendError('write_failed', `sync/files.json: ${errorMessage(error)}`)
     })
+    for (const { name, reason } of folderIssues) {
+      if (reason === 'write_failed' && (name === 'bots' ? hostSnapshot : this.deps.themes))
+        this.unstampedFolders.add(name)
+      const scope = folderScope(name)
+      if (scope) unavailableScopes.push(scope)
+    }
 
     return {
       settings: file,
@@ -736,6 +851,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       hostsNetwork,
       ...(hostSnapshot?.projectMetas ? { tasksBoard: hostSnapshot.projectMetas } : {}),
       ...(unavailableScopes.length > 0 ? { unavailableScopes } : {}),
+      ...(folderIssues.length ? { folderIssues } : {}),
       ...(hostUnwritten ? { unwrittenScopes: ALL_HOST_SYNC_SCOPES } : {}),
       ...(missingScopes.length > 0 ? { missingScopes } : {}),
       ...(unavailableItems.length > 0 ? { unavailableItems } : {}),
@@ -757,12 +873,17 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     return field === undefined ? next : isRecord(next) ? next[field] : undefined
   }
 
+  recoverSyncedSettings(): Promise<boolean> {
+    return this.deps.settings.recoverSyncedSettings()
+  }
+
   losses(): Promise<SyncedFilesLoss[]> {
     return lossesOf(this.deps.userDataPath)
   }
 
   async lostContentReturned(): Promise<void> {
     await noteReturned(this.deps.userDataPath)
+    this.deps.settings.finishSyncRecovery()
     this.deps.marketKeys?.serversReturned?.()
   }
 
@@ -896,6 +1017,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
     let hasMarketSecretsChange = false
     const marketSecretUpsertIds: string[] = []
+    const providerKeyUpserts: Array<{ itemId: string; id: string; key: string }> = []
     const sshSecretsUpserts: Array<{
       itemId: string
       id: string
@@ -904,6 +1026,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const sshSecretsDeletes: string[] = []
     const ownRelayUpserts: Array<{ itemId: string; item: PortableOwnRelayItem }> = []
     const ownRelayDeletes: string[] = []
+    const pending = this.deps.settings.pendingRelayChoices()
     let incomingRelayOrder: string[] | undefined = undefined
     let legacySingleOwnRelay: { url: string; pin: string | null } | undefined = undefined
     let legacySingleOwnRelayEnabled: boolean | undefined = undefined
@@ -1217,10 +1340,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         const isMarketSecret = !['ssh_secret', 'own_relay_key', 'cloudflare_token'].includes(
           sec.kind,
         )
-        if (isMarketSecret) marketSecretUpsertIds.push(upsert.itemId)
+        if (isMarketSecret && sec.kind !== 'provider_key') {
+          marketSecretUpsertIds.push(upsert.itemId)
+        }
         if (sec.kind === 'provider_key') {
-          marketSecretsPatch.providerKeys[sec.providerId] = sec.apiKey
-          hasMarketSecretsChange = true
+          providerKeyUpserts.push({ itemId: upsert.itemId, id: sec.providerId, key: sec.apiKey })
         } else if (sec.kind === 'mcp_values') {
           marketSecretsPatch.mcpValues[sec.serverId] = { ...sec.values }
           hasMarketSecretsChange = true
@@ -1776,6 +1900,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         this.deps.log?.warn(`Failed to apply synced own-relay address: ${syncErrorKind(error)}`)
       }
     }
+    if (ownRelayUpserts.length > 0 && !settingsPatch.remote) {
+      incomingRelayOrder = pending.relayOrder
+      if (pending.webhookRelayId) settingsPatch.remote = { webhookRelayId: pending.webhookRelayId }
+    }
     if (incomingRelayOrder !== undefined) {
       const remotePatch: Record<string, unknown> = isRecord(settingsPatch.remote)
         ? { ...settingsPatch.remote }
@@ -2136,6 +2264,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ? normalizeMemoryProvidersConfig(batch.settings['memory.providers'])
       : undefined
     const stage2Request: HostSyncApplyRequest = {
+      ...(batch.providerKeyHolds ? { providerKeyHolds: batch.providerKeyHolds } : {}),
       ...(customSkillDeletes.length > 0 ? { customSkillDeletes } : {}),
       ...(pluginUpserts.length > 0 ? { pluginUpserts } : {}),
       ...(pluginDeletes.length > 0 ? { pluginDeletes } : {}),
@@ -2236,6 +2365,39 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           mapOutcomes('memory', memoryUpsertIds, stage2.outcomes?.memoryUpserts)
           mapOutcomes('tasks-board', projectMetaUpsertIds, stage2.outcomes?.projectMetaUpserts)
         }
+      }
+    }
+
+    // yuyu: a key is taken only with the addresses it came with, so it never goes to old ones.
+    const unwritten = new Set(
+      upsertOutcomes.filter(({ status }) => status !== 'applied').map(({ itemId }) => itemId),
+    )
+    const providerKeys = providerKeyUpserts.filter(({ itemId, id }) => {
+      const isWritten = !unwritten.has(`model-provider:${id}`)
+      if (!isWritten) failSecrets([itemId])
+      return isWritten
+    })
+    if (providerKeys.length > 0 && this.deps.marketKeys) {
+      const { marketKeys, agentHost } = this.deps
+      try {
+        await marketKeys.applySyncSecrets({
+          providerKeys: Object.fromEntries(providerKeys.map(({ id, key }) => [id, key])),
+        })
+        // Only a key that is really stored was given, not the one it did not replace.
+        const stored = marketKeys.contentsForHost().providerKeys ?? {}
+        const given = providerKeys.filter(({ id, key }) => stored[id] === key)
+        failSecrets(providerKeys.filter((item) => !given.includes(item)).map((item) => item.itemId))
+        const providerKeysGiven = given.map(({ id }) => id)
+        if (
+          agentHost &&
+          given.length > 0 &&
+          !(await agentHost.applyChanges({ providerKeysGiven }))
+        ) {
+          throw new Error('agent_host_unavailable')
+        }
+      } catch (error: unknown) {
+        this.deps.log?.warn(`Failed to apply synced provider keys: ${syncErrorKind(error)}`)
+        failSecrets(providerKeys.map(({ itemId }) => itemId))
       }
     }
 

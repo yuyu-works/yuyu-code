@@ -1,3 +1,5 @@
+import { canPairTwoWay, TWO_WAY_FEATURE, twoWayDefault, twoWayHostSupport } from './two-way'
+import { ACCOUNT_ATTACH_FEATURE } from './protocol'
 import { describe, expect, it } from 'vitest'
 import {
   accountComputers,
@@ -706,5 +708,39 @@ describe('attachClientKinds', () => {
       [{ id: 'fam-1', kind: 'desktop', name: 'DESKTOP-0N667TT', current: false }],
     )
     expect(result).toEqual([{ ...renamed, kind: 'desktop' }, distinct])
+  })
+})
+
+describe('desktop pairing policy', () => {
+  it('requires a live desktop capability to request two-way access later', () => {
+    const online = { state: 'online', peer: true } as const
+    const connection = { ...online, features: [TWO_WAY_FEATURE] }
+    expect(twoWayHostSupport({ connection })).toBe('supported')
+    expect(twoWayHostSupport({ connection: { state: 'offline' } })).toBe('offline')
+    expect(twoWayHostSupport({ connection: { state: 'online', peer: true } })).toBe('unsupported')
+    expect(twoWayHostSupport({ connection, ssh: { target: 'studio', port: 22 } })).toBe(
+      'ineligible',
+    )
+    expect(
+      twoWayHostSupport({
+        connection: { ...connection, features: [TWO_WAY_FEATURE, ACCOUNT_ATTACH_FEATURE] },
+      }),
+    ).toBe('ineligible')
+  })
+
+  it('never offers two-way access to phones, web, SSH or headless servers', () => {
+    for (const kind of ['ios', 'android', 'harmonyos', 'web', 'daemon'])
+      expect(canPairTwoWay({ kind })).toBe(false)
+    expect(canPairTwoWay({ kind: 'desktop', ssh: true })).toBe(false)
+    expect(canPairTwoWay({ kind: 'desktop' })).toBe(true)
+  })
+  it('requires account discovery even if a link or code echoes the local account', () => {
+    expect(twoWayDefault({ account: 'alice' }, 'alice')).toBe(false)
+    expect(twoWayDefault({ account: 'alice' }, 'alice', 'alice')).toBe(true)
+    expect(twoWayDefault({ account: 'alice' }, 'alice', 'bob')).toBe(false)
+    expect(twoWayDefault({ account: 'bob' }, 'alice', 'alice')).toBe(false)
+    expect(twoWayDefault({ account: 'alice' }, 'bob')).toBe(false)
+    expect(twoWayDefault({ account: null }, null)).toBe(false)
+    expect(twoWayDefault({}, 'alice')).toBe(false)
   })
 })

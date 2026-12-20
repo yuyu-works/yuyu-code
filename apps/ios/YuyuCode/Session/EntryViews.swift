@@ -12,6 +12,13 @@ struct ConversationItemView: View, Equatable {
     lhs.item == rhs.item && lhs.model === rhs.model && lhs.latest == rhs.latest
   }
 
+  private func botPrompt(_ entry: UserEntry) -> BotOpeningPrompt? {
+    guard model.origin == .routine || model.origin == .botWork, model.older == nil, model.firstEntryId == entry.id
+    else { return nil }
+    return entry.botOpeningPrompt(
+      origin: model.origin, bot: model.session?.bot ?? model.summary?.bot, firstEntryId: model.firstEntryId)
+  }
+
   var body: some View {
     switch item {
     case .user(let entry):
@@ -26,9 +33,9 @@ struct ConversationItemView: View, Equatable {
       } else if let from = entry.from, let ended = from.ended {
         ReportLine(from: from, ended: ended, host: model.host)
       } else if entry.from != nil || entry.kettu == true {
-        QuotedMessage(entry: entry, model: model)
+        QuotedMessage(entry: entry, model: model, botPrompt: botPrompt(entry))
       } else {
-        UserMessage(entry: entry, model: model)
+        UserMessage(entry: entry, model: model, botPrompt: botPrompt(entry))
       }
     case .agent(let entry): AgentMessage(entry: entry, model: model)
     case .replyPart(let part): AgentMessage(part: part, model: model)
@@ -72,6 +79,7 @@ struct ConversationItemView: View, Equatable {
       } else {
         ProjectMcpLine(entry: entry, model: model)
       }
+    case .extensionChange(let entry): ExtensionChangeCard(entry: entry, model: model)
     case .mcpChange(let entry):
       if entry.outcome == nil {
         McpChangeCard(entry: entry, model: model)
@@ -215,6 +223,7 @@ extension EnvironmentValues {
 struct UserMessage: View {
   let entry: UserEntry
   let model: SessionModel
+  let botPrompt: BotOpeningPrompt?
   @Environment(AppModel.self) private var app
   @Environment(\.sessionUserBubbleLeadingInset) private var bubbleLeadingInset
   @State private var expanded = false
@@ -224,8 +233,8 @@ struct UserMessage: View {
 
   var body: some View {
     let attachments = entry.content.attachments
-    let text = entry.content.plainText
-    let genUiNotice = (attachments.isEmpty && !carries) ? GenUiActionNotice.parse(text) : nil
+    let text = botPrompt?.text ?? entry.content.plainText
+    let genUiNotice = (botPrompt == nil && attachments.isEmpty && !carries) ? GenUiActionNotice.parse(text) : nil
     VStack(alignment: .trailing, spacing: 6) {
       if let genUiNotice {
         GenUiActionRow(notice: genUiNotice)
@@ -237,7 +246,9 @@ struct UserMessage: View {
         if !attachments.isEmpty {
           SentAttachments(attachments: attachments, model: model, contextMenu: optionalMenu)
         }
-        if carries {
+        if let botPrompt {
+          QuotedMessage(entry: entry, model: model, botPrompt: botPrompt)
+        } else if carries {
           richBubble.padding(.leading, bubbleLeadingInset)
         } else if !text.isEmpty || attachments.isEmpty {
           bubble(text).padding(.leading, bubbleLeadingInset)
@@ -312,7 +323,8 @@ struct UserMessage: View {
 
   /// The message's text and the links it carries, as Copy takes them.
   private var copiedText: String {
-    entry.content.displayContent.compactMap { content -> String? in
+    if let botPrompt { return botPrompt.text }
+    return entry.content.displayContent.compactMap { content -> String? in
       switch content {
       case .text(let text), .command(let text, _): text
       case .ref(.link(let uri, _)): uri
@@ -1852,6 +1864,7 @@ struct RunActivity: Equatable {
         if case .computerSetup = request.subject { return .you }
         return .answer
       case .deviceAccess(let access) where access.decision == nil: return .answer
+      case .extensionChange(let change) where change.waits: return .approval
       case .mcpChange(let change) where change.outcome == nil: return .approval
       case .botChange(let change) where change.outcome == nil: return .approval
       case .botTargetAccess(let ask) where ask.outcome == nil: return .approval
@@ -1902,7 +1915,7 @@ extension ToolEntry {
     case .execute: String(localized: "Run")
     case .fetch: String(localized: "Fetch")
     case .think: String(localized: "Think")
-    case .switchMode, .other: label ?? title
+    case .switchMode, .other: label.map(YuyuBrand.toolTitle) ?? displayTitle
     }
   }
 

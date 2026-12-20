@@ -106,7 +106,7 @@ enum AppRoute: Hashable {
   /// A workflow's page in a host's Marketplace.
   case workflow(hostId: String, workflowId: String)
   /// An artifact, opening one of its sheets when it says.
-  case artifact(hostId: String, id: String, sheet: ViewerSheet?)
+  case artifact(hostId: String, id: String, sheet: ViewerSheet?, place: ArtifactLink.Place? = nil)
   /// You, from the account's picture.
   case settings
   /// A page under You.
@@ -558,8 +558,8 @@ struct RouteView: View {
       if let host = app.host(hostId) { McpServerRoute(host: host, serverId: serverId) }
     case .workflow(let hostId, let workflowId):
       if let host = app.host(hostId) { WorkflowPage(host: host, workflowId: workflowId) }
-    case .artifact(let hostId, let id, let sheet):
-      if let host = app.host(hostId) { ArtifactViewer(host: host, id: id, opening: sheet) }
+    case .artifact(let hostId, let id, let sheet, let place):
+      if let host = app.host(hostId) { ArtifactViewer(host: host, id: id, opening: sheet, place: place) }
     case .settings: YouView()
     case .you(let page): page.view
     case .language: LanguageView()

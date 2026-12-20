@@ -39,6 +39,14 @@ describe('createValidators', () => {
     expect(posix['agents.check']({ agentId: 'codex' })).toEqual({ agentId: 'codex' })
   })
 
+  it('only accepts local import actions and never takes paths or session ids from the caller', () => {
+    const validate = posix['sessions.importLocal']
+    const params = { action: 'scan', id: 'job' }
+    expect(validate({ ...params, path: '/other', items: ['secret'] })).toEqual(params)
+    rejects(() => validate({ ...params, id: '' }))
+    rejects(() => validate({ ...params, action: 'restore' }))
+  })
+
   it('checks types, required fields and lengths', () => {
     rejects(() => posix['sessions.open']({}))
     rejects(() => posix['sessions.open']({ sessionId: 1 }))
@@ -101,6 +109,21 @@ describe('createValidators', () => {
       expect(windows[method](undefined)).toBeUndefined()
       rejects(() => posix[method]({ power: true }))
     }
+  })
+
+  it('stops a row of the shortage notice only by its id and a plain answer to the question', () => {
+    expect(posix['host.shortage.watch']({ list: true, other: 1 })).toEqual({ list: true })
+    rejects(() => posix['host.shortage.watch'](undefined))
+    rejects(() => posix['host.shortage.watch']({ list: 'yes' }))
+    expect(posix['host.shortage.stop']({ id: '10-1', confirmed: false, pid: 1 })).toEqual({
+      id: '10-1',
+      confirmed: false,
+    })
+    rejects(() => posix['host.shortage.stop']({ id: '10-1' }))
+    rejects(() => posix['host.shortage.stop']({ id: '10-1', confirmed: 1 }))
+    rejects(() => posix['host.shortage.stop']({ id: 10, confirmed: true }))
+    rejects(() => posix['host.shortage.stop']({ id: '', confirmed: true }))
+    rejects(() => posix['host.shortage.stop']({ id: 'x'.repeat(5000), confirmed: true }))
   })
 
   it('takes a bounded list of session ids for the running work ending them would stop', () => {
@@ -3737,6 +3760,15 @@ describe('worktree requests', () => {
         }),
       )
     }
+  })
+
+  it('validates the optional archive policy on tasks.cancel', () => {
+    const cancel = posix['tasks.cancel']
+    const taskId = 't-0123456789ab'
+    expect(cancel({ taskId })).toEqual({ taskId })
+    expect(cancel({ taskId, archive: 'if-no-output' })).toEqual({ taskId, archive: 'if-no-output' })
+    rejects(() => cancel({ taskId, archive: true }))
+    rejects(() => cancel({ taskId, archive: 'always' }))
   })
 
   it('validates permissionMode on tasks.update', () => {

@@ -154,6 +154,7 @@ import type {
   RemoteToolStopResult,
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
+import type { HostShortageState, ShortageStopResult } from './yuyu/host-shortage' // yuyu: ours
 import type { IdleReleaseState } from './idle-release'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { ProjectGroup } from './project-groups'
@@ -472,6 +473,19 @@ export type LimitsReason =
   | 'not-yet-supported'
   // Signed in with an API key or a cloud project, whose use the provider's console shows.
   | 'console-managed'
+
+/** Why a harness cannot run on a model API of the user's own, for the line on its page. */
+export type ModelApiReason =
+  // Only the vendor's own models run on it.
+  | 'vendor-models-only'
+  // Custom models are open to partners the vendor approved.
+  | 'approved-partners'
+  // Every request goes through the vendor's cloud and the account connected to it.
+  | 'vendor-cloud'
+  // Every request goes to the vendor's own gateway.
+  | 'vendor-gateway'
+  // Own keys are set on the vendor's account and run by its servers.
+  | 'vendor-account'
 
 /** Structured recovery details paired with a failed plan limits read. */
 export interface LimitsErrorAction {
@@ -860,6 +874,7 @@ export interface AgyIsolationInfo {
 export type AgentProtocol =
   | 'acp'
   | 'acp-folders'
+  | 'acp-providers'
   | 'claude-sdk'
   | 'cline-sdk'
   | 'codex-app-server'
@@ -928,6 +943,8 @@ export interface AgentStatus {
   balance?: AgentProvider['usage']
   balances?: ProviderBalance[]
   limitsReason?: LimitsReason
+  /** Why the harness cannot take a model API; set only for one that cannot. */
+  modelApiReason?: ModelApiReason
   /** Legacy flag sent by older hosts when per-agent Antigravity plan-limit reading was turned off. */
   limitsOff?: boolean
   /** True when the agent's official/native source is disabled in Model Providers settings. */
@@ -1888,6 +1905,16 @@ export interface PreparedInfo {
   commands?: SlashCommand[]
   notices: StartNotice[]
   openedAt: number
+}
+
+export interface LocalImportResult {
+  needsAgent?: boolean
+  codex: number
+  claude: number
+  imported: number
+  skipped: number
+  cancelled: boolean
+  failures: { source: 'codex' | 'claude-code'; name: string; reason: 'read' | 'save' | 'changed' }[]
 }
 
 export interface ImportableSession {
@@ -3059,7 +3086,7 @@ export interface HostContract {
     params: { taskId: string; stepId: string }
     result: TaskView
   }
-  'tasks.cancel': { params: { taskId: string }; result: TaskView }
+  'tasks.cancel': { params: { taskId: string; archive?: 'if-no-output' }; result: TaskView }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
   // A note for the running steps and every later one.
@@ -3103,6 +3130,10 @@ export interface HostContract {
   'sessions.import': {
     params: { agentId: AgentId; projectPath: string; acpSessionId: string; fork?: boolean }
     result: SessionSummary
+  }
+  'sessions.importLocal': {
+    params: { id: string; action: 'scan' | 'import' | 'cancel' }
+    result: LocalImportResult | null
   }
   'sessions.open': {
     params: { sessionId: string }
@@ -3229,6 +3260,16 @@ export interface HostContract {
   // of LOAD_LEASE_MS ends; asking again renews it. The host reads its load only while watched.
   'host.load.watch': { params: void; result: HostLoadWatch }
   'host.load.unwatch': { params: void; result: void }
+  // yuyu: whether the host's computer is short of memory or disk space, then `host.shortage` while
+  // it is and once it no longer is, until the watch's lease of SHORTAGE_LEASE_MS ends; asking again
+  // renews it. With `list` the news names what uses the most.
+  'host.shortage.watch': { params: { list: boolean }; result: HostShortageState }
+  'host.shortage.unwatch': { params: void; result: void }
+  // yuyu: stops one row of that list; a row that is not the app's own only once `confirmed`
+  'host.shortage.stop': {
+    params: { id: string; confirmed: boolean }
+    result: ShortageStopResult
+  }
   // Stops one background task of the session, as the session board's Stop does.
   'sessions.stopTask': { params: { sessionId: string; taskId: string }; result: void }
   // The end of a background task's output, at most 8 KiB, for the session board.
@@ -4678,6 +4719,7 @@ export const HOST_METHODS = [
   'sessions.prepare',
   'sessions.discard',
   'sessions.import',
+  'sessions.importLocal',
   'sessions.open',
   'sessions.snapshot',
   'sessions.page',
@@ -4704,6 +4746,9 @@ export const HOST_METHODS = [
   'sessions.idleRelease',
   'host.load.watch',
   'host.load.unwatch',
+  'host.shortage.watch', // yuyu: ours
+  'host.shortage.unwatch', // yuyu: ours
+  'host.shortage.stop', // yuyu: ours
   'sessions.stopTask',
   'sessions.taskOutput',
   'sessions.taskLog',
@@ -5168,6 +5213,7 @@ export type SessionViewer = { kind: 'host' } | { kind: 'device'; id: string; nam
 
 export type HostEvent =
   | { type: 'session.patches'; batch: PatchBatch }
+  | { type: 'sessions.importProgress'; id: string; done: number }
   | { type: 'session.summary'; summary: SessionSummary; rev?: number }
   | { type: 'session.removed'; sessionId: string; rev?: number }
   | { type: 'session.returned'; sessionId: string | null }
@@ -5231,6 +5277,8 @@ export type HostEvent =
   | { type: 'idleRelease.changed'; state: IdleReleaseState }
   // To a port watching the host's load: the reading.
   | { type: 'host.load'; load: HostLoad }
+  // yuyu: to a port watching for a shortage; null once there is room again
+  | ({ type: 'host.shortage' } & HostShortageState)
   | { type: 'artifacts.changed' } // the list changed; a page showing it reads again
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.

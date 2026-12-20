@@ -131,7 +131,7 @@ suspend fun HostClient.setMarketSkills(skills: List<MarketSkill>): MarketSetting
 
 /** 更新被关闭的 Kettu 内置 `kettu-*` Skills 名称列表。 */
 suspend fun HostClient.setBuiltInSkillsOff(names: List<String>): MarketSettings =
-    updateMarketplace(buildJsonObject { put("builtInSkillsOff", JsonArray(names.map { JsonPrimitive(it) })) })
+    updateMarketplace(buildJsonObject { put("disabledBuiltinSkills", JsonArray(names.map { JsonPrimitive(it) })) })
 
 suspend fun HostClient.setMarketKeys(serverId: String, values: Map<String, String?>): Map<String, List<String>> =
     call("marketplace.setKeys", buildJsonObject {

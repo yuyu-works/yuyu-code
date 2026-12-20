@@ -364,7 +364,7 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed.", nil)
 			return
 		}
-		s.handleReset(w, st, now)
+		s.handleReset(w, r, st, now)
 	case strings.HasPrefix(sub, "/items/"):
 		rest := strings.TrimPrefix(sub, "/items/")
 		parts := strings.Split(rest, "/")
@@ -405,6 +405,7 @@ func (s *Store) handleStatus(w http.ResponseWriter, st *namespaceState, now time
 	}
 	count, used := st.statsLocked(nowMs)
 	gen := st.index.Generation
+	cursor := st.index.NextRevision
 	updatedAt := st.index.UpdatedAt
 	st.mu.Unlock()
 
@@ -416,6 +417,7 @@ func (s *Store) handleStatus(w http.ResponseWriter, st *namespaceState, now time
 		"enabled":         true,
 		"pro":             true,
 		"vaultGeneration": gen,
+		"cursor":          cursor,
 		"usedBytes":       used,
 		"quotaBytes":      quotaOut,
 		"itemCount":       count,
@@ -796,10 +798,23 @@ func (s *Store) handleDelete(w http.ResponseWriter, r *http.Request, st *namespa
 	})
 }
 
-func (s *Store) handleReset(w http.ResponseWriter, st *namespaceState, now time.Time) {
+func (s *Store) handleReset(w http.ResponseWriter, r *http.Request, st *namespaceState, now time.Time) {
+	requestedGen, ok := parsePositiveIntHeader(r.Header.Get("X-Sync-Vault-Generation"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Header X-Sync-Vault-Generation must be a positive integer.", nil)
+		return
+	}
+
 	nowMs := now.UnixMilli()
 	st.mu.Lock()
 	defer st.mu.Unlock()
+
+	if st.index.Generation != requestedGen {
+		writeError(w, http.StatusConflict, "vault_generation_mismatch", "Sync vault generation does not match the current vault.", map[string]any{
+			"vaultGeneration": st.index.Generation,
+		})
+		return
+	}
 
 	_ = os.RemoveAll(filepath.Join(st.dir, "blobs"))
 	st.index.Generation++

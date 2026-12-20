@@ -1,5 +1,10 @@
-import type { ReactElement } from 'react'
-import { SlidersHorizontalIcon, Tick02Icon, ViewOffSlashIcon } from '@hugeicons/core-free-icons'
+import { useState, type ReactElement, type ReactNode } from 'react'
+import {
+  Download04Icon,
+  SlidersHorizontalIcon,
+  Tick02Icon,
+  ViewOffSlashIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SidebarPage } from '@shared/settings'
 import type { SidebarMarketplaceSignal } from '@shared/marketplace-updates'
@@ -16,29 +21,57 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { isWeb } from '@renderer/lib/platform'
+import { ImportLocalDialog } from './import-local'
 import { MarketplaceSignalMark } from './nav-ends'
 import { customizeSidebar, hidePage, OPEN_PAGE, PAGE_ICON } from './sidebar-pages'
 
-/** A row's menu: Hide from sidebar for a page, then Customize sidebar, which opens its settings. */
-export function NavMenu({ row, page }: { row: ReactElement; page?: SidebarPage }) {
+/** The desktop session row offers local import. Page rows can be hidden. */
+export function NavMenu({
+  row,
+  page,
+  tooltip,
+}: {
+  row: ReactElement
+  page?: SidebarPage
+  tooltip?: ReactNode
+}) {
   const { t } = useTranslation('sidebar')
+  const [importing, setImporting] = useState(false)
   return (
-    <ContextMenu>
-      <ContextMenuTrigger render={row} />
-      <ContextMenuContent>
-        {page && (
-          <ContextMenuItem onClick={() => hidePage(page)}>
-            <MenuGlyph icon={ViewOffSlashIcon} />
-            {t('nav.hidePage')}
-          </ContextMenuItem>
+    <>
+      <ContextMenu>
+        {tooltip ? (
+          <Tooltip>
+            <TooltipTrigger render={<ContextMenuTrigger render={row} />} delay={700} />
+            <TooltipContent side="right">{tooltip}</TooltipContent>
+          </Tooltip>
+        ) : (
+          <ContextMenuTrigger render={row} />
         )}
-        <ContextMenuItem onClick={() => customizeSidebar(page)}>
-          <MenuGlyph icon={SlidersHorizontalIcon} />
-          {t('nav.customize')}
-        </ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenu>
+        <ContextMenuContent>
+          {!page && !isWeb && (
+            <ContextMenuItem onClick={() => setImporting(true)}>
+              <MenuGlyph icon={Download04Icon} />
+              {t('import.local.menu')}
+            </ContextMenuItem>
+          )}
+          {page && (
+            <ContextMenuItem onClick={() => hidePage(page)}>
+              <MenuGlyph icon={ViewOffSlashIcon} />
+              {t('nav.hidePage')}
+            </ContextMenuItem>
+          )}
+          <ContextMenuItem onClick={() => customizeSidebar(page)}>
+            <MenuGlyph icon={SlidersHorizontalIcon} />
+            {t('nav.customize')}
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+      {importing && <ImportLocalDialog onClose={() => setImporting(false)} />}
+    </>
   )
 }
 

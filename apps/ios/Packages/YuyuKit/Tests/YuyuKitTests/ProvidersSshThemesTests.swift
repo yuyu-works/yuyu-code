@@ -687,6 +687,15 @@ private final class StubChannel: HostChannel {
 }
 
 @Suite struct SshVaultProtocolTests {
+  @Test func gitOnlyProbe() throws {
+    let json: JSONValue = [
+      "serverId": "s", "alias": "repo", "host": "git.example.org", "port": 22, "username": "git", "status": "git_only",
+    ]
+    let probe = try json.decode(as: SshProbeResult.self)
+    #expect(probe.status == .error)
+    #expect(probe.error?.contains("Git") == true)
+  }
+
   @Test func decodesFullVaultProbeAuditAndForwards() async throws {
     let channel = StubChannel([
       "sshVault.get": [

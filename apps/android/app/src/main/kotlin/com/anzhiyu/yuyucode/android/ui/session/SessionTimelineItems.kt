@@ -125,6 +125,8 @@ import com.anzhiyu.yuyucode.android.ui.genui.GenUiActionRow
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketIconTile
 import com.anzhiyu.yuyucode.android.ui.marketplace.rememberPublishingAccount
 import com.anzhiyu.yuyucode.android.ui.requests.CompactDiffPreview
+import com.anzhiyu.yuyucode.android.ui.requests.heading
+import com.anzhiyu.yuyucode.android.ui.requests.previewRows
 import com.anzhiyu.yuyucode.android.ui.requests.toolKindIcon
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -143,6 +145,7 @@ import com.anzhiyu.yuyucode.kit.model.ArtifactEntry
 import com.anzhiyu.yuyucode.kit.model.ArtifactKind
 import com.anzhiyu.yuyucode.kit.model.ArtifactSummary
 import com.anzhiyu.yuyucode.kit.model.Attachment
+import com.anzhiyu.yuyucode.kit.model.BotPrompt
 import com.anzhiyu.yuyucode.kit.model.CompactionEntry
 import com.anzhiyu.yuyucode.kit.model.ContentDigest
 import com.anzhiyu.yuyucode.kit.model.ContentRef
@@ -1698,6 +1701,7 @@ private fun MemoryWorkStepItem(
 @Composable
 private fun QuotedInputHeader(
     entry: UserEntry,
+    botTitle: String?,
     host: HostModel,
     onOpenSession: ((String) -> Unit)?,
 ) {
@@ -1709,6 +1713,7 @@ private fun QuotedInputHeader(
         from?.let { hostState.session(it.sessionId) }
     }
     val baseTitle = when {
+        botTitle != null -> botTitle
         channel != null -> buildList {
             add(channel.title.ifBlank { channel.channelKey })
             channel.chatTitle?.takeIf { it.isNotBlank() }?.let(::add)
@@ -1741,7 +1746,7 @@ private fun QuotedInputHeader(
         when {
             channel != null -> YuyuIconView(icon = YuyuIcon.Message, size = 14.dp, tint = colors.threadMuted)
             entry.kettu == true -> YuyuBrandIcon(size = 15.dp)
-            from?.bot != null -> YuyuIconView(icon = YuyuIcon.Bot, size = 14.dp, tint = colors.threadMuted)
+            botTitle != null || from?.bot != null -> YuyuIconView(icon = YuyuIcon.Bot, size = 14.dp, tint = colors.threadMuted)
             sender != null -> AgentMark(agentId = sender.agentId, size = 14.dp)
         }
         Text(
@@ -1857,6 +1862,7 @@ private fun SessionReportLine(
 @Composable
 internal fun UserMessageBubble(
     entry: UserEntry,
+    botPrompt: BotPrompt?,
     sessionId: String,
     host: HostModel,
     highlightQuery: String,
@@ -1882,7 +1888,7 @@ internal fun UserMessageBubble(
     val colors = Palette.colors
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
-    val text = remember(entry.content) { entry.content.plainText().trim() }
+    val text = botPrompt?.text ?: remember(entry.content) { entry.content.plainText().trim() }
     val refs = remember(entry.content) { entry.content.filterIsInstance<UserContent.Ref>().map { it.ref } }
     val imageAttachments = remember(refs) {
         refs.mapNotNull { (it as? ContentRef.AttachmentRef)?.attachment?.takeIf { att -> att.canOpenInImageViewer() } }
@@ -1891,14 +1897,14 @@ internal fun UserMessageBubble(
         refs.filterNot { it is ContentRef.AttachmentRef && it.attachment.canOpenInImageViewer() }
     }
     // Render passive GenUI submission notices as a quiet semantic action row, never a raw JSON bubble.
-    val genUiNotice = remember(text, refs, entry.attached) {
-        if (refs.isEmpty() && entry.attached.isNullOrEmpty()) parseGenUiActionNotice(text) else null
+    val genUiNotice = remember(text, refs, entry.attached, botPrompt) {
+        if (botPrompt == null && refs.isEmpty() && entry.attached.isNullOrEmpty()) parseGenUiActionNotice(text) else null
     }
     if (genUiNotice != null) {
         GenUiActionRow(notice = genUiNotice, onCopied = onCopied)
         return
     }
-    val isQuotedInput = entry.from != null || entry.kettu == true || entry.channel != null
+    val isQuotedInput = botPrompt?.title != null || entry.from != null || entry.kettu == true || entry.channel != null
     var showMenu by remember(entry.id) { mutableStateOf(false) }
     var expandedLong by rememberSaveable(entry.id) { mutableStateOf(false) }
     val isLongMessage = remember(text) { text.count { it == '\n' } >= 6 || text.length > 260 }
@@ -1948,6 +1954,7 @@ internal fun UserMessageBubble(
                 if (isQuotedInput) {
                     QuotedInputHeader(
                         entry = entry,
+                        botTitle = botPrompt?.title,
                         host = host,
                         onOpenSession = onOpenSession,
                     )
@@ -2018,7 +2025,7 @@ internal fun UserMessageBubble(
                 }
                 if (text.isNotEmpty()) {
                     val annotatedBubbleText = remember(text, highlightQuery, colors.searchMark, colors.control, onLinkClick) {
-                        buildUserBubbleText(
+                        buildLinkedText(
                             text = text,
                             query = highlightQuery,
                             markColor = colors.searchMark,
@@ -3151,7 +3158,7 @@ internal fun NoticeCard(
     val description = entry.description?.takeIf { it.isNotBlank() }
     val linkedDescription = remember(description, colors.control, onLinkClick) {
         description?.let {
-            buildUserBubbleText(
+            buildLinkedText(
                 text = it,
                 query = "",
                 markColor = Color.Transparent,
@@ -4354,6 +4361,34 @@ internal fun ThreadRequestTimelineCard(
             )
         }
 
+        is ThreadEntry.ExtensionChange -> {
+            val e = entry.entry
+            val outcome = e.outcome
+            val (status, tone) = when {
+                e.waits -> "Waiting for you" to HistoryTone.Waiting
+                outcome == null -> "Approved" to HistoryTone.Positive
+                outcome.kind == "declined" -> "Declined" to HistoryTone.Negative
+                outcome.kind == "expired" -> "Expired" to HistoryTone.Neutral
+                outcome.kind == "ended" -> "Withdrawn" to HistoryTone.Neutral
+                outcome.kind == "failed" -> "Failed" to HistoryTone.Negative
+                outcome.kind != "done" -> outcome.kind to HistoryTone.Neutral
+                outcome.undone -> "Undone" to HistoryTone.Neutral
+                outcome.stale -> "Changed again" to HistoryTone.Neutral
+                outcome.needsSetup.isNotEmpty() -> "Needs setup" to HistoryTone.Positive
+                e.install != null -> "Installed" to HistoryTone.Positive
+                else -> "Applied" to HistoryTone.Positive
+            }
+            RequestTimelineCardFrame(
+                icon = YuyuIcon.Marketplace,
+                title = e.heading(),
+                detail = outcome?.message ?: e.previewRows().joinToString("\n") { (label, value) -> "$label · $value" },
+                statusText = YuyuStrings.t(status),
+                tone = tone,
+                device = e.device,
+                onFocusPending = pending?.let { { onJumpToPendingRequest(it.id) } },
+            )
+        }
+
         is ThreadEntry.SettingsChange -> {
             val e = entry.entry
             val (label, tone) = when (val o = e.outcome) {
@@ -4482,7 +4517,7 @@ internal fun ThreadRequestTimelineCard(
             }
             RequestTimelineCardFrame(
                 icon = YuyuIcon.Bot,
-                title = e.toolTitle.ifBlank { e.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") } },
+                title = McpCall.displayTitle(e.toolTitle).ifBlank { e.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") } },
                 detail = e.reason.orEmpty(),
                 statusText = label,
                 tone = tone,
@@ -5510,7 +5545,7 @@ internal fun extractPluginLinkMatches(
     return out
 }
 
-private fun buildUserBubbleText(
+internal fun buildLinkedText(
     text: String,
     query: String,
     markColor: Color,

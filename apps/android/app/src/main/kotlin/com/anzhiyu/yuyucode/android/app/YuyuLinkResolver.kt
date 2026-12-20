@@ -64,9 +64,8 @@ internal sealed class YuyuLinkResolution {
 /**
  * Resolves a `kettu://` URI against available paired computers.
  *
- * - Prefers [preferredHostId] (for links tapped inside a host-scoped screen), then [hostFilter],
- *   then all other online hosts so artifacts created on another computer or after switching hosts
- *   still open with a clear cross-host notice rather than failing silently.
+ * - Artifact links tapped inside a host-scoped screen belong to [preferredHostId].
+ *   External artifact links try [hostFilter] first, then the other online computers.
  * - Produces specific, user-readable notices for invalid paths, offline hosts, missing artifacts,
  *   and other-computer/container mismatches.
  */
@@ -85,10 +84,10 @@ internal suspend fun resolveYuyuLink(
         is YuyuLink.Invalid -> invalidNotice(parsed.reason)
         is YuyuLink.Artifact -> resolveArtifactLink(
             link = parsed,
-            hosts = hosts,
+            hosts = if (preferredHostId == null) hosts else hosts.filter { it.id == preferredHostId },
             preferredHostId = preferredHostId,
             hostFilter = hostFilter,
-            otherAccountHostCount = otherAccountHostCount,
+            otherAccountHostCount = if (preferredHostId == null) otherAccountHostCount else 0,
         )
         is YuyuLink.Session -> resolveSessionLink(
             link = parsed,

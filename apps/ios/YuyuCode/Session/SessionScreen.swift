@@ -2506,6 +2506,7 @@ private struct SessionSecondarySheetsModifier: ViewModifier {
         \.openFileLink,
         OpenFileLinkAction { url in openFileLink(url) }
       )
+      .environment(\.artifactLinkHost, model.host)
       .environment(\.githubReferences, model.host.references)
   }
 }

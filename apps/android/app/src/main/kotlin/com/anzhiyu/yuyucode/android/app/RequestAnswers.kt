@@ -21,6 +21,7 @@ import com.anzhiyu.yuyucode.kit.client.answerBotTargetAccess
 import com.anzhiyu.yuyucode.kit.client.answerComputerApp
 import com.anzhiyu.yuyucode.kit.client.answerControlAsk
 import com.anzhiyu.yuyucode.kit.client.answerDecision
+import com.anzhiyu.yuyucode.kit.client.answerExtensionChange
 import com.anzhiyu.yuyucode.kit.client.answerMcpChange
 import com.anzhiyu.yuyucode.kit.client.answerMemory
 import com.anzhiyu.yuyucode.kit.client.answerProjectHooks
@@ -52,6 +53,7 @@ import com.anzhiyu.yuyucode.kit.model.DeviceAccessEntry
 import com.anzhiyu.yuyucode.kit.model.FormValue
 import com.anzhiyu.yuyucode.kit.model.HostRequestEntry
 import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
+import com.anzhiyu.yuyucode.kit.model.ExtensionChangeEntry
 import com.anzhiyu.yuyucode.kit.model.McpChangeEntry
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
@@ -109,6 +111,9 @@ class RequestAnswerer(
     /** Answers on their way, a verification included, so a second tap sends nothing. */
     private val sending = mutableSetOf<Pair<String, String>>()
 
+    /** Returns true while an answer for [requestId] in [sessionId] is already in flight. */
+    fun isSending(sessionId: String, requestId: String): Boolean = (sessionId to requestId) in sending
+
     fun of(sessionId: String): SessionAnswers = _state.value[sessionId] ?: SessionAnswers()
 
     /**
@@ -124,6 +129,7 @@ class RequestAnswerer(
         skipVerification: Boolean = false,
         fallbackOnRestricted: (suspend () -> Any?)? = null,
         onRestrictedFailure: (() -> Unit)? = null,
+        onAccepted: () -> Unit = {},
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
@@ -137,6 +143,7 @@ class RequestAnswerer(
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackOnRestricted,
             onRestrictedFailure = onRestrictedFailure,
+            onAccepted = onAccepted,
             onFailed = onFailed,
             onSettled = onSettled,
             onAnswered = onAnswered,
@@ -160,6 +167,7 @@ class RequestAnswerer(
         fallbackSessionId: String? = null,
         skipVerification: Boolean = false,
         onRestrictedFailure: (() -> Unit)? = null,
+        onAccepted: () -> Unit = {},
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
@@ -180,6 +188,7 @@ class RequestAnswerer(
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackCall,
             onRestrictedFailure = onRestrictedFailure,
+            onAccepted = onAccepted,
             onFailed = onFailed,
             onSettled = onSettled,
             onAnswered = onAnswered,
@@ -195,12 +204,14 @@ class RequestAnswerer(
         skipVerification: Boolean = false,
         fallbackOnRestricted: (suspend () -> Any?)? = null,
         onRestrictedFailure: (() -> Unit)? = null,
+        onAccepted: () -> Unit = {},
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
     ): Boolean {
         val key = sessionId to requestId
         if (!sending.add(key)) return false
+        onAccepted()
         scope.launch {
             try {
                 if (allows && !skipVerification && !mayAllow()) return@launch
@@ -322,6 +333,10 @@ internal fun answerCall(
         val choice = projectMcpChoice(decision)
         ({ client -> client.answerProjectMcp(sessionId, request.entry.id, choice) })
     }
+    is ThreadRequest.ExtensionChange -> ExtensionChangeEntry.Decision.entries
+        .firstOrNull { it.rawValue == decision }?.let { choice ->
+            { client -> client.answerExtensionChange(sessionId, request.entry.id, choice) }
+        }
     is ThreadRequest.McpChange -> {
         val mcpDecision = mcpChangeDecision(decision)
         ({ client -> client.answerMcpChange(sessionId, request.entry.id, mcpDecision) })
@@ -593,6 +608,7 @@ internal fun answerAllows(request: ThreadRequest, decision: String, payload: Map
                 optionAllows(request.permission.options, permissionOptionId(request.permission.options, decision, payload))
         is ThreadRequest.DeviceAccess -> deviceAccessChoice(decision) != DeviceAccessEntry.Choice.DENY
         is ThreadRequest.ProjectMcp -> projectMcpChoice(decision) != ProjectMcpEntry.Choice.SKIP
+        is ThreadRequest.ExtensionChange -> decision == "confirm"
         is ThreadRequest.McpChange -> mcpChangeDecision(decision) == McpChangeEntry.Decision.CONFIRM
         is ThreadRequest.ProjectHooks -> projectHooksChoice(decision) != ProjectHooksEntry.Choice.SKIP
         is ThreadRequest.HostAccess -> when (request.entry.subject) {

@@ -1,8 +1,9 @@
 // The first run on a fresh install: Welcome, the choice between a Kettu account and self-hosted,
 // signing in for the account, and the agents found on this computer. Loaded only while it shows.
 
+import { AccountPicture } from '@renderer/components/avatar-picture'
 import './onboarding.css'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -31,6 +32,7 @@ import type { AgentStatus } from '@shared/agent-host'
 import type { AccountStatus } from '@shared/account'
 import type { OnboardingStep } from '@shared/settings'
 import { canShare, HOSTED_WEB_APP } from '@shared/yuyu/features'
+import { retryHostState } from '@renderer/app/bootstrap'
 import sceneAccountDay from '@renderer/assets/onboarding/scene-account-day.webp'
 import sceneAccountNight from '@renderer/assets/onboarding/scene-account-night.webp'
 import sceneSelfHostedDay from '@renderer/assets/onboarding/scene-self-hosted-day.webp'
@@ -422,13 +424,11 @@ function SignIn({
         <p className="kob-lead">{t('signIn.doneLead')}</p>
         <div className="kob-panel kob-account">
           <div className="kob-account__top">
-            {account.avatar ? (
-              <img className="kob-avatar" src={account.avatar} alt="" />
-            ) : (
-              <span className="kob-avatar" aria-hidden>
+            <span className="kob-avatar" aria-hidden>
+              <AccountPicture account={account}>
                 {(account.name ?? account.email).slice(0, 1).toUpperCase()}
-              </span>
-            )}
+              </AccountPicture>
+            </span>
             <span className="kob-account__who">
               <b>
                 {account.name ?? account.email}
@@ -573,6 +573,9 @@ async function reopen(): Promise<void> {
 
 // ---- Agents
 
+/** yuyu: How long finding the agents may take before the page says so and lets the user go on. */
+const PATIENCE_MS = 5_000
+
 function Agents({
   at,
   count,
@@ -585,13 +588,25 @@ function Agents({
   onFinish: () => void
 }) {
   const { t } = useTranslation('onboarding')
+  const { t: own } = useTranslation('yuyu')
   const agents = useAgentsStore(
     useShallow((s) =>
       s.loaded ? menuAgents(s.order, s.byId).filter((a) => a.id !== 'fake-agent') : null,
     ),
   )
+  const failure = useAgentsStore((s) => (s.loaded ? null : s.loadError))
   const guide = useGuideStatuses()
   const none = agents !== null && agents.length === 0
+  const looking = agents === null && failure === null
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    if (!looking) return
+    const timer = window.setTimeout(() => setSlow(true), PATIENCE_MS)
+    return () => {
+      window.clearTimeout(timer)
+      setSlow(false)
+    }
+  }, [looking])
 
   return (
     <Split
@@ -601,7 +616,7 @@ function Agents({
         <>
           <BackButton onClick={onBack} />
           <span className="grow" />
-          {none && (
+          {(none || failure !== null || slow) && (
             <Button variant="outline" size="lg" onClick={onFinish}>
               {t('agents.skip')}
             </Button>
@@ -613,13 +628,48 @@ function Agents({
         </>
       }
     >
-      <h1 className="kob-title">{none ? t('agents.noneTitle') : t('agents.title')}</h1>
-      <p className="kob-lead">{none ? t('agents.noneLead') : t('agents.lead')}</p>
-      {agents === null ? (
-        <p className="kob-fine" role="status">
-          <RingSpinner />
-          {t('agents.loading')}
-        </p>
+      <h1 className="kob-title">
+        {agents === null
+          ? own('onboarding.findTitle')
+          : none
+            ? t('agents.noneTitle')
+            : t('agents.title')}
+      </h1>
+      <p className="kob-lead">
+        {agents === null
+          ? own('onboarding.findLead')
+          : none
+            ? t('agents.noneLead')
+            : t('agents.lead')}
+      </p>
+      {failure !== null ? (
+        <>
+          <div className="kob-notice" role="alert">
+            <Icon icon={Alert02Icon} size={16} />
+            <span>
+              <b>{own('onboarding.failed')}</b>
+              <p>{failure}</p>
+            </span>
+          </div>
+          <div className="kob-cta">
+            <Button size="lg" onClick={() => void retryHostState()}>
+              {t('signIn.retry')}
+            </Button>
+          </div>
+        </>
+      ) : agents === null ? (
+        <div role="status">
+          <p className="kob-fine">
+            <RingSpinner />
+            {t('agents.loading')}
+          </p>
+          {slow && (
+            <p className="kob-fine">
+              <Icon icon={InformationCircleIcon} size={13} />
+              {own('onboarding.slow')}
+            </p>
+          )}
+        </div>
       ) : none ? (
         <div className="kob-guide">{guide && <AgentGuide statuses={guide} bare />}</div>
       ) : (

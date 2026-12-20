@@ -141,6 +141,7 @@
     "localizeUpstreamTitles": {
       "name": "自动本地化上游英文标题",
       "description": "中文界面下，对 Antigravity / Claude Code / OpenCode 等推送的英文会话标题按需调用轻量模型本地化，不覆盖用户手动重命名。",
+      "descriptionDisabled": "仅在上方开启「为新会话生成标题」时生效。",
       "keywords": "标题 本地化 翻译 英文 上游 会话 轻量模型 Antigravity Claude Code OpenCode title localize translate upstream English session"
     },
     "sessionTitleConstraints": {
@@ -619,6 +620,11 @@
       "description": "通过搜索、前进/后退或关联入口切换会话时，自动在侧边栏展开并滚动到对应项；关闭后保持手动浏览与折叠位置。",
       "keywords": "侧边栏 自动跟随 跟随 当前会话 定位 展开 滚动 sidebar auto follow reveal locate"
     },
+    "sidebarActivityTime": {
+      "name": "在会话行显示最近活动时间",
+      "description": "空闲会话在行尾显示 5m、2h 这样的简写；有状态标记时不显示。",
+      "keywords": "侧边栏 会话 最近活动时间 活动时间 活跃时间 相对时间 时间 简写 sidebar activity time last active relative timestamp"
+    },
     "closeSidePanelWithLastTab": {
       "name": "关闭最后一个标签页时收起侧边栏",
       "description": "关掉侧边栏最后一个标签页时直接收起侧边栏，不再停留在面板列表。",
@@ -921,10 +927,12 @@
       }
     },
     "alsoSent": {
-      "description": "插件加的渠道。每个渠道收哪几种，在市场里插件的页上选。",
+      "description": "插件加的渠道。每个渠道收哪几种，在市场里插件的页上单独选，与上面的系统通知开关相互独立。",
       "keywords": "插件 渠道 webhook 群聊 机器人",
       "none": "还没选要发的通知",
-      "open": "打开 {{plugin}}，它发到 {{channel}}"
+      "open": "打开 {{plugin}}，它发到 {{channel}}",
+      "mismatchBadge": "包含系统已关闭项",
+      "mismatchNote": "仍会发送系统通知已关闭的：{{kinds}}。"
     },
     "footer": "只在没有 Kettu 窗口位于前台时显示。窗口在前台时，你没在看的会话结束一轮或需要你时，在窗口里提示。",
     "groups": {
@@ -1586,6 +1594,13 @@
       "not-yet-supported": "Kettu 暂时还不能读取这个智能体的套餐用量。",
       "console-managed": "用这种方式登录时，用量在 Google AI Studio 或 Google Cloud 里查看。"
     },
+    "modelApiReasons": {
+      "vendor-models-only": "{{name}} 只能用 {{vendor}} 账号自带的模型，接不了模型 API。",
+      "approved-partners": "{{name}} 只接受其厂商审核过的合作方自定义模型，接不了模型 API。",
+      "vendor-cloud": "{{name}} 的每个请求都经厂商的云端和你连接的账号发出，接不了模型 API。",
+      "vendor-gateway": "{{name}} 的每个请求都发往厂商自己的网关，接不了模型 API。",
+      "vendor-account": "{{name}} 的自备密钥配在厂商账号上，由厂商的服务器运行，接不了模型 API。"
+    },
     "verifyAccount": {
       "antigravityTitle": "需要先验证 Google 账号",
       "antigravityBody": "Google 要求先完成账号验证，才能继续使用 Antigravity 并读取套餐限额。验证通过后再点「查看套餐限额」。",
@@ -1974,6 +1989,9 @@
       "modelOptional": "模型（可选）",
       "envSet": "已设置。Kettu 保存它，只在 {{name}} 启动时交给它。"
     },
+    "geminiSignedIn": "已登录",
+    "geminiKeyConfigured": "已配置 Gemini API 密钥",
+    "geminiCheckSignIn": "打开 Gemini CLI 查看登录状态",
     "needsSignInLine": "需要你登录",
     "needsProviderLine": "未配置模型厂商",
     "signInPill": "登录",
@@ -2779,6 +2797,39 @@
     "goToUpdates": "前往更新",
     "keywords": "主机 电脑 连接 配对 链接 远程 别的电脑 开发机 hosts host computer connect pair link ssh",
     "connectedGroup": "已连接电脑",
+    "twoWay": {
+      "choice": "允许两台电脑互相访问",
+      "choiceHint": "{{target}} 确认后，也能读写 {{self}} 上的文件、运行命令。",
+      "since": "{{self}} 从 {{date}}起就能访问 {{target}}。允许后，{{target}} 也能访问 {{self}}。",
+      "sinceDevice": "{{target}} 从 {{date}}起就能访问 {{self}}。允许后，{{self}} 也能访问 {{target}}。",
+      "upgrade": "{{target}} 已经能访问 {{self}}，开启后 {{self}} 也能访问 {{target}}。",
+      "permissions": "双方确认后，两台电脑都可以读写对方的文件、在对方电脑上运行命令。",
+      "oneWay": "单向连接",
+      "active": "双向连接",
+      "both": "{{self}} 和 {{target}} 可以互相访问。",
+      "request": "请求双向连接",
+      "ask": "申请互相访问",
+      "start": "开启双向连接",
+      "confirm": "要和 {{name}} 互相访问吗？",
+      "allow": "允许",
+      "decline": "不允许",
+      "enableHint": "先开启这台电脑的远程访问。开启后，之前配对过的设备也能重新连上。",
+      "enable": "开启远程访问",
+      "remove": "它的密钥马上失效，这台电脑也连不上它了。要再用，得重新添加。",
+      "result": {
+        "waiting": "等 {{name}} 确认…",
+        "added": "已和 {{name}} 开启双向连接。",
+        "rejected": "{{name}} 拒绝了，仍是单向连接。",
+        "timeout": "{{name}} 没有及时确认，仍是单向连接。",
+        "offline": "{{name}} 不在线，仍是单向连接。",
+        "unsupported": "{{name}} 上的 Kettu 版本太旧，暂时只能单向连接。",
+        "disabled": "有一台电脑的远程访问用不了，和 {{name}} 仍是单向连接。",
+        "failed": "没能和 {{name}} 开启双向连接，仍是单向连接。",
+        "pending": "本机发出的申请还在等对方确认，请等这次申请结束后再试。",
+        "cooldown": "{{name}} 未同意上次申请，请在上次申请结束 10 分钟后再试。",
+        "busy": "现在没法向 {{name}} 发请求，稍后再试。"
+      }
+    },
     "connectPhone": {
       "button": "连接手机…",
       "title": "连接手机",
@@ -2932,7 +2983,7 @@
       "added": "已添加 {{name}}",
       "connectedTitle": "已连接 {{name}}",
       "connectedPill": "已连通",
-      "oneWayCallout": "<strong>严格单向连接：</strong>现在可以从 <strong>{{self}} → {{target}}</strong> 访问与控制。{{target}} 不会获得任何访问 {{self}} 的权限；如果日后需要反向访问，请在另一台电脑单独发起一次连接与授权。",
+      "oneWayCallout": "<strong>单向连接：</strong>{{self}} 可以访问 {{target}}，{{target}} 无法访问 {{self}}。",
       "updated": "已更新 {{name}}",
       "updatedBody": "{{name}} 之前已经配对过，已更新它的中继和地址并重新连接。",
       "nameLabel": "这台电脑在 {{name}} 上显示的名称",
@@ -3079,7 +3130,7 @@
         "description": "这台电脑不再连 {{name}}；{{name}} 上的会话和项目不受影响，之后要再添加。",
         "button": "移除…",
         "title": "从这台电脑移除“{{name}}”？",
-        "body": "这台电脑马上断开，不再连 {{name}}。{{name}} 上什么都不变，这台电脑仍在它的设备列表里，直到它那边移除。要再用，得重新添加。",
+        "body": "这台电脑马上断开，不再连 {{name}}。开了双向连接的话，{{name}} 也连不上这台电脑了。要再用，得重新添加。",
         "confirm": "移除"
       },
       "removed": {
@@ -3371,7 +3422,9 @@
         "copied": "已复制 {{url}}",
         "copyUrl": "复制本地地址",
         "openBrowser": "在浏览器中打开",
-        "close": "关闭隧道"
+        "close": "关闭隧道",
+        "refreshFailed": "无法刷新隧道列表，当前保留上次已知隧道，可能与主机状态不一致。",
+        "refreshFailedReason": "无法刷新隧道列表：{{error}}"
       }
     },
     "inbox": {
@@ -4036,6 +4089,8 @@
       "installed": "已安装",
       "notInstalled": "未安装"
     },
+    "searchPlaceholder": "搜索 Harness",
+    "noMatches": "没有匹配的 Harness",
     "keywords": "安装 更新 程序 可执行文件 cli node npm",
     "methods": {
       "archive": "下载",
@@ -4539,6 +4594,13 @@
       "user": "用户名",
       "password": "密码",
       "saveAndCheck": "保存并检测",
+      "retryBindAndCheck": "重试绑定",
+      "updateAndBind": "更新并绑定",
+      "saveFailedTitle": "凭据创建失败",
+      "updateFailedTitle": "已保存的凭据“{{name}}”更新失败",
+      "bindFailedTitle": "凭据“{{name}}”已保存，但未能绑定到该服务器",
+      "savedReuseNote": "凭据“{{name}}”已保存，重试会直接复用该凭据完成绑定，不会重复创建。",
+      "savedUpdateNote": "凭据“{{name}}”已保存，提交会原地更新该凭据并重试绑定，不会重复创建。",
       "keepMacKeychain": "保存在这台 Mac 的钥匙串中，智能体看不到。",
       "keepKeychain": "保存在这台电脑的系统钥匙串中，智能体看不到。",
       "keepFile": "以 0600 权限保存在 Kettu 数据目录中，智能体看不到。"
@@ -4728,9 +4790,9 @@
     },
     "tier": {
       "standard": "普通（Standard）",
-      "standardDesc": "开发、测试或预发环境。在 Auto / Full Access 下，持有执行租约且 ≤3 台非高危命令可自动执行。",
+      "standardDesc": "开发、测试或预发环境。对不超过 3 台服务器执行普通命令时，完全访问模式可直接执行，自动模式需持有执行授权。",
       "production": "生产（Production）",
-      "productionDesc": "任何命令一律强制弹窗审批（Full Access 也不豁免），批量时默认开启单台试跑。"
+      "productionDesc": "每条命令都需要你确认，完全访问模式也一样。批量执行时可先在一台服务器上试跑。"
     },
     "fields": {
       "alias": "别名",
@@ -4866,6 +4928,8 @@
       "localInline": "本机",
       "statusConnected": "已连接",
       "statusAuthError": "key 异常",
+      "statusKeyHeld": "需填写 key",
+      "statusHeadersHeld": "部分请求头已停用",
       "statusLocalDown": "未运行",
       "statusUnreachable": "不可达",
       "statusError": "异常",
@@ -4911,6 +4975,11 @@
       "noResults": "没有找到匹配的 API 或模型，可以在下方填自定义地址。"
     },
     "errors": {
+      "keyHeldTitle": "需要重新填写 key",
+      "keyHeldReason": "无法确认本机保存的 key 适用于当前地址。",
+      "keyHeldDetail": "$t(providers.errors.keyHeldReason)它会保留在本机，不会发往这个地址。",
+      "headersHeldReason": "部分请求头可能包含其他地址的凭据。",
+      "headersHeldDetail": "$t(providers.errors.headersHeldReason)要在当前地址使用，请在编辑地址时重新填写。",
       "authInvalidTitle": "API key 异常",
       "authInvalidDetail": "返回 401 Unauthorized。可能复制时少了几位，或这个 key 已在{{console}}删除。",
       "authForbiddenTitle": "API key 无权限",
@@ -4939,7 +5008,7 @@
       "testingBtn": "测试中…",
       "statusConnected": "已连接",
       "statusFailed": "未通过",
-      "summaryIdle": "粘贴 API key 自动测试，或点「测试」",
+      "summaryIdle": "点「测试」检查连接",
       "summaryIdleLocal": "点「测试」检查本机接口",
       "summaryTesting": "正在探测 {{count}} 种接口…",
       "summaryAllConnected": "{{count}} 种接口都通",
@@ -5170,6 +5239,10 @@
       "disableOfficialSignedOutDesc": "当前官方账号未登录；勾选后将隐藏全部官方原生模型，仅使用模型 API 运行（不清除终端登录，可随时在详情页重新开启）。",
       "disableNativeDesc": "隐藏全部 CLI 原生模型，仅使用模型 API 运行（不清除终端配置，可随时在详情页重新开启）。",
       "submitNamed": "添加 {{name}}",
+      "retryBind": "重试绑定",
+      "bindFailed": "{{provider}} 已创建，但绑定到 {{agent}} 失败：{{error}}。点击「重试绑定」可继续绑定，不会重复创建。",
+      "disableOfficialFailed": "{{provider}} 已创建并绑定到 {{agent}}，但关闭 {{agent}} 的官方账号失败：{{error}}。可重试或关闭弹窗。",
+      "disableNativeFailed": "{{provider}} 已创建并绑定到 {{agent}}，但关闭 {{agent}} 的 CLI 原生模型失败：{{error}}。可重试或关闭弹窗。",
       "importLink": {
         "placeholder": "粘贴 kettu://provider/import?... 链接",
         "action": "导入",
@@ -5262,6 +5335,10 @@
       "editEndpointsDesc": "修改各协议地址、认证方式、额外请求头与余额查询。",
       "baseAddressLabel": "统一地址",
       "baseAddressHint": "修改主机或端口会同步更新下方所有协议端点。",
+      "holdsKey": "保存后需要重新填写 key",
+      "holdsKeyAndHeaders": "保存后需要重新填写 key 和部分请求头",
+      "holdsHeaders": "保存后需要重新填写部分请求头",
+      "holdsDetail": "已保存的凭据不会发往新地址，地址改回去就会恢复。",
       "modelMetaAddTitle": "添加模型",
       "modelMetaEditTitle": "编辑 {{id}}",
       "modelMetaDesc": "填写上下文长度及可选的每百万 token 价格，用于自动压缩与费用估算。",
@@ -5309,7 +5386,10 @@
       "group": "云同步状态",
       "masterName": "端到端加密云同步",
       "syncNow": "立即同步",
+      "syncNowPausedHint": "请先开启云同步总开关后再立即同步",
       "syncing": "正在端到端加密同步…",
+      "paused": "已暂停 · 本机配置与同步主密钥已保留，随时可重新开启",
+      "generationMismatch": "云端加密库已由其他设备重置 · 请在「查看恢复码」中使用新恢复码替换本机密钥",
       "neverSynced": "尚未同步",
       "syncedWithRelay": "已同步 · {{age}} · 在线设备实时经中继热推 · 离线走官方云端",
       "syncedCloudOnly": "已同步 · {{age}} · 离线经云端密文库同步",
@@ -5333,6 +5413,7 @@
       "conflictTitle": "{{count}} 处文本并发冲突",
       "badgeDualCopy": "已保留双副本",
       "conflictSummary": "{{title}} 在本机与“{{remote}}”同时被修改",
+      "conflictSummaryUnnamed": "{{title}} 在本机与另一台电脑同时被修改",
       "compareConflicts": "对比处理",
       "handoffTitle": "收到新设备的同步主密钥转交请求",
       "handoffSummary": "来自 {{device}} · 安全核对码 {{code}}",
@@ -5458,7 +5539,10 @@
       "ownRelayStorageDescStateful": "端到端加密库固定绑定在「{{relay}}」，中继优先级调整或故障切换不会迁移或漂移同步库。",
       "ownRelayStatefulNote": "配置同步是有状态的加密存储库，将固定绑定在你选定的自建中继上，不会随中继故障切换自动漂移。",
       "syncSupportedBadge": "支持同步",
-      "syncUnsupportedBadge": "暂不支持同步"
+      "syncUnsupportedBadge": "暂不支持同步",
+      "pluginUnavailableBadge": "插件不可用",
+      "pluginUnavailableDesc": "当前配置的存储后端插件已禁用或卸载。请更换其他存储后端，或重新启用该插件。",
+      "selectBackendPlaceholder": "选择存储后端"
     },
     "danger": {
       "group": "危险操作",
@@ -5474,6 +5558,11 @@
       "title": "开启端到端加密工作环境同步",
       "description": "偏好设置、主题、Skills、全局/项目/Bot 记忆、E2EE 凭据库、MCP、Workflows、斜杠命令、角色、主机偏好与插件清单在你的所有设备间自动同步。",
       "startFresh": "开启全新云同步",
+      "resume": "用现有密钥开启同步",
+      "pendingTitle": "无法确认云端副本是否已清空",
+      "pendingDesc": "可以重启应用再次检查，也可以在这台电脑上停止等待。停止等待会保留本机文件和已有密钥，同步保持关闭，云端内容不会因此改变。",
+      "leaveReset": "在本机停止等待",
+      "masterKeyExistsToast": "本机已存在同步主密钥，已刷新状态并切回管理页。",
       "handoffFromPeer": "从在线电脑转交密钥",
       "restoreWithCode": "输入恢复码恢复",
       "webHostOnlyNote": "全新生成主密钥或用恢复码恢复需在主机本机执行（桌面端设置页或执行 `kettu sync init`）。",
@@ -5542,6 +5631,12 @@
         "copied": "已复制",
         "loadingCode": "正在从本机系统钥匙串读取恢复码…",
         "zeroKnowledgeWarn": "请保存到你的密码管理器。Kettu 服务端只保存密文，绝无法为你找回此恢复码；若所有已开启同步的设备丢失且忘记恢复码，只能重置云端加密库。",
+        "replaceWithRecoveryCode": "使用其他恢复码替换本机密钥",
+        "replaceLabel": "使用其他恢复码替换本机主密钥",
+        "replaceWarn": "如果其他设备重置了云端加密库并生成了新密钥，在此输入新的 256-bit 恢复码即可替换本机旧密钥并重新同步；不会删除本机现有配置。",
+        "replaceSubmit": "验证并替换密钥",
+        "backToRecovery": "返回查看恢复码",
+        "replaceSuccessToast": "已替换本机同步主密钥并重新同步。",
         "restoreLabel": "输入 256-bit 同步恢复码",
         "restorePlaceholder": "例如：KTSK-7N4P-9W2K-...",
         "restoreSubmit": "验证并恢复同步",
@@ -5578,6 +5673,7 @@
         "remoteVersion": "远端版本（{{device}}）",
         "deleted": "已删除",
         "keepLocal": "保留本机",
+        "remoteKeyFallback": "如果已清空本机的 key，选择「保留本机」时可能会使用另一台电脑上这个服务商的 key。它只会发往保存时指定的地址。",
         "useRemote": "采用远端",
         "keepBoth": "两份都保留",
         "snapshotsTitle": "同步前本地自动快照（保留最近 {{max}} 份，有删除的另留 30 天）",

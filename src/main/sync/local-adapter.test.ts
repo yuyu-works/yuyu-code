@@ -25,6 +25,7 @@ import {
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import type { HostConfigSyncBridge } from '@shared/config-sync-bridge'
+import { LEFT_OUT } from '@shared/left-out-values'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
@@ -984,6 +985,7 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
         authKind: 'bearer',
         headers: {
           'X-Team': 'core',
+          Accept: 'application/json',
           Authorization: 'Bearer sk-alice-header-secret-9999999999999999',
         },
         apiKey: 'sk-alice-provider-key-8888888888888888',
@@ -1041,10 +1043,10 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       expect(routineB?.enabled).toBe(false)
       expect(routineB?.projectPath).toBe('/Users/bob/work/Kettu')
 
-      const providerB = devB.providers.get(providerA.id)
+      const providerB = devB.providers.getForHost(providerA.id)
       expect(providerB?.name).toBe('Team Relay')
       expect(providerB?.endpoints.chat).toBe('https://relay.example.com/v1')
-      expect(providerB?.headers).toEqual({ 'X-Team': 'core' })
+      expect(providerB?.headers).toEqual({ Accept: 'application/json' })
       expect(providerB?.key.set).toBe(false)
 
       // 阶段二：B 机填入本机密钥、渠道绑定与 API Key，A 机随后修改配置再次同步，验证绝不覆盖 B 机凭据/渠道/暂停态
@@ -1070,6 +1072,7 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       await devB.providers.update(providerA.id, {
         headers: {
           'X-Team': 'core',
+          Accept: 'application/json',
           Authorization: 'Bearer sk-bob-local-header-777777',
         },
       })
@@ -1101,11 +1104,21 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       expect(routineBAfter?.prompt).toBe('第二版巡检提示词')
       expect(routineBAfter?.enabled).toBe(false)
 
-      const providerBAfter = devB.providers.get(providerA.id)
+      const providerBAfter = devB.providers.getForHost(providerA.id)
       expect(providerBAfter?.name).toBe('Team Relay V2')
       expect(providerBAfter?.key.set).toBe(true)
       expect(devB.providerKeys[providerA.id]).toBe('sk-bob-local-provider-key-777777')
       expect(providerBAfter?.headers.Authorization).toBe('Bearer sk-bob-local-header-777777')
+      expect(devB.providers.get(providerA.id)?.headers.Authorization).toBe(LEFT_OUT)
+
+      const reloaded = new ProviderLibrary({
+        userDataPath: devB.userDataPath,
+        saveSecretKey: async () => {},
+      })
+      await reloaded.load()
+      reloaded.setSecretKeys(devB.providerKeys)
+      expect(reloaded.getSecretKey(providerA.id)).toBe(devB.providerKeys[providerA.id])
+      expect(reloaded.getForHost(providerA.id)?.headers).toEqual(providerBAfter?.headers)
     } finally {
       await devA.dispose()
       await devB.dispose()
@@ -2369,6 +2382,24 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
     expect(changedCount).toBe(2)
   })
 
+  it('does not report missing SSH credentials as deletions while the keyring is locked', async () => {
+    const dir = path.join(root, 'locked-ssh')
+    await mkdir(dir, { recursive: true })
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings: await SettingsStore.load(dir),
+      sshSecrets: {
+        readOnly: true,
+        pushPayload: () => ({ byId: {}, plainText: false }),
+        set: async () => {},
+        delete: async () => {},
+        flushWritten: async () => true,
+      },
+    })
+    const input = await adapter.readLocalInput()
+    expect(input.unavailableScopes).toContain('secrets.ssh')
+  })
+
   it('#5178: ownRelayKey.write(null) 删除磁盘文件防止重启复活，且 cloudflareToken 与 host_alias 全链路接通', async () => {
     const dir = path.join(root, 'secrets-hosts-5178')
     await mkdir(dir, { recursive: true })
@@ -2811,6 +2842,7 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
           listForSync: async () => [],
           syncUpsertStructure: async () => ({ status: 'updated' }),
           syncRemoveStructure: async () => false,
+          syncKeyGiven: async () => {},
         },
         listProjects: () => projects,
         listProjectGroups: () => [{ id: 'g-tools', name: 'Tools', order: 0 }],

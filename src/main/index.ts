@@ -22,7 +22,7 @@ import {
   type MessagePortMain,
 } from 'electron'
 import { ATTENTION_SETTING } from '@shared/attention'
-import { electronApp, optimizer } from '@electron-toolkit/utils'
+import { electronApp } from '@electron-toolkit/utils'
 import { ARTIFACT_ID, parseArtifactRef } from '@shared/artifacts'
 import { BROWSER_PARTITION, isDraftBrowserSession, sessionBrowserTabsOf } from '@shared/browser'
 import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
@@ -35,6 +35,7 @@ import {
   ARTIFACT_RECORDS,
   type DiagnosticsStatus,
   type HostAttention,
+  type HostUpdatesUnavailableReason,
 } from '@shared/remote/host-admin'
 import { restartWaitsFor, type UpdateStatus } from '@shared/updates'
 import { deviceId } from '@shared/remote/device'
@@ -204,7 +205,6 @@ import {
   newIdentity,
   newRelayKey,
   setAccessKeyFor,
-  type IdentityCipher,
 } from './remote-identity'
 import { watchPresence } from './presence'
 import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
@@ -221,6 +221,7 @@ import { hasRelayRegionChoice, showSponsorNodes } from '@shared/remote/relay-ui-
 import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
 import { readJsonFile } from './json-file'
+import { canProtectSecrets, desktopCipher } from './secret-storage'
 import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
@@ -229,9 +230,9 @@ import { formatDisplayInboxDir } from '../remote-host/plugin-remote'
 import {
   ConfigSyncService,
   type ConfigSyncServiceDeps,
+  createInstalledPluginSyncBackend,
   DesktopLocalSyncAdapter,
   YuyuCloudSyncBackend,
-  PluginSyncStorageBackend,
   resolveOwnRelaySyncConfigs,
   syncErrorKind,
 } from './sync'
@@ -293,6 +294,7 @@ import { attachWindowsSessionEndListeners, WindowsSessionEndWatcher } from './wi
 import { addLogSecret, flushLogSync, redactLogText } from '@shared/log/process-log'
 import { writeReport } from '@shared/log/report-bundle'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
+import { hasPermission } from '@shared/plugins'
 import {
   applyAlwaysOnTop,
   applyTheme,
@@ -317,6 +319,7 @@ import {
   watchWindowVisibility,
   WindowStateStore,
 } from './window'
+import { attachWindowShortcuts } from './window-shortcuts'
 
 // Outbound patch pace (ms) requested from remote hosts while all desktop windows are hidden/minimized.
 const HIDDEN_REMOTE_PACE_MS = 250
@@ -1088,13 +1091,7 @@ async function start(): Promise<void> {
         frame: string,
       ) => Promise<{ png: Buffer; width: number; height: number } | null>)
     | null = null
-  const identityCipher: IdentityCipher = {
-    available: () => safeStorage.isAsyncEncryptionAvailable(),
-    encrypt: (text) => safeStorage.encryptStringAsync(text),
-    decrypt: (encrypted) => safeStorage.decryptStringAsync(encrypted),
-    plainText: () =>
-      process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text',
-  }
+  const identityCipher = desktopCipher(safeStorage)
   const marketKeys = await MarketKeys.load({
     file: marketKeysFile(userDataPath),
     cipher: identityCipher,
@@ -1523,7 +1520,7 @@ async function start(): Promise<void> {
             ? 'remote.forward'
             : 'remote.stream'
       const granted = agentHost.pluginPermissionSnapshot().permissions[pluginId]
-      if (!granted || !granted.includes(requiredPermission)) {
+      if (!granted || !hasPermission(granted, requiredPermission)) {
         return {
           ok: false,
           code: 'forbidden',
@@ -1785,7 +1782,7 @@ async function start(): Promise<void> {
       // A window's focus alone leaves the app behind the browser on macOS.
       if (process.platform === 'darwin') app.focus({ steal: true })
     },
-    avatar: (url) => accountAvatars.load(url),
+    avatar: (url, accountId) => accountAvatars.load(url, { accountId }),
     resetAvatarRetry: () => accountAvatars.resetRetryState(),
     failureText: () => t('account.browserFailed'),
     cloud: cloudOn,
@@ -2254,6 +2251,7 @@ async function start(): Promise<void> {
     update: (patch: Parameters<typeof settings.updateOwnRelay>[0]) =>
       settings.updateOwnRelay(patch),
     remove: (id: string) => settings.removeOwnRelay(id),
+    flush: () => settings.flush(),
     changed: notifyOwnRelaysChanged,
     check: async (opts: Parameters<typeof checkRelayHere>[0]) => {
       const checked = await checkRelayHere(opts)
@@ -2330,6 +2328,7 @@ async function start(): Promise<void> {
       hostAdmin?.discoveryChanged(event)
       notifyDiscovery(event, settings.get(), () => void showMainWindow())
     },
+    twoWayPrompt: (prompt) => broadcast('hosts:two-way-prompt', prompt),
     deviceJoined: (device, via) => {
       hostAdmin?.deviceJoined(device, via)
       notifyJoined(device, hostName(), settings.get(), () => {
@@ -2513,6 +2512,7 @@ async function start(): Promise<void> {
       return bytes && bytes.length === 32 ? deviceId(bytes) : null
     },
     getAccountStatus: () => account.status(),
+    getAccountClients: () => account.clients(),
     isCloudEnabled: cloudOn,
     getAccessToken: configSyncAccessToken,
     accountBaseUrl: accountBase,
@@ -2641,8 +2641,9 @@ async function start(): Promise<void> {
         })
       }
       if (parsePluginSyncBackendId(backendId)) {
-        return new PluginSyncStorageBackend({
+        return createInstalledPluginSyncBackend({
           backendId,
+          availableBackends: agentHost.listPluginSyncBackends(),
           invoke: (call) => agentHost.invokePluginSyncBackend(call),
         })
       }
@@ -2738,13 +2739,12 @@ async function start(): Promise<void> {
     viewerFiles: (type, languages) => artifacts.viewers.forPage(type, languages),
     locale: currentLocale,
     cipher: {
-      encrypt: async (text) => (await safeStorage.encryptStringAsync(text)).toString('base64'),
+      encrypt: async (text) => (await identityCipher.encrypt(text)).toString('base64'),
       decrypt: async (encoded) =>
-        (await safeStorage.decryptStringAsync(Buffer.from(encoded, 'base64'))).result,
+        (await identityCipher.decrypt(Buffer.from(encoded, 'base64'))).result,
     },
-    encryptionAvailable: () => safeStorage.isAsyncEncryptionAvailable(),
-    plainText: () =>
-      process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text',
+    encryptionAvailable: () => canProtectSecrets(identityCipher),
+    plainText: identityCipher.plainText,
     // Kettu's hosts alone: the same session publishes to the user's own Cloudflare account.
     fetch: guardYuyuFetch(
       (url, init) => sharingSession.fetch(url, init) as unknown as Promise<Response>,
@@ -3026,36 +3026,47 @@ async function start(): Promise<void> {
     platform: process.platform,
     remote: remoteHost,
     remoteStatus,
-    info: async () => ({
-      ...(await appInfo()),
-      sharing: true,
-      updates: updater.getStatus().state.kind !== 'off',
-      remoteUpdateFlow: updater.getStatus().state.kind !== 'off',
-      remoteSwitch: true,
-      remotePair: false,
-      webRemoteAdmin: false,
-      remoteReset: true,
-      ownRelay: true,
-      dualRelay: true,
-      multiRelay: true,
-      relayMeasure: true,
-      thumbnails: true,
-      partThumbnails: true,
-      pinnedModels: true,
-      drives: true,
-      mkdir: true,
-      folderAttachments: true,
-      fileAttachments: true,
-      computerUse: true,
-      remoteDesktop: remoteDesktopSupported,
-      diagnostics: true,
-      artifactRecords: [...ARTIFACT_RECORDS],
-      sshVault: true,
-      avatars: true,
-      remoteDataControl: true,
-      configSync: Boolean(configSync),
-      storage: true,
-    }),
+    info: async () => {
+      const updaterState = updater.getStatus().state
+      const canUpdate = updaterState.kind !== 'off'
+      const updatesUnavailableReason: HostUpdatesUnavailableReason | undefined =
+        updaterState.kind === 'off'
+          ? updaterState.reason === 'development'
+            ? 'development'
+            : 'package_manager'
+          : undefined
+      return {
+        ...(await appInfo()),
+        sharing: true,
+        updates: canUpdate,
+        ...(updatesUnavailableReason ? { updatesUnavailableReason } : {}),
+        remoteUpdateFlow: canUpdate,
+        remoteSwitch: true,
+        remotePair: false,
+        webRemoteAdmin: false,
+        remoteReset: true,
+        ownRelay: true,
+        dualRelay: true,
+        multiRelay: true,
+        relayMeasure: true,
+        thumbnails: true,
+        partThumbnails: true,
+        pinnedModels: true,
+        drives: true,
+        mkdir: true,
+        folderAttachments: true,
+        fileAttachments: true,
+        computerUse: true,
+        remoteDesktop: remoteDesktopSupported,
+        diagnostics: true,
+        artifactRecords: [...ARTIFACT_RECORDS],
+        sshVault: true,
+        avatars: true,
+        remoteDataControl: true,
+        configSync: Boolean(configSync),
+        storage: true,
+      }
+    },
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
     updates: updater,
@@ -3501,27 +3512,19 @@ async function start(): Promise<void> {
     window.on('leave-html-full-screen', () => browserViews.setHtmlFullscreen(window, false))
     // A real app window receives Windows session-end directly, so the tray-only fallback is not needed.
     windowsSessionEnd?.dispose()
-    // Allow Mod+R (and F5 off macOS) to reload a revoked window even in packaged builds,
-    // before watchWindowShortcuts suppresses reload keys.
-    window.webContents.on('before-input-event', (event, input) => {
-      if (input.type !== 'keyDown' || !isRevoked(window.webContents)) return
-      const mod =
-        process.platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta
-      const modReload = mod && !input.alt && input.code === 'KeyR'
-      const f5Reload =
-        process.platform !== 'darwin' &&
-        !input.control &&
-        !input.meta &&
-        !input.alt &&
-        input.key === 'F5'
-      if (!modReload && !f5Reload) return
-      event.preventDefault()
-      reloadAppWindow(window)
+    // Handle revoked-window recovery reloads and dev/debug DevTools shortcuts without globally
+    // suppressing Ctrl+R in packaged builds so terminals keep shell reverse history search (^R).
+    attachWindowShortcuts(window.webContents, {
+      isPackaged: app.isPackaged,
+      isDebugRun: isDebugRun(),
+      isRevoked: () => isRevoked(window.webContents),
+      reloadWindow: () => {
+        reloadAppWindow(window)
+      },
+      toggleDevTools: () => {
+        window.webContents.toggleDevTools()
+      },
     })
-    // F12 toggles DevTools in development; reload shortcuts are disabled in production. Without
-    // zoom: true it swallows Mod+- and Mod+Shift+=, which the menu and the renderer handle.
-    optimizer.watchWindowShortcuts(window, { zoom: true })
-    if (isDebugRun() && app.isPackaged) watchDevToolsKeys(window)
     watchConsole(window.webContents, 'renderer')
     quitFlow.watchWindow(window)
     // 在 quitFlow 之后监听 close：若最后一个主窗口真实关闭且应用留在后台，则先将活跃 Agent 浏览器迁入隐藏宿主
@@ -3700,21 +3703,6 @@ async function start(): Promise<void> {
     if (process.platform === 'win32' && quitFlow.staysInBackground && !quitFlow.quitting) {
       windowsSessionEnd?.ensureHiddenWatcher()
     }
-  })
-}
-
-/**
- * A debug run's developer tools keys where there is no menu to carry them: F12 and Ctrl+Shift+I,
- * as in Chrome. macOS has the View menu's item.
- */
-function watchDevToolsKeys(window: Electron.BrowserWindow): void {
-  if (process.platform === 'darwin') return
-  window.webContents.on('before-input-event', (event, input) => {
-    if (input.type !== 'keyDown') return
-    const inspect = input.control && input.shift && !input.alt && input.key.toLowerCase() === 'i'
-    if (input.key !== 'F12' && !inspect) return
-    event.preventDefault()
-    window.webContents.toggleDevTools()
   })
 }
 

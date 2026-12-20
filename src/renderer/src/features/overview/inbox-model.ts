@@ -1,5 +1,7 @@
 // Request-to-row model, batch eligibility, and badge counting for the Overview Inbox.
 
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import type { SessionSummary } from '@shared/agent-host'
 import {
   countBlockingHomeBadge,
@@ -222,7 +224,10 @@ function toolDisplayTitle(
   if (entry.toolKind === 'delete' && entry.rawInput) {
     return { title: firstLine(entry.rawInput) || entry.title, mono: true }
   }
-  return { title: firstLine(entry.title) || entry.title, mono: false }
+  return {
+    title: displayToolTitle(firstLine(entry.title) || entry.title, currentLocale()),
+    mono: false,
+  }
 }
 
 /** Converts a waiting `ThreadEntry` into an Inbox request row, or null if not waiting. */

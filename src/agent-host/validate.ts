@@ -4288,6 +4288,7 @@ export function createValidators(platform: Platform): Validators {
           hostId: refHostId,
           sessionId: refSessionId,
           ...(refHostName !== undefined ? { hostName: refHostName } : {}),
+          ...(ref.ownerInitiated === true ? { ownerInitiated: true } : {}),
         }
       }
       const registerProject = optionalFlag(o, 'registerProject')
@@ -4342,6 +4343,13 @@ export function createValidators(platform: Platform): Validators {
         acpSessionId: string(o, 'acpSessionId', ACP_ID_CHARS),
         ...(o.fork === true ? { fork: true } : {}),
       }
+    },
+    'sessions.importLocal': (params) => {
+      const o = fields(params)
+      const { action } = o
+      if (action !== 'scan' && action !== 'import' && action !== 'cancel')
+        throw invalidParams('Invalid import action')
+      return { id: string(o, 'id', 64), action }
     },
     'sessions.open': session,
     'sessions.snapshot': (params) => {
@@ -4480,6 +4488,13 @@ export function createValidators(platform: Platform): Validators {
     'sessions.idleRelease': none,
     'host.load.watch': none,
     'host.load.unwatch': none,
+    // yuyu: the notice that memory or disk space runs short
+    'host.shortage.watch': (params) => ({ list: flag(fields(params), 'list') }),
+    'host.shortage.unwatch': none,
+    'host.shortage.stop': (params) => {
+      const o = fields(params)
+      return { id: string(o, 'id', ID_CHARS), confirmed: flag(o, 'confirmed') }
+    },
     'sessions.stopTask': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), taskId: string(o, 'taskId', ID_CHARS) }
@@ -5894,7 +5909,12 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { taskId: taskId(o), stepId: stepId(o) }
     },
-    'tasks.cancel': (params) => ({ taskId: taskId(fields(params)) }),
+    'tasks.cancel': (params) => {
+      const o = fields(params)
+      if (o.archive === undefined) return { taskId: taskId(o) }
+      if (o.archive !== 'if-no-output') throw invalidParams('archive must be if-no-output')
+      return { taskId: taskId(o), archive: o.archive }
+    },
     'tasks.delete': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.note': (params) => {
       const o = fields(params)

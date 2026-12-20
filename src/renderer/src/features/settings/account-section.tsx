@@ -1,6 +1,7 @@
 // Settings › Account: the Kettu account this computer signs in to through the system browser, or
 // the hosted web client in this browser.
 
+import { AccountPicture } from '@renderer/components/avatar-picture'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight01Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -166,8 +167,11 @@ function SignedInRow({ status, onSignOut }: { status: SignedIn; onSignOut: () =>
   // A face or a letter tells who it is, so hiding accounts hides them too.
   const tile = (
     <span className="k-avatar" aria-hidden>
-      {hidden ? <Icon icon={UserIcon} size={16} /> : initial}
-      {account.avatar && !hidden && <img src={account.avatar} alt="" />}
+      {hidden ? (
+        <Icon icon={UserIcon} size={16} />
+      ) : (
+        <AccountPicture account={account}>{initial}</AccountPicture>
+      )}
     </span>
   )
   const refreshProblem = status.refreshProblem ?? null

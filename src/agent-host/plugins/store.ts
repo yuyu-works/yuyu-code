@@ -6,6 +6,7 @@ import { isArtifactTypeName } from '@shared/artifact-types'
 import { LISTING_ID, MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
+  hasPermission,
   PLUGIN_FOLDERS,
   PLUGIN_ID,
   PLUGIN_ITEM_NAME,
@@ -103,6 +104,60 @@ export interface PluginRecord {
 export interface PluginsFile {
   version: 1
   plugins: Record<string, PluginRecord>
+  /**
+   * Uninstalled plugin ids (`<id>`) or stale version folders (`<id>/<versionDir>`) whose removal
+   * failed (e.g. due to a file lock) and awaits retry cleanup.
+   */
+  pendingRemovals?: string[]
+}
+
+export type PendingRemovalTarget =
+  { kind: 'plugin'; id: string } | { kind: 'version'; id: string; dir: string }
+
+/** Parses a persisted pending-removal entry into either a plugin folder or a version subfolder. */
+export function parsePendingRemoval(entry: string): PendingRemovalTarget | null {
+  if (PLUGIN_ID.test(entry)) return { kind: 'plugin', id: entry }
+  const slash = entry.indexOf('/')
+  if (slash <= 0 || entry.indexOf('/', slash + 1) !== -1) return null
+  const id = entry.slice(0, slash)
+  const dir = entry.slice(slash + 1)
+  if (!PLUGIN_ID.test(id) || !VERSION_DIR.test(dir)) return null
+  return { kind: 'version', id, dir }
+}
+
+/**
+ * Filters persisted or queued pending-removal entries: drops malformed entries, whole-plugin
+ * removals for currently installed plugins, version removals subsumed by a whole-plugin removal,
+ * and version removals matching a plugin's active or rollback folder.
+ */
+export function sanitizePendingRemovals(
+  entries: readonly unknown[],
+  plugins: Readonly<Record<string, PluginRecord>>,
+): string[] {
+  const wholePlugins = new Set<string>()
+  for (const item of entries) {
+    if (typeof item === 'string' && PLUGIN_ID.test(item) && !(item in plugins)) {
+      wholePlugins.add(item)
+    }
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of entries) {
+    if (typeof item !== 'string' || seen.has(item)) continue
+    const target = parsePendingRemoval(item)
+    if (!target) continue
+    if (target.kind === 'plugin') {
+      if (target.id in plugins) continue
+    } else {
+      if (wholePlugins.has(target.id)) continue
+      const record = plugins[target.id]
+      if (record && (record.dir === target.dir || record.previous?.dir === target.dir)) continue
+    }
+    seen.add(item)
+    out.push(item)
+    if (out.length >= MAX_ITEMS) break
+  }
+  return out
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -185,7 +240,7 @@ function refsOf(
     }
   }
   return {
-    mentions: permissions.includes('prompt.attach')
+    mentions: hasPermission(permissions, 'prompt.attach')
       ? read(() => parseMentions(value.mentions ?? undefined, 'mentions', []))
       : [],
     links: read(() => parseLinks(value.links ?? undefined, 'links', permissions, [])),
@@ -206,7 +261,7 @@ function botChannelsOf(
   value: unknown,
   permissions: readonly string[],
 ): NonNullable<PluginContents['botChannels']> {
-  if (!permissions.includes('bots.bridge')) return []
+  if (!hasPermission(permissions, 'bots.bridge')) return []
   try {
     return parseBotChannels(value ?? undefined, 'botChannels', [])
   } catch {
@@ -550,7 +605,12 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       toolAgents: toolAgentsOf(raw.toolAgents),
     }
   }
-  return { version: 1, plugins }
+  const pendingRemovals = Array.isArray(data.pendingRemovals)
+    ? sanitizePendingRemovals(data.pendingRemovals, plugins)
+    : []
+  return pendingRemovals.length > 0
+    ? { version: 1, plugins, pendingRemovals }
+    : { version: 1, plugins }
 }
 
 export function emptyPluginsFile(): PluginsFile {

@@ -37,6 +37,8 @@ final class ArtifactViewerModel {
   let host: HostModel
   let id: String
   let handler: ArtifactSchemeHandler
+  let initialPlace: ArtifactLink.Place?
+  private(set) var pagePath = ArtifactPaths.entry
   private(set) var configuration: WKWebViewConfiguration?
   private(set) var summary: ArtifactSummary?
   private(set) var listsRead = false
@@ -89,7 +91,8 @@ final class ArtifactViewerModel {
   private(set) var canvas: CanvasLayout?
   private var announced = 0
 
-  init(host: HostModel, id: String) {
+  init(host: HostModel, id: String, place: ArtifactLink.Place? = nil) {
+    initialPlace = place
     self.host = host
     self.id = id
     handler = ArtifactSchemeHandler(client: host.client, artifactId: id)
@@ -258,6 +261,9 @@ final class ArtifactViewerModel {
     do {
       let content = try await host.client.readArtifact(id, version: picked ?? head)
       handler.remember(content)
+      if case .file(let path) = initialPlace {
+        pagePath = content.has(path) ? path : ArtifactPaths.entry
+      }
       shown = Shown(version: content.version, title: content.title, kind: try await kind(of: content))
       applyDesktopView()
       announced = max(announced, picked == nil ? content.version : 0)
@@ -302,7 +308,14 @@ final class ArtifactViewerModel {
     case .canvas(let layout):
       canvas = layout
     case .board(let doc, let files):
-      // The canvas shown stays while it is still there; the first one at first.
+      // Resolve a frame across all canvases before fitting the one that contains it.
+      if sheet == nil {
+        switch initialPlace {
+        case .page(let id): sheet = id
+        case .frame(let id): sheet = doc.pages.first { $0.id == id }?.canvas
+        default: break
+        }
+      }
       if sheet == nil || !doc.canvases.contains(where: { $0.id == sheet }) { sheet = doc.canvases.first?.id }
       canvas = sheet.map { doc.layout(canvas: $0, has: files.contains) }
     default:
@@ -423,6 +436,7 @@ struct ArtifactViewer: View {
   /// The share capsule steps aside while the page scrolls down, and comes back on scrolling up.
   @State private var capsuleHidden = false
   @State private var openedSheet = false
+  @State private var openedFrame = false
   /// 本查看器在 iPhone 上解锁横屏的令牌，离开页面时自动释放并恢复竖屏。
   @State private var orientationToken = UUID()
   /// 当前查看器窗口是否处于横屏比例。
@@ -441,8 +455,8 @@ struct ArtifactViewer: View {
   /// A sheet to open once the artifact shows, such as its versions from a card's menu.
   private let opening: ViewerSheet?
 
-  init(host: HostModel, id: String, opening: ViewerSheet? = nil) {
-    _model = State(initialValue: ArtifactViewerModel(host: host, id: id))
+  init(host: HostModel, id: String, opening: ViewerSheet? = nil, place: ArtifactLink.Place? = nil) {
+    _model = State(initialValue: ArtifactViewerModel(host: host, id: id, place: place))
     self.opening = opening
   }
 
@@ -593,7 +607,7 @@ struct ArtifactViewer: View {
       switch sheet {
       case .versions: VersionsSheet(model: model)
       case .comments:
-        CommentsSheet(model: model, page: commentPage?.page, path: commentPage?.path ?? ArtifactPaths.entry) {
+        CommentsSheet(model: model, page: commentPage?.page, path: commentPage?.path ?? model.pagePath) {
           openSession = $0
         }
       case .share: ShareSheet(model: model)
@@ -735,6 +749,11 @@ struct ArtifactViewer: View {
           .id("\(model.reloads)/\(model.sheet ?? "")")
           .overlay(alignment: .topLeading) { drawingMarks }
           .ignoresSafeArea()
+          .onAppear {
+            guard !openedFrame, case .frame(let id) = model.initialPlace else { return }
+            openedFrame = true
+            if let index = canvas.pages.firstIndex(where: { $0.page.id == id }) { controls.focus(index) }
+          }
           .onChange(of: drawingIndex(canvas), initial: true) { controls.drawing = drawingIndex(canvas) }
         } else {
           ContentUnavailableView {
@@ -747,10 +766,11 @@ struct ArtifactViewer: View {
       case .page:
         // On white: a page that sets no ground of its own expects one.
         ArtifactPage(
-          configuration: configuration, origin: model.handler.origin, url: model.handler.url(version: shown.version),
+          configuration: configuration, origin: model.handler.origin,
+          url: model.handler.url(version: shown.version, path: model.pagePath),
           onBlocked: { model.blocked = $0 }, onStopped: { model.stopped = true }, onScroll: scrolled,
           pins: sheet == .comments ? Comments.pins(model.threads ?? []) : [],
-          mark: { [handler = model.handler] in handler.marks[ArtifactPaths.entry] }
+          mark: { [handler = model.handler, path = model.pagePath] in handler.marks[path] }
         )
         .id(model.reloads)
         // The page scrolls under the glass bar; the web view keeps its top clear of it.
@@ -758,13 +778,14 @@ struct ArtifactViewer: View {
       case .document(let markdown):
         DocumentViewer(
           markdown: markdown, version: shown.version, files: model.handler, byline: byline(shown),
-          showSource: showDocumentSource, onScroll: scrolled
+          showSource: showDocumentSource, onScroll: scrolled, initialPlace: model.initialPlace
         )
         .contentMargins(.top, topRoom, for: .scrollContent)
       case .slides(let deck):
-        SlidesViewer(deck: deck, version: shown.version, files: model.handler, top: topRoom)
+        SlidesViewer(
+          deck: deck, version: shown.version, files: model.handler, top: topRoom, initialPlace: model.initialPlace)
       case .sheet(let workbook):
-        SheetArtifactView(workbook: workbook, top: topRoom)
+        SheetArtifactView(workbook: workbook, top: topRoom, initialPlace: model.initialPlace)
       case .unknownType:
         ContentUnavailableView {
           Label("This Kettu can't show it yet", image: .alert)

@@ -1,3 +1,4 @@
+import { lacksSpecKey } from '@shared/left-out-values'
 // Installed MCP server page: single-column Settings-style cards matching the redesign
 // (Hero with state pill, Who can use it + D5 "Also in the terminal", Tools with per-tool blue
 // switches, Account/Keys, Version + Uninstall), while keeping advanced diagnostics (calls, logs,
@@ -19,6 +20,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/agents'
 import { formatMcpCommand, splitCommand } from '@shared/mcp-command'
+import { submitMcpServerEndpoint } from '@shared/mcp-server-edit'
 import { listingIdOf } from '@shared/market-community'
 import {
   specInputs,
@@ -27,7 +29,6 @@ import {
   type McpSpec,
   type McpValue,
 } from '@shared/marketplace'
-import { lacksSpecKey } from '@shared/left-out-values'
 import { MCP_TERMINAL_APPS, terminalApp } from '@shared/mcp-terminal'
 import type { McpCallRecord, McpToolInfo } from '@shared/mcp-insight'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -64,10 +65,12 @@ import {
   useChoosableAgents,
   useConnection,
   useMcpInsight,
+  useUnsetInput,
   useMcpState,
   useMcpToolChanges,
-  useUnsetInput,
 } from './hooks'
+import { cleanItemCopy } from '@shared/marketplace-item'
+import { InstalledStatePill } from './item-page-parts'
 import { VerifiedBadge } from './market-card'
 import { McpSignIn } from './mcp-library'
 import { McpCallsTab, McpLogsTab, McpProjectsChoice, McpRunning } from './mcp-server-tabs'
@@ -194,19 +197,18 @@ export function McpInstalledPage({
     (check?.state === 'needs-sign-in' ||
       (hasOAuth && Boolean(connection) && connection!.state !== 'connected'))
   const signInExpired = connection?.state === 'needs-reconnect'
-  const hasError = server.on && check?.state === 'error'
   const lacksKey = server.on && lacksSpecKey(server)
   const unsetHere = useUnsetInput(server)
   const unset = server.on && !lacksKey ? unsetHere : null
+  const hasError = server.on && check?.state === 'error'
   const changeCount = changes
     ? changes.added.length + changes.changed.length + changes.removed.length
     : 0
 
   const statePill: { label: string; tone?: 'ok' | 'warn' | 'bad' | 'info' } = (() => {
     if (!server.on) return { label: t('marketplace:installed.off') }
-    if (lacksKey || unset === 'key') {
+    if (lacksKey || unset === 'key')
       return { label: t('marketplace:redesign.installed.keyMissing'), tone: 'warn' }
-    }
     if (unset) return { label: t('marketplace:redesign.installed.needsSetup'), tone: 'warn' }
     if (hasError) return { label: t('marketplace:redesign.installed.connError'), tone: 'bad' }
     if (needsSignIn) {
@@ -286,9 +288,14 @@ export function McpInstalledPage({
     if (!hasTerminalTakeover) {
       if (next) {
         if (server.terminal === false) {
-          void changeServer(scope, server.id, (current) => ({ ...current, terminal: true }))
+          void changeServer(scope, server.id, (current) => ({ ...current, terminal: true })).then(
+            (result) => {
+              if (result.ok) setTerminalOpen(true)
+            },
+          )
+        } else {
+          setTerminalOpen(true)
         }
-        setTerminalOpen(true)
       }
       return
     }
@@ -458,6 +465,25 @@ export function McpInstalledPage({
   const computerName = hostName(scope.hostId)
   const showAccountCard = hasOAuth || inputs.length > 0
 
+  const heroPillLabel =
+    hasOAuth &&
+    connection?.state === 'connected' &&
+    connection.account &&
+    server.on &&
+    !hasError &&
+    !lacksKey &&
+    !unset
+      ? t('marketplace:itemPage.state.signedInAs', { account: connection.account })
+      : statePill.label
+  const heroPillTone: 'ok' | 'warn' | 'bad' | 'off' = !server.on
+    ? 'off'
+    : statePill.tone === 'bad'
+      ? 'bad'
+      : statePill.tone === 'warn'
+        ? 'warn'
+        : 'ok'
+  const cleanDesc = cleanItemCopy(listing.description)
+
   return (
     <div className="mx-installed-page">
       <header className="mx-hero">
@@ -466,7 +492,7 @@ export function McpInstalledPage({
           <h1>{server.title}</h1>
           <div className="mx-hero__by">
             {effectivePublisher && (
-              <span>
+              <span className="mx-hero__pub">
                 {effectivePublisher}
                 {effectiveVerified && <VerifiedBadge />}
               </span>
@@ -474,19 +500,18 @@ export function McpInstalledPage({
             <span>{t('marketplace:kind.mcp')}</span>
             {fromPlugin && <FromPlugin itemId={server.id} />}
           </div>
-          <div className="mx-hero__state">
-            <span className="mx-pill" data-tone={statePill.tone}>
-              <i aria-hidden />
-              {statePill.label}
-            </span>
-            {lacksKey ? (
-              <span>{t('marketplace:redesign.installed.keyMissingNote')}</span>
-            ) : unset ? (
-              <span>{t('marketplace:redesign.installed.inputMissingNote')}</span>
-            ) : (
-              lastUsedText && <span>{lastUsedText}</span>
-            )}
-          </div>
+          {cleanDesc && <p className="mx-hero__desc">{cleanDesc}</p>}
+          {lacksKey ? (
+            <p className="mx-hero__state">{t('marketplace:redesign.installed.keyMissingNote')}</p>
+          ) : unset ? (
+            <p className="mx-hero__state">{t('marketplace:redesign.installed.inputMissingNote')}</p>
+          ) : (
+            lastUsedText && (
+              <div className="mx-hero__state">
+                <span>{lastUsedText}</span>
+              </div>
+            )
+          )}
         </div>
         <div className="mx-hero__act">
           {inlineUpdateAction}
@@ -501,6 +526,7 @@ export function McpInstalledPage({
               {t('common:actions.retry')}
             </Button>
           )}
+          <InstalledStatePill label={heroPillLabel} tone={heroPillTone} />
           <SettingSwitch
             label={t('marketplace:listing.switch', { name: server.title })}
             checked={server.on}
@@ -936,6 +962,7 @@ function McpServerEndpointForm({ server }: { server: MarketServer }) {
       : []
   const [headers, setHeaders] = useState<{ name: string; value: string }[]>(initialStaticHeaders)
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   let replacement: McpSpec | null = null
   if (spec.type === 'stdio') {
@@ -968,16 +995,29 @@ function McpServerEndpointForm({ server }: { server: MarketServer }) {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!valid || !replacement) return
+    if (!valid || !replacement || busy) return
     const next = replacement
     setBusy(true)
     try {
-      await changeServer(scope, server.id, (current) => ({
-        ...current,
-        spec: next,
-      }))
-      void scope.request('market.checkMcp', { serverId: server.id }).catch(() => {})
-      toast(t('mcp.save'), undefined, { tone: 'success' })
+      await submitMcpServerEndpoint({
+        persist: () =>
+          changeServer(scope, server.id, (current) => ({
+            ...current,
+            spec: next,
+          })),
+        onCheck: () => {
+          void scope.request('market.checkMcp', { serverId: server.id }).catch(() => {})
+        },
+        onSaved: () => {
+          toast(t('mcp.save'), undefined, { tone: 'success' })
+        },
+        onError: setError,
+        formatFailure: (message) => t('toast.changeFailed', { name: server.title, error: message }),
+        missingError: t('toast.changeFailed', {
+          name: server.title,
+          error: t('listing.missingText'),
+        }),
+      })
     } finally {
       setBusy(false)
     }
@@ -988,7 +1028,10 @@ function McpServerEndpointForm({ server }: { server: MarketServer }) {
       <TextField
         label={t(spec.type === 'stdio' ? 'mcp.command' : 'mcp.address')}
         value={text}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => {
+          setText(event.target.value)
+          setError(null)
+        }}
         spellCheck={false}
         readOnly={spec.type === 'http' && !canEditHttp}
       />
@@ -1000,7 +1043,10 @@ function McpServerEndpointForm({ server }: { server: MarketServer }) {
               size="sm"
               variant="ghost"
               type="button"
-              onClick={() => setHeaders((list) => [...list, { name: '', value: '' }])}
+              onClick={() => {
+                setHeaders((list) => [...list, { name: '', value: '' }])
+                setError(null)
+              }}
             >
               {t('mcp.addHeader')}
             </Button>
@@ -1014,32 +1060,37 @@ function McpServerEndpointForm({ server }: { server: MarketServer }) {
                     className="k-mkt-mono"
                     placeholder={t('mcp.headerNamePlaceholder')}
                     value={header.name}
-                    onChange={(e) =>
+                    onChange={(e) => {
                       setHeaders((list) =>
                         list.map((item, i) =>
                           i === idx ? { ...item, name: e.target.value } : item,
                         ),
                       )
-                    }
+                      setError(null)
+                    }}
                   />
                   <input
                     type="text"
                     className="k-mkt-mono"
                     placeholder={t('mcp.headerValuePlaceholder')}
                     value={header.value}
-                    onChange={(e) =>
+                    onChange={(e) => {
                       setHeaders((list) =>
                         list.map((item, i) =>
                           i === idx ? { ...item, value: e.target.value } : item,
                         ),
                       )
-                    }
+                      setError(null)
+                    }}
                   />
                   <Button
                     size="sm"
                     variant="ghost"
                     type="button"
-                    onClick={() => setHeaders((list) => list.filter((_, i) => i !== idx))}
+                    onClick={() => {
+                      setHeaders((list) => list.filter((_, i) => i !== idx))
+                      setError(null)
+                    }}
                   >
                     {t('mcp.removeHeader')}
                   </Button>
@@ -1048,6 +1099,11 @@ function McpServerEndpointForm({ server }: { server: MarketServer }) {
             </ul>
           )}
         </div>
+      )}
+      {error && (
+        <p role="alert" className="k-mkt-error" data-selectable="">
+          {error}
+        </p>
       )}
       <div className="k-mcp-settings-actions">
         <Button size="sm" type="submit" disabled={!valid || !changed || busy} loading={busy}>

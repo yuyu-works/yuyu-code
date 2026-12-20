@@ -2114,7 +2114,10 @@ data class SubmittedReport(
 )
 
 /** 提交诊断报告失败异常。 */
-class ReportNotSubmittedException(val reason: String) : Exception("提交诊断报告失败: $reason")
+class ReportNotSubmittedException(
+    val reason: String,
+    val serverMessage: String? = null,
+) : Exception("提交诊断报告失败: $reason")
 
 /** 主机管理类实时推送事件。 */
 sealed class HostAdminEvent {

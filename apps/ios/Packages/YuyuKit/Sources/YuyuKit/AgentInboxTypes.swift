@@ -31,6 +31,7 @@ public enum AgentInboxRenderKind: String, Codable, CaseIterable, Hashable, Senda
   case pick
   case approval
   case decision
+  case report
 
   public init(from decoder: any Decoder) throws {
     let raw = try decoder.singleValueContainer().decode(String.self)

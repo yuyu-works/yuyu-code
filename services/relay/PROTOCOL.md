@@ -52,11 +52,12 @@ The facts a client of a self-hosted relay relies on:
 
 | Field | Meaning |
 | --- | --- |
-| `relay` | Always `"kettu"`. |
+| `relay` | `"yuyu"` for Yuyu Code or `"kettu"` for Kettu. |
 | `protocol` | `1`. A client refuses a relay of another protocol. |
 | `regions` | Other relays a client may use. Always `[]` on a self-hosted relay; clients require the field. |
 | `features` | What the relay offers beyond the protocol; see Features. |
 | `version` | The relay program's version, when it names one. |
+| `source` | Optional URL for the relay's AGPL-3.0 source code. Yuyu Code links to the build's release tag or commit when known. |
 
 `GET /v1/ping` answers 204 with no body, for timing a round trip.
 
@@ -137,8 +138,8 @@ messages. A token that is not one waiting closes it with 4404.
 | 1011 | | The relay could not check a credential; try again. |
 | 4400 | `malformed` | A message that is malformed or out of turn. |
 | 4401 | `unauthorized` | A key that is not the id's, a bad signature, or a credential not taken, such as a wrong or reset access key. |
-| 4403 | `forbidden` | A device the relay's admission refuses, or one joined through a host whose credential was revoked. |
-| 4404 | `offline` | The host is not signed in, did not accept in time, or the accept token is not one. |
+| 4403 | `forbidden` | The relay refused the device, the device's own login was revoked, or the relay's access key was reset. |
+| 4404 | `offline` | The host is offline, only the host's login was revoked, the host did not accept in time, or the accept token is invalid. |
 | 4408 | `timeout` | No sign-in or connect within 10 seconds, or a joined pair the host's side did not answer in time. |
 | 4409 | `replaced` | Another sign-in for the same id took this one's place. |
 | 4429 | `too_many` | Too many connections from an address or to a host in a minute, more than 32 devices at once (or the relay's configured per-host cap), or a waiting device let go for a newer one. |
@@ -249,12 +250,16 @@ clients store and pull end-to-end encrypted workspace sync blobs without any Ket
   single default namespace) in access-key mode, or an account token (isolated per account) in
   account token mode.
 - **Endpoints** (wire-compatible with `/api/v1/sync/*`):
-  - `GET /v1/sync/status`
+  - `GET /v1/sync/status` returns `vaultGeneration` and the current revision as `cursor`,
+    the same value as `nextCursor` in the item list for that snapshot.
   - `GET /v1/sync/items?domain=&since=&includeDeleted=`
   - `GET /v1/sync/items/<domain>/<itemId>`
   - `PUT /v1/sync/items/<domain>/<itemId>` (`X-Sync-Schema-Version`, `X-Sync-Vault-Generation`, optional `If-Match` / `If-None-Match` / `X-Sync-Device-Id`, 2 MiB max blob)
   - `DELETE /v1/sync/items/<domain>/<itemId>` (90-day tombstone, deletes ciphertext blob immediately)
-  - `POST /v1/sync/reset` (deletes all blobs, bumps `vaultGeneration`, resets revision cursor)
+  - `POST /v1/sync/reset` requires the current `X-Sync-Vault-Generation`. A missing or invalid
+    generation returns 400 `invalid_request`. A mismatch returns 409 `vault_generation_mismatch`
+    with the current `vaultGeneration` and leaves the vault intact. A successful reset deletes
+    all blobs, increments `vaultGeneration` and resets the revision cursor.
 - **Item ids**: 1–128 runes (at most 240 UTF-8 bytes) of any characters except `/` and `\`,
   with no control characters; an id may not be `.` or `..` or contain `..`, since it is used
   verbatim as a blob path segment.
@@ -459,6 +464,32 @@ by sending `GET <KETTU_RELAY_VERIFY_URL>` with `Authorization: Bearer <token>` (
   - `/api/v1/me`-compatible format: `{"account":{"id":"<id>"},"clientId":"<optional-family-id>","expiresAt":<optional-unix-ms-or-rfc3339>}`
 - `401` / `403`: token rejected (cached briefly for 1 minute).
 - Any other status or redirect: treated as transient verification failure (`503` on HTTP, `1011` on WebSocket).
+
+### Revoking relay logins
+
+At startup and once a minute, a main relay with token keys and a verify secret sends a GET to the
+same verify URL with the secret and `X-Relay-Revocations: <nonce>`, without a bearer token. A listed
+node includes `revocationNonce` in its signed heartbeat instead. Each nonce is 32 fresh random bytes
+in unpadded base64url. Older nodes omit it and keep their existing response and expiry behavior.
+The main relay logs a failure once and retries after one, two, four and then five minutes at most.
+A successful fetch logs recovery and restores the one-minute interval.
+
+The optional response field `revocations` contains `key` (token key ID), `families` (a JSON array of
+up to 16,384 unique login family IDs), and `signature` (unpadded base64url Ed25519). Sign the UTF-8
+bytes of `yuyu-relay-revocations/1\n<region>\n<nonce>\n<families>` with the token signing key. Use
+`main` or the node's region ID and compact JSON for the array, in the order sent. The relay checks
+the signature with a configured key on the main relay. Nodes apply the token keys from the
+authenticated heartbeat before checking its snapshot, including on the first response after a key
+rotation. The full response is limited to 1 MiB. Missing, invalid or oversized responses leave the
+last valid snapshot in effect for up to 65 minutes from receipt.
+
+Each response covers the issued token lifetime plus clock grace (one hour plus five minutes).
+Account deletion and explicit removals take priority over replacements and routine expiry.
+Within each priority the newest entries win. Any omitted login still expires with its token.
+IDs match the verified `f` or `familyId`, including the per-node aliases on sponsored nodes.
+Removing an account revokes all its login families. A match closes existing sockets and prevents
+reuse of the credential. A missed update or restart needs no cursor. The next valid snapshot
+covers the same window.
 
 ## Changing the protocol
 

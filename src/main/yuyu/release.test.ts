@@ -3,17 +3,29 @@
 // whole release. Nothing here reaches a keychain, Apple or GitHub.
 
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 import { KETTU_KEYS } from '../../../tools/yuyu/kettu-keys.mjs'
+import { checkAssets, checkRelease, draftRelease } from '../../../tools/yuyu/release-draft.mjs'
 import {
   artifactName,
   buildParts,
   extensionNames,
+  HIGHLIGHTS,
+  highlightsFolder,
+  highlightsOf,
   RECORD,
   releaseFiles,
   SUMS,
@@ -26,6 +38,8 @@ import {
   checkKeys,
   notarize,
   once,
+  promoteRelease,
+  publishRelease,
   takeBuild,
   takeRun,
 } from '../../../tools/yuyu/release.mjs'
@@ -36,6 +50,11 @@ import {
   RUN,
   throwawayKeys,
 } from '../../../tools/yuyu/release-rehearsal.mjs'
+import {
+  detectHighlightImageMime,
+  highlightAssetNames,
+  RELEASE_HIGHLIGHT_MAX_BYTES,
+} from '../release-notes-highlight'
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url))
 const VERSION = '0.1.0'
@@ -45,7 +64,10 @@ const SOURCE = { run: RUN, commit: COMMIT, version: VERSION }
 interface Job {
   permissions?: unknown
   strategy?: { matrix: { include: Record<string, string>[] } }
-  steps: { uses?: string; with?: Record<string, string> }[]
+  steps?: { uses?: string; with?: Record<string, string> }[]
+  // A reusable workflow of this repository, which then runs as part of the release's run.
+  uses?: string
+  secrets?: unknown
 }
 
 const dirs: string[] = []
@@ -347,7 +369,8 @@ describe('the files of a release', () => {
           .replace('<extension>', versions.extension),
       )
     const extension = extensionNames(versions.extension)
-    expect(named.sort()).toEqual([...releaseFiles(versions), SUMS, ...extension].sort())
+    const files = [...releaseFiles(versions), ...HIGHLIGHTS, SUMS, ...extension]
+    expect(named.sort()).toEqual(files.sort())
   })
 
   it('are built by a workflow without secrets that names each part once', () => {
@@ -360,8 +383,22 @@ describe('the files of a release', () => {
     const uploaded: string[] = []
     for (const job of Object.values<Job>(workflow.jobs)) {
       expect(job.permissions).toBeUndefined()
+      if (job.uses) {
+        expect(job.uses).toMatch(/^\.\/\.github\/workflows\/[\w-]+\.yml$/)
+        expect(job.secrets).toBeUndefined()
+        // It holds no secrets either, and leaves no artifact that release.mjs would take for a part.
+        const text = readFileSync(path.join(ROOT, job.uses), 'utf8')
+        expect(text).not.toMatch(/secrets\./)
+        for (const inner of Object.values<Job>(parse(text).jobs)) {
+          for (const step of inner.steps ?? []) {
+            if (!step.uses?.startsWith('actions/upload-artifact@')) continue
+            expect(step.with!.name).not.toMatch(/^release-/)
+          }
+        }
+        continue
+      }
       const matrix = job.strategy?.matrix.include ?? [{}]
-      for (const step of job.steps) {
+      for (const step of job.steps ?? []) {
         if (step.uses) expect(step.uses).toMatch(/@[0-9a-f]{40}$/)
         if (!step.uses?.startsWith('actions/upload-artifact@')) continue
         for (const row of matrix) {
@@ -378,6 +415,177 @@ describe('the files of a release', () => {
   })
 })
 
+describe("the highlight's pictures", () => {
+  const picture = (size = 100): Buffer =>
+    Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(size - 8)])
+
+  /** A repository that has these files as the version's pictures. */
+  function withPictures(names: readonly string[], content = picture()): string {
+    const root = tempDir()
+    const folder = highlightsFolder(VERSION, root)
+    mkdirSync(folder, { recursive: true })
+    for (const name of names) writeFileSync(path.join(folder, name), content)
+    return root
+  }
+
+  it('are the ones the app asks for first', () => {
+    const asked = (['en', 'zh'] as const).flatMap((lang) =>
+      (['dark', 'light'] as const).map((theme) => highlightAssetNames(lang, theme)[0]),
+    )
+    expect(HIGHLIGHTS).toEqual(asked)
+  })
+
+  it('are optional, but come all or not at all, and alone', async () => {
+    expect(await highlightsOf(VERSION, tempDir())).toEqual([])
+    expect(await highlightsOf(VERSION, withPictures(HIGHLIGHTS))).toEqual(HIGHLIGHTS)
+    const three = withPictures(HIGHLIGHTS.filter((name) => name !== 'highlight-zh-dark.png'))
+    await expect(highlightsOf(VERSION, three)).rejects.toThrow('has no highlight-zh-dark.png')
+    const more = withPictures([...HIGHLIGHTS, 'highlight-zh-dark.webp'])
+    await expect(highlightsOf(VERSION, more)).rejects.toThrow('also has highlight-zh-dark.webp')
+  })
+
+  it('are refused where the app would not show them', async () => {
+    const largest = picture(RELEASE_HIGHLIGHT_MAX_BYTES)
+    expect(detectHighlightImageMime(largest)).toBe('image/png')
+    await highlightsOf(VERSION, withPictures(HIGHLIGHTS, largest))
+    const larger = withPictures(HIGHLIGHTS, picture(RELEASE_HIGHLIGHT_MAX_BYTES + 1))
+    await expect(highlightsOf(VERSION, larger)).rejects.toThrow(`up to ${largest.length}`)
+    for (const other of ['', 'RIFF1234WEBP', '<svg/>']) {
+      const root = withPictures(HIGHLIGHTS, Buffer.from(other))
+      await expect(highlightsOf(VERSION, root)).rejects.toThrow('is not a PNG')
+    }
+  })
+
+  it('are whole for each version that has some in the repository', async () => {
+    const all = path.dirname(highlightsFolder(VERSION))
+    for (const version of existsSync(all) ? readdirSync(all) : []) {
+      expect(await highlightsOf(version)).toEqual(HIGHLIGHTS)
+    }
+  })
+
+  it("are main's in each job that takes its tools, also the ones it deleted", () => {
+    const { jobs } = parse(
+      readFileSync(path.join(ROOT, '.github/workflows/sign-release.yml'), 'utf8'),
+    ) as { jobs: Record<string, { steps: { name?: string; run?: string }[] }> }
+    const scripts = Object.values(jobs).flatMap(({ steps }) =>
+      steps.filter(({ name }) => name === "Take this run's tools").map(({ run }) => run!),
+    )
+    expect(scripts).toHaveLength(4)
+    expect(new Set(scripts).size).toBe(1)
+
+    const root = withPictures(HIGHLIGHTS)
+    const git = (...args: string[]): string =>
+      execFileSync('git', ['-c', 'user.name=a', '-c', 'user.email=a@example.com', ...args], {
+        cwd: root,
+        encoding: 'utf8',
+      }).trim()
+    mkdirSync(path.join(root, 'tools/workflow'))
+    for (const tool of ['yuyu', 'workflow']) writeFileSync(path.join(root, 'tools', tool, 'a'), '')
+    git('init', '-q')
+    git('remote', 'add', 'origin', root)
+    git('add', '.')
+    git('commit', '-qm', 'built')
+    const built = git('rev-parse', 'HEAD')
+    git('rm', '-rq', 'tools/yuyu/highlights')
+    git('commit', '-qm', 'main')
+    const main = git('rev-parse', 'HEAD')
+    git('checkout', '-q', built)
+    expect(existsSync(highlightsFolder(VERSION, root))).toBe(true)
+    execFileSync('bash', ['-ec', scripts[0]!], {
+      cwd: root,
+      env: { ...process.env, GITHUB_SHA: main },
+    })
+    expect(existsSync(highlightsFolder(VERSION, root))).toBe(false)
+    expect(existsSync(path.join(root, 'tools/yuyu/a'))).toBe(true)
+  })
+
+  it('are drafted with the release, which still has nothing else', async () => {
+    const folder = tempDir()
+    const release = path.join(folder, 'release')
+    mkdirSync(release)
+    const files = releaseFiles(versionsOf(VERSION))
+    const put = async (names: string[]): Promise<void> => {
+      for (const name of names) writeFileSync(path.join(release, name), `${name} of a release`)
+      writeFileSync(path.join(release, SUMS), await sumsOf(release, names.toSorted()))
+    }
+    const check = () => checkRelease(folder, VERSION)
+    await put(files)
+    expect(await check()).toHaveLength(files.length + 1)
+
+    await put([...files, ...HIGHLIGHTS])
+    const whole = await check()
+    expect(whole).toHaveLength(files.length + HIGHLIGHTS.length + 1)
+    const { state, outside } = makeStandIns({ commit: COMMIT, version: VERSION, zips: {} })
+    for (let time = 0; time < 2; time++) await draftRelease(SOURCE, whole, 'Notes', outside)
+    const assets = state.assets[1]!.map((asset) => asset.name)
+    expect(assets).toEqual(expect.arrayContaining(HIGHLIGHTS))
+    expect(assets).toHaveLength(whole.length)
+    await outside.upload(`v${VERSION}`, [path.join(ROOT, 'package.json')])
+    await expect(checkAssets(1, whole, outside.api)).rejects.toThrow('differs in package.json')
+
+    // Left out of the list, or one of them lost.
+    const sums = readFileSync(path.join(release, SUMS), 'utf8')
+    writeFileSync(path.join(release, SUMS), await sumsOf(release, files))
+    await expect(check()).rejects.toThrow(`is not as its ${SUMS} lists it`)
+    writeFileSync(path.join(release, SUMS), sums)
+    rmSync(path.join(release, 'highlight-en-light.png'))
+    await expect(check()).rejects.toThrow('has no highlight-en-light.png')
+    for (const name of HIGHLIGHTS) rmSync(path.join(release, name), { force: true })
+    await expect(check()).rejects.toThrow(`is not as its ${SUMS} lists it`)
+  })
+})
+
+describe('a release that is published', () => {
+  async function drafted() {
+    const folder = tempDir()
+    const release = path.join(folder, 'release')
+    mkdirSync(release)
+    const names = releaseFiles(versionsOf(VERSION))
+    for (const name of names) writeFileSync(path.join(release, name), `${name} of a release`)
+    writeFileSync(path.join(release, SUMS), await sumsOf(release, names.toSorted()))
+    writeFileSync(path.join(folder, 'release.json'), JSON.stringify(SOURCE))
+    const { state, outside } = makeStandIns({ commit: COMMIT, version: VERSION, zips: {} })
+    state.releases.push({
+      id: 9,
+      tag_name: 'v0.0.9',
+      draft: false,
+      prerelease: false,
+      latest: true,
+    })
+    await draftRelease(SOURCE, await checkRelease(folder, VERSION), 'Notes', outside)
+    const ours = state.releases.find((one) => one.tag_name === `v${VERSION}`)!
+    return { folder, state, outside, ours, older: state.releases[0]! }
+  }
+
+  it('is a prerelease first, so the latest release stays the one before', async () => {
+    const { folder, outside, ours, older } = await drafted()
+    for (let time = 0; time < 2; time++) await publishRelease(folder, outside)
+    expect(ours).toMatchObject({ draft: false, prerelease: true })
+    expect(ours.latest).toBeFalsy()
+    expect(older.latest).toBe(true)
+  })
+
+  it('becomes the latest release once promoted, and again changes nothing', async () => {
+    const { folder, state, outside, ours, older } = await drafted()
+    await expect(promoteRelease(folder, outside)).rejects.toThrow('is not published')
+    await publishRelease(folder, outside)
+    const sent: unknown[] = []
+    const send = outside.send
+    outside.send = (...args) => (sent.push(args[2]), send(...args))
+    for (let time = 0; time < 2; time++) await promoteRelease(folder, outside)
+    expect(sent).toEqual([{ prerelease: false, make_latest: 'true' }])
+    expect(ours).toMatchObject({ prerelease: false, latest: true })
+    expect(older.latest).toBe(false)
+
+    // A newer release that everyone has is not taken back.
+    older.tag_name = 'v0.2.0'
+    ours.latest = false
+    older.latest = true
+    await expect(promoteRelease(folder, outside)).rejects.toThrow('newer than v0.1.0')
+    expect(state.releases.filter((one) => one.latest)).toEqual([older])
+  })
+})
+
 describe.runIf(process.platform === 'darwin')('a whole release', () => {
   it('is rehearsed from the run to the publishing, with nothing sent twice', () => {
     const script = path.join(ROOT, 'tools/yuyu/release-rehearsal.mjs')
@@ -387,7 +595,7 @@ describe.runIf(process.platform === 'darwin')('a whole release', () => {
       env: { ...process.env, TMPDIR: temp },
     })
     expect(output).toContain('Kept programs-notarized from the run before')
-    expect(output).toContain('Uploading 36 of 41 files to the draft')
+    expect(output).toContain('Uploading 40 of 45 files to the draft')
     expect(output).toContain('The rehearsal passed')
     expect(execFileSync('ls', [temp], { encoding: 'utf8' })).not.toContain('yuyu-release')
   }, 300_000)

@@ -18,6 +18,7 @@ import { answeredBy } from '../session/entries/helpers'
 /** What the report says when it was not submitted, in the `report` namespace. */
 export const NOT_SUBMITTED = {
   too_large: 'notSubmitted.tooLarge',
+  report_quota_exceeded: 'notSubmitted.quotaExceeded',
   rate_limited: 'notSubmitted.rateLimited',
   unauthorized: 'notSubmitted.unauthorized',
   signed_out: 'notSubmitted.signedOut',

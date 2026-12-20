@@ -17,6 +17,7 @@ import {
   BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
   groupBotAttempts,
+  splitBotRoutinePrompt,
   type Bot,
   type BotChangeOutcome,
   type BotHostTarget,
@@ -179,6 +180,8 @@ function makeFakeSessionBridge() {
   const reports: { sessionId: string; text: string; from: FromSession }[] = []
   const stopped: string[] = []
   const cancelledContinues: string[] = []
+  const dismissedInterruptions: string[] = []
+  const interruptedWork: string[] = []
 
   const shownReports: { sessionId: string; text: string; from: FromSession }[] = []
   const bridge: BotSessionBridge = {
@@ -194,6 +197,10 @@ function makeFakeSessionBridge() {
     cancelContinue: vi.fn((sessionId) => {
       cancelledContinues.push(sessionId)
     }),
+    dismissInterrupted: vi.fn((sessionId) => {
+      dismissedInterruptions.push(sessionId)
+    }),
+    interruptedWorkSessions: () => [...interruptedWork],
     createMainSession: vi.fn(async ({ bot, title }) => {
       const sessionId = `main-${seq++}`
       mainSessions.set(sessionId, { botId: bot.id, nonEmpty: false })
@@ -346,6 +353,8 @@ function makeFakeSessionBridge() {
     shownReports,
     stopped,
     cancelledContinues,
+    dismissedInterruptions,
+    interruptedWork,
   }
 }
 
@@ -4189,11 +4198,29 @@ describe('BotManager & BotTools', () => {
     manager.portClosed('port-remote')
     expect(manager.showingPortsForMainSession(mainSessionId)).toEqual([])
 
-    // Resetting the main conversation stops treating the retired main session as shown.
-    await manager.show(bot.id, 'port-desktop')
+    // Resetting the main conversation clears explicit shownChats on the moved-out main session
+    // so the retired chat stops counting as shown and the next main session is tracked immediately.
+    await manager.show(bot.id, 'port-desktop', mainSessionId)
     expect(manager.showingPortsForMainSession(mainSessionId)).toEqual(['port-desktop'])
     await manager.resetMain(bot.id)
     expect(manager.showingPortsForMainSession(mainSessionId)).toEqual([])
+
+    const nextMain = await manager.sendMain(
+      { botId: bot.id, text: 'Fresh topic' },
+      { portId: 'port-desktop' },
+    )
+    expect(manager.showingPortsForMainSession(nextMain.sessionId)).toEqual(['port-desktop'])
+
+    // Opening a brand-new sibling chat and sending its first message immediately binds the sending
+    // desktop port to the new chat session before any follow-up bots.show round-trip arrives.
+    const createdChat = await manager.newChat(bot.id)
+    await manager.show(bot.id, 'port-desktop')
+    const sentSibling = await manager.sendChat(
+      { botId: bot.id, chatId: createdChat.chatId, text: 'Open roles settings' },
+      { portId: 'port-desktop' },
+    )
+    expect(manager.showingPortsForMainSession(sentSibling.sessionId)).toEqual(['port-desktop'])
+    expect(manager.showingPortsForMainSession(nextMain.sessionId)).toEqual([])
   })
 
   it('runs owner dispatches up to a full grant with mode/serviceTier and caps external channels at read-only', async () => {
@@ -5758,6 +5785,111 @@ describe('Bot topics and grouped retries (#3696)', () => {
     expect(manager.isWorkSessionSuperseded(sessionId)).toBe(true)
     expect(manager.isWorkSessionSuperseded(next.sessionId!)).toBe(false)
     expect(sessions.cancelledContinues).toContain(sessionId)
+  })
+
+  // Like the host, clearing a restart mark sends the session's update back to the manager.
+  function echoDismissals() {
+    const echoes: Promise<void>[] = []
+    sessions.bridge.dismissInterrupted = vi.fn((sessionId: string) => {
+      sessions.dismissedInterruptions.push(sessionId)
+      echoes.push(
+        manager.onLocalSessionUpdate({
+          sessionId,
+          status: 'ready',
+          permissionCount: 0,
+          interrupted: null,
+          lastTurnEndedAt: Date.now(),
+        }),
+      )
+    })
+    return async () => {
+      await Promise.all(echoes)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    }
+  }
+
+  it('clears the restart mark of a work session a retry replaced', async () => {
+    const settled = echoDismissals()
+    const bot = await makeBot()
+    const req = await manager.dispatch({ botId: bot.id, ...work('Run checks') })
+    const sessionId = req.sessionId!
+    sessions.bridge.botRefOf = () => ({ botId: bot.id, role: 'work', requestId: req.id })
+    await manager.onLocalSessionUpdate({ sessionId, status: 'failed', permissionCount: 0 })
+    expect(sessions.dismissedInterruptions).toEqual([])
+
+    const next = await manager.retryPending(req.id)
+    await settled()
+    expect(next.sessionId).not.toBe(sessionId)
+    expect(sessions.dismissedInterruptions).toEqual([sessionId])
+    // No request reads the old session's updates, so the echo leaves the retry alone.
+    const after = (await manager.workOf(bot.id)).find((r) => r.id === req.id)
+    expect(after).toMatchObject({ sessionId: next.sessionId, status: next.status })
+    expect(sessions.sent.filter((s) => s.sessionId === sessionId)).toEqual([])
+  })
+
+  it('keeps the restart mark of an attempt a later attempt superseded', async () => {
+    // The superseded request still reads that session's updates: without the mark it could
+    // resume the old session or settle as delivered.
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Ship release' })
+    const r1 = await manager.dispatch({ botId: bot.id, ...work('Ship release') })
+    const r2 = await manager.dispatch({ botId: bot.id, ...work('Ship release retry', r1.id) })
+    expect(r2.sessionId).not.toBe(r1.sessionId)
+    expect(sessions.dismissedInterruptions).toEqual([])
+  })
+
+  it('clears restart marks left on replaced work sessions when it starts', async () => {
+    const settled = echoDismissals()
+    const bot = await makeBot()
+    await manager.sendMain({ botId: bot.id, text: 'Run checks' })
+    const refs = new Map<string, string>()
+    sessions.bridge.botRefOf = (sid) => {
+      const requestId = refs.get(sid)
+      return requestId ? { botId: bot.id, role: 'work', requestId } : null
+    }
+    const req = await manager.dispatch({ botId: bot.id, ...work('Run checks') })
+    const replaced = req.sessionId!
+    refs.set(replaced, req.id)
+    await manager.onLocalSessionUpdate({
+      sessionId: replaced,
+      status: 'failed',
+      permissionCount: 0,
+    })
+    const current = (await manager.retryPending(req.id)).sessionId!
+    refs.set(current, req.id)
+    const r1 = await manager.dispatch({ botId: bot.id, ...work('Ship release') })
+    const r2 = await manager.dispatch({ botId: bot.id, ...work('Ship release retry', r1.id) })
+    refs.set(r1.sessionId!, r1.id)
+    refs.set(r2.sessionId!, r2.id)
+    await settled()
+    const before = (await manager.workOf(bot.id)).find((r) => r.id === r1.id)
+
+    // An earlier version left these marks; only the replaced session's one asks for nothing.
+    sessions.dismissedInterruptions.length = 0
+    sessions.sent.length = 0
+    sessions.interruptedWork.push(replaced, current, r1.sessionId!)
+    await manager.dispose()
+    manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook Pro',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 5,
+    })
+    await manager.load()
+    await settled()
+    expect(sessions.dismissedInterruptions).toEqual([replaced])
+    const after = (await manager.workOf(bot.id)).find((r) => r.id === r1.id)
+    expect(after?.status).toBe(before?.status)
+    expect(
+      sessions.sent.filter((s) => s.sessionId === replaced || s.sessionId === r1.sessionId),
+    ).toEqual([])
   })
 
   it('groups retries under one task and marks the earlier attempts superseded', async () => {
@@ -7820,16 +7952,22 @@ describe('Bot main-chat work report metadata (#3904)', () => {
       agentId: 'codex',
     })
     clock += 3_000
-    await manager.onLocalSessionUpdate({
-      sessionId: batchA.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-    })
-    await manager.onLocalSessionUpdate({
-      sessionId: batchB.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await manager.onLocalSessionUpdate({
+        sessionId: batchA.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId: batchB.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+      })
+      await vi.advanceTimersByTimeAsync(250)
+    } finally {
+      vi.useRealTimers()
+    }
     await vi.waitFor(
       () => {
         expect(
@@ -8297,6 +8435,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     expect(first.timeLimitMinutes).toBe(30)
     expect(first.botTimeLimitMinutes).toBe(30)
     expect(first.prompt).toContain('Workspace mode')
+    expect(splitBotRoutinePrompt(first.prompt)?.prompt).toBe(baseRoutine.prompt)
 
     // 2. Updating the Bot's agent/model/effort flows immediately to inheritBotAgent routines,
     // while explicit routine overrides stay pinned.
@@ -9218,8 +9357,8 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
   let manager: BotManager
   let clock: number
 
-  function makeManager(): BotManager {
-    return new BotManager({
+  async function loadManager(): Promise<BotManager> {
+    const instance = new BotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
       hostName: () => 'MacBook Pro',
@@ -9234,6 +9373,12 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
       now: () => clock,
       reportDebounceMs: 10,
     })
+    // The startup sweep creates workspace folders even for a read-only ledger check.
+    const sweep = vi.spyOn(instance, 'sweepTempFolders')
+    await instance.load()
+    await sweep.mock.results[0]?.value
+    sweep.mockRestore()
+    return instance
   }
 
   beforeEach(async () => {
@@ -9241,8 +9386,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     sessions = makeFakeSessionBridge()
     settings = makeHostSettings({ bots: { maxConcurrent: 6, allowAgentHandoff: true } })
     clock = Date.UTC(2026, 11, 4, 9, 0, 0)
-    manager = makeManager()
-    await manager.load()
+    manager = await loadManager()
   })
 
   afterEach(async () => {
@@ -9500,8 +9644,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     })
 
     await manager.dispose()
-    manager = makeManager()
-    await manager.load()
+    manager = await loadManager()
     expect((await manager.get(life.id)).collab).toEqual({
       acceptHandoffs: true,
       private: true,
@@ -9524,8 +9667,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
     expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ showWorkInProjects: true })
 
     await manager.dispose()
-    manager = makeManager()
-    await manager.load()
+    manager = await loadManager()
     expect((await manager.get(bot.id)).showWorkInProjects).toBe(true)
 
     const privateAgain = await manager.update(bot.id, { showWorkInProjects: false })
@@ -9570,8 +9712,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
 
     // The ended hand-off stays in both Bots' views across a restart.
     await manager.dispose()
-    manager = makeManager()
-    await manager.load()
+    manager = await loadManager()
     expect((await manager.get(chief.id)).handoffs).toEqual([
       expect.objectContaining({ id, status: 'completed', fromBotId: chief.id, toBotId: x.id }),
     ])
@@ -9619,8 +9760,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
         ],
       }),
     )
-    manager = makeManager()
-    await manager.load()
+    manager = await loadManager()
     expect((await manager.get(x.id)).handoffs).toEqual([
       expect.objectContaining({
         id: 'ho_old1',
@@ -10471,7 +10611,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     expect(req.status).toBe('running')
     expect(req.sessionId).toBe('work-remote-perm')
 
-    // 远端进入 awaiting_permission -> 触发 read_work_requests 并唤醒 Bot 主对话
+    // The remote permission event posts the user-only card in the main chat.
     await manager.onRemoteEvent({
       kind: 'session_update',
       hostId: 'host-mac',
@@ -10480,22 +10620,14 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       permissionCount: 1,
     })
 
-    await vi.waitFor(() => {
+    await vi.waitFor(async () => {
       expect(remoteCalls.some((c) => c.kind === 'read_work_requests')).toBe(true)
-      expect(sessions.sent.some((s) => s.sessionId === mainId)).toBe(true)
+      const escalated = (await manager.list()).requests.find((r) => r.id === req.id)
+      expect(escalated?.status).toBe('waiting_user')
+      expect(escalated?.escalatedEntryId).toBe('card-entry-1')
+      expect(escalated?.waitingTitle).toBeTruthy()
+      expect(escalated?.askedAt).toBeDefined()
     })
-
-    // Bot 升级该远端权限请求 -> 主对话生成审批卡且任务进入带审批卡的 waiting_user
-    await manager.escalateWorkRequestFromBot({
-      botId: bot.id,
-      workSessionId: 'work-remote-perm',
-      requestId: 'perm-remote-1',
-    })
-    const escalated = (await manager.list()).requests.find((r) => r.id === req.id)
-    expect(escalated?.status).toBe('waiting_user')
-    expect(escalated?.escalatedEntryId).toBe('card-entry-1')
-    expect(escalated?.waitingTitle).toBeTruthy()
-    expect(escalated?.askedAt).toBeDefined()
     expect(escalatedCards).toHaveLength(1)
     expect(escalatedCards[0]?.chatSessionId).toBe(mainId)
 

@@ -10,6 +10,7 @@ on:
     branches: [dev]
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -38,6 +39,9 @@ jobs:
           if grep -qE '(^native/bridge/|\.go$|(^|/)go\.(mod|sum)$)' <<< "$changed"; then
             echo 'go=true' >> "$GITHUB_OUTPUT"
           fi
+          if grep -q '^services/relay/' <<< "$changed"; then
+            echo 'relay=true' >> "$GITHUB_OUTPUT"
+          fi
           if grep -qE '\.(ts|tsx|mts|cts|js|mjs|cjs|json|yaml|yml)$' <<< "$changed"; then
             echo 'code=true' >> "$GITHUB_OUTPUT"
             echo 'lint=true' >> "$GITHUB_OUTPUT"
@@ -53,6 +57,15 @@ jobs:
         if: steps.changes.outputs.go == 'true'
         working-directory: native/bridge
         run: go test -race ./...
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: steps.changes.outputs.relay == 'true'
+        with:
+          go-version-file: services/relay/go.mod
+          cache: false
+      - name: Test relay
+        if: steps.changes.outputs.relay == 'true'
+        working-directory: services/relay
+        run: go test -race ./...
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         if: steps.changes.outputs.lint == 'true'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -61,6 +74,12 @@ jobs:
           package-manager-cache: false
       - name: Check client branding
         run: node tools/yuyu/check-leaks.mjs
+      - name: Check what plugins rely on
+        run: node tools/yuyu/plugin-contract.mjs
+      # A pull request into dev that leaves the bridge alone must not fail for one that did not.
+      - name: Check the protocol bridge's version
+        if: github.base_ref != 'dev' || steps.changes.outputs.go == 'true'
+        run: node tools/yuyu/check-bridge-version.mjs
       - if: steps.changes.outputs.lint == 'true'
         run: pnpm install --frozen-lockfile --ignore-scripts
       - if: steps.changes.outputs.lint == 'true'
@@ -78,5 +97,62 @@ jobs:
         run: pnpm typecheck
         env:
           NODE_OPTIONS: --max-old-space-size=8192
+      # compat.test.ts installs every plugin of the Marketplace. The commit is pinned, so that a change
+      # there cannot fail a pull request here; raise it when the Marketplace gets a new plugin.
+      - name: Check out the Marketplace's plugins
+        if: steps.changes.outputs.code == 'true' && github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: yuyu-works/market
+          ref: 1e03efa6dc22a8664a842b5cc7603e762724fe63
+          path: out/market
+          persist-credentials: false
       - if: steps.changes.outputs.code == 'true' && github.event_name == 'pull_request'
         run: pnpm test
+        env:
+          YUYU_MARKET_DIR: ${{ github.workspace }}/out/market
+      - name: Summarize first-attempt failures
+        if: always() && github.run_attempt > 1
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          FIRST_ATTEMPT_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/1
+        run: |
+          failed_steps="$(
+            gh run view "$RUN_ID" --repo "$GH_REPO" --attempt 1 --json jobs --jq '
+              .jobs[] as $job
+              | $job.steps[]
+              | select(.conclusion == "failure")
+              | "- `\($job.name)` / `\(.name)`"
+            ' || true
+          )"
+          failed_tests="$(
+            gh run view "$RUN_ID" --repo "$GH_REPO" --attempt 1 --log-failed 2>/dev/null \
+              | perl -pe 's/\e\[[0-9;]*m//g; s/\^\[\[[0-9;]*m//g' \
+              | sed -n -E 's/^.*FAIL .* (src\/[^[:space:]]+.*)$/\1/p' \
+              | sed 's/`/\\`/g' \
+              | sort -u || true
+          )"
+
+          if [ -z "$failed_steps" ] && [ -z "$failed_tests" ]; then
+            exit 0
+          fi
+
+          {
+            echo '## First-attempt failures'
+            echo
+            printf '[View attempt 1](%s)\n\n' "$FIRST_ATTEMPT_URL"
+            if [ -n "$failed_steps" ]; then
+              echo 'Failed steps'
+              printf '%s\n' "$failed_steps"
+            fi
+            if [ -n "$failed_tests" ]; then
+              echo
+              echo 'Failed tests'
+              while IFS= read -r test; do
+                printf -- '- `%s`\n' "$test"
+              done <<< "$failed_tests"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

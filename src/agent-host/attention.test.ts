@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { attentionSoundScenario } from '@shared/attention'
+import { attentionSoundScenario, attentionText } from '@shared/attention'
 import { DEFAULT_NOTIFICATION_SOUNDS } from '@shared/notification-sounds'
-import { shouldSuppressBotWorkAttention, turnEndedSoundScenario } from './attention'
+import { requestText, shouldSuppressBotWorkAttention, turnEndedSoundScenario } from './attention'
 
 describe('bot_work notification filtering and sound routing (#5503)', () => {
   it('routes bot_work finished-turn sound scenario to subtask (default muted) instead of bot', () => {
@@ -60,4 +60,43 @@ describe('bot_work notification filtering and sound routing (#5503)', () => {
     expect(shouldSuppressBotWorkAttention('error', false, false)).toBe(false)
     expect(shouldSuppressBotWorkAttention('permission', false, false)).toBe(false)
   })
+})
+
+it('keeps the internal server id out of built-in approval labels', () => {
+  const label = (title: string) =>
+    requestText(
+      {
+        kind: 'tool',
+        id: 't',
+        title,
+        toolKind: 'other',
+        status: 'pending',
+        content: [],
+        locations: [],
+        permission: null,
+        permissionResult: null,
+      },
+      '/project',
+    )
+  for (const title of [
+    'kettu: terminal_run',
+    'kettu：terminal_run',
+    'mcp__kettu__read_kettu_guide',
+    'kettu.call_kettu_tool',
+    'read_kettu_guide',
+    'call_kettu_tool',
+  ]) {
+    expect(label(title)).not.toMatch(/kettu/i)
+  }
+  expect(label('kettu: terminal_run')).toBe('Wants to use Yuyu Code: terminal_run')
+  expect(
+    attentionText({
+      kind: 'permission',
+      sessionId: 's',
+      title: 'Demo',
+      body: '想使用 kettu: terminal_run',
+    }).body,
+  ).toBe('想使用 鱼鱼 Code：terminal_run')
+  expect(label('mcp__kettu_docs__read')).toContain('mcp__kettu_docs__read')
+  expect(label('mcp__other__read_kettu_guide')).toContain('mcp__other__read_kettu_guide')
 })

@@ -30,6 +30,7 @@ import {
   skipHarnessUpdates,
   unskipHarnessUpdate,
 } from './harness-updates'
+import { RestartWaitNote } from './restart-wait-note'
 import { CARD_BUTTON } from './update-actions'
 import { AppAction, BrowserExtensionMark, UpdateMark } from './update-parts'
 
@@ -37,10 +38,19 @@ import { AppAction, BrowserExtensionMark, UpdateMark } from './update-parts'
  * Every update, one row each, each acting on its own; the batch's rows say where they are.
  * Updating the harnesses never restarts Kettu: its restart stays on its own row.
  */
-export function UpdateReview({ items, batch }: { items: UpdateItem[]; batch: BatchItem[] }) {
+export function UpdateReview({
+  items,
+  batch,
+  onOpenRequest,
+}: {
+  items: UpdateItem[]
+  batch: BatchItem[]
+  onOpenRequest: () => void
+}) {
   const { t } = useTranslation('updates')
   const current = useUpdatesStore((s) => s.status?.current)
   const app = items.find((item) => item.kind === 'app')
+  const appNote = app ? appUpdateText(app.notice).rowNote : ''
   const latest = app?.notice.version ?? current
   const harnesses = items.filter((item): item is HarnessItem => item.kind === 'harness')
   const browserExtension =
@@ -95,7 +105,13 @@ export function UpdateReview({ items, batch }: { items: UpdateItem[]; batch: Bat
             agentId={null}
             name={appName()}
             versions={appVersions(app.notice, current)}
-            note={appUpdateText(app.notice).rowNote}
+            note={
+              app.notice.kind === 'ready' && app.notice.waiting ? (
+                <RestartWaitNote onOpen={onOpenRequest}>{appNote}</RestartWaitNote>
+              ) : (
+                appNote
+              )
+            }
             action={<AppAction notice={app.notice} />}
           />
         )}
@@ -144,7 +160,7 @@ function Row({
   mark?: ReactNode
   name: string
   versions: string
-  note: string
+  note: ReactNode
   noteClass?: string
   action: ReactNode
   faded?: boolean
@@ -167,7 +183,7 @@ function Row({
           </span>
         </div>
         <div
-          title={note}
+          title={typeof note === 'string' ? note : undefined}
           className={cn('mt-px truncate text-caption leading-3.5 text-tertiary', noteClass)}
         >
           {note}

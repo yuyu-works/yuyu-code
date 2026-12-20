@@ -90,6 +90,16 @@ export interface ProviderKeySummary {
   last4: string | null
   /** True when kept in an unencrypted owner-only file (such as on the daemon). */
   plainText?: boolean
+  /** yuyu: A key is stored that was given for other addresses, so it is not in use. */
+  held?: boolean
+  /** Sensitive request headers held separately from the API key. */
+  headersHeld?: boolean
+}
+
+export function needsHeldKey(
+  provider: Pick<ModelProvider, 'key' | 'isLocal' | 'authKind'>,
+): boolean {
+  return provider.key.held === true && !(provider.isLocal && provider.authKind === 'none')
 }
 
 export interface ProviderBalancePart {
@@ -101,8 +111,13 @@ export interface ProviderBalancePart {
 
 export type ProviderBalanceScope = 'account' | 'key'
 
+/** The error of a balance read whose detection found no balance endpoint at the provider. */
+export const NO_BALANCE_ENDPOINT_ERROR = 'No supported balance endpoint was detected.'
+
 export interface ProviderBalance {
   total: number | null
+  /** The cap of an API key's quota that `total` is left of, when the gateway reports one. */
+  limit?: number
   currency: string
   /** True when the upstream reports unlimited quota for this API key. */
   unlimited?: boolean
@@ -258,9 +273,11 @@ export interface ModelProvider {
   isLocal: boolean
   endpoints: ProviderEndpoints
   authKind: ProviderAuthKind
-  /** 非敏感静态自定义请求头，直连上游或测试连通性时一并发送。 */
+  /** Client views replace credentials with LEFT_OUT. Send it back unchanged to keep a value. */
   headers: Record<string, string>
   key: ProviderKeySummary
+  /** yuyu: Where the key and headers in use may go. Older hosts leave it out. */
+  credentialOrigins?: readonly string[]
   currency: string | null
   balanceSpec: ProviderBalanceSpec | null
   balance: ProviderBalance | null
@@ -356,6 +373,11 @@ export interface ProviderTestResult {
   balance?: ProviderBalance | null
   /** Populated when automatic balance probing detects a supported gateway reader (e.g. `sub2api`, `new-api`). */
   detectedBalanceSpec?: ProviderBalanceSpec | null
+  /**
+   * True when automatic balance probing could not ask the provider. Unlike a provider that answered
+   * without a balance endpoint, it is worth probing again.
+   */
+  balanceDetectionFailed?: boolean
   /** Whether it serves Codex its own model catalog, as the last listing found. */
   codexCatalog?: boolean
 }
@@ -410,8 +432,6 @@ export interface DiscoveredConfigProvider {
   keyFound: boolean
   /** 密钥末四位脱敏展示（长度不足或未设置时为 null）。 */
   keyLast4?: string | null
-  /** 若配置文件中声明了额外自定义请求头，原样携带（仅展示键/非敏感值）。 */
-  headers?: Record<string, string>
   /** 当 baseUrl 指向本机环回地址（127.0.0.1 / localhost / ::1）时为 true。 */
   isLocal: boolean
   model?: string | null
@@ -464,6 +484,15 @@ export interface ProvidersApi {
   discover(input?: ProviderDiscoverInput): Promise<DiscoveredConfigProvider[]>
   import(input: ProviderImportInput): Promise<ProviderImportResult>
   onChanged(listener: () => void): () => void
+}
+
+/** Test the stored connection before reloading the list. A draft null would disable balance detection. */
+export async function testSavedProvider(
+  actions: Pick<ProvidersApi, 'test'> & { refresh(): Promise<void> },
+  provider: ModelProvider,
+): Promise<void> {
+  await actions.test({ providerId: provider.id })
+  await actions.refresh()
 }
 
 export const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/

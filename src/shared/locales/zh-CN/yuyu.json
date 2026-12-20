@@ -6,6 +6,7 @@
       "keywords": "赞助 赞助商 合作伙伴 推广 广告 隐藏 预设 服务商 模型 API 鱼鱼 sponsored partner",
       "linkHidden": "赞助的服务商已在「设置 › 模型 API」里关闭，打开「显示赞助的服务商」后即可添加。"
     },
+    "keyGoesTo": "点「测试」或「添加」后才发给 {{hosts}}",
     "signInOptional": "正在用模型 API，登录是可选的",
     "readyFor": "已添加，{{agents}} 可以直接用了。"
   },
@@ -192,9 +193,12 @@
         "too_large_workflow": "超过 256 KB",
         "too_large_skill": "单个文件超过 128 KB，或合计超过 512 KB",
         "read_failed": "读不了这个文件，请检查它的权限",
+        "folder_restored": "放回了旧备份，处理完会自动恢复同步。",
         "folder_failed": "文件夹读不了，请检查它的权限",
         "write_failed": "存不进这台电脑，请腾出磁盘空间，或检查数据文件夹的权限",
         "invalid": "内容不符合同步的要求",
+        "awaiting_provider_key": "另一台电脑的新密钥还没传上来",
+        "legacy_provider_headers": "为避免覆盖这个服务商的自定义请求头，改名等更改暂未同步。请在上传这些请求头的电脑上用新版 Yuyu Code 同步一次，移除这些请求头后再同步。",
         "quota": "云端空间满了，先不上传",
         "item_limit": "云端的条目数到上限了",
         "store_full": "云端暂时存不下，稍后会再试",
@@ -218,6 +222,13 @@
       "optional": "扩展内容",
       "role": "角色"
     },
+    "anotherComputer": "另一台电脑",
+    "noticeTitle": "同步冲突提示",
+    "anotherComputerSubject": "另一台电脑",
+    "peerConflict": "{{device}} 上有同步冲突，到那台电脑上选保留哪份。",
+    "peerConflictTitle": "{{device}} 上有同步冲突，",
+    "peerConflictAction": "到那台电脑上选保留哪份。",
+    "dismissNotice": "知道了",
     "conflictBadge": "{{domain}}并发修改",
     "quotaFull": "云端空间满了，同步可用 {{size}}。账号的空间由云同步和分享的页面共用。新内容先不上传，删掉一些同步内容、重置，或取消发布页面后会继续。",
     "errors": {
@@ -231,6 +242,12 @@
       "invalid_recovery_code": "恢复码的格式不对，请检查有没有漏抄。",
       "invalid_checksum": "恢复码有抄错的地方，请核对一遍。",
       "account_changed": "账号已经换了，请再试一次。",
+      "reset_cleanup_pending": "云端副本已清空，这台电脑还有同步数据需要清理。同步已关闭，重启应用后会重试清理。",
+      "reset_unconfirmed": "暂时无法确认云端副本是否已清空。同步已暂停，重启应用后会再次检查。",
+      "reset_unsupported": "当前存储后端无法安全地重置同步库。云端副本已保留。",
+      "reset_not_applied": "上次重置没有执行，云端副本仍在。同步已关闭。如需清空云端副本，请重新确认重置。",
+      "reset_leave_failed": "无法在本机停止等待。请腾出磁盘空间或检查数据文件夹的权限，然后重试。",
+      "reset_record_failed": "这台电脑无法保存重置请求，云端副本未清空。请腾出磁盘空间或检查数据文件夹的权限，然后重新确认重置。",
       "vault_generation_mismatch": "云端的同步内容刚被重置过，请再试一次。",
       "write_failed": "同步的内容存不进这台电脑，请腾出磁盘空间，或检查数据文件夹的权限；稍后会自动再试"
     },
@@ -266,6 +283,10 @@
       "agree": "设为公开"
     }
   },
+  "steps": {
+    "approval": "等你授权",
+    "question": "等你回答"
+  },
   "transfers": {
     "reconnecting": "连接断了，正在重连…",
     "verifying": "正在核对文件…",
@@ -280,5 +301,73 @@
       "corrupt": "收到的内容和原文件对不上。",
       "failed": "没有传完。"
     }
+  },
+  "shortage": {
+    "title": {
+      "memory": "内存快不够了",
+      "disk": "硬盘快满了",
+      "both": "内存和硬盘都快不够了"
+    },
+    "titleOn": {
+      "memory": "“{{host}}”的内存快不够了",
+      "disk": "“{{host}}”的硬盘快满了",
+      "both": "“{{host}}”的内存和硬盘都快不够了"
+    },
+    "left": "还剩 {{left}}，共 {{total}}",
+    "leftBoth": "内存还剩 {{memory}}，硬盘还剩 {{disk}}",
+    "largest": "{{name}} 占了 {{size}}",
+    "show": "看看谁在占",
+    "hide": "收起",
+    "clean": "清理空间",
+    "dismiss": "这次不再提醒",
+    "dismissNote": "这次不再提醒，等缓解以后又不够了才会再出现",
+    "loading": "正在看是谁占的…",
+    "unlisted": "没能读出是哪些程序在占用。",
+    "noneLarge": "没有哪个程序占得特别多。",
+    "noneWriting": "没有程序在大量写硬盘，清理空间更管用。",
+    "untitled": "未命名",
+    "session": "会话“{{title}}”",
+    "sessions_other": "会话“{{title}}”和另外 {{count}} 个",
+    "agentBusy": "停掉会打断它手上的事，对话还在",
+    "agentIdle": "现在空闲，停掉不影响对话，下次发消息会自动启动",
+    "command": "停掉后这条命令就结束",
+    "commandElsewhere": "别处可能还在用",
+    "processes_other": "{{count}} 个进程",
+    "writing": "写入 {{rate}}",
+    "kept": {
+      "self": "正在用，不能停",
+      "system": "系统进程，不能停",
+      "shell": "终端窗口，不能停",
+      "holds": "鱼鱼 Code 靠它运行，不能停",
+      "elsewhere": "这里停不了，请到它运行的地方退出"
+    },
+    "stop": "停止",
+    "quit": "退出",
+    "stopping": "正在停…",
+    "quitAsk": "让 {{name}} 退出？",
+    "quitNote": "和平时退出它一样，没保存的内容它可能会先问你。",
+    "quitTerminals": "里面开着的终端会一起关掉，先确认没有还在跑的东西。",
+    "stopAsk": "停掉 {{name}}？",
+    "stopNote": "它不一定会问你要不要保存，先确认没有别的事在用它。",
+    "outcome": {
+      "stopped": "已停止",
+      "quit": "已退出",
+      "gone": "它已经结束了",
+      "asked": "已请它退出，还没关，去看看它是不是在等你",
+      "refused": "现在不能停它了",
+      "failed": "没能停掉"
+    },
+    "simulator": "模拟器 {{name}}",
+    "simulatorNote": "相当于把它关机，装在里面的应用和数据都还在。"
+  },
+  "detect": {
+    "failed": "没能在这台电脑上查找 {{agent}}：{{reason}}",
+    "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。"
+  },
+  "onboarding": {
+    "findTitle": "查找你的智能体",
+    "findLead": "这台电脑上装好的智能体会列在这里，沿用你在终端里已有的登录。",
+    "slow": "比平时久一些。可以先跳过，找到以后会自动出现。",
+    "failed": "没能查找智能体"
   }
 }

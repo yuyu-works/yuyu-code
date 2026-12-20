@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -27,6 +28,7 @@ import com.anzhiyu.yuyucode.kit.model.ProblemReportEntry
 import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.RoutineChangeEntry
 import com.anzhiyu.yuyucode.kit.model.SettingsChangeEntry
+import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
@@ -220,6 +222,23 @@ class RequestAnswererTest {
         val reasked = ThreadRequest.Permission(ToolEntry(id = "tool-1", title = "Run tests", permission = again), again)
 
         assertEquals(listOf<ThreadRequest>(reasked), answers.of("s1").showing(listOf(reasked)))
+    }
+
+    @Test
+    fun `extension approval needs verification and decline uses the same dedicated method`() = runBlocking {
+        val json = """{"kind":"extension_change","id":"e","action":"switch","install":null,
+            "items":[{"kind":"plugin","id":"p","field":"enabled","title":"Lint","from":false,"to":true}],
+            "expiresAt":12345,"outcome":null}"""
+        val change = requireNotNull(ThreadEntry.fromJson(Json.parseToJsonElement(json).jsonObject).toPendingRequest())
+        val channel = FixtureChannel().respondOk("market.answerExtensionChange")
+        val locked = answerer(channel, mayAllow = { false })
+        locked.answer("s", change, "confirm")
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(locked.answer("s", change, "allow"))
+        locked.answer("s", change, "decline")
+        answerer(channel).answer("s", change, "confirm")
+        assertEquals(listOf("decline", "confirm"), channel.recorded.map { it.params["decision"]!!.jsonPrimitive.content })
+        assertTrue(channel.recorded.all { it.method == "market.answerExtensionChange" })
     }
 
     @Test
@@ -480,5 +499,160 @@ class RequestAnswererTest {
         assertEquals(0, perItemMayAllowCalls)
         assertEquals("reject-once", channelC.lastRequest!!.params["optionId"]!!.jsonPrimitive.content)
         assertTrue(answererC.of("s-c").hides(permC))
+    }
+
+    @Test
+    fun `notification quick answers only dismiss after acceptance and notify on in-flight conflicts`() = runBlocking {
+        val inFlight = CompletableDeferred<Unit>()
+        val channel = FixtureChannel().handle("permissions.respond") {
+            inFlight.await()
+            JsonNull
+        }
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 1 }),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            // Start an in-flight answer for (s1, p1-7).
+            assertTrue(host.answers.answer("s1", request, "allow_once"))
+
+            // Concurrent Allow from notification must not trigger onAccepted and must surface onNotSent.
+            var allowAccepted = 0
+            val allowNotSent = mutableListOf<String>()
+            host.answerFromNotification(
+                sessionId = "s1",
+                requestId = "p1-7",
+                allowOptionId = "allow-once",
+                allow = true,
+                onAccepted = { allowAccepted += 1 },
+                onNotSent = { allowNotSent += it },
+            )
+            assertEquals(0, allowAccepted)
+            assertEquals(1, allowNotSent.size)
+
+            // Concurrent Deny from notification must not trigger onAccepted or fetch sessions.requests.
+            var denyAccepted = 0
+            val denyNotSent = mutableListOf<String>()
+            host.answerFromNotification(
+                sessionId = "s1",
+                requestId = "p1-7",
+                allowOptionId = null,
+                allow = false,
+                onAccepted = { denyAccepted += 1 },
+                onNotSent = { denyNotSent += it },
+            )
+            assertEquals(0, denyAccepted)
+            assertEquals(1, denyNotSent.size)
+            assertTrue(channel.recorded.none { it.method == "sessions.requests" })
+
+            // Concurrent question reply from notification returns false, does not trigger onAccepted, and calls onNotSent.
+            var questionAccepted = 0
+            val questionNotSent = mutableListOf<String>()
+            val acceptedQuestion = host.answerQuestionFromNotification(
+                sessionId = "s1",
+                requestId = "p1-7",
+                answer = QuestionAnswer(question = 0, choices = listOf(0), text = null),
+                onAccepted = { questionAccepted += 1 },
+                onNotSent = { questionNotSent += it },
+            )
+            assertFalse(acceptedQuestion)
+            assertEquals(0, questionAccepted)
+            assertEquals(1, questionNotSent.size)
+            assertEquals(1, channel.recorded.count { it.method == "permissions.respond" })
+
+            inFlight.complete(Unit)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `notification acceptance runs before synchronous failure notice and handles Deny race after fetch`() = runBlocking {
+        // 1. Synchronous offline failure must run onAccepted BEFORE onNotSent so dismissal cannot clobber the error notice.
+        val offlineChannel = FixtureChannel().fail("permissions.respond", "offline", "Computer offline")
+        val offlineHost = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 2 }),
+            channel = offlineChannel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val events = mutableListOf<String>()
+            offlineHost.answerFromNotification(
+                sessionId = "s1",
+                requestId = "p1-7",
+                allowOptionId = "allow-once",
+                allow = true,
+                onAccepted = { events += "accepted" },
+                onNotSent = { events += "not_sent" },
+            )
+            assertEquals(listOf("accepted", "not_sent"), events)
+        } finally {
+            offlineHost.stop()
+        }
+
+        // 2. Deny racing with another answer that starts while sessions.requests is in flight must not dismiss.
+        val fetchGate = CompletableDeferred<Unit>()
+        val respondGate = CompletableDeferred<Unit>()
+        val racingChannel = FixtureChannel()
+            .handle("sessions.requests") {
+                fetchGate.await()
+                com.anzhiyu.yuyucode.kit.core.YuyuJson.parseToJsonElement(
+                    """
+                    {
+                      "entries": [
+                        {
+                          "kind": "tool",
+                          "id": "tool-1",
+                          "title": "Run tests",
+                          "permission": {
+                            "requestId": "p1-7",
+                            "options": [
+                              { "id": "allow-once", "name": "Allow", "kind": "allow_once" },
+                              { "id": "reject-once", "name": "Deny", "kind": "reject_once" }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+            }
+            .handle("permissions.respond") {
+                respondGate.await()
+                JsonNull
+            }
+        val racingHost = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 3 }),
+            channel = racingChannel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            var denyAccepted = 0
+            val denyNotSent = mutableListOf<String>()
+            racingHost.answerFromNotification(
+                sessionId = "s1",
+                requestId = "p1-7",
+                allowOptionId = null,
+                allow = false,
+                onAccepted = { denyAccepted += 1 },
+                onNotSent = { denyNotSent += it },
+            )
+            // Another answer starts while Deny is awaiting sessions.requests.
+            assertTrue(racingHost.answers.answer("s1", request, "allow_once"))
+
+            // Now sessions.requests resolves and Deny attempts answers.answer -> conflict.
+            fetchGate.complete(Unit)
+            assertEquals(0, denyAccepted)
+            assertEquals(1, denyNotSent.size)
+            assertEquals(1, racingChannel.recorded.count { it.method == "permissions.respond" })
+
+            respondGate.complete(Unit)
+        } finally {
+            racingHost.stop()
+        }
     }
 }

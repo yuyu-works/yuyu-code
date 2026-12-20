@@ -40,6 +40,7 @@ import {
   BetaChannelPill,
   BetaVerificationWell,
 } from '@renderer/features/updates/beta-verification-well'
+import { RestartWaitNote } from '@renderer/features/updates/restart-wait-note'
 import { AboutCrossHostBanner } from '@renderer/features/updates/fleet-update-card'
 import { toast } from '@renderer/components/ui/toast'
 import { refreshWebCache } from '@renderer/web/cache-refresh'
@@ -269,17 +270,19 @@ export function UpdateRow({
       const confirming = status.phase === 'awaiting_confirmation'
       const restarting = status.phase === 'restarting'
       title = t('about.updates.ready', { version: state.version })
-      detail = hostConfirming
-        ? t('about.updates.awaitingHostConfirmation')
-        : restarting
-          ? t('about.updates.restarting')
-          : confirming
-            ? t('about.updates.awaitingConfirmation')
-            : waiting === null
-              ? t('about.updates.readyDetail')
-              : waiting > 0
-                ? t('about.updates.readyWaiting', { count: waiting })
-                : t('about.updates.readyWaitingSoon')
+      detail = hostConfirming ? (
+        t('about.updates.awaitingHostConfirmation')
+      ) : restarting ? (
+        t('about.updates.restarting')
+      ) : confirming ? (
+        t('about.updates.awaitingConfirmation')
+      ) : waiting === null ? (
+        t('about.updates.readyDetail')
+      ) : waiting > 0 ? (
+        <RestartWaitNote>{t('about.updates.readyWaiting', { count: waiting })}</RestartWaitNote>
+      ) : (
+        t('about.updates.readyWaitingSoon')
+      )
       action = (
         <>
           {check}
@@ -351,6 +354,13 @@ export function UpdateRow({
       action = whatsNew(status.current, 'about', null)
       break
   }
+  // The running version and the one on offer, as Settings > Updates shows every other update.
+  const versions =
+    (state.kind === 'available' || state.kind === 'downloading' || state.kind === 'ready') &&
+    status.current &&
+    status.current !== state.version
+      ? `${status.current} → ${state.version}`
+      : null
   // What the updater is doing is the row's name, as it is the news; the group says it is updates.
   return (
     <>
@@ -358,6 +368,7 @@ export function UpdateRow({
         <span className="ui-sg-label">
           <b className="k-row-title">
             {title}
+            {versions && <span className="k-fleet-ver">{versions}</span>}
             {showBeta && isLocalBeta && <BetaChannelPill />}
           </b>
           {detail && <small>{detail}</small>}

@@ -274,9 +274,14 @@ private struct MarkLayerView: View {
     let style = FillStyle(eoFill: layer.evenOdd)
     Group {
       if let clip = layer.clip {
-        painted(shape, style)
-          .blur(radius: layer.blur * scale)
-          .mask(VectorShape(path: clip, viewBox: box).fill(.black))
+        if layer.blur > 0 {
+          painted(shape, style)
+            .blur(radius: layer.blur * scale)
+            .mask(VectorShape(path: clip, viewBox: box).fill(.black))
+        } else {
+          painted(shape, style)
+            .mask(VectorShape(path: clip, viewBox: box).fill(.black))
+        }
       } else if layer.blur > 0 {
         painted(shape, style).blur(radius: layer.blur * scale)
       } else {

@@ -3341,6 +3341,8 @@ private fun ConnectionSettingsSubScreen(
     var showRegionPicker by remember { mutableStateOf(false) }
     var showOwnRelayDiscoverySheet by remember { mutableStateOf(false) }
     var editingOwnRelayDiscovery by remember { mutableStateOf<OwnRelayDiscoverySummary?>(null) }
+    var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
 
     // Normalize any legacy global Own relay preference back to Automatic on entry.
     LaunchedEffect(ui.preferredRelay) {
@@ -3553,6 +3555,13 @@ private fun ConnectionSettingsSubScreen(
                                 showOwnRelayDiscoverySheet = true
                             },
                         )
+                        SettingsRowDivider()
+                        SettingsItemRow(
+                            title = YuyuStrings.t("How to set up your own relay"),
+                            icon = YuyuIcon.Book,
+                            showExternal = true,
+                            onClick = { pendingExternalUrl = app.account.page("/docs/relay/") },
+                        )
                     } else {
                         savedDiscoveries.forEachIndexed { idx, item ->
                             if (idx > 0) SettingsRowDivider()
@@ -3737,6 +3746,7 @@ private fun ConnectionSettingsSubScreen(
         val editing = editingOwnRelayDiscovery
         OwnRelayDiscoverySetupSheet(
             summary = editing,
+            guideUrl = app.account.page("/docs/relay/"),
             onSave = { link -> app.addOwnRelayDiscovery(link) },
             onClear = {
                 if (editing != null) {
@@ -3755,6 +3765,17 @@ private fun ConnectionSettingsSubScreen(
                 showOwnRelayDiscoverySheet = false
                 editingOwnRelayDiscovery = null
             },
+        )
+    }
+
+    pendingExternalUrl?.let { url ->
+        LinkConfirmationDialog(
+            url = url,
+            onConfirm = {
+                pendingExternalUrl = null
+                openExternalUrl(context, url)
+            },
+            onDismiss = { pendingExternalUrl = null },
         )
     }
 }

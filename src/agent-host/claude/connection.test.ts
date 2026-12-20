@@ -40,7 +40,13 @@ import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude
 import { AgentOptionsStore, agentOptionsFile } from '../agent-options'
 import { offered, pickedValues } from '../started-options'
 import { NATIVE_SIDE_BOUNDARY, nativeSidePrompt } from '../side-chat'
-import { ClaudeConnection, promptContent, type ClaudeConnectionOptions } from './connection'
+import {
+  canUseClaudeGenerateSessionTitle,
+  ClaudeConnection,
+  isRecognizedClaudeModel,
+  promptContent,
+  type ClaudeConnectionOptions,
+} from './connection'
 import { claudeSdkDriver } from './driver'
 import {
   ANSWER_IN_REPLY,
@@ -4138,6 +4144,25 @@ describe('permissions', () => {
 })
 
 describe('sessions', () => {
+  it('finds imported history outside the new scratch folder', async () => {
+    const s = await setup()
+    s.sdk.history.set('original', [
+      {
+        type: 'user',
+        uuid: 'u',
+        session_id: 'original',
+        parent_tool_use_id: null,
+        message: { role: 'user', content: 'A question' },
+      },
+    ])
+    const target = new Target()
+    target.replaying = true
+    s.connection.register('original', target)
+    await s.connection.loadSession('original', '/scratch', { searchAllProjects: true })
+    expect(s.sdk.calls.find((call) => call.method === 'getSessionMessages')?.args[1]).toEqual({})
+    expect(target.entries()[0]).toMatchObject({ kind: 'user', id: 'm:u' })
+  })
+
   it('replays a history into the thread, images and file links included', async () => {
     const s = await setup()
     const history: StoredMessage[] = [
@@ -7090,6 +7115,273 @@ describe('session titles', () => {
     expect(s.sdk.last.calls.some((call) => call.method === 'generateSessionTitle')).toBe(false)
     expect(s.sdk.last.calls.some((call) => call.method === 'renameSession')).toBe(false)
   })
+
+  it('syncs system/session_title_changed without logging ignored and prevents generateSessionTitle from clobbering it', async () => {
+    const s = await setup()
+    s.sdk.generatedTitle = 'Generated Title Should Not Clobber'
+    let releaseGenerate!: (title: string | null) => void
+    const baseQuery = s.sdk.query.bind(s.sdk)
+    s.sdk.query = (params) => {
+      const query = baseQuery(params) as FakeQuery
+      const origGen = query.generateSessionTitle.bind(query)
+      query.generateSessionTitle = async (description, options) => {
+        void origGen
+        query.calls.push({ method: 'generateSessionTitle', args: [description, options] })
+        return await new Promise<string | null>((resolve) => {
+          releaseGenerate = resolve
+        })
+      }
+      return query
+    }
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit({
+        type: 'system',
+        subtype: 'session_title_changed',
+        title: 'Hook Session Title',
+        session_id: query.sessionId,
+      })
+      query.finish()
+    }
+    const target = new Target()
+    const { sessionId } = await s.connection.newSession('/repo')
+    s.connection.register(sessionId, target)
+    await s.connection.prompt(sessionId, [
+      { type: 'text', text: 'Investigate auth timeout on custom gateway' },
+    ])
+    await vi.waitFor(() => expect(target.thread.session.title).toBe('Hook Session Title'))
+    releaseGenerate('Generated Title Should Not Clobber')
+    await settle()
+
+    expect(target.thread.session.title).toBe('Hook Session Title')
+    expect(target.effects.filter((effect) => effect.kind === 'title')).toEqual([
+      { kind: 'title', title: 'Hook Session Title' },
+    ])
+    expect(s.ignored).toEqual([])
+    expect(s.sdk.last.calls.some((call) => call.method === 'renameSession')).toBe(false)
+
+    // Subsequent system/session_title_changed (e.g. /rename) syncs cleanly too.
+    s.sdk.last.emit({
+      type: 'system',
+      subtype: 'session_title_changed',
+      title: 'Renamed Inside Claude',
+      session_id: sessionId,
+    })
+    await vi.waitFor(() => expect(target.thread.session.title).toBe('Renamed Inside Claude'))
+    expect(s.ignored).toEqual([])
+  })
+
+  it('queues early system/session_title_changed before register and suppresses hidden session title updates', async () => {
+    const s = await setup()
+    s.sdk.generatedTitle = 'Should Not Run'
+    const { sessionId } = await s.connection.newSession('/repo')
+    // Emitted before register() (e.g. SessionStart hook).
+    s.sdk.last.emit({
+      type: 'system',
+      subtype: 'session_title_changed',
+      title: 'Early Hook Title',
+      session_id: sessionId,
+    })
+    await settle()
+    const target = new Target()
+    s.connection.register(sessionId, target)
+    expect(target.thread.session.title).toBe('Early Hook Title')
+
+    await s.connection.prompt(sessionId, [
+      { type: 'text', text: 'Investigate auth timeout on custom gateway' },
+    ])
+    await settle()
+    expect(s.sdk.last.calls.some((call) => call.method === 'generateSessionTitle')).toBe(false)
+    expect(s.ignored).toEqual([])
+
+    // Hidden sessions ignore session_title_changed silently without logging ignored.
+    const hidden = await s.connection.newSession('/repo', { hidden: 'titles' })
+    const hiddenTarget = new Target()
+    s.connection.register(hidden.sessionId, hiddenTarget)
+    s.sdk.last.emit({
+      type: 'system',
+      subtype: 'session_title_changed',
+      title: 'Hidden Title',
+      session_id: hidden.sessionId,
+    })
+    await settle()
+    expect(hiddenTarget.thread.session.title).toBeNull()
+    expect(s.ignored).toEqual([])
+  })
+
+  it('classifies official Claude vs custom gateway models for generate_session_title safety', () => {
+    for (const official of [
+      'default',
+      'haiku',
+      'sonnet',
+      'opus[1m]',
+      'fable',
+      'claude-haiku-4-5-20251001',
+      'claude-sonnet-4-6[1m]',
+      'claude-opus-5-5',
+      'claude-3-5-haiku-20241022',
+      'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+      'claude-haiku-4-5@20251001',
+    ]) {
+      expect(isRecognizedClaudeModel(official)).toBe(true)
+    }
+    for (const custom of [
+      '',
+      'group/deepseekv41f[1m]',
+      'auto/deepseek-v4.1-flash[1m]',
+      'auto/claude-sonnet-4-6',
+      'deepseek-chat',
+      'glm-4.7',
+      'corp-sonnet',
+    ]) {
+      expect(isRecognizedClaudeModel(custom)).toBe(false)
+    }
+
+    expect(
+      canUseClaudeGenerateSessionTitle({
+        customGateway: false,
+        smallFastModel: null,
+        defaultHaikuModel: null,
+        configuredModel: null,
+        choiceModel: 'default',
+        observedModel: null,
+        listedModels: [],
+      }),
+    ).toBe(true)
+    expect(
+      canUseClaudeGenerateSessionTitle({
+        customGateway: true,
+        smallFastModel: 'group/deepseekv41f[1m]',
+        defaultHaikuModel: 'group/deepseekv41f[1m]',
+        configuredModel: 'group/deepseekv41f[1m]',
+        choiceModel: 'group/deepseekv41f[1m]',
+        observedModel: null,
+        listedModels: [],
+      }),
+    ).toBe(false)
+    expect(
+      canUseClaudeGenerateSessionTitle({
+        customGateway: true,
+        smallFastModel: null,
+        defaultHaikuModel: null,
+        configuredModel: null,
+        choiceModel: 'auto/claude-sonnet-4-6',
+        observedModel: null,
+        listedModels: [
+          {
+            value: 'auto/claude-sonnet-4-6',
+            resolvedModel: 'claude-sonnet-4-6',
+            displayName: 'Claude Sonnet 4.6',
+            description: '',
+          },
+        ],
+      }),
+    ).toBe(false)
+    expect(
+      canUseClaudeGenerateSessionTitle({
+        customGateway: true,
+        smallFastModel: null,
+        defaultHaikuModel: null,
+        configuredModel: 'claude-sonnet-4-6',
+        choiceModel: 'claude-sonnet-4-6',
+        observedModel: null,
+        listedModels: [],
+      }),
+    ).toBe(true)
+  })
+
+  it('skips generateSessionTitle and clears per-session ownTitles on custom gateways with non-Anthropic models (#7354)', async () => {
+    const s = await setup()
+    s.sdk.settings = {
+      env: {
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+        ANTHROPIC_AUTH_TOKEN: 'magpie-token',
+        ANTHROPIC_SMALL_FAST_MODEL: 'group/deepseekv41f[1m]',
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: 'group/deepseekv41f[1m]',
+      },
+      model: 'group/deepseekv41f[1m]',
+    }
+    s.sdk.generatedTitle = 'Should Never Be Asked'
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish()
+    }
+    const target = new Target()
+    const { sessionId } = await s.connection.newSession('/repo')
+    s.connection.register(sessionId, target)
+
+    expect(s.connection.ownTitlesFor?.(sessionId)).toBeNull()
+    expect(s.connection.ownTitlesFor?.('missing-session')).toBeUndefined()
+
+    await s.connection.prompt(sessionId, [
+      { type: 'text', text: 'Investigate gateway title generation with DeepSeek model' },
+    ])
+    await settle()
+
+    expect(s.sdk.last.calls.some((call) => call.method === 'generateSessionTitle')).toBe(false)
+    expect(target.thread.session.title).toBeNull()
+
+    // Explicit system/session_title_changed still syncs cleanly on custom gateways.
+    s.sdk.last.emit({
+      type: 'system',
+      subtype: 'session_title_changed',
+      title: 'Gateway Hook Title',
+      session_id: sessionId,
+    })
+    await vi.waitFor(() => expect(target.thread.session.title).toBe('Gateway Hook Title'))
+    expect(s.ignored).toEqual([])
+  })
+
+  it('updates ownTitlesFor dynamically when switching to a custom gateway model and emits titleFallback on runtime failure', async () => {
+    const s = await setup()
+    s.sdk.settings = {
+      env: {
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+        ANTHROPIC_AUTH_TOKEN: 'magpie-token',
+      },
+    }
+    s.sdk.init = {
+      ...s.sdk.init,
+      models: [
+        { value: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', description: '' },
+        { value: 'group/deepseekv41f[1m]', displayName: 'DeepSeek V4.1F', description: '' },
+      ],
+    }
+
+    // 1. Switching to a non-Anthropic model on a custom gateway disables native generateSessionTitle.
+    const switched = await s.connection.newSession('/repo')
+    expect(s.connection.ownTitlesFor?.(switched.sessionId)).toBe('sent')
+    await s.connection.setConfigOption(switched.sessionId, 'model', 'group/deepseekv41f[1m]')
+    expect(s.connection.ownTitlesFor?.(switched.sessionId)).toBeNull()
+
+    // 2. Runtime unrecognized_model error on generateSessionTitle flips ownTitlesFor to null and emits titleFallback.
+    s.sdk.titleError = new Error(
+      '[claude-code:unrecognized_model] {"model":"group/deepseekv41f[1m]","query_source":"generate_session_title"}',
+    )
+    const fallbackTarget = new Target()
+    const opened = await s.connection.newSession('/repo')
+    s.connection.register(opened.sessionId, fallbackTarget)
+    expect(s.connection.ownTitlesFor?.(opened.sessionId)).toBe('sent')
+    await s.connection.prompt(opened.sessionId, [
+      { type: 'text', text: 'Investigate runtime unrecognized_model fallback' },
+    ])
+    await vi.waitFor(() => expect(fallbackTarget.effects).toContainEqual({ kind: 'titleFallback' }))
+    expect(s.connection.ownTitlesFor?.(opened.sessionId)).toBeNull()
+    const callsAfterFirst = s.sdk.last.calls.filter(
+      (call) => call.method === 'generateSessionTitle',
+    ).length
+    expect(callsAfterFirst).toBe(1)
+
+    // Subsequent turns do not call generateSessionTitle again after nativeTitleFailed.
+    s.sdk.titleError = null
+    await s.connection.prompt(opened.sessionId, [
+      { type: 'text', text: 'Follow up after fallback on custom gateway' },
+    ])
+    await settle()
+    expect(s.sdk.last.calls.filter((call) => call.method === 'generateSessionTitle').length).toBe(
+      callsAfterFirst,
+    )
+  })
 })
 
 describe('the connection', () => {
@@ -7459,6 +7751,110 @@ describe('the connection', () => {
     } finally {
       if (original === undefined) delete process.env.CLAUDE_CONFIG_DIR
       else process.env.CLAUDE_CONFIG_DIR = original
+    }
+  })
+
+  it('aborts pending prompt when cancelled during ready() reopen or choice restoration without sending input (#6925)', async () => {
+    const s = await setup()
+    try {
+      const opened = await s.connection.newSession('/repo')
+      // Switch model so reopen must restore choices after `open(..., { resume: true })`.
+      await s.connection.setConfigOption(opened.sessionId, 'model', 'haiku')
+      expect(s.sdk.queries).toHaveLength(1)
+
+      // End the initial query so the next prompt enters `ready()` -> `open(..., { resume: true })`.
+      s.sdk.queries[0]!.close()
+      await settle()
+
+      // 1. Cancel while `initializationResult()` is in flight on the reopened query.
+      let enteredInit!: () => void
+      const initEntered = new Promise<void>((resolve) => {
+        enteredInit = resolve
+      })
+      let releaseInit!: () => void
+      const initGate = new Promise<void>((resolve) => {
+        releaseInit = resolve
+      })
+      const origQuery = s.sdk.query.bind(s.sdk)
+      let gateNextInit = true
+      s.sdk.query = (args) => {
+        const q = origQuery(args)
+        if (gateNextInit) {
+          gateNextInit = false
+          const origInit = q.initializationResult.bind(q)
+          q.initializationResult = async () => {
+            enteredInit()
+            await initGate
+            return origInit()
+          }
+        }
+        return q
+      }
+
+      const sentRefs: string[] = []
+      const firstPrompt = s.connection.prompt(
+        opened.sessionId,
+        [{ type: 'text', text: 'cancelled during reopen' }],
+        (ref) => sentRefs.push(ref),
+      )
+      await initEntered
+      await s.connection.cancel(opened.sessionId)
+      expect(await firstPrompt).toEqual({ stopReason: 'cancelled', tokens: null, models: [] })
+      expect(sentRefs).toEqual([])
+
+      // A follow-up prompt sent while the same reopen is still finishing shares it without spawning a duplicate.
+      const followUp = s.connection.prompt(opened.sessionId, [
+        { type: 'text', text: 'sent after reopen' },
+      ])
+      releaseInit()
+      await vi.waitFor(() => expect(s.sdk.queries[1]?.inputs.length).toBe(1))
+      expect(s.sdk.queries).toHaveLength(2)
+      expect(s.sdk.queries[1]!.inputs).toHaveLength(1)
+      expect(s.sdk.queries[1]!.inputs[0]!.message.content).toEqual([
+        { type: 'text', text: 'sent after reopen' },
+      ])
+      s.sdk.queries[1]!.finish()
+      expect((await followUp).stopReason).toBe('end_turn')
+
+      // 2. Cancel during `restoreChoices()` after `open()` has already replaced the Session object in `this.sessions`.
+      s.sdk.queries[1]!.close()
+      await settle()
+      let enteredRestore!: () => void
+      const restoreEntered = new Promise<void>((resolve) => {
+        enteredRestore = resolve
+      })
+      let releaseRestore!: () => void
+      const restoreGate = new Promise<void>((resolve) => {
+        releaseRestore = resolve
+      })
+      let gateNextRestore = true
+      s.sdk.query = (args) => {
+        const q = origQuery(args)
+        if (gateNextRestore) {
+          gateNextRestore = false
+          const origSetModel = q.setModel.bind(q)
+          q.setModel = async (model) => {
+            enteredRestore()
+            await restoreGate
+            return origSetModel(model)
+          }
+        }
+        return q
+      }
+
+      const secondCancel = s.connection.prompt(opened.sessionId, [
+        { type: 'text', text: 'cancelled during restoreChoices' },
+      ])
+      await restoreEntered
+      await s.connection.cancel(opened.sessionId)
+      expect(await secondCancel).toEqual({ stopReason: 'cancelled', tokens: null, models: [] })
+
+      releaseRestore()
+      await settle()
+      expect(s.sdk.queries).toHaveLength(3)
+      expect(s.sdk.queries[2]!.inputs).toEqual([])
+    } finally {
+      s.connection.close()
     }
   })
 })

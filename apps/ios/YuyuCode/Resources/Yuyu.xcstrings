@@ -1,6 +1,17 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "There’s not enough space for reports and reply attachments. Delete old reports under My account › Feedback on the website, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "问题报告和回复附件共用的空间不足。请到官网的「我的账号 › 反馈」删除不再需要的报告后重试。"
+          }
+        }
+      }
+    },
     "Switching signs you out first. Delete account opens the website.": {
       "extractionState": "manual",
       "localizations": {
@@ -1033,6 +1044,204 @@
           "stringUnit": {
             "state": "translated",
             "value": "页面里有不能分享的文件，比如安装包、可执行文件或压缩包。去掉后再发布。"
+          }
+        }
+      }
+    },
+    "How to set up your own relay": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如何自建中继"
+          }
+        }
+      }
+    },
+    "Change remote access, permissions, direct connections and relays on the host computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在宿主电脑上更改远程访问开关、权限、直连和中继设置。"
+          }
+        }
+      }
+    },
+    "Change routing mode and manage relays on the host computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在宿主电脑上更改路由模式和管理中继。"
+          }
+        }
+      }
+    },
+    "Tried %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已尝试 %@"
+          }
+        }
+      }
+    },
+    "Direct skipped. The host provided no addresses.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过直连。电脑没有提供直连地址。"
+          }
+        }
+      }
+    },
+    "Direct skipped. Only LAN addresses were available on cellular.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过直连。当前使用蜂窝网络，电脑只提供了局域网地址。"
+          }
+        }
+      }
+    },
+    "Direct blocked. Allow Local Network access for Yuyu Code in Settings.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直连受阻。请在系统设置中允许鱼鱼 Code 访问「本地网络」。"
+          }
+        }
+      }
+    },
+    "Direct failed. No host address was reachable.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直连失败。无法连接到电脑提供的任何地址。"
+          }
+        }
+      }
+    },
+    "The direct connection timed out.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直连超时。"
+          }
+        }
+      }
+    },
+    "Direct connected, but the secure handshake failed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直连已接通，但安全握手失败。"
+          }
+        }
+      }
+    },
+    "P2P skipped. The control connection was offline.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过 P2P。与电脑的控制连接已断开。"
+          }
+        }
+      }
+    },
+    "P2P opened, but the secure handshake failed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "P2P 通道已建立，但安全握手失败。"
+          }
+        }
+      }
+    },
+    "Relay skipped. No supported relay was available.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过中继。没有可传输远程桌面画面的中继。"
+          }
+        }
+      }
+    },
+    "Could not connect through a supported relay.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尝试了受支持的中继，但未能连接。"
+          }
+        }
+      }
+    },
+    "P2P closed before the connection was ready.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "P2P 在连接就绪前已关闭。"
+          }
+        }
+      }
+    },
+    "The host blocked this video route without giving a reason.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑拒绝了这条画面传输线路，未返回具体原因。"
+          }
+        }
+      }
+    },
+    "P2P skipped. One device does not support it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过 P2P。手机或电脑不支持此连接方式。"
+          }
+        }
+      }
+    },
+    "P2P received no STUN responses. This network may block UDP.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "P2P 未收到 STUN 响应，当前网络可能限制了 UDP。"
           }
         }
       }

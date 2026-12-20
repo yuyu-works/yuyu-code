@@ -1,4 +1,4 @@
-// Pure helpers for picking the visible composer attachment to remove on empty-box Backspace.
+// Composer attachment and clipboard policies.
 
 export interface KeyedAttachment {
   key: string
@@ -152,6 +152,31 @@ export function filterAddSectionsForAttachmentPolicy<
     }
   }
   return filtered
+}
+
+/** Local paths only make sense to a session running on the desktop that received the drop. */
+export function resolveComposerDropAction({
+  altKey,
+  remote,
+  isWeb,
+}: {
+  altKey: boolean
+  remote: boolean
+  isWeb: boolean
+}): 'attach' | 'insert-paths' {
+  return altKey && !remote && !isWeb ? 'insert-paths' : 'attach'
+}
+
+/** A File without a backing file on disk has an empty path. */
+export function formatDroppedPaths(paths: readonly string[]): string {
+  return paths
+    .filter(Boolean)
+    .map((path) => {
+      if (!path.includes('"')) return `"${path}"`
+      if (!path.includes("'")) return `'${path}'`
+      return `"${path.replaceAll('"', '\\"')}"`
+    })
+    .join('\n')
 }
 
 export interface ComposerPastePolicyInput {

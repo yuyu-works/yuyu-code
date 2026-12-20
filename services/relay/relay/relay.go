@@ -349,6 +349,7 @@ func (r *Relay) serveInfo(w http.ResponseWriter, req *http.Request) {
 		Regions:  []json.RawMessage{},
 		Features: features,
 		Version:  r.opts.Version,
+		Source:   sourceURL(r.opts.Version),
 	})
 	w.Header().Set("Content-Type", "application/json")
 	if req.Method == http.MethodHead {
@@ -769,10 +770,10 @@ func (r *Relay) stopTimer(s *socket) {
 	}
 }
 
-// Revoke closes the signed-in hosts whose grant matches with 4401, and with 4403 the devices that
-// reached a host through such a grant or whose own grant (see DeviceGrants) matches. A sign-in,
-// renewal or device check still running when Revoke is called is held to it too, once its grant
-// comes back.
+// Revoke closes matching hosts with 4401 and devices whose own grant matches with 4403.
+// A device with a valid grant of its own sees a revoked host as offline (4404).
+// A sign-in, renewal or device check still running when Revoke is called is held to it too,
+// once its grant comes back.
 func (r *Relay) Revoke(match func(Grant) bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -783,8 +784,18 @@ func (r *Relay) Revoke(match func(Grant) bool) {
 	}
 	for _, rm := range r.rooms {
 		for s := range rm.devices {
-			if (s.state == waiting || s.state == joined) && ((s.grant != nil && match(s.grant)) || (s.own != nil && match(s.own))) {
+			if s.state != waiting && s.state != joined {
+				continue
+			}
+			if s.own != nil && match(s.own) {
 				r.end(s, CloseForbidden, CloseNormal)
+			} else if s.grant != nil && match(s.grant) {
+				code := CloseOffline
+				if s.own == nil {
+					// In access-key mode the host's grant is the only credential.
+					code = CloseForbidden
+				}
+				r.end(s, code, CloseNormal)
 			}
 		}
 		if host := rm.host; host != nil && host.grant != nil && match(host.grant) {

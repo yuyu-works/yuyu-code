@@ -343,9 +343,12 @@ class AppModel(val context: Context) {
         onActiveHeartbeatCheck = { refreshActiveHostsForLiveUpdates() },
     )
     val crashReports = CrashReports(context)
+    private val foregroundState = AppForegroundState(
+        processLifecycleInForeground = ::isProcessLifecycleForeground,
+    )
     val updater = AppUpdateController(
         context = context,
-        isAppInForeground = { !inBackground },
+        isAppInForeground = { foregroundState.isInForeground() },
     )
     val apkInstaller = ApkInstallController(
         context = context,
@@ -359,8 +362,7 @@ class AppModel(val context: Context) {
         hostsProvider = { hostModels.values.map { HostModelPairingHandle(it) } },
         onToast = { message -> showToast(message) },
         onNotifyDiscovery = { host, requestId, deviceName ->
-            val inFront = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            if (!inFront || inBackground) {
+            if (!foregroundState.isInForeground()) {
                 notifications.showDiscoveryRequestNotification(
                     hostId = host.id,
                     hostName = host.displayName,
@@ -413,7 +415,7 @@ class AppModel(val context: Context) {
     internal val externalPairing: ExternalPairing = ExternalPairing(
         scope = scope,
         unlocked = {
-            !inBackground && !pairingPaused && !lock.locked.value && !lock.obscured.value &&
+            foregroundState.isInForeground() && !pairingPaused && !lock.locked.value && !lock.obscured.value &&
                 context.getSystemService(android.os.PowerManager::class.java)?.isInteractive == true &&
                 context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == false
         },
@@ -463,9 +465,7 @@ class AppModel(val context: Context) {
     private var publishingPairing = false
     private val demoHostIds = LinkedHashSet<String>()
     private var demoChannel: FixtureChannel? = null
-    /** 应用当前是否处于后台，用于控制按需后台长连接保活服务启停。 */
     private var pairingPaused = false
-    private var inBackground: Boolean = false
     private val liveUpdateReducer = LiveUpdateReducer()
     private val liveDigestsByKey = LinkedHashMap<String, LiveSessionDigest>()
     private val liveOutlineFetchedTurnByKey = LinkedHashMap<String, String>()
@@ -558,11 +558,22 @@ class AppModel(val context: Context) {
     }
 
     private fun wireNotificationQuickAnswer() {
-        NotificationActionReceiver.onQuickAnswer = { hostId, sessionId, requestId, optionId, allow ->
-            hostModels[hostId]?.answerFromNotification(sessionId, requestId, optionId, allow)
+        NotificationActionReceiver.onQuickAnswer = { hostId, sessionId, requestId, optionId, allow, onAccepted ->
+            hostModels[hostId]?.answerFromNotification(
+                sessionId = sessionId,
+                requestId = requestId,
+                allowOptionId = optionId,
+                allow = allow,
+                onAccepted = onAccepted,
+            )
         }
-        NotificationActionReceiver.onQuestionAnswer = { hostId, sessionId, requestId, answer ->
-            hostModels[hostId]?.answerQuestionFromNotification(sessionId, requestId, answer)
+        NotificationActionReceiver.onQuestionAnswer = { hostId, sessionId, requestId, answer, onAccepted ->
+            hostModels[hostId]?.answerQuestionFromNotification(
+                sessionId = sessionId,
+                requestId = requestId,
+                answer = answer,
+                onAccepted = onAccepted,
+            )
         }
     }
 
@@ -609,8 +620,7 @@ class AppModel(val context: Context) {
                 HostAttention.Kind.ROUTINE_ENDED -> choices.routines
             }
             if (!wanted || attention.sessionId in choices.muted) return@launch
-            val inFront = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            if (inFront && host.isShowing(attention.sessionId)) return@launch
+            if (foregroundState.isInForeground() && host.isShowing(attention.sessionId)) return@launch
             val summary = host.sessionSummary(attention.sessionId)
             if (attention.kind == HostAttention.Kind.TURN_ENDED &&
                 summary != null && summary.attention != SessionAttention.UNREAD
@@ -1374,6 +1384,24 @@ class AppModel(val context: Context) {
         _state.update { it.copy(toast = YuyuToast(message = message, actionLabel = actionLabel, onAction = onAction)) }
     }
 
+    /**
+     * Shows a global toast whose action runs on [AppModel]'s long-lived scope so Undo and similar
+     * actions still execute after the originating screen or dialog leaves composition.
+     */
+    fun showAsyncToast(
+        message: String,
+        actionLabel: String,
+        onAction: suspend () -> Unit,
+    ) {
+        showToast(
+            message = message,
+            actionLabel = actionLabel,
+            onAction = {
+                scope.launch { onAction() }
+            },
+        )
+    }
+
     fun dismissToast() {
         _state.update { it.copy(toast = null) }
     }
@@ -1759,7 +1787,7 @@ class AppModel(val context: Context) {
         val str = if (ownScheme) "kettu:" + uri.toString().substringAfter(':') else uri.toString()
         if (scheme == YuyuBrand.APPLICATION_ID || scheme == YuyuBrand.IOS_BUNDLE_ID || scheme == "kettu") {
             val isCallback = uri.host.equals("callback", ignoreCase = true) ||
-                uri.path?.contains("callback", ignoreCase = true) == true ||
+                (!uri.host.equals("artifact", ignoreCase = true) && uri.path?.contains("callback", ignoreCase = true) == true) ||
                 // yuyu: an opaque link such as yuyu:x has no query, and asking it for one throws
                 (uri.isHierarchical && uri.getQueryParameter("code") != null)
             if (isCallback) {
@@ -1792,7 +1820,8 @@ class AppModel(val context: Context) {
         incomingLinkJob?.cancel()
         incomingLinkJob = scope.launch {
             // On cold start from an external link, wait briefly for paired hosts to finish connecting.
-            if (hostModels.isNotEmpty() && hostModels.values.none { it.isOnline }) {
+            val scopedArtifact = preferredHostId != null && parsed is YuyuLink.Artifact
+            if (!scopedArtifact && hostModels.isNotEmpty() && hostModels.values.none { it.isOnline }) {
                 val deadlineMs = SystemClock.elapsedRealtime() + COLD_START_LINK_WAIT_MS
                 while (hostModels.values.none { it.isOnline } && SystemClock.elapsedRealtime() < deadlineMs) {
                     delay(100L)
@@ -1858,7 +1887,7 @@ class AppModel(val context: Context) {
 
     /** Activity 回到可见态时调用：立即退出后台态并停止按需保活服务。 */
     fun onActivityStarted() {
-        inBackground = false
+        foregroundState.onActivityStarted()
         YuyuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
     }
@@ -1866,7 +1895,7 @@ class AppModel(val context: Context) {
     /** Activity 回到前台时调用：确保保活已停、自动续装已获权的更新包，并复位手动关闭授权浏览器后挂起的登录态。 */
     fun onActivityResumed() {
         pairingPaused = false
-        inBackground = false
+        foregroundState.onActivityResumed()
         YuyuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
         updater.onActivityResumed()
@@ -1883,7 +1912,7 @@ class AppModel(val context: Context) {
 
     /** Handles taps on in-app update progress or completion notifications. */
     fun openAppUpdateFromNotification(autoLaunchInstaller: Boolean = false) {
-        inBackground = false
+        foregroundState.onOpeningFromNotification()
         updater.onNotificationOpened(autoLaunchInstaller = autoLaunchInstaller)
     }
 
@@ -1898,7 +1927,7 @@ class AppModel(val context: Context) {
 
     fun onActivityLeavingForeground() {
         pausePairing()
-        inBackground = true
+        foregroundState.onActivityLeavingForeground()
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = true)
     }
 
@@ -2348,7 +2377,7 @@ class AppModel(val context: Context) {
     }
 
     fun onEnterForeground() {
-        inBackground = false
+        foregroundState.onEnterForeground()
         YuyuKeepAliveService.stop(context)
         lock.onEnterForeground()
         pairingRequests.expire()
@@ -2372,7 +2401,7 @@ class AppModel(val context: Context) {
     }
 
     fun onEnterBackground() {
-        inBackground = true
+        foregroundState.onEnterBackground()
         lock.onEnterBackground()
         externalPairing.clear()
         scope.launch { regions.setForeground(false) }
@@ -2388,7 +2417,7 @@ class AppModel(val context: Context) {
     fun syncWidgetsAndLiveNotifications(allowKeepAliveStart: Boolean = false) {
         val nowMs = System.currentTimeMillis()
         val allHosts = hostModels.values.toList()
-        val appInForeground = !inBackground
+        val appInForeground = foregroundState.isInForeground()
 
         val waitingSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
@@ -2557,7 +2586,7 @@ class AppModel(val context: Context) {
             notificationsEnabled = notifications.enabled,
             featureEnabled = notifications.keepAliveInBackgroundEnabled,
             hasNotificationPermission = notifications.hasPermission(),
-            inBackground = inBackground,
+            inBackground = !appInForeground,
             allowStart = allowKeepAliveStart,
             runningSessions = liveEligibleRunningSessions.size,
             waitingRequests = liveEligibleTotalWaiting,
@@ -3205,4 +3234,66 @@ internal fun buildAccountDiscoveryEndpoints(
         }
     }
     return endpointsByOrigin.values.toList()
+}
+
+private fun isProcessLifecycleForeground(): Boolean =
+    runCatching {
+        ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+    }.getOrDefault(false)
+
+/**
+ * Tracks whether the app currently has a visible foreground Activity.
+ *
+ * Defaults to background for headless cold starts (notification-action broadcasts, push delivery,
+ * or widget refreshes) where no Activity is started, while still recognizing early Activity launch
+ * callbacks (`MainActivity.onCreate()` notification opens and `MainActivity.onStart()` before
+ * `ProcessLifecycleOwner` catches up) and immediate foreground-exit hints (`onUserLeaveHint` /
+ * `onStop`) ahead of `ProcessLifecycleOwner.onStop()`'s ~700ms debounce.
+ */
+internal class AppForegroundState(
+    private val processLifecycleInForeground: () -> Boolean,
+) {
+    @Volatile
+    private var hasForegroundActivity: Boolean = false
+
+    @Volatile
+    private var leavingForeground: Boolean = false
+
+    fun isInForeground(): Boolean {
+        if (leavingForeground) return false
+        return hasForegroundActivity || processLifecycleInForeground()
+    }
+
+    val isInBackground: Boolean
+        get() = !isInForeground()
+
+    fun onOpeningFromNotification() {
+        leavingForeground = false
+        hasForegroundActivity = true
+    }
+
+    fun onActivityStarted() {
+        leavingForeground = false
+        hasForegroundActivity = true
+    }
+
+    fun onActivityResumed() {
+        leavingForeground = false
+        hasForegroundActivity = true
+    }
+
+    fun onEnterForeground() {
+        leavingForeground = false
+        hasForegroundActivity = true
+    }
+
+    fun onActivityLeavingForeground() {
+        leavingForeground = true
+        hasForegroundActivity = false
+    }
+
+    fun onEnterBackground() {
+        leavingForeground = true
+        hasForegroundActivity = false
+    }
 }

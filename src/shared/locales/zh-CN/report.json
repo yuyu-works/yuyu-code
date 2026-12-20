@@ -50,6 +50,7 @@
   "signInToSubmit": "登录后就能把报告提交给 Kettu，拿到一个写进 issue 的编号。",
   "signIn": "登录",
   "notSubmitted": {
+    "quotaExceeded": "问题报告和回复附件共用的空间不足。请到官网的「我的账号 › 反馈」删除不再需要的报告后重试。",
     "tooLarge": "报告太大了，提交不了。换个短一点的时间范围或少带几项，或者存到本地附进 issue。",
     "rateLimited": "今天提交的报告太多了。先存到本地附进 issue，或者明天再提交。",
     "unauthorized": "登录已失效，重新登录后再提交。",

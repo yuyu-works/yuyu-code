@@ -935,6 +935,7 @@ data class MarketSettings(
     val mcp: List<MarketServer> = emptyList(),
     val skills: List<MarketSkill> = emptyList(),
     /** 被用户关闭的 Kettu 内置 Skill 名称列表（兼容旧宿主缺失返回）。 */
+    @SerialName("disabledBuiltinSkills")
     val builtInSkillsOff: List<String>? = null,
 )
 

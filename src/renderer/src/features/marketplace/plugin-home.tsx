@@ -29,9 +29,11 @@ import { useTranslation } from 'react-i18next'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
+  hasPermission,
   missingSettings,
   PLUGIN_LOG_BUFFER_LIMIT,
   pluginItemId,
+  pluginScriptUnsupported,
   pluginState,
   pluginViewRevision,
   type InstalledYuyuPlugin,
@@ -70,6 +72,7 @@ import {
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
+import { cleanItemCopy } from '@shared/marketplace-item'
 import { PluginToolAgentsDialog } from './dialogs'
 import { useAgentName, useBusy } from './hooks'
 import { homeShort, itemKey, keptItemKey } from './model'
@@ -78,7 +81,6 @@ import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
 import { takePluginLanding, usePluginLanding, type PluginLanding } from './plugin-landing'
 import {
-  channelText,
   contentsRows,
   mergeTemplateRows,
   missingWords,
@@ -88,13 +90,14 @@ import {
   SCRIPT_ICON,
   settingRow,
 } from './plugin-model'
-import { ChannelRows, PluginSettingRow } from './plugin-settings'
+import { PluginChannelSection, PluginSettingRow } from './plugin-settings'
 import {
   PluginControls,
   PluginInstalledSide,
   PluginItemsSection,
   PluginUninstallDialog,
 } from './plugin-ui'
+import { backLabelForTab } from './item-page-model'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
 import { KindTag } from './rows'
 import { kettuPluginSubject } from './tile-art'
@@ -308,7 +311,7 @@ function WhereSection({ plugin }: { plugin: InstalledYuyuPlugin }) {
       />,
     )
   }
-  const tools = contents.permissions.includes('tools') ? contents.tools : []
+  const tools = hasPermission(contents.permissions, 'tools') ? contents.tools : []
   if (tools.length > 0) {
     const agents = plugin.toolAgents ?? 'all'
     const given =
@@ -367,7 +370,7 @@ export function StatusSection({ plugin }: { plugin: InstalledYuyuPlugin }) {
   const scope = useHostScope()
   const locale = currentLocale()
   const { contents } = plugin
-  if (!plugin.enabled || !contents.script) return null
+  if (!plugin.enabled || !contents.script || pluginScriptUnsupported(plugin)) return null
   const views = contents.views.filter((view) => view.page)
   const actions = contents.actions ?? []
   if (views.length === 0 && actions.length === 0) return null
@@ -534,7 +537,7 @@ function PluginDiagnosticsSection({
   logsHandle: PluginLogsHandle
 }) {
   const { t } = useTranslation('marketplace')
-  const crashed = state === 'error'
+  const crashed = plugin.scriptState === 'disabled'
   const [open, setOpen] = useState(crashed)
   const [filter, setFilter] = useState<DiagnosticFilter>('all')
   const prevPluginId = useRef(plugin.id)
@@ -808,21 +811,9 @@ function PluginBody({
             )}
           </section>
         )}
-        {(contents.channels ?? []).map((channel) => {
-          const text = channelText(channel)
-          return (
-            <section key={channel.id} className="k-plug-sec">
-              <h3>
-                {t('plugin.page.notices')}
-                <span className="k-plug-sec__note">{text.title}</span>
-              </h3>
-              <div className="ui-sg-card">
-                <ChannelRows plugin={plugin} channel={channel} />
-              </div>
-              <p className="k-plug-sec__hint">{text.description ?? t('plugin.page.noticesHint')}</p>
-            </section>
-          )
-        })}
+        {(contents.channels ?? []).map((channel) => (
+          <PluginChannelSection key={channel.id} plugin={plugin} channel={channel} />
+        ))}
         <StatusSection plugin={plugin} />
         <WhereSection plugin={plugin} />
         <PluginCommandsAndRolesSection pluginId={plugin.id} fallbackRows={manifestCmdRoleRows} />
@@ -1049,6 +1040,7 @@ function useLanding(
 /** An installed plugin's page, from the Installed tab, its listing or anywhere that opens it. */
 export function PluginHome({
   id,
+  tab,
   back,
   backLabel,
 }: {
@@ -1080,11 +1072,23 @@ export function PluginHome({
   const locale = currentLocale()
   const { contents } = plugin
   const title = pluginTitle(contents, locale)
-  const description = pluginDescription(contents, locale)
+  const description = cleanItemCopy(pluginDescription(contents, locale))
   const state = pluginState(plugin)
   const crashSummary = state === 'error' ? latestErrorSummary(logsHandle.logs) : null
+  const pluginsCrumb = t('page.tabs.plugins')
+  const openPluginsCrumb = () =>
+    openMarketplace({
+      tab: tab === 'installed' ? 'installed' : 'plugins',
+      ...(tab === 'installed' ? { subtab: 'plugins' as const } : {}),
+    })
   return (
-    <ListingFrame back={back} label={backLabel} rise>
+    <ListingFrame
+      back={back}
+      label={backLabel ?? backLabelForTab(tab, t)}
+      crumb={pluginsCrumb}
+      onCrumb={openPluginsCrumb}
+      rise
+    >
       <header className="k-mkt-head">
         <ItemTile
           subject={kettuPluginSubject({ name: contents.name, icon: contents.icon })}
@@ -1113,7 +1117,16 @@ export function PluginHome({
         </span>
       </header>
       <StatusLine plugin={plugin} state={state} />
-      {state === 'error' && (
+      {pluginScriptUnsupported(plugin) && (
+        <div className="k-plug-banner" data-tone="danger" role="status">
+          <Icon icon={Alert02Icon} size={16} />
+          <span>
+            <b>{t('redesign.installed.stopped')}</b>
+            <small>{plugin.status}</small>
+          </span>
+        </div>
+      )}
+      {plugin.scriptState === 'disabled' && (
         <div className="k-plug-banner" data-tone="danger" role="status">
           <Icon icon={Alert02Icon} size={16} />
           <span>

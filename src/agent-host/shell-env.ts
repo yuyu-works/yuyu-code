@@ -20,6 +20,7 @@ import {
   findCommand,
   getEnv,
   isExecutableFile,
+  needsShell,
   pathEntries,
   type Env,
 } from './find-command'
@@ -30,7 +31,7 @@ import {
   type NpmGlobalPrefixReader,
   type PosixToolchainFs,
 } from './posix-toolchain-path'
-import { quotePosix } from './quote'
+import { quoteCmd, quotePosix } from './quote'
 import { withWindowsGitBashEnv, type WindowsGitBashFs } from './windows-git-bash'
 import { withWindowsToolchainPaths, type WindowsToolchainFs } from './windows-toolchain-path'
 
@@ -655,11 +656,13 @@ export async function probeNode(env: Env, platform: Platform): Promise<NodeProbe
     findCommand('npm', lookup),
   ])
   if (!nodePath) return { nodeVersion: null, npmPath, nodePath }
+  // yuyu: a version manager's or npm's `node.cmd` runs only through cmd.exe.
+  const shell = needsShell(nodePath, platform)
   const answer = await new Promise<{ version: string } | { error: string }>((resolve) => {
     execFile(
-      nodePath,
-      ['--version'],
-      { env: env as NodeJS.ProcessEnv, timeout: 10_000, windowsHide: true },
+      shell ? `${quoteCmd(nodePath)} --version` : nodePath,
+      shell ? [] : ['--version'],
+      { env: env as NodeJS.ProcessEnv, timeout: 10_000, windowsHide: true, shell },
       (error, stdout) => {
         const version = stdout.trim()
         // An empty error is a node that printed nothing.
@@ -667,7 +670,9 @@ export async function probeNode(env: Env, platform: Platform): Promise<NodeProbe
         else resolve({ version })
       },
     )
-  })
+    // yuyu: Node.js throws at a start that fails for any reason but a missing or forbidden file,
+    // such as a file Windows cannot run (`spawn UNKNOWN`). Every agent waits for this answer.
+  }).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
   return 'version' in answer
     ? { nodeVersion: answer.version, npmPath, nodePath }
     : { nodeVersion: null, npmPath, nodePath, nodeError: answer.error }
@@ -731,8 +736,14 @@ export class EnvironmentService {
 
   /** Starts resolving if nothing has yet; returns when the environment is known. */
   ready(): Promise<void> {
-    this.current ??= this.run()
-    return this.current
+    if (this.current) return this.current
+    const run = this.run()
+    this.current = run
+    // yuyu: a read that failed is not kept, or all that waits for it would fail until a restart.
+    run.catch(() => {
+      if (this.current === run) this.current = null
+    })
+    return run
   }
 
   reload(): Promise<void> {

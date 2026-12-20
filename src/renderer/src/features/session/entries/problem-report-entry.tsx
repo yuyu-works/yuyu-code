@@ -80,7 +80,7 @@ export const ProblemReportEntry = memo(function ProblemReportEntry({
       }
       recordAction('report.submit', { files: report.files.length, drafted: true })
       const sent = await submit(hostId, { report, ref })
-      if (!sent.ok) throw new Error(t(NOT_SUBMITTED[sent.reason], { ns: 'report' }))
+      if (!sent.ok) throw new Error(sent.message ?? t(NOT_SUBMITTED[sent.reason], { ns: 'report' }))
       await answer({ kind: 'sent', reportId: sent.id })
     } finally {
       void window.kettu.report.discard(report.id)

@@ -20,6 +20,25 @@ import com.anzhiyu.yuyucode.kit.core.str
 import kotlin.math.abs
 
 class ProvidersSshThemesTest {
+    @Test
+    fun gitOnlyProbe() {
+        val probe = ModelJson.decodeFromString<SshProbeResult>(
+            """{"serverId":"s","alias":"repo","host":"git.example.org","port":22,"username":"git","status":"git_only"}"""
+        )
+        assertEquals(SshProbeStatus.ERROR, probe.status)
+        assertTrue(probe.error?.contains("Git") == true)
+    }
+
+    @Test
+    fun localPreset() {
+        val preset = ModelJson.decodeFromString<ProviderPreset>(
+            """{"id":"ollama","name":"Ollama","icon":"ollama","category":"local","catalogGroup":"local",
+               "endpoints":{"anthropic":"http://127.0.0.1:11434","chat":"http://127.0.0.1:11434/v1"},
+               "authKind":"none","balance":null,"models":[]}"""
+        )
+        assertEquals("local", preset.category.rawValue)
+    }
+
 
     // ------------------------------------------------------------------------
     // Model Providers (`providers.*` & `agentProviders.*`)

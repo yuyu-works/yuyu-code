@@ -6,9 +6,12 @@ import {
   deriveSidebarMarketplaceSignal,
   executeBatchUpdates,
   mapThemeMarketplaceUpdateOutcome,
+  marketplaceSummaryItems,
+  marketplaceSummaryNames,
   selectBatchUpdateSummaryToast,
   summarizeBatchUpdateOutcomes,
 } from './marketplace-updates'
+import type { MarketSkill } from './marketplace'
 import type { NativePluginRecord } from './native-plugins'
 import type { InstalledYuyuPlugin } from './plugins'
 import type { WireWorkflowEntry, Workflow } from './workflow'
@@ -360,6 +363,153 @@ describe('deriveMarketplaceUpdateSummary & deriveSidebarMarketplaceSignal', () =
     expect(summary.byKind.plugins).toEqual({ attention: 2, updates: 1 })
     expect(summary.byKind.workflows).toEqual({ attention: 2, updates: 0 })
     expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'attention', count: 4 })
+  })
+})
+
+describe('marketplace summary items', () => {
+  const sha = (head: string): string => head.padEnd(40, '0')
+  const skill = (
+    overrides: Partial<MarketSkill> & Pick<MarketSkill, 'id' | 'name'>,
+  ): MarketSkill => ({
+    description: '',
+    source: 'catalog',
+    origin: 'https://github.com/acme/skills',
+    version: null,
+    agents: 'all',
+    on: true,
+    ...overrides,
+  })
+
+  it('names each counted update by item, with the versions or commits its source keeps', () => {
+    const summary = deriveMarketplaceUpdateSummary({
+      includeLocalNative: true,
+      keptSkills: [
+        skill({ id: 'acme/skills:pdf', name: 'pdf', version: sha('1a2b3c4') }),
+        skill({
+          id: 'github:acme/tools/pdf',
+          name: 'pdf',
+          source: 'github',
+          version: sha('9f8e7d6'),
+        }),
+        skill({ id: 'kettu:skillabcde', name: 'release-notes', source: 'kettu', version: '1.0.0' }),
+      ],
+      skillUpdates: {
+        'acme/skills:pdf': {
+          id: 'acme/skills:pdf',
+          current: sha('1a2b3c4'),
+          latest: sha('5d6e7f8'),
+          hasUpdate: true,
+        },
+        'github:acme/tools/pdf': {
+          id: 'github:acme/tools/pdf',
+          current: sha('9f8e7d6'),
+          latest: sha('c5b4a39'),
+          hasUpdate: true,
+        },
+        'kettu:skillabcde': {
+          id: 'kettu:skillabcde',
+          current: '1.0.0',
+          latest: '1.2.0',
+          hasUpdate: true,
+        },
+      },
+      plugins: [
+        makePlugin({
+          source: { kind: 'github', url: 'https://github.com/acme/linear' },
+          revision: sha('0aa11bb'),
+          availableUpdate: { version: '1.0.0', revision: sha('2cc33dd'), foundAt: 10 },
+        }),
+      ],
+      nativePlugins: [
+        makeNativePlugin({ installedVersion: null, latestVersion: '1.6.0' }),
+        makeNativePlugin({
+          id: 'sh.kettu.dynamic-island',
+          manifest: { ...makeNativePlugin().manifest, name: 'Dynamic Island' },
+          latestVersion: null,
+        }),
+      ],
+    })
+
+    expect(summary.updateCount).toBe(6)
+    expect(summary.updates).toEqual([
+      { key: 'skill:acme/skills:pdf', name: 'PDF', versions: '1a2b3c4 → 5d6e7f8' },
+      { key: 'skill:github:acme/tools/pdf', name: 'PDF', versions: '9f8e7d6 → c5b4a39' },
+      { key: 'skill:kettu:skillabcde', name: 'Release notes', versions: 'v1.0.0 → v1.2.0' },
+      { key: 'plugin:p1234567890ab', name: 'Linear', versions: '0aa11bb → 2cc33dd' },
+      { key: 'native:sh.kettu.remote-desktop', name: 'Remote Desktop', versions: 'v1.6.0' },
+      { key: 'native:sh.kettu.dynamic-island', name: 'Dynamic Island', versions: null },
+    ])
+    expect(marketplaceSummaryItems(summary)).toEqual(summary.updates)
+  })
+
+  it('lists updates before items to review, and each item once', () => {
+    const summary = deriveMarketplaceUpdateSummary({
+      includeLocalNative: true,
+      nativePlugins: [
+        makeNativePlugin({ runState: { state: 'failed', reason: 'crashed', detail: 'Exited' } }),
+      ],
+      plugins: [
+        makePlugin({ availableUpdate: { version: '1.1.0', revision: '1.1.0', foundAt: 10 } }),
+      ],
+      workflows: [
+        makeWorkflowEntry({ id: 'wf-a', approval: 'pending' }),
+        makeWorkflowEntry({ id: 'wf-b', approval: 'pending' }),
+        makeWorkflowEntry({ id: 'wf-c', approval: 'changed' }),
+      ],
+    })
+
+    expect(summary.attentionCount).toBe(4)
+    expect(summary.updateCount).toBe(2)
+    expect(marketplaceSummaryItems(summary)).toEqual([
+      { key: 'plugin:p1234567890ab', name: 'Linear', versions: 'v1.0.0 → v1.1.0' },
+      {
+        key: 'native:sh.kettu.remote-desktop',
+        name: 'Remote Desktop',
+        versions: 'v1.4.0 → v1.5.0',
+      },
+      { key: 'wf:wf-a', name: 'Review PR', versions: null },
+      { key: 'wf:wf-b', name: 'Review PR', versions: null },
+      { key: 'wf:wf-c', name: 'Review PR', versions: null },
+    ])
+  })
+
+  it('shows the first three of four updates, all four after Show all and three after Show fewer', () => {
+    const summary = {
+      updates: [
+        { key: 'mcp:linear', name: 'Linear MCP', versions: 'v1.0.0 → v1.1.0' },
+        { key: 'skill:acme/skills:pdf', name: 'PDF', versions: '1a2b3c4 → 5d6e7f8' },
+        { key: 'skill:acme/skills:design', name: 'Frontend design', versions: '9f8e7d6 → c5b4a39' },
+        { key: 'plugin:p1234567890ab', name: 'Linear', versions: 'v1.0.0 → v1.1.0' },
+      ],
+      attention: [],
+    }
+    const firstThree = [
+      'Linear MCP v1.0.0 → v1.1.0',
+      'PDF 1a2b3c4 → 5d6e7f8',
+      'Frontend design 9f8e7d6 → c5b4a39',
+    ]
+
+    // As the row first shows, then after Show all, then after Show fewer.
+    expect(marketplaceSummaryNames(summary, false)).toEqual({
+      shown: firstThree,
+      hidden: 1,
+      foldable: true,
+    })
+    expect(marketplaceSummaryNames(summary, true)).toEqual({
+      shown: [...firstThree, 'Linear v1.0.0 → v1.1.0'],
+      hidden: 0,
+      foldable: true,
+    })
+    expect(marketplaceSummaryNames(summary, false)).toEqual({
+      shown: firstThree,
+      hidden: 1,
+      foldable: true,
+    })
+
+    // Three updates all fit, so the row has nothing to show or fold.
+    expect(
+      marketplaceSummaryNames({ ...summary, updates: summary.updates.slice(0, 3) }, false),
+    ).toEqual({ shown: firstThree, hidden: 0, foldable: false })
   })
 })
 

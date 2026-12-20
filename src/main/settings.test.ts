@@ -549,6 +549,25 @@ describe('upstream English title localization setting (#3630)', () => {
     delete olderPart.general.localizeUpstreamTitles
     expect(withHostSettings(next, olderPart).general.localizeUpstreamTitles).toBe(true)
   })
+
+  it('preserves stored localizeUpstreamTitles value when toggling sessionTitles off and back on (#6630)', async () => {
+    const store = await SettingsStore.load(dir)
+    await store.update({ general: { sessionTitles: true, localizeUpstreamTitles: true } })
+    await store.update({ general: { sessionTitles: false } })
+    expect(store.get().general.sessionTitles).toBe(false)
+    expect(store.get().general.localizeUpstreamTitles).toBe(true)
+
+    await store.update({ general: { sessionTitles: true } })
+    expect(store.get().general.sessionTitles).toBe(true)
+    expect(store.get().general.localizeUpstreamTitles).toBe(true)
+
+    await store.update({ general: { localizeUpstreamTitles: false } })
+    await store.update({ general: { sessionTitles: false } })
+    expect(store.get().general.localizeUpstreamTitles).toBe(false)
+
+    await store.update({ general: { sessionTitles: true } })
+    expect(store.get().general.localizeUpstreamTitles).toBe(false)
+  })
 })
 
 describe('autoArchiveFinishedSessions setting', () => {
@@ -2261,6 +2280,42 @@ describe('auto-following the active session in the sidebar', () => {
 
     for (const bad of ['false', 0, null, []]) {
       expect(() => validateSettingsPatch({ appearance: { sidebarAutoFollow: bad } })).toThrow()
+    }
+  })
+})
+
+describe('showing compact activity time on sidebar session rows', () => {
+  it('defaults to true and keeps a stored boolean on load', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(true)
+    await save({ version: 1, appearance: { sidebarActivityTime: false } })
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(false)
+    await save({ version: 1, appearance: { sidebarActivityTime: true } })
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(true)
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({ version: 1, appearance: { sidebarActivityTime: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(true)
+    }
+  })
+
+  it('validates, merges, persists, catalogs and keeps the setting on the client', async () => {
+    const patch = validateSettingsPatch({ appearance: { sidebarActivityTime: false } })
+    expect(patch).toEqual({ appearance: { sidebarActivityTime: false } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.appearance.sidebarActivityTime).toBe(false)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(
+      withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.sidebarActivityTime,
+    ).toBe(false)
+    expect(CATALOG['appearance.sidebar-activity-time'].get?.(DEFAULT_SETTINGS, null)).toBe(true)
+    expect(CATALOG['appearance.sidebar-activity-time'].get?.(next, null)).toBe(false)
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.sidebarActivityTime).toBe(false)
+
+    for (const bad of ['false', 0, null, []]) {
+      expect(() => validateSettingsPatch({ appearance: { sidebarActivityTime: bad } })).toThrow()
     }
   })
 })

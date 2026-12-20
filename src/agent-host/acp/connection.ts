@@ -48,6 +48,7 @@ import {
 } from '@shared/thread'
 import {
   AgentRequestError,
+  isOwnerDirectTarget,
   optionAnswer,
   type AgentConnection,
   type AgentInit,
@@ -282,6 +283,7 @@ import {
   describeAgyForm,
   OpenAsks,
 } from './agy-questions'
+import { DROID_ELICITATION, askDroidInCard, describeDroidForm } from './droid-questions'
 import {
   AgySubagents,
   agyStore,
@@ -332,6 +334,7 @@ import {
   isCodebuddyModelDependentOption,
   parseCodebuddyContextBreakdown,
   type CodebuddyInitialModel,
+  type CodebuddyModelSyncResult,
 } from './codebuddy-tools'
 import {
   CURSOR_PARAMETERIZED_MODEL_PICKER_META,
@@ -366,6 +369,7 @@ import {
 import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './yuyu-calls'
 import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
+import { providerModelRefusal } from './provider-model'
 import { formatRpcErrorMessage } from './rpc-error'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from './sign-in'
 
@@ -597,6 +601,7 @@ export function v1ClientCapabilities(agentId?: AgentId): Record<string, unknown>
   const harness = agentId ? harnessOf(agentId) : undefined
   if (harness === 'antigravity') return { ...CLIENT_CAPABILITIES, elicitation: AGY_ELICITATION }
   if (harness === 'omp') return { ...CLIENT_CAPABILITIES, elicitation: OMP_ELICITATION }
+  if (harness === 'droid') return { ...CLIENT_CAPABILITIES, elicitation: DROID_ELICITATION }
   if (harness === 'goose') return GOOSE_CLIENT_CAPABILITIES
   if (harness === 'cursor') return CURSOR_CLIENT_CAPABILITIES
   return CLIENT_CAPABILITIES
@@ -1033,6 +1038,8 @@ export class AcpConnection implements AgentConnection {
   private readonly ompAccess = new Map<string, OmpAccess>()
   /** Monotonic counter for synthetic tool call IDs on OMP form elicitations. */
   private ompElicitationSeq = 0
+  /** Monotonic counter for synthetic tool call IDs on Factory Droid form elicitations. */
+  private droidElicitationSeq = 0
   /** Cursor 被规范化为布尔开关的字符串下拉选项编码表，供 `setConfigOption` 还原线上字符串值。 */
   private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
   /** Sessions whose model selector came from legacy ACP `models` (`SessionModelState`) or Hermes config fallback. */
@@ -1223,13 +1230,15 @@ export class AcpConnection implements AgentConnection {
           const rootId = this.agyRootOf(ctx.params.sessionId)
           const access = this.agyAccess.get(rootId)
           const cwd = this.agyOpened.get(rootId)?.cwd ?? null
-          // 用户已切到完全访问（含回合运行中挂起或后台重启切换中）时，自动放行工具权限请求，
-          // 避免本轮或子代理结束前仍反复弹窗（仍遵守下方 PLUG-7 插件预检）。
-          const fullAccess =
+          // A root's pending or active mode cannot authorize a different target.
+          const requestedFullAccess =
             access?.full === true ||
             access?.pending === FULL_ACCESS ||
             access?.switching === FULL_ACCESS
-          const autoMode = !fullAccess && this.agyMode(ctx.params.sessionId) === AUTO_MODE
+          const fullAccess =
+            requestedFullAccess &&
+            (isOwnerDirectTarget(target) || target.isOwnerDelegatedFullAccess?.() === true)
+          const autoMode = !requestedFullAccess && this.agyMode(ctx.params.sessionId) === AUTO_MODE
           agyGrants = this.agyGrantsOf(rootId)
           const userAskRules = autoMode
             ? await this.agyUserAskRules.read(this.hooks.home)
@@ -1326,7 +1335,7 @@ export class AcpConnection implements AgentConnection {
             access !== undefined &&
             !access.nativeMode &&
             (access.mode === GROK_FULL_ACCESS_MODE || access.switchingTo === GROK_FULL_ACCESS_MODE)
-          if (grokFullAccess) {
+          if (grokFullAccess && isOwnerDirectTarget(target)) {
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
               const context = this.withPlatform(target.context())
               const toolCall = askedCall(ctx.params.toolCall, this.naming, context)
@@ -1356,8 +1365,12 @@ export class AcpConnection implements AgentConnection {
         if (this.omp) {
           ompState = this.ompAccess.get(ctx.params.sessionId)
           if (ompState && !ompState.nativeMode) {
+            const mode = ompState.switchingTo ?? ompState.mode
             ompDecision = evaluateOmpPermission(ctx.params.toolCall, {
-              mode: ompState.switchingTo ?? ompState.mode,
+              mode:
+                mode === OMP_FULL_ACCESS_MODE && !isOwnerDirectTarget(target)
+                  ? OMP_DEFAULT_MODE
+                  : mode,
               cwd: ompState.cwd,
               enforced: ompState.enforced,
               grants: ompState.grants,
@@ -1570,6 +1583,29 @@ export class AcpConnection implements AgentConnection {
             // Returning an RPC error lets OMP surface the schema mismatch as a tool error instead
             // of falsely aborting the turn as "Ask tool was cancelled by the user".
             throw RequestError.invalidParams(undefined, detail)
+          }
+        }
+        if (this.droid && asked && typeof sessionId === 'string') {
+          const answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
+            askDroidInCard(ctx.params, {
+              fallbackToolCallId: `droid-elicit-${++this.droidElicitationSeq}`,
+              target: asked,
+              signal,
+              agentName: this.hooks.name,
+              log: (message) => hooks.log('info', message, { sessionId }),
+            }),
+          )
+          if (answer) return answer
+          if (ctx.params.mode === 'form') {
+            const info = describeDroidForm(ctx.params)
+            const detail = `unrecognized droid form elicitation (toolCallId=${info.toolCallId ?? 'none'}, keys=${info.keys.join(',') || 'none'})`
+            hooks.ignored(sessionId, detail)
+            hooks.log('warn', detail, {
+              sessionId,
+              toolCallId: info.toolCallId,
+              keys: info.keys,
+            })
+            return { action: 'decline' }
           }
         }
         // Otherwise only a sign-in's page is taken, on the client that asked for that sign-in.
@@ -2025,6 +2061,11 @@ export class AcpConnection implements AgentConnection {
 
   private get omp(): boolean {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'omp'
+  }
+
+  /** Whether this connection belongs to Factory Droid, including its added agents. */
+  private get droid(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'droid'
   }
 
   private get grok(): boolean {
@@ -3499,7 +3540,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(response.sessionId, cwd, options, ensuredConfig, full)
     const config = await this.openedHermes(
       response.sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         response.sessionId,
         await this.openedOmp(
           response.sessionId,
@@ -3595,7 +3636,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig)
     const config = await this.openedHermes(
       sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         sessionId,
         await this.openedOmp(
           sessionId,
@@ -3755,7 +3796,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig, full)
     const config = await this.openedHermes(
       sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         sessionId,
         await this.openedOmp(
           sessionId,
@@ -3993,7 +4034,7 @@ export class AcpConnection implements AgentConnection {
         : baseConfig
     const config = await this.openedHermes(
       response.sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         response.sessionId,
         await this.openedOmp(
           response.sessionId,
@@ -4516,6 +4557,9 @@ export class AcpConnection implements AgentConnection {
       const observedAt = Date.now()
       const parsed = parseAntigravityAcpUsage(capturedUsageText, observedAt)
       if (parsed) {
+        if (parsed.usage.balances.length > 0) {
+          this.hooks.balances?.(parsed.usage.balances)
+        }
         if (parsed.usage.limits.length > 0) {
           this.hooks.limitsObserved?.(parsed.usage.limits, observedAt)
         }
@@ -5391,7 +5435,11 @@ export class AcpConnection implements AgentConnection {
           const now = Date.now()
           const parsed = parseAntigravityAcpUsage(text, now, existingLimits)
           if (!parsed) return null
+          if (parsed.usage.balances.length > 0) {
+            this.hooks.balances?.(parsed.usage.balances)
+          }
           if (parsed.usage.limits.length === 0) {
+            if (parsed.usage.balances.length > 0) return []
             return parsed.hasQuotaSection ? null : []
           }
           return parsed.usage.limits
@@ -5854,44 +5902,96 @@ export class AcpConnection implements AgentConnection {
     this.codebuddyUnsyncedModels.delete(sessionId)
   }
 
-  private async syncCodebuddyModel(sessionId: string): Promise<ConfigOption[] | null> {
-    if (!this.codebuddy || this.isClosed) return null
+  private async syncCodebuddyModel(sessionId: string): Promise<CodebuddyModelSyncResult> {
+    if (!this.codebuddy || this.isClosed) return { status: 'synced', config: null }
     const pending = this.codebuddyUnsyncedModels.get(sessionId)
-    if (!pending) return null
+    if (!pending) return { status: 'synced', config: null }
     try {
-      return await this.requestConfig(sessionId, pending.optionId, pending.value)
+      const updated = await this.requestConfig(sessionId, pending.optionId, pending.value)
+      return { status: 'synced', config: updated }
     } catch (error) {
-      if (this.isClosed) return null
+      if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
+        return { status: 'synced', config: null }
+      }
       if (error instanceof AgentRequestError && error.code === -32601) {
         this.markCodebuddyModelSynced(sessionId)
+        this.hooks.log(
+          'warn',
+          `CodeBuddy session ${sessionId} does not support syncing initial model ${pending.value}: ${error.message}`,
+        )
+        return { status: 'unsupported' }
       }
       this.hooks.log(
         'warn',
         `CodeBuddy session ${sessionId} failed to sync initial model ${pending.value}: ${(error as Error).message}`,
       )
-      return null
+      return { status: 'failed', model: pending.value, error }
     }
+  }
+
+  private codebuddySyncError(model: string, error: unknown): AgentRequestError {
+    if (
+      error instanceof AgentRequestError &&
+      (error.kind === 'closed' || error.kind === 'auth_required')
+    ) {
+      return error
+    }
+    const detail = error instanceof Error ? error.message : String(error)
+    return new AgentRequestError(
+      'agent_error',
+      t('codebuddy.model.syncFailed', {
+        agent: this.hooks.name ?? 'Codebuddy Code',
+        model,
+        error: detail,
+      }),
+      error instanceof AgentRequestError ? error.code : null,
+      error instanceof AgentRequestError ? error.data : undefined,
+    )
   }
 
   private async ensureCodebuddyModelBeforePrompt(sessionId: string): Promise<boolean> {
     if (!this.codebuddy || !this.codebuddyUnsyncedModels.has(sessionId)) return true
-    // Queue the initial model sync on the per-session config tail so prompt cancellation interrupts
-    // waiting via `waitForPendingConfig` and concurrent config calls stay strictly ordered.
-    void this.serializeConfig(sessionId, async () => {
-      const updated = await this.syncCodebuddyModel(sessionId)
-      if (!updated || updated.length === 0 || this.isClosed) return
-      const target = this.targets.get(sessionId)
-      if (!target) return
-      const current = target.context().thread.session.config
-      const merged = mergeConfig(current, updated)
-      if (JSON.stringify(current) !== JSON.stringify(merged)) {
-        target.apply({
-          patches: [{ op: 'session.update', changes: { config: merged } }],
-          effects: [],
-        })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!this.codebuddyUnsyncedModels.has(sessionId)) return true
+      const box: { result: CodebuddyModelSyncResult | null } = { result: null }
+      // Queue each attempt on the per-session config tail so prompt cancellation interrupts
+      // waiting via `waitForPendingConfig` and concurrent config calls stay strictly ordered.
+      void this.serializeConfig(sessionId, async () => {
+        const outcome = await this.syncCodebuddyModel(sessionId)
+        box.result = outcome
+        if (
+          outcome.status !== 'synced' ||
+          !outcome.config ||
+          outcome.config.length === 0 ||
+          this.isClosed
+        ) {
+          return
+        }
+        const target = this.targets.get(sessionId)
+        if (!target) return
+        const current = target.context().thread.session.config
+        const merged = mergeConfig(current, outcome.config)
+        if (JSON.stringify(current) !== JSON.stringify(merged)) {
+          target.apply({
+            patches: [{ op: 'session.update', changes: { config: merged } }],
+            effects: [],
+          })
+        }
+      })
+      if (!(await this.waitForPendingConfig(sessionId))) return false
+      if (this.isClosed) return true
+      if (!this.codebuddyUnsyncedModels.has(sessionId)) return true
+      const settled = box.result
+      if (!settled || settled.status === 'synced' || settled.status === 'unsupported') return true
+      if (
+        attempt === 0 &&
+        !(settled.error instanceof AgentRequestError && settled.error.kind === 'auth_required')
+      ) {
+        continue
       }
-    })
-    return this.waitForPendingConfig(sessionId)
+      throw this.codebuddySyncError(settled.model, settled.error)
+    }
+    return true
   }
 
   /**
@@ -5964,32 +6064,43 @@ export class AcpConnection implements AgentConnection {
   }
 
   /**
-   * Aligns a Gemini CLI provider session's ACP model config option with `GEMINI_MODEL` when the
-   * harness reports a different default model after `session/new` / `load` / `resume` / `fork`.
+   * Aligns a provider session's ACP model config option with the model its launch names
+   * (`acpModel`, and `GEMINI_MODEL` for Gemini CLI) when the harness reports a different default
+   * after `session/new` / `load` / `resume` / `fork`. A launch that names `acpModel` is held to
+   * it: a harness that stays on another model would send the prompt to that model's vendor, so
+   * the session fails instead.
    */
-  private async openedGemini(
+  private async openedProviderModel(
     sessionId: string,
     config: ConfigOption[],
     options: SessionOptions,
   ): Promise<ConfigOption[]> {
-    if (!this.gemini || options.hidden) return config
-    const wanted = options.providerLaunch?.env.GEMINI_MODEL?.trim()
+    if (options.hidden) return config
+    const launch = options.providerLaunch
+    const required = launch?.acpModel?.trim()
+    const wanted = required || (this.gemini ? launch?.env.GEMINI_MODEL?.trim() : undefined)
     if (!wanted) return config
-    const modelOption = config.find(
-      (option) =>
-        option.type === 'select' && (option.category === 'model' || option.id === 'model'),
-    )
+    const isModelOption = (option: ConfigOption): boolean =>
+      option.type === 'select' && (option.category === 'model' || option.id === 'model')
+    const modelOption = config.find(isModelOption)
     if (!modelOption || modelOption.value === wanted) return config
+    let merged: ConfigOption[]
     try {
-      const updated = await this.requestConfig(sessionId, modelOption.id, wanted)
-      return mergeConfig(config, updated)
+      merged = mergeConfig(config, await this.requestConfig(sessionId, modelOption.id, wanted))
     } catch (error) {
       this.hooks.log(
         'warn',
-        `Gemini CLI session ${sessionId} did not accept ACP model ${wanted}: ${(error as Error).message}`,
+        `Session ${sessionId} did not accept ACP model ${wanted}: ${(error as Error).message}`,
       )
+      if (required) {
+        throw new Error(providerModelRefusal(wanted, (error as Error).message), { cause: error })
+      }
       return config
     }
+    if (required && merged.find(isModelOption)?.value !== wanted) {
+      throw new Error(providerModelRefusal(wanted, null))
+    }
+    return merged
   }
 
   isAgySessionPoisoned(sessionId: string): boolean {

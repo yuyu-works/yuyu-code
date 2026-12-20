@@ -64,10 +64,11 @@ import type { PluginSyncBackendCall } from '@shared/plugin-sync'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
+  PluginCallError,
   type AgentToPluginHost,
   type PluginDeadline,
 } from '@shared/plugin-host'
-import { pluginText, type InstalledYuyuPlugin } from '@shared/plugins'
+import { hasPermission, pluginText, type InstalledYuyuPlugin } from '@shared/plugins'
 import { createRedactor, type Redactor } from '@shared/log/redact'
 import { toolId, type CatalogPlugin } from '@shared/settings-catalog'
 import { writeReport } from '@shared/log/report-bundle'
@@ -449,11 +450,14 @@ import { byHarness } from './model-requests/reader'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { IdleRelease } from './idle-release'
 import { LoadMonitor } from './load/monitor'
+import { ShortageMonitor } from './shortage/monitor' // yuyu: ours
+import { ShortageProcesses } from './shortage/processes' // yuyu: ours
 import { SystemReader } from './load/system'
 import { PortHub, type Handlers, type RequestContext } from './rpc'
 import { Attachments, toArrayBuffer } from './attachments'
 import { RoutinesManager, type RoutineTimings } from './routines/manager'
 import { AutoFixService } from './autofix/service'
+import { cancelTask } from './workflow/cancel'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
 import {
   DEFAULT_WORKFLOW_STEP_AGENT,
@@ -503,6 +507,7 @@ import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
 import { createHostProviderLibraryPort } from './providers/port'
+import { privateRunsFolder, sweepPrivateRuns } from './providers/private-run'
 import { hasDeviceTools } from '../device-host/discovery'
 import {
   agentProcessesFile,
@@ -867,6 +872,7 @@ export class AgentHost {
   private readonly idleRelease: IdleRelease
   /** The computer's load, read only while a client watches it. */
   private readonly load: LoadMonitor
+  private readonly shortage: ShortageMonitor // yuyu: says when memory or disk space runs short
   private readonly system: SystemReader
   /** Whether the computer runs on battery, as main says on Windows; null until it has. */
   private onBattery: boolean | null = null
@@ -1220,7 +1226,10 @@ export class AgentHost {
           try {
             return this.projects.match(path).path
           } catch {
-            throw new Error(`${path.slice(0, 200)} is not a project of the user's`)
+            throw new PluginCallError(
+              'not_found',
+              `${path.slice(0, 200)} is not a project of the user's`,
+            )
           }
         },
         start: (pluginId, params) => this.sessions.startFromPlugin(pluginId, params),
@@ -1280,6 +1289,10 @@ export class AgentHost {
         cachedLimits: (agentId) => this.agents.cachedUsageLimits(agentId),
       },
       projects: this.pluginProjectAdds,
+      info: {
+        appVersion: () => this.options.appVersion,
+        api: (pluginId) => this.plugins.scriptApi(pluginId),
+      },
     }),
     onStatus: (statuses, dropped = []) => {
       const active = new Set<string>()
@@ -1392,6 +1405,7 @@ export class AgentHost {
   })
   private lastProcesses = '[]'
   private sentFolders: string | null = null
+  private foldersPending = false
   private activityTimer: NodeJS.Timeout | null = null
   private lastActivityJson = ''
   private liveActivityEnabled: boolean
@@ -1629,6 +1643,7 @@ export class AgentHost {
       },
       local: () => this.settingsLocal(),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
       ask: (sessionId, ask) => this.sessions.settingsAsked(sessionId, ask, SETTINGS_WAIT_MS),
       recorded: (sessionId, items) => this.sessions.settingsRecorded(sessionId, items),
@@ -1765,6 +1780,7 @@ export class AgentHost {
       settle: (sessionId, entryId, outcome) =>
         this.sessions.routineSettled(sessionId, entryId, outcome),
       directApply: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       recordApplied: (sessionId, ask, outcome) =>
         this.sessions.routineApplied(sessionId, ask, outcome),
     })
@@ -1804,6 +1820,7 @@ export class AgentHost {
         })
       },
       directSwitch: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       recorded: (sessionId, ask, restore) => this.sessions.mcpRecorded(sessionId, ask, restore),
       ask: (sessionId, ask) => this.sessions.mcpAsked(sessionId, ask, MCP_WAIT_MS),
       settle: (sessionId, entryId, outcome, restore) =>
@@ -1898,6 +1915,7 @@ export class AgentHost {
       },
       agents: () => this.agents.statuses(),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
       recorded: (sessionId, ask, outcome, restore) =>
         this.sessions.extensionRecorded(sessionId, ask, outcome, restore),
@@ -1939,6 +1957,7 @@ export class AgentHost {
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
       canCreateBot: (sessionId) =>
         this.sessions.isUserMessageTurn(sessionId) && !this.bots.isHandoffMainTurn(sessionId),
+      mustConfirmCreateBot: (sessionId) => this.sessions.isSubOrDerivedSession(sessionId),
       canOpenBotChat: (sessionId) =>
         this.sessions.isUserBotMainTurn(sessionId) && this.bots.canOpenSiblingChat(sessionId),
       openBotChat: (params) => this.bots.openSiblingChat(params),
@@ -1957,6 +1976,7 @@ export class AgentHost {
       ask: (sessionId, ask, waitMs) => this.sessions.botAsked(sessionId, ask, waitMs),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.botSettled(sessionId, entryId, outcome),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       canAutoApplyBotChange: (sessionId) => this.sessions.directConfigAccess(sessionId),
       canAutoApplySelfUpdate: (sessionId) =>
         this.settings.strictPermissions !== true &&
@@ -2348,7 +2368,9 @@ export class AgentHost {
           driver: new ComputerDriver({ path: computer.driverPath, log, platform }),
           self: { pids: [computer.selfPid, process.pid], ids: computer.selfIds },
           settings: () => this.settings.computerUse,
-          allowAppsDirectly: (sessionId) => this.sessions.relaxedSurfaceAccess(sessionId),
+          allowAppsDirectly: (sessionId) =>
+            this.sessions.isSessionFullAccess(sessionId) ||
+            this.sessions.relaxedSurfaceAccess(sessionId),
           turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
           sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Untitled',
           asked: (sessionId, requestId, app) =>
@@ -2421,7 +2443,8 @@ export class AgentHost {
       userDataPath: options.userDataPath,
       file: kettuPluginsFile(options.userDataPath, log),
       log,
-      appVersion: KETTU_VERSION, // yuyu: plugins name Kettu's versions
+      // yuyu: plugins name Kettu's versions, and may name ours beside them
+      appVersion: { kettu: KETTU_VERSION, app: options.appVersion },
       platform,
       settings: async () => {
         const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
@@ -2499,6 +2522,7 @@ export class AgentHost {
         this.syncBridgeEventsNeeded()
       },
       sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Session',
+      isOwnerDelegationSource: (sessionId) => this.sessions.isOwnerDelegationSource(sessionId),
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
       createLocalSession: (params) => this.sessions.create(params),
@@ -2581,9 +2605,13 @@ export class AgentHost {
           this.bots.botIdOfMainSession(caller.sessionId) ??
           this.bots.botIdOfChat(caller.sessionId) ??
           this.sessions.botIdOfSession(caller.sessionId),
-        requiresConfirmation: (caller) => this.sessions.isExternalBotSession(caller.sessionId),
+        requiresConfirmation: (caller) =>
+          !this.sessions.isSessionFullAccess(caller.sessionId) &&
+          this.sessions.isExternalBotSession(caller.sessionId),
         directGlobal: (caller) =>
-          !caller.external && this.sessions.directConfigAccess(caller.sessionId),
+          !caller.external &&
+          (this.sessions.isSessionFullAccess(caller.sessionId) ||
+            this.sessions.directConfigAccess(caller.sessionId)),
         written: (sessionId, write) => this.sessions.memoryWritten(sessionId, write),
         proposed: (sessionId, proposal) =>
           this.sessions.memoryProposed(sessionId, proposal, (entryId) => {
@@ -2601,8 +2629,10 @@ export class AgentHost {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId)
             ? false
-            : this.sessions.surfaceAccessOf(sessionId).fullAccess ||
+            : this.sessions.isSessionFullAccess(sessionId) ||
               this.sessions.relaxedSurfaceAccess(sessionId),
+        isFullAccess: (sessionId) =>
+          !isExternalStarter(sessionId) && this.sessions.isSessionFullAccess(sessionId),
         ask: (sessionId, tab) =>
           this.sessions.surfaceAccessAsked(
             sessionId,
@@ -2648,8 +2678,10 @@ export class AgentHost {
         fullAccess: (sessionId) =>
           isExternalStarter(sessionId)
             ? false
-            : this.sessions.surfaceAccessOf(sessionId).fullAccess ||
+            : this.sessions.isSessionFullAccess(sessionId) ||
               this.sessions.relaxedSurfaceAccess(sessionId),
+        isFullAccess: (sessionId) =>
+          !isExternalStarter(sessionId) && this.sessions.isSessionFullAccess(sessionId),
         used: (sessionId, name) => this.sessions.surfaceUsed(sessionId, 'device', name),
         shared: (sessionId, deviceId) => sharedWith(this.sharedDevices, deviceId, sessionId),
         allowAlways: (deviceId) => this.deviceAccess.add(deviceId),
@@ -2663,11 +2695,14 @@ export class AgentHost {
             : this.sessions.sessionAgent(sessionId),
         accessOf: (sessionId) => {
           if (isExternalStarter(sessionId)) return { planning: false, fullAccess: false }
-          const access = this.sessions.surfaceAccessOf(sessionId)
-          if (!access.planning && this.sessions.relaxedSurfaceAccess(sessionId)) {
-            return { planning: false, fullAccess: true }
+          const { planning } = this.sessions.surfaceAccessOf(sessionId)
+          return {
+            planning,
+            fullAccess:
+              !planning &&
+              (this.sessions.isSessionFullAccess(sessionId) ||
+                this.sessions.relaxedSurfaceAccess(sessionId)),
           }
-          return access
         },
         ask: (sessionId, terminal, ask) =>
           this.sessions.surfaceAccessAsked(
@@ -2948,6 +2983,7 @@ export class AgentHost {
       sessionRouterPath: options.sessionRouterPath ?? null,
       clineHostPath: options.clineHostPath ?? null,
       claudeSettingsDir: flagSettingsFolder(options.userDataPath),
+      providerRunsDir: privateRunsFolder(options.userDataPath),
       ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
       ...(options.detect ? { detect: options.detect } : {}),
       ...(options.protocols ? { protocols: options.protocols } : {}),
@@ -3042,6 +3078,7 @@ export class AgentHost {
       send: (portIds, event) => this.hub.send(portIds, event),
       log: (level, message) => this.diagnostics.log(level, message),
     })
+    this.shortage = this.createShortage(options.processControl ?? processControl(platform)) // yuyu: ours
     this.protocolBridge = new ProtocolBridgeSupervisor({
       resolveHelper: () =>
         this.installProtocolBridge().catch((error: unknown) => {
@@ -3744,7 +3781,14 @@ export class AgentHost {
             return
           }
           this.hub.broadcast(event)
-          if (summary.scratch || summary.worktree) this.sendFolders()
+          // A batch of scratch imports only needs one full folder snapshot.
+          if ((summary.scratch || summary.worktree) && !this.foldersPending) {
+            this.foldersPending = true
+            queueMicrotask(() => {
+              this.foldersPending = false
+              this.sendFolders()
+            })
+          }
           this.scheduleActivity()
           void this.bots.onLocalSessionUpdate({
             sessionId: summary.id,
@@ -4022,6 +4066,10 @@ export class AgentHost {
         cancelContinue: async (sessionId) => {
           if (this.sessions.has(sessionId)) await this.sessions.cancelContinue(sessionId)
         },
+        dismissInterrupted: (sessionId) => {
+          if (this.sessions.has(sessionId)) this.sessions.dismissInterrupted(sessionId)
+        },
+        interruptedWorkSessions: () => this.sessions.interruptedBotWorkSessions(),
         stopSession: async (sessionId) => {
           await this.sessions.stopFromTool(sessionId)
         },
@@ -4536,6 +4584,8 @@ export class AgentHost {
       },
       tasks: {
         start: (params, from, given) => this.tasks.start(params, from, given),
+        cancel: (taskId, sessionId) =>
+          this.cancelTask({ taskId, archive: 'if-no-output' }, sessionId),
         pastRuns: (workflowId) => this.tasks.pastRuns(workflowId),
         draftIds: () => this.tasks.draftIds(),
       },
@@ -4697,6 +4747,14 @@ export class AgentHost {
     // Before any agent starts: what a run before this one left is no process's any more.
     await clearFlagSettings(flagSettingsFolder(options.userDataPath)).catch((error: unknown) =>
       writeLog('warn', 'host', `Could not clear Claude Code's settings files: ${String(error)}`),
+    )
+    // Likewise the files of a session on a model provider, which hold its endpoint and headers.
+    await sweepPrivateRuns(privateRunsFolder(options.userDataPath)).catch((error: unknown) =>
+      writeLog(
+        'warn',
+        'host',
+        `Could not clear the files of sessions on model providers: ${String(error)}`,
+      ),
     )
     const host = new AgentHost(options)
     options.onCreated?.(host)
@@ -5020,6 +5078,15 @@ export class AgentHost {
     this.hub.broadcast(event)
   }
 
+  private async cancelTask(
+    { taskId, archive }: HostParams<'tasks.cancel'>,
+    sessionId?: string,
+  ): Promise<TaskView> {
+    const view = await cancelTask(this.tasks, taskId, { archive, sessionId })
+    if (archive && view.archivedAt !== null) this.projects.refreshActivity()
+    return view
+  }
+
   /** The workflow settings: suggestions, and which installed agents Auto may pick. */
   private workflowSettings(): WorkflowSettings {
     const agents = this.agents
@@ -5331,8 +5398,47 @@ export class AgentHost {
     this.onBattery = onBattery
   }
 
+  // yuyu: the notice that memory or disk space runs short
+  private createShortage(control: ProcessControl): ShortageMonitor {
+    const { platform } = this.options
+    const log = (level: 'info' | 'warn', message: string): void =>
+      this.diagnostics.log(level, message)
+    const processes = new ShortageProcesses({
+      platform,
+      control,
+      appName: PRODUCT_NAME,
+      agents: () => this.agents.servingProcesses(),
+      sessionOf: ({ agentId, served }) => {
+        const [first, ...others] = served ? this.sessions.servedBy(agentId, served) : []
+        return first ? { ...first, others: others.length } : null
+      },
+      stopAgent: async ({ agentId, served }) => {
+        if (!served) return
+        // Closing stores each session and ends its agent; the next message starts it again.
+        const sessions = this.sessions.servedBy(agentId, served)
+        await Promise.all(sessions.map(({ id }) => this.sessions.close(id)))
+        if (served.sessions === 'all') await this.agents.stop(agentId)
+      },
+      log,
+    })
+    return new ShortageMonitor({
+      read: async () => {
+        const { reading, ...figures } = await this.system.figures()
+        if (reading) this.idleRelease.heard(reading)
+        return figures
+      },
+      list: (short) => processes.list(short),
+      stop: (id, confirmed) => processes.stop(id, confirmed),
+      // A listing starts PowerShell on Windows, which takes far longer than `ps`.
+      listMs: platform === 'win32' ? 60_000 : 20_000,
+      send: (portIds, event) => this.hub.send(portIds, event),
+      log,
+    })
+  }
+
   private portClosed(portId: string): void {
     this.load.portClosed(portId)
+    this.shortage.portClosed(portId) // yuyu: ours
     this.mcpDrafts.delete(portId)
     this.runtimeRequests.portClosed(portId)
     this.consents.portClosed(portId)
@@ -5594,7 +5700,7 @@ export class AgentHost {
 
   /** `host:account`: updates the active Kettu account scoping artifact ownership and isolation. */
   setAccount(accountId: string | null): void {
-    this.artifacts.setAccount(accountId)
+    void this.artifacts.setAccount(accountId)
     if (accountId === this.accountId) return
     this.accountId = accountId
     this.syncWebhookRoute()
@@ -6378,7 +6484,13 @@ export class AgentHost {
    * computer's windows. False when no such window shows it.
    */
   private openSettings(sessionId: string, target: SettingsTarget): boolean {
-    const ports = this.sessions.showing(sessionId).filter((portId) => {
+    const page = this.sessions.browserSession(sessionId)
+    const candidates = new Set(this.sessions.showing(sessionId))
+    if (candidates.size === 0 && page && page !== sessionId) {
+      for (const portId of this.sessions.showing(page)) candidates.add(portId)
+    }
+    const ports = [...candidates].filter((portId) => {
+      if (!this.hub.isInteractivePort(portId)) return false
       const device = this.hub.deviceOf(portId)
       return device === null || (!target.desktop && device.browser === true)
     })
@@ -7486,7 +7598,7 @@ export class AgentHost {
   /** A secret a plugin's script reads; null while it is not set. */
   private pluginSecret(pluginId: string, key: string): string | null {
     if (!this.plugins.declaresSecret(pluginId, key)) {
-      throw new Error(t('plugins.noSecret', { key: key.slice(0, 100) }))
+      throw new PluginCallError('invalid_params', t('plugins.noSecret', { key: key.slice(0, 100) }))
     }
     return this.pluginSecrets[pluginId]?.[key] ?? null
   }
@@ -7592,6 +7704,9 @@ export class AgentHost {
 
   /** A removed plugin takes what it kept: its secrets, storage, and active memory routing. */
   private async pluginRemoved(pluginId: string): Promise<void> {
+    // Wait for the script unload queued by `syncPluginsChanged()` so the runtime is stopped before
+    // `PluginsService` deletes the plugin's folder on disk.
+    await this.pluginScripts.whenReady()
     this.pluginStorage.forget(pluginId)
     this.pluginChannels.forget(pluginId)
     this.pluginWebSockets.closeAll(pluginId)
@@ -8659,9 +8774,11 @@ export class AgentHost {
       this.browserAskAnsweredPending.delete(page)
     }
     const strictOrigins =
-      this.settings.strictPermissions === true ||
-      isExternalStarter(page) ||
-      this.sessions.requiresStrictBrowserOrigins(page)
+      !isExternalStarter(page) && this.sessions.isSessionFullAccess(page)
+        ? false
+        : this.settings.strictPermissions === true ||
+          isExternalStarter(page) ||
+          this.sessions.requiresStrictBrowserOrigins(page)
     const enrichedRequest: BrowserCallRequest = { ...request, strictOrigins }
     if (asking) {
       this.browserAsksInFlight.set(page, (this.browserAsksInFlight.get(page) ?? 0) + 1)
@@ -9180,7 +9297,7 @@ export class AgentHost {
     payload: unknown,
   ): void {
     if (!this.plugins.on(pluginId)) return
-    if (!this.plugins.permissionsOf(pluginId).includes('remote.stream')) return
+    if (!hasPermission(this.plugins.permissionsOf(pluginId), 'remote.stream')) return
     this.pluginHooks.tell(pluginId, PLUGIN_REMOTE_MESSAGE_EVENT, PLUGIN_REMOTE_MESSAGE_EVENT, {
       fromHostId,
       channel,
@@ -9387,13 +9504,15 @@ export class AgentHost {
       this.plugins.stop()
       this.pluginHost.stop()
       this.load.stop()
+      this.shortage.stop() // yuyu: ours
       this.usage.stop()
       this.artifacts.stop()
-      this.execRunner.killAll()
+      const stopExec = this.execRunner.killAll()
       this.mcpDiscovery.stop()
       this.fileWatches.stop()
       for (const unsubscribe of this.gitUnsubscribe) unsubscribe()
       await Promise.all([
+        stopExec.catch(() => {}),
         this.agents.stopAll(),
         this.protocolBridge.stop(),
         // Before the trees close, so the reaps of what its servers left are waited for.
@@ -9409,8 +9528,10 @@ export class AgentHost {
         this.computerRouter.shutdown(),
         stopAgyWorker(),
       ])
+      await this.artifactService.stop()
+      await this.artifacts.flush()
+      this.artifacts.canvases.dropAll()
       await Promise.all([
-        this.artifactService.stop(),
         this.htmlPreviews.stop(),
         this.providerLibrary.flush(),
         this.projects.flush(),
@@ -9511,6 +9632,7 @@ export class AgentHost {
   private async assertOpenFolder(canonical: string): Promise<void> {
     if (
       this.scratch.contains(canonical) ||
+      this.projects.find(canonical) !== undefined ||
       this.sessions.isSessionWorktree(canonical) ||
       this.sessions.isSessionProjectPath(canonical)
     ) {
@@ -10211,6 +10333,12 @@ export class AgentHost {
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
       'sessions.import': (params) => sessions.importSession(params),
+      'sessions.importLocal': (params, { device, portId }) => {
+        if (device) throw new HostError('forbidden', t('hostError.fileAccessHere'))
+        return sessions.importLocal(params, portId, (done) =>
+          this.hub.send([portId], { type: 'sessions.importProgress', id: params.id, done }),
+        )
+      },
       'sessions.open': async ({ sessionId }, { device }) => {
         const wantsDigest = !device || device.toolDigests
         return digestsFor(device, await sessions.open(sessionId, imagesFor(device), wantsDigest))
@@ -10293,6 +10421,10 @@ export class AgentHost {
       'sessions.idleRelease': () => this.idleRelease.readState(),
       'host.load.watch': (_, { portId }) => this.load.watch(portId),
       'host.load.unwatch': (_, { portId }) => this.load.unwatch(portId),
+      // yuyu: the notice that memory or disk space runs short, and stopping what uses it
+      'host.shortage.watch': ({ list }, { portId }) => this.shortage.watch(portId, list),
+      'host.shortage.unwatch': (_, { portId }) => this.shortage.unwatch(portId),
+      'host.shortage.stop': ({ id, confirmed }) => this.shortage.stopProcess(id, confirmed),
       'sessions.stopTask': ({ sessionId, taskId }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.stopTask(sessionId, taskId)
@@ -11078,7 +11210,7 @@ export class AgentHost {
       'tasks.setAutoPool': ({ taskId, pool }) => this.tasks.setAutoPool(taskId, pool),
       'tasks.allowSharedReview': ({ taskId, stepId }) =>
         this.tasks.allowSharedReview(taskId, stepId),
-      'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),
+      'tasks.cancel': (params) => this.cancelTask(params),
       'tasks.delete': async ({ taskId }) => {
         await this.tasks.delete(taskId)
         this.projects.refreshActivity()

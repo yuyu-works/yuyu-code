@@ -716,13 +716,17 @@ fun ArtifactViewerScreen(
                 scope.launch {
                     runCatching { host.client.deleteArtifact(artifactId, permanently = false) }
                         .onSuccess {
-                            app.showToast(
+                            app.showAsyncToast(
                                 message = YuyuStrings.tf("Moved “%@” to Recently deleted", titleText),
                                 actionLabel = YuyuStrings.t("Undo"),
                                 onAction = {
-                                    scope.launch {
-                                        runCatching { host.client.undeleteArtifact(artifactId) }
-                                    }
+                                    runCatching { host.client.undeleteArtifact(artifactId) }
+                                        .onFailure { err ->
+                                            if (err is kotlinx.coroutines.CancellationException) throw err
+                                            app.showToast(
+                                                err.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Undo failed"),
+                                            )
+                                        }
                                 },
                             )
                             onBack()
@@ -810,6 +814,7 @@ fun ArtifactViewerScreen(
                         is ViewerPayload.Document -> {
                             DocumentArtifactView(
                                 markdown = p.markdown,
+                                initialSection = parsedInitialPlace as? YuyuLink.Artifact.Place.Section,
                                 showSource = showDocumentSource,
                                 onLinkClick = ::handleArtifactLink,
                                 modifier = Modifier.fillMaxSize(),
@@ -844,6 +849,7 @@ fun ArtifactViewerScreen(
                             InteractiveCanvasArtifactView(
                                 document = p.document,
                                 layout = layout,
+                                initialFrameId = (parsedInitialPlace as? YuyuLink.Artifact.Place.Frame)?.id,
                                 version = p.content.version,
                                 activeSheetId = activeSheetId,
                                 runtimeScript = runtimeScript,
@@ -1929,6 +1935,7 @@ private fun SandboxedArtifactWebView(
 @Composable
 private fun DocumentArtifactView(
     markdown: String,
+    initialSection: YuyuLink.Artifact.Place.Section?,
     showSource: Boolean,
     onLinkClick: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -1936,11 +1943,12 @@ private fun DocumentArtifactView(
     val colors = Palette.colors
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
 
     Column(
         modifier = modifier
             .background(colors.desk)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 14.dp, vertical = 14.dp),
     ) {
         YuyuCard(
@@ -1985,6 +1993,8 @@ private fun DocumentArtifactView(
             } else {
                 YuyuMarkdown(
                     markdown = markdown,
+                    initialSection = initialSection,
+                    documentScroll = scrollState,
                     onLinkClick = onLinkClick,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2614,6 +2624,7 @@ private fun canvasNoteColor(color: CanvasNote.NoteColor, isDark: Boolean): Color
 private fun InteractiveCanvasArtifactView(
     document: CanvasDocument,
     layout: CanvasLayout,
+    initialFrameId: String?,
     version: Int,
     activeSheetId: String,
     runtimeScript: String,
@@ -2638,6 +2649,7 @@ private fun InteractiveCanvasArtifactView(
     var panX by remember(activeSheetId) { mutableFloatStateOf(0f) }
     var panY by remember(activeSheetId) { mutableFloatStateOf(0f) }
     var initialized by remember(activeSheetId) { mutableStateOf(false) }
+    var pendingFrameId by remember(initialFrameId) { mutableStateOf(initialFrameId) }
     var selectedPageIndex by remember(activeSheetId) { mutableIntStateOf(0) }
     var focusedPageIndex by remember(activeSheetId) { mutableStateOf<Int?>(null) }
 
@@ -2707,7 +2719,14 @@ private fun InteractiveCanvasArtifactView(
         LaunchedEffect(activeSheetId, layout, viewportW, viewportH) {
             if (!initialized && (layout.pages.isNotEmpty() || layout.notes.isNotEmpty())) {
                 initialized = true
-                fitAll()
+                val frame = pendingFrameId?.let { id -> layout.pages.indexOfFirst { it.page.id == id } }
+                pendingFrameId = null
+                if (frame != null && frame >= 0) {
+                    focusPage(frame)
+                    if (!layout.pages[frame].page.blank) focusedPageIndex = frame
+                } else {
+                    fitAll()
+                }
             }
         }
 
@@ -3662,13 +3681,14 @@ private fun CanvasFocusedPageOverlay(
     val pageFile = placed.page.file ?: ArtifactPaths.ENTRY
     val pageTitle = placed.page.name ?: YuyuStrings.tf("Page %lld", placed.page.number)
     var html by remember(version, pageFile) { mutableStateOf<String?>(null) }
+    var failed by remember(version, pageFile) { mutableStateOf(false) }
 
     LaunchedEffect(version, pageFile) {
         html = runCatching {
             withContext(Dispatchers.IO) {
                 String(fetchFile(version, pageFile), Charsets.UTF_8)
             }
-        }.getOrNull()
+        }.onFailure { failed = true }.getOrNull()
     }
 
     Column(
@@ -3748,7 +3768,11 @@ private fun CanvasFocusedPageOverlay(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                if (failed) {
+                    Text(YuyuStrings.t("Could not open this artifact"), style = YuyuType.body, color = colors.ink)
+                } else {
+                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                }
             }
         } else {
             SandboxedArtifactWebView(

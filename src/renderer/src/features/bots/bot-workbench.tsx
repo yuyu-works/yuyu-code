@@ -1,3 +1,5 @@
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import {
   lazy,
   Suspense,
@@ -44,6 +46,7 @@ import {
   isBotDefaultChat,
   isBotOutsideChat,
   isBotPrivate,
+  isBotRequestAwaitingApproval,
   resolveBotEmptyPermissionMode,
   type BotChat,
   type BotView,
@@ -1239,7 +1242,8 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
   const requests = useBotsStore(
     useShallow((s) =>
       Object.values(s.requestsById).filter(
-        (request) => request.botId === bot.id && request.archivedAt === null,
+        (request) =>
+          request.botId === bot.id && request.archivedAt === null && !request.supersededBy,
       ),
     ),
   )
@@ -1270,7 +1274,7 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
       const chat = chats.find((item) => item.sessionId !== null && item.sessionId === sessionId)
       const state = chat ? states[chat.id] : undefined
       if (!state) continue
-      if (request.status === 'waiting_user') {
+      if (isBotRequestAwaitingApproval(request)) {
         state.waiting = true
         state.waitingTitle ??= request.waitingTitle ?? request.title
       } else if (request.status === 'queued' || request.status === 'waiting_host') {
@@ -2004,7 +2008,8 @@ function AllChatsMenu({
       })
     }
     if (!state) return t('chats.idle')
-    if (state.waitingTitle) return t('chats.waiting', { title: state.waitingTitle })
+    if (state.waitingTitle)
+      return t('chats.waiting', { title: displayToolTitle(state.waitingTitle, currentLocale()) })
     if (state.waiting) return t('chats.waitingAny')
     if (state.running || state.working > 0) {
       return state.queued > 0
@@ -2656,7 +2661,7 @@ export function BotEmptyComposer({
             </div>
           </div>
         </div>
-        <DropOverlay shown={drop.over} starting={sending} agentName={bot.name} />
+        <DropOverlay shown={drop.over} starting={sending} agentName={bot.name} hostId={hostId} />
       </div>
     )
   }
@@ -2728,7 +2733,7 @@ export function BotEmptyComposer({
         </div>
       </div>
 
-      <DropOverlay shown={drop.over} starting={sending} agentName={bot.name} />
+      <DropOverlay shown={drop.over} starting={sending} agentName={bot.name} hostId={hostId} />
     </div>
   )
 }

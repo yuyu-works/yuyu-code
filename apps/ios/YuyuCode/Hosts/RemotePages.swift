@@ -1,12 +1,8 @@
 import CoreImage.CIFilterBuiltins
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
-/// Remote access on a host: when this device belongs to the computer's owner, every setting
-/// (remote switch, host name, paired devices, pairing codes, permissions, relays, direct
-/// connections, port tunnels, file inbox, and reset keys) is editable directly with mandatory
-/// confirmation alerts before any action that would cut off this device's active connection.
-/// Non-owner paired devices view the same page read-only.
+/// Show host-only settings as status, even on the owner's phone.
 struct RemoteAccessPage: View {
   let host: HostModel
   @Environment(AppModel.self) private var app
@@ -23,6 +19,10 @@ struct RemoteAccessPage: View {
   private var admin: HostAdminModel { host.admin }
   private var isOwner: Bool { host.info.sharedBy == nil }
   private var model: String { UIDevice.current.model }
+
+  private func canEdit(_ key: String) -> Bool {
+    isOwner && HostClient.canUpdateRemoteSetting(key)
+  }
 
   /// Whether this device's current connection is direct over LAN / VPN.
   private var isUsingDirect: Bool {
@@ -98,7 +98,7 @@ struct RemoteAccessPage: View {
 
     // MARK: Status & Name
     Section {
-      if isOwner && !alwaysOn {
+      if canEdit("enabled") && !alwaysOn {
         Toggle(
           isOn: Binding(
             get: { settings.remote.enabled },
@@ -133,7 +133,7 @@ struct RemoteAccessPage: View {
         }
       }
 
-      if isOwner {
+      if canEdit("name") {
         Button {
           renaming = true
         } label: {
@@ -153,7 +153,9 @@ struct RemoteAccessPage: View {
         } else if alwaysOn {
           Text("\(host.displayName) runs as a daemon, which keeps remote access on while it runs.")
         } else {
-          Text("Changes apply on \(host.displayName) right away and appear on all your devices.")
+          Text(
+            "Change remote access, permissions, direct connections and relays on the host computer.",
+            tableName: "Yuyu")
         }
       }
     }
@@ -181,14 +183,6 @@ struct RemoteAccessPage: View {
       if status.devices.isEmpty {
         Text("No devices yet.").foregroundStyle(Palette.ink3)
       }
-      if isOwner {
-        NavigationLink(value: AppRoute.manage(host.id, .addDevice)) {
-          Label("Add a device…", image: .plus)
-            .foregroundStyle(Palette.primaryInk)
-            .fontWeight(.medium)
-        }
-        .labelStyle(TintedLabelStyle())
-      }
     } header: {
       CountedHeader(title: Text("Devices"), count: status.devices.count)
     } footer: {
@@ -206,7 +200,7 @@ struct RemoteAccessPage: View {
         host: host,
         settings: settings,
         status: status,
-        isOwner: isOwner,
+        canManageRelays: canEdit("relayMode"),
         measuringRelays: measuringRelays,
         activeOfficialOrigin: activeOfficialOrigin,
         onChange: { action in change(action) },
@@ -227,21 +221,6 @@ struct RemoteAccessPage: View {
     // MARK: Port Tunnels & File Inbox
     if admin.supportsRemoteDataControl {
       remoteDataSections(settings)
-    }
-
-    // MARK: Reset Remote Access
-    if isOwner && admin.details?.remoteReset != false {
-      Section {
-        DestructiveRow(title: Text("Reset remote access…")) {
-          askResetRemoteAccess(status)
-        }
-      } footer: {
-        FormFootnoteMark {
-          Text(
-            "Disconnects every paired device, including this \(model), and gives \(host.displayName) a new identity key."
-          )
-        }
-      }
     }
   }
 
@@ -279,7 +258,7 @@ struct RemoteAccessPage: View {
     let anyRelayOn = officialOn || ownOn
 
     Section {
-      if isOwner {
+      if canEdit("terminal") {
         Toggle(
           isOn: Binding(
             get: { settings.remote.terminal },
@@ -330,7 +309,7 @@ struct RemoteAccessPage: View {
             Text("They can ask to connect. Approve each one on \(host.displayName) or on a paired phone.")
           }
 
-        if isOwner {
+        if canEdit("discoverable") {
           Toggle(
             isOn: Binding(
               get: { discoverable && anyRelayOn },
@@ -355,7 +334,7 @@ struct RemoteAccessPage: View {
       }
 
       if let preventSleep = settings.remote.preventSleep {
-        if isOwner {
+        if canEdit("preventSleep") {
           Picker(
             selection: Binding(
               get: { preventSleep },
@@ -404,7 +383,7 @@ struct RemoteAccessPage: View {
       }
 
     Section {
-      if isOwner && free {
+      if canEdit("direct") && free {
         Toggle(
           isOn: Binding(
             get: { settings.remote.direct.enabled },
@@ -440,7 +419,7 @@ struct RemoteAccessPage: View {
         }
       }
 
-      if isOwner {
+      if canEdit("direct") {
         Toggle(
           isOn: Binding(
             get: { settings.remote.direct.webEnabled },
@@ -467,7 +446,7 @@ struct RemoteAccessPage: View {
         }
       }
 
-      if isOwner {
+      if canEdit("direct") {
         Button {
           portDraft = settings.remote.direct.port.map(String.init) ?? ""
           editingPort = true
@@ -491,7 +470,7 @@ struct RemoteAccessPage: View {
       }
 
       NavigationLink {
-        AddressesPage(host: host, own: settings.remote.direct.addresses, editable: isOwner)
+        AddressesPage(host: host, own: settings.remote.direct.addresses, editable: canEdit("direct"))
       } label: {
         LabeledContent {
           Text(
@@ -615,26 +594,6 @@ struct RemoteAccessPage: View {
     }
   }
 
-  private func askResetRemoteAccess(_ status: RemoteAccessStatus) {
-    let count = status.devices.count
-    let reconnectHint: String =
-      if status.service {
-        String(localized: "Run kettu pair on \(host.displayName) or connect over SSH to pair again.")
-      } else {
-        String(localized: "Open Settings › Remote access on \(host.displayName) to pair devices again.")
-      }
-    confirm = Confirmation(
-      title: String(localized: "Reset remote access?"),
-      message: String(
-        localized:
-          "All ^[\(count) paired device](inflect: true) — including this \(model) — will be cut off immediately and \(host.displayName) will generate a new identity key. \(reconnectHint)"
-      ),
-      action: String(localized: "Reset")
-    ) {
-      change { try await host.client.resetRemoteAccess() }
-    }
-  }
-
   private func statusBadge(on: Bool) -> some View {
     Text(on ? "On" : "Off").foregroundStyle(on ? Palette.ink2 : Palette.ink3)
   }
@@ -655,7 +614,7 @@ struct RemoteAccessPage: View {
     }
 
     Section {
-      if isOwner {
+      if canEdit("allowUserForwards") && canEdit("allowLanForwards") {
         HostSettingSwitch(
           host: host,
           title: String(localized: "Allow loopback port forwarding"),
@@ -738,7 +697,7 @@ struct RemoteAccessPage: View {
           LabeledContent("Free space", value: FilePreview.bytes(free))
         }
       }
-      if isOwner {
+      if canEdit("inbox") {
         HostSettingSwitch(
           host: host,
           title: String(localized: "Confirm incoming files"),
@@ -861,7 +820,7 @@ struct RemoteAccessPage: View {
   /// The Kettu relay on an older host from before the owner's own relay.
   @ViewBuilder private func kettuRelayOnly(_ settings: HostSettings, _ status: RemoteAccessStatus) -> some View {
     Section {
-      if isOwner {
+      if canEdit("relay") {
         Toggle(
           isOn: Binding(
             get: { settings.remote.relay },
@@ -902,7 +861,7 @@ struct RemoteAccessPage: View {
     }
   }
 
-  /// Editable dual-relay controls for the official Kettu relay and the owner's own relay.
+  /// Hosts with separate switches for the official relay and the owner's own relay.
   @ViewBuilder private func dualRelaySections(_ settings: HostSettings, _ status: RemoteAccessStatus) -> some View {
     let officialOn = settings.remote.kettuRelayEnabled
     let ownOn = settings.remote.isOwnRelayEnabled
@@ -911,7 +870,7 @@ struct RemoteAccessPage: View {
       target: .official, officialEnabled: officialOn, ownEnabled: ownOn, status: status, excluding: app.deviceId)
 
     Section {
-      if isOwner {
+      if canEdit("relay") && canEdit("ownRelayEnabled") {
         Toggle(
           isOn: Binding(
             get: { officialOn },
@@ -1024,7 +983,7 @@ struct RemoteAccessPage: View {
       }
     }
 
-    if let disableWarning {
+    if canEdit("relay"), let disableWarning {
       let count = disableWarning.offlineDevices.count
       let names = disableWarning.offlineDevices.prefix(3).map(\.name).formatted(.list(type: .and))
       Section {
@@ -1058,10 +1017,10 @@ struct RemoteAccessPage: View {
         OwnRelayRow(
           report: own,
           link: own.connection ?? status.relay.flatMap(Self.ownLink),
-          change: isOwner
+          change: canEdit("ownRelay")
             ? { ownRelayForm = OwnRelayForm(url: own.url, pin: settings.remote.ownRelay?.pin, focus: .address) }
             : nil)
-        if isOwner {
+        if canEdit("ownRelay") {
           Button {
             ownRelayForm = OwnRelayForm(url: own.url, pin: settings.remote.ownRelay?.pin, focus: .key)
           } label: {
@@ -1092,7 +1051,7 @@ struct RemoteAccessPage: View {
   @ViewBuilder private func relayChoices(_ settings: HostSettings, _ status: RemoteAccessStatus) -> some View {
     let chosen = settings.remote.choice
     Section {
-      if isOwner {
+      if canEdit("relay") {
         ForEach(HostSettings.RelayChoice.allCases, id: \.self) { option in
           RadioRow(
             title: relayChoiceLabel(option),
@@ -1138,7 +1097,7 @@ struct RemoteAccessPage: View {
           OwnRelayRow(
             report: own,
             link: status.relay.flatMap(Self.ownLink),
-            change: isOwner
+            change: canEdit("ownRelay")
               ? { ownRelayForm = OwnRelayForm(url: own.url, pin: settings.remote.ownRelay?.pin, focus: .address) }
               : nil)
           LabeledContent {
@@ -1586,16 +1545,6 @@ struct DevicePage: View {
             Text("This \(model) is cut off at once and has to pair again.")
           }
         }
-      } else if isOwner {
-        Section {
-          DestructiveRow(title: Text("Remove \(device.name)…")) {
-            askRemoveOther(device)
-          }
-        } footer: {
-          FormFootnoteMark {
-            Text("\(device.name) is disconnected immediately and must pair again to access \(host.displayName).")
-          }
-        }
       }
     }
   }
@@ -1638,17 +1587,6 @@ struct DevicePage: View {
       message: String(
         localized:
           "This \(model) will disconnect from \(host.displayName) right away and its saved sessions will be cleared. To use \(host.displayName) again, pair it from Settings › Remote access or with kettu pair."
-      ),
-      action: String(localized: "Remove")
-    ) { removeDevice(device) }
-  }
-
-  private func askRemoveOther(_ device: PairedDevice) {
-    confirm = Confirmation(
-      title: String(localized: "Remove \(device.name)?"),
-      message: String(
-        localized:
-          "\(device.name) will be cut off from \(host.displayName) right away and will need a new pairing code to reconnect."
       ),
       action: String(localized: "Remove")
     ) { removeDevice(device) }

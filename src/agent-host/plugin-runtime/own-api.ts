@@ -2,6 +2,7 @@
 // the line it says about itself. No permission is needed for any of it, since it reaches nothing
 // but the plugin's own data.
 
+import { PluginCallError } from '@shared/plugin-host'
 import { PLUGIN_STORAGE_LIMITS, type PluginSettingValue } from '@shared/plugins'
 import type { PluginApiCall } from './call'
 import type { PluginStorage } from './storage'
@@ -26,7 +27,10 @@ function key(args: unknown[], what: string): string {
     value.length === 0 ||
     value.length > PLUGIN_STORAGE_LIMITS.keyChars
   ) {
-    throw new Error(`${what} must be a key of 1 to ${PLUGIN_STORAGE_LIMITS.keyChars} characters`)
+    throw new PluginCallError(
+      'invalid_params',
+      `${what} must be a key of 1 to ${PLUGIN_STORAGE_LIMITS.keyChars} characters`,
+    )
   }
   return value
 }

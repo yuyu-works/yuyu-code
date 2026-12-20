@@ -111,13 +111,10 @@ export function redactKeyLast4(secret: string | null | undefined): string | null
 
 /** 将上游地址格式化为无协议头与凭据的 `host/path` 摘要，用于界面提示与默认命名。 */
 export function hostLabelOf(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl.trim())
-    const path = parsed.pathname.replace(/\/+$/, '')
-    return `${parsed.host}${path}`
-  } catch {
-    return rawUrl.trim()
-  }
+  const parsed = URL.parse(rawUrl)
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return ''
+  const path = parsed.pathname.replace(/\/+$/, '')
+  return `${parsed.host}${path}`
 }
 
 /** 规范化地址以便与预设服务商及既有服务商进行主机与路径匹配。 */

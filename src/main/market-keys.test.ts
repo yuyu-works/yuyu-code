@@ -6,6 +6,7 @@ import type { MarketServer } from '@shared/marketplace'
 import type { Logger } from './log'
 import { MarketKeys, MarketKeysError, marketKeysFile, type MarketKeysPush } from './market-keys'
 import type { IdentityCipher } from './remote-identity'
+import { desktopCipher } from './secret-storage'
 
 const TOKEN = 'ghp_0123456789abcdefSECRET'
 
@@ -527,6 +528,8 @@ describe('applySyncSecrets store limit parity', () => {
     expect(
       Object.keys(reloaded.contentsForHost().botChannelSecrets?.bcc_0123456789abcdefABCD ?? {}),
     ).toHaveLength(16)
+    // Loading the store prunes unknown servers in the background.
+    await reloaded.flush()
     const names = await readdir(dir)
     expect(names.some((name) => name.startsWith('market-keys.corrupt-'))).toBe(false)
   })
@@ -970,6 +973,79 @@ describe('importing a discovered MCP server', () => {
 })
 
 describe('model provider API keys', () => {
+  it('keeps legacy keys marked plain when Linux offers only v10 for migration', async () => {
+    const original = await load({ cipher: NO_ENCRYPTION, plainTextAllowed: true })
+    await original.setProviderKey('deepseek', 'fake-original')
+    const before = await fileText()
+    const fallback = desktopCipher(
+      {
+        isAsyncEncryptionAvailable: async () => true,
+        getSelectedStorageBackend: () => 'gnome_libsecret',
+        encryptStringAsync: async () => Buffer.from('v10-fixture'),
+        decryptStringAsync: async () => {
+          throw new Error('unexpected read')
+        },
+      },
+      'linux',
+    )
+    const keys = await load({ cipher: fallback })
+    await keys.flush()
+    expect(await fileText()).toBe(before)
+    expect(keys.contentsForHost().providerKeysPlainText).toBe(true)
+    const unlocked = await load()
+    await unlocked.flush()
+    expect(unlocked.contentsForHost().providerKeysPlainText).toBeUndefined()
+    expect((await load()).contentsForHost().providerKeys).toEqual({ deepseek: 'fake-original' })
+  })
+
+  it.each(['locked', 'unavailable', 'basic_text'] as const)(
+    'keeps the original file read-only while the keyring is %s',
+    async (state) => {
+      const original = await load()
+      await original.setProviderKey('deepseek', 'fake-original')
+      const before = await fileText()
+      const blocked: IdentityCipher = {
+        ...cipher(state !== 'unavailable'),
+        plainText: () => state === 'basic_text',
+        decrypt: async () => {
+          throw new Error('Keyring unavailable')
+        },
+      }
+      const keys = await load({ cipher: blocked })
+      expect(keys.isReadOnly()).toBe(true)
+      await expect(keys.setProviderKey('deepseek', 'fake-replacement')).rejects.toMatchObject({
+        code: 'unavailable',
+      })
+      await keys.applySyncSecrets({ providerKeys: { deepseek: null } })
+      await keys.flush()
+      expect(await fileText()).toBe(before)
+      expect((await readdir(dir)).some((name) => name.includes('.corrupt-'))).toBe(false)
+      expect((await load()).contentsForHost().providerKeys).toEqual({ deepseek: 'fake-original' })
+    },
+  )
+
+  it('never writes new provider keys using basic_text, even after loading', async () => {
+    let basic = false
+    const keys = await load({ cipher: { ...cipher(), plainText: () => basic } })
+    basic = true
+    await expect(keys.setProviderKey('deepseek', 'fake-new')).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+    expect(await readdir(dir)).not.toContain('market-keys.json')
+  })
+
+  it('still quarantines invalid contents after successful decryption', async () => {
+    const original = await load()
+    await original.setProviderKey('deepseek', 'fake-original')
+    await load({
+      cipher: {
+        ...cipher(),
+        decrypt: async () => ({ result: 'not JSON', shouldReEncrypt: false }),
+      },
+    })
+    expect((await readdir(dir)).some((name) => name.startsWith('market-keys.corrupt-'))).toBe(true)
+  })
+
   it('encrypts provider keys on desktop, persists across reloads, and clears cleanly', async () => {
     const keys = await load()
     await keys.setProviderKey('deepseek', 'sk-provider-secret-7f3a')

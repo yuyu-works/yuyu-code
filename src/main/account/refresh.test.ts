@@ -3,14 +3,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DAEMON_GRANT_TIMEOUT_MS, type DaemonTarget } from '@shared/host-control'
+import { reportSubmitResult } from '@shared/report'
 import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
+import { desktopCipher } from '../secret-storage'
 import { beginDaemonPairing } from '../daemon-retry'
-import { Account, NotSignedIn } from './index'
+import { Account, AVATAR_RETRY_COOLDOWN_MS, NotSignedIn } from './index'
 import { AccountApi, type AccountFetch } from './service'
 import {
   accountFile,
   readAccount,
+  sealToken,
   withAccountRefreshLock,
   writeAccount,
   type StoredAccount,
@@ -128,6 +131,100 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     await rm(dir, { recursive: true, force: true })
   })
 
+  const avatarUrl = 'https://www.gravatar.com/avatar/' + 'a'.repeat(64)
+
+  async function changeProfile(id: string, url: string | null, token: string): Promise<void> {
+    await writeAccount(file, {
+      profile: { id, email: 'me@example.com', name: null, avatarUrl: url },
+      subscription: 'active',
+      token,
+      encrypted: false,
+      plainText: true,
+    })
+  }
+
+  it('distinguishes a pending account picture from no source and reports a failed read', async () => {
+    const first = deferred<string | null>()
+    const avatar = vi.fn(() => first.promise)
+    const account = await loadAccount(async () => json({}), { avatar })
+    expect(account.status()).toMatchObject({ account: { avatar: null } })
+    await changeProfile('acct-1', avatarUrl, 'refresh-2')
+    await account.reload()
+    expect(statuses.at(-1)).toMatchObject({ account: { avatar: null, avatarPending: true } })
+    first.resolve(null)
+    await first.promise
+    expect(statuses.at(-1)).toMatchObject({ account: { avatar: null, avatarPending: false } })
+    await changeProfile('acct-1', null, 'refresh-3')
+    await account.reload()
+    expect(account.status()).toMatchObject({ account: { avatar: null, avatarPending: false } })
+    expect(avatar).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a transient account avatar failure once without another status read', async () => {
+    vi.useFakeTimers()
+    const avatar = vi
+      .fn<() => Promise<string | null>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue('picture')
+    const account = await loadAccount(async () => json({}), { avatar })
+    await changeProfile('acct-1', avatarUrl, 'refresh-2')
+    await account.reload()
+    now += AVATAR_RETRY_COOLDOWN_MS
+    await vi.advanceTimersByTimeAsync(AVATAR_RETRY_COOLDOWN_MS)
+    expect(statuses.at(-1)).toMatchObject({ account: { avatar: 'picture' } })
+    await vi.advanceTimersByTimeAsync(10 * AVATAR_RETRY_COOLDOWN_MS)
+    expect(avatar).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the same source while a background account picture is being replaced', async () => {
+    const refresh = deferred<string | null>()
+    const avatar = vi
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce('first')
+      .mockReturnValueOnce(refresh.promise)
+      .mockResolvedValueOnce('third')
+    const account = await loadAccount(async () => json({}), { avatar })
+    await changeProfile('acct-1', avatarUrl, 'refresh-2')
+    await account.reload()
+    const initial = account.status()
+    if (initial.state !== 'signed-in') throw new Error('Expected a stored account')
+    const source = initial.account.avatarSource
+    expect(source).toEqual(expect.any(Number))
+    account.retryAvatar()
+    expect(account.status()).toMatchObject({ account: { avatar: 'first', avatarSource: source } })
+    refresh.resolve('second')
+    await refresh.promise
+    expect(account.status()).toMatchObject({ account: { avatar: 'second', avatarSource: source } })
+    await changeProfile('acct-1', avatarUrl + '?v=2', 'refresh-2')
+    await account.reload()
+    expect(account.status()).toMatchObject({
+      account: { avatar: 'third', avatarSource: expect.any(Number) },
+    })
+    expect(account.status()).not.toMatchObject({ account: { avatarSource: source } })
+  })
+
+  it('isolates a reused avatar URL across sign-ins and drops late answers', async () => {
+    const late = deferred<string | null>()
+    const avatar = vi
+      .fn<() => Promise<string | null>>()
+      .mockResolvedValueOnce('first')
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce('third')
+    const account = await loadAccount(async () => json({}), { avatar })
+    await changeProfile('acct-1', avatarUrl, 'refresh-2')
+    await account.reload()
+    expect(account.status()).toMatchObject({ account: { avatar: 'first' } })
+    await changeProfile('acct-2', avatarUrl, 'refresh-3')
+    await account.reload()
+    expect(account.status()).toMatchObject({ account: { id: 'acct-2', avatar: null } })
+    await changeProfile('acct-2', avatarUrl + '?v=2', 'refresh-4')
+    await account.reload()
+    late.resolve('second')
+    await late.promise
+    expect(account.status()).toMatchObject({ account: { avatar: 'third' } })
+    expect(avatar).toHaveBeenCalledTimes(3)
+  })
+
   const upload = {
     bundle: new Uint8Array(4),
     description: 'test',
@@ -174,6 +271,30 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     refused.resolve(json({ error: 'invalid_token' }, 401))
     expect(await pending).toEqual({ ok: false, reason: 'signed_out' })
     expect(reports).toBe(1)
+  })
+
+  it('keeps report quota errors distinct from daily limits, including across hosts', async () => {
+    const reason = 'report_quota_exceeded'
+    const message = 'Remove old reports and try again.'
+    const fetch = vi.fn<AccountFetch>(async (url) =>
+      new URL(url).pathname === '/api/oauth/token'
+        ? json({ access_token: 'access-1', refresh_token: 'next', expires_in: 3600 })
+        : json({ error: reason, error_description: 'report quota exceeded', message }, 403),
+    )
+    const account = await loadAccount(fetch)
+    const result = await account.submitReport(upload)
+    expect(result).toEqual({ ok: false, reason, message })
+    expect(reportSubmitResult(result)).toEqual(result)
+    expect(reportSubmitResult({ ok: false, reason, message: '  ' })).toEqual({ ok: false, reason })
+    expect(reportSubmitResult({ ok: false, reason: 'unknown', message })).toEqual({
+      ok: false,
+      reason: 'failed',
+    })
+    expect(fetch).toHaveBeenCalledTimes(2)
+    fetch.mockResolvedValueOnce(
+      json({ error: reason, error_description: 'report quota exceeded' }, 403),
+    )
+    expect(await account.submitReport(upload)).toEqual({ ok: false, reason })
   })
 
   it('does not retry a rate-limited report', async () => {
@@ -367,6 +488,174 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       expect(account.status().state).toBe('signed-in')
       expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
     }
+  })
+
+  function rotatingSignIn() {
+    const items = new Map<string, string>()
+    const state = { backend: 'ready' }
+    const cipher = desktopCipher(
+      {
+        isAsyncEncryptionAvailable: async () => state.backend !== 'unavailable',
+        getSelectedStorageBackend: () =>
+          state.backend === 'basic_text' ? 'basic_text' : 'gnome_libsecret',
+        encryptStringAsync: async (text) => {
+          if (state.backend === 'locked') throw new Error('Keyring locked')
+          // A locked GNOME keyring can still report libsecret and round-trip fallback data.
+          const id = (state.backend === 'fallback' ? 'v10' : 'v11') + items.size
+          items.set(id, text)
+          return Buffer.from(id)
+        },
+        decryptStringAsync: async (bytes) => {
+          const result = items.get(bytes.toString())
+          if (
+            !result ||
+            state.backend === 'locked' ||
+            state.backend === 'unreadable' ||
+            (state.backend === 'fallback' && bytes.toString().startsWith('v11'))
+          ) {
+            throw new Error('Keyring locked')
+          }
+          return { result, shouldReEncrypt: false }
+        },
+      },
+      'linux',
+    )
+    const sent: string[] = []
+    let rotatedAt: number | undefined
+    const fetch: AccountFetch = async (_, init) => {
+      const token = new URLSearchParams(String(init.body)).get('refresh_token') ?? ''
+      sent.push(token)
+      if (token === 'refresh-1') {
+        rotatedAt ??= now
+        if (now - rotatedAt <= 120_000) {
+          return json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 })
+        }
+      } else if (token === 'refresh-2' && rotatedAt !== undefined) {
+        return json({ access_token: 'access-3', refresh_token: 'refresh-3', expires_in: 3600 })
+      }
+      return json({ error: 'invalid_grant', reason: 'refresh_token_reused' }, 400)
+    }
+    return { cipher, fetch, sent, state }
+  }
+
+  it.each(['unavailable', 'basic_text', 'locked', 'unreadable', 'fallback'])(
+    'defers legacy token rotation while storage is %s',
+    async (backend) => {
+      const { cipher, fetch, sent, state } = rotatingSignIn()
+      const before = await readFile(file, 'utf8')
+      state.backend = backend
+      const account = await loadAccount(fetch, { cipher })
+      expect.soft(await account.currentToken()).toBeNull()
+      expect.soft(sent).toEqual([])
+      expect(account.status().state).toBe('signed-in')
+      expect(await readFile(file, 'utf8')).toBe(before)
+      account.stop()
+
+      now += 121_000
+      state.backend = 'ready'
+      const restarted = await loadAccount(fetch, { cipher })
+      expect((await restarted.currentToken())?.token).toBe('access-2')
+      expect(restarted.status().state).toBe('signed-in')
+      const saved = (await readAccount(file, () => {}))!
+      expect(saved).toMatchObject({ encrypted: true, plainText: false })
+      expect(Buffer.from(saved.token, 'base64').toString('utf8', 0, 3)).toBe('v11')
+    },
+  )
+
+  it.each([
+    { backend: 'unavailable', encrypted: false },
+    { backend: 'basic_text', encrypted: false },
+    { backend: 'locked', encrypted: false },
+    { backend: 'locked', encrypted: true },
+    { backend: 'fallback', encrypted: false },
+    { backend: 'fallback', encrypted: true },
+  ])(
+    'recovers the rotated token after $backend during refresh (encrypted: $encrypted)',
+    async ({ backend, encrypted }) => {
+      const { cipher, fetch, sent, state } = rotatingSignIn()
+      if (encrypted) {
+        const original = (await readAccount(file, () => {}))!
+        await writeAccount(file, { ...original, ...(await sealToken(original.token, cipher)) })
+      }
+      const account = await loadAccount(
+        async (url, init) => {
+          const response = await fetch(url, init)
+          state.backend = backend
+          return response
+        },
+        { cipher },
+      )
+      await account.currentToken()
+      account.stop()
+      expect(sent).toEqual(['refresh-1'])
+      const saved = await readFile(file, 'utf8')
+      expect(saved).not.toContain('refresh-2')
+      expect(saved).not.toContain('access-2')
+      expect.soft(JSON.parse(saved)).toMatchObject({
+        token: expect.stringMatching(/^rotation-v1:/),
+        encrypted: true,
+        plainText: false,
+      })
+
+      now += 121_000
+      const stillLocked = await loadAccount(fetch, { cipher })
+      expect.soft(await stillLocked.currentToken()).toBeNull()
+      expect.soft(sent).toEqual(['refresh-1'])
+      expect.soft(await readFile(file, 'utf8')).toBe(saved)
+      stillLocked.stop()
+      state.backend = 'ready'
+      const restarted = await loadAccount(fetch, { cipher })
+      expect((await restarted.currentToken())?.token).toBe('access-3')
+      expect(sent).toEqual(['refresh-1', 'refresh-2'])
+      expect(restarted.status().state).toBe('signed-in')
+    },
+  )
+
+  it('retries a transient rotated token write without spending the old token again', async () => {
+    const { cipher, fetch, sent } = rotatingSignIn()
+    writeHook = async () => {
+      writeHook = null
+      throw new Error('Temporary write failure')
+    }
+    const account = await loadAccount(fetch, { cipher })
+    await account.currentToken()
+    account.stop()
+    now += 121_000
+    const restarted = await loadAccount(fetch, { cipher })
+    expect((await restarted.currentToken())?.token).toBe('access-3')
+    expect(sent).toEqual(['refresh-1', 'refresh-2'])
+  })
+
+  it('keeps an encrypted sign-in through a locked keyring and retries after unlock', async () => {
+    const stored = (await readAccount(file, () => {}))!
+    await writeAccount(file, {
+      ...stored,
+      encrypted: true,
+      plainText: false,
+      token: Buffer.from('refresh-1').toString('base64'),
+    })
+    const before = await readFile(file, 'utf8')
+    let locked = true
+    const fetchMock = vi.fn<AccountFetch>(async () =>
+      json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 }),
+    )
+    const account = await loadAccount(fetchMock, {
+      cipher: {
+        ...plainCipher,
+        available: async () => true,
+        plainText: () => false,
+        decrypt: async (encrypted) => {
+          if (locked) throw new Error('Keyring unavailable')
+          return plainCipher.decrypt(encrypted)
+        },
+      },
+    })
+    expect(await account.currentToken()).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(account.status().state).toBe('signed-in')
+    expect(await readFile(file, 'utf8')).toBe(before)
+    locked = false
+    expect((await account.currentToken())?.token).toBe('access-2')
   })
 
   it('signs out cleanly and clears saved credentials on explicit invalid_grant and account_disabled', async () => {
@@ -848,6 +1137,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     const folder = () => join(dir, 'remote', 'daemon-requests')
     function service(
       reply?: (op: string, n: number) => Response | undefined | Promise<Response | undefined>,
+      offered = reservation,
     ) {
       const ops: string[] = []
       const ids: string[] = []
@@ -888,13 +1178,13 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
             !JSON.stringify(body).includes(target.publicKey)
         } else {
           valid &&=
-            body.familyId === reservation.familyId &&
-            body.ticket === reservation.ticket &&
+            body.familyId === offered.familyId &&
+            body.ticket === offered.ticket &&
             Object.keys(body).length === 3
         }
         const response = await reply?.(op, ops.filter((v) => v === op).length)
         if (response) return response
-        if (op === 'prepare') return json(reservation)
+        if (op === 'prepare') return json(offered)
         if (op === 'deliver') return json(delivered)
         return new Response(null, { status: 204 })
       }
@@ -1172,6 +1462,96 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
           deadline: Date.now() + 100_000,
           confirm,
         })
+
+        const replacement = {
+          ...reservation,
+          familyId: '00000000-0000-7000-8000-000000000002',
+          ticket: 'c'.repeat(43),
+        }
+
+        it('keeps a lost delivery on the same id until a live revocation is confirmed', async () => {
+          const first = service((op) => {
+            if (op === 'deliver') throw new Error('lost reply')
+          })
+          const account = await loadAccount(first.fetch)
+          expect(await account.grantDaemon(paired, 'new', ready, retry())).toEqual({
+            ok: false,
+            reason: 'unconfirmed',
+          })
+          account.stop()
+          expect(first.ops).toEqual(['prepare', 'deliver'])
+          expect(first.valid()).toBe(true)
+
+          const next = service((op, n) => {
+            if (op !== 'prepare') return
+            if (n === 1) return json({ error: 'device_conflict' }, 409)
+            if (n <= 3) return revoked()
+          }, replacement)
+          const reopened = await loadAccount(next.fetch)
+          const confirm = vi.fn(async () => true)
+          const attempt = () =>
+            reopened.grantDaemon(paired, 'existing', ready, retry(), options(confirm))
+          const [id] = first.ids
+          const answers = await Promise.all([attempt(), attempt()])
+          expect(answers).toContainEqual({ ok: false, reason: 'conflict' })
+          expect(answers).toContainEqual({ ok: false, reason: 'failed' })
+          expect(next.ops).toEqual(['prepare'])
+          expect(next.ids).toEqual([id])
+          expect(confirm).not.toHaveBeenCalled()
+
+          confirm.mockResolvedValueOnce(false)
+          expect(await attempt()).toEqual({ ok: false, reason: 'request_revoked' })
+          expect(confirm).toHaveBeenCalledExactlyOnceWith('request_revoked')
+          expect(next.ids).toEqual([id, id])
+          expect(await attempt()).toMatchObject({ ok: true, familyId: replacement.familyId })
+          expect(confirm).toHaveBeenCalledTimes(2)
+          expect(next.ids.slice(0, 3)).toEqual([id, id, id])
+          expect(next.ids[3]).not.toBe(id)
+          expect(next.ops).toEqual(['prepare', 'prepare', 'prepare', 'prepare', 'deliver'])
+          expect(next.valid()).toBe(true)
+        })
+
+        it.each(['discarded', 'still reserved'])(
+          'retries a lost discard reply with the original id when %s',
+          async (state) => {
+            const first = service((op) => {
+              if (op === 'discard') throw new Error('lost reply')
+            })
+            const account = await loadAccount(first.fetch)
+            const connected = async () => !first.ops.length
+            expect((await account.grantDaemon(paired, 'new', connected, retry())).ok).toBe(false)
+            account.stop()
+            expect(first.ops).toEqual(['prepare', 'discard'])
+            expect(first.valid()).toBe(true)
+
+            const expires = now + 5 * 60_000
+            const next = service((op) => {
+              if (op === 'prepare' && state === 'still reserved' && now < expires)
+                return json({ error: 'device_conflict' }, 409)
+            }, replacement)
+            const reopened = await loadAccount(next.fetch)
+            const confirm = vi.fn(async () => true)
+            const attempt = () =>
+              reopened.grantDaemon(paired, 'existing', ready, retry(), options(confirm))
+            await reopened.grantDaemon(target, 'existing', ready)
+            expect(next.ops).toEqual([])
+            if (state === 'still reserved') {
+              expect(await attempt()).toEqual({ ok: false, reason: 'conflict' })
+              expect(next.ops).toEqual(['prepare'])
+              now = expires + 1
+            }
+            const answers = await Promise.all([attempt(), attempt()])
+            expect(answers.filter((answer) => answer.ok)).toMatchObject([
+              { familyId: replacement.familyId },
+            ])
+            expect(next.ops).toEqual(
+              state === 'discarded' ? ['prepare', 'deliver'] : ['prepare', 'prepare', 'deliver'],
+            )
+            expect(new Set([...first.ids, ...next.ids]).size).toBe(1)
+            expect(confirm).not.toHaveBeenCalled()
+            expect(next.valid()).toBe(true)
+          },
+        )
 
         it('accepts a single new request after a live prepare refusal and a separate confirmation', async () => {
           const s = service((op, n) => (op === 'prepare' && n === 1 ? revoked() : undefined))

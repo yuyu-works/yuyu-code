@@ -35,6 +35,7 @@
   },
   "controls": {
     "model": "模型",
+    "modelTriggerTitle": "{{model}} · 推理强度 {{effort}}",
     "modelOutOfCredit": "模型，余额不足",
     "options": "选项",
     "changesBetweenTurns": "仅在两轮对话之间可更改",
@@ -94,7 +95,10 @@
     "undo": "撤销",
     "stopTitle": "停止后台工作并换成 {{agent}}？",
     "stopBody": "这些在 {{current}} 里运行，换智能体时会停止：",
-    "stopConfirm": "停止并切换"
+    "stopConfirm": "停止并切换",
+    "stopUnknownTitle": "无法确认后台工作，仍要换成 {{agent}}？",
+    "stopUnknownBody": "Kettu 没能确认 {{current}} 是否还有后台工作正在运行。换智能体会停止仍在运行的工作。",
+    "stopUnknownConfirm": "仍要切换"
   },
   "agentPicker": {
     "label": "智能体和模型：{{agent}}，{{model}}",
@@ -449,6 +453,8 @@
     "sentLinkedFolder": "以文件夹链接发送",
     "dropTitle": "松手即可添加",
     "dropHint": "图片、文件和文件夹 · 一次最多 {{count}} 个",
+    "dropPathHint": "按住 {{alt}} 插入路径",
+    "dropRemoteHint": "会话在另一台电脑上，只能添加附件",
     "notOnDisk": "它不是磁盘上的文件，无法添加。",
     "theAgent": "智能体",
     "folderOtherHost": "这台电脑上的文件夹不能发到另一台电脑上的会话，请改为添加里面的文件。",

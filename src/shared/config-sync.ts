@@ -323,6 +323,9 @@ export type SyncStateKind =
 
 /** Why one item is not synced while everything else is. */
 export type SyncIssueReason =
+  | 'folder_restored'
+  | 'awaiting_provider_key'
+  | 'legacy_provider_headers'
   | 'too_large'
   | 'read_failed'
   /** This computer could not save it, so it is not counted as here yet. */
@@ -333,6 +336,11 @@ export type SyncIssueReason =
   | 'store_full'
   | 'undecryptable'
   | 'blob_missing'
+
+/** An empty settings group, so earlier clients can read it without applying any fields. */
+export function isConflictNoticeGroup(domain: ConfigSyncDomain, itemId: string): boolean {
+  return domain === 'settings' && /^conflict-notice-[a-f0-9]{64}$/.test(itemId)
+}
 
 /** One item that did not sync, without affecting the others. */
 export interface SyncIssue {
@@ -386,7 +394,8 @@ export interface SyncRemoteStatus {
   enabled: boolean
   proRequired?: boolean
   vaultGeneration: number
-  cursor: number
+  /** Older self-hosted relays report the revision only in the item list. */
+  cursor: number | null
   usedBytes: number
   quotaBytes: number | null
   itemCount?: number
@@ -489,6 +498,8 @@ export interface SyncStorageBackend {
     ifNoneMatch?: '*'
     deviceId?: string
     keyId?: string
+    canWrite?: () => boolean
+    signal?: AbortSignal
   }): Promise<SyncPutResult>
   delete(params: {
     domain: ConfigSyncDomain
@@ -496,9 +507,11 @@ export interface SyncStorageBackend {
     vaultGeneration: number
     ifMatch?: string
     keyId?: string
+    canWrite?: () => boolean
+    signal?: AbortSignal
   }): Promise<SyncDeleteResult>
-  /** Empties the vault; `vaultGeneration` is the generation the caller means to empty. */
-  reset(params?: { vaultGeneration: number }): Promise<{
+  /** Only backends that atomically check the generation and empty the vault can offer reset. */
+  reset?(params: { vaultGeneration: number }): Promise<{
     vaultGeneration: number
     usedBytes: number
   }>
@@ -646,6 +659,8 @@ export interface ConfigSyncConflictItem {
   remotePreview: string
   /** Whether both versions can stay, the other one under a new name. Hosts before it leave it out. */
   canKeepBoth?: boolean
+  /** A local choice may take the remote key if the user cleared the local one. */
+  mayUseRemoteKey?: boolean
   /** Whether a side is a deletion, whose preview is empty. Hosts before it leave them out. */
   localDeleted?: boolean
   remoteDeleted?: boolean
@@ -750,6 +765,8 @@ export interface ConfigSyncState {
   requireExecutableGate: boolean
   pendingApprovals: PendingExecutableApproval[]
   conflicts: ConfigSyncConflictItem[]
+  /** Only the computer that detected the conflict has copies to compare and resolve. */
+  peerConflictNotices?: { id: string; slot: string; deviceName: string }[]
   snapshots: SyncBackupSnapshot[]
   maxSnapshots: number
   handoff: ConfigSyncKeyHandoffRequest | null
@@ -760,6 +777,10 @@ export interface ConfigSyncState {
   error: string | null
   /** The kind of `error`, such as `sync_disabled`, for a text in the user's language. */
   errorCode?: string | null
+  /** Identifies the unconfirmed request this computer can stop checking. */
+  pendingResetId?: string
+  /** The user can resume with the key retained after an interrupted reset. */
+  resumeAfterReset?: boolean
 }
 
 /** 渲染层 `window.kettu.configSync` 统一接口契约。 */
@@ -789,6 +810,7 @@ export interface ConfigSyncApi {
   resolveConflict(input: ConfigSyncResolveConflictInput): Promise<ConfigSyncState>
   restoreSnapshot(snapshotId: string): Promise<ConfigSyncState>
   resetCloudVault(): Promise<ConfigSyncState>
+  leavePendingReset(pendingResetId: string): Promise<ConfigSyncState>
   onChange(listener: (state: ConfigSyncState) => void): () => void
 }
 
@@ -821,8 +843,7 @@ export function isOwnRelaySyncBackendId(backendId: string): boolean {
   return parseOwnRelaySyncBackendId(backendId) !== null
 }
 
-/** 云同步设置页三种视图形态：开启态 / 首次引导态 / 未登录（需登录或选后端）引导态。 */
-export type SyncPageMode = 'active' | 'onboarding' | 'free'
+export type SyncPageMode = 'active' | 'onboarding' | 'resume' | 'reset' | 'free'
 
 /** Free / 未登录态下「自选存储后端插件」行的交互状态摘要。 */
 export interface FreePluginBackendRowState {
@@ -848,8 +869,18 @@ export function isUsingPluginSyncBackend(state: ConfigSyncState | null): boolean
   return (
     state.backendId !== OFFICIAL_SYNC_BACKEND_ID &&
     !isOwnRelaySyncBackendId(state.backendId) &&
-    state.availableBackends.some((item) => item.id === state.backendId && item.kind === 'plugin')
+    state.availableBackends.some(
+      (item) => item.id === state.backendId && item.kind === 'plugin' && !item.disabled,
+    )
   )
+}
+
+/** Returns whether the state's currently configured `backendId` is installed and available. */
+export function isConfiguredSyncBackendAvailable(state: ConfigSyncState | null): boolean {
+  if (!state) return false
+  if (state.backendId === OFFICIAL_SYNC_BACKEND_ID) return true
+  if (isOwnRelaySyncBackendId(state.backendId)) return isUsingOwnRelaySyncBackend(state)
+  return isUsingPluginSyncBackend(state)
 }
 
 /** Returns whether an available self-hosted relay sync backend (`'own-relay'` or `'own-relay:<id>'`) is active. */
@@ -873,16 +904,162 @@ export function listInstalledPluginBackends(
   return state.availableBackends.filter((item) => item.kind === 'plugin')
 }
 
-/** 计算云同步设置页当前应渲染的视图形态（Free 与 Pro 登录账号均直接开放完整 E2EE 云同步）。 */
+/** Structured error code thrown by enableFresh when this device already has a sync master key. */
+export const SYNC_MASTER_KEY_EXISTS_CODE = 'master_key_exists' as const
+
+/** Canonical error message for `master_key_exists` (also matched after Electron IPC strips error properties). */
+export const SYNC_MASTER_KEY_EXISTS_MESSAGE =
+  'A sync master key is already initialized on this computer. Re-enable sync or reset the cloud vault before creating a new master key.'
+
+/** Detects `master_key_exists` errors both in-process (via `.code`) and across Electron IPC (via `.message`). */
+export function isSyncMasterKeyExistsError(error: unknown): boolean {
+  if (!error) return false
+  if (typeof error === 'object') {
+    const rec = error as { code?: unknown; cause?: unknown }
+    if (rec.code === SYNC_MASTER_KEY_EXISTS_CODE) return true
+    if (rec.cause && isSyncMasterKeyExistsError(rec.cause)) return true
+  }
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  return (
+    message.includes(SYNC_MASTER_KEY_EXISTS_CODE) ||
+    message.includes(SYNC_MASTER_KEY_EXISTS_MESSAGE)
+  )
+}
+
+/** Status dot tone for the cloud sync management header row. */
+export type SyncMasterStatusTone = 'danger' | 'warn' | 'info' | 'ok' | 'muted'
+
+/** Headline state variant for the cloud sync management header row. */
+export type SyncMasterStatusHeadline =
+  'error' | 'generation_mismatch' | 'syncing' | 'paused' | 'synced_with_relay' | 'synced_cloud_only'
+
+/** Reason why the "Sync now" action is currently disabled, or null when enabled. */
+export type SyncNowDisabledReason = 'syncing' | 'backend_unavailable' | 'paused' | null
+
+/** Derived presentation and interaction state for the master status row on the management page. */
+export interface SyncMasterStatusRowView {
+  dotTone: SyncMasterStatusTone
+  headline: SyncMasterStatusHeadline
+  isPaused: boolean
+  isSyncing: boolean
+  syncNowDisabled: boolean
+  syncNowDisabledReason: SyncNowDisabledReason
+  masterSwitchDisabled: boolean
+}
+
+/** Derives status indicator, headline, and control availability for the management header row. */
+export function resolveSyncMasterStatusRowView(
+  state: ConfigSyncState,
+  options?: { busy?: string | null },
+): SyncMasterStatusRowView {
+  const busy = options?.busy ?? null
+  const backendAvailable = isConfiguredSyncBackendAvailable(state)
+  const isSyncing = state.status === 'syncing' || busy === 'sync-now'
+  const isError = state.status === 'error'
+  const isGenerationMismatch = state.status === 'generation_mismatch'
+  const isPaused = !state.enabled && !isError && !isSyncing
+
+  const dotTone: SyncMasterStatusTone = isError
+    ? 'danger'
+    : isGenerationMismatch
+      ? 'warn'
+      : isSyncing
+        ? 'info'
+        : state.enabled
+          ? 'ok'
+          : 'muted'
+
+  const headline: SyncMasterStatusHeadline = isError
+    ? 'error'
+    : isGenerationMismatch
+      ? 'generation_mismatch'
+      : isSyncing
+        ? 'syncing'
+        : !state.enabled
+          ? 'paused'
+          : state.relayPushEnabled
+            ? 'synced_with_relay'
+            : 'synced_cloud_only'
+
+  const syncNowDisabledReason: SyncNowDisabledReason = isSyncing
+    ? 'syncing'
+    : !backendAvailable
+      ? 'backend_unavailable'
+      : !state.enabled
+        ? 'paused'
+        : null
+
+  return {
+    dotTone,
+    headline,
+    isPaused,
+    isSyncing,
+    syncNowDisabled: syncNowDisabledReason !== null,
+    syncNowDisabledReason,
+    masterSwitchDisabled: busy === 'set-enabled' || !backendAvailable,
+  }
+}
+
+/** Role of the key handoff dialog: sending the key to a new device or receiving from a peer. */
+export type SyncHandoffDialogRole = 'send' | 'receive'
+
+/** Derived view state for the Noise key handoff dialog, isolating historical receive records. */
+export interface SyncHandoffDialogViewState {
+  role: SyncHandoffDialogRole
+  outgoingHandoff: ConfigSyncKeyHandoffRequest | null
+  pendingIncomingHandoff: ConfigSyncKeyHandoffRequest | null
+  showPeerList: boolean
+  showWaitingNewDeviceHint: boolean
+}
+
+/**
+ * Resolves the handoff dialog view without leaking historical outgoing receive-completed state
+ * into the "Transfer to new device" source view.
+ */
+export function resolveSyncHandoffDialogView(
+  state: ConfigSyncState | null,
+  preferredRole?: SyncHandoffDialogRole,
+): SyncHandoffDialogViewState {
+  const keyInitialized = state?.keyInitialized ?? false
+  const handoff = state?.handoff ?? null
+  const hasLiveOutgoingCompletion =
+    preferredRole === 'receive' &&
+    keyInitialized &&
+    handoff?.direction === 'outgoing' &&
+    handoff.status === 'completed'
+  const role: SyncHandoffDialogRole =
+    !keyInitialized || hasLiveOutgoingCompletion ? 'receive' : 'send'
+  const pendingIncomingHandoff =
+    handoff?.direction === 'incoming' && handoff.status === 'pending' ? handoff : null
+  const outgoingHandoff =
+    role === 'receive' &&
+    handoff?.direction === 'outgoing' &&
+    (handoff.status !== 'completed' || keyInitialized)
+      ? handoff
+      : null
+
+  return {
+    role,
+    outgoingHandoff,
+    pendingIncomingHandoff,
+    showPeerList: role === 'receive' && !keyInitialized,
+    showWaitingNewDeviceHint: role === 'send' && pendingIncomingHandoff === null,
+  }
+}
+
+/** A manual pause keeps the management page. An interrupted reset offers explicit recovery. */
 export function resolveSyncPageMode(state: ConfigSyncState | null): SyncPageMode {
   if (!state) return 'onboarding'
+  // Leaving an uncertain request is local, even when the old server is no longer available.
+  if (state.pendingResetId) return 'reset'
   if (
     state.plan === 'pro' ||
     state.plan === 'free' ||
     isUsingOwnRelaySyncBackend(state) ||
     isUsingPluginSyncBackend(state)
   ) {
-    return state.enabled && state.keyInitialized ? 'active' : 'onboarding'
+    if (!state.keyInitialized) return 'onboarding'
+    return state.resumeAfterReset && !state.enabled ? 'resume' : 'active'
   }
   return 'free'
 }
@@ -903,7 +1080,10 @@ export function resolveFreePluginBackendRowState(
 /** 判断引导态是否应展示存储后端选择行（存在自建 Relay 或第三方插件后端时展示）。 */
 export function shouldShowOnboardingBackendRow(state: ConfigSyncState | null): boolean {
   if (!state) return false
-  return state.availableBackends.some((item) => item.id !== OFFICIAL_SYNC_BACKEND_ID)
+  return (
+    state.backendId !== OFFICIAL_SYNC_BACKEND_ID ||
+    state.availableBackends.some((item) => item.id !== OFFICIAL_SYNC_BACKEND_ID)
+  )
 }
 
 /** 构造存储后端下拉选择控件的选项列表（支持全部后端或仅第三方插件后端）。 */

@@ -584,6 +584,8 @@ export interface SessionRecord {
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
   leftSubSessions?: string[]
   startedBy?: string // the session whose agent started it through start_session, or `plugin:<id>`
+  /** Verified at dispatch, before the starter's turn or the child's startup mode can change. */
+  ownerDelegatedFullAccess?: true
   /** 跨主机派生来源标识；存在时表示该会话是远端主机派生的叶子节点，禁止再跨机套娃。 */
   remoteStartedBy?: RemoteStarterRef
   configDir?: string // the configuration folder picked for its agent when it was created
@@ -744,6 +746,11 @@ export interface EarlierAgent {
   /** Its own session id; empty once it no longer resumes, as in a fork. */
   acpSessionId: string
   configDir?: string
+  /**
+   * Model API provider the native session ran under; `null` for the agent's official/native
+   * provider, and omitted on legacy records written before this field existed.
+   */
+  provider?: SessionProviderView | null
   /** The takeover entry that ended its turns, so it has seen every entry before it. */
   endedAt: string
 }
@@ -1476,6 +1483,11 @@ function botRefOf(value: unknown): { bot?: BotSessionRef } {
   }
 }
 
+function earlierProviderOf(value: unknown): { provider?: SessionProviderView | null } {
+  if (value === null) return { provider: null }
+  return sessionProviderOf(value)
+}
+
 /** The earlier agents a session lists; one that does not read is dropped, not the session. */
 function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
   if (!Array.isArray(value)) return {}
@@ -1492,6 +1504,7 @@ function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
             ...(isString(item.configDir) && item.configDir !== ''
               ? { configDir: item.configDir }
               : {}),
+            ...earlierProviderOf(item.provider),
             endedAt: item.endedAt,
           },
         ]
@@ -1917,6 +1930,9 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
       ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),
+      ...(item.ownerDelegatedFullAccess === true
+        ? { ownerDelegatedFullAccess: true as const }
+        : {}),
       ...(parseRemoteStarter(item.remoteStartedBy)
         ? { remoteStartedBy: parseRemoteStarter(item.remoteStartedBy)! }
         : {}),

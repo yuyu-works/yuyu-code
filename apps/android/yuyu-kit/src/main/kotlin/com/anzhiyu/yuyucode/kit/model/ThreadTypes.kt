@@ -68,6 +68,7 @@ abstract class ThreadEntry {
     data class SurfaceAccess(val entry: SurfaceAccessEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class TaskDelivery(val entry: TaskDeliveryEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class PluginDenial(val entry: PluginDenialEntry) : ThreadEntry() { override val id: String get() = entry.id }
+    data class ExtensionChange(val entry: ExtensionChangeEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class McpChange(val entry: McpChangeEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class BotDispatch(val entry: BotDispatchEntry) : ThreadEntry() { override val id: String get() = entry.id }
     data class BotHandoff(val entry: BotHandoffEntry) : ThreadEntry() { override val id: String get() = entry.id }
@@ -106,6 +107,7 @@ abstract class ThreadEntry {
         }
         is DeviceAccess -> if (entry.decision == null) ThreadRequest.DeviceAccess(entry) else null
         is ProjectMcp -> if (entry.decision == null && entry.notice != true) ThreadRequest.ProjectMcp(entry) else null
+        is ExtensionChange -> if (entry.waits) ThreadRequest.ExtensionChange(entry) else null
         is McpChange -> if (entry.outcome == null) ThreadRequest.McpChange(entry) else null
         is HostRequest -> if (entry.answer == null) ThreadRequest.HostAccess(entry) else null
         is Memory -> if (
@@ -189,6 +191,9 @@ abstract class ThreadEntry {
                 "surface_access" -> decodeEntry<SurfaceAccessEntry>(json, id, kind) { SurfaceAccess(it) }
                 "task_delivery" -> decodeEntry<TaskDeliveryEntry>(json, id, kind) { TaskDelivery(it) }
                 "plugin_denial" -> decodeEntry<PluginDenialEntry>(json, id, kind) { PluginDenial(it) }
+                "extension_change" -> if ("outcome" in json) {
+                    decodeEntry<ExtensionChangeEntry>(json, id, kind) { ExtensionChange(it) }
+                } else Unsupported(id, kind)
                 "mcp_change" -> decodeEntry<McpChangeEntry>(json, id, kind) { McpChange(it) }
                 "bot_dispatch" -> decodeEntry<BotDispatchEntry>(json, id, kind) { BotDispatch(it) }
                 "bot_handoff" -> decodeEntry<BotHandoffEntry>(json, id, kind) { BotHandoff(it) }
@@ -268,6 +273,10 @@ sealed class ThreadRequest {
 
     /** 请求启用项目目录声明的 MCP 服务器。 */
     data class ProjectMcp(val entry: ProjectMcpEntry) : ThreadRequest() {
+        override val id: String get() = entry.id
+    }
+
+    data class ExtensionChange(val entry: ExtensionChangeEntry) : ThreadRequest() {
         override val id: String get() = entry.id
     }
 

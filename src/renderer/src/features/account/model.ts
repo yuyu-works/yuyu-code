@@ -1,5 +1,7 @@
-import type { AccountStatus } from '@shared/account'
-import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
+import type { AccountProfile, AccountStatus } from '@shared/account'
+import type { AgentAccount, AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
+import { isProviderKeyQuota } from '@shared/agent-providers'
+import { NO_BALANCE_ENDPOINT_ERROR, type ModelProvider } from '@shared/providers'
 import type { AgentId, ConfigOption, HarnessId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
 import { platformName } from '@shared/platform'
@@ -29,12 +31,12 @@ export interface Identity {
   email: string | null
   /** The letter on the avatar; null shows the person icon. */
   initial: string | null
-  avatar: string | null
+  account: AccountProfile | null
 }
 
 export function identityOf(status: AccountStatus | null): Identity {
   if (status?.state !== 'signed-in') {
-    return { signedIn: false, name: null, email: null, initial: null, avatar: null }
+    return { signedIn: false, name: null, email: null, initial: null, account: null }
   }
   const { account } = status
   const name = account.name?.trim() || account.email
@@ -43,7 +45,7 @@ export function identityOf(status: AccountStatus | null): Identity {
     name,
     email: account.email,
     initial: name.trim().charAt(0).toUpperCase() || null,
-    avatar: account.avatar,
+    account,
   }
 }
 
@@ -114,25 +116,125 @@ export interface PlanCard {
   /** The account's reset credits; null when it holds none or none could be read. */
   resets: CardResets | null
   /**
-   * True when multiple shown hosts report unidentified cards for this harness and the compact
-   * surface focused onto this host's card.
+   * True when compact surfaces should display this card's source computer: either because
+   * unidentified cards for this harness spanned multiple hosts and focused onto this host, or
+   * because an unidentified card appears alongside another host's card for the same harness.
    */
   hostScoped: boolean
+  /** Set on the card of the custom API a session runs on, which has no plan windows. */
+  api?: { providerId: string; reading: ApiReading }
+}
+
+/**
+ * What a custom API's balance says, as Settings reads and refreshes it. A balance not read yet, a
+ * failed read and a provider that reports none stay apart from an empty balance; `keyQuota` tells
+ * an API key's quota from the account's balance.
+ */
+export type ApiReading =
+  | {
+      kind: 'quota'
+      keyQuota: true
+      /** What is left as the gateway reports it, below zero when the key is overdrawn. */
+      left: number
+      limit: number
+      /** The share of the cap used, at most all of it. */
+      usedPercent: number
+      currency: string
+    }
+  | { kind: 'amount'; keyQuota: boolean; amount: number; currency: string }
+  | { kind: 'unlimited' | 'unsupported' | 'failed' | 'unread' | 'unknown'; keyQuota: boolean }
+
+/** A custom API's reading; `unknown` while the provider list is not here or lacks the provider. */
+export function apiReading(
+  provider: Pick<ModelProvider, 'isLocal' | 'balanceSpec' | 'balance'> | undefined,
+): ApiReading {
+  if (!provider) return { kind: 'unknown', keyQuota: false }
+  const { balance, balanceSpec } = provider
+  const keyQuota = isProviderKeyQuota(balance, balanceSpec)
+  if (provider.isLocal || !balanceSpec) return { kind: 'unsupported', keyQuota }
+  if (!balance) return { kind: 'unread', keyQuota }
+  if (balance.error) {
+    // Detection that finds no balance endpoint is how a provider turns out to report none; one
+    // that could not ask failed like any other read.
+    const none = balanceSpec.reader === 'auto' && balance.error === NO_BALANCE_ENDPOINT_ERROR
+    return { kind: none ? 'unsupported' : 'failed', keyQuota }
+  }
+  if (balance.unlimited) return { kind: 'unlimited', keyQuota: true }
+  const amount = balance.total
+  if (amount === null || !Number.isFinite(amount)) return { kind: 'unknown', keyQuota }
+  const limit = balance.limit
+  if (keyQuota && limit !== undefined && Number.isFinite(limit) && limit > 0) {
+    const used = Math.min(Math.max(limit - amount, 0), limit)
+    return {
+      kind: 'quota',
+      keyQuota: true,
+      left: amount,
+      limit,
+      usedPercent: Math.round((used / limit) * 100),
+      currency: balance.currency,
+    }
+  }
+  return { kind: 'amount', keyQuota, amount, currency: balance.currency }
+}
+
+/**
+ * The card of the custom API a session runs on, named for the provider as Settings names it: the
+ * agent's own plan does not apply to that session.
+ */
+export function apiCard({
+  hostId,
+  agentId,
+  harnessId,
+  agentName,
+  providerId,
+  provider,
+  fallbackName,
+}: {
+  hostId: string | null
+  agentId: AgentId
+  harnessId: HarnessId
+  agentName: string
+  providerId: string
+  provider: Pick<ModelProvider, 'name' | 'isLocal' | 'balanceSpec' | 'balance'> | undefined
+  /** The name while the provider list does not give one. */
+  fallbackName: string
+}): PlanCard {
+  const name = provider?.name.trim() || fallbackName
+  return {
+    key: `api:${hostId ?? ''}:${providerId}`,
+    hostId,
+    hostIds: [hostId],
+    agentId,
+    harnessId,
+    agentName,
+    name,
+    tier: null,
+    windows: [],
+    ringWindows: [],
+    exhaustedSecondary: [],
+    limits: [],
+    balances: [],
+    account: { kind: 'external', label: name, email: null },
+    resets: null,
+    hostScoped: false,
+    api: { providerId, reading: apiReading(provider) },
+  }
 }
 
 function cardWindows(limits: readonly PlanLimit[], now: number): CardWindow[] {
   const rings: CardWindow[] = []
   for (const limit of limits) {
-    const scoped = /^(seven_day|five_hour)_/.exec(limit.window)?.[1] as RingWindow | undefined
-    const window = scoped ?? RING_OF[limit.window]
+    const parts = windowParts(limit)
+    const window =
+      (parts.kind && Object.hasOwn(RING_OF, parts.kind) ? RING_OF[parts.kind] : undefined) ??
+      RING_OF[limit.window]
     if (!window || limit.usedPercent === null) continue
+    const scoped = parts.scope !== null || /^(seven_day|five_hour)_/.test(limit.window)
     const id = scoped ? limit.window : window
     if (rings.some((ring) => ring.id === id)) continue
     const stale = limit.resetsAt !== null && limit.resetsAt <= now
     const model = scoped
-      ? (windowParts(limit).scope ??
-        /^(?:Weekly|5-hour) · (.+)$/.exec(limit.label)?.[1] ??
-        limit.label)
+      ? (parts.scope ?? /^(?:Weekly|5-hour) · (.+)$/.exec(limit.label)?.[1] ?? limit.label)
       : null
     rings.push({
       id,
@@ -366,17 +468,50 @@ export function currentCard(
   return found
 }
 
+/**
+ * The card of an agent that reports neither plan windows nor a balance, such as one on an API key:
+ * its name and account only, for the empty ring that still opens every other account's.
+ */
+export function bareCard(
+  hostId: string | null,
+  agent: Pick<AgentStatus, 'id' | 'harnessId' | 'name' | 'account'>,
+): PlanCard {
+  return {
+    key: `bare:${hostId ?? ''}:${agent.id}`,
+    hostId,
+    hostIds: [hostId],
+    agentId: agent.id,
+    harnessId: agent.harnessId,
+    agentName: agent.name,
+    name: agent.name,
+    tier: planTier(agent.account),
+    windows: [],
+    ringWindows: [],
+    exhaustedSecondary: [],
+    limits: [],
+    balances: [],
+    account: agent.account,
+    resets: null,
+    hostScoped: false,
+  }
+}
+
 /** Reference to the last plan card shown by the sidebar ring, across key enrichments. */
 export interface RingCardRef {
   key: string
   hostId: string | null
   agentId: AgentId
   email: string | null
+  /** The custom API of an `apiCard`, which only its own key matches. */
+  providerId?: string
 }
 
-/** Whether a card has at least one ring window or balance to display in the sidebar ring. */
+/**
+ * Whether a card has at least one ring window or balance to display in the sidebar ring; a custom
+ * API's card always has, whatever its balance says.
+ */
 export function hasRingDisplay(card: PlanCard): boolean {
-  return card.windows.length > 0 || balanceTotal(card.balances) !== null
+  return card.api !== undefined || card.windows.length > 0 || balanceTotal(card.balances) !== null
 }
 
 function normalizedEmail(account: AgentAccount | null): string | null {
@@ -391,6 +526,7 @@ export function ringCardRef(card: PlanCard): RingCardRef {
     hostId: card.hostId,
     agentId: card.agentId,
     email: normalizedEmail(card.account),
+    ...(card.api ? { providerId: card.api.providerId } : {}),
   }
 }
 
@@ -413,6 +549,8 @@ export function ringCard(
 
   if (currentKey !== null) return currentCard(displayable, currentKey, activeModelValue)
   if (hasAgent || kept === null) return null
+  // The agent's own plan is not the custom API's.
+  if (kept.providerId !== undefined) return displayable.find((c) => c.key === kept.key) ?? null
 
   const keptByKey = currentCard(displayable, kept.key)
   if (keptByKey) return keptByKey

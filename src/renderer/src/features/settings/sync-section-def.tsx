@@ -180,12 +180,12 @@ export function useSyncSection(visible: boolean): SectionDef {
   }
 
   // ---- 形态二：Pro 或已选定第三方存储后端插件的首次开启引导态
-  if (mode === 'onboarding') {
+  if (mode !== 'active') {
     const heroGroup = group('onboarding-hero', t('sync.onboarding.heroGroup'), {
       unlabeled: true,
       card: () => (
         <>
-          <SyncOnboardingHeroCard />
+          <SyncOnboardingHeroCard mode={mode} />
           <SyncDialogsHost />
         </>
       ),
@@ -348,7 +348,7 @@ export function useSyncSection(visible: boolean): SectionDef {
           label={t(`sync.core.${item.i18nKey}.name`)}
           checked={state?.coreDomains[item.key] ?? item.key !== 'secrets'}
           disabled={busy === `domain:${item.key}`}
-          onChange={(next) => void setDomainEnabled(item.key, next)}
+          onChange={(next) => void setDomainEnabled(item.key, next).catch(() => {})}
         />
       ),
     })),
@@ -362,7 +362,7 @@ export function useSyncSection(visible: boolean): SectionDef {
             label={t(`sync.optional.${item.i18nKey}.name`)}
             checked={state?.optionalDomains[item.key] ?? false}
             disabled={busy === `domain:${item.key}`}
-            onChange={(next) => void setDomainEnabled(item.key, next)}
+            onChange={(next) => void setDomainEnabled(item.key, next).catch(() => {})}
           />
         ),
       }
@@ -380,7 +380,7 @@ export function useSyncSection(visible: boolean): SectionDef {
               label={t('sync.optional.botPersonasBackupOnly.name')}
               checked={state?.botPersonasBackupOnly ?? false}
               disabled={busy === 'bot-personas-backup-only'}
-              onChange={(next) => void setBotPersonasBackupOnly(next)}
+              onChange={(next) => void setBotPersonasBackupOnly(next).catch(() => {})}
             />
           ),
         },

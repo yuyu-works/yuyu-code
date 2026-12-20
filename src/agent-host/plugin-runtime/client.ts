@@ -10,8 +10,11 @@ import {
   PLUGIN_HOST_IDLE_STOP_MS,
   PLUGIN_LOG_BUFFER_LIMIT,
   PLUGIN_LOG_LINE_CHARS,
+  PluginCallError,
+  pluginCallErrorCode,
   PluginRequestError,
   type AgentToPluginHost,
+  type PluginCallFailure,
   type PluginDeadline,
   type PluginError,
   type PluginHookReply,
@@ -22,7 +25,9 @@ import {
   type PluginScript,
   type PluginStatus,
 } from '@shared/plugin-host'
+import { hasPermission } from '@shared/plugins'
 import type { PortChannel } from '@shared/port-channel'
+import { isHostError } from '../errors'
 import { missingPermission, type PluginApiCall } from './call'
 
 export interface PluginHostClientTimings {
@@ -318,7 +323,7 @@ export class PluginHostClient {
     const out: { id: string; permissions: readonly string[] }[] = []
     for (const [id, plugin] of this.plugins) {
       const permissions = this.grants.get(id) ?? []
-      if (!plugin.activation.includes(event) || !permissions.includes(permission)) continue
+      if (!plugin.activation.includes(event) || !hasPermission(permissions, permission)) continue
       if (this.statuses.get(id)?.state === 'disabled') continue
       out.push({ id, permissions })
     }
@@ -555,7 +560,8 @@ export class PluginHostClient {
   ): void {
     const { callId, pluginId, name, args } = message
     if (!Number.isSafeInteger(callId)) return
-    const fail = (error: PluginError): void => port.send({ type: 'function-result', callId, error })
+    const fail = (error: PluginCallFailure): void =>
+      port.send({ type: 'function-result', callId, error })
     const functions = this.options.functions
     if (
       !isPluginId(pluginId) ||
@@ -584,7 +590,10 @@ export class PluginHostClient {
     Promise.race([
       Promise.resolve().then(() => call.run({ pluginId, permissions }, args)),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`timed out after ${waitMs}ms`)), waitMs)
+        timer = setTimeout(
+          () => reject(new PluginCallError('timeout', `timed out after ${waitMs}ms`)),
+          waitMs,
+        )
       }),
     ])
       .then(
@@ -594,7 +603,8 @@ export class PluginHostClient {
           this.recordLog(pluginId, 'error', `Host call "${name}" failed: ${message}`, {
             source: 'host',
           })
-          fail({ code: 'failed', message })
+          const coded = error instanceof PluginCallError || isHostError(error)
+          fail({ code: pluginCallErrorCode(coded ? error.code : null), message })
         },
       )
       .finally(() => clearTimeout(timer))

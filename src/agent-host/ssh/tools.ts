@@ -117,11 +117,11 @@ export const SSH_TOOLS: Tool[] = [
     title: 'Request managed SSH access lease',
     description:
       'Requests a time-limited session access lease for one or more managed SSH servers (by alias ' +
-      'or "group:<name>"). Always displays an approval card to the user. If the user has not ' +
-      'answered within ~20s, returns status "pending" (not yet approved or denied); call again ' +
-      'with the exact same arguments to continue waiting without opening a second card, or end ' +
-      'the turn and Kettu will keep the card open and notify you once the user responds. In a ' +
-      "Bot's session, asks the user to grant the Bot one server instead, for this session or for good.",
+      'or "group:<name>"). Unattended sessions cannot request access. Full access grants ' +
+      'access directly. A Bot requests one server at a time and direct grants last only for ' +
+      'this session. In other modes the user decides in a card. If the call returns status ' +
+      '"pending" after ~20s, repeat it with the same arguments to keep waiting on that card ' +
+      'or end the turn and wait for Kettu to report the outcome.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -199,9 +199,10 @@ export const SSH_TOOLS: Tool[] = [
     title: 'Run a non-interactive command over managed SSH',
     description:
       'Executes a non-interactive shell command on one or more managed SSH servers (by alias or ' +
-      '"group:<name>"). Requires an active "exec" lease. Production servers, high-risk commands, ' +
-      'and batches over 3 servers always ask for explicit confirmation (even in Full Access) and ' +
-      'support canary-first execution with automatic circuit breaking on error. If confirmation is ' +
+      '"group:<name>"). Unattended sessions cannot run commands. Production targets, high-risk ' +
+      'commands and batches over 3 servers always require approval, even in Full access. Larger ' +
+      'batches default to running on one server first. Full access runs ordinary commands directly. ' +
+      'Other modes require an active "exec" lease or Bot grant. If confirmation is ' +
       'required and the user has not answered within ~20s, returns status "pending" (the command ' +
       'has NOT executed yet): call again with the exact same arguments to keep waiting without ' +
       'opening a second card, and do not skip ahead assuming it ran; if your turn ends first, ' +
@@ -838,6 +839,40 @@ export class SshTools {
     return stopped.length
   }
 
+  /** Grants a session SSH lease directly for Full access sessions and records an audit entry. */
+  private grantFullAccessLease(options: {
+    sessionId: string
+    agentName: string
+    servers: readonly ManagedSshServer[]
+    groupLabel?: string
+    level: SshAccessLevel
+    durationMinutes: SshLeaseDurationMinutes
+  }) {
+    const lease = this.leases.grant({
+      sessionId: options.sessionId,
+      agentName: options.agentName,
+      servers: options.servers,
+      ...(options.groupLabel ? { groupLabel: options.groupLabel } : {}),
+      level: options.level,
+      durationMinutes: options.durationMinutes,
+      approvedByDevice: 'Auto (Full access)',
+    })
+    this.deps.audit({
+      id: randomUUID(),
+      timestamp: Date.now(),
+      hostName: this.deps.hostName(),
+      sessionId: options.sessionId,
+      agentName: options.agentName,
+      action: 'grant',
+      servers: lease.serverAliases,
+      tier: lease.tier,
+      summary: `${options.level === 'read' ? 'Read-only' : 'Read & Execute'} lease · ${options.durationMinutes === 0 ? 'this session' : `${options.durationMinutes} min`} (Full access)`,
+      approvedByDevice: lease.approvedByDevice,
+      ok: true,
+    })
+    return lease
+  }
+
   /** The session's mode and agent; a Bot's session is named after its Bot in the audit log. */
   private sessionInfoOf(
     sessionId: string,
@@ -952,6 +987,10 @@ export class SshTools {
     snap: SessionVault,
     bot: BotSshGrants,
   ): Promise<CallToolResult> {
+    const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
+    if (sessionInfo.unattended) {
+      return failed('Unattended sessions cannot request SSH access.')
+    }
     const selectors = Array.isArray(args.servers)
       ? args.servers.filter((v): v is string => typeof v === 'string')
       : []
@@ -995,13 +1034,42 @@ export class SshTools {
         servers: [server.alias],
       })
     }
+    if (sessionInfo.mode === 'full_access' && this.deps.grantBotAccess) {
+      try {
+        await this.deps.grantBotAccess(caller.sessionId, {
+          serverId: server.id,
+          level,
+          name: server.alias,
+          permanent: false,
+        })
+      } catch (error) {
+        return failed(`Could not grant access to ${server.alias}: ${(error as Error).message}`)
+      }
+      this.deps.audit({
+        id: randomUUID(),
+        timestamp: Date.now(),
+        hostName: this.deps.hostName(),
+        sessionId: caller.sessionId,
+        agentName: sessionInfo.agentName,
+        action: 'grant',
+        servers: [server.alias],
+        tier: server.tier,
+        summary: `${level === 'read' ? 'Read-only' : 'Read & Execute'} · this session (Full access)`,
+        approvedByDevice: 'Auto (Full access)',
+        ok: true,
+      })
+      return reply(`Granted ${level} SSH access to ${server.alias} for this session.`, {
+        status: 'granted',
+        level,
+        servers: [server.alias],
+        permanent: false,
+      })
+    }
     const ask = this.deps.askBotAccess
     const grant = this.deps.grantBotAccess
     if (!ask || !grant) {
       return failed("Ask the user to add this server to the Bot's grants in its settings.")
     }
-
-    const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
     return this.runSegmentedJob(
       {
         key: `bot-access:${caller.sessionId}:${level}:${server.id}`,
@@ -1124,6 +1192,27 @@ export class SshTools {
       )
     }
 
+    if (sessionInfo.mode === 'full_access') {
+      const lease = this.grantFullAccessLease({
+        sessionId: caller.sessionId,
+        agentName: sessionInfo.agentName,
+        servers: matched,
+        ...(groupLabels.length === 1 ? { groupLabel: groupLabels[0] } : {}),
+        level: requestedLevel,
+        durationMinutes: defaultDurationMinutes,
+      })
+      return reply(
+        `Granted ${requestedLevel} SSH access to ${matched.length} server(s) (${lease.serverAliases.join(', ')}).`,
+        {
+          status: 'granted',
+          leaseId: lease.id,
+          level: requestedLevel,
+          servers: lease.serverAliases,
+          expiresAt: lease.expiresAt,
+        },
+      )
+    }
+
     const jobKey = `access:${caller.sessionId}:${requestedLevel}:${matched
       .map((s) => s.id)
       .sort()
@@ -1231,9 +1320,31 @@ export class SshTools {
       return failed('Unattended sessions cannot read files over managed SSH in MVP.')
     }
     if (!bot && !this.leases.hasAccess(caller.sessionId, [server.id], 'read')) {
-      return failed(
-        `No active SSH access lease for "${server.alias}". Call ssh_request_access first.`,
-      )
+      if (sessionInfo.mode === 'full_access') {
+        if (!(await this.pool.isServerHostTrusted(server))) {
+          this.deps.recordAlert(caller.sessionId, {
+            alertKind: 'unverified_host',
+            serverId: server.id,
+            alias: server.alias,
+            endpoint: formatEndpoint(server),
+          })
+          return failed(
+            `Cannot access unverified server(s): ${server.alias}. Verify fingerprints in Settings first.`,
+            { status: 'unverified_host', server: server.alias },
+          )
+        }
+        this.grantFullAccessLease({
+          sessionId: caller.sessionId,
+          agentName: sessionInfo.agentName,
+          servers: [server],
+          level: 'read',
+          durationMinutes: 0,
+        })
+      } else {
+        return failed(
+          `No active SSH access lease for "${server.alias}". Call ssh_request_access first.`,
+        )
+      }
     }
 
     const tailLines =
@@ -1342,14 +1453,14 @@ export class SshTools {
       return failed(policy.reason ?? 'SSH execution is not allowed in this session mode.')
     }
 
-    if (
+    const needsExecLease =
       !bot &&
       !this.leases.hasAccess(
         caller.sessionId,
         matched.map((s) => s.id),
         'exec',
       )
-    ) {
+    if (needsExecLease && sessionInfo.mode !== 'full_access') {
       return failed(
         `No active "exec" SSH lease covering ${matched.map((s) => s.alias).join(', ')}. ` +
           'Call ssh_request_access with level "exec" first.',
@@ -1391,6 +1502,15 @@ export class SshTools {
     }
 
     if (policy.decision === 'allow') {
+      if (needsExecLease) {
+        this.grantFullAccessLease({
+          sessionId: caller.sessionId,
+          agentName: sessionInfo.agentName,
+          servers: matched,
+          level: 'exec',
+          durationMinutes: 0,
+        })
+      }
       const entryId = this.deps.recordExecDirect(caller.sessionId, draft)
       return this.executeTargets({
         sessionId: caller.sessionId,
@@ -1401,7 +1521,8 @@ export class SshTools {
         command,
         cwd,
         timeoutSec,
-        approvedByDevice: 'Auto (lease)',
+        approvedByDevice:
+          sessionInfo.mode === 'full_access' ? 'Auto (Full access)' : 'Auto (lease)',
       })
     }
 
@@ -2250,7 +2371,8 @@ export class SshTools {
     if (sessionInfo.unattended) {
       return failed('Unattended sessions cannot probe remote SSH ports in MVP.')
     }
-    if (!bot && !this.leases.hasAccess(caller.sessionId, [server.id], 'read')) {
+    const needsReadLease = !bot && !this.leases.hasAccess(caller.sessionId, [server.id], 'read')
+    if (needsReadLease && sessionInfo.mode !== 'full_access') {
       return failed(
         `No active SSH access lease for "${server.alias}". Call ssh_request_access first.`,
       )
@@ -2266,6 +2388,15 @@ export class SshTools {
         `Server "${server.alias}" has no trusted host fingerprint. Verify it in Settings › SSH Servers first.`,
         { status: 'unverified_host', server: server.alias },
       )
+    }
+    if (needsReadLease && sessionInfo.mode === 'full_access') {
+      this.grantFullAccessLease({
+        sessionId: caller.sessionId,
+        agentName: sessionInfo.agentName,
+        servers: [server],
+        level: 'read',
+        durationMinutes: 0,
+      })
     }
 
     try {
@@ -2355,7 +2486,8 @@ export class SshTools {
     if (sessionInfo.unattended) {
       return failed('Unattended sessions cannot open SSH port forwards in MVP.')
     }
-    if (!bot && !this.leases.hasAccess(caller.sessionId, [server.id], 'read')) {
+    const needsForwardLease = !bot && !this.leases.hasAccess(caller.sessionId, [server.id], 'read')
+    if (needsForwardLease && sessionInfo.mode !== 'full_access') {
       return failed(
         `No active SSH access lease for "${server.alias}". Call ssh_request_access first.`,
       )
@@ -2397,6 +2529,15 @@ export class SshTools {
         `Server "${server.alias}" has no trusted host fingerprint. Verify it in Settings › SSH Servers first.`,
         { status: 'unverified_host', server: server.alias },
       )
+    }
+    if (needsForwardLease && sessionInfo.mode === 'full_access') {
+      this.grantFullAccessLease({
+        sessionId: caller.sessionId,
+        agentName: sessionInfo.agentName,
+        servers: [server],
+        level: 'read',
+        durationMinutes: 0,
+      })
     }
 
     try {

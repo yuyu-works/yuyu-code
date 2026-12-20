@@ -26,7 +26,14 @@ import type { CardResets } from '@renderer/lib/plan-readings'
 import { cn } from '@renderer/lib/utils'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { useHostName, useWindowHost } from '@renderer/stores/window-host'
-import { hasModelGroups, joinPlanTier, planCardModelGroups, type PlanCard } from './model'
+import { apiReadingText } from './api-reading'
+import {
+  hasModelGroups,
+  joinPlanTier,
+  planCardModelGroups,
+  type ApiReading,
+  type PlanCard,
+} from './model'
 
 /**
  * An account's plan windows: its rings and, from the outer ring in, each window's figure. It
@@ -93,7 +100,7 @@ export function PlanLimitCardDetails({ card, holding }: { card: PlanCard; holdin
   // 全部主机视图下展示该账号所在的主机列表
   const hosts = useWindowHost().kind === 'all' ? card.hostIds.map(hostName).join(' · ') : null
   const plan = card.account?.label ? joinPlanTier(card.account.label, card.account.tier) : null
-  const hasLimits = card.limits.length > 0
+  const hasLimits = card.limits.length > 0 || card.api?.reading.kind === 'quota'
   const hasFooter = card.balances.length > 0 || Boolean(card.resets)
   return (
     <>
@@ -115,15 +122,153 @@ export function PlanLimitCardDetails({ card, holding }: { card: PlanCard; holdin
         </div>
         {plan && hosts && <span className="min-w-0 truncate text-hint text-tertiary">{hosts}</span>}
       </div>
-      {hasLimits && (
+      {card.api ? (
+        <ApiDetails reading={card.api.reading} account={card.account} />
+      ) : (
+        <>
+          {hasLimits && (
+            <PlanPart
+              limits={card.limits}
+              holding={holding}
+              account={card.account}
+              showHeader={false}
+            />
+          )}
+          {hasFooter && <HoverFooter balances={card.balances} resets={card.resets} />}
+        </>
+      )}
+    </>
+  )
+}
+
+/**
+ * A custom API's quota or balance under its name: a quota with a known cap as a plan window with
+ * its amount, anything else as one line, which a balance shares with the states it can be in.
+ */
+function ApiDetails({ reading, account }: { reading: ApiReading; account: PlanCard['account'] }) {
+  const { t } = useTranslation('common')
+  const view = useLimitView()
+  const text = apiReadingText(reading, view)
+  return (
+    <>
+      {reading.kind === 'quota' && (
         <PlanPart
-          limits={card.limits}
-          holding={holding}
-          account={card.account}
+          limits={[
+            {
+              window: 'key_quota',
+              label: text.label,
+              usedPercent: reading.usedPercent,
+              resetsAt: null,
+              state: reading.left <= 0 ? 'reached' : 'ok',
+              observedAt: 0,
+            },
+          ]}
+          account={account}
           showHeader={false}
         />
       )}
-      {hasFooter && <HoverFooter balances={card.balances} resets={card.resets} />}
+      {text.value !== null && (
+        <div className="kettu-plan-hover__foot">
+          <div className="kettu-plan-hover__foot-row">
+            <span className="min-w-0 truncate">
+              {text.ring ? t(view === 'left' ? 'planView.left' : 'planView.used') : text.label}
+            </span>
+            <span className="kettu-plan-hover__foot-val tabular">
+              <span
+                className={cn(
+                  text.failed ? 'text-warning' : text.amount === null && 'text-secondary',
+                )}
+              >
+                {text.share ?? text.value}
+              </span>
+            </span>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+
+/**
+ * A custom API's card face, laid out as an account's: the quota's ring and share when it has a
+ * cap, else the empty ring and its balance or state on the line under it. The dot marks it as
+ * what the session runs on.
+ */
+function ApiCardFace({ card, reading }: { card: PlanCard; reading: ApiReading }) {
+  const { t } = useTranslation(['sidebar', 'composer'])
+  const view = useLimitView()
+  const text = apiReadingText(reading, view)
+  const hasFooterRows = text.value !== null
+  return (
+    <>
+      <span className="flex h-4 min-w-0 shrink-0 items-center gap-1.25">
+        <AgentMark agent={card.agentId} hostId={card.hostId} size={14} />
+        <span className="min-w-0 truncate text-small font-medium text-primary">{card.name}</span>
+        <span className="kettu-plan-group__dot" aria-hidden />
+        <span className="sr-only">{t('composer:usage.limits.current')}</span>
+      </span>
+      <span
+        className={cn('mt-1.75 flex min-w-0 items-center gap-2.25', !hasFooterRows && 'flex-1')}
+      >
+        {text.ring ? (
+          <PlanRings
+            rings={[{ id: 'key_quota', ...text.ring }]}
+            size={36}
+            stroke={4.5}
+            gap={2}
+            track="neutral"
+            className="size-9"
+          />
+        ) : (
+          <span aria-hidden className="size-9 shrink-0 rounded-full border border-border-soft" />
+        )}
+        {text.ring && (
+          <span className="flex min-w-0 flex-1 justify-between gap-1 text-caption leading-3.25 whitespace-nowrap">
+            <span aria-hidden className="min-w-0 truncate text-tertiary">
+              {t('sidebar:account.quotaShort')}
+            </span>
+            <span
+              aria-hidden
+              className={cn(
+                'tabular shrink-0',
+                text.ring.level === 'ok' ? 'text-primary' : LIMIT_TEXT[text.ring.level],
+              )}
+            >
+              {text.ring.percent}%
+            </span>
+            <span className="sr-only">
+              {t(view === 'left' ? 'sidebar:account.limitLeft' : 'sidebar:account.limitUsed', {
+                window: text.label,
+                percent: text.ring.percent,
+              })}
+            </span>
+          </span>
+        )}
+      </span>
+      {hasFooterRows && (
+        <span className="mt-1 flex min-w-0 flex-col gap-0.5">
+          {text.share ? (
+            <span
+              className="min-w-0 truncate text-badge leading-3.25 text-tertiary tabular whitespace-nowrap"
+              title={text.share}
+            >
+              {text.share}
+            </span>
+          ) : (
+            <span className="flex min-w-0 justify-between gap-0 text-badge leading-3.25 tracking-tight whitespace-nowrap">
+              <span className="min-w-0 truncate text-tertiary">{text.label}</span>
+              <span
+                className={cn(
+                  'shrink-0 tabular',
+                  text.failed ? 'text-warning' : text.amount ? 'text-primary' : 'text-secondary',
+                )}
+              >
+                {text.value}
+              </span>
+            </span>
+          )}
+        </span>
+      )}
     </>
   )
 }
@@ -151,6 +296,11 @@ function ResetBadge({ resets, inline = false }: { resets: CardResets; inline?: b
 }
 
 function CardFace({ card, fullWidth }: { card: PlanCard; fullWidth: boolean }) {
+  if (card.api) return <ApiCardFace card={card} reading={card.api.reading} />
+  return <AccountCardFace card={card} fullWidth={fullWidth} />
+}
+
+function AccountCardFace({ card, fullWidth }: { card: PlanCard; fullWidth: boolean }) {
   const { t } = useTranslation(['sidebar', 'composer', 'common', 'usage'])
   const view = useLimitView()
   const windowHost = useWindowHost()

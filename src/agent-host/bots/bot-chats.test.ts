@@ -569,18 +569,13 @@ describe('BotManager chats', () => {
     expect([...cardSessions]).toEqual([chat.sessionId])
 
     await manager.onWorkPermissionRequested(snapshot(work.sessionId!, bot.id, 'perm-1'))
-    // The chat is woken, never the main chat.
+    // A user-required request goes straight to the card in the originating chat.
     expect(h.sent.some((m) => m.sessionId === chat.sessionId && m.text.includes('perm-1'))).toBe(
-      true,
+      false,
     )
     expect(h.sent.some((m) => m.sessionId === main.sessionId && m.text.includes('perm-1'))).toBe(
       false,
     )
-    await manager.escalateWorkRequestFromBot({
-      botId: bot.id,
-      workSessionId: work.sessionId!,
-      requestId: 'perm-1',
-    })
     expect(h.cards).toEqual([
       expect.objectContaining({ sessionId: chat.sessionId, requestId: 'perm-1' }),
     ])
@@ -664,6 +659,61 @@ describe('BotManager chats', () => {
     const empty = await manager.newChat(bot.id)
     const afterEmpty = await manager.archiveChat(bot.id, empty.chatId)
     expect(botChats(afterEmpty).some((c) => c.id === empty.chatId)).toBe(false)
+  })
+
+  it('moves a pending approval when resetting a main chat with no messages', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const previous = await manager.ensureMainSession(bot.id)
+    const work = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Fix build',
+      prompt: 'Fix the build',
+      source: { kind: 'main', sessionId: previous, hostId: null },
+    })
+    const requestId = 'perm-reset'
+    await manager.onWorkPermissionRequested({
+      ...snapshot(work.sessionId!, bot.id, requestId),
+      userOnly: true,
+    })
+    expect(h.sent).toHaveLength(0)
+    expect(h.cards).toEqual([expect.objectContaining({ sessionId: previous, requestId })])
+
+    const reset = await manager.resetMain(bot.id)
+    const next = reset.mainSessionId!
+    expect(next).toBeTruthy()
+    expect(next).not.toBe(previous)
+    expect(h.sessions.has(previous)).toBe(false)
+    expect(h.settled).toEqual([{ sessionId: previous, requestId, result: 'withdrawn' }])
+    expect(h.cards).toHaveLength(2)
+    expect(h.cards[1]).toMatchObject({ sessionId: next, requestId })
+    expect(await manager.workOf(bot.id)).toEqual([
+      expect.objectContaining({
+        id: work.id,
+        status: 'waiting_user',
+        escalatedSessionId: next,
+        escalatedEntryId: h.cards[1]!.entryId,
+      }),
+    ])
+
+    const answer = { optionId: 'allow-once' }
+    await expect(manager.answerEscalatedWorkRequest(previous, requestId, answer)).rejects.toThrow()
+    await manager.answerEscalatedWorkRequest(next, requestId, answer)
+    expect((await manager.workOf(bot.id))[0]?.status).toBe('running')
+    await expect(manager.answerEscalatedWorkRequest(next, requestId, answer)).rejects.toThrow()
+    expect(h.bridge.respondWorkPermission).toHaveBeenCalledExactlyOnceWith(
+      work.sessionId,
+      requestId,
+      answer,
+      undefined,
+    )
   })
 
   it('starts the main chat again and keeps what was said as a chat', async () => {

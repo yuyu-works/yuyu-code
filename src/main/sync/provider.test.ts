@@ -142,6 +142,7 @@ describe('sync provider whitelist & sanitization', () => {
         codeBlockWrap: true,
         codeBlockExpand: false,
         zoom: 1.1,
+        sidebarActivityTime: false,
         sidebarOrder: [
           'overview',
           'marketplace',
@@ -201,6 +202,7 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['appearance.theme']).toBe('dark')
     expect(portable['appearance.colorTheme']).toBe('nord')
     expect(portable['appearance.zoom']).toBe(1.1)
+    expect(portable['appearance.sidebarActivityTime']).toBe(false)
     expect(portable['thread.promptCacheExpiryNotice']).toBe(false)
     expect(portable['terminal.fontSize']).toBe(13)
     expect(portable['git.backgroundFetch']).toBe(true)
@@ -236,7 +238,7 @@ describe('sync provider whitelist & sanitization', () => {
     // Applying portable settings must not overwrite target machine paths, ports, or update channel.
     const targetMachine = {
       general: { scratchRoot: '/home/bob/scratch' },
-      appearance: { theme: 'light', colorTheme: 'kettu' },
+      appearance: { theme: 'light', colorTheme: 'kettu', sidebarActivityTime: true },
       thread: { promptCacheExpiryNotice: true },
       git: { worktreeRoot: '/home/bob/wt', backgroundFetch: false, newSessionWorkspace: 'local' },
       terminal: { shellPath: '/usr/bin/fish', fontSize: 12 },
@@ -253,6 +255,7 @@ describe('sync provider whitelist & sanitization', () => {
     })
     expect(merged.general.scratchRoot).toBe('/home/bob/scratch')
     expect(merged.appearance.theme).toBe('dark')
+    expect(merged.appearance.sidebarActivityTime).toBe(false)
     expect(merged.thread.promptCacheExpiryNotice).toBe(false)
     expect(merged.git.worktreeRoot).toBe('/home/bob/wt')
     expect(merged.git.newSessionWorkspace).toBe('worktree')
@@ -519,16 +522,22 @@ describe('sync provider whitelist & sanitization', () => {
 
     const provider: ModelProvider & Record<string, unknown> = {
       id: 'deepseek',
-      name: 'DeepSeek',
+      name: 'DeepSeek opaque-key opaque-value fake-signature',
       icon: 'deepseek',
       kind: 'preset',
       presetId: 'deepseek',
       followPresetUpdates: true,
       isLocal: false,
-      endpoints: { chat: 'https://api.deepseek.com/v1?api_key=sk-live-leak12345678901234' },
+      endpoints: {
+        chat: 'https://api.deepseek.com/v1?api_key=sk-live-leak12345678901234&x-api-key=fake-key&sig=fake-signature#key=private',
+        responses: 'https://alice:fake-pass@relay.example:bad-port?key=fake-key',
+      },
       authKind: 'bearer',
       headers: {
         'X-Client': 'kettu',
+        'X-AuthToken': 'opaque-value',
+        'User-Agent': 'app/1.0 hf_fakecredential',
+        Accept: 'application/json',
         Authorization: 'Bearer sk-live-header1234567890',
       },
       apiKey: 'sk-live-directkey1234567890',
@@ -592,6 +601,7 @@ describe('sync provider whitelist & sanitization', () => {
     }
 
     const fullInput: LocalSyncInput = {
+      secretsVault: { providerKeys: { deepseek: 'opaque-key' } },
       optional: {
         botPersonas: [{ bot, roleMarkdown: '# Reviewer Persona' }],
         routines: [routine],
@@ -658,8 +668,9 @@ describe('sync provider whitelist & sanitization', () => {
     const exportedProvider = optedIn.optional['model-provider:deepseek']
     expect(exportedProvider?.kind).toBe('model_provider')
     if (exportedProvider?.kind === 'model_provider') {
+      expect(exportedProvider.name).toBe('DeepSeek •••• •••• ••••')
       expect(exportedProvider.endpoints).toEqual({ chat: 'https://api.deepseek.com/v1' })
-      expect(exportedProvider.headers).toEqual({ 'X-Client': 'kettu' })
+      expect(exportedProvider.headers).toEqual({ Accept: 'application/json' })
       expect(exportedProvider.needsCredentials).toBe(true)
       expect(exportedProvider.models[0]?.price).toEqual({ currency: 'CNY', input: 2, output: 8 })
     }
@@ -722,7 +733,7 @@ describe('sync provider whitelist & sanitization', () => {
     const exported = exportPortableWorkspace({
       settings: {
         general: { language: 'zh-CN', defaultAgent: 'codex', sendKey: 'enter' },
-        appearance: { theme: 'dark', zoom: 1 },
+        appearance: { theme: 'dark', zoom: 1, sidebarActivityTime: false },
       },
       memories: [
         {
@@ -797,6 +808,7 @@ describe('sync provider whitelist & sanitization', () => {
       fields: {
         'general.language': 'zh-CN',
         'appearance.theme': 'dark',
+        'appearance.sidebarActivityTime': false,
       },
     })
 

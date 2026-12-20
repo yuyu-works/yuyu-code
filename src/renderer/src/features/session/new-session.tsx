@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { StarLine } from '@renderer/features/github-star/star-prompts'
 import type { YuyuRole, Project, SessionSummary, StartNotice } from '@shared/agent-host'
+import type { GitStatus, RepositorySummary } from '@shared/git'
 import { harnessOf } from '@shared/agents'
 import {
   providerEffortOptionId,
@@ -48,12 +49,16 @@ import {
   type Workflow,
   type WireWorkflowEntry,
 } from '@shared/workflow'
+import { fastValueFromConfig } from '@shared/workflow-fast'
 import {
+  classifyEmptyMultiRepoWorktree,
   isWorktreeEligible,
   normalizeProjectNewSessionWorkspace,
   resolveDesiredNewSessionWorkspace,
   resolveNewSessionWorkspace,
+  resolveNewSessionWorkspaceForSend,
   shouldRememberWorkspaceChoice,
+  type WorktreeFallbackReason,
   type WorkspaceWhere,
 } from '@shared/worktree-workspace'
 import { limitsForModel } from '@shared/plan-limits'
@@ -122,6 +127,7 @@ import {
 } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { showDraftProvider } from '@renderer/stores/shown-provider'
 import { loadYuyuRoles, useYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -239,11 +245,14 @@ import { openTask } from './new-session/open-task'
 import {
   chooseWorkflowPermissionMode,
   clearWorkflowAiPlanError,
+  filterStepPinsForWorkflow,
+  getWorkflowDraftOverrides,
   resolveWorkflowSelection,
   runWorkflowAiPlan,
   setDraftStepModelMode,
   taskStarted,
   useWorkflowChoice,
+  workflowDraftScopeKey,
 } from './new-session/workflow-choice'
 import { WorkflowComposerCap } from './new-session/workflow-composer-cap'
 import { ModeSwitch } from './new-session/mode-switch'
@@ -259,7 +268,10 @@ import {
   useWorktreeStatus,
 } from './new-session/worktree-base'
 import {
+  collectWorktreeRepoCandidates,
   defaultSelectedWorktreeRepos,
+  findRawGitStatus,
+  findWorktreeStatus,
   resolveSelectedWorktreeRepos,
   resolveWorktreeBaseInfo,
   resolveWorktreeBaseRepo,
@@ -464,7 +476,7 @@ export function NewSessionView({
         </section>
       </ColumnScroller>
       {!parent && !inWorkflowMode && <StarLineSlot bridge={draftBridge} draftKey={draftKey} />}
-      <DropOverlay shown={drop.over} starting={false} agentName="" />
+      <DropOverlay shown={drop.over} starting={false} agentName="" hostId={hostId} />
     </div>
   )
 }
@@ -667,14 +679,25 @@ function DraftComposer({
 
   const workflows = useHostWorkflows(hostId)
   const storedSelection = useWorkflowChoice((s) => (taskPath ? s.selections[taskPath] : undefined))
-  const draftStepPins = useWorkflowChoice((s) => s.stepPins)
+  const selection = useMemo(
+    () => (workflowMode ? resolveWorkflowSelection(storedSelection, workflows.entries) : null),
+    [workflowMode, storedSelection, workflows.entries],
+  )
+  const draftScopeKey = useMemo(
+    () => workflowDraftScopeKey(taskPath, selection, hostId),
+    [taskPath, selection, hostId],
+  )
+  const draftOverrides = useWorkflowChoice((s) =>
+    getWorkflowDraftOverrides(s.draftOverrides, draftScopeKey),
+  )
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
   const aiPlan = useWorkflowChoice((s) => (taskPath ? s.aiPlans[taskPath] : undefined))
   const aiDraft = aiPlan?.draft ?? null
   const aiPlanning = aiPlan?.pending != null
   const aiPlanError = aiPlan?.error ?? null
-  const draftStepModelMode = useWorkflowChoice((s) => s.stepModelMode)
-  const draftAutoPoolOverride = useWorkflowChoice((s) => s.autoPoolOverride)
+  const draftStepModelMode = draftOverrides.stepModelMode
+  const draftAutoPoolOverride = draftOverrides.autoPoolOverride
+  const workflowPermissionMode = draftOverrides.permissionMode
   const defaultStepAgent = useSettingsStore((s) => s.settings.workflow.defaultStepAgent)
   const workflowUsesAutoMode =
     draftStepModelMode === 'auto' ||
@@ -760,10 +783,6 @@ function DraftComposer({
   )
   const templateError = useWorktreeChoice((s) =>
     workingPath ? (s.templateError[workingPath] ?? null) : null,
-  )
-  const selection = useMemo(
-    () => (workflowMode ? resolveWorkflowSelection(storedSelection, workflows.entries) : null),
-    [workflowMode, storedSelection, workflows.entries],
   )
   const selectedLibraryEntry =
     selection?.kind === 'library'
@@ -910,6 +929,12 @@ function DraftComposer({
     effectiveDraftProvider !== undefined
       ? effectiveDraftProvider
       : (defaultProviderView ?? undefined)
+  // The sidebar ring shows the provider the session would start on, picked here or by default.
+  const shownProviderId = displayProvider?.providerId ?? null
+  useEffect(() => {
+    if (!paneId || !agentId) return
+    return showDraftProvider(paneId, { hostId, agentId, providerId: shownProviderId })
+  }, [paneId, hostId, agentId, shownProviderId])
   // The role chosen for the next session, which a workflow's steps replace with their own.
   const roles = useYuyuRoles(hostId)
   useEffect(() => {
@@ -957,12 +982,14 @@ function DraftComposer({
     const effortVal =
       effort?.pending?.value ??
       (typeof effort?.value === 'string' && effort.value ? effort.value : null)
+    const fastVal = !displayProvider && config ? fastValueFromConfig(config) : undefined
     return {
       agentId,
       model: modelVal ? String(modelVal) : null,
       effort: effortVal ? String(effortVal) : null,
+      ...(fastVal !== undefined ? { fast: fastVal } : {}),
     }
-  }, [agentId, model, effort])
+  }, [agentId, model, effort, displayProvider, config])
   // A used-up window of another model does not hold the picked one back. Select only the reached
   // limit index and formatted reset time from the 30 s clock so idle DraftComposer never re-renders.
   const reachedLimitKey = useClock((now) => {
@@ -1088,9 +1115,12 @@ function DraftComposer({
             worktreeBaseRepo,
           ) ?? { base: defaultTaskBase ?? 'HEAD' })
         : false
-    const pins = Object.keys(draftStepPins).length > 0 ? draftStepPins : undefined
-    const { maxRounds, maxDurationMinutes, stepModelMode, autoPoolOverride } =
-      useWorkflowChoice.getState()
+    const scopedOverrides = getWorkflowDraftOverrides(
+      useWorkflowChoice.getState().draftOverrides,
+      draftScopeKey,
+    )
+    const pins = filterStepPinsForWorkflow(scopedOverrides.stepPins, entry.workflow)
+    const { maxRounds, maxDurationMinutes, stepModelMode, autoPoolOverride } = scopedOverrides
     const currentDefaultStepAgent = useSettingsStore.getState().settings.workflow.defaultStepAgent
     const usesAutoMode =
       stepModelMode === 'auto' ||
@@ -1133,7 +1163,6 @@ function DraftComposer({
   }
 
   // The message leaves the draft with the request and comes back to it if the start fails.
-  const workflowPermissionMode = useWorkflowChoice((s) => s.permissionMode)
   const inheritedWorkflowLevel: WorkflowPermissionMode | null = (() => {
     if (parent && parentConfig) {
       const fromParent = captureTaskPermissionFromConfig(parent.agentId, parentConfig)?.level
@@ -1162,6 +1191,7 @@ function DraftComposer({
     if (!canSend || !activeAgentId || sending.current) return
     sending.current = true
     setSubmitting(true)
+    box.setError(null)
     try {
       const providerEffortId = providerArg ? providerEffortOptionId(harnessOf(activeAgentId)) : null
       try {
@@ -1219,7 +1249,10 @@ function DraftComposer({
               options && opt.id in options ? { ...opt, value: options[opt.id]! } : opt,
             )
           : undefined
-        const explicitPermission = useWorkflowChoice.getState().permissionMode
+        const explicitPermission = getWorkflowDraftOverrides(
+          useWorkflowChoice.getState().draftOverrides,
+          draftScopeKey,
+        ).permissionMode
         const derivedLevel = settledConfig
           ? (captureTaskPermissionFromConfig(activeAgentId, settledConfig)?.level ?? undefined)
           : (inheritedWorkflowLevel ?? undefined)
@@ -1307,50 +1340,161 @@ function DraftComposer({
           (ref) => ({ type: 'ref' as const, ref: { kind: 'plugin' as const, ...ref } }),
         ),
       ]
+      const structurallyIneligible = !workingPath || inScratch || !!parent || workflowMode
+      const knownNonGit =
+        project?.repositories !== undefined &&
+        !project.repositories.some((repo) => repo.git && !repo.missing)
       let resolvedGitStatus = gitStatus
-      let resolvedEligible = worktreeEligible
-      // Avoid racing an unread git.status when the desired workspace is worktree: probe once so
-      // a valid Git repo still starts in a worktree while non-Git or unborn repos stay local.
-      if (
-        workingPath &&
-        !inScratch &&
-        !parent &&
-        !workflowMode &&
-        !resolvedEligible &&
-        !multiRepoWorktree &&
-        desiredWhere === 'worktree'
-      ) {
-        const knownStatus = useGitStore.getState().status[workingPath]
-        const knownNonGit =
-          project?.repositories !== undefined &&
-          !project.repositories.some((repo) => repo.git && !repo.missing)
-        if (knownStatus === undefined && !knownNonGit) {
-          const live = await host('git.status', { projectPath: workingPath }).catch(() => null)
-          if (live) {
-            receiveGitStatus(live)
-            if (live.repo && live.head.oid) {
-              resolvedGitStatus = live
-              resolvedEligible = true
+      let resolvedCandidates = repoCandidates
+      let resolvedSelectedRepos = selectedWorktreeRepos
+      let resolvedBaseRepo = worktreeBaseRepo
+      let sendWhere: WorkspaceWhere = effectiveWhere
+      let fallbackReason: WorktreeFallbackReason | null = null
+
+      if (!structurallyIneligible && desiredWhere === 'worktree') {
+        if (multiRepoWorktree) {
+          if (worktreeEligible) {
+            sendWhere = 'worktree'
+          } else {
+            const gitRepos = (project?.repositories ?? []).filter(
+              (repo) => repo.git && !repo.missing,
+            )
+            const readMultiRepoKind = (
+              summaries: readonly RepositorySummary[] | undefined,
+              statusMap: Readonly<Record<string, GitStatus>>,
+            ) =>
+              classifyEmptyMultiRepoWorktree(
+                gitRepos.map((repo) => ({
+                  live: findRawGitStatus(statusMap, repo.path),
+                  summary: summaries?.find((item) => sameRepoPath(item.root, repo.path)) ?? null,
+                })),
+              )
+            const applyMultiRepoCandidates = (candidates: typeof repoCandidates): boolean => {
+              const selected = resolveSelectedWorktreeRepos(
+                candidates,
+                userPickedRepos,
+                defaultRepoSetting,
+              )
+              if (selected.length === 0) {
+                box.setError(t('worktree.selectAtLeastOneRepo'))
+                return false
+              }
+              resolvedCandidates = candidates
+              resolvedSelectedRepos = selected
+              resolvedBaseRepo = resolveWorktreeBaseRepo({
+                projectPath: workingPath,
+                multiRepo: true,
+                selectedRepos: selected,
+              })
+              sendWhere = 'worktree'
+              return true
+            }
+            const gitState = useGitStore.getState()
+            const cachedSummaries = project ? gitState.repositories[project.path] : undefined
+            const latestCandidates = collectWorktreeRepoCandidates({
+              project,
+              workingPath,
+              summaries: cachedSummaries,
+              statusMap: gitState.status,
+            })
+            if (latestCandidates.length > 0) {
+              if (!applyMultiRepoCandidates(latestCandidates)) return
+            } else {
+              const initialKind = readMultiRepoKind(cachedSummaries, gitState.status)
+              if (initialKind === 'probe-failed') {
+                if (!project) {
+                  box.setError(t('worktree.probeFailed'))
+                  return
+                }
+                let freshSummaries: RepositorySummary[]
+                try {
+                  freshSummaries = await loadProjectRepositories(project.path, { force: true })
+                } catch (error) {
+                  box.setError(
+                    t('worktree.probeFailedWithReason', { message: errorMessage(error) }),
+                  )
+                  return
+                }
+                const latestGit = useGitStore.getState()
+                const loadError = latestGit.repositoriesError[project.path]
+                if (loadError) {
+                  box.setError(t('worktree.probeFailedWithReason', { message: loadError }))
+                  return
+                }
+                const freshCandidates = collectWorktreeRepoCandidates({
+                  project,
+                  workingPath,
+                  summaries: freshSummaries,
+                  statusMap: latestGit.status,
+                })
+                if (freshCandidates.length > 0) {
+                  if (!applyMultiRepoCandidates(freshCandidates)) return
+                } else {
+                  const afterKind = readMultiRepoKind(freshSummaries, latestGit.status)
+                  if (afterKind === 'probe-failed') {
+                    box.setError(t('worktree.probeFailed'))
+                    return
+                  }
+                  sendWhere = 'local'
+                  fallbackReason = afterKind
+                }
+              } else {
+                sendWhere = 'local'
+                fallbackReason = initialKind
+              }
             }
           }
+        } else {
+          // Probe live git.status when unread or previously failed; never convert a failed probe
+          // into a silent local fallback.
+          const outcome = await resolveNewSessionWorkspaceForSend<GitStatus>({
+            structurallyIneligible: false,
+            desiredWhere,
+            alreadyEligible: worktreeEligible,
+            knownNonGit,
+            cachedStatus: findRawGitStatus(useGitStore.getState().status, workingPath),
+            probeStatus: () => host('git.status', { projectPath: workingPath }),
+            onLiveStatus: receiveGitStatus,
+            formatError: errorMessage,
+          })
+          if (outcome.kind === 'probe-failed') {
+            box.setError(
+              outcome.error
+                ? t('worktree.probeFailedWithReason', { message: outcome.error })
+                : t('worktree.probeFailed'),
+            )
+            return
+          }
+          sendWhere = outcome.where
+          fallbackReason = outcome.fallbackReason
+          if (outcome.status) {
+            resolvedGitStatus = outcome.status
+          }
         }
+      } else {
+        sendWhere = 'local'
       }
-      const sendWhere = resolveNewSessionWorkspace({
-        eligible: resolvedEligible,
-        manualSelection: manualWhere,
-        projectOverride: projectWorkspaceOverride,
-        globalPolicy: globalWorkspacePolicy,
-        rememberedChoice: rememberedWhere,
-      })
+
+      if (fallbackReason !== null) {
+        toast(
+          t(fallbackReason === 'unborn' ? 'worktree.fallbackUnborn' : 'worktree.fallbackNotRepo'),
+          undefined,
+          { tone: 'info' },
+        )
+      }
+
+      const latestStatuses = useGitStore.getState().status
       const resolvedBaseStatus =
-        worktreeBaseRepo && sameRepoPath(worktreeBaseRepo, workingPath)
-          ? (resolvedGitStatus ?? worktreeBaseStatus)
-          : worktreeBaseStatus
+        resolvedBaseRepo && sameRepoPath(resolvedBaseRepo, workingPath)
+          ? (resolvedGitStatus ??
+            worktreeBaseStatus ??
+            findWorktreeStatus(latestStatuses, resolvedBaseRepo))
+          : (worktreeBaseStatus ?? findWorktreeStatus(latestStatuses, resolvedBaseRepo))
       const defaultWorktreeBase = multiRepoWorktree
         ? resolveWorktreeBaseInfo({
-            repoPath: worktreeBaseRepo,
+            repoPath: resolvedBaseRepo,
             status: resolvedBaseStatus,
-            candidates: repoCandidates,
+            candidates: resolvedCandidates,
           }).current
         : resolvedGitStatus
           ? currentBase(resolvedGitStatus)
@@ -1361,8 +1505,8 @@ function DraftComposer({
               workingPath,
               sendWhere,
               defaultWorktreeBase,
-              multiRepoWorktree ? selectedWorktreeRepos : undefined,
-              worktreeBaseRepo,
+              multiRepoWorktree ? resolvedSelectedRepos : undefined,
+              resolvedBaseRepo,
             )
           : null
       displacedRef.current = null
@@ -1547,7 +1691,7 @@ function DraftComposer({
   }, [agentId, startingTask, rawMode, workflowPermissionMode, inheritedWorkflowLevel, t])
   const pickMode = (optionId: string, value: string | boolean) => {
     if (startingTask && agentId && typeof value === 'string' && isWorkflowPermissionMode(value)) {
-      chooseWorkflowPermissionMode(value)
+      chooseWorkflowPermissionMode(draftScopeKey, value)
       return Promise.resolve(true)
     }
     return pick(optionId, value)
@@ -1672,7 +1816,9 @@ function DraftComposer({
     void loadYuyuRoles(hostId)
     refreshOnMenu(
       hostId,
-      railAgents.filter((s) => s.state === 'ready').map((s) => s.id),
+      railAgents
+        .filter((s) => s.state === 'ready' || (s.harnessId === 'codex' && s.state === 'available'))
+        .map((s) => s.id),
     )
   })
 
@@ -1766,7 +1912,7 @@ function DraftComposer({
                   render={
                     <button
                       type="button"
-                      onClick={() => setDraftStepModelMode('follow')}
+                      onClick={() => setDraftStepModelMode(draftScopeKey, 'follow')}
                       className="inline-flex h-7 items-center gap-1.5 rounded-full bg-(--control-on-tint) px-2.5 text-small font-medium text-(--control-on) transition-colors hover:opacity-90"
                     />
                   }

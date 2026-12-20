@@ -4,6 +4,7 @@
 
 import { createHash, createHmac } from 'node:crypto'
 import type { LogLevel } from '@shared/log/process-log'
+import { PluginCallError } from '@shared/plugin-host'
 import {
   PLUGIN_CRYPTO_MAX_BYTES,
   type PluginBase64DecodeResult,
@@ -32,12 +33,12 @@ function requireOptions(
   what: string,
 ): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error(`${what} must be an object`)
+    throw new PluginCallError('invalid_params', `${what} must be an object`)
   }
   const record = value as Record<string, unknown>
   for (const key of Object.keys(record)) {
     if (!allowed.includes(key)) {
-      throw new Error(`${what} has no option "${key.slice(0, 100)}"`)
+      throw new PluginCallError('invalid_params', `${what} has no option "${key.slice(0, 100)}"`)
     }
   }
   return record
@@ -45,38 +46,47 @@ function requireOptions(
 
 function decodeBase64Strict(value: string, field: string): Buffer {
   if (value.length > MAX_BASE64_CHARS) {
-    throw new Error(`${field} exceeds the ${PLUGIN_CRYPTO_MAX_BYTES}-byte limit`)
+    throw new PluginCallError(
+      'too_large',
+      `${field} exceeds the ${PLUGIN_CRYPTO_MAX_BYTES}-byte limit`,
+    )
   }
   if (value.length === 0) return Buffer.alloc(0)
   const standard = BASE64_STANDARD_CHARS.test(value)
   const urlSafe = !standard && BASE64_URL_CHARS.test(value)
   if (!standard && !urlSafe) {
-    throw new Error(`${field} must be valid Base64`)
+    throw new PluginCallError('invalid_params', `${field} must be valid Base64`)
   }
   const padIndex = value.indexOf('=')
   if (padIndex >= 0 && value.length % 4 !== 0) {
-    throw new Error(`${field} must be valid Base64`)
+    throw new PluginCallError('invalid_params', `${field} must be valid Base64`)
   }
   const unpaddedLen = padIndex >= 0 ? padIndex : value.length
   if (unpaddedLen % 4 === 1) {
-    throw new Error(`${field} must be valid Base64`)
+    throw new PluginCallError('invalid_params', `${field} must be valid Base64`)
   }
   const normalized = urlSafe ? value.replace(/-/g, '+').replace(/_/g, '/') : value
   const padded =
     normalized.length % 4 === 0 ? normalized : normalized + '='.repeat(4 - (normalized.length % 4))
   const buf = Buffer.from(padded, 'base64')
   if (buf.byteLength > PLUGIN_CRYPTO_MAX_BYTES) {
-    throw new Error(`${field} exceeds the ${PLUGIN_CRYPTO_MAX_BYTES}-byte limit`)
+    throw new PluginCallError(
+      'too_large',
+      `${field} exceeds the ${PLUGIN_CRYPTO_MAX_BYTES}-byte limit`,
+    )
   }
   return buf
 }
 
 function decodeHexStrict(value: string, field: string): Buffer {
   if (value.length > MAX_HEX_CHARS) {
-    throw new Error(`${field} exceeds the ${PLUGIN_CRYPTO_MAX_BYTES}-byte limit`)
+    throw new PluginCallError(
+      'too_large',
+      `${field} exceeds the ${PLUGIN_CRYPTO_MAX_BYTES}-byte limit`,
+    )
   }
   if (value.length % 2 !== 0 || !HEX_PATTERN.test(value)) {
-    throw new Error(`${field} must be valid hexadecimal`)
+    throw new PluginCallError('invalid_params', `${field} must be valid hexadecimal`)
   }
   return Buffer.from(value, 'hex')
 }
@@ -89,16 +99,22 @@ function decodeEncodedString(
   encodingField: string,
 ): Buffer {
   if (typeof value !== 'string') {
-    throw new Error(`${field} must be a string`)
+    throw new PluginCallError('invalid_params', `${field} must be a string`)
   }
   const resolved = encoding === undefined ? 'utf8' : encoding
   if (typeof resolved !== 'string' || !(allowedEncodings as readonly string[]).includes(resolved)) {
-    throw new Error(`${encodingField} must be one of ${allowedEncodings.join(', ')}`)
+    throw new PluginCallError(
+      'invalid_params',
+      `${encodingField} must be one of ${allowedEncodings.join(', ')}`,
+    )
   }
   if (resolved === 'utf8') {
     const byteLength = Buffer.byteLength(value, 'utf8')
     if (byteLength > PLUGIN_CRYPTO_MAX_BYTES) {
-      throw new Error(`${field} exceeds the ${PLUGIN_CRYPTO_MAX_BYTES}-byte limit`)
+      throw new PluginCallError(
+        'too_large',
+        `${field} exceeds the ${PLUGIN_CRYPTO_MAX_BYTES}-byte limit`,
+      )
     }
     return Buffer.from(value, 'utf8')
   }
@@ -161,35 +177,47 @@ export function encodingBase64Encode(rawInput: unknown): PluginBase64EncodeResul
     'encoding.base64Encode input',
   )
   if (input.urlSafe !== undefined && typeof input.urlSafe !== 'boolean') {
-    throw new Error('urlSafe must be a boolean')
+    throw new PluginCallError('invalid_params', 'urlSafe must be a boolean')
   }
   const hasData = input.data !== undefined
   const hasBytes = input.bytes !== undefined
   if (hasData === hasBytes) {
-    throw new Error('Provide exactly one of data (string) or bytes (number[])')
+    throw new PluginCallError(
+      'invalid_params',
+      'Provide exactly one of data (string) or bytes (number[])',
+    )
   }
   let buf: Buffer
   if (hasData) {
     if (typeof input.data !== 'string') {
-      throw new Error('data must be a string')
+      throw new PluginCallError('invalid_params', 'data must be a string')
     }
     const byteLength = Buffer.byteLength(input.data, 'utf8')
     if (byteLength > PLUGIN_CRYPTO_MAX_BYTES) {
-      throw new Error(`data exceeds the ${PLUGIN_CRYPTO_MAX_BYTES}-byte limit`)
+      throw new PluginCallError(
+        'too_large',
+        `data exceeds the ${PLUGIN_CRYPTO_MAX_BYTES}-byte limit`,
+      )
     }
     buf = Buffer.from(input.data, 'utf8')
   } else {
     if (!Array.isArray(input.bytes)) {
-      throw new Error('bytes must be an array of integers from 0 to 255')
+      throw new PluginCallError(
+        'invalid_params',
+        'bytes must be an array of integers from 0 to 255',
+      )
     }
     if (input.bytes.length > PLUGIN_CRYPTO_MAX_BYTES) {
-      throw new Error(`bytes exceeds the ${PLUGIN_CRYPTO_MAX_BYTES}-byte limit`)
+      throw new PluginCallError(
+        'too_large',
+        `bytes exceeds the ${PLUGIN_CRYPTO_MAX_BYTES}-byte limit`,
+      )
     }
     const arr = new Uint8Array(input.bytes.length)
     for (let i = 0; i < input.bytes.length; i++) {
       const value = input.bytes[i]
       if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 255) {
-        throw new Error(`bytes[${i}] must be an integer from 0 to 255`)
+        throw new PluginCallError('invalid_params', `bytes[${i}] must be an integer from 0 to 255`)
       }
       arr[i] = value
     }
@@ -205,11 +233,11 @@ export function encodingBase64Encode(rawInput: unknown): PluginBase64EncodeResul
 export function encodingBase64Decode(rawInput: unknown): PluginBase64DecodeResult {
   const input = requireOptions(rawInput, ['data', 'output'], 'encoding.base64Decode input')
   if (typeof input.data !== 'string') {
-    throw new Error('data must be a string')
+    throw new PluginCallError('invalid_params', 'data must be a string')
   }
   const output = input.output === undefined ? 'utf8' : input.output
   if (output !== 'utf8' && output !== 'bytes') {
-    throw new Error('output must be "utf8" or "bytes"')
+    throw new PluginCallError('invalid_params', 'output must be "utf8" or "bytes"')
   }
   const buf = decodeBase64Strict(input.data, 'data')
   if (output === 'bytes') {
@@ -222,7 +250,10 @@ export function encodingBase64Decode(rawInput: unknown): PluginBase64DecodeResul
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(buf)
   } catch {
-    throw new Error('Decoded bytes are not valid UTF-8; pass output: "bytes" for binary data')
+    throw new PluginCallError(
+      'invalid_params',
+      'Decoded bytes are not valid UTF-8; pass output: "bytes" for binary data',
+    )
   }
   return {
     text,

@@ -47,6 +47,7 @@ class MockExtensionClient {
   failNextAttachError: string | null = null
   readonly failNavigateUrls = new Map<string, string>()
   readonly redirectUrls = new Map<string, string>()
+  delayNextList: ((reply: () => void) => void) | null = null
   onMouseReleased: ((tabId: number) => void) | null = null
   private nextTabId = 100
   screenshotPayload = 'iVBORw0KGgo='
@@ -123,7 +124,12 @@ class MockExtensionClient {
 
   private handleReq(id: number, method: string, params: Record<string, unknown>): void {
     if (method === 'tabs.list') {
-      this.send({ type: 'reply', id, ok: true, result: { tabs: [...this.tabs.values()] } })
+      const tabs = [...this.tabs.values()]
+      const reply = (): void => this.send({ type: 'reply', id, ok: true, result: { tabs } })
+      const delay = this.delayNextList
+      this.delayNextList = null
+      if (delay) delay(reply)
+      else reply()
       return
     }
     if (method === 'tabs.create') {
@@ -603,6 +609,69 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     await vi.waitFor(() => {
       expect(tools.control('s1').kind).toBe('you')
     })
+  })
+
+  it('keeps popup shares when an older tab list arrives after a target switch (#353)', async () => {
+    const { external, tools, server } = await setup()
+    const ext = new MockExtensionClient()
+    const tab = {
+      tabId: 55,
+      windowId: 1,
+      title: 'Shared page',
+      url: 'https://example.com/shared',
+      active: true,
+      groupId: -1,
+      inKettuGroup: false,
+    }
+    ext.tabs.set(56, { ...tab, tabId: 56, title: 'Private', url: 'https://example.com/private' })
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('prof-main', 'Default')
+    const sessionId = 's-chat'
+    await vi.waitFor(() => expect(external.sessionState(sessionId).privateTabCount).toBe(1))
+    external.setActiveSession({ sessionId, title: 'Chat', agentName: null, readOnly: false })
+    let callId = 0
+    const call = (tool: string, args: Record<string, unknown>) =>
+      tools.call(++callId, sessionId, tool, args)
+    for (const target of ['prof-main', 'builtin', 'prof-main', 'builtin', 'prof-main']) {
+      expect(await call('browser_select_target', { target })).toHaveProperty('result')
+    }
+
+    // The extension can finish an earlier tabs.list after the popup shares a newly opened tab.
+    const delayed = Promise.withResolvers<() => void>()
+    ext.delayNextList = delayed.resolve
+    const listing = call('browser_tabs', { action: 'list' })
+    const reply = await delayed.promise
+    ext.tabs.set(tab.tabId, tab)
+    const share = async (): Promise<void> => {
+      ext.send({ type: 'userAction', action: 'shareTab', tabId: tab.tabId })
+      await vi.waitFor(() => {
+        expect(external.sessionState(sessionId).tabs).toMatchObject([
+          { shared: true, url: tab.url, attached: true },
+        ])
+      })
+    }
+    await share()
+    reply()
+    const expected = {
+      result: { value: { tabs: [{ index: 0, url: tab.url, current: true, usable: true }] } },
+    }
+    expect.soft(await listing).toMatchObject(expected)
+    expect.soft(await call('browser_tabs', { action: 'list' })).toMatchObject(expected)
+    expect.soft(await call('browser_tabs', { action: 'select', index: 0 })).toMatchObject(expected)
+    expect.soft(await call('browser_snapshot', {})).toMatchObject({
+      result: { text: expect.stringContaining(tab.title) },
+    })
+
+    const other = await tools.call(++callId, 'other', 'browser_tabs', { action: 'list' })
+    expect(other).toMatchObject({ result: { value: { tabs: [] } } })
+    ext.send({ type: 'userAction', action: 'revokeTab', tabId: tab.tabId })
+    await vi.waitFor(() => expect(external.sessionState(sessionId).tabs).toEqual([]))
+    expect(await call('browser_tabs', { action: 'list' })).toMatchObject({
+      result: { value: { tabs: [] } },
+    })
+    await share()
+    expect(await call('browser_tabs', { action: 'list' })).toMatchObject(expected)
   })
 
   it('auto-switches a focused builtin/autoconnect session to extension on popup shareTab', async () => {

@@ -11,6 +11,7 @@ import {
   type RemoteDesktopBinaryViewerHandle,
   type RemoteDesktopBinaryViewerOpenParams,
   type RemoteDesktopEvent,
+  type RemoteDesktopViewerError,
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerOutbound,
   type RemoteDesktopViewerToHostControl,
@@ -45,6 +46,7 @@ const otherHosts = new HostsClient({
       if (port) listener(port)
     })
   },
+  limitMs: hostRequestLimit,
 })
 
 const terminals = new PortClient<TerminalEvent>({
@@ -80,6 +82,7 @@ const pendingRdViewerSessions = new Map<
   {
     closed: boolean
     attach: (port: ClientPort) => void
+    fail: (error: RemoteDesktopViewerError) => void
   }
 >()
 
@@ -87,7 +90,12 @@ ipcRenderer.on('remote-desktop:viewer-port', (event, sessionId: number) => {
   const [port] = event.ports as unknown as ClientPort[]
   const entry = pendingRdViewerSessions.get(sessionId)
   pendingRdViewerSessions.delete(sessionId)
-  if (!port) return
+  if (!port) {
+    if (entry && !entry.closed) {
+      entry.fail({ code: 'unavailable', message: 'Remote host service is not running' })
+    }
+    return
+  }
   if (!entry || entry.closed) {
     port.close()
     return
@@ -129,11 +137,16 @@ function openRemoteDesktopBinaryViewer(
       }
       nextPort.start()
       for (const msg of queuedOutbound.splice(0)) {
+        if (closed) break
         nextPort.postMessage({
           type: 'control',
           message: msg,
         } satisfies RemoteDesktopViewerOutbound)
       }
+    },
+    fail: (error: RemoteDesktopViewerError): void => {
+      if (closed) return
+      deliver({ type: 'error', error })
     },
   }
 
@@ -274,6 +287,7 @@ ipcRenderer.on('hosts:confirm-add', (_, request: AddConfirmation) => {
   for (const listener of addListeners) listener(request)
 })
 const onHostPairing = subscribe('hosts:pairing')
+const onTwoWayPrompt = subscribe('hosts:two-way-prompt')
 const onBrowserState = subscribe('browser:state')
 const onBrowserExternalState = subscribe('browser:external-state')
 const onBrowserExternalNotice = subscribe('browser:external-notice')
@@ -343,6 +357,7 @@ const api: YuyuApi = {
     onAttention,
     reportInteractive: () => send('perf:interactive'),
     setUnsaved: (files) => send('app:set-unsaved', files),
+    setUnsavedGuards: (names) => send('app:set-unsaved-guards', names),
     setPageVisibility: (hidden) => send('app:page-visibility', Boolean(hidden)),
     syncColorMode: (mode) => send('window:color-mode', mode),
     closeWindow: () => send('app:close-window'),
@@ -451,6 +466,7 @@ const api: YuyuApi = {
     resolveConflict: (input) => invoke('config-sync:resolve-conflict', input),
     restoreSnapshot: (snapshotId) => invoke('config-sync:restore-snapshot', snapshotId),
     resetCloudVault: () => invoke('config-sync:reset-cloud-vault'),
+    leavePendingReset: (id) => invoke('config-sync:leave-pending-reset', id),
     onChange: onConfigSyncChanged,
   },
   hosts: {
@@ -463,6 +479,25 @@ const api: YuyuApi = {
     },
     answerAdd: (answer) => invoke('hosts:answer-add', answer),
     answerReapproval: (answer) => invoke('hosts:answer-reapproval', answer),
+    requestTwoWay: (target) => invoke('hosts:request-two-way', target),
+    answerTwoWay: (requestId, allow) => invoke('hosts:answer-two-way', requestId, allow),
+    onTwoWay: (listener) => {
+      // A new window may have missed a prompt. Never replay it over a newer event.
+      let replay = true
+      const off = onTwoWayPrompt((prompt) => {
+        replay = false
+        listener(prompt)
+      })
+      void invoke('hosts:pending-two-way')
+        .then((prompt) => {
+          if (replay && prompt) listener(prompt)
+        })
+        .catch(() => {})
+      return () => {
+        replay = false
+        off()
+      }
+    },
     pair: (link, hostId, redemptionId) =>
       redemptionId === undefined
         ? invoke('hosts:pair', link, hostId ?? null)
@@ -643,7 +678,7 @@ const api: YuyuApi = {
     choose: (path) => invoke('editors:choose', path),
   },
   media: {
-    copyImage: (source) => invoke('media:copy-image', source),
+    copyImage: (source, options) => invoke('media:copy-image', source, options ?? null),
     saveAs: (source) => invoke('media:save-as', source),
     reveal: (url) => invoke('media:reveal', url),
     openExternal: (url) => invoke('media:open-external', url),
@@ -771,6 +806,7 @@ const api: YuyuApi = {
   },
   attachments: {
     pick: (kind, defaultPath) => invoke('dialog:add-attachments', kind, defaultPath),
+    pathOf,
     fromFiles,
     // Chromium's paste event can carry fewer files than were copied, so main reads them from the
     // clipboard, and only while it lists the file this paste carried.

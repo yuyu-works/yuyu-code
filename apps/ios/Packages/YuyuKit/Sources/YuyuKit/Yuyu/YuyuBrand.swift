@@ -17,6 +17,43 @@ public enum YuyuBrand {
   private static var showsChinese: Bool {
     (ShownLanguage.code ?? Bundle.main.preferredLocalizations.first ?? "en").hasPrefix("zh")
   }
+
+  public static func builtinToolName(_ name: String) -> String {
+    switch name {
+    case "read_kettu_guide": "read_guide"
+    case "call_kettu_tool": "call_tool"
+    default: name
+    }
+  }
+
+  /// Format only tool titles, preserving the original for routing and permissions.
+  public static func toolTitle(_ title: String) -> String {
+    guard title.contains("kettu") else { return title }
+    var names: [String] = []
+    for part in title.components(separatedBy: ",") {
+      let name = part.trimmingCharacters(in: .whitespaces)
+      let parsed = SafeTextParsers.parseMcpToolTitle(name) ?? ["mcp_kettu_", "mcp__kettu_"]
+        .first(where: { name.hasPrefix($0) })
+        .flatMap { SafeTextParsers.parseMcpToolTitle("kettu: " + name.dropFirst($0.count)) }
+      if parsed?.server == "kettu", let tool = parsed?.tool {
+        names.append(shownName + (showsChinese ? "：" : ": ") + builtinToolName(tool))
+      } else if parsed != nil || builtinToolName(name) != name {
+        names.append(builtinToolName(name))
+      } else {
+        return title
+      }
+    }
+    return names.joined(separator: ", ")
+  }
+
+  /// A notification from an older host already has its localized lead-in.
+  static func permissionBody(_ text: String) -> String {
+    for prefix in ["Wants to use ", "想使用 "] where text.hasPrefix(prefix) {
+      return prefix + toolTitle(String(text.dropFirst(prefix.count)))
+    }
+    return toolTitle(text)
+  }
+
   /// The app's bundle id; the extensions' ids add `.widgets`, `.share` and `.notifications`.
   public static let bundleId = "com.anzhiyu.yuyucode.ios"
   /// The App Group the app shares with its extensions.

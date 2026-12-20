@@ -1,6 +1,5 @@
-// 主进程可插拔第三方同步后端插件适配器：
-// 实现 `SyncStorageBackend` 契约，经 `agent-host` 桥接调用 QuickJS 同步后端插件的 6 个零知识 `sync.*` 事件。
-// 仅向插件传递密文 Base64 与元数据，绝不传递明文配置或主密钥。
+// Only ciphertext and metadata cross the plugin bridge. The adapter omits reset because
+// sync.resetVault takes no generation and a separate status check can go stale.
 
 import type {
   ConfigSyncDomain,
@@ -13,14 +12,15 @@ import type {
 } from '@shared/config-sync'
 import {
   isValidSyncCiphertextBase64,
+  parsePluginSyncBackendId,
   parsePluginSyncDeleteItem,
   parsePluginSyncGetItem,
   parsePluginSyncListItems,
   parsePluginSyncPutItem,
-  parsePluginSyncResetVault,
   parsePluginSyncStatus,
   type PluginSyncBackendAnswer,
   type PluginSyncBackendCall,
+  type PluginSyncBackendInfo,
   type PluginSyncListItem,
 } from '@shared/plugin-sync'
 import { SyncBackendError } from './cloud-backend'
@@ -38,15 +38,42 @@ export interface PluginSyncStorageBackendOptions {
   invoke: (call: PluginSyncBackendCall) => Promise<PluginSyncBackendAnswer>
 }
 
+export interface InstalledPluginSyncBackendOptions extends PluginSyncStorageBackendOptions {
+  availableBackends: readonly Pick<PluginSyncBackendInfo, 'id'>[]
+}
+
+/** Validates that a plugin sync backend is currently installed and enabled before constructing it. */
+export function createInstalledPluginSyncBackend(
+  options: InstalledPluginSyncBackendOptions,
+): PluginSyncStorageBackend {
+  if (!parsePluginSyncBackendId(options.backendId)) {
+    throw new Error(`Unsupported sync storage backend: ${options.backendId}`)
+  }
+  if (!options.availableBackends.some((item) => item.id === options.backendId)) {
+    throw new Error(`Sync backend plugin "${options.backendId}" is not installed or enabled`)
+  }
+  return new PluginSyncStorageBackend({
+    backendId: options.backendId,
+    ...(options.deviceId !== undefined ? { deviceId: options.deviceId } : {}),
+    invoke: options.invoke,
+  })
+}
+
 export class PluginSyncStorageBackend implements SyncStorageBackend {
   readonly id: string
   private lastKnownGeneration = 1
+  private aborted = false
 
   constructor(private readonly options: PluginSyncStorageBackendOptions) {
     this.id = options.backendId
   }
 
+  abort(): void {
+    this.aborted = true
+  }
+
   private async callPlugin(call: PluginSyncBackendCall): Promise<unknown> {
+    if (this.aborted) throw new SyncBackendError('aborted', 'Cloud sync was stopped')
     const answer = await this.options.invoke(call)
     if (!answer.ok) {
       throw new SyncBackendError(
@@ -242,20 +269,6 @@ export class PluginSyncStorageBackend implements SyncStorageBackend {
       revision: parsed.revision,
       updatedAt: Date.now(),
       vaultGeneration: params.vaultGeneration,
-    }
-  }
-
-  async reset(): Promise<{ vaultGeneration: number; usedBytes: number }> {
-    const raw = await this.callPlugin({
-      backendId: this.id,
-      action: 'resetVault',
-      payload: {},
-    })
-    const parsed = parsePluginSyncResetVault(raw)
-    this.lastKnownGeneration = parsed.generation
-    return {
-      vaultGeneration: parsed.generation,
-      usedBytes: 0,
     }
   }
 }

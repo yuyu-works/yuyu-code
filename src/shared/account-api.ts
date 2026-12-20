@@ -10,7 +10,7 @@ import {
   type NodeTokens,
   type RelayGroup,
 } from '@shared/remote/relay'
-import { REPORT_ID, type ReportSubmitFailure } from '@shared/report'
+import { REPORT_ID, reportSubmitError, type ReportSubmitError } from '@shared/report'
 import {
   isBetaGateStatus,
   isBetaSettlementStatus,
@@ -162,6 +162,8 @@ export interface Me {
 export interface AccountClient {
   /** The sign-in's id at the service. */
   id: string
+  /** Stable installation ID, absent for older sign-ins. */
+  deviceId?: string
   kind: 'desktop' | 'daemon' | 'web' | 'ios' | 'android' | 'harmonyos'
   name: string
   /** The system it said it runs, as "macOS 26.1". */
@@ -203,6 +205,7 @@ const CLIENT_KINDS: readonly string[] = ['desktop', 'daemon', 'web', 'ios', 'and
 function clientOf(value: unknown): AccountClient | null {
   const client = record(value)
   if (!client || !isText(client.id) || !CLIENT_KINDS.includes(client.kind as string)) return null
+  const deviceId = normalizeDeviceId(client.deviceId)
   const name = typeof client.name === 'string' ? client.name.slice(0, MAX_NAME) : ''
   const os = typeof client.os === 'string' ? client.os.slice(0, MAX_FIELD) : ''
   const version =
@@ -213,6 +216,7 @@ function clientOf(value: unknown): AccountClient | null {
   if (!Number.isFinite(lastUsedAt)) return null
   return {
     id: client.id,
+    ...(deviceId ? { deviceId } : {}),
     kind: client.kind as AccountClient['kind'],
     name,
     os,
@@ -820,7 +824,9 @@ export class AccountApi {
         response.status,
       )
     }
-    const message = body?.error_description ?? body?.message
+    // For report quotas only message is localized. error_description just spells out the code.
+    const description = code === 'report_quota_exceeded' ? undefined : body?.error_description
+    const message = description ?? body?.message
     const deviceLimit =
       isCount(body?.devices) && isCount(body?.maxDevices)
         ? { devices: body.devices, maxDevices: body.maxDevices }
@@ -853,21 +859,23 @@ export function isReportTokenRefused(error: unknown): boolean {
 }
 
 /** Why a report was not submitted, as the dialog and `kettu report` say it. */
-export function submitFailure(error: unknown): ReportSubmitFailure {
-  if (error instanceof AccountNetworkError) return 'network'
-  if (!(error instanceof AccountServiceError)) return 'failed'
+export function submitFailure(error: unknown): ReportSubmitError {
+  if (error instanceof AccountNetworkError) return reportSubmitError('network')
+  if (!(error instanceof AccountServiceError)) return reportSubmitError('failed')
   switch (error.code) {
+    case 'report_quota_exceeded':
+      return reportSubmitError(error.code, error.message)
     case 'report_too_large':
-      return 'too_large'
+      return reportSubmitError('too_large')
     case 'rate_limited':
-      return 'rate_limited'
+      return reportSubmitError('rate_limited')
     case 'unauthorized':
     case 'invalid_token':
     case 'invalid_grant':
     case 'account_disabled':
-      return 'unauthorized'
+      return reportSubmitError('unauthorized')
     default:
-      return 'failed'
+      return reportSubmitError('failed')
   }
 }
 

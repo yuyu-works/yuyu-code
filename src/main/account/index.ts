@@ -18,7 +18,7 @@ import type { Locale } from '@shared/locale'
 import type { MarketAccount } from '@shared/market-publish'
 import { sitePrefix } from '@shared/yuyu/brand'
 import { parseAccountRelayGroups, relayTokenGroups, type RelayGroup } from '@shared/remote/relay'
-import type { ReportSubmitFailure } from '@shared/report'
+import type { ReportUploadResult } from '@shared/report'
 import type { BetaVerificationStatus, BetaVoteInput } from '@shared/updates'
 import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
@@ -53,11 +53,13 @@ import {
 import {
   openToken,
   peekAccount,
+  prepareRotation,
   readAccount,
   removeAccount,
   sealToken,
   withAccountRefreshLock,
   writeAccount,
+  type SealRotation,
   type StoredAccount,
 } from './store'
 
@@ -79,7 +81,7 @@ export interface AccountOptions {
   openBrowser: (url: string) => Promise<void>
   bringToFront: () => void
   /** The picture at an avatar URL as a data: URL; null when it is none or did not load. */
-  avatar: (url: string) => Promise<string | null>
+  avatar: (url: string, accountId: string) => Promise<string | null>
   /** 清理底层头像失败/404 退避缓存并中止挂起请求，便于刷新恢复、切代理或重连时立即重试。 */
   resetAvatarRetry?: () => void
   /** What the browser shows when the sign-in failed after it came back to Kettu. */
@@ -138,7 +140,7 @@ function isBetaAuthRefused(error: unknown): boolean {
 /** The stored sign-in went while a request was out, as by Sign out. */
 class SignedOut extends Error {}
 
-/** The refresh token could not be decrypted, as in a data folder copied from another computer. */
+/** The keyring cannot open the saved token or protect its replacement. */
 class TokenUnreadable extends Error {}
 
 interface ClientMetadataTarget {
@@ -165,6 +167,16 @@ export class NotSignedIn extends Error {
     super('Not signed in to a Yuyu Code account')
     this.name = 'NotSignedIn'
   }
+}
+
+interface AvatarState {
+  source: number
+  id: string
+  url: string
+  picture: string | null
+  loading: boolean
+  failedAt: number | null
+  retry?: ReturnType<typeof setTimeout>
 }
 
 export class Account {
@@ -194,14 +206,8 @@ export class Account {
     reason: null,
     failure: null,
   }
-  /** 已成功加载的账号头像缓存（绝不保存空图占位，失败状态仅由 avatarFailed 记录）。 */
-  private avatar: { url: string; picture: string } | null = null
-  /** 当前正在拉取的账号头像元数据，用于并发去重与过期回调丢弃。 */
-  private avatarLoading: { url: string; generation: number; attempt: number } | null = null
-  /** 上次头像拉取失败的 URL 与时间戳，用于控制短 TTL 自动重试退避。 */
-  private avatarFailed: { url: string; at: number } | null = null
-  /** 每次头像拉取递增的序号，避免旧请求晚到覆盖新请求状态。 */
-  private avatarAttempt = 0
+  private avatarSequence = 0
+  private avatar: AvatarState | null = null
   /** 上一次账号信息检查是否因网络/服务异常失败，用于恢复连通时自动清理头像失败缓存并重试。 */
   private lastCheckFailed = false
   /** From the last read of the account; not written down, since it changes on the service. */
@@ -261,14 +267,20 @@ export class Account {
           : {}),
       }
     }
-    const avatar = this.avatar?.url === stored.profile.avatarUrl ? this.avatar.picture : null
+    const current = this.currentAvatar()
     return {
       state: 'signed-in',
       account: {
         id: stored.profile.id,
         email: stored.profile.email,
         name: stored.profile.name,
-        avatar,
+        avatar: current?.picture ?? null,
+        avatarSource: current?.source,
+        avatarPending:
+          !!stored.profile.avatarUrl &&
+          this.options.cloud() &&
+          !current?.picture &&
+          current?.failedAt == null,
       },
       subscription: stored.subscription,
       ...this.limits,
@@ -357,7 +369,6 @@ export class Account {
   onProxyChanged(): void {
     this.refreshBackoffAbort?.abort()
     this.resetRefreshCooldown()
-    this.avatarFailed = null
     this.lastCheckFailed = false
     this.options.resetAvatarRetry?.()
     if (this.stopped || !this.stored || this.signingIn || !this.options.cloud()) return
@@ -773,7 +784,9 @@ export class Account {
           this.options.log.warn(message),
         ).catch(() => null)
         const same =
-          stored?.profile.id === this.stored?.profile.id && stored?.token === this.stored?.token
+          stored?.profile.id === this.stored?.profile.id &&
+          stored?.profile.avatarUrl === this.stored?.profile.avatarUrl &&
+          stored?.token === this.stored?.token
         if (same) {
           this.lastPersistedToken = stored?.token ?? null
           return
@@ -782,9 +795,7 @@ export class Account {
         this.stored = stored
         this.lastPersistedToken = stored?.token ?? null
         this.access = null
-        if (!stored || this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
-        this.avatarLoading = null
-        this.avatarFailed = null
+        if (!this.currentAvatar()) this.clearAvatar()
         this.lastCheckFailed = false
         this.refreshProblem = null
         this.relayGroupsCache = null
@@ -808,16 +819,14 @@ export class Account {
     return run
   }
 
-  /**
-   * 立即重试拉取当前已登录账号的头像（如代理设置变更后调用）。
-   * 若头像已加载成功则直接跳过；若上次失败或旧请求仍在挂起，则绕过冷却重新拉取。
-   */
+  /** Restart a pending or failed read after reconnecting. */
   retryAvatar(): void {
     this.loadAvatar(true)
   }
 
   stop(): void {
     this.stopped = true
+    clearTimeout(this.avatar?.retry)
     this.refreshBackoffAbort?.abort()
     this.resetClientNameSync()
     this.cancelSignIn()
@@ -915,9 +924,7 @@ export class Account {
     this.relayGroupsCache = parseAccountRelayGroups(me.relayGroups) ?? null
     this.marketPublishing = me.marketPublishing === true
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
-    if (this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
-    this.avatarLoading = null
-    this.avatarFailed = null
+    if (!this.currentAvatar()) this.clearAvatar()
     this.lastCheckFailed = false
     this.refreshProblem = null
     this.resetRefreshCooldown()
@@ -949,10 +956,8 @@ export class Account {
       if (limitsChanged || groupsChanged || publishingChanged || problemCleared) this.emit()
       return
     }
-    if (profile.avatarUrl !== me.account.avatarUrl) {
-      this.avatar = null
-      this.avatarLoading = null
-      this.avatarFailed = null
+    if (profile.id !== me.account.id || profile.avatarUrl !== me.account.avatarUrl) {
+      this.clearAvatar()
     }
     this.stored = { ...stored, profile: me.account, subscription: me.subscription }
     this.emit()
@@ -977,9 +982,7 @@ export class Account {
   }
 
   /** Submits a problem report with this sign-in: its id, or why not. */
-  async submitReport(
-    upload: ReportUpload,
-  ): Promise<{ ok: true; id: string } | { ok: false; reason: ReportSubmitFailure }> {
+  async submitReport(upload: ReportUpload): Promise<ReportUploadResult> {
     if (!this.stored || !this.options.cloud()) return { ok: false, reason: 'signed_out' }
     const generation = this.generation
     const submit = (token: string): Promise<string> => {
@@ -999,10 +1002,9 @@ export class Account {
       if (error instanceof SignedOut || generation !== this.generation) {
         return { ok: false, reason: 'signed_out' }
       }
-      const ended = error instanceof TokenUnreadable || isRevokedRefreshError(error)
-      if (ended) await this.failed(error)
+      if (error instanceof TokenUnreadable || isRevokedRefreshError(error)) await this.failed(error)
       else this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
-      return { ok: false, reason: submitFailure(error) }
+      return submitFailure(error)
     }
   }
 
@@ -1086,7 +1088,7 @@ export class Account {
    * Re-reads `account.json` before a refresh attempt or retry so a refresh token rotated or
    * removed by another local process is observed before spending a stale token.
    */
-  private async loadLatestRefreshToken(generation: number): Promise<string> {
+  private async prepareRefresh(generation: number): Promise<{ token: string; seal: SealRotation }> {
     if (!this.options.cloud() || generation !== this.generation || !this.stored) {
       throw new SignedOut()
     }
@@ -1108,9 +1110,11 @@ export class Account {
       }
     }
     try {
-      return await openToken(this.stored, this.options.cipher)
-    } catch (error) {
-      throw new TokenUnreadable((error as Error).message)
+      const token = await openToken(this.stored, this.options.cipher)
+      const seal = await prepareRotation(this.options.cipher, this.stored.profile.id)
+      return { token, seal }
+    } catch {
+      throw new TokenUnreadable('System keyring unavailable')
     }
   }
 
@@ -1128,7 +1132,9 @@ export class Account {
       const abort = new AbortController()
       this.refreshBackoffAbort = abort
       this.refreshStartedAt = this.now()
-      let result: { kind: 'cached'; token: string } | { kind: 'rotated'; tokens: TokenSet }
+      let result:
+        | { kind: 'cached'; token: string }
+        | { kind: 'rotated'; tokens: TokenSet; seal: SealRotation }
       try {
         result = await retryRefresh(
           async () => {
@@ -1143,9 +1149,12 @@ export class Account {
             ) {
               return { kind: 'cached' as const, token: currentAccess.token }
             }
-            const token = await this.loadLatestRefreshToken(generation)
+            const { token, seal } = await this.prepareRefresh(generation)
+            if (!this.options.cloud() || generation !== this.generation || !this.stored) {
+              throw new SignedOut()
+            }
             const tokens = await this.options.api.refresh(this.client, token)
-            return { kind: 'rotated' as const, tokens }
+            return { kind: 'rotated' as const, tokens, seal }
           },
           {
             delaysMs: this.options.refreshRetryDelaysMs,
@@ -1173,18 +1182,24 @@ export class Account {
         }
         throw new SignedOut()
       }
-      const sealed = await sealToken(tokens.refreshToken, this.options.cipher)
+      const sealed = await result.seal(tokens.refreshToken)
       const committed = await this.enqueuePersist(async () => {
         if (generation !== this.generation || !this.stored) return null
         const next: StoredAccount = { ...this.stored, ...sealed }
         // Persist the rotated refresh token atomically before exposing the new access token or
         // releasing the single-flight lock, so subsequent callers and restarts never reuse the old
         // refresh token.
+        // Retry the same sealed bytes under the lock, never the exchange.
         let persisted = true
-        await writeAccount(this.options.file, next).catch((error: unknown) => {
-          persisted = false
-          this.options.log.error(`Could not write ${this.options.file}`, error)
-        })
+        try {
+          await writeAccount(this.options.file, next)
+        } catch {
+          if (generation !== this.generation || !this.stored) return null
+          await writeAccount(this.options.file, next).catch((error: unknown) => {
+            persisted = false
+            this.options.log.error(`Could not write ${this.options.file}`, error)
+          })
+        }
         if (generation !== this.generation || !this.stored) return null
         this.stored = next
         if (persisted) this.lastPersistedToken = next.token
@@ -1206,8 +1221,7 @@ export class Account {
   private async failed(error: unknown): Promise<void> {
     if (error instanceof SignedOut) return
     if (error instanceof TokenUnreadable) {
-      this.options.log.error(`The sign-in in ${this.options.file} cannot be decrypted`, error)
-      await this.forget('invalid')
+      this.options.log.warn('System keyring unavailable. Keeping the saved sign-in for a retry.')
       return
     }
     if (isRevokedRefreshError(error)) {
@@ -1261,9 +1275,7 @@ export class Account {
     this.stored = null
     this.lastPersistedToken = null
     this.access = null
-    this.avatar = null
-    this.avatarLoading = null
-    this.avatarFailed = null
+    this.clearAvatar()
     this.lastCheckFailed = false
     this.limits = { plan: null, usage: null, points: null }
     this.relayGroupsCache = null
@@ -1439,60 +1451,60 @@ export class Account {
     return this.status()
   }
 
-  private loadAvatar(force = false): void {
+  private currentAvatar() {
+    const profile = this.stored?.profile
+    return this.avatar && this.avatar.id === profile?.id && this.avatar.url === profile.avatarUrl
+      ? this.avatar
+      : null
+  }
+
+  private clearAvatar(): void {
+    clearTimeout(this.avatar?.retry)
+    this.avatar = null
+  }
+
+  private loadAvatar(force = false, retry = false): void {
     if (this.stopped || !this.options.cloud()) return
-    const url = this.stored?.profile.avatarUrl ?? null
-    if (!url) {
-      this.avatar = null
-      this.avatarLoading = null
-      this.avatarFailed = null
+    const profile = this.stored?.profile
+    if (!profile?.avatarUrl) {
+      this.clearAvatar()
       return
     }
-    // 同一 URL 已成功拿到图片时无需重复拉取。
-    if (this.avatar?.url === url) return
-    const hadFailure = this.avatarFailed?.url === url
-    if (!force) {
-      // 同一登录代际下该 URL 正在拉取中，避免并发重复发请求。
-      if (this.avatarLoading?.url === url && this.avatarLoading.generation === this.generation) {
-        return
-      }
-      // 刚失败过的同一 URL 在短 TTL 退避冷却期内不重复拉取，防止窗口频繁 focus 反复触发。
-      if (hadFailure && this.now() - this.avatarFailed!.at < AVATAR_RETRY_COOLDOWN_MS) {
+    const previous = this.currentAvatar()
+    if (!force && previous) {
+      if (previous.loading) return
+      if (previous.failedAt !== null && this.now() - previous.failedAt < AVATAR_RETRY_COOLDOWN_MS) {
         return
       }
     }
-    // 强制重试或冷却到期后重试时，同步清理底层头像失败/404 缓存，确保本次真正重新拉取。
-    if (force || hadFailure) {
-      this.options.resetAvatarRetry?.()
-    }
-    this.avatar = null
-    this.avatarFailed = null
+    if (force) this.options.resetAvatarRetry?.()
+    this.clearAvatar()
     const generation = this.generation
-    const attempt = ++this.avatarAttempt
-    this.avatarLoading = { url, generation, attempt }
-    const finish = (picture: string | null): void => {
-      if (this.avatarLoading?.attempt === attempt) {
-        this.avatarLoading = null
-      }
-      if (
-        this.stopped ||
-        generation !== this.generation ||
-        this.stored?.profile.avatarUrl !== url ||
-        attempt !== this.avatarAttempt
-      ) {
-        return
-      }
-      if (picture) {
-        this.avatar = { url, picture }
-        this.avatarFailed = null
-        this.emit()
-      } else {
-        // 拉取失败不写空图占位，仅记录短 TTL 退避时间，到期或刷新/重连时自动重试。
-        this.avatar = null
-        this.avatarFailed = { url, at: this.now() }
-      }
+    const entry: AvatarState = {
+      id: profile.id,
+      source: previous?.source ?? ++this.avatarSequence,
+      url: profile.avatarUrl,
+      picture: previous?.picture ?? null,
+      loading: true,
+      failedAt: previous?.failedAt ?? null,
     }
-    void this.options.avatar(url).then(finish, () => finish(null))
+    this.avatar = entry
+    const finish = (picture: string | null): void => {
+      if (this.stopped || generation !== this.generation || this.currentAvatar() !== entry) return
+      const changed = picture !== entry.picture || (!picture && entry.failedAt === null)
+      entry.loading = false
+      entry.picture = picture
+      entry.failedAt = picture ? null : this.now()
+      if (!picture && !retry) {
+        // A single retry while mounted. Respect the loader's longer cooldown for a real 404.
+        entry.retry = setTimeout(() => {
+          if (this.currentAvatar() === entry) this.loadAvatar(false, true)
+        }, AVATAR_RETRY_COOLDOWN_MS)
+        entry.retry.unref()
+      }
+      if (changed) this.emit()
+    }
+    void this.options.avatar(entry.url, entry.id).then(finish, () => finish(entry.picture))
   }
 
   private emit(): void {

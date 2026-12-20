@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { TaskStart, TaskView, WorkflowSuggestion } from '@shared/workflow'
+import { HostError, notFound } from '../errors'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
 import {
   emptySuggestionsFile,
@@ -48,7 +49,7 @@ steps:
         end: done
 `
 
-async function setupSuggestions() {
+async function setupSuggestions(archivedAt: number | null = 1200, errors: Error[] = []) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-suggestions-'))
   dirs.push(dir)
   const libFile = emptyWorkflowsFile()
@@ -66,6 +67,7 @@ async function setupSuggestions() {
   const changed: WorkflowSuggestion[] = []
   const startedCalls: TaskStart[] = []
 
+  const cancellations: { taskId: string; sessionId: string }[] = []
   const suggestions = new WorkflowSuggestions({
     file: {
       load: async () => structuredClone(savedFile),
@@ -93,6 +95,12 @@ async function setupSuggestions() {
       start: async (params) => {
         startedCalls.push(params)
         return { id: `t-${String(startedCalls.length).padStart(12, '0')}` } as TaskView
+      },
+      cancel: async (taskId, sessionId) => {
+        cancellations.push({ taskId, sessionId })
+        const error = errors.shift()
+        if (error) throw error
+        return { id: taskId, status: 'cancelled', archivedAt } as TaskView
       },
       pastRuns: () => ({ runs: 0, medianMs: null }),
     },
@@ -140,6 +148,7 @@ async function setupSuggestions() {
     tools,
     changed,
     startedCalls,
+    cancellations,
     getSavedFile: () => savedFile,
   }
 }
@@ -227,6 +236,103 @@ describe('workflow suggestion card invalidation and revocation (#4410)', () => {
     expect((await done3).answer.kind).toBe('started')
     expect(ctx.startedCalls[1]!.permissionMode).toBe('auto')
   })
+
+  async function startedCard(archivedAt: number | null = 1200, errors: Error[] = []) {
+    const ctx = await setupSuggestions(archivedAt, errors)
+    const draft = await ctx.suggestions.draft('s-1', FLOW_V1)
+    if (!('draftId' in draft)) throw new Error('Draft should parse')
+    const card = await ctx.suggestions.suggest('s-1', {
+      workflowId: draft.draftId,
+      task: 'Build',
+      title: null,
+      pace: 'balanced',
+      paceReason: null,
+    })
+    const started = await (await ctx.suggestions.start(card.id, {})).done
+    if (started.answer.kind !== 'started') throw new Error('Card should start')
+    const { taskId } = started.answer
+    const revoke = (sessionId: string, input: Record<string, unknown>) =>
+      ctx.tools.call(
+        { sessionId, project: '/repo', subagent: false },
+        REVOKE_WORKFLOW_SUGGESTION_TOOL,
+        input,
+      )
+    return { ctx, card, taskId, revoke }
+  }
+
+  it('requires explicit cancellation if the card started before withdrawal', async () => {
+    const { ctx, card, revoke } = await startedCard()
+    const stale = await revoke('s-1', { suggestion_id: card.id })
+    expect(stale.isError).toBe(true)
+    expect(stale.content[0]).toMatchObject({ text: expect.stringContaining('cancel_task: true') })
+    expect((await revoke('s-1', { suggestion_id: card.id, cancel_task: false })).isError).toBe(true)
+    expect((await revoke('s-1', { suggestion_id: card.id, cancel_task: 'true' })).isError).toBe(
+      true,
+    )
+    expect((await revoke('s-1', { cancel_task: true })).isError).toBe(true)
+    expect(ctx.cancellations).toEqual([])
+    expect(ctx.getSavedFile().suggestions[card.id]?.answer.kind).toBe('started')
+  })
+
+  it('retries a failed withdrawal and acknowledges a repeated request', async () => {
+    const { ctx, card, revoke } = await startedCard(1200, [
+      new HostError('conflict', 'Archive failed'),
+    ])
+    const input = { suggestion_id: card.id, cancel_task: true }
+    expect((await revoke('s-1', input)).isError).toBe(true)
+    expect(ctx.getSavedFile().suggestions[card.id]?.answer.kind).toBe('started')
+    expect((await revoke('s-1', input)).structuredContent).toMatchObject({
+      status: 'revoked',
+      archived: true,
+    })
+    const again = await revoke('s-1', input)
+    expect(again.content[0]).toMatchObject({ text: expect.stringMatching(/revoked/i) })
+    expect(ctx.cancellations).toHaveLength(2)
+  })
+
+  it('withdraws the card without claiming to cancel a deleted task', async () => {
+    const { ctx, card, revoke } = await startedCard(1200, [notFound('Missing task')])
+    const reply = await revoke('s-1', { suggestion_id: card.id, cancel_task: true })
+    expect(reply.isError).toBeFalsy()
+    expect(reply.content[0]).toMatchObject({ text: expect.stringMatching(/no longer exists/i) })
+    expect(reply.structuredContent).not.toHaveProperty('cancelled')
+    expect(ctx.getSavedFile().suggestions[card.id]?.answer.kind).toBe('revoked')
+  })
+
+  it.each([1200, null])(
+    'revokes only an explicitly named started card in its own session (archivedAt %s)',
+    async (archivedAt) => {
+      const { ctx, card, taskId, revoke } = await startedCard(archivedAt)
+      expect((await revoke('s-2', { suggestion_id: card.id, cancel_task: true })).isError).toBe(
+        true,
+      )
+      expect((await revoke('s-1', {})).structuredContent).toMatchObject({ count: 0 })
+      expect(ctx.cancellations).toEqual([])
+
+      const reply = await revoke('s-1', {
+        suggestion_id: card.id,
+        cancel_task: true,
+        reason: 'Continue here',
+      })
+      expect(reply.isError).toBeFalsy()
+      expect(reply.content[0]).toMatchObject({
+        text: expect.stringContaining(archivedAt !== null ? 'is archived' : 'left unarchived'),
+      })
+      expect(reply.structuredContent).toMatchObject({
+        status: 'revoked',
+        cancelled: taskId,
+        archived: archivedAt !== null,
+      })
+      expect(ctx.cancellations).toEqual([{ taskId, sessionId: 's-1' }])
+      expect(ctx.getSavedFile().suggestions[card.id]?.answer).toMatchObject({
+        kind: 'revoked',
+        by: 'agent',
+        reason: 'Continue here',
+      })
+      await revoke('s-1', { suggestion_id: card.id })
+      expect(ctx.cancellations).toHaveLength(1)
+    },
+  )
 
   it('supports manual user revocation, MCP revoke_workflow_suggestion with session isolation, and file persistence round-trip', async () => {
     const ctx = await setupSuggestions()
@@ -379,6 +485,9 @@ describe('workflow suggestion card invalidation and revocation (#4410)', () => {
             throw new Error('13 Git repositories found, exceeding the default limit of 8')
           }
           return { id: `t-${String(startedCalls.length).padStart(12, '0')}` } as TaskView
+        },
+        cancel: async () => {
+          throw new Error('Unexpected cancellation')
         },
         pastRuns: () => ({ runs: 0, medianMs: null }),
       },

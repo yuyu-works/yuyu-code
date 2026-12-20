@@ -8,6 +8,18 @@ plugins {
     alias(libs.plugins.baselineprofile)
 }
 
+// Yuyu Code's own version. The Sign release workflow gives a release build the version of the
+// release, as -Pyuyu.version=X.Y.Z; any other build is 0.0.0, as the desktop app's package.json is.
+// The version code counts as upstream's does: major × 10000 + minor × 100 + patch.
+val appVersion: String = providers.gradleProperty("yuyu.version").getOrElse("0.0.0")
+val appVersionCode: Int = run {
+    val parts = Regex("""(0|[1-9]\d{0,3})\.(0|[1-9]\d?)\.(0|[1-9]\d?)""").matchEntire(appVersion)
+        ?.destructured?.toList()?.map(String::toInt)
+        ?: error("yuyu.version is $appVersion, not X.Y.Z with a minor and patch below 100")
+    // Android takes no version code below 1.
+    maxOf(1, parts[0] * 10000 + parts[1] * 100 + parts[2])
+}
+
 android {
     namespace = "com.anzhiyu.yuyucode.android"
     compileSdk = 36
@@ -17,10 +29,8 @@ android {
         applicationId = "com.anzhiyu.yuyucode.android"
         minSdk = 26
         targetSdk = 36
-        // Yuyu Code's own version, kept in a sync with upstream: major × 10000 + minor × 100 + patch.
-        // The Release workflow refuses to build a version that differs from this one.
-        versionCode = 201
-        versionName = "0.2.1"
+        versionCode = appVersionCode
+        versionName = appVersion
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true

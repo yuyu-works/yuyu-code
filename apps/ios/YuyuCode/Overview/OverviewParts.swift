@@ -76,7 +76,7 @@ enum InboxCopy {
       }
     case .fileAccess:
       return (String(localized: "File access"), .wait)
-    case .publish:
+    case .extensionChange, .publish:
       return (String(localized: "Marketplace"), .wait)
     case .report:
       return (String(localized: "Report"), .wait)
@@ -102,19 +102,19 @@ enum InboxCopy {
     switch ask {
     case .permission(let tool):
       if tool.toolKind == .execute {
-        return InboxRequestFormatter.commandTitle(tool.rawInput ?? tool.title)
+        return InboxRequestFormatter.commandTitle(tool.rawInput ?? tool.displayTitle)
       }
-      if !tool.title.isEmpty { return tool.title }
+      if !tool.title.isEmpty { return tool.displayTitle }
       return PermissionSubject.of(tool, folder: item.folder)
     case .decision(let entry):
       return entry.title.isEmpty ? String(localized: "Decision") : entry.title
     case .questions(let tool):
-      return tool.permission?.questions?.first?.question ?? tool.question ?? tool.title
+      return tool.permission?.questions?.first?.question ?? tool.question ?? tool.displayTitle
     case .plan(let tool):
       return InboxRequestFormatter.planTitle(markdown: tool.permission?.plan?.markdown)
         ?? String(localized: "Plan ready")
     case .mcpAsk(let tool):
-      return tool.title.isEmpty ? item.title : tool.title
+      return tool.title.isEmpty ? item.title : tool.displayTitle
     case .publish(let e):
       switch e.action {
       case .unlist: return String(localized: "Unlist \(e.item.name)")

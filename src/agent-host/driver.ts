@@ -80,7 +80,14 @@ export interface HostedSpawnOptions {
   env: Env
   /** Stops the process, as a stop of the agent does, once it aborts. */
   signal?: AbortSignal
+  /**
+   * The sessions that end with the process: one, by the agent's own id for it, or all of the
+   * agent's. Left out for a helper that no session runs in.
+   */
+  serves?: ServedSessions
 }
+
+export type ServedSessions = (() => string) | 'all'
 
 /**
  * Spawns a process for an agent that runs in the host, with stdin, stdout and stderr piped; its
@@ -110,6 +117,8 @@ export interface HostedContext extends DriverContext {
   clineHostPath?: string | null
   /** Where Claude Code's flag settings are written for its processes; a test may leave it out. */
   claudeSettingsDir?: string
+  /** Kettu's folder for the files a session on a model provider reads, one folder per run. */
+  providerRuns?: string
   /** The environment that turns a folder's own config off, for an `acp-folders` agent. */
   folderConfigOff?: Readonly<Record<string, string>>
   /** The launch arguments that turn it off along with `folderConfigOff`. */

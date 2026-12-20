@@ -47,6 +47,12 @@ data class UnsentMessage(
     /** True when explicitly handing off back to the agent's official account (`provider: null`). */
     val switchProviderOfficial: Boolean = false,
     val summarize: Boolean = true,
+    /** Target Bot ID when this message originated from a leading `@<handle>` handoff (`bots.handoff`). */
+    val handoffBotId: String? = null,
+    /** Formatted prompt payload sent to `bots.handoff` (leading `@<handle>` stripped, files appended). */
+    val handoffText: String? = null,
+    /** Optional session title context forwarded to `bots.handoff`. */
+    val handoffContextSummary: String? = null,
     /** Why it was not sent; null while it waits for the computer to be back. */
     val failure: String? = null,
 ) {

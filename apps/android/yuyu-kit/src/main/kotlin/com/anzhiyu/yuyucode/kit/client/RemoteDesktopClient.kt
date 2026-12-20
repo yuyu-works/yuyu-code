@@ -3,6 +3,8 @@ package com.anzhiyu.yuyucode.kit.client
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.HostChannel
@@ -34,6 +36,13 @@ class RemoteDesktopClient(
         val raw = channel.request("remoteDesktop.status") as? JsonObject
             ?: throw HostRpcException("internal", "Host returned an empty remoteDesktop.status response")
         return RemoteDesktopHostStatus.fromJson(raw)
+    }
+
+    /** When a dial is restricted, a missing status field cannot establish that the host disabled access. */
+    suspend fun enabledOnHost(): Boolean? {
+        val status = channel.request("remoteDesktop.status") as? JsonObject
+        val enabled = status?.get("enabled") as? JsonPrimitive
+        return enabled?.takeUnless { it.isString }?.booleanOrNull
     }
 
     /** Opens a new remote desktop viewer session on the host. */

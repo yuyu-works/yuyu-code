@@ -2,8 +2,10 @@
 // before anything is written, installing from a file, zip, folder or the Marketplace, replacing and
 // removing them, per-theme sources, plugin themes, and sync reads/writes.
 
+import { FOLDER_STAMP } from './sync/synced-files'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { createHash, randomUUID } from 'node:crypto'
+import { constants as fsConstants } from 'node:fs'
 import { lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix, sep } from 'node:path'
 import type { Readable } from 'node:stream'
@@ -188,21 +190,124 @@ export async function zipThemePackageFiles(files: readonly ThemePackageFile[]): 
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
 }
 
-/** The file's bytes, or null when it holds more than `max`. */
-async function readCapped(path: string, max: number): Promise<Buffer | null> {
-  const handle = await open(path, 'r')
-  try {
-    const buffer = Buffer.alloc(max + 1)
-    let length = 0
-    while (length < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length)
+const READ_CAPPED_CHUNK_BYTES = 64 * 1024
+const THEME_SCAN_PARALLEL = 4
+const O_NOFOLLOW_FLAG =
+  process.platform !== 'win32' && typeof fsConstants.O_NOFOLLOW === 'number'
+    ? fsConstants.O_NOFOLLOW
+    : 0
+
+export interface CappedReadHandle {
+  stat(): Promise<{ isFile(): boolean; size: number }>
+  read(
+    buffer: Uint8Array,
+    offset: number,
+    length: number,
+    position: number,
+  ): Promise<{ bytesRead: number }>
+}
+
+/**
+ * Reads up to `max` bytes from an open file handle without over-allocating or retaining a larger
+ * backing `ArrayBuffer`. Returns `null` when the file holds more than `max` bytes.
+ */
+export async function readCappedHandle(
+  handle: CappedReadHandle,
+  max: number,
+): Promise<Buffer | null> {
+  if (!Number.isFinite(max) || max < 0) return null
+  const limit = Math.floor(max)
+  const info = await handle.stat()
+  if (!info.isFile()) {
+    throw Object.assign(new Error('Not a regular file'), { code: 'EINVAL' })
+  }
+  if (!Number.isSafeInteger(info.size) || info.size < 0 || info.size > limit) return null
+
+  const expected = info.size
+  let initial: Buffer | null = null
+  let length = 0
+  if (expected > 0) {
+    initial = Buffer.alloc(expected)
+    while (length < expected) {
+      const { bytesRead } = await handle.read(initial, length, expected - length, length)
       if (bytesRead === 0) break
       length += bytesRead
     }
-    return length > max ? null : buffer.subarray(0, length)
+    if (length < expected) {
+      if (length === 0) return Buffer.alloc(0)
+      // File shrank since stat(); copy into an exact-sized Buffer so excess memory is released.
+      const compact = Buffer.alloc(length)
+      initial.copy(compact, 0, 0, length)
+      return compact
+    }
+  }
+
+  // Probe 1 byte past the stat'd EOF to detect files that grew during the read.
+  const probe = Buffer.alloc(1)
+  const { bytesRead: extra } = await handle.read(probe, 0, 1, length)
+  if (extra === 0) {
+    return initial ?? Buffer.alloc(0)
+  }
+
+  let total = length + extra
+  if (total > limit) return null
+
+  // File grew while still within `limit`: finish reading in bounded chunks.
+  const chunks: Buffer[] = []
+  if (initial) chunks.push(initial)
+  chunks.push(probe)
+  while (total <= limit) {
+    const toRead = Math.min(READ_CAPPED_CHUNK_BYTES, limit + 1 - total)
+    const chunk = Buffer.alloc(toRead)
+    let chunkLen = 0
+    while (chunkLen < toRead) {
+      const { bytesRead } = await handle.read(chunk, chunkLen, toRead - chunkLen, total)
+      if (bytesRead === 0) break
+      chunkLen += bytesRead
+      total += bytesRead
+      if (total > limit) return null
+    }
+    if (chunkLen === 0) break
+    chunks.push(chunkLen === toRead ? chunk : chunk.subarray(0, chunkLen))
+    if (chunkLen < toRead) break
+  }
+
+  const out = Buffer.alloc(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    chunk.copy(out, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
+/** The file's bytes, or null when it holds more than `max`. */
+export async function readCapped(path: string, max: number): Promise<Buffer | null> {
+  if (!Number.isFinite(max) || max < 0) return null
+  const handle = await open(path, fsConstants.O_RDONLY | O_NOFOLLOW_FLAG)
+  try {
+    return await readCappedHandle(handle, max)
   } finally {
     await handle.close()
   }
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let next = 0
+  const run = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await worker(items[index]!, index)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
+  return results
 }
 
 function classifyAssetKind(relativePath: string): ThemeAssetKind | null {
@@ -298,7 +403,12 @@ function inflateEntry(entry: JSZip.JSZipObject, budget: number): Promise<Buffer>
     })
     stream.on('error', () => reject(new Error('not-package')))
     stream.on('end', () => {
-      if (typeof expected !== 'number' || expected >>> 0 !== crc >>> 0) {
+      // JSZip omits `_data.crc32` for 0-byte entries because it replaces their CompressedObject.
+      const validCrc =
+        typeof expected === 'number'
+          ? expected >>> 0 === crc >>> 0
+          : expected === undefined && size === 0
+      if (!validCrc) {
         reject(new Error('not-package'))
       } else {
         resolve(Buffer.concat(chunks, size))
@@ -388,8 +498,15 @@ export async function checkThemeZipBytes(
     if (rawEntries.length >= THEME_PACKAGE_MAX_FILES) {
       return { ok: false, error: { code: 'too-large', file: clean, line: 1 } }
     }
-    const declared = (entry as unknown as DeclaredZipEntry)._data?.uncompressedSize ?? 0
-    if (declared < 0 || declaredBytes + declared > THEME_PACKAGE_MAX_BYTES) {
+    const rawDeclared = (entry as unknown as DeclaredZipEntry)._data?.uncompressedSize
+    if (
+      rawDeclared !== undefined &&
+      (typeof rawDeclared !== 'number' || !Number.isFinite(rawDeclared) || rawDeclared < 0)
+    ) {
+      return { ok: false, error: { code: 'not-package', file: clean, line: 1 } }
+    }
+    const declared = rawDeclared ?? 0
+    if (declaredBytes + declared > THEME_PACKAGE_MAX_BYTES) {
       return { ok: false, error: { code: 'too-large', file: clean, line: 1 } }
     }
     declaredBytes += declared
@@ -706,7 +823,7 @@ export interface ThemeFolder {
 }
 
 /** Reads every `<id>.json` and `<id>/` package in the folder; a missing folder holds no themes. */
-export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
+export async function readThemeFolder(dir: string, strict = false): Promise<ThemeFolder> {
   const layouts = new Map<string, 'file' | 'package'>()
   const packageRoots = new Map<string, string>()
   const folder: ThemeFolder = { installed: [], failed: new Map(), layouts, packageRoots }
@@ -714,6 +831,7 @@ export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
   try {
     entries = await readdir(dir, { withFileTypes: true })
   } catch (error) {
+    if (strict) throw error
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       log.warn(`Could not read ${dir}: ${describeError(error)}`)
     }
@@ -725,7 +843,12 @@ export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
     { kind: 'file' | 'package'; fullPath: string; label: string }
   >()
   for (const entry of entries) {
-    if (entry.name.startsWith(STAGING_PREFIX) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
+    if (
+      entry.name === FOLDER_STAMP ||
+      entry.name === `${FOLDER_STAMP}.tmp` ||
+      entry.name.startsWith(STAGING_PREFIX) ||
+      OS_JUNK_FILES.has(entry.name.toLowerCase())
+    ) {
       continue
     }
     if (entry.isSymbolicLink()) {
@@ -761,27 +884,38 @@ export async function readThemeFolder(dir: string): Promise<ThemeFolder> {
   }
 
   const list = [...candidates.entries()]
-  const results = await Promise.all(
-    list.map(([, item]) =>
-      item.kind === 'package'
-        ? readThemePackageFolder(item.fullPath)
-        : readSingleJsonTheme(item.fullPath),
-    ),
+  const summaries = await mapWithConcurrency(
+    list,
+    THEME_SCAN_PARALLEL,
+    async ([id, item]): Promise<
+      { ok: true; installed: InstalledTheme } | { ok: false; failure: ThemeLoadFailure }
+    > => {
+      const result =
+        item.kind === 'package'
+          ? await readThemePackageFolder(item.fullPath)
+          : await readSingleJsonTheme(item.fullPath)
+      if (result.ok) {
+        // Drop `result.payload` immediately so scanning many themes does not retain every
+        // package's file buffers in memory until the whole folder finishes.
+        return { ok: true, installed: toInstalled(id, result) }
+      }
+      const failure: ThemeLoadFailure =
+        result.error.code === 'unreadable'
+          ? { code: 'unreadable' }
+          : { code: 'invalid', error: result.error }
+      return { ok: false, failure }
+    },
   )
   list.forEach(([id, item], i) => {
     layouts.set(id, item.kind)
-    const result = results[i]!
-    if (result.ok) {
+    const summary = summaries[i]!
+    if (summary.ok) {
       if (item.kind === 'package') packageRoots.set(id, item.fullPath)
-      folder.installed.push(toInstalled(id, result))
+      folder.installed.push(summary.installed)
       return
     }
-    const failure: ThemeLoadFailure =
-      result.error.code === 'unreadable'
-        ? { code: 'unreadable' }
-        : { code: 'invalid', error: result.error }
-    folder.failed.set(id, failure)
-    log.warn(`Skipped themes/${item.label}: ${describeFailure(failure)}`)
+    folder.failed.set(id, summary.failure)
+    log.warn(`Skipped themes/${item.label}: ${describeFailure(summary.failure)}`)
   })
   folder.installed.sort(
     (a, b) => a.theme.name.localeCompare(b.theme.name) || a.id.localeCompare(b.id),
@@ -844,6 +978,11 @@ async function readThemeTweakEntry(
       const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
       if (isOsJunk(relative)) continue
       if (entry.isSymbolicLink() || !safeThemePackagePath(relative)) return false
+      // An interrupted writeFileAtomic can leave a partial file beside the saved tweak.
+      if (relative === 'theme.css.tmp' || relative === 'tweak.json.tmp') {
+        if (!entry.isFile()) return false
+        continue
+      }
       const full = join(currentDir, entry.name)
       if (entry.isDirectory()) {
         if (!(await walk(full, relative, depth + 1))) return false
@@ -957,12 +1096,14 @@ async function readThemeTweakEntry(
 export async function readThemeTweaksFolder(
   tweaksDir: string,
   baseLookup?: (id: string) => InstalledTheme | null,
+  strict = false,
 ): Promise<ThemeTweaksFolder> {
   const map: ThemeTweaksFolder = new Map()
   let entries
   try {
     entries = await readdir(tweaksDir, { withFileTypes: true })
   } catch (error) {
+    if (strict) throw error
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       log.warn(`Could not read ${tweaksDir}: ${describeError(error)}`)
     }
@@ -971,7 +1112,12 @@ export async function readThemeTweaksFolder(
 
   const dirs: { id: string; fullPath: string }[] = []
   for (const entry of entries) {
-    if (entry.name.startsWith(STAGING_PREFIX) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
+    if (
+      entry.name === FOLDER_STAMP ||
+      entry.name === `${FOLDER_STAMP}.tmp` ||
+      entry.name.startsWith(STAGING_PREFIX) ||
+      OS_JUNK_FILES.has(entry.name.toLowerCase())
+    ) {
       continue
     }
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue
@@ -979,13 +1125,11 @@ export async function readThemeTweaksFolder(
     dirs.push({ id: entry.name, fullPath: join(tweaksDir, entry.name) })
   }
 
-  const results = await Promise.all(
-    dirs.map(({ id, fullPath }) => {
-      if (id === BUILTIN_THEME_ID) return readThemeTweakEntry(fullPath, null)
-      const base = baseLookup ? baseLookup(id) : undefined
-      return readThemeTweakEntry(fullPath, base ?? undefined)
-    }),
-  )
+  const results = await mapWithConcurrency(dirs, THEME_SCAN_PARALLEL, ({ id, fullPath }) => {
+    if (id === BUILTIN_THEME_ID) return readThemeTweakEntry(fullPath, null)
+    const base = baseLookup ? baseLookup(id) : undefined
+    return readThemeTweakEntry(fullPath, base ?? undefined)
+  })
   dirs.forEach(({ id }, i) => {
     const loaded = results[i]
     if (loaded) map.set(id, loaded)
@@ -1052,28 +1196,39 @@ export async function readPluginThemes(
   const entries = pluginThemeEntries(read.value, platform)
   const isPackageEntry = (file: string): boolean =>
     basename(file) === 'theme.json' && basename(dirname(file)) !== 'themes'
-  const results = await Promise.all(
-    entries.map((entry) =>
-      isPackageEntry(entry.file)
-        ? readThemePackageFolder(dirname(entry.file))
-        : readSingleJsonTheme(entry.file),
-    ),
+  const summaries = await mapWithConcurrency(
+    entries,
+    THEME_SCAN_PARALLEL,
+    async (
+      entry,
+    ): Promise<
+      { ok: true; installed: InstalledTheme } | { ok: false; failure: ThemeLoadFailure }
+    > => {
+      const result = isPackageEntry(entry.file)
+        ? await readThemePackageFolder(dirname(entry.file))
+        : await readSingleJsonTheme(entry.file)
+      const plugin = { id: entry.pluginId, title: entry.plugin }
+      if (result.ok) {
+        return { ok: true, installed: { ...toInstalled(entry.id, result), plugin } }
+      }
+      const failure: ThemeLoadFailure =
+        result.error.code === 'unreadable'
+          ? { code: 'unreadable' }
+          : { code: 'invalid', error: result.error }
+      return { ok: false, failure }
+    },
   )
   entries.forEach((entry, i) => {
-    const result = results[i]!
+    const summary = summaries[i]!
     const plugin = { id: entry.pluginId, title: entry.plugin }
-    if (result.ok) {
+    if (summary.ok) {
       if (isPackageEntry(entry.file)) packageRoots.set(entry.id, dirname(entry.file))
-      folder.installed.push({ ...toInstalled(entry.id, result), plugin })
+      folder.installed.push(summary.installed)
       return
     }
-    const failure: ThemeLoadFailure =
-      result.error.code === 'unreadable'
-        ? { code: 'unreadable' }
-        : { code: 'invalid', error: result.error }
-    folder.failed.set(entry.id, failure)
-    failedPlugins.push({ id: entry.id, plugin, failure })
-    log.warn(`Skipped the plugin theme ${entry.id}: ${describeFailure(failure)}`)
+    folder.failed.set(entry.id, summary.failure)
+    failedPlugins.push({ id: entry.id, plugin, failure: summary.failure })
+    log.warn(`Skipped the plugin theme ${entry.id}: ${describeFailure(summary.failure)}`)
   })
   folder.installed.sort(
     (a, b) => a.theme.name.localeCompare(b.theme.name) || a.id.localeCompare(b.id),
@@ -1561,6 +1716,26 @@ export class ThemeStore {
     if (!changed) return
     this.logFailure()
     this.publish()
+  }
+
+  /** Reload just the replaced folder, behind any writes that are still in progress.
+   * Failure to read the directory must not look like an empty replacement. */
+  async reloadSyncedFolder(name: 'themes' | 'theme-tweaks'): Promise<void> {
+    await this.serial(async () => {
+      const before = snapshot(this.tweaks, this.folder, this.plugin)
+      if (name === 'themes') this.folder = await readThemeFolder(this.deps.dir, true)
+      else {
+        this.tweaks = await readThemeTweaksFolder(
+          this.tweaksDir,
+          (id) =>
+            this.folder.installed.find((item) => item.id === id) ??
+            this.plugin.installed.find((item) => item.id === id) ??
+            null,
+          true,
+        )
+      }
+      if (snapshot(this.tweaks, this.folder, this.plugin) !== before) this.publish()
+    })
   }
 
   /** `themes:get`: reads the folders again, so a file changed by hand shows. */

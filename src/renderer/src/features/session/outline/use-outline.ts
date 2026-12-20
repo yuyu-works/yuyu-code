@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { firstLine, outlineText } from '@shared/outline'
+import { firstLine, outlineText, outlineMessage } from '@shared/outline'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -49,14 +49,28 @@ export function useOutline(sessionId: string): {
     }),
   )
   const hasState = order !== undefined
+  const firstId = older === null ? order?.[0] : undefined
+  const first = useThreadsStore((s) =>
+    firstId ? s.replicas[sessionId]?.state?.byId[firstId] : undefined,
+  )
+  const bot = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.bot)
+  const origin = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.origin)
+  const opening = useMemo(() => {
+    if (!first || !origin || !bot) return null
+    const message = outlineMessage(first, { origin, bot })
+    return message?.title ? { label: message.title, text: message.text, titled: true } : null
+  }, [first, origin, bot])
   // A user message stays one, so the kinds are read when the order changes, not on every patch.
   const userIds = useMemo(() => {
     const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
     return (order ?? []).filter((id) => {
       const entry = byId?.[id]
-      return entry?.kind === 'user' && !entry.from && !entry.approval && !entry.kettu
+      return (
+        (id === firstId && !!opening) ||
+        (entry?.kind === 'user' && !entry.from && !entry.approval && !entry.kettu)
+      )
     })
-  }, [sessionId, order])
+  }, [sessionId, order, firstId, opening])
   const userIdSet = useMemo(() => new Set(userIds), [userIds])
 
   const subscribe = useCallback(
@@ -105,11 +119,12 @@ export function useOutline(sessionId: string): {
       titled: entry.title !== null,
       text: entry.body ?? entry.text,
       at: entry.at ?? null,
+      ...(entry.entryId === firstId && opening),
     }))
     const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
     for (const id of userIds) {
       const entry = byId?.[id]
-      if (known.has(id) || entry?.kind !== 'user' || entry.from || entry.approval || entry.kettu) {
+      if (known.has(id) || entry?.kind !== 'user') {
         continue
       }
       const text = outlineText(entry.content)
@@ -120,10 +135,11 @@ export function useOutline(sessionId: string): {
         titled: false,
         text,
         at: entry.at ?? null,
+        ...(id === firstId && opening),
       })
     }
     return out
-  }, [sessionId, listed, known, userIds])
+  }, [sessionId, listed, known, userIds, firstId, opening])
 
   const opened = useCallback(() => {
     refresh()

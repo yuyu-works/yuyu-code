@@ -70,30 +70,38 @@ my-plugin/
 
 ### `extensions["sh.kettu"]` (Format 1)
 
-| Field           | Requires `script` | Permission Needed | Description                                                                                                                             |
-| --------------- | ----------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `format`        | No                | None              | Required; must be `1`                                                                                                                   |
-| `kettu`         | No                | None              | Semver range of supported Kettu versions (e.g., `>=0.2.0`)                                                                              |
-| `category`      | No                | None              | Overrides top-level `category`                                                                                                          |
-| `tags`          | No                | None              | Up to 12 discovery tags, at most 32 characters each                                                                                     |
-| `locales`       | No                | None              | Localized metadata overrides by BCP-47 tag                                                                                              |
-| `title`         | No                | None              | Localized title string or `Record<lang, string>`                                                                                        |
-| `description`   | No                | None              | Localized description string or `Record<lang, string>`                                                                                  |
-| `script`        | —                 | None              | Package-relative `./...` path to the single bundled JS file                                                                             |
-| `api`           | Yes               | None              | Required when `script` is set; currently `1`                                                                                            |
-| `permissions`   | No                | —                 | Explicit allowlist of permissions requested by the script                                                                               |
-| `events`        | No                | Per event         | Hook/event names that wake the script (see `PLUGIN_HOOK_EVENTS`)                                                                        |
-| `settings`      | No                | None              | Declarative settings (`boolean`, `string`, `select`, `secret`, `url`); supports localized `title`, `description`, and `options[].title` |
-| `tools`         | Yes               | `tools`           | Up to 16 MCP tools exposed to agents as `<plugin>__<tool>`                                                                              |
-| `views`         | Yes               | None              | Declarative UI views (`list`, `detail`, `form`, `actions`), optionally `pane: true` or `page: true`                                     |
-| `actions`       | Yes               | None              | Search / command palette actions (`action.run`)                                                                                         |
-| `mentions`      | Yes               | `prompt.attach`   | Composer `@` mention sources (`mention.search`, `mention.content`)                                                                      |
-| `links`         | Yes               | `network:<host>`  | Hover link reference patterns (`link.card`) restricted to granted network hosts                                                         |
-| `channels`      | Yes               | None              | One-way notification channels (`channel.notice`)                                                                                        |
-| `botChannels`   | Yes               | `bots.bridge`     | Bidirectional Bot chat channels (`botChannel.*`)                                                                                        |
-| `syncBackend`   | Yes               | None              | Pluggable E2EE cloud sync storage backend (`sync.*`)                                                                                    |
-| `memoryBackend` | Yes               | None              | Pluggable memory storage backend (`memory.*`)                                                                                           |
-| `native`        | No                | —                 | Tier 3 native integration declaration (boolean or descriptor object)                                                                    |
+| Field           | Requires `script` | Permission Needed | Description                                                                                                                                                |
+| --------------- | ----------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `format`        | No                | None              | Required; must be `1`                                                                                                                                      |
+| `kettu`         | No                | None              | Semver range of the Kettu releases the plugin works with (e.g., `>=0.1.80`), compared with the release the app is built on, not with the app's own version |
+| `category`      | No                | None              | Overrides top-level `category`                                                                                                                             |
+| `tags`          | No                | None              | Up to 12 discovery tags, at most 32 characters each                                                                                                        |
+| `locales`       | No                | None              | Localized metadata overrides by BCP-47 tag                                                                                                                 |
+| `title`         | No                | None              | Localized title string or `Record<lang, string>`                                                                                                           |
+| `description`   | No                | None              | Localized description string or `Record<lang, string>`                                                                                                     |
+| `script`        | —                 | None              | Package-relative `./...` path to the single bundled JS file                                                                                                |
+| `api`           | Yes               | None              | Required when `script` is set; currently `1`                                                                                                               |
+| `permissions`   | No                | —                 | Explicit allowlist of permissions requested by the script                                                                                                  |
+| `events`        | No                | Per event         | The `session.*`, `task.*` and `autofix.*` events that wake the script (see [Events](#11-events)); any other name is skipped with a warning                 |
+| `settings`      | No                | None              | Declarative settings (`boolean`, `string`, `select`, `secret`, `url`); supports localized `title`, `description`, and `options[].title`                    |
+| `tools`         | Yes               | `tools`           | Up to 16 MCP tools exposed to agents as `<plugin>__<tool>`                                                                                                 |
+| `views`         | Yes               | None              | Declarative UI views (`list`, `detail`, `form`, `actions`), optionally `pane: true` or `page: true`                                                        |
+| `actions`       | Yes               | None              | Search / command palette actions (`action.run`)                                                                                                            |
+| `mentions`      | Yes               | `prompt.attach`   | Composer `@` mention sources (`mention.search`, `mention.content`)                                                                                         |
+| `links`         | Yes               | `network:<host>`  | Hover link reference patterns (`link.card`) restricted to granted network hosts                                                                            |
+| `channels`      | Yes               | None              | One-way notification channels (`channel.notice`)                                                                                                           |
+| `botChannels`   | Yes               | `bots.bridge`     | Bidirectional Bot chat channels (`botChannel.*`)                                                                                                           |
+| `syncBackend`   | Yes               | None              | Pluggable E2EE cloud sync storage backend (`sync.*`)                                                                                                       |
+| `memoryBackend` | Yes               | None              | Pluggable memory storage backend (`memory.*`)                                                                                                              |
+| `native`        | No                | —                 | Tier 3 native integration declaration (boolean or descriptor object)                                                                                       |
+
+### `extensions["com.anzhiyu.yuyucode"]`
+
+What Yuyu Code has and upstream Kettu does not. An app before 0.2.2 passes over the whole entry.
+
+| Field | Description                                                                    |
+| ----- | ------------------------------------------------------------------------------ |
+| `app` | Semver range of the Yuyu Code versions the plugin works with (e.g., `>=0.2.2`) |
 
 ### Localized Settings Example
 
@@ -129,34 +137,34 @@ my-plugin/
 }
 ```
 
-Secrets never accept a `default`, live exclusively in the host key store (max 8,192 bytes), and are never echoed to the UI or sync snapshots. Marking a `string`, `url`, or `secret` setting `"required": true` puts the plugin in `needsSetup` state until filled.
+Secrets never accept a `default`, are stored in the host key store (max 8,192 bytes), are never shown in the UI again, and are never included in plain settings snapshots. If **Keys and tokens** is turned on in cloud sync (off by default), they sync between your own devices through the end-to-end encrypted credential vault, like provider keys, and the server cannot read them. Marking a `string`, `url`, or `secret` setting `"required": true` puts the plugin in `needsSetup` state until filled.
 
 ## 4. Permissions and Update Security
 
 A plugin script may only invoke APIs covered by permissions declared in `extensions["sh.kettu"].permissions` and approved by the user at install or update time.
 
-### Complete Permission Table (17 Permissions)
+### Complete Permission Table
 
-| Permission                          | Risk    | Grants                                                                                                                                                                                                             |
-| ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| _(none)_                            | —       | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `status.set`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode` |
-| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only, no redirects)                                                                   |
-| `network.custom`                    | high    | Extends `network.*` to origins explicitly saved by the user in `url` settings or Bot channel connection URL fields (may use `http://`, custom ports, or private/loopback addresses; still no redirects)            |
-| `sessions.summary`                  | normal  | `sessions.list` and read-only session, workflow step, and AutoFix summary events (no message text)                                                                                                                 |
-| `sessions.content`                  | high    | `sessions.read`, user prompt text in `session.beforeSend`, tool titles in `session.toolFinished`, and session text in channel notices                                                                              |
-| `sessions.start`                    | high    | `sessions.start` (capped at Auto mode, max 3 working at once, max 10 starts per rolling 24 hours) and `sessions.send` to plugin-started sessions                                                                   |
-| `tools`                             | normal  | Registers declared `tools` on Kettu's MCP service for agents to invoke                                                                                                                                             |
-| `prompt.attach`                     | caution | `session.beforeSend` hook (attach context; never mutates user prompt) and composer `@` `mentions`                                                                                                                  |
-| `requests.check`                    | caution | `session.permissionRequested` hook (may return `{ deny }`, never allow; skipped in Full access)                                                                                                                    |
-| `requests.answer`                   | high    | `requests.answer` (`allow_once` or `deny` only) and pending command/path details in `channel.notice`                                                                                                               |
-| `bots.bridge`                       | high    | `bots.list`, `bots.inbound`, `bots.channelStatus`, `bots.credentials`, and `botChannels` hooks                                                                                                                     |
-| `kettu.connector`                   | high    | `connector.session` (Kettu Cloud Connector endpoint, host ID, and account bearer token)                                                                                                                            |
-| `remote.hosts`                      | normal  | `remote.hosts.list` (sanitized paired host list; never exposes IPs, ports, keys, or tokens)                                                                                                                        |
-| `remote.stream`                     | high    | `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `remote.message` events, and Tier 3 local stream bus                                                                                             |
-| `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                           |
-| `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (checked at runtime on the host)                                                                                                        |
-| `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots using opaque non-PII keys; triggers no provider requests)                                                                                     |
-| `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu sidebar project; blocks unsafe paths and never adds without explicit confirmation)                                           |
+| Permission                          | Risk    | Grants                                                                                                                                                                                                                              |
+| ----------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| _(none)_                            | —       | `yuyu.api.info`, `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `status.set`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode` |
+| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only, no redirects)                                                                                    |
+| `network.custom`                    | high    | Extends `network.*` to origins explicitly saved by the user in `url` settings or Bot channel connection URL fields (may use `http://`, custom ports, or private/loopback addresses; still no redirects)                             |
+| `sessions.summary`                  | normal  | `sessions.list` and read-only session, workflow step, and AutoFix summary events (no message text)                                                                                                                                  |
+| `sessions.content`                  | high    | `sessions.read`, user prompt text in `session.beforeSend`, tool titles in `session.toolFinished`, and session text in channel notices                                                                                               |
+| `sessions.start`                    | high    | `sessions.start` (capped at Auto mode, max 3 working at once, max 10 starts per rolling 24 hours) and `sessions.send` to plugin-started sessions                                                                                    |
+| `tools`                             | normal  | Registers declared `tools` on Kettu's MCP service for agents to invoke                                                                                                                                                              |
+| `prompt.attach`                     | caution | `session.beforeSend` hook (attach context; never mutates user prompt) and composer `@` `mentions`                                                                                                                                   |
+| `requests.check`                    | caution | `session.permissionRequested` hook (may return `{ deny }`, never allow; skipped in Full access)                                                                                                                                     |
+| `requests.answer`                   | high    | `requests.answer` (`allow_once` or `deny` only) and pending command/path details in `channel.notice`                                                                                                                                |
+| `bots.bridge`                       | high    | `bots.list`, `bots.inbound`, `bots.channelStatus`, `bots.credentials`, and `botChannels` hooks                                                                                                                                      |
+| `kettu.connector`                   | high    | `connector.session` (Kettu Cloud Connector endpoint, host ID, and account bearer token)                                                                                                                                             |
+| `remote.hosts`                      | normal  | `remote.hosts.list` (sanitized paired host list; never exposes IPs, ports, keys, or tokens)                                                                                                                                         |
+| `remote.stream`                     | high    | `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `remote.message` events, and Tier 3 local stream bus                                                                                                              |
+| `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                                            |
+| `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (checked at runtime on the host)                                                                                                                         |
+| `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots using opaque non-PII keys; triggers no provider requests)                                                                                                      |
+| `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu sidebar project; blocks unsafe paths and never adds without explicit confirmation)                                                            |
 
 ### Update Approval Gate
 
@@ -202,10 +210,11 @@ Scripts are **never** loaded at startup; they wake lazily when a declared trigge
 
 ## 6. Host API (`kettu.call` and `kettu.on`)
 
-Scripts interact with Kettu exclusively through `kettu.call(name, ...args)` and `kettu.on(name, listener)`.
+Scripts interact with Kettu exclusively through `kettu.call(name, ...args)` and `kettu.on(name, listener)`. [Events](#11-events) lists every event a script may listen to.
 
 ### Zero-Permission Primitives
 
+- **The app**: `yuyu.api.info` (see [What the app has](#what-the-app-has))
 - **Metadata & Settings**: `api.version`, `app.locale`, `app.colorMode`, `settings.get(key)`, `settings.secret(key)`, `status.set(text | null)`
 - **Storage**: `storage.get(key)`, `storage.set(key, value)`, `storage.delete(key)`, `storage.keys()`
 - **Cryptography & Encoding** (Node built-in `crypto` & `Buffer`, 1 MiB cap per call):
@@ -222,6 +231,38 @@ const { hex } = await kettu.call('crypto.hmacSha256', {
   key: secret,
   data: rawPayload,
 })
+```
+
+### Errors
+
+A failed `kettu.call` rejects with an `Error` whose `code` says why. `message` is for people and may change. An app before 0.2.2, and upstream Kettu, gives no `code`; treat that, and a code you do not know, as `failed`.
+
+| `error.code`        | Meaning                                                              | What to do                  |
+| ------------------- | -------------------------------------------------------------------- | --------------------------- |
+| `unknown_function`  | This app has no call of that name                                    | Do without it; do not retry |
+| `permission_denied` | The manifest does not name the permission, or the domain, it needs   | Change the manifest         |
+| `invalid_params`    | The arguments do not fit                                             | Change the script           |
+| `not_found`         | The session, computer, file or request they name is not there        | Read the list again         |
+| `busy`              | Too much at once, or too often                                       | Try again later             |
+| `timeout`           | No answer in time                                                    | Try again                   |
+| `too_large`         | A value is past a limit                                              | Send less                   |
+| `network_error`     | The address could not be reached                                     | Try again                   |
+| `restricted`        | No plugin may do this, such as reach an address in a private network | Do not retry                |
+| `host_offline`      | The other computer is not connected                                  | Wait for it                 |
+| `unavailable`       | This or the other computer does not have or allow it, or not now     | Hide what needs it          |
+| `failed`            | Anything else                                                        | Tell the user               |
+
+A user who says no is not an error: `projects.add` answers with `outcome: 'declined'`, or `'expired'` when nobody answered.
+
+### What the app has
+
+```js
+const info = await kettu.call('yuyu.api.info').catch(() => null)
+// null: not told, as by an app older than 0.2.2 and by upstream Kettu. Use only what 0.2.1 has.
+// { app, appVersion, kettuVersion, api, apiVersions, calls, events, granted }
+if (info?.calls.includes('some.newCall')) {
+  // ...
+}
 ```
 
 ### Exporting Agent Tools (`tools` permission)
@@ -316,3 +357,98 @@ Tier 3 native plugins execute OS-native helper binaries outside QuickJS (for exa
 2. Copy [`packages/plugin-api/index.d.ts`](../packages/plugin-api/index.d.ts) into your project or reference it via `/// <reference path="..." />` for full TypeScript checking of `kettu.call`, `kettu.on`, and manifest shapes.
 3. In Kettu, open **Marketplace > Installed** and add the local plugin folder. Local plugins are marked as **Dev**.
 4. After editing files in the folder, click **Reload** on the plugin's page (which re-reads the manifest/script and resets any crash circuit breaker) and inspect plugin logs in Kettu's logs under `plugin:<pluginId>`.
+
+## 11. Events
+
+`Declared by` is the part of the manifest that wakes the script for the event. The ones with `—` only reach a script that already runs. A listener of an event that asks for an answer returns it, or a promise of it; what any other listener returns is ignored.
+
+| Event                         | Declared by     | Permission         | When                                                    | Stability |
+| ----------------------------- | --------------- | ------------------ | ------------------------------------------------------- | --------- |
+| `app.locale`                  | —               | —                  | The interface language changed                          | Stable    |
+| `app.colorMode`               | —               | —                  | The window went light or dark                           | Stable    |
+| `settings.changed`            | —               | —                  | A setting of the plugin was set                         | Stable    |
+| `session.started`             | `events`        | `sessions.summary` | A session came into the sidebar                         | Stable    |
+| `session.beforeSend`          | `events`        | `prompt.attach`    | The user is sending a message; may return `{ attach }`  | Stable    |
+| `session.permissionRequested` | `events`        | `requests.check`   | An agent asks to use a tool; may return `{ deny }`      | Stable    |
+| `session.toolFinished`        | `events`        | `sessions.summary` | A tool call completed or failed                         | Stable    |
+| `session.turnEnded`           | `events`        | `sessions.summary` | A turn ended, or failed                                 | Stable    |
+| `session.needsUser`           | `events`        | `sessions.summary` | A request or an error waits for the user                | Stable    |
+| `session.pullRequestChanged`  | `events`        | `sessions.summary` | A pull request of a session opened or changed           | Trial     |
+| `task.stepStarted`            | `events`        | `sessions.summary` | A step of a workflow task started                       | Trial     |
+| `task.stepEnded`              | `events`        | `sessions.summary` | A step of a workflow task ended                         | Trial     |
+| `autofix.changed`             | `events`        | `sessions.summary` | An AutoFix watch changed                                | Trial     |
+| `channel.notice`              | `channels`      | —                  | The user sent a notice to one of the `channels`         | Stable    |
+| `view.data`                   | `views`         | —                  | A view opened; returns what it shows                    | Stable    |
+| `view.action`                 | `views`         | —                  | A button of a view was pressed; may return what to show | Stable    |
+| `action.run`                  | `actions`       | —                  | A Search action ran; may return what to show            | Stable    |
+| `mention.search`              | `mentions`      | `prompt.attach`    | The user typed after `@`; returns the items             | Stable    |
+| `mention.content`             | `mentions`      | `prompt.attach`    | A mentioned item is being sent; returns its text        | Stable    |
+| `link.card`                   | `links`         | `network:<host>`   | A reply holds a declared link; returns its card         | Stable    |
+| `botChannel.start`            | `botChannels`   | `bots.bridge`      | A Bot channel should connect                            | Stable    |
+| `botChannel.stop`             | `botChannels`   | `bots.bridge`      | A Bot channel should disconnect                         | Stable    |
+| `botChannel.reply`            | `botChannels`   | `bots.bridge`      | A Bot's reply should be delivered                       | Stable    |
+| `botChannel.test`             | `botChannels`   | `bots.bridge`      | The user checks a connection; returns `{ ok }`          | Stable    |
+| `network.ws.open`             | —               | `network:<host>`   | A WebSocket opened                                      | Stable    |
+| `network.ws.message`          | —               | `network:<host>`   | A WebSocket got a frame                                 | Stable    |
+| `network.ws.close`            | —               | `network:<host>`   | A WebSocket closed                                      | Stable    |
+| `network.ws.error`            | —               | `network:<host>`   | A WebSocket failed                                      | Stable    |
+| `remote.message`              | `remote.stream` | `remote.stream`    | The same plugin on a paired host sent a message         | Trial     |
+| `sync.getStatus`              | `syncBackend`   | —                  | Returns the vault's state                               | Stable    |
+| `sync.listItems`              | `syncBackend`   | —                  | Returns the items changed since a revision              | Stable    |
+| `sync.getItem`                | `syncBackend`   | —                  | Returns one item                                        | Stable    |
+| `sync.putItem`                | `syncBackend`   | —                  | Writes one item                                         | Stable    |
+| `sync.deleteItem`             | `syncBackend`   | —                  | Deletes one item                                        | Stable    |
+| `sync.resetVault`             | `syncBackend`   | —                  | Empties the vault                                       | Stable    |
+| `memory.getStatus`            | `memoryBackend` | —                  | Returns the backend's health                            | Trial     |
+| `memory.getSessionContext`    | `memoryBackend` | —                  | Returns what a new session is told                      | Trial     |
+| `memory.list`                 | `memoryBackend` | —                  | Returns entries, or searches them                       | Trial     |
+| `memory.get`                  | `memoryBackend` | —                  | Returns one entry                                       | Trial     |
+| `memory.create`               | `memoryBackend` | —                  | Creates an entry                                        | Trial     |
+| `memory.update`               | `memoryBackend` | —                  | Changes an entry                                        | Trial     |
+| `memory.delete`               | `memoryBackend` | —                  | Deletes an entry                                        | Trial     |
+
+Payloads and answers are in [`index.d.ts`](../packages/plugin-api/index.d.ts) under `KettuEvents` and `KettuHookResults`.
+
+## 12. Versions and Compatibility
+
+[`packages/plugin-api/contract.json`](../packages/plugin-api/contract.json) lists every permission, call, event, manifest field, accepted value and limit, with `since`, the Yuyu Code version it arrived in, and `stability`.
+
+| Stability | What it promises                                                                                        |
+| --------- | ------------------------------------------------------------------------------------------------------- |
+| Stable    | Within API version 1 it is never removed, and an installed plugin keeps getting the same result from it |
+| Trial     | It may change. A change is announced at least one release ahead                                         |
+
+- **On trial**: the permissions `sessions.start`, `kettu.connector`, `remote.hosts`, `remote.stream`, `remote.forward`, `desktop.control`, `usage.read`, `projects.add`; the calls `yuyu.api.info`, `sessions.read`, `sessions.start`, `sessions.send`, `connector.session`, `remote.hosts.list`, `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list`, `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `usage.limits.list`, `projects.add`; the manifest fields `memoryBackend`, `native` and `app`; and the events marked so above.
+- **Limits** of stable parts may only loosen.
+- **Two exceptions**: a security problem may be closed at once, and a service of someone else's may end.
+- **A new API version** is opened only for what cannot be added under a new name. The version before it keeps working for at least 12 months, and for as long as a maintained plugin of the Marketplace uses it.
+
+### Writing a plugin that lasts
+
+- Expect more than the types name. A result or a payload may get new fields, and `SessionState`, `SessionPhase`, `ToolKind`, `StopReason` and `NoticeKind` may get new values. Treat one you do not know as the plainest case you handle.
+- Read `code` of an error, never its text.
+- What an older app does not know:
+
+| Unknown                                        | What happens                                                             |
+| ---------------------------------------------- | ------------------------------------------------------------------------ |
+| Manifest field, or name under `events`         | Skipped, with a warning when the plugin is installed                     |
+| Entry of `extensions` other than these two     | Skipped                                                                  |
+| Permission                                     | The plugin is refused, since the user could not be told what it asks for |
+| Kind of view, type of setting or tool argument | The plugin is refused                                                    |
+| Call                                           | That call fails; the script goes on                                      |
+| Field in a view, card or mention               | Left out; the rest is shown                                              |
+
+- When it needs something newer, name the Yuyu Code versions it works with under `app` in `extensions["com.anzhiyu.yuyucode"]`, or the Kettu releases under `kettu`. An app that is too old then says that it has to be updated, and keeps the version of the plugin it has. For something it can do without, ask [`yuyu.api.info`](#what-the-app-has) instead.
+- A plugin whose `api` the app no longer has stays installed with its data and is not run. Its page says why, and who has to update: the author, or after going back to an older app, the user.
+
+### Changing the API
+
+- Add, do not change. New behavior gets a new name; an option added to a call is listed in the contract as `call.name#option`.
+- What upstream Kettu does not have starts with `yuyu.`, and its manifest fields live under `extensions["com.anzhiyu.yuyucode"]`.
+- A call that asks the user on the spot answers with an `outcome`, such as `declined` or `expired`. It does not fail because the user said no.
+- A new entry goes into the contract on trial and into this guide. It becomes stable once a plugin of the Marketplace uses it and two releases have gone by without a change to it; its types then go into [`stable/v1.d.ts`](../packages/plugin-api/stable/v1.d.ts).
+- CI compares the contract with the code and with the base branch, the types with the frozen ones, and runs the plugins in [`compat/`](../packages/plugin-api/compat/) and the Marketplace's. To take something away on purpose, name it under `breaking` in the contract with the reason:
+
+```json
+{ "entry": "calls/example.call", "reason": "It let a plugin read other plugins' settings." }
+```
