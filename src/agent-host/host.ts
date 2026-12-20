@@ -491,8 +491,12 @@ import { ComputerDriver, probePermissions } from './computer/driver'
 import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { ComputerLive, denyWindow } from './computer/live'
-import { windowCapture } from './computer/window'
-import type { ComputerLiveBinding, FromComputerLive } from '@shared/remote/computer-live-port'
+import { windowCapture, windowInput, windowVisibility } from './computer/window'
+import type {
+  ComputerLiveBinding,
+  ComputerLiveGate,
+  FromComputerLive,
+} from '@shared/remote/computer-live-port'
 import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import { SessionFiles } from './session-files'
 import { SessionManager, type SessionTimings } from './sessions'
@@ -2534,19 +2538,17 @@ export class AgentHost {
       createLocalSession: (params) => this.sessions.create(params),
       log,
     })
+    const helper =
+      computer &&
+      path.resolve(path.dirname(computer.driverPath), '..', 'computer-window', 'computer-window')
     this.computerLive =
-      computer && this.computer
-        ? new ComputerLive(
-            this.computer,
-            windowCapture(
-              path.resolve(
-                path.dirname(computer.driverPath),
-                '..',
-                'computer-window',
-                'computer-window',
-              ),
-            ),
-          )
+      helper && this.computer
+        ? new ComputerLive(this.computer, {
+            capture: windowCapture(helper),
+            input: windowInput(helper),
+            visibility: windowVisibility(helper),
+            assertWritable: (id) => this.sessions.assertUserWritable(id),
+          })
         : null
     this.computerRouter = new ComputerToolsRouter({
       local: this.computer,
@@ -5398,12 +5400,21 @@ export class AgentHost {
     return { any: ports.length > 0, local, devices: [...new Set(devices)] }
   }
 
-  connectComputerLive(binding: ComputerLiveBinding, port: PortChannel<FromComputerLive>): void {
-    if (!this.computerLive || this.options.platform !== 'darwin')
+  connectComputerLive(
+    binding: ComputerLiveBinding,
+    port: PortChannel<FromComputerLive>,
+    gate: ComputerLiveGate,
+  ): void {
+    if (!this.computerLive || this.options.platform !== 'darwin') {
+      gate.close()
       return denyWindow(port, 'capture_unsupported')
+    }
     const { deviceId, sessionId, livePortId } = binding
     const turn = this.sessions.runningTurn(sessionId)
-    if (!turn) return denyWindow(port, 'idle')
+    if (!turn) {
+      gate.close()
+      return denyWindow(port, 'idle')
+    }
     const current = (): boolean => {
       if (this.sessions.runningTurn(sessionId) !== turn || this.sessions.computerRefusal(sessionId))
         return false
@@ -5412,7 +5423,7 @@ export class AgentHost {
         return device?.id === deviceId && device.livePortId === livePortId
       })
     }
-    this.computerLive.connect(sessionId, port, current)
+    this.computerLive.connect(sessionId, port, current, gate)
   }
 
   revokeComputerLive(reason: ComputerLiveReason): void {

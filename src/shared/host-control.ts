@@ -188,7 +188,7 @@ export type MainToHost =
   // A paired device's session, which may do less than a window. In the desktop app the port
   // travels in the transfer list; under Node.js this is the first message on the socket's port.
   | { type: 'host:connect'; device: PortDevice }
-  // Dedicated port only. Frame bytes never enter the process control channel.
+  // Transfer list: a private viewer connection followed by the main process input gate.
   | { type: 'host:computer-live'; binding: ComputerLiveBinding }
   | { type: 'host:revoke-computer-live'; reason: ComputerLiveReason }
   | { type: 'host:settings'; settings: HostSettings }

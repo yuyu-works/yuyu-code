@@ -186,6 +186,12 @@ export interface LiveWindowTarget {
 type LiveChange = 'refresh' | 'invalidate' | 'end' | 'forbidden'
 type OtherSurface = 'screen_only' | 'remote_target'
 
+interface LiveClaim {
+  epoch: string
+  ready: boolean
+  wake(): void
+}
+
 interface Hold {
   sessionId: string
   remote?: RemoteHoldMeta
@@ -196,6 +202,11 @@ interface Hold {
   live?: { target: LiveWindowTarget; ready: boolean }
   /** Bridge only the settings round trip after an explicit Always allow answer. */
   pendingAlways?: Map<string, number>
+  /** Local driver calls already dispatched before the user paused the agent. */
+  agentCalls: number
+  /** A disconnected viewer leaves the surface paused, without retaining input rights. */
+  liveOwner?: LiveClaim | 'released'
+  liveInput?: 'active' | 'hand-back'
   /** Who has the app, as last told; the session's surface in `controls` decides it. */
   control: ComputerControl
   act: ComputerAct | null
@@ -387,6 +398,14 @@ export class ComputerUse {
     return this.deps.settings().enabled
   }
 
+  /** Releasing the phone's input port does not hand the window back to the agent. */
+  windowPause(sessionId: string): CallToolResult | null {
+    const hold = this.hold
+    return hold?.sessionId === sessionId && hold.control === 'you'
+      ? stillTheirs(hold.app ?? 'the computer')
+      : null
+  }
+
   onLiveChange(listener: (sessionId: string, change: LiveChange) => void): () => void {
     this.liveListeners.add(listener)
     return () => this.liveListeners.delete(listener)
@@ -423,6 +442,7 @@ export class ComputerUse {
 
   private notifyLive(sessionId: string, change: LiveChange): void {
     if ((change === 'invalidate' || change === 'forbidden') && this.hold?.sessionId === sessionId) {
+      this.releaseLive(sessionId)
       this.hold.live = undefined
     }
     if (change === 'end') this.otherSurfaces.delete(sessionId)
@@ -674,14 +694,98 @@ export class ComputerUse {
     }
   }
 
-  /** Take over: the session's calls to its app wait until the user hands it back. */
-  takeOver(sessionId: string): void {
-    if (this.hold?.sessionId === sessionId) this.controls.takeOver(sessionId)
+  /** Pause the agent first. Grant input only once earlier driver calls have finished. */
+  async takeLive(sessionId: string, epoch: string, signal: AbortSignal): Promise<boolean> {
+    const hold = this.hold
+    if (signal.aborted || hold?.sessionId !== sessionId || hold.remote || hold.liveInput)
+      return false
+    if (hold.control === 'you' && hold.liveOwner !== 'released') return false
+    const target = this.liveTarget(sessionId)
+    if (typeof target === 'string' || target.epoch !== epoch) return false
+
+    const drained = Promise.withResolvers<void>()
+    const claim: LiveClaim = { epoch, ready: false, wake: () => drained.resolve() }
+    hold.liveOwner = claim
+    if (hold.control === 'agent' && !this.controls.takeOver(sessionId)) {
+      hold.liveOwner = undefined
+      return false
+    }
+    if (hold.agentCalls && !signal.aborted) {
+      signal.addEventListener('abort', claim.wake, { once: true })
+      await drained.promise
+      signal.removeEventListener('abort', claim.wake)
+    }
+    if (hold !== this.hold || hold.liveOwner !== claim) return false
+    if (signal.aborted || this.liveTarget(sessionId) !== target) {
+      this.releaseLive(sessionId)
+      return false
+    }
+    claim.ready = true
+    return true
   }
 
-  /** Hand back: the calls that waited go on, and so does the agent. */
+  liveControlled(sessionId: string, epoch: string): boolean {
+    const hold = this.hold
+    if (hold?.sessionId !== sessionId || hold.control !== 'you') return false
+    const claim = hold.liveOwner
+    if (!claim || claim === 'released' || !claim.ready || claim.epoch !== epoch) return false
+    const target = this.liveTarget(sessionId)
+    return typeof target !== 'string' && target.epoch === epoch
+  }
+
+  /** Disconnect or revoke input without handing the app back to the agent. */
+  releaseLive(sessionId: string): void {
+    const hold = this.hold
+    if (hold?.sessionId !== sessionId || !hold.liveOwner || hold.liveOwner === 'released') return
+    hold.liveOwner.wake()
+    hold.liveOwner = 'released'
+  }
+
+  async withLiveInput(
+    sessionId: string,
+    epoch: string,
+    run: () => Promise<ComputerLiveReason | null>,
+  ): Promise<ComputerLiveReason | null> {
+    const hold = this.hold
+    if (!hold || !this.liveControlled(sessionId, epoch)) return 'not_controller'
+    if (hold.liveInput) return 'control_busy'
+    hold.liveInput = 'active'
+    try {
+      return await run()
+    } finally {
+      this.finishLiveInput(hold)
+    }
+  }
+
+  private finishLiveInput(hold: Hold): void {
+    const handBack = hold.liveInput === 'hand-back'
+    hold.liveInput = undefined
+    if (handBack && this.hold === hold) this.controls.handBack(hold.sessionId)
+  }
+
+  /** A local takeover has priority even when the surface already reads "you". */
+  takeOver(sessionId: string): void {
+    const hold = this.hold
+    if (hold?.sessionId !== sessionId) return
+    if (hold.liveOwner || hold.liveInput === 'hand-back') {
+      this.releaseLive(sessionId)
+      hold.liveOwner = undefined
+      if (hold.liveInput) hold.liveInput = 'active'
+      this.notifyLive(sessionId, 'refresh')
+    }
+    this.controls.takeOver(sessionId)
+  }
+
+  /** Revoke input immediately. A dispatched action finishes before the agent resumes. */
   handBack(sessionId: string): void {
-    if (this.hold?.sessionId === sessionId) this.controls.handBack(sessionId)
+    const hold = this.hold
+    if (hold?.sessionId !== sessionId) return
+    this.releaseLive(sessionId)
+    hold.liveOwner = undefined
+    if (hold.liveInput) {
+      hold.liveInput = 'hand-back'
+      this.notifyLive(sessionId, 'refresh')
+    } else this.controls.handBack(sessionId)
   }
 
   /** What the floating label and the stop shortcut ask for the session holding the computer. */
@@ -837,8 +941,11 @@ export class ComputerUse {
     }
     let binding: Hold['live']
     let succeeded = false
+    hold.agentCalls++
     try {
       if (this.stopped.has(sessionId) || hold !== this.hold) throw stoppedError()
+      // Another takeover may win between waking from begin() and this continuation.
+      if (hold.control === 'you') return stillTheirs(hold.app ?? app.name)
       if (!this.deps.settings().enabled) throw disabledError()
       if (this.deps.turnRefusal(sessionId)) throw stoppedError()
       if (!this.allowed(sessionId, app.id) && !this.persisting(hold, app.id)) {
@@ -868,6 +975,8 @@ export class ComputerUse {
     } finally {
       this.quietSince = Math.max(this.quietSince, Date.now())
       end()
+      hold.agentCalls--
+      if (!hold.agentCalls && hold.liveOwner && hold.liveOwner !== 'released') hold.liveOwner.wake()
       // The driver can finish after a switch or release. Never publish that completion.
       if (binding && hold === this.hold && binding === hold.live) {
         binding.ready = succeeded
@@ -1229,6 +1338,7 @@ export class ComputerUse {
       appPath: null,
       action: null,
       window: null,
+      agentCalls: 0,
       control: 'agent',
       act: null,
       timer: null,
@@ -1313,6 +1423,7 @@ export class ComputerUse {
     const hold = this.hold
     if (hold?.sessionId !== sessionId) return
     if (hold.timer) clearTimeout(hold.timer)
+    this.releaseLive(sessionId)
     this.hold = null
     this.syncWatch()
     // Calls waiting on the user end as stopped.

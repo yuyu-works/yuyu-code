@@ -11,6 +11,10 @@ enum Failure: String, Error {
     case gone = "window_gone"
     case stale = "stale_frame"
     case tooLarge = "frame_too_large"
+    case accessibility
+    case focus = "focus_lost"
+    case input = "input_unsupported"
+    case minimized
 }
 
 struct WindowIdentity: Equatable {
@@ -34,13 +38,31 @@ struct CaptureRequest: Decodable {
     let appId: String
     let since: Int64
     let bounds: Bounds
+    let x, y, scale: CGFloat?
+    let text: String?
 
-    func validate() throws {
-        guard op == "capture", pid > 0, windowId > 0,
+    @discardableResult
+    func validate() throws -> WindowOperation {
+        guard pid > 0, windowId > 0,
               !appId.isEmpty, appId == appId.lowercased(),
               since > 0, Double(since) <= Date().timeIntervalSince1970 * 1000,
               bounds.x.isFinite, bounds.y.isFinite, bounds.width.isFinite, bounds.height.isFinite,
               bounds.width > 0, bounds.height > 0 else { throw Failure.failed }
+        if x == nil, y == nil, scale == nil, text == nil {
+            if op == "capture" { return .capture }
+            if op == "visibility" { return .visibility }
+        }
+        guard let scale, scale.isFinite, scale > 0 else { throw Failure.input }
+        if op == "click", text == nil, let x, let y,
+           x >= 0, x < bounds.width, y >= 0, y < bounds.height {
+            let point = CGPoint(x: bounds.x + x, y: bounds.y + y)
+            guard Float(point.x).isFinite, Float(point.y).isFinite else { throw Failure.input }
+            return .click(point)
+        }
+        if op == "type", x == nil, y == nil, let text, !text.isEmpty, text.utf8.count <= 4096 {
+            return .type(text)
+        }
+        throw Failure.input
     }
 
     func check(_ window: WindowIdentity, previous: WindowIdentity? = nil) throws {
@@ -49,7 +71,59 @@ struct CaptureRequest: Decodable {
         guard window.onScreen else { throw Failure.hidden }
         guard window.frame == CGRect(x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height),
               window.scale.isFinite, window.scale > 0 else { throw Failure.stale }
+        if let scale, scale != window.scale { throw Failure.stale }
         if let previous, previous != window { throw Failure.stale }
+    }
+
+    func visibilityReason(_ window: WindowIdentity, siblings: [CGRect?],
+                          minimized: @autoclosure () -> Bool) -> Failure {
+        guard !window.onScreen, window.windowId == windowId, window.pid == pid,
+              window.frame == CGRect(x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height),
+              (try? uniqueWindow(siblings, matching: window.frame)) != nil, minimized()
+        else { return .hidden }
+        return .minimized
+    }
+}
+
+enum WindowOperation: Equatable {
+    case capture
+    case visibility
+    case click(CGPoint)
+    case type(String)
+}
+
+// Public AX attributes do not expose a CGWindowID. Require one exact match
+// among both the process's shareable windows and its accessibility windows.
+func uniqueWindow(_ frames: [CGRect?], matching rect: CGRect) throws -> Int {
+    guard !frames.contains(nil) else { throw Failure.input }
+    let matches = frames.indices.filter { frames[$0] == rect }
+    guard matches.count == 1 else { throw Failure.input }
+    return matches[0]
+}
+
+struct FieldSnapshot: Equatable {
+    let text: String
+    let range: NSRange
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.range == rhs.range && lhs.text.utf8.elementsEqual(rhs.text.utf8)
+    }
+
+    func replacing(with insertion: String) throws -> String {
+        guard text.utf8.count <= 4096 else { throw Failure.input }
+        let units = Array(text.utf16)
+        func boundary(_ index: Int) -> Bool {
+            index == units.count || !(0xdc00...0xdfff).contains(units[index])
+        }
+        guard range.location >= 0, range.length >= 0, range.location <= units.count,
+              range.length <= units.count - range.location,
+              boundary(range.location), boundary(range.location + range.length),
+              let selected = Range(range, in: text) else { throw Failure.input }
+        let result = text.replacingCharacters(in: selected, with: insertion)
+        guard result.utf8.count <= 4096,
+              result.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
+        else { throw Failure.input }
+        return result
     }
 }
 

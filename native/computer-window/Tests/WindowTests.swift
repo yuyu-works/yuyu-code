@@ -36,6 +36,8 @@ struct WindowTests {
         reject(.stale) { $0.scale = 1 }
         reject(.stale) { $0.started = 998 }
 
+        try testInput(target)
+
         let output = try outputSize(for: target)
         precondition(output == CGSize(width: 1280, height: 800))
         var small = target
@@ -74,4 +76,74 @@ struct WindowTests {
             precondition(error as? Failure == .tooLarge)
         }
     }
+}
+
+private func testInput(_ target: WindowIdentity) throws {
+    func request(_ fields: String) throws -> CaptureRequest {
+        try JSONDecoder().decode(CaptureRequest.self, from: Data("""
+            {"pid":43,"windowId":71,"appId":"example.app","since":1000,
+             "bounds":{"x":-120,"y":42,"width":1440,"height":900},\(fields)}
+            """.utf8))
+    }
+    func reject(_ reason: Failure, line: Int = #line, _ operation: () throws -> Void) {
+        do {
+            try operation()
+            print("Unexpected input accepted at line \(line)")
+            exit(1)
+        } catch {
+            precondition(error as? Failure == reason)
+        }
+    }
+    let click = try request(#""op":"click","x":0.5,"y":899.5,"scale":2"#)
+    try click.check(target)
+    let action = try click.validate()
+    precondition(action == .click(CGPoint(x: -119.5, y: 941.5)))
+    let message = try request(#""op":"type","text":"test","scale":2"#).validate()
+    precondition(message == .type("test"))
+    let probe = try request(#""op":"visibility""#)
+    let visibility = try probe.validate()
+    precondition(visibility == .visibility)
+    var hidden = target
+    hidden.onScreen = false
+    precondition(probe.visibilityReason(target, siblings: [target.frame], minimized: true) == .hidden)
+    precondition(probe.visibilityReason(hidden, siblings: [target.frame], minimized: true) == .minimized)
+    precondition(probe.visibilityReason(hidden, siblings: [target.frame], minimized: false) == .hidden)
+    precondition(probe.visibilityReason(hidden, siblings: [target.frame, target.frame], minimized: true) == .hidden)
+    for fields in [
+        #""op":"visibility","text":"test""#,
+        #""op":"click","x":0,"y":0"#,
+        #""op":"click","x":1440,"y":0,"scale":2"#,
+        #""op":"click","x":-1,"y":0,"scale":2"#,
+        #""op":"click","x":0,"y":900,"scale":2"#,
+        #""op":"type","x":0,"y":0,"text":"test","scale":2"#,
+        #""op":"type","text":"","scale":2"#,
+        #""op":"type","text":"\#(String(repeating: "a", count: 4097))","scale":2"#,
+    ] {
+        reject(.input) { _ = try request(fields).validate() }
+    }
+    reject(.stale) { try request(#""op":"click","x":1,"y":1,"scale":1"#).check(target) }
+    let rect = target.frame
+    let index = try uniqueWindow([.zero, rect], matching: rect)
+    precondition(index == 1)
+    reject(.input) { _ = try uniqueWindow([rect, rect], matching: rect) }
+    reject(.input) { _ = try uniqueWindow([nil, rect], matching: rect) }
+    reject(.input) { _ = try uniqueWindow([.zero], matching: rect) }
+
+    let sample = "a\u{1F40B}b"
+    let original = FieldSnapshot(text: sample, range: NSRange(location: 1, length: 2))
+    let replacement = try original.replacing(with: "\u{9C7C}")
+    precondition(replacement == "a\u{9C7C}b")
+    reject(.input) { _ = try original.replacing(with: "line\nbreak") }
+    reject(.input) { _ = try original.replacing(with: String(repeating: "a", count: 4096)) }
+    reject(.input) {
+        _ = try FieldSnapshot(text: sample, range: NSRange(location: 1, length: 1)).replacing(with: "!")
+    }
+    for index in [2, 5, Int.max] {
+        reject(.input) {
+            _ = try FieldSnapshot(text: sample, range: NSRange(location: index, length: 0)).replacing(with: "!")
+        }
+    }
+    let accent = NSRange(location: 0, length: 0)
+    precondition(original != FieldSnapshot(text: sample, range: accent))
+    precondition(FieldSnapshot(text: "\u{e9}", range: accent) != FieldSnapshot(text: "e\u{301}", range: accent))
 }

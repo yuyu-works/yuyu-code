@@ -704,10 +704,14 @@ export class AgentHost {
     return null
   }
 
-  connectComputerLive(binding: ComputerLiveBinding): MessagePortMain | null {
-    if (this.host.state !== 'ready') return null
+  connectComputerLive(binding: ComputerLiveBinding, gate: MessagePortMain): MessagePortMain | null {
+    if (this.host.state !== 'ready') {
+      gate.close()
+      return null
+    }
     const { port1, port2 } = new MessageChannelMain()
-    if (this.host.post({ type: 'host:computer-live', binding }, [port1])) return port2
+    if (this.host.post({ type: 'host:computer-live', binding }, [port1, gate])) return port2
+    gate.close()
     port1.close()
     port2.close()
     return null

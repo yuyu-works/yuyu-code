@@ -363,7 +363,12 @@ describe('live window binding', () => {
         scale: 1,
         jpeg: Uint8Array.of(255, 216, 255, 217),
       }))
-      const live = new ComputerLive(h.service, capture)
+      const live = new ComputerLive(h.service, {
+        capture,
+        input: vi.fn(),
+        assertWritable: vi.fn(),
+        visibility: async () => 'not_visible',
+      })
       const messages: FromComputerLive[] = []
       const close = vi.fn()
       let send!: (data: unknown) => void
@@ -378,6 +383,7 @@ describe('live window binding', () => {
           close,
         },
         () => true,
+        { check: async () => null, release: vi.fn(), close: vi.fn() },
       )
       send({ type: 'start' })
       await vi.advanceTimersByTimeAsync(0)
@@ -594,6 +600,261 @@ describe('live window binding', () => {
         : null
     expect((await read(unknown)).isError).toBeUndefined()
     expect(typeof unknown.service.liveTarget('a')).toBe('string')
+  })
+})
+
+describe('live window control', () => {
+  async function ready(always = false) {
+    vi.useFakeTimers()
+    const h = harness()
+    if (always) await answered(h, 'a', 'computer_get_window_state', READ, 'always')
+    h.settings.allowedApps = [{ id: 'com.apple.textedit', name: 'TextEdit' }]
+    h.service.settingsChanged()
+    const read = () => h.service.call('a', 'computer_get_window_state', READ)
+    if (!always) await read()
+    const target = h.service.liveTarget('a')
+    if (typeof target === 'string') throw new Error(target)
+    const { epoch } = target
+    const take = (signal = new AbortController().signal) => h.service.takeLive('a', epoch, signal)
+    const controlled = () => h.service.liveControlled('a', epoch)
+    return { ...h, epoch, take, controlled, read }
+  }
+
+  async function controlling(always = false) {
+    const h = await ready(always)
+    const bounds = { x: 50, y: 30, width: 1440, height: 900 }
+    h.driver.override = (tool) =>
+      tool === 'list_windows'
+        ? Promise.resolve({
+            content: [],
+            structuredContent: { windows: [{ window_id: 1, bounds }] },
+          })
+        : null
+    const input = vi.fn(async () => null)
+    const live = new ComputerLive(h.service, {
+      capture: async () => ({
+        width: 1280,
+        height: 800,
+        scale: 2,
+        jpeg: Uint8Array.of(255, 216, 255, 217),
+      }),
+      input,
+      assertWritable: vi.fn(),
+      visibility: async () => 'not_visible',
+    })
+    const messages: FromComputerLive[] = []
+    let command!: (data: unknown) => void
+    const last = () => {
+      const packet = messages.at(-1)
+      if (packet?.type !== 'packet') throw new Error('Missing packet')
+      const length = new DataView(packet.data.buffer).getUint32(0)
+      return JSON.parse(new TextDecoder().decode(packet.data.slice(4, length + 4)))
+    }
+    const ack = () => {
+      const { epoch, seq } = last()
+      command({ type: 'ack', epoch, seq })
+      return { epoch, seq }
+    }
+    const gate = { check: async () => null, release: vi.fn(), close: vi.fn() }
+    live.connect(
+      'a',
+      {
+        send: (m) => messages.push(m),
+        onMessage: (f) => {
+          command = f
+        },
+        onClose: vi.fn(),
+        close: vi.fn(),
+      },
+      () => true,
+      gate,
+    )
+    command({ type: 'start' })
+    await vi.advanceTimersByTimeAsync(0)
+    command({ type: 'takeOver', id: 1, ...ack() })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(last()).toMatchObject({ type: 'result', id: 1, ok: true })
+    const { controlId } = last()
+    expect(h.controlled()).toBe(true)
+    return { h, command, ack, input, controlId, messages, last, bounds, gate }
+  }
+
+  it('rejects a click against a confirmed takeover frame after Always allow is revoked', async () => {
+    const { h, command, ack, input, controlId, messages, gate } = await controlling(true)
+    await vi.advanceTimersByTimeAsync(500)
+    const shown = ack()
+    h.settings.allowedApps = []
+    h.service.settingsChanged()
+    command({ type: 'click', id: 2, controlId, ...shown, u: 0.75, v: 0.5 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(input).not.toHaveBeenCalled()
+    expect(h.controlled()).toBe(false)
+    expect(gate.close).toHaveBeenCalledOnce()
+    expect(messages.at(-1)).toMatchObject({ type: 'status', state: { reason: 'forbidden' } })
+  })
+
+  it('takes over a live hold, clicks once and returns it to the waiting agent', async () => {
+    const { h, command, ack, input, controlId, last, bounds, gate } = await controlling()
+    const waiting = h.read()
+    await vi.advanceTimersByTimeAsync(500)
+    command({ type: 'click', id: 2, controlId, ...ack(), u: 0.75, v: 0.5 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(last()).toMatchObject({ type: 'result', id: 2, ok: true })
+    expect(input).toHaveBeenCalledWith(
+      expect.objectContaining({ pid: 10, windowId: 1 }),
+      bounds,
+      2,
+      { op: 'click', x: 1080, y: 450 },
+      expect.any(AbortSignal),
+    )
+    h.service.handBack('a')
+    expect(gate.release).toHaveBeenCalledOnce()
+    await waiting
+    expect(h.driver.acted().filter((name) => name === 'get_window_state')).toHaveLength(2)
+    h.service.turnEnded('a')
+    expect(gate.close).toHaveBeenCalledOnce()
+  })
+
+  it('pauses new agent calls immediately and waits for every active call before granting input', async () => {
+    const h = await ready()
+    const first = Promise.withResolvers<CallToolResult>()
+    const second = Promise.withResolvers<CallToolResult>()
+    const pending = [first, second]
+    h.driver.override = (tool) =>
+      tool === 'get_window_state' ? (pending.shift()?.promise ?? null) : null
+    const reads = [h.read(), h.read()]
+    await vi.advanceTimersByTimeAsync(0)
+    expect(pending).toHaveLength(0)
+    const taken = h.take()
+    const waiting = h.read()
+    first.resolve({ content: [] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.holds.at(-1)?.control).toBe('you')
+    expect(h.controlled()).toBe(false)
+    expect(h.driver.acted()).toHaveLength(3)
+    second.resolve({ content: [] })
+    await Promise.all(reads)
+    expect(await taken).toBe(true)
+    expect(h.controlled()).toBe(true)
+    expect(await h.take()).toBe(false)
+    h.service.handBack('a')
+    await waiting
+    expect(h.driver.acted()).toHaveLength(4)
+  })
+
+  it('does not dispatch a waking agent call if another takeover already won', async () => {
+    const h = await ready()
+    expect(await h.take()).toBe(true)
+    const waiting = h.read()
+    await vi.advanceTimersByTimeAsync(0)
+    h.service.handBack('a')
+    expect(await h.take()).toBe(true)
+    expect(code(await waiting)).toBe('user_has_control')
+    expect(h.controlled()).toBe(true)
+    expect(h.driver.acted()).toHaveLength(1)
+  })
+
+  it('requires explicit takeover after disconnect, and lets the local user preempt it', async () => {
+    const h = await ready()
+    expect(await h.service.takeLive('a', 'stale', new AbortController().signal)).toBe(false)
+    expect(h.holds.at(-1)?.control).toBe('agent')
+    expect(await h.take()).toBe(true)
+    const waiting = h.read()
+    h.service.releaseLive('a')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.controlled()).toBe(false)
+    expect(h.driver.acted()).toHaveLength(1)
+    expect(await h.take()).toBe(true)
+    const changed = vi.fn()
+    h.service.onLiveChange(changed)
+    h.service.takeOver('a')
+    expect(changed).toHaveBeenCalledWith('a', 'refresh')
+    expect(h.controlled()).toBe(false)
+    expect(await h.take()).toBe(false)
+    h.service.handBack('a')
+    await waiting
+    expect(h.driver.acted()).toHaveLength(2)
+  })
+
+  it('revokes before hand-back and resumes the agent only after the dispatched input settles', async () => {
+    const h = await ready()
+    const input = Promise.withResolvers<null>()
+    const run = vi.fn(() => input.promise)
+    expect(await h.service.withLiveInput('a', h.epoch, run)).toBe('not_controller')
+    expect(await h.take()).toBe(true)
+    expect(await h.service.withLiveInput('a', 'stale', run)).toBe('not_controller')
+    const inFlight = h.service.withLiveInput('a', h.epoch, run)
+    expect(await h.service.withLiveInput('a', h.epoch, run)).toBe('control_busy')
+    const waiting = h.read()
+    const changed = vi.fn()
+    h.service.onLiveChange(changed)
+    h.service.handBack('a')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(changed).toHaveBeenCalledWith('a', 'refresh')
+    expect(h.controlled()).toBe(false)
+    expect(await h.take()).toBe(false)
+    expect(h.driver.acted()).toHaveLength(1)
+    expect(h.notes).toEqual([])
+    input.resolve(null)
+    await inFlight
+    await waiting
+    expect(run).toHaveBeenCalledOnce()
+    expect(h.notes).toEqual(['a handed back'])
+    expect(h.driver.acted()).toHaveLength(2)
+  })
+
+  it('cancels a pending takeover on abort or stop without waiting for a stalled driver', async () => {
+    const h = await ready()
+    const pending = Promise.withResolvers<CallToolResult>()
+    h.driver.override = (tool) => (tool === 'get_window_state' ? pending.promise : null)
+    const read = h.read()
+    await vi.advanceTimersByTimeAsync(0)
+    const abort = new AbortController()
+    const taken = h.take(abort.signal)
+    abort.abort()
+    expect(await taken).toBe(false)
+    expect(h.controlled()).toBe(false)
+    expect(h.holds.at(-1)?.control).toBe('you')
+    const again = h.take()
+    h.service.stop('a')
+    expect(await again).toBe(false)
+    pending.resolve({ content: [] })
+    await read
+    expect(h.holds.at(-1)).toBeNull()
+    expect(h.controlled()).toBe(false)
+  })
+
+  it('rejects a pending takeover if the window loses authorization before the driver returns', async () => {
+    const h = await ready()
+    const pending = Promise.withResolvers<CallToolResult>()
+    h.driver.override = (tool) => (tool === 'get_window_state' ? pending.promise : null)
+    const read = h.read()
+    await vi.advanceTimersByTimeAsync(0)
+    const taken = h.take()
+    h.settings.allowedApps = []
+    h.service.settingsChanged()
+    expect(await taken).toBe(false)
+    pending.resolve({ content: [] })
+    await read
+    expect(h.controlled()).toBe(false)
+    expect(await h.take()).toBe(false)
+  })
+
+  it('stop supersedes a deferred hand-back and a late completion cannot wake a new turn', async () => {
+    const h = await ready()
+    expect(await h.take()).toBe(true)
+    const input = Promise.withResolvers<null>()
+    const inFlight = h.service.withLiveInput('a', h.epoch, () => input.promise)
+    h.service.handBack('a')
+    h.service.stop('a')
+    expect(h.controlled()).toBe(false)
+    h.service.turnEnded('a')
+    await h.read()
+    h.service.takeOver('a')
+    input.resolve(null)
+    await inFlight
+    expect(h.holds.at(-1)?.control).toBe('you')
+    expect(h.notes).toEqual([])
   })
 })
 

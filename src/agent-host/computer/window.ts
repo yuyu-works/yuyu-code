@@ -85,11 +85,14 @@ function invoke(path: string, input: object, signal: AbortSignal): Promise<unkno
       if (length > (COMPUTER_LIVE_MAX_FRAME_BYTES * 4) / 3 + 1024) child.kill('SIGKILL')
       else chunks.push(part)
     })
-    child.once('error', (err: NodeJS.ErrnoException) =>
-      resolve({ reason: err.code === 'ENOENT' ? 'capture_unsupported' : 'capture_failed' }),
-    )
+    // Abort emits error before close. Keep the agent paused until the child has exited.
+    let failure: ComputerLiveReason | undefined
+    child.on('error', (err: NodeJS.ErrnoException) => {
+      failure = err.code === 'ENOENT' ? 'capture_unsupported' : 'capture_failed'
+    })
     child.stdin.on('error', () => child.kill())
     child.once('close', (code) => {
+      if (failure) return resolve({ reason: failure })
       if (code !== 0 || signal.aborted) return resolve(null)
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
@@ -107,5 +110,57 @@ export function windowCapture(path: string): CaptureWindow {
     return imageOf(
       await invoke(path, { op: 'capture', pid, windowId, appId, since, bounds }, signal),
     )
+  }
+}
+
+export type WindowInput = { op: 'click'; x: number; y: number } | { op: 'type'; text: string }
+export type SendWindowInput = (
+  target: LiveWindowTarget,
+  bounds: ComputerFrame['bounds'],
+  scale: number,
+  input: WindowInput,
+  signal: AbortSignal,
+) => Promise<ComputerLiveReason | null>
+
+export function windowInput(path: string): SendWindowInput {
+  return async ({ pid, windowId, appId, since }, bounds, scale, input, signal) => {
+    if (process.platform !== 'darwin') return 'input_unsupported'
+    const value = await invoke(
+      path,
+      { pid, windowId, appId, since, bounds, scale, ...input },
+      signal,
+    )
+    if (value && typeof value === 'object') {
+      if ('ok' in value && value.ok === true) return null
+      if ('reason' in value && isComputerLiveReason(value.reason)) return value.reason
+    }
+    return 'input_unsupported'
+  }
+}
+
+// A hidden window may be on a different Space. Only a positive accessibility
+// observation of the same window is enough to call it minimized.
+export function windowVisibility(path: string) {
+  return async (
+    { pid, windowId, appId, since }: LiveWindowTarget,
+    bounds: ComputerFrame['bounds'],
+    signal: AbortSignal,
+  ): Promise<ComputerLiveReason> => {
+    if (process.platform !== 'darwin') return 'not_visible'
+    const value = await invoke(
+      path,
+      { op: 'visibility', pid, windowId, appId, since, bounds },
+      signal,
+    )
+    if (
+      value &&
+      typeof value === 'object' &&
+      'reason' in value &&
+      (value.reason === 'minimized' ||
+        value.reason === 'locked' ||
+        value.reason === 'screen_recording')
+    )
+      return value.reason
+    return 'not_visible'
   }
 }
