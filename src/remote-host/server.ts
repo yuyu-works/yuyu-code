@@ -1046,7 +1046,7 @@ class DeviceConnection {
     this.channel = new Channel(ciphers, {
       write: (frame) => this.transport.send(frame),
       message: (channelMessage) => this.receive(channelMessage),
-      part: (more) => this.keepalive?.coming(more),
+      part: () => this.keepalive?.coming(),
       end: () => this.end(),
     })
     this.state = discovered && discovered !== 'refused' ? 'commit' : 'hello'
@@ -1560,8 +1560,9 @@ class DeviceConnection {
   /** Keeps a device that uploads from giving the host up, which it hears nothing from meanwhile. */
   private uploading(message: ChannelMessage): void {
     const type = message.kind === 'json' && (message.value as { type?: unknown } | null)?.type
-    if (message.kind === 'bytes' || type === 'stream.open') this.keepalive?.coming()
-    else if (type === 'stream.end') this.keepalive?.coming(false)
+    if (message.kind === 'bytes' || type === 'stream.open' || type === 'stream.end') {
+      this.keepalive?.coming()
+    }
   }
 
   /** Sends on this connection, outside the session's numbered messages. */

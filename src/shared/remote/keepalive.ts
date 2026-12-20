@@ -83,8 +83,11 @@ export const TRANSFER_BEAT_MS = 5_000
  */
 export const BEAT_MS = 1_500
 
-/** With nothing more for this long, the other side sends no longer, or cannot. */
-const COMING_MS = 10_000
+/**
+ * How long a side goes on pinging after the last part of something long: with nothing more for
+ * this long, the other side sends no longer, or cannot.
+ */
+export const COMING_MS = 10_000
 
 /** Whether `value` is a ping or a pong, which only the connection reads. */
 export function keepaliveMessage(value: unknown): 'ping' | 'pong' | null {
@@ -94,6 +97,11 @@ export function keepaliveMessage(value: unknown): 'ping' | 'pong' | null {
 
 export interface KeepaliveOptions extends KeepaliveTimings {
   ping(): void
+  /**
+   * Pings only to be heard while something long comes in. Its answer waits behind that, so it
+   * tells nothing of the route; `ping` when not given.
+   */
+  beat?(): void
   /** Nothing came within `answerMs` of a ping: the connection is to be ended. */
   silent(): void
   /**
@@ -140,17 +148,19 @@ export class Keepalive {
   }
 
   /**
-   * More of something long came, such as a picture or a big answer, and with `more` there is more
-   * on its way. The side that sends it hears nothing meanwhile, as its own ping waits behind it,
-   * and on a slow link would give this side up and start over. So this side pings as long as it
-   * comes.
+   * A part of something long came, such as a picture or a big answer. The side that sends it hears
+   * nothing meanwhile, as its own ping waits behind it, and on a slow link would give this side up
+   * and start over. So this side pings at once and then every beat, until COMING_MS after the last
+   * part: what follows, such as the request an upload is for, takes as long to show its first part.
    */
-  coming(more = true): void {
+  coming(): void {
     this.heard()
-    this.comingUntil = more ? this.heardAt + COMING_MS : 0
-    if (!more || this.stopped) return
-    this.beat ??= setInterval(() => {
-      if (this.now() < this.comingUntil) return this.options.ping()
+    this.comingUntil = this.heardAt + COMING_MS
+    if (this.stopped || this.beat) return
+    const beat = (): void => (this.options.beat ? this.options.beat() : this.options.ping())
+    beat()
+    this.beat = setInterval(() => {
+      if (this.now() < this.comingUntil) return beat()
       this.stopBeat()
     }, this.options.beatMs ?? BEAT_MS)
   }

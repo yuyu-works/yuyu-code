@@ -38,8 +38,8 @@ export interface ChannelHandlers {
   /** Takes each transport message to send, in order. */
   write: (frame: Uint8Array) => void
   message: (message: ChannelMessage) => void
-  /** A frame came of a message longer than one; with `more`, the next one carries on. */
-  part?: (more: boolean) => void
+  /** A frame came of a message longer than one. */
+  part?: () => void
   /** The channel has ended for good, for the caller to close its connection. */
   end: (error: Error) => void
 }
@@ -325,10 +325,10 @@ export class Channel {
     partial.parts.push(frame.subarray(HEADER, end))
     if (flags & MORE) {
       this.partial = partial
-      this.handlers.part?.(true)
+      this.handlers.part?.()
       return
     }
-    if (this.partial) this.handlers.part?.(false)
+    if (this.partial) this.handlers.part?.()
     this.partial = null
     this.handlers.message(await decode(kind, concat(partial.parts, partial.length)))
   }

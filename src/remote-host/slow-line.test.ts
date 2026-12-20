@@ -29,6 +29,8 @@ import { shaped } from './testing/shaped'
 /** The tests play a line of 20 KiB/s, and how long each side waits on it, this much faster. */
 const FASTER = 10
 const SLOW = { bytesPerSec: 20 * 1024 * FASTER }
+/** A line on which a single frame takes longer than a device waits for an answer. */
+const SLOWER = { bytesPerSec: 12 * 1024 * FASTER }
 const faster = (timings: KeepaliveTimings): KeepaliveTimings => ({
   quietMs: timings.quietMs / FASTER,
   answerMs: timings.answerMs / FASTER,
@@ -136,6 +138,7 @@ async function connect(
   { onTestFinished }: TestContext,
   make: (options: ClientOptions) => Promise<Client>,
   answer: (agent: PortChannel, request: { id: number; params: unknown }) => void = () => {},
+  line = SLOW,
 ) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'yuyu-slow-line-'))
   onTestFinished(() => rm(dir, { recursive: true, force: true }))
@@ -180,8 +183,8 @@ async function connect(
     connect: async () => {
       connections++
       const [deviceEnd, hostEnd] = memoryTransports()
-      server.accept(shaped(hostEnd, SLOW), 'direct')
-      return shaped(deviceEnd, SLOW)
+      server.accept(shaped(hostEnd, line), 'direct')
+      return shaped(deviceEnd, line)
     },
   })
   onTestFinished(() => client.stop())
@@ -223,4 +226,29 @@ describe.each([
     await expect(client.request('test.upload', { data: data.buffer })).resolves.toBe(digest(data))
     expect(connections()).toBe(1)
   })
+
+  it.concurrent(
+    'carries an upload and the long request for it once',
+    { timeout: 20_000 },
+    async (context) => {
+      // As a picture goes, with its thumbnail in the request: its first frame comes a while after
+      // the upload's end.
+      const { client, connections } = await connect(
+        context,
+        make,
+        (agent, { id, params }) => {
+          const { data, thumb } = params as { data: ArrayBuffer; thumb: string }
+          agent.send({ type: 'response', id, result: [digest(new Uint8Array(data)), thumb.length] })
+        },
+        SLOWER,
+      )
+      const data = new Uint8Array(randomBytes(LONG / 2))
+      const thumb = base64(randomBytes(LONG / 4))
+      await expect(client.request('test.upload', { data: data.buffer, thumb })).resolves.toEqual([
+        digest(data),
+        thumb.length,
+      ])
+      expect(connections()).toBe(1)
+    },
+  )
 })

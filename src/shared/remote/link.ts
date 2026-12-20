@@ -923,6 +923,7 @@ export class HostLink {
           session.pingedAt = Date.now()
           void session.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
         },
+        beat: () => void session.channel.send({ type: 'ping' } satisfies Ping).catch(() => {}),
         earlyCompare: () => {
           if (this.session === session && !this.stopped) void this.compareEarly(session)
         },
@@ -959,7 +960,7 @@ export class HostLink {
     }
     opened.channel.onMessage((value) => this.receive(session, value))
     opened.channel.onBytes((stream, data) => this.receiveBytes(session, stream, data))
-    opened.channel.onPart((more) => session.keepalive?.coming(more))
+    opened.channel.onPart(() => session.keepalive?.coming())
     void opened.channel.closed.then(() => this.ended(session))
     if (resumable(session) && this.paceMs !== 0) {
       this.send({ type: 'pace', ms: this.paceMs } satisfies Pace)

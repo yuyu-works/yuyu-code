@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  BEAT_MS,
+  COMING_MS,
   DEVICE_KEEPALIVE,
   DEVICE_RELAY_KEEPALIVE,
   DIRECT_WAITING_ANSWER_MS,
@@ -167,8 +169,10 @@ describe('while something long comes in', () => {
     return { keepalive, pings: () => pings, silents: () => silents }
   }
 
-  it('pings sooner than the side that sends it waits, until the last of it', () => {
+  it('pings at once, then sooner than the side that sends it waits', () => {
     const { keepalive, pings } = start()
+    keepalive.coming()
+    expect(pings()).toBe(1)
     for (let second = 0; second < 30; second += 3) {
       keepalive.coming()
       const before = pings()
@@ -176,10 +180,34 @@ describe('while something long comes in', () => {
       expect(pings()).toBeGreaterThan(before)
       vi.advanceTimersByTime(1_000)
     }
-    keepalive.coming(false)
+    keepalive.stop()
+  })
+
+  it('goes on a while after the last part, as more may follow it', () => {
+    const { keepalive, pings } = start()
+    keepalive.coming()
+    vi.advanceTimersByTime(COMING_MS - BEAT_MS)
+    const before = pings()
+    vi.advanceTimersByTime(BEAT_MS)
+    expect(pings()).toBeGreaterThan(before)
     const all = pings()
-    vi.advanceTimersByTime(10_000)
+    vi.advanceTimersByTime(HOST_KEEPALIVE.quietMs - COMING_MS - 1)
     expect(pings()).toBe(all)
+    keepalive.stop()
+  })
+
+  it('beats with pings of their own where it has them, whose answers time nothing', () => {
+    let pings = 0
+    let beats = 0
+    const keepalive = new Keepalive({
+      ...HOST_KEEPALIVE,
+      ping: () => pings++,
+      beat: () => beats++,
+      silent: () => {},
+    })
+    keepalive.coming()
+    vi.advanceTimersByTime(3 * BEAT_MS)
+    expect({ pings, beats }).toEqual({ pings: 0, beats: 4 })
     keepalive.stop()
   })
 
