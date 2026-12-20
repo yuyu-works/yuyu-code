@@ -540,6 +540,9 @@
     "antigravityMediaBudgetExceeded": "本次请求附带的图片或媒体超过了 {{agent}} 单次请求的 {{limit}} 内联媒体上限。请减少单轮发送的媒体数量或文件体积，或新建会话继续。",
     "initializeTimeout": "{{agent}} 没有在 {{seconds}} 秒内响应 initialize。",
     "initializeFailed": "{{agent}} 初始化失败：{{reason}}",
+    "openclawGatewayUnavailable": "{{agent}} 无法连接 OpenClaw Gateway。请启动 Gateway 或检查已配置的地址，然后重试。",
+    "openclawGatewayAuth": "{{agent}} 无法通过 OpenClaw Gateway 的身份验证。请检查 Gateway token 或密码，然后重试。",
+    "openclawCapabilities": "OpenClaw 的 ACP bridge 会把当前会话转发到 OpenClaw Gateway。它不接受每会话 MCP，不调用客户端文件读写方法，也不创建客户端终端。因此本会话无法使用 Kettu 的浏览器、制品、派会话和终端工具。请使用 OpenClaw 自己暴露的工具，避免请求这些不支持的客户端方法。",
     "hostStopping": "{{agent}} 没有启动：Kettu 正在停止。",
     "noNpm": "在 PATH 中找不到 npm。",
     "incompleteInstall": "{{name}} 的安装不完整。",
@@ -664,6 +667,7 @@
     "opencodeInstallNotice": "Kettu 运行的是 OpenCode 2。OpenCode 1 用同一个命令，所以安装前请先卸载用 Homebrew 或 npm 装的 OpenCode 1；用安装脚本装会直接替换它。",
     "geminiAudience": "Gemini CLI 供 Gemini Code Assist Standard 和 Enterprise、Code Assist for GitHub 以及付费的 Gemini API 或 Vertex AI key 使用。自 2026 年 6 月 18 日起，Google 把个人 Google 账号（免费版和 Google AI Pro、Ultra）转到了 Google Antigravity。",
     "hermesInstallNotice": "官方安装程序会修改你的 Shell 配置文件，将 ~/.local/bin 加入 PATH。安装包含 ACP，会跳过浏览器和 computer-use 组件。",
+    "openclawInstallNotice": "OpenClaw 需要单独安装并完成 onboard，以配置它的 Gateway。Kettu 只检测并运行你已有的 `openclaw` 命令。",
     "hint": {
       "node": "请从 nodejs.org 安装 Node.js，然后在设置中点击「重新加载环境」。",
       "uv": "请从 docs.astral.sh/uv 安装 uv，然后在设置中点击「重新加载环境」。",
@@ -687,7 +691,8 @@
       "fakeAgent": "Fake agent 运行仓库中的 tools/fake-agent/main.ts。",
       "claudeCode": "请在「设置 › Harness」中安装 Claude Code，或在那里选择它的程序。",
       "codex": "请在「设置 › Harness」中安装 Codex，或在那里选择它的程序。",
-      "zcode": "请安装 ZCode CLI（`zcode`），或在「设置 › Harness」中选择它的程序。"
+      "zcode": "请安装 ZCode CLI（`zcode`），或在「设置 › Harness」中选择它的程序。",
+      "openclaw": "请从 openclaw.ai 安装 OpenClaw，完成 onboard 配置 Gateway，然后在设置中重新加载环境。"
     },
     "cliMissing": "{{agent}} 运行你自己的 {{command}}，但在 PATH 中找不到它。请在「设置 › Harness」中安装。",
     "cliUnsupported": "{{agent}} 找到的 {{path}} 不经 Shell 无法运行。",

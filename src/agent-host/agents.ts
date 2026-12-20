@@ -244,6 +244,7 @@ import {
 import { claudeAuthMethods } from './claude/connection'
 import { allowsBypassPermissions } from './claude/config'
 import { claudeUpdateChannel, type ClaudeUpdateChannel } from './agents/claude-code'
+import { openclawInitializeDetail } from './agents/openclaw'
 import {
   readClaudeDefaultMode,
   readClaudeSettings,
@@ -2645,6 +2646,10 @@ export class AgentManager {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
         this.authRequired(slot.id, { credentialExpired: /\bexpired\b/i.test(error.message) })
         throw agentError(error)
+      }
+      if (slot.def.id === 'openclaw') {
+        const detailKey = openclawInitializeDetail(error, slot.runStderr.toString())
+        if (detailKey) throw new Error(t(detailKey, { agent: slot.name }), { cause: error })
       }
       throw error instanceof AgentRequestError
         ? new Error(t('agent.initializeFailed', { agent: slot.name, reason: error.message }))

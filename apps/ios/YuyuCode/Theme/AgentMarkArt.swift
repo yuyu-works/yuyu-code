@@ -28,7 +28,7 @@ extension MarkArt {
     case "dimcode": dimcode
     case "dirac": dirac
     case "droid": droid
-    case "fake-agent": fakeAgent
+    case "fake-agent", "openclaw": fakeAgent
     case "fast-agent": fastAgent
     case "gemini": gemini
     case "glm": glm
@@ -108,6 +108,7 @@ extension MarkArt {
     "vtcode",
     "fast-agent",
     "minion",
+    "openclaw",
     "fake-agent",
   ]
 

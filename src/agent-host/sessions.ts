@@ -15141,7 +15141,10 @@ export class SessionManager {
     }
     const project = await this.projectState(sessionId, record)
     const projectHooks = this.projectHooksGate(sessionId)
-    const ownRaw = this.kettuServers(sessionId, record, runtime, freshPrefix)
+    const openclaw = harnessOf(record.agentId) === 'openclaw'
+    // OpenClaw's ACP bridge rejects non-empty per-session mcpServers. Keep the session usable by
+    // omitting Kettu and Marketplace MCP entirely and explain the limitation in its guide text.
+    const ownRaw = openclaw ? [] : this.kettuServers(sessionId, record, runtime, freshPrefix)
     const own =
       ownRaw.length > 0 && harnessOf(record.agentId) === 'pi' && this.deps.mcp?.directTools
         ? await this.withPiDirectTools(sessionId, record, ownRaw)
@@ -15180,7 +15183,9 @@ export class SessionManager {
     const workspace = sessionWorkspace(record, this.deps.platform)
     const workspacePrompt = this.workspacePromptFor(record, runtime, workspace)
     const botContext = frozen ? frozen.botContext : await this.botMainContextFor(sessionId, record)
-    const library = await this.libraryServers(sessionId, record, runtime, own, project.servers)
+    const library = openclaw
+      ? []
+      : await this.libraryServers(sessionId, record, runtime, own, project.servers)
     const suggestMode = this.suggestModeFor(record, runtime, freshPrefix)
     const planTool = this.usesPlanTool(record, runtime)
     const agySuggestRoute = this.pinnedAgySuggestRoute(record, runtime, freshPrefix)
@@ -15188,7 +15193,7 @@ export class SessionManager {
       ? frozen && frozen.systemPromptAppend !== undefined
         ? frozen.systemPromptAppend
         : yuyuAhead(
-            reached
+            reached || openclaw
               ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool, record, sessionId) ??
                   null)
               : null,
@@ -15302,7 +15307,9 @@ export class SessionManager {
       ...(role ? { role } : {}),
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
       ...(botContext ? { botContext } : {}),
-      ...(workspace.extraRoots.length > 0 ? { additionalDirectories: workspace.extraRoots } : {}),
+      ...(!openclaw && workspace.extraRoots.length > 0
+        ? { additionalDirectories: workspace.extraRoots }
+        : {}),
       ...(append ? { systemPromptAppend: append } : {}),
       ...(this.wantsPromptSuggestions(record) ? { suggestions: true } : {}),
       ...(agySuggestRoute !== undefined ? { agySuggestRoute } : {}),
@@ -28401,6 +28408,7 @@ export class SessionManager {
     const runtime = this.deps.agents.runtime(record.agentId)
     const servers = this.kettuServers(live.id, record, runtime)
     const tools = servers.length > 0
+    const openclaw = harnessOf(record.agentId) === 'openclaw'
     // What the session's own instructions would hold, the plan paragraph with the guide.
     const text = record.instructionsAhead
       ? servers
@@ -28418,7 +28426,7 @@ export class SessionManager {
     const workspacePrompt = this.workspacePromptFor(record, runtime)
     const botContext = await this.botMainContextFor(live.id, record)
     return yuyuAhead(
-      tools && this.deps.mcp && text ? text : null,
+      (tools || openclaw) && this.deps.mcp && text ? text : null,
       memory,
       role,
       workspacePrompt,

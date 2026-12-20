@@ -342,6 +342,36 @@ describe('model-refresh', () => {
   })
 })
 
+describe('openclaw', () => {
+  it('starts through the fake ACP bridge and exposes its model and mode choices', async () => {
+    const host = await startTestHost({ fakeAs: ['openclaw'] })
+    try {
+      const window = host.connect()
+      const agents = await window.request('agents.list', undefined)
+      expect(agents.find((agent) => agent.id === 'openclaw')).toMatchObject({
+        harnessId: 'openclaw',
+        harnessName: 'OpenClaw',
+      })
+
+      const { id } = await window.request('sessions.create', {
+        agentId: 'openclaw',
+        projectPath: host.project,
+      })
+      await window.open(id)
+      await window.untilStatus(id, 'ready')
+
+      const model = window.thread(id).session.config.find((option) => option.category === 'model')
+      const mode = window.thread(id).session.config.find((option) => option.category === 'mode')
+      expect(model?.choices?.map((choice) => choice.value)).toEqual(
+        expect.arrayContaining(['swift', 'balanced', 'deep']),
+      )
+      expect(mode?.choices?.length).toBeGreaterThan(0)
+    } finally {
+      await host.stop()
+    }
+  })
+})
+
 describe('device-images', () => {
   const hosts: TestHost[] = []
   let dir: string | null = null

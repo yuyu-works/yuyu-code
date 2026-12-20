@@ -628,6 +628,7 @@ export const AGENT_NAMES: Record<HarnessId, string> = {
   zcode: 'ZCode',
   kiro: 'Kiro CLI',
   trae: 'TRAE CLI',
+  openclaw: 'OpenClaw',
   'fake-agent': 'Fake agent',
 }
 

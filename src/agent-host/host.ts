@@ -3441,6 +3441,7 @@ export class AgentHost {
             record?.provider && harnessOf(agentId) === 'claude-code'
               ? 'core'
               : this.agents.toolListing(agentId)
+          if (harnessOf(agentId) === 'openclaw') return t('agent.openclawCapabilities')
           return this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
             listing,
