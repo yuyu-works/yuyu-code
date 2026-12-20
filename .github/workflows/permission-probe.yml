@@ -12,4 +12,7 @@ permissions:
 
 jobs:
   call:
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/permission-probe-called.yml
