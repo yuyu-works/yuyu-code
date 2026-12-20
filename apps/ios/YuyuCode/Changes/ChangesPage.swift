@@ -273,12 +273,9 @@ struct ChangesPage: View {
         }
         .padding(.horizontal, 20)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-          Button {
+          SwipeButton(title: Text("Discard"), icon: .undo, color: Palette.dangerStrong) {
             discarding = [file]
-          } label: {
-            Label("Discard", image: .undo)
           }
-          .tint(Palette.dangerStrong)
           .disabled(model.moving != nil || model.offline)
         }
       }

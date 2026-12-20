@@ -113,12 +113,9 @@ struct BotTasksView: View {
             doneTodayRow(req)
               .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                 if online && req.canArchive {
-                  Button {
+                  SwipeButton(title: Text("Dismiss"), icon: .close, color: Palette.ink3) {
                     dismissRequests([req], isNotDone: false)
-                  } label: {
-                    Label("Dismiss", image: .close)
                   }
-                  .tint(Palette.ink3)
                 }
               }
           }
@@ -786,22 +783,19 @@ private struct BotNotDoneSheet: View {
             )
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
               if online && req.canArchive {
-                Button {
+                SwipeButton(title: Text("Dismiss"), icon: .close, color: Palette.ink3) {
                   onDismiss([req])
-                } label: {
-                  Label("Dismiss", image: .close)
                 }
-                .tint(Palette.ink3)
               }
             }
             .swipeActions(edge: .leading, allowsFullSwipe: false) {
               if online && (req.status == .failed || req.status == .approvalTimeout) {
-                Button {
+                SwipeButton(
+                  title: req.status == .approvalTimeout ? Text("Restart") : Text("Retry"), icon: .refresh,
+                  color: Palette.control
+                ) {
                   onRetry(req)
-                } label: {
-                  Label(req.status == .approvalTimeout ? "Restart" : "Retry", image: .refresh)
                 }
-                .tint(Palette.control)
               }
             }
           }
@@ -1833,22 +1827,19 @@ struct BotDoneIssuesView: View {
               )
               .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                 if online && req.canArchive {
-                  Button {
+                  SwipeButton(title: Text("Dismiss"), icon: .close, color: Palette.ink3) {
                     dismissIssues([req])
-                  } label: {
-                    Label("Dismiss", image: .close)
                   }
-                  .tint(Palette.ink3)
                 }
               }
               .swipeActions(edge: .leading, allowsFullSwipe: false) {
                 if online && (req.status == .failed || req.status == .approvalTimeout) {
-                  Button {
+                  SwipeButton(
+                    title: req.status == .approvalTimeout ? Text("Restart") : Text("Retry"), icon: .refresh,
+                    color: Palette.control
+                  ) {
                     Task { await host.retryPendingBotRequest(req.id) }
-                  } label: {
-                    Label(req.status == .approvalTimeout ? "Restart" : "Retry", image: .refresh)
                   }
-                  .tint(Palette.control)
                 }
               }
             }
