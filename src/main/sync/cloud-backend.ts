@@ -227,6 +227,13 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
     }
   }
 
+  private checkAllowed(canSend?: () => boolean, signal?: AbortSignal): void {
+    this.checkAborted()
+    if (signal?.aborted || (canSend && !canSend())) {
+      throw new SyncBackendError('aborted', 'Cloud sync was stopped')
+    }
+  }
+
   /** Sends one request and reads its whole body within the time limit. */
   private async send(path: string, init: SyncRequestInit, token: string): Promise<SyncResponse> {
     const controller = new AbortController()
@@ -272,9 +279,21 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
     }
   }
 
-  private async token(refused?: string): Promise<string> {
-    const token = await this.options.getAccessToken(refused)
-    this.checkAborted()
+  private async token(
+    refused: string | undefined,
+    waitSignal: AbortSignal,
+    canSend?: () => boolean,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const token = await untilAborted(this.options.getAccessToken(refused), waitSignal).catch(
+      (error: unknown) => {
+        if (waitSignal.aborted) {
+          throw new SyncBackendError('aborted', 'Cloud sync was stopped')
+        }
+        throw error
+      },
+    )
+    this.checkAllowed(canSend, signal)
     if (!token || token === refused) {
       throw new SyncBackendError('unauthorized', `Missing ${PRODUCT_NAME} account access token`, {
         status: 401,
@@ -284,11 +303,20 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
   }
 
   /** Sends a request, renewing a refused token once and waiting out a busy service. */
-  private async request(path: string, init: SyncRequestInit): Promise<SyncResponse> {
-    this.checkAborted()
-    let token = await this.token()
+  private async request(
+    path: string,
+    init: SyncRequestInit,
+    guard?: { canSend?: () => boolean; signal?: AbortSignal },
+  ): Promise<SyncResponse> {
+    const { canSend, signal } = guard ?? {}
+    const waitSignal = signal
+      ? AbortSignal.any([this.lifetime.signal, signal])
+      : this.lifetime.signal
+    this.checkAllowed(canSend, signal)
+    let token = await this.token(undefined, waitSignal, canSend, signal)
     let renewed = false
     for (let retries = 0; ;) {
+      this.checkAllowed(canSend, signal)
       const response = await this.send(path, init, token)
       if (response.ok) return response
       const body = readJson(response)
@@ -300,16 +328,16 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
           })
         }
         renewed = true
-        token = await this.token(token)
+        this.checkAllowed(canSend, signal)
+        token = await this.token(token, waitSignal, canSend, signal)
         continue
       }
       // A proxy timeout can follow a successful erase. Retrying would hide it behind a 409.
       if (path !== '/reset' && isRetryable(response.status, tag) && retries < MAX_RETRIES) {
         retries += 1
-        await untilAborted(this.sleep(retryDelay(response.headers)), this.lifetime.signal).catch(
-          () => {},
-        )
-        this.checkAborted()
+        this.checkAllowed(canSend, signal)
+        await untilAborted(this.sleep(retryDelay(response.headers)), waitSignal).catch(() => {})
+        this.checkAllowed(canSend, signal)
         continue
       }
       this.throwIfFinal(response.status, tag, body)
@@ -486,6 +514,8 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
     ifNoneMatch?: '*'
     deviceId?: string
     keyId?: string
+    canWrite?: () => boolean
+    signal?: AbortSignal
   }): Promise<SyncPutResult> {
     if (this.options.accountId && params.ciphertext.byteLength > MAX_SYNC_CIPHERTEXT_BYTES) {
       return { ok: false, reason: 'item_too_large' }
@@ -501,11 +531,15 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
     const deviceId = params.deviceId ?? this.options.deviceId
     if (deviceId) headers['X-Sync-Device-Id'] = deviceId
 
-    const res = await this.request(this.itemPath(params.domain, params.itemId), {
-      method: 'PUT',
-      headers,
-      body: toFetchBody(params.ciphertext),
-    })
+    const res = await this.request(
+      this.itemPath(params.domain, params.itemId),
+      {
+        method: 'PUT',
+        headers,
+        body: toFetchBody(params.ciphertext),
+      },
+      { canSend: params.canWrite, signal: params.signal },
+    )
     const body = readJson(res)
     if (!res.ok) {
       const tag = errorTag(body)
@@ -577,6 +611,8 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
     vaultGeneration: number
     ifMatch?: string
     keyId?: string
+    canWrite?: () => boolean
+    signal?: AbortSignal
   }): Promise<SyncDeleteResult> {
     const headers: Record<string, string> = {
       'X-Sync-Vault-Generation': String(params.vaultGeneration),
@@ -585,10 +621,14 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
     if (params.ifMatch) headers['If-Match'] = quoteEtag(params.ifMatch)
     if (this.options.deviceId) headers['X-Sync-Device-Id'] = this.options.deviceId
 
-    const res = await this.request(this.itemPath(params.domain, params.itemId), {
-      method: 'DELETE',
-      headers,
-    })
+    const res = await this.request(
+      this.itemPath(params.domain, params.itemId),
+      {
+        method: 'DELETE',
+        headers,
+      },
+      { canSend: params.canWrite, signal: params.signal },
+    )
     const body = readJson(res)
     if (!res.ok) {
       if (isProRequired(res.status, errorTag(body))) return { ok: false, reason: 'pro_required' }

@@ -498,6 +498,8 @@ export interface SyncStorageBackend {
     ifNoneMatch?: '*'
     deviceId?: string
     keyId?: string
+    canWrite?: () => boolean
+    signal?: AbortSignal
   }): Promise<SyncPutResult>
   delete(params: {
     domain: ConfigSyncDomain
@@ -505,6 +507,8 @@ export interface SyncStorageBackend {
     vaultGeneration: number
     ifMatch?: string
     keyId?: string
+    canWrite?: () => boolean
+    signal?: AbortSignal
   }): Promise<SyncDeleteResult>
   /** Only backends that atomically check the generation and empty the vault can offer reset. */
   reset?(params: { vaultGeneration: number }): Promise<{
