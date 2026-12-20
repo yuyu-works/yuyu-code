@@ -69,3 +69,30 @@ import Testing
     #expect(!permit("rd/video"))
   }
 }
+
+extension RDViewerRouteTests {
+  @Test(arguments: [false, true])
+  func verifiesTheDedicatedWelcomeBeforeOpeningStreams(_ supportsRD: Bool) async throws {
+    let host = TestHost()
+    let key = NoiseKeyPair()
+    await host.pair(key.publicKey)
+    await host.offer(features: supportsRD ? [dataLaneFeature, rdRelayFeature] : [dataLaneFeature])
+    let binding = RDViewerBinding(node: node, viewerId: "v_1")
+    let transport = await host.connect()
+    let client = ClientInfo(version: "1", platform: "iOS", account: "viewer")
+    do {
+      let lane = try await ClientDataLane.performHandshake(
+        transport: transport, hostKey: host.key.publicKey, deviceKey: key, client: client,
+        routeKind: .rdRelay, p2pFeature: false, rd: binding)
+      #expect(supportsRD)
+      #expect(lane.routeKind == .rdRelay)
+      lane.close()
+    } catch let error as HostRequestError {
+      #expect(!supportsRD && error.code == "unavailable")
+    }
+    let hello = try #require(await host.hellos.first)
+    #expect(hello["rd"] == binding.message())
+    #expect(hello["role"] == "data")
+    #expect(hello["account"] == "viewer")
+  }
+}

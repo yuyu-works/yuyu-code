@@ -226,7 +226,7 @@ private final class RDCloud: Sendable {
 
 extension TestHost {
   fileprivate func advertiseDesktopNode(_ main: String) {
-    relay = HostRelay(id: "0123456789abcdef0123456789abcdef", urls: [main], groups: [.community])
+    relay = HostRelay(id: Relay.hostId(publicKey: key.publicKey), urls: [main], groups: [.community])
   }
 }
 

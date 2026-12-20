@@ -145,6 +145,19 @@ extension ClientDataLane {
     else { throw original }
     let binding = RDViewerBinding(node: node, viewerId: viewerId)
     let pending = RDPreparation(binding, connection: context.controlConnection)
+    // Once the host has been asked, withdraw its reservation even if the reply
+    // has not arrived yet. The joined socket installs its own renewal-aware watch.
+    let changes = regions.changes()
+    let preparing = Task {
+      for await _ in changes {
+        if Task.isCancelled { return }
+        if await !valid(grant) {
+          await remote.releaseRD(pending)
+          return
+        }
+      }
+    }
+    defer { preparing.cancel() }
     onAttempt()
     do {
       let reply = try await remote.prepareRD(pending, context: context)
