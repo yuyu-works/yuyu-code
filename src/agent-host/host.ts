@@ -2522,6 +2522,7 @@ export class AgentHost {
         this.syncBridgeEventsNeeded()
       },
       sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Session',
+      isOwnerDelegationSource: (sessionId) => this.sessions.isOwnerDelegationSource(sessionId),
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
       createLocalSession: (params) => this.sessions.create(params),

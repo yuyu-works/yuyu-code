@@ -4288,6 +4288,7 @@ export function createValidators(platform: Platform): Validators {
           hostId: refHostId,
           sessionId: refSessionId,
           ...(refHostName !== undefined ? { hostName: refHostName } : {}),
+          ...(ref.ownerInitiated === true ? { ownerInitiated: true } : {}),
         }
       }
       const registerProject = optionalFlag(o, 'registerProject')
