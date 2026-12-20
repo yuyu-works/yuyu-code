@@ -156,10 +156,10 @@ import {
   inferredAgentQuotaLimit,
   isLocalTurnError,
   isNonLimitTurnError,
+  isTransientRateLimit,
   limitLevel,
   limitsForModel,
   modelOptionForValue,
-  windowParts,
 } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
 import { foldBulk, longEnough, queryWords } from '@shared/search-fold'
@@ -2431,23 +2431,6 @@ function planProgress({ order, byId }: ThreadState): PlanProgress | null {
 }
 
 /** The window that stopped a turn, as its summary names it. */
-const MAX_LIMIT_AUTO_SWITCHES = 8
-
-function formatLimitWindowName(limit: Pick<PlanLimit, 'window' | 'label'>): string {
-  const parts = windowParts(limit)
-  if (!parts.kind) return limit.label
-  const say = (table: 'planWindow' | 'planWindowInText'): string => {
-    const key = `${table}.${parts.kind}`
-    return parts.count === null
-      ? (t as (key: string) => string)(key)
-      : (t as (key: string, params: { count: number }) => string)(key, { count: parts.count })
-  }
-  if (parts.scope) {
-    return t('planWindowInText.scoped', { scope: parts.scope, window: say('planWindowInText') })
-  }
-  return parts.provider ? `${parts.provider} · ${say('planWindow')}` : say('planWindow')
-}
-
 function lastTurnLimit(status: AgentStatus, limit: PlanLimit): LastTurnLimit {
   return {
     window: limit.window,
@@ -3592,10 +3575,6 @@ export class SessionManager {
   private readonly continueDue = new Map<string, number>()
   /** How many times a continuation re-armed because its window still read reached. */
   private readonly continueRetries = new Map<string, number>()
-  /** 会话当前正在执行限额自动切号接力的并发防重入锁。 */
-  private readonly autoSwitchingLimit = new Set<string>()
-  /** 当前连续限额接力链中已尝试过的账号集合（防 A -> B -> A 循环互切）。 */
-  private readonly limitRelayChain = new Map<string, Set<AgentId>>()
   /** Each window's prepared sessions, by port. */
   private readonly preparedSlots = new Map<string, PreparedSlot>()
   private emptyRemoval: Promise<void> | null = null
@@ -10549,6 +10528,7 @@ export class SessionManager {
     const now = this.now()
     live.record.lastTurn = this.failedTurn(live, mapped.message, now, {
       allowLimit: mapped.code !== 'auth_required',
+      rateLimited: isTransientRateLimit(mapped.message, mapped.data),
     })
     this.emit(live, [
       {
@@ -23647,7 +23627,6 @@ export class SessionManager {
     if (this.recordOf(sessionId).origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.noRetry'))
     }
-    this.limitRelayChain.delete(sessionId)
     const switchAgent = options?.switchAgent
     if (switchAgent) {
       return this.retryWithSwitchAgent(sessionId, switchAgent, portId, options?.recoverGoneWorktree)
@@ -27171,7 +27150,6 @@ export class SessionManager {
     await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     this.reportsSent.delete(sessionId)
-    this.limitRelayChain.delete(sessionId)
     const revived = await this.revive(sessionId)
     if (
       revived.record.origin === 'subagent' &&
@@ -28200,7 +28178,6 @@ export class SessionManager {
     if (!this.deps.agents.has(agentId)) throw invalidParams(t('agent.unknown', { agent: agentId }))
     this.deps.agents.assertEnabled(agentId)
     this.reportsSent.delete(sessionId)
-    this.limitRelayChain.delete(sessionId)
     const hydrated = this.hydrate(params.content)
     const live = await this.revive(sessionId)
     if (live.closing || live.removing || this.live.get(sessionId) !== live) {
@@ -33750,14 +33727,19 @@ export class SessionManager {
     live: Live,
     message: string,
     now: number,
-    options: { allowLimit?: boolean } = {},
+    options: { allowLimit?: boolean; rateLimited?: boolean } = {},
   ): LastTurn {
     const error = firstLine(message)
     const exitCode = extractExitCode(message)
-    // 明确的断网/网络传输、模型参数缺失、鉴权或上下文超限等非限额报错绝不归类为限额耗尽。
-    if (live.record.provider || options.allowLimit === false || isNonLimitTurnError(message)) {
+    if (
+      options.rateLimited ||
+      live.record.provider ||
+      options.allowLimit === false ||
+      isNonLimitTurnError(message)
+    ) {
       return {
         reason: 'failed',
+        ...(options.rateLimited ? { rateLimited: true } : {}),
         endedAt: now,
         error,
         ...(exitCode !== undefined ? { exitCode } : {}),
@@ -33810,53 +33792,18 @@ export class SessionManager {
       !last ||
       live?.thread.session.status === 'auth_required' ||
       !canUpgrade ||
+      last.rateLimited ||
       isNonLimitTurnError(last.error) ||
       live?.turn
     ) {
       return
     }
     record.lastTurn = { ...last, reason: 'limit', limit: lastTurnLimit(status, limit) }
-    const backup = this.selectAutoSwitchBackup(
-      record,
-      live?.thread.session.config ?? this.deps.options?.get(record.agentId)?.config,
-      live?.thread.session.heldOutside === true,
-    )
-    if (backup) {
-      if (live) this.persist(live)
-      else this.saveIndex(sessionId)
-      this.touch(sessionId)
-      void this.runDelayedAutoSwitchOnLimit(sessionId, backup, record.lastTurn.limit ?? null)
-      return
-    }
     this.planContinue(record)
     if (live) this.persist(live)
     else this.saveIndex(sessionId)
     this.touch(sessionId)
     this.tellStepLimit(record)
-  }
-
-  /**
-   * Evaluates whether a session stopped by a plan limit may automatically hand off to a ready,
-   * same-harness, same-canonical-model backup account under the opt-in `autoSwitchAccountOnLimit`
-   * setting, respecting per-session loop prevention (`limitRelayChain`) and concurrency locks.
-   */
-  private selectAutoSwitchBackup(
-    record: SessionRecord,
-    config: readonly ConfigOption[] | undefined,
-    heldOutside: boolean,
-  ): SelectedLimitBackupAccount | null {
-    if (this.stopped || this.deps.settings().autoSwitchAccountOnLimit !== true) return null
-    if (record.origin === 'subagent' || record.origin === 'bot_work') return null
-    if (this.isArchived(record) || record.provider || heldOutside) return null
-    if (record.worktree && isWorktreeUnreadable(record.worktree)) return null
-    if (this.autoSwitchingLimit.has(record.id)) return null
-    if (typeof this.deps.agents.statuses !== 'function') return null
-
-    const tried = this.limitRelayChain.get(record.id)
-    if (tried && tried.size >= MAX_LIMIT_AUTO_SWITCHES) return null
-    const excludeAgentIds = new Set<AgentId>(tried ?? [])
-    excludeAgentIds.add(record.agentId)
-    return this.selectBackup(record, config, excludeAgentIds)
   }
 
   private selectBackup(
@@ -33922,326 +33869,6 @@ export class SessionManager {
       return null
     }
     return selected
-  }
-
-  /** Appends a transparent info notice in the thread explaining an automatic limit account handoff. */
-  private emitLimitAutoSwitchNotice(
-    live: Live,
-    fromName: string,
-    backup: SelectedLimitBackupAccount,
-    limit: LastTurnLimit | null,
-  ): void {
-    const limitLabel = limit ? formatLimitWindowName(limit) : ''
-    const description = limitLabel
-      ? t('notice.limitAutoSwitched.description', {
-          from: fromName,
-          to: backup.name,
-          limit: limitLabel,
-          model: backup.modelName,
-        })
-      : t('notice.limitAutoSwitched.descriptionNoLimit', {
-          from: fromName,
-          to: backup.name,
-          model: backup.modelName,
-        })
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id: this.nextId(live),
-          severity: 'info',
-          title: t('notice.limitAutoSwitched.title', { to: backup.name }),
-          description,
-          after: agentEntryBefore(live.thread),
-        },
-      },
-    ])
-  }
-
-  /**
-   * Executes an automatic same-harness, same-model backup handoff immediately after `failTurn`
-   * hit a plan limit. Falls back to the regular limit failure notice + `planContinue` if the
-   * handoff cannot complete.
-   */
-  private async runInlineAutoSwitchOnLimit(
-    live: Live,
-    backup: SelectedLimitBackupAccount,
-    ctx: {
-      turn: Turn
-      canReplayDirect: boolean
-      limit: LastTurnLimit | null
-      mapped: { message: string; detail?: string }
-      cutNotice: { title: string; description?: string; cause: 'agent_stopped' } | null
-    },
-  ): Promise<void> {
-    const sessionId = live.id
-    if (this.autoSwitchingLimit.has(sessionId)) return
-    const fromAgentId = live.record.agentId
-    const fromName = this.deps.agents.name(fromAgentId)
-    this.autoSwitchingLimit.add(sessionId)
-    const chain = this.limitRelayChain.get(sessionId) ?? new Set<AgentId>()
-    chain.add(fromAgentId)
-    chain.add(backup.agentId)
-    this.limitRelayChain.set(sessionId, chain)
-    let handedOver = false
-    let activeHandoff: { token: symbol; generation: number } | null = null
-    try {
-      if (
-        this.stopped ||
-        live.closing ||
-        live.removing ||
-        this.live.get(sessionId) !== live ||
-        live.turn ||
-        this.hasActiveTransition(live) ||
-        this.isTeardownPending(sessionId) ||
-        live.opening ||
-        live.record.agentId !== fromAgentId ||
-        this.deps.settings().autoSwitchAccountOnLimit !== true ||
-        !this.deps.agents.has(backup.agentId) ||
-        this.deps.agents.isDisabled(backup.agentId)
-      ) {
-        throw new Error('auto-switch preconditions no longer met')
-      }
-      activeHandoff = this.beginHandoff(live)
-      this.emitLimitAutoSwitchNotice(live, fromName, backup, ctx.limit)
-      if (live.record.rewound) {
-        await this.applyRewind(live)
-        if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
-          throw new Error('auto-switch preconditions no longer met')
-        }
-      }
-      await this.handOver(live, backup.agentId, backup.options, false, null, activeHandoff)
-      if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
-        throw new Error('auto-switch preconditions no longer met')
-      }
-      this.applyBotChatLevelToTakeover(live)
-      live.failure = null
-      handedOver = true
-      if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return
-      if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
-      live.used = true
-      delete live.record.cancelledLimit
-      if (ctx.canReplayDirect && ctx.turn.entryId !== null) {
-        this.startTurn(
-          live,
-          ctx.turn.content,
-          this.now(),
-          ctx.turn.entryId,
-          ctx.turn.portId,
-          ctx.turn.interSession,
-        )
-      } else {
-        this.sendPrompt(
-          live,
-          [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
-          retryContinueFrom(),
-          ctx.turn.portId ?? undefined,
-          undefined,
-          undefined,
-          true,
-        )
-      }
-    } catch (error) {
-      this.deps.diagnostics.log(
-        'warn',
-        `Auto-switch backup handoff for session ${sessionId} (${fromAgentId} -> ${backup.agentId}) fell back: ${(error as Error).message}`,
-      )
-      if (!handedOver && !live.closing && this.live.get(sessionId) === live && !live.turn) {
-        const noticeDetails = ctx.cutNotice ?? {
-          title: t('notice.turnFailed'),
-          description: ctx.mapped.message,
-          ...(ctx.turn.byAgent ? {} : { cause: 'turn_failed' as const }),
-        }
-        this.emit(live, [
-          {
-            op: 'entry.add',
-            entry: {
-              kind: 'notice',
-              id: this.nextId(live),
-              severity: 'error',
-              ...noticeDetails,
-              after: agentEntryBefore(live.thread),
-            },
-          },
-        ])
-        this.planContinue(live.record)
-        this.pauseQueue(live)
-        this.cancelInterSessionTimer(live)
-        this.persist(live)
-        this.touch(live.id)
-        if (ctx.canReplayDirect) this.giveBack(live, ctx.turn)
-        const runError = ctx.cutNotice
-          ? {
-              message: ctx.cutNotice.title,
-              ...(ctx.cutNotice.description ? { detail: ctx.cutNotice.description } : {}),
-            }
-          : ctx.mapped
-        const stepError =
-          'detail' in runError && runError.detail
-            ? `${runError.message}: ${runError.detail}`
-            : runError.message
-        const routineTurn =
-          this.reportRun(live, {
-            stopReason: null,
-            error: runError,
-            usage: null,
-            turn: ctx.turn,
-          }) || this.reportStep(live, ctx.turn, false, stepError)
-        this.resolveAutoFixTurn(live.id, { ok: false, error: runError.message })
-        if (!routineTurn) {
-          this.deps.events.attention(
-            live.id,
-            'error',
-            this.titleOf(live),
-            ctx.cutNotice?.description ?? ctx.cutNotice?.title ?? ctx.mapped.message,
-          )
-        }
-      }
-    } finally {
-      if (activeHandoff && live.handoff === activeHandoff.token) live.handoff = null
-      if (this.isLiveCurrent(sessionId, live)) {
-        this.refreshRelease(live)
-        this.resumeDeferredDispatch(live)
-      }
-      this.autoSwitchingLimit.delete(sessionId)
-    }
-  }
-
-  /**
-   * Executes an automatic backup handoff when a plan limit is confirmed after `failTurn` already
-   * settled (via `turnLimited` or `failConnect`). Falls back to `planContinue` on any error.
-   */
-  private async runDelayedAutoSwitchOnLimit(
-    sessionId: string,
-    backup: SelectedLimitBackupAccount,
-    limit: LastTurnLimit | null,
-  ): Promise<void> {
-    if (this.autoSwitchingLimit.has(sessionId)) return
-    const initialRecord = this.records.get(sessionId)
-    if (!initialRecord) return
-    const fromAgentId = initialRecord.agentId
-    const fromName = this.deps.agents.name(fromAgentId)
-    this.autoSwitchingLimit.add(sessionId)
-    const chain = this.limitRelayChain.get(sessionId) ?? new Set<AgentId>()
-    chain.add(fromAgentId)
-    chain.add(backup.agentId)
-    this.limitRelayChain.set(sessionId, chain)
-    let handedOver = false
-    let handoffLive: Live | null = null
-    let activeHandoff: { token: symbol; generation: number } | null = null
-    try {
-      const live = this.live.get(sessionId) ?? (await this.revive(sessionId))
-      if (
-        this.stopped ||
-        live.closing ||
-        live.removing ||
-        this.live.get(sessionId) !== live ||
-        live.turn ||
-        this.hasActiveTransition(live) ||
-        this.isTeardownPending(sessionId) ||
-        live.opening ||
-        live.record.agentId !== fromAgentId ||
-        live.record.lastTurn?.reason !== 'limit' ||
-        this.deps.settings().autoSwitchAccountOnLimit !== true ||
-        !this.deps.agents.has(backup.agentId) ||
-        this.deps.agents.isDisabled(backup.agentId)
-      ) {
-        throw new Error('delayed auto-switch preconditions no longer met')
-      }
-      const status = live.thread.session.status
-      if (!canSend(status) && status !== 'failed') {
-        throw new Error(`session status ${status} cannot auto-switch`)
-      }
-      const failed = canSend(status) ? retryableTurn(live.thread) : null
-      const failedAfterEnd = failed ? failedAfterTurnEnd(live.thread, failed) : false
-      const prevFailure = live.failure
-      const hadNoAgentOutput = failed
-        ? agentAddedNothing(live.thread, failed.prompt.id)
-        : prevFailure?.action === 'prompt'
-          ? agentAddedNothing(live.thread, prevFailure.entryId)
-          : false
-      const isInterSession = failed
-        ? this.isInterSessionEntry(live.thread, failed.prompt)
-        : prevFailure?.action === 'prompt'
-          ? prevFailure.interSession === true
-          : false
-
-      handoffLive = live
-      activeHandoff = this.beginHandoff(live)
-      this.emitLimitAutoSwitchNotice(live, fromName, backup, limit)
-      if (live.record.rewound) {
-        await this.applyRewind(live)
-        if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
-          throw new Error('delayed auto-switch preconditions no longer met')
-        }
-      }
-      await this.handOver(live, backup.agentId, backup.options, false, null, activeHandoff)
-      if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
-        throw new Error('delayed auto-switch preconditions no longer met')
-      }
-      this.applyBotChatLevelToTakeover(live)
-      live.failure = null
-      handedOver = true
-      if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return
-      if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
-      live.used = true
-      delete live.record.cancelledLimit
-      if (failed && hadNoAgentOutput && !failedAfterEnd) {
-        this.startTurn(
-          live,
-          failed.prompt.content,
-          this.now(),
-          failed.prompt.id,
-          null,
-          isInterSession,
-        )
-      } else if (prevFailure?.action === 'prompt' && hadNoAgentOutput) {
-        this.startTurn(
-          live,
-          prevFailure.content,
-          this.now(),
-          prevFailure.entryId,
-          null,
-          isInterSession,
-        )
-      } else {
-        this.sendPrompt(
-          live,
-          [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
-          retryContinueFrom(),
-          undefined,
-          undefined,
-          undefined,
-          true,
-        )
-      }
-    } catch (error) {
-      this.deps.diagnostics.log(
-        'warn',
-        `Delayed auto-switch backup handoff for session ${sessionId} (${fromAgentId} -> ${backup.agentId}) fell back: ${(error as Error).message}`,
-      )
-      if (!handedOver) {
-        const live = this.live.get(sessionId)
-        const record = live?.record ?? this.records.get(sessionId)
-        if (record && record.lastTurn?.reason === 'limit') {
-          this.planContinue(record)
-          if (live) this.persist(live)
-          else this.saveIndex(sessionId)
-          this.touch(sessionId)
-          this.tellStepLimit(record)
-        }
-      }
-    } finally {
-      if (handoffLive && activeHandoff && handoffLive.handoff === activeHandoff.token) {
-        handoffLive.handoff = null
-      }
-      if (handoffLive && this.isLiveCurrent(sessionId, handoffLive)) {
-        this.refreshRelease(handoffLive)
-        this.resumeDeferredDispatch(handoffLive)
-      }
-      this.autoSwitchingLimit.delete(sessionId)
-    }
   }
 
   /**
@@ -34564,7 +34191,6 @@ export class SessionManager {
     // When `stop_session` cancelled this turn, preserve an explicit cancelled terminal state even
     // if the agent's prompt response raced and resolved with `end_turn`.
     if (turn.suppressReport) stopReason = 'cancelled'
-    if (stopReason !== 'cancelled') this.limitRelayChain.delete(live.id)
     // The prompt Send now chose goes next, whether the stop landed or the turn finished first.
     const chosen = live.sendNext && (stopReason === 'cancelled' || stopReason === 'end_turn')
     const chosenInterSession =
@@ -35384,7 +35010,9 @@ export class SessionManager {
             ? `${cutNotice.title}: ${cutNotice.description}`
             : cutNotice.title
           : mapped.message
+    const rateLimited = isTransientRateLimit(mapped.message, mapped.data)
     const allowLimit =
+      !rateLimited &&
       !conversionFailure &&
       !authRequired &&
       !contextOverflow &&
@@ -35401,50 +35029,7 @@ export class SessionManager {
     ) {
       this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, now)
     }
-    const nextLastTurn = this.failedTurn(live, failureText, now, { allowLimit })
-    const autoBackup =
-      nextLastTurn.reason === 'limit' &&
-      !turn.cancelRequested &&
-      !authRequired &&
-      !contextOverflow &&
-      !isOutOfCredit(mapped) &&
-      !(error instanceof BotReportStallError)
-        ? this.selectAutoSwitchBackup(
-            live.record,
-            live.thread.session.config,
-            live.thread.session.heldOutside === true,
-          )
-        : null
-    if (autoBackup) {
-      const canReplayDirect = !turn.byAgent && turn.entryId !== null && hadNoAgentOutput
-      if (canReplayDirect) turn.attachments = []
-      this.finishTurn(live, turn, null)
-      if (processExited) this.convergeSubagentsOnProcessExit(live)
-      live.record.lastTurn = nextLastTurn
-      if (closed) {
-        live.connection = null
-        live.connectionAgentId = null
-        this.releaseLiveBridgeLease(live)
-        this.syncIdleRelease()
-      }
-      this.update(live, {
-        status: 'ready',
-        turnStartedAt: null,
-        turnStartUsed: null,
-        updatedAt: now,
-      })
-      this.logCancelCompleted(live, turn, 'failed')
-      this.persist(live)
-      this.touch(live.id)
-      void this.runInlineAutoSwitchOnLimit(live, autoBackup, {
-        turn,
-        canReplayDirect,
-        limit: nextLastTurn.limit ?? null,
-        mapped,
-        cutNotice,
-      })
-      return
-    }
+    const nextLastTurn = this.failedTurn(live, failureText, now, { allowLimit, rateLimited })
     const givenBack =
       !conversionFailure &&
       !authRequired &&
@@ -35571,6 +35156,7 @@ export class SessionManager {
       !(error instanceof BotReportStallError) &&
       'cause' in noticeDetails &&
       noticeDetails.cause === 'turn_failed' &&
+      !rateLimited &&
       !isLocalTurnError(rawError ?? '') &&
       isAccountOrModelRefusal(mapped.message)
     ) {
@@ -35825,7 +35411,9 @@ export class SessionManager {
       ...(turn.interSession ? { interSession: true } : {}),
     })
     const rawConnectError = error instanceof Error ? error.message : undefined
+    const rateLimited = isTransientRateLimit(failure.message, failure.data)
     const allowLimit =
+      !rateLimited &&
       failure.code !== 'auth_required' &&
       !isNonLimitTurnError(failure.message) &&
       !(rawConnectError !== undefined && isNonLimitTurnError(rawConnectError))
@@ -35838,26 +35426,10 @@ export class SessionManager {
     ) {
       this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, failedAt)
     }
-    live.record.lastTurn = this.failedTurn(live, failure.message, failedAt, { allowLimit })
-    const connectBackup =
-      live.record.lastTurn.reason === 'limit' && !turn.cancelRequested
-        ? this.selectAutoSwitchBackup(
-            live.record,
-            live.thread.session.config,
-            live.thread.session.heldOutside === true,
-          )
-        : null
-    if (connectBackup) {
-      this.touch(live.id)
-      this.persist(live)
-      this.checkpoint(live)
-      void this.runDelayedAutoSwitchOnLimit(
-        live.id,
-        connectBackup,
-        live.record.lastTurn.limit ?? null,
-      )
-      return
-    }
+    live.record.lastTurn = this.failedTurn(live, failure.message, failedAt, {
+      allowLimit,
+      rateLimited,
+    })
     this.planContinue(live.record)
     this.touch(live.id)
     this.reportRun(live, { stopReason: null, error: failure, usage: null, turn })
@@ -35954,7 +35526,6 @@ export class SessionManager {
         throw new HostError('restricted', t('rewind.agySubagentUnsupported', { agent }))
       }
       await guardAgySubagentFork()
-      this.limitRelayChain.delete(sessionId)
       await this.stopForRewind(live)
       if (!this.isLiveCurrent(sessionId, live) || this.isArchived(live.record)) {
         throw this.rewindAbortedError(sessionId, live)
@@ -46600,8 +46171,6 @@ export class SessionManager {
         await this.withdrawSessionDecisions(item.id)
         this.clearContinueTimer(item.id)
         this.continueRetries.delete(item.id)
-        this.limitRelayChain.delete(item.id)
-        this.autoSwitchingLimit.delete(item.id)
       }
       await this.closeAll(all, false)
       const deletingByItem = new Map<
@@ -46876,8 +46445,6 @@ export class SessionManager {
       await this.withdrawSessionDecisions(record.id)
       this.clearContinueTimer(record.id)
       this.continueRetries.delete(record.id)
-      this.limitRelayChain.delete(record.id)
-      this.autoSwitchingLimit.delete(record.id)
     }
     if (orderedRemoved.length > 0) {
       await this.closeAll(orderedRemoved, false)
@@ -49142,7 +48709,6 @@ function isAccountOrModelRefusal(message: string): boolean {
     kind === 'key' ||
     kind === 'denied' ||
     kind === 'missing' ||
-    kind === 'rateLimited' ||
     /\b(?:invalid model|unknown model|model (?:is )?(?:not (?:available|supported|allowed)|unavailable|unsupported|disabled)|(?:account|subscription) (?:is )?(?:suspended|disabled|expired)|(?:no|do not have) access to (?:this |the )?model)\b/i.test(
       message,
     )

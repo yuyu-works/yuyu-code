@@ -252,15 +252,16 @@ export function isLocalTurnError(text: string): boolean {
   return NON_LIMIT_NETWORK_ERROR_RE.test(text) || LOCAL_FAILURE_RE.test(text)
 }
 
-/**
- * 判断回合失败报错是否属于明确的断网/网络传输、模型参数缺失、鉴权或上下文溢出等非限额故障。
- * 命中后绝不应将该次失败归类为用量限额耗尽（`reason: 'limit'`），也不应调度限额后自动继续。
- */
+/** A delayed usage update must not turn an unrelated failure into a plan limit. */
 export function isNonLimitTurnError(message: string | null | undefined): boolean {
   if (typeof message !== 'string') return false
   const text = message.trim()
   if (!text) return false
-  return isLocalTurnError(text) || NON_LIMIT_CONFIG_OR_AUTH_ERROR_RE.test(text)
+  return (
+    isLocalTurnError(text) ||
+    NON_LIMIT_CONFIG_OR_AUTH_ERROR_RE.test(text) ||
+    isTransientRateLimit(text)
+  )
 }
 
 const OUT_OF_CREDIT_RE =
@@ -271,13 +272,36 @@ const QUOTA_REACHED_RE =
 const REACHED_QUOTA_RE =
   /\b(?:reached|hit|exceeded|exhausted|used up)\s+(?:(?:your|the|its|current|plan|model|daily|weekly|monthly)\s+)*(?:quota|usage limit)\b/i
 
-const RESOURCE_EXHAUSTED_RE = /\b(?:RESOURCE_EXHAUSTED|ResourceExhausted)\b/i
-const RESOURCE_EXHAUSTED_QUOTA_CUE_RE =
-  /\b(?:quota|resets?\s+(?:in|after)|429|upgrade\s+your\s+subscription)\b/i
+function hasExplicitQuotaError(text: string): boolean {
+  return QUOTA_REACHED_RE.test(text) || REACHED_QUOTA_RE.test(text)
+}
 
-const HTTP_429_RE = /\b429\b/
-const HTTP_429_QUOTA_CUE_RE =
-  /\b(?:quota|RESOURCE_EXHAUSTED|ResourceExhausted|resets?\s+(?:in|after))\b/i
+const THROTTLE_RE =
+  /\b(?:rate[\s_-]*limit(?:ed|ing|s|[_-]?exceeded)?|too many requests|per (?:second|minute)|(?:requests?|tokens?)\s*\/\s*(?:sec(?:ond)?|min(?:ute)?)s?|rpm|tpm)\b|rate_limit_|请求(?:过于)?频繁|限流|限速|每(?:秒|分钟)/i
+const RETRY_HINT_RE =
+  /\b(?:429|resource_?exhausted|retry[- ]after|(?:try again|retry) (?:later|in|after))\b|稍后(?:再试|重试)/i
+
+/** Look only at status and error codes, including wrapped ACP and Codex failures. */
+function hasThrottleCode(data: unknown, explicitQuota: boolean, depth = 0): boolean {
+  if (depth > 3 || !data || typeof data !== 'object') return false
+  const fields = data as Record<string, unknown>
+  for (const key of ['code', 'status', 'statusCode', 'httpStatusCode', 'type', 'codexErrorInfo']) {
+    const value = fields[key]
+    if (!explicitQuota && (value === 429 || value === '429')) return true
+    if (typeof value === 'string' && THROTTLE_RE.test(value)) return true
+  }
+  return (
+    hasThrottleCode(fields.data, explicitQuota, depth + 1) ||
+    hasThrottleCode(fields.error, explicitQuota, depth + 1)
+  )
+}
+
+/** A retry hint can accompany a real plan refusal, but a per-minute quota is a throttle. */
+export function isTransientRateLimit(text: string, data?: unknown): boolean {
+  if (THROTTLE_RE.test(text)) return true
+  const explicitQuota = hasExplicitQuotaError(text)
+  return (!explicitQuota && RETRY_HINT_RE.test(text)) || hasThrottleCode(data, explicitQuota)
+}
 
 const QUOTA_RESET_PHRASE_RE = /\b(?:resets?|reset)\s+(?:in|after)\s+([0-9a-z\s,]+?)(?=[.!\r\n]|$)/i
 
@@ -325,12 +349,7 @@ export function parseAgentQuotaError(
   if (typeof message !== 'string') return null
   const text = message.trim()
   if (!text || isNonLimitTurnError(text) || OUT_OF_CREDIT_RE.test(text)) return null
-  const matched =
-    QUOTA_REACHED_RE.test(text) ||
-    REACHED_QUOTA_RE.test(text) ||
-    (RESOURCE_EXHAUSTED_RE.test(text) && RESOURCE_EXHAUSTED_QUOTA_CUE_RE.test(text)) ||
-    (HTTP_429_RE.test(text) && HTTP_429_QUOTA_CUE_RE.test(text))
-  if (!matched) return null
+  if (!hasExplicitQuotaError(text)) return null
 
   const durationMs = parseQuotaResetDurationMs(text)
   const resetsAt = durationMs !== null ? now + durationMs : null

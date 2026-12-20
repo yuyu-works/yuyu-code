@@ -5219,6 +5219,7 @@ export class AgentHost {
               lastTurn.limit?.resetsAt == null &&
               lastTurn.continuesAt === undefined &&
               notice.limit.resetsAt !== null)) &&
+          !lastTurn.rateLimited &&
           !isNonLimitTurnError(lastTurn.error) &&
           limitsForModel(candidates, model).some((limit) => limit.window === notice.limit.window)
         if (applies) {

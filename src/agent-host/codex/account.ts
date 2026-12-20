@@ -1,7 +1,7 @@
 // Codex 账号与套餐限额到 Kettu 领域模型的映射，套餐显示名与官方 Codex CLI / ChatGPT 保持同步。
 
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
-import { isNonLimitTurnError, windowParts } from '@shared/plan-limits'
+import { isNonLimitTurnError, isTransientRateLimit, windowParts } from '@shared/plan-limits'
 import { matchesQuotaOrRateLimitErrorData } from '../errors'
 import { t } from '../i18n'
 import { isObject } from '../settings-file'
@@ -388,14 +388,13 @@ function applyCreditCoverage(limits: PlanLimit[]): void {
 
 const CODEX_LIMIT_ERROR_INFOS = new Set([
   'usageLimitExceeded',
-  'rateLimitExceeded',
   'sessionBudgetExceeded',
   'projectSpendLimitExceeded',
   'organizationSpendLimitExceeded',
 ])
 
 const CODEX_LIMIT_REJECTION_MESSAGE_RE =
-  /\b(?:usage\s+limit(?:\s+(?:reached|exceeded))?|rate\s+limit(?:\s+(?:reached|exceeded))?|quota\s+(?:reached|exceeded|exhausted)|insufficient_quota|exceeded\s+your\s+current\s+quota|out\s+of\s+credits?|credits?\s+(?:depleted|exhausted)|overage\s+limit(?:\s+(?:reached|exceeded))?|weekly\s+limit|5[- ]?hour\s+limit)\b|已达.*限额|限额已用完|积分(?:已用完|不足|耗尽)/i
+  /\b(?:usage\s+limit(?:\s+(?:reached|exceeded))?|quota\s+(?:reached|exceeded|exhausted)|insufficient_quota|exceeded\s+your\s+current\s+quota|out\s+of\s+credits?|credits?\s+(?:depleted|exhausted)|overage\s+limit(?:\s+(?:reached|exceeded))?|weekly\s+limit|5[- ]?hour\s+limit)\b|已达.*限额|限额已用完|积分(?:已用完|不足|耗尽)/i
 
 function collectErrorMeta(
   value: unknown,
@@ -438,7 +437,7 @@ function isCodexLimitErrorInfo(info: unknown): boolean {
 }
 
 /**
- * Recognizes genuine Codex quota, rate-limit, or credit-exhaustion turn rejections so active
+ * Recognizes genuine Codex quota or credit-exhaustion turn rejections so active
  * extra-usage coverage is revoked immediately when the backend starts rejecting requests again.
  */
 export function isCodexLimitRejectionError(
@@ -455,7 +454,8 @@ export function isCodexLimitRejectionError(
   const combined = meta.texts.join('\n')
   if (combined && isNonLimitTurnError(combined)) return false
 
-  if (meta.statuses.some((status) => status === 429 || status === 402)) return true
+  if (meta.statuses.includes(402)) return true
+  if (isTransientRateLimit(combined, mapped?.data)) return false
   if (matchesQuotaOrRateLimitErrorData(mapped?.data)) return true
   if (
     typeof mapped?.data === 'object' &&

@@ -1646,6 +1646,8 @@ export interface LastTurn {
   exitCode?: number
   /** The error's first line, for `failed` and `limit`. */
   error?: string
+  /** The full error or its status indicated throttling, which the first line alone can omit. */
+  rateLimited?: true
   /** The retryable notice for an account or model refusal on a failed user turn. */
   switchAgentNoticeId?: string
   /** The window that stopped it, for `limit`. */
