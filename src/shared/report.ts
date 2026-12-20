@@ -255,8 +255,7 @@ export function reportSubmitError(reason: ReportSubmitFailure, value?: unknown):
 
 /** A submitted report's id, with the version and system of the host that sent it, or why not. */
 export type ReportSubmitResult =
-  | { ok: true; id: string; version: string; system: string }
-  | ReportSubmitError
+  { ok: true; id: string; version: string; system: string } | ReportSubmitError
 
 /** An answer as it came over a process boundary or a device's channel, or a failure in its place. */
 export function reportSubmitResult(value: unknown): ReportSubmitResult {
