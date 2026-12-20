@@ -1,6 +1,5 @@
-// 主进程可插拔第三方同步后端插件适配器：
-// 实现 `SyncStorageBackend` 契约，经 `agent-host` 桥接调用 QuickJS 同步后端插件的 6 个零知识 `sync.*` 事件。
-// 仅向插件传递密文 Base64 与元数据，绝不传递明文配置或主密钥。
+// Only ciphertext and metadata cross the plugin bridge. The adapter omits reset because
+// sync.resetVault takes no generation and a separate status check can go stale.
 
 import type {
   ConfigSyncDomain,
@@ -18,7 +17,6 @@ import {
   parsePluginSyncGetItem,
   parsePluginSyncListItems,
   parsePluginSyncPutItem,
-  parsePluginSyncResetVault,
   parsePluginSyncStatus,
   type PluginSyncBackendAnswer,
   type PluginSyncBackendCall,
@@ -271,32 +269,6 @@ export class PluginSyncStorageBackend implements SyncStorageBackend {
       revision: parsed.revision,
       updatedAt: Date.now(),
       vaultGeneration: params.vaultGeneration,
-    }
-  }
-
-  async reset(params?: {
-    vaultGeneration: number
-  }): Promise<{ vaultGeneration: number; usedBytes: number }> {
-    // The plugin API has no conditional reset. Refuse a change visible before dispatch.
-    if (params) {
-      const { vaultGeneration } = await this.status()
-      if (vaultGeneration !== params.vaultGeneration) {
-        throw new SyncBackendError('vault_generation_mismatch', 'The sync vault has changed', {
-          status: 409,
-          serverGeneration: vaultGeneration,
-        })
-      }
-    }
-    const raw = await this.callPlugin({
-      backendId: this.id,
-      action: 'resetVault',
-      payload: {},
-    })
-    const parsed = parsePluginSyncResetVault(raw)
-    this.lastKnownGeneration = parsed.generation
-    return {
-      vaultGeneration: parsed.generation,
-      usedBytes: 0,
     }
   }
 }

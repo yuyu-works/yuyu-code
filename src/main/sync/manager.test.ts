@@ -662,6 +662,12 @@ describe('YuyuCloudSyncBackend REST contract', () => {
         )
       }
       if (method === 'POST' && url.endsWith('/reset')) {
+        if (headers['X-Sync-Vault-Generation'] !== '3') {
+          return new Response(
+            JSON.stringify({ error: 'vault_generation_mismatch', vaultGeneration: 3 }),
+            { status: 409, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
         return new Response(JSON.stringify({ vaultGeneration: 4, usedBytes: 0 }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -743,7 +749,14 @@ describe('YuyuCloudSyncBackend REST contract', () => {
     ).toEqual({ ok: false, reason: 'pro_required' })
 
     mode = 'ok'
-    expect(await backend.reset()).toEqual({ vaultGeneration: 4, usedBytes: 0 })
+    await expect(backend.reset({ vaultGeneration: 2 })).rejects.toMatchObject({
+      code: 'vault_generation_mismatch',
+      serverGeneration: 3,
+    })
+    expect(await backend.reset({ vaultGeneration: 3 })).toEqual({
+      vaultGeneration: 4,
+      usedBytes: 0,
+    })
 
     // 验证 YuyuCloudSyncBackend 对所有非法字符与超长 itemId 均在路径段内发送严格合法的编码键
     const specialIds = [

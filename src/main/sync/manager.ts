@@ -680,6 +680,7 @@ function emptyPersistedState(): PersistedSyncState {
 
 /** Runs every call of `backend` only while `signal` is live, and lets go of one that hangs. */
 function bindBackend(backend: SyncStorageBackend, signal: AbortSignal): SyncStorageBackend {
+  const reset = backend.reset?.bind(backend)
   const run = <T>(call: () => Promise<T>): Promise<T> =>
     new Promise<T>((resolve, reject) => {
       const stop = (): void => reject(new SyncBackendError('aborted', 'Cloud sync was stopped'))
@@ -696,7 +697,7 @@ function bindBackend(backend: SyncStorageBackend, signal: AbortSignal): SyncStor
     get: (domain, itemId) => run(() => backend.get(domain, itemId)),
     put: (params) => run(() => backend.put(params)),
     delete: (params) => run(() => backend.delete(params)),
-    reset: (params) => run(() => backend.reset(params)),
+    reset: reset && ((params) => run(() => reset(params))),
   }
 }
 
@@ -2046,6 +2047,13 @@ export class ConfigSyncManager {
 
   private async resetRemote(target: number, beforeErase?: (generation: number) => Promise<void>) {
     this.checkLive()
+    // Refuse before recording a pending reset that recovery would later try to confirm.
+    if (!this.backend.reset) {
+      throw new SyncBackendError(
+        'reset_unsupported',
+        'This storage backend cannot safely reset the cloud vault.',
+      )
+    }
     await this.ensureLoaded()
     const vaultGeneration =
       target ||
