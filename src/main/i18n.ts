@@ -1,7 +1,8 @@
 // Text main shows itself: the menu, native dialogs, the quit confirmation and the notch island.
 
-import i18next from 'i18next'
+import i18next, { type PostProcessorModule } from 'i18next'
 import { i18nOptions, type Locale } from '@shared/locale'
+import { closeUpProductName, productName } from '@shared/yuyu/brand-text'
 import {
   planPool as planPoolEn,
   planWindow as planWindowEn,
@@ -24,9 +25,18 @@ import { setLocale as setAgentHostLocale } from '../agent-host/i18n'
 // onto the global one, never replaces these.
 const i18n = i18next.createInstance()
 
+// yuyu: the Chinese strings set a space before a name they are given, as in "Quit {{name}}",
+// where Chinese sets none before ours.
+const closeUpName: PostProcessorModule = {
+  type: 'postProcessor',
+  name: 'closeUpProductName',
+  process: (value) => (typeof value === 'string' ? closeUpProductName(value) : value),
+}
+i18n.use(closeUpName)
+
 // English until the settings are read, which is also what the tests see.
-void i18n.init(
-  i18nOptions(
+void i18n.init({
+  ...i18nOptions(
     'en',
     {
       // Of the interface's words only what the island's lines use: its names for Kettu's own
@@ -54,7 +64,8 @@ void i18n.init(
     },
     'main',
   ),
-)
+  postProcess: [closeUpName.name],
+})
 
 export const t = i18n.getFixedT(null, 'main')
 /** The same words in English, for logs. */
@@ -91,4 +102,9 @@ export function setLocale(locale: Locale): void {
 
 export function locale(): Locale {
   return i18n.language as Locale
+}
+
+/** Yuyu Code's name in the language main's text is in: the Chinese name in Chinese. */
+export function appName(): string {
+  return productName(i18n.language)
 }

@@ -15,7 +15,7 @@ import {
   type UpdateOutcomeCode,
 } from '@shared/updates'
 import { sendEvent } from './events'
-import { t } from './i18n'
+import { appName, t } from './i18n'
 import { createLogger } from './log'
 import { appWindows, currentWindow, hideOnClose, hidesOnClose, isHiddenOnClose } from './window'
 
@@ -763,10 +763,10 @@ export class QuitFlow {
         reason === 'update'
           ? t('quit.titleUpdate')
           : reason === 'restart'
-            ? t('quit.titleRestart', { name: app.name })
+            ? t('quit.titleRestart', { name: appName() })
             : reason === 'close'
               ? t('quit.titleClose')
-              : t('quit.titleQuit', { name: app.name }),
+              : t('quit.titleQuit', { name: appName() }),
       detail: describeWork(
         sessions,
         terminals,

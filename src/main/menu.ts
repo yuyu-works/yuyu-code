@@ -10,7 +10,7 @@ import {
 } from '@shared/shortcuts'
 import { isDebugRun } from './debug-mode'
 import { sendCommand, sendEvent } from './events'
-import { t } from './i18n'
+import { appName, t } from './i18n'
 import { appUpdatesDisabled } from './yuyu/update-policy'
 import { currentWindow, isDevToolsWindow, isHiddenOnClose } from './window'
 
@@ -96,7 +96,7 @@ export function installMenu(deps: MenuDeps): void {
     Menu.setApplicationMenu(null)
     return
   }
-  const name = app.name
+  const name = appName()
   const shortcutOverrides = deps.shortcuts?.()
   // 动态解析菜单加速器：未覆写的默认 Mod 项保持原生注册，用户覆写或非 Mod 项仅展示提示并交由渲染进程做焦点隔离。
   const menuAccelerator = (
