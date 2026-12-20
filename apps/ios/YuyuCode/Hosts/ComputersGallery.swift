@@ -50,14 +50,6 @@
     }
 
     func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
-      // A code that stays waiting, so the pairing page has a link to show.
-      if method == "remote.pair" {
-        let link = "https://kettu.sh/pair#gallery-0123456789abcdef"
-        let expiresAt = Date(timeIntervalSinceNow: 270).timeIntervalSince1970 * 1000
-        let pairing: JSONValue = ["state": "waiting", "link": .string(link), "expiresAt": .double(expiresAt)]
-        events.yield(.event(["type": "remote.pairing", "event": ["codeId": 7, "pairing": pairing]]))
-        return 7
-      }
       if let id = params["sessionId"]?.stringValue ?? params["taskId"]?.stringValue,
         let answer = answers["\(method)#\(id)"]
       {

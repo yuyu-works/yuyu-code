@@ -44,7 +44,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -111,7 +110,6 @@ import com.anzhiyu.yuyucode.android.ui.requests.formatProblemReportFailure
 import com.anzhiyu.yuyucode.kit.client.activateProvider
 import com.anzhiyu.yuyucode.kit.client.addAgent
 import com.anzhiyu.yuyucode.kit.client.agentEnvironment
-import com.anzhiyu.yuyucode.kit.client.answerPairing
 import com.anzhiyu.yuyucode.kit.client.artifacts
 import com.anzhiyu.yuyucode.kit.client.autoCompact
 import com.anzhiyu.yuyucode.kit.client.buildReport
@@ -121,7 +119,6 @@ import com.anzhiyu.yuyucode.kit.client.checkAgents
 import com.anzhiyu.yuyucode.kit.client.claudeSettings
 import com.anzhiyu.yuyucode.kit.client.clearApiKey
 import com.anzhiyu.yuyucode.kit.client.clearUsageRecord
-import com.anzhiyu.yuyucode.kit.client.closePairing
 import com.anzhiyu.yuyucode.kit.client.connectCloudflare
 import com.anzhiyu.yuyucode.kit.client.deviceActivity
 import com.anzhiyu.yuyucode.kit.client.diagnosticsStatus
@@ -148,7 +145,6 @@ import com.anzhiyu.yuyucode.kit.client.memoryOverview
 import com.anzhiyu.yuyucode.kit.client.moveMemoryToGlobal
 import com.anzhiyu.yuyucode.kit.client.queryMemory
 import com.anzhiyu.yuyucode.kit.client.newShareCode
-import com.anzhiyu.yuyucode.kit.client.openPairing
 import com.anzhiyu.yuyucode.android.ui.artifacts.MakePublicDialog
 import com.anzhiyu.yuyucode.android.ui.artifacts.SHARING_CLOSED_NOTE
 import com.anzhiyu.yuyucode.android.ui.artifacts.TAKEN_DOWN_NOTE
@@ -217,7 +213,6 @@ import com.anzhiyu.yuyucode.kit.model.HostAdminEvent
 import com.anzhiyu.yuyucode.kit.model.HostDetails
 import com.anzhiyu.yuyucode.kit.model.HostDiagnosticsStatus
 import com.anzhiyu.yuyucode.kit.model.HostInboxStatus
-import com.anzhiyu.yuyucode.kit.model.HostPairing
 import com.anzhiyu.yuyucode.kit.model.HostSettings
 import com.anzhiyu.yuyucode.kit.model.HostSettingsPatch
 import com.anzhiyu.yuyucode.kit.model.HostUpdateStatus
@@ -3557,196 +3552,6 @@ private fun OwnRelayConfigSheet(
                         }
                     },
                 )
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-    }
-}
-
-/** Bottom sheet for owners to generate a pairing link and approve a connecting device (`remote.pair`). */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun HostAddDeviceSheet(
-    app: AppModel,
-    host: HostModel,
-    hostName: String,
-    isDaemon: Boolean,
-    onDismiss: () -> Unit,
-    onDeviceAdded: () -> Unit,
-) {
-    val colors = Palette.colors
-    val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
-    var codeId by remember { mutableStateOf<Int?>(null) }
-    var pairingState by remember { mutableStateOf<HostPairing?>(null) }
-    var deviceNameDraft by remember { mutableStateOf("") }
-    var loading by remember { mutableStateOf(true) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(host.id) {
-        loading = true
-        error = null
-        runCatching {
-            val id = host.client.openPairing()
-            if (id == null) {
-                error = YuyuStrings.t("Remote access must be on before pairing a new device.")
-            } else {
-                codeId = id
-            }
-        }.onFailure { err ->
-            error = if (err.message?.contains("forbidden", ignoreCase = true) == true) {
-                if (isDaemon) {
-                    YuyuStrings.tf("Run kettu pair on %@ to pair another device.", hostName)
-                } else {
-                    YuyuStrings.tf("Open Settings › Remote access on %@ to pair another device.", hostName)
-                }
-            } else {
-                err.message ?: YuyuStrings.t("Could not start pairing")
-            }
-        }
-        loading = false
-    }
-
-    LaunchedEffect(host.id, codeId) {
-        val activeId = codeId ?: return@LaunchedEffect
-        host.channel.events.collect { raw ->
-            val obj = raw.payload as? JsonObject ?: return@collect
-            val ev = HostAdminEvent.fromJson(obj) as? HostAdminEvent.Pairing ?: return@collect
-            if (ev.codeId != activeId) return@collect
-            pairingState = ev.pairing
-            when (val st = ev.pairing) {
-                is HostPairing.Confirm -> {
-                    if (deviceNameDraft.isBlank()) deviceNameDraft = st.device.name
-                }
-                is HostPairing.Added -> {
-                    app.showToast(YuyuStrings.tf("%@ added", st.device.name))
-                    onDeviceAdded()
-                }
-                else -> Unit
-            }
-        }
-    }
-
-    DisposableEffect(codeId) {
-        val idToClose = codeId
-        onDispose {
-            if (idToClose != null) {
-                scope.launch { runCatching { host.client.closePairing(idToClose) } }
-            }
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.desk,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(text = YuyuStrings.t("Add a device"), style = YuyuType.navTitle, color = colors.ink)
-            if (!error.isNullOrBlank()) {
-                HostBanner(text = error!!, tone = "danger")
-            } else if (loading) {
-                HostLoadingCard(YuyuStrings.t("Opening pairing code…"))
-            } else {
-                when (val st = pairingState) {
-                    is HostPairing.Waiting -> {
-                        Text(
-                            text = YuyuStrings.tf("Copy this one-time link to pair another device with %@.", hostName),
-                            style = YuyuType.facts,
-                            color = colors.ink2,
-                        )
-                        YuyuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.subtle) {
-                            SelectionContainer {
-                                Text(text = st.link, style = YuyuType.code, color = colors.ink)
-                            }
-                        }
-                        YuyuButton(
-                            text = YuyuStrings.t("Copy pairing link"),
-                            icon = YuyuIcon.Copy,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                clipboard.setText(AnnotatedString(st.link))
-                                app.showToast(YuyuStrings.t("Copied"))
-                            },
-                        )
-                    }
-                    is HostPairing.Confirm -> {
-                        Text(
-                            text = YuyuStrings.tf("%@ wants to connect to %@.", st.device.name, hostName),
-                            style = YuyuType.rowTitle,
-                            color = colors.ink,
-                        )
-                        st.code?.let { code ->
-                            YuyuCard(modifier = Modifier.fillMaxWidth(), backgroundColor = colors.primaryBg) {
-                                Text(
-                                    text = YuyuStrings.t("Verification code"),
-                                    style = YuyuType.facts,
-                                    color = colors.primaryInk,
-                                )
-                                Text(
-                                    text = "${code.take(3)} ${code.drop(3)}",
-                                    style = YuyuType.code.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
-                                    color = colors.primaryInk,
-                                )
-                            }
-                        }
-                        HostTextField(
-                            value = deviceNameDraft,
-                            onValueChange = { deviceNameDraft = it },
-                            placeholder = YuyuStrings.t("Device name"),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            YuyuButton(
-                                text = YuyuStrings.t("Decline"),
-                                style = YuyuButtonStyle.Subtle,
-                                modifier = Modifier.weight(1f),
-                                enabled = !busy,
-                                onClick = {
-                                    val id = codeId ?: return@YuyuButton
-                                    busy = true
-                                    scope.launch {
-                                        runCatching { host.client.answerPairing(id, add = false, name = deviceNameDraft.trim().ifBlank { st.device.name }) }
-                                            .onFailure { error = it.message }
-                                        busy = false
-                                    }
-                                },
-                            )
-                            YuyuButton(
-                                text = YuyuStrings.t("Approve"),
-                                modifier = Modifier.weight(1f),
-                                enabled = !busy,
-                                onClick = {
-                                    val id = codeId ?: return@YuyuButton
-                                    busy = true
-                                    scope.launch {
-                                        runCatching { host.client.answerPairing(id, add = true, name = deviceNameDraft.trim().ifBlank { st.device.name }) }
-                                            .onFailure { error = it.message }
-                                        busy = false
-                                    }
-                                },
-                            )
-                        }
-                    }
-                    is HostPairing.Void -> {
-                        HostBanner(
-                            text = YuyuStrings.tf("Pairing ended (%@).", st.reason),
-                            tone = "neutral",
-                        )
-                    }
-                    else -> {
-                        HostLoadingCard(YuyuStrings.t("Waiting for pairing link…"))
-                    }
-                }
             }
             Spacer(Modifier.height(8.dp))
         }
