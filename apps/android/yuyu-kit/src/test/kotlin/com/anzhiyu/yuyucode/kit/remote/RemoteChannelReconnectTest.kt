@@ -59,9 +59,9 @@ import javax.net.ssl.SSLHandshakeException
  */
 class RemoteChannelReconnectTest {
 
-    private val testClient = ClientInfo(kind = "android", version = "0.0.4", platform = "android 15", account = "acct_1")
+    internal val testClient = ClientInfo(kind = "android", version = "0.0.4", platform = "android 15", account = "acct_1")
 
-    private fun testHost(
+    internal fun testHost(
         hostKey: NoiseKeyPair,
         addresses: List<DirectAddress> = emptyList(),
         relay: HostRelay? = null,
@@ -74,7 +74,7 @@ class RemoteChannelReconnectTest {
         relay = relay,
     )
 
-    private fun welcomeJson(
+    internal fun welcomeJson(
         resumeToken: String? = "resume_tok_1",
         resumedRequest: Int? = null,
         features: List<String> = listOf(STANDBY_FEATURE),
@@ -101,7 +101,7 @@ class RemoteChannelReconnectTest {
         return JsonObject(map)
     }
 
-    private suspend fun acceptHostHandshake(
+    internal suspend fun acceptHostHandshake(
         serverTransport: Transport,
         hostKey: NoiseKeyPair,
     ): NoiseChannel {
@@ -115,7 +115,7 @@ class RemoteChannelReconnectTest {
         return NoiseChannel(hs.split())
     }
 
-    private fun sendJson(transport: Transport, channel: NoiseChannel, payload: JsonObject) {
+    internal fun sendJson(transport: Transport, channel: NoiseChannel, payload: JsonObject) {
         for (frame in channel.seal(NoiseChannel.Message.Json(payload))) {
             transport.send(frame)
         }
@@ -341,7 +341,7 @@ class RemoteChannelReconnectTest {
         }
     }
 
-    private class MemoryRelaySocket(
+    internal class MemoryRelaySocket(
         private val mem: MemoryTransport,
         private val closeOnReceive: RelaySocketClosedException? = null,
         private val openError: Throwable? = null,

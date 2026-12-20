@@ -405,6 +405,7 @@ fun SurfaceOperatorCard(
     onSkip: (() -> Unit)? = null,
     onDone: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    canTakeOver: Boolean = true,
 ) {
     if (control == SurfaceControlState.IDLE) return
     val colors = Palette.colors
@@ -482,7 +483,7 @@ fun SurfaceOperatorCard(
                             text = takeOverLabel,
                             icon = YuyuIcon.Hand,
                             style = YuyuButtonStyle.Primary,
-                            enabled = !busy,
+                            enabled = !busy && canTakeOver,
                             onClick = onTakeOver,
                             modifier = Modifier.weight(1f),
                         )

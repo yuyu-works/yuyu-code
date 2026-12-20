@@ -298,8 +298,7 @@ fun SessionScreen(
 
     // 生命周期接入：进页面打开并监听补丁，离开页面关闭监听
     DisposableEffect(sessionRef) {
-        sessionModel.open()
-        onDispose { sessionModel.close() }
+        onDispose(sessionModel.retainScreen())
     }
 
     // A session seen on screen no longer needs its notification.
