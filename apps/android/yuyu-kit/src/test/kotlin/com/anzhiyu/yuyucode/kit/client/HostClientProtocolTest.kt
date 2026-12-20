@@ -1,5 +1,9 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -62,6 +66,53 @@ import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import java.util.Base64
 
 class HostClientProtocolTest {
+
+    @Test
+    fun `Codex device sign-in needs a delegated agent method and scopes codes to the active request`() = runTest {
+        val channel = FixtureChannel().respondJson("agents.list", """
+            [
+                {"id":"codex","name":"Legacy","state":"ready"},
+                {"id":"codex","name":"Terminal","state":"ready","authMethods":[
+                    {"id":"chat-gpt-device-code","type":"terminal","command":"codex login --device-auth"}
+                ]},
+                {"id":"codex","name":"Current","state":"ready","authMethods":[
+                    {"id":"api-key","type":"terminal"},
+                    {"id":"chat-gpt-device-code","type":"agent","delegated":true}
+                ]}
+            ]
+        """.trimIndent())
+        val client = HostClient(channel)
+        assertEquals(listOf(false, false, true), client.agents().map { it.supportsCodexDeviceSignIn })
+
+        val received = CompletableDeferred<String>()
+        channel.handle("agents.authenticate") { params ->
+            assertEquals("codex", params.str("agentId"))
+            assertEquals("chat-gpt-device-code", params.str("methodId"))
+            val id = requireNotNull(params.str("signInId"))
+            suspend fun emit(agent: String = "codex", attempt: String = id, url: String = CODEX_DEVICE_URL, code: String = "TEST-0000") {
+                channel.emitEvent("agents.signInLink", buildJsonObject {
+                    put("agentId", agent)
+                    put("signInId", attempt)
+                    put("url", url)
+                    put("deviceCode", code)
+                })
+            }
+            emit(agent = "codex~work")
+            emit(attempt = "stale")
+            emit(url = "$CODEX_DEVICE_URL?next=elsewhere")
+            emit(code = "TEST-0000\n")
+            emit(code = "ABCD-12345")
+            awaitCancellation()
+        }.respondOk("agents.cancelSignIn")
+        val login = launch { client.signInToCodex("codex") { received.complete(it) } }
+        assertEquals("ABCD-12345", received.await())
+        assertTrue(login.isActive)
+        login.cancelAndJoin()
+        val (auth, cancel) = channel.recorded.takeLast(2)
+        assertEquals("agents.cancelSignIn", cancel.method)
+        assertEquals("codex", cancel.params.str("agentId"))
+        assertEquals(auth.params.str("signInId"), cancel.params.str("signInId"))
+    }
 
     @Test
     fun `cloud sharing guards old hosts and RPCs while keeping Cloudflare`() = runTest {

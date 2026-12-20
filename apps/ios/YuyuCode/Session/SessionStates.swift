@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // What keeps a session from going on, said in its thread and in place of its composer: its
 // worktree being made or prepared, its preparation failed, its folder gone, its worktree and branch
@@ -348,9 +348,7 @@ struct WorktreeGoneBar: View {
   }
 }
 
-/// In place of the composer while the agent is signed out on the computer: where to sign in, with
-/// no button, since signing in opens a browser or a terminal there. The host carries on by itself
-/// once the agent is signed in, and the card goes.
+/// The host carries on by itself once the agent is signed in, and the card goes.
 struct SignInNeededCard: View {
   let model: SessionModel
   let agentId: String
@@ -365,17 +363,21 @@ struct SignInNeededCard: View {
       Text("Your history stays here; the session picks up where it was.")
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        HostIcon(model.host.info, size: 14, relativeTo: .subheadline).foregroundStyle(.secondary)
-        Text(
-          "Sign in on \(Text(model.host.displayName).fontWeight(.semibold)): open Kettu there and go to Settings › Agents › \(agent)."
-        )
-        .foregroundStyle(Palette.ink)
-        .fixedSize(horizontal: false, vertical: true)
+      if let status = model.host.agents.first(where: { $0.id == agentId }), model.host.offersCodexDeviceSignIn(status) {
+        CodexDeviceSignInButton(host: model.host, agent: status).buttonStyle(.primary(.small))
+      } else {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          HostIcon(model.host.info, size: 14, relativeTo: .subheadline).foregroundStyle(.secondary)
+          Text(
+            "Sign in on \(Text(model.host.displayName).fontWeight(.semibold)): open Kettu there and go to Settings › Agents › \(agent)."
+          )
+          .foregroundStyle(Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
       }
-      .padding(12)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
       if model.botWorkFailure == .startup {
         BotWorkRetryActions(model: model, failure: .startup)
       }

@@ -197,7 +197,7 @@ export interface AuthMethodInfo {
 /** The client a sign-in runs for: where a page the agent hands over opens, and its Cancel. */
 export interface SignInClient {
   /** Opens the agent's sign-in page on the client that asked, a web address only. */
-  openLink(url: string): void
+  openLink(url: string, deviceCode?: string): void
   signal: AbortSignal
 }
 

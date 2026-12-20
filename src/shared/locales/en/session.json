@@ -1699,6 +1699,20 @@
     }
   },
   "signIn": {
+    "codex": {
+      "browserHint": "Open this link on the computer running Codex. You can paste it into a private window there. If the browser cannot connect back, use a device code.",
+      "deviceHint": "Recommended for private windows, other browsers and other devices.",
+      "start": "Starting Codex sign-in…",
+      "wait": "Waiting for ChatGPT",
+      "instructions": "Open the verification page and enter this one-time code. Never share it.",
+      "security": "If prompted, enable device code sign-in under ChatGPT Settings → Security. For a managed workspace, ask your administrator.",
+      "open": "Open",
+      "copyCode": "Copy code",
+      "copyLink": "Copy link",
+      "fallback": "Select the text and copy it manually.",
+      "again": "Sign in again",
+      "accountHint": "Codex handles sign-in and saves the account on the computer running it."
+    },
     "title": "Sign in to {{agent}}",
     "providerTitle": "Add a model provider for {{agent}}",
     "description": "{{agent}} needs you to sign in before it can start. Kettu never sees your credentials.",

@@ -316,6 +316,7 @@ import {
   type AgentInit,
   type AuthMethodInfo,
   type ConnectionHooks,
+  type SignInClient,
 } from './connection'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import type { Diagnostics } from './diagnostics'
@@ -1026,6 +1027,7 @@ class Slot {
   lastChildExit: { at: number; info: ExitInfo } | null = null
   /** Stops the sign-in in progress; the agent is not stopped for being idle while it runs. */
   signInAbort: AbortController | null = null
+  signInId?: string
   /** The process whose refused sign-in was checked against the Google sign-in agy holds. */
   signInChecked: AgentRun | null = null
   signInCheck: Promise<void> | null = null
@@ -11533,7 +11535,7 @@ export class AgentManager {
   async authenticate(
     agentId: AgentId,
     methodId: string,
-    client: { device: boolean; openLink(url: string): void },
+    client: { device: boolean; signInId?: string; openLink: SignInClient['openLink'] },
   ): Promise<void> {
     const runtime = await this.ensureReady(agentId)
     const method = runtime.init.authMethods.find((m) => m.id === methodId)
@@ -11557,6 +11559,7 @@ export class AgentManager {
     slot.signInAbort?.abort()
     const abort = new AbortController()
     slot.signInAbort = abort
+    slot.signInId = client.signInId
     const isAntigravity = slot.def.id === 'antigravity'
     const prevAgyEmail = slot.agyEmail
     const prevClearedKey = slot.agyClearedIdentityKey
@@ -11584,6 +11587,7 @@ export class AgentManager {
     } finally {
       if (slot.signInAbort === abort) {
         slot.signInAbort = null
+        slot.signInId = undefined
         this.sessionsChanged(agentId)
       }
     }
@@ -11661,8 +11665,9 @@ export class AgentManager {
   }
 
   /** Stops the agent's sign-in in progress, whose `authenticate` then rejects. */
-  cancelSignIn(agentId: AgentId): void {
-    this.slots.get(agentId)?.signInAbort?.abort()
+  cancelSignIn(agentId: AgentId, signInId?: string): void {
+    const slot = this.slots.get(agentId)
+    if (slot && slot.signInId === signInId) slot.signInAbort?.abort()
   }
 
   async logout(agentId: AgentId): Promise<void> {

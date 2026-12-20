@@ -23,6 +23,39 @@
         }
       }
     },
+    "Sign in with a device code": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用设备码登录"
+          }
+        }
+      }
+    },
+    "Enter this one-time code on the verification page in any browser. Never share the code.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在任意浏览器中打开验证页，输入下方的一次性代码。请勿将代码分享给他人。"
+          }
+        }
+      }
+    },
+    "If prompted, enable device code sign-in in ChatGPT under Settings › Security. For a managed workspace, ask your administrator.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果 ChatGPT 提示需要开启设备码登录，请前往“设置 › 安全”开启。使用受管理的工作区时，请联系管理员。"
+          }
+        }
+      }
+    },
     "Device limit reached. Remove an unused device to add this computer.": {
       "extractionState": "manual",
       "localizations": {

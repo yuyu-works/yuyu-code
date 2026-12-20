@@ -56,6 +56,13 @@ describe('createRedactor', () => {
     }
   })
 
+  it('masks sign-in query parameters without masking ordinary status fields', () => {
+    const text =
+      'https://auth.openai.com/oauth/authorize?client_id=test&state=private&code_challenge=value http://localhost:1455/auth/callback?code=once&state=private'
+    expect(redact(text)).not.toMatch(/private|once|challenge=value/)
+    expect(redact('state=ready code=200')).toBe('state=ready code=200')
+  })
+
   it('masks the password in a URL', () => {
     expect(redact('git clone https://ann:pa55word@example.com/repo.git')).toBe(
       `git clone https://ann:${REDACTED}@example.com/repo.git`,

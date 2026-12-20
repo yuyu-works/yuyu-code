@@ -1630,6 +1630,20 @@
     }
   },
   "signIn": {
+    "codex": {
+      "browserHint": "请在运行 Codex 的电脑上打开链接，也可以粘贴到这台电脑的无痕窗口。如果浏览器无法回到 Codex，请改用设备码。",
+      "deviceHint": "使用无痕窗口、其他浏览器或其他设备时，推荐用设备码登录。",
+      "start": "正在启动 Codex 登录…",
+      "wait": "等待 ChatGPT 授权",
+      "instructions": "打开验证页，输入下方的一次性代码。请勿把代码发给他人。",
+      "security": "如果需要开启设备码登录，请前往 ChatGPT「设置 → 安全」。使用受管理的工作区时，请联系管理员。",
+      "open": "打开",
+      "copyCode": "复制代码",
+      "copyLink": "复制链接",
+      "fallback": "请选中文字后手动复制。",
+      "again": "重新登录",
+      "accountHint": "Codex 负责登录，并将账号保存在运行它的电脑上。"
+    },
     "title": "登录 {{agent}}",
     "providerTitle": "为 {{agent}} 配置模型厂商",
     "description": "{{agent}} 需要先登录才能启动。Kettu 不会获取你的凭据。",

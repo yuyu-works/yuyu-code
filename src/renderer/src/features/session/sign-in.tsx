@@ -27,7 +27,8 @@ import {
 } from '@renderer/components/ui/empty'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { CopyButton } from '@renderer/features/git/branch-popover'
-import { usesModelProviders } from '@renderer/features/agents/readiness'
+import { CodexSignIn } from '@renderer/features/agents/codex-sign-in'
+import { hasCodexSignIn, usesModelProviders } from '@renderer/features/agents/readiness'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
@@ -39,7 +40,7 @@ import {
   openSignInPage,
   signInAgent,
   useAgentsStore,
-  useSignInPage,
+  useStartedSignIn,
 } from '@renderer/stores/agents'
 
 const NO_METHODS: AgentAuthMethod[] = []
@@ -89,11 +90,18 @@ export function SignIn({
   const error = errorState?.target === targetKey ? errorState.message : null
   const setError = (message: string | null) =>
     setErrorState(message === null ? null : { target: targetKey, message })
-  const page = useSignInPage(hostId, agentId)
+  const started = useStartedSignIn(hostId, agentId)
+  const page = started?.page ?? null
+  const codex = hasCodexSignIn(agentStatus)
   // A device, or this window on another host: an agent method that hands over no page opens its
   // browser on the computer the agent runs on.
   const remote = isWeb || hostId !== null
-  const listed = page === null ? methods : NO_METHODS
+  const listed =
+    page !== null || (codex && started)
+      ? NO_METHODS
+      : codex
+        ? methods.filter((m) => m.type !== 'agent')
+        : methods
   const recovery = useMemo(
     () =>
       resolveSignInRecovery({
@@ -201,7 +209,22 @@ export function SignIn({
           {recovery.credentialExpired && page === null && hasDirectAgentMethods && (
             <p className="text-xs font-medium text-muted-foreground">{t('signIn.reSignIn')}</p>
           )}
-          {page !== null && (
+          {codex && (
+            <div className="w-full min-w-0 rounded-xl bg-card p-3 shadow-card">
+              <CodexSignIn
+                methods={methods}
+                started={started}
+                busy={busy !== null || clearing}
+                onStart={(method) => void authenticate(method)}
+                onCancel={() =>
+                  void cancelAgentSignIn(hostId, agentId).catch((e: unknown) =>
+                    setError(errorMessage(e)),
+                  )
+                }
+              />
+            </div>
+          )}
+          {!codex && page !== null && (
             <div className="flex w-full flex-col gap-2 rounded-xl bg-card p-3 text-left shadow-card">
               <div className="flex flex-col gap-0.5">
                 <span className="flex items-center gap-1.5 text-ui font-medium">
@@ -405,7 +428,7 @@ export function SignIn({
               {t(recovery.credentialExpired ? 'signIn.reSignInRetry' : 'common:actions.retry')}
             </Button>
           )}
-          {recovery.canClearCredentials && page === null && (
+          {recovery.canClearCredentials && started === null && (
             <div className="flex w-full flex-col gap-2 rounded-xl bg-card p-3 text-left shadow-card">
               <div className="flex flex-col gap-0.5">
                 <span className="flex items-center gap-1.5 text-ui font-medium">

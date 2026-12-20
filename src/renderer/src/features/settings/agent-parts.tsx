@@ -19,8 +19,9 @@ import { resolveSignInRecovery } from '@shared/sign-in-recovery'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
+import { CodexSignIn } from '@renderer/features/agents/codex-sign-in'
 import { FIX_URLS, type ProblemFix } from '@renderer/features/agents/harness-problem'
-import { usesModelProviders } from '@renderer/features/agents/readiness'
+import { hasCodexSignIn, usesModelProviders } from '@renderer/features/agents/readiness'
 import { codeSpans } from '@renderer/features/session/entries/helpers'
 import { planReset } from '@renderer/features/sidebar/plan-usage'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
@@ -37,7 +38,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { limitLevel, limitPercent } from '@renderer/lib/plan-limit'
 import { useNow } from '@renderer/lib/use-now'
-import { openSignInPage, usePlanReadings } from '@renderer/stores/agents'
+import { openSignInPage, usePlanReadings, type StartedSignIn } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openHarnessSettings } from '@renderer/stores/view'
 import { limitsReadable, percent, useAction } from './agent-helpers'
@@ -224,7 +225,7 @@ export function MovedAccountsNotice({ status }: { status: AgentStatus }) {
 export function SignInNotice({
   status,
   busy,
-  page,
+  started,
   remote,
   credentialsCleared = false,
   optional = false,
@@ -236,8 +237,7 @@ export function SignInNotice({
 }: {
   status: AgentStatus
   busy: boolean
-  /** The sign-in page this window opened, while the agent waits for it. */
-  page: string | null
+  started: StartedSignIn | null
   /** This window is a device of the agent's host, which sees no browser the agent opens there. */
   remote: boolean
   /** True after the user cleared local expired credentials and is picking a sign-in method. */
@@ -279,6 +279,25 @@ export function SignInNotice({
       </Notice>
     )
   }
+  const page = started?.page ?? null
+  const codex = hasCodexSignIn(status)
+  if (codex && started) {
+    return (
+      <Notice
+        variant="info"
+        title={status.name}
+        more={
+          <CodexSignIn
+            methods={status.authMethods}
+            started={started}
+            busy={busy}
+            onStart={(method) => onAuthenticate(method.id)}
+            onCancel={onCancel}
+          />
+        }
+      />
+    )
+  }
   if (page !== null) {
     return (
       <Notice
@@ -301,13 +320,14 @@ export function SignInNotice({
     )
   }
   const inTerminal = status.authMethods.filter((m) => m.type === 'terminal' && m.command)
-  const first = inTerminal[0]
+  const first = codex ? undefined : inTerminal[0]
   // A method that opens a browser where the agent runs cannot be finished from here.
   const elsewhere = status.authMethods.find((m) => remote && m.type === 'agent' && !m.delegated)
   // An `env` method is filled in on the agent's page; the agent has nothing to authenticate.
   const others = status.authMethods.filter(
     (m) =>
       m !== first &&
+      !(codex && m.type === 'agent') &&
       m.type !== 'env' &&
       (onTerminal || m.type !== 'terminal') &&
       !(remote && m.type === 'agent' && !m.delegated),
@@ -361,8 +381,17 @@ export function SignInNotice({
         )
       }
       more={
-        (first?.command || others.length > 0 || showClear) && (
+        (codex || first?.command || others.length > 0 || showClear) && (
           <>
+            {codex && (
+              <CodexSignIn
+                methods={status.authMethods}
+                started={null}
+                busy={busy}
+                onStart={(method) => onAuthenticate(method.id)}
+                onCancel={onCancel}
+              />
+            )}
             {first?.command && <CommandLine command={first.command} />}
             {(others.length > 0 || showClear) && (
               <span className="k-end k-wrap">

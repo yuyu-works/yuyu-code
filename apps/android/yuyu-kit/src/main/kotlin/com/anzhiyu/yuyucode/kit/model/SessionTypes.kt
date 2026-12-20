@@ -1238,7 +1238,16 @@ data class AgentStatus(
     val unusedProgram: UnusedProgram? = null,
     val automatic: Automatic? = null,
     val credentialExpired: Boolean? = null,
+    val authMethods: List<AuthMethod> = emptyList(),
 ) {
+    @Serializable
+    data class AuthMethod(val id: String, val type: String, val delegated: Boolean = false)
+
+    val supportsCodexDeviceSignIn: Boolean
+        get() = (harnessId ?: id) == "codex" && disabled != true && authMethods.any {
+            it.id == "chat-gpt-device-code" && it.type == "agent" && it.delegated
+        }
+
     @Serializable
     data class Package(
         val installed: Boolean,

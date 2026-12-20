@@ -1,10 +1,14 @@
 package com.anzhiyu.yuyucode.android.ui.hosts
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PersistableBundle
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -108,6 +112,7 @@ import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopSettingsSection
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.rememberRemoteDesktopStatus
 import com.anzhiyu.yuyucode.android.ui.requests.formatProblemReportFailure
+import com.anzhiyu.yuyucode.kit.client.CODEX_DEVICE_URL
 import com.anzhiyu.yuyucode.kit.client.activateProvider
 import com.anzhiyu.yuyucode.kit.client.addAgent
 import com.anzhiyu.yuyucode.kit.client.agentEnvironment
@@ -185,6 +190,7 @@ import com.anzhiyu.yuyucode.kit.client.setProviderKey
 import com.anzhiyu.yuyucode.kit.client.setShareAccess
 import com.anzhiyu.yuyucode.kit.client.setShellPath
 import com.anzhiyu.yuyucode.kit.client.setWorkflowSettings
+import com.anzhiyu.yuyucode.kit.client.signInToCodex
 import com.anzhiyu.yuyucode.kit.client.skipAgentUpdate
 import com.anzhiyu.yuyucode.kit.client.submitReport
 import com.anzhiyu.yuyucode.kit.client.syncUsage
@@ -8069,6 +8075,104 @@ private fun HostReportProblemPage(
 // ============================================================================
 
 @Composable
+private fun CodexDeviceSignIn(
+    app: AppModel,
+    online: Boolean,
+    enabled: Boolean,
+    signingIn: Boolean,
+    code: String?,
+    failed: Boolean,
+    onStart: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val context = LocalContext.current
+    val colors = Palette.colors
+    val zh = YuyuStrings.isChinese()
+    fun copy(text: String, sensitive: Boolean = false) {
+        val copied = runCatching {
+            val manager = requireNotNull(context.getSystemService(ClipboardManager::class.java))
+            val clip = ClipData.newPlainText("Codex", text)
+            if (sensitive) {
+                clip.description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+            manager.setPrimaryClip(clip)
+        }.isSuccess
+        if (!copied) app.showToast(YuyuStrings.t("Copy failed"))
+        else if (Build.VERSION.SDK_INT < 33) app.showToast(YuyuStrings.t("Copied"))
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!online) {
+            Text(YuyuStrings.t("The computer isn't connected. Try again once it's back."), style = YuyuType.facts, color = colors.ink3)
+        } else if (failed) {
+            Text(YuyuStrings.t("Couldn't sign in. Please try again."), style = YuyuType.facts, color = colors.dangerStrong)
+        }
+        if (!signingIn) {
+            YuyuButton(
+                text = if (zh) "用设备码登录 ChatGPT" else "Sign in to ChatGPT with a device code",
+                modifier = Modifier.fillMaxWidth(),
+                compact = true,
+                maxLines = 2,
+                enabled = enabled && online,
+                onClick = onStart,
+            )
+        } else if (online) {
+            if (code == null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DotMatrix(size = 15.dp, color = colors.fox, animated = true)
+                    Text(if (zh) "正在获取设备码…" else "Getting a device code…", style = YuyuType.facts, color = colors.ink2)
+                }
+            } else {
+                Text(
+                    text = if (zh) "在验证页输入一次性代码，为这台电脑登录 Codex。请勿与他人分享代码。"
+                        else "Enter this one-time code on the verification page to sign in to Codex on the computer. Never share it.",
+                    style = YuyuType.facts,
+                    color = colors.ink2,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(code, style = YuyuType.code.copy(fontSize = 18.sp), color = colors.ink, modifier = Modifier.weight(1f))
+                    YuyuButton(
+                        text = YuyuStrings.t("Copy code"),
+                        compact = true,
+                        onClick = { copy(code, sensitive = true) },
+                    )
+                }
+                Text(CODEX_DEVICE_URL, style = YuyuType.code, color = colors.ink2)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    YuyuButton(
+                        text = YuyuStrings.t("Open"),
+                        icon = YuyuIcon.External,
+                        compact = true,
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(CODEX_DEVICE_URL)))
+                            }.onFailure {
+                                app.showToast(if (zh) "无法打开浏览器，请复制链接。" else "Couldn’t open the browser. Copy the link instead.")
+                            }
+                        },
+                    )
+                    YuyuButton(
+                        text = YuyuStrings.t("Copy link"),
+                        style = YuyuButtonStyle.Subtle,
+                        compact = true,
+                        onClick = { copy(CODEX_DEVICE_URL) },
+                    )
+                }
+            }
+            YuyuButton(text = YuyuStrings.t("Cancel"), compact = true, style = YuyuButtonStyle.Subtle, onClick = onCancel)
+        }
+        Text(
+            text = if (zh) "无痕窗口、其他浏览器或设备都可以使用。若提示未启用，请在 ChatGPT 的「设置 → 安全」中开启设备码授权，或联系工作区管理员。"
+                else "Use a private window, another browser or another device. If prompted, enable device code authorization in ChatGPT under Settings → Security, or contact your workspace admin.",
+            style = YuyuType.facts,
+            color = colors.ink3,
+        )
+    }
+}
+
+@Composable
 fun AgentDetailScreen(
     app: AppModel,
     host: HostModel,
@@ -8144,6 +8248,30 @@ fun AgentDetailScreen(
 
     LaunchedEffect(host.id, agentId, host.isOnline) { reload() }
 
+    // Keep the request above the lazy list so scrolling the account card away cannot restart it.
+    val supportsDeviceCode = agent?.let {
+        it.supportsCodexDeviceSignIn && !hostUi.isOfficialDisabled(agentId) &&
+            (it.signIn == "required" || it.signIn == "expired" || it.credentialExpired == true)
+    } == true
+    val online = hostUi.linkVisual == HostLinkVisual.Online
+    var signingIn by remember(host, agentId) { mutableStateOf(false) }
+    var signInFailed by remember(host, agentId) { mutableStateOf(false) }
+    var deviceCode by remember(host, agentId, signingIn) { mutableStateOf<String?>(null) }
+    LaunchedEffect(host, agentId, signingIn, online, supportsDeviceCode) {
+        if (!signingIn) return@LaunchedEffect
+        val success = online && supportsDeviceCode && runCatching {
+            host.client.signInToCodex(agentId) { deviceCode = it }
+        }.isSuccess
+        if (!isActive) return@LaunchedEffect
+        signInFailed = !success
+        signingIn = false
+        busy = false
+        if (success) {
+            app.showToast(YuyuStrings.t("Signed in"))
+            scope.launch { reload() }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -8158,7 +8286,7 @@ fun AgentDetailScreen(
             trailing = {
                 HostTopBarIconButton(
                     icon = YuyuIcon.Refresh,
-                    enabled = !loading,
+                    enabled = !loading && !signingIn,
                     onClick = { scope.launch { reload() } },
                 )
             },
@@ -8480,6 +8608,29 @@ fun AgentDetailScreen(
                                     )
                                 }
                             }
+                        }
+
+                        if (supportsDeviceCode) {
+                            Spacer(Modifier.height(12.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(12.dp))
+                            CodexDeviceSignIn(
+                                app = app,
+                                online = online,
+                                enabled = !busy && !loading,
+                                signingIn = signingIn,
+                                code = deviceCode,
+                                failed = signInFailed,
+                                onStart = {
+                                    busy = true
+                                    signInFailed = false
+                                    signingIn = true
+                                },
+                                onCancel = {
+                                    signingIn = false
+                                    busy = false
+                                },
+                            )
                         }
 
                         // Plan usage limits (active windows for this agent)
