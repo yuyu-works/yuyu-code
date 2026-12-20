@@ -39,6 +39,7 @@ export interface RegionListAnswer {
   status: number
   etag: string | null
   body: unknown
+  personalized?(): boolean
 }
 
 /** The list kept between runs, verified again when it is read back. */
@@ -81,6 +82,18 @@ export class SponsorSource {
 
   constructor(readonly options: SponsorSourceOptions) {}
 
+  // Keep the signed nodes across restarts, but get the plan from this login.
+  needsPoolRefresh = false
+
+  clearPoolPreference(): void {
+    for (const region of this.list?.regions ?? []) {
+      if (region.proPool) {
+        delete region.proPool
+        this.needsPoolRefresh = true
+      }
+    }
+  }
+
   async load(): Promise<void> {
     const { saved } = this.options
     if (!saved) return
@@ -89,16 +102,21 @@ export class SponsorSource {
     if (!list || list.serial < this.serial.current) return
     this.list = this.record(list)
     this.signed = saved.signed
+    this.clearPoolPreference()
   }
 
   /** Takes the list as this client's own: whether it is new; null when it is refused. */
-  async take(value: unknown): Promise<boolean | null> {
+  async take(value: unknown, personalized: () => boolean = () => false): Promise<boolean | null> {
     const signed = parseSignedRegionList(value)
     const list = signed && (await this.parse(signed))
     if (!signed || !list || !this.serial.take(list.serial)) return null
     const same =
-      this.signed?.payload === signed.payload && this.signed.signature === signed.signature
+      !this.needsPoolRefresh &&
+      this.signed?.payload === signed.payload &&
+      this.signed.signature === signed.signature
     this.list = this.record(list)
+    this.needsPoolRefresh = false
+    if (!personalized()) this.clearPoolPreference()
     this.signed = signed
     this.options.save?.({ signed, etag: null, serial: this.serial.current })
     return !same
@@ -115,6 +133,17 @@ export class SponsorSource {
 
   regionByUrl(url: string): ListedRegion | null {
     return this.known.get(url)?.region ?? null
+  }
+
+  // A forwarded list may have the same serial and belong to a different account.
+  proPool(url: string): ListedRegion['proPool'] {
+    const regions = this.list?.regions
+    if (!regions) return undefined
+    const local = regions.find((region) => region.url === url)
+    return (
+      local?.proPool ??
+      (this.known.has(url) && regions.some((region) => region.proPool) ? 'sponsor' : undefined)
+    )
   }
 
   private parse(value: unknown): Promise<RegionList | null> {
@@ -295,6 +324,7 @@ export class RegionSource {
   /** Reads no more until started again; the list held stays. */
   stop(): void {
     this.running = false
+    this.options.sponsors?.clearPoolPreference()
     this.setRdSession(null)
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
@@ -386,7 +416,7 @@ export class RegionSource {
       const { sponsors } = this.options
       const etag = login
         ? (login.view?.etag ?? null)
-        : sponsors && !sponsors.signed
+        : sponsors && (!sponsors.signed || sponsors.needsPoolRefresh)
           ? null
           : this.etag
       await this.fetchFrom(this.main, etag, undefined, true)
@@ -445,7 +475,10 @@ export class RegionSource {
     if (answer.status !== 200) throw new Error(`it answered ${answer.status}`)
     const { sponsors } = this.options
     const offered = (answer.body as { sponsors?: unknown } | null | undefined)?.sponsors
-    const taken = sponsors && offered !== undefined ? await sponsors.take(offered) : false
+    const taken =
+      sponsors && offered !== undefined
+        ? await sponsors.take(offered, isMain ? answer.personalized : undefined)
+        : false
     if (login !== this.rdLogin) return
     if (taken === null) this.options.log('warn', 'The sponsor relay list was refused')
     if (!isMain && login?.view && sponsors?.list && sponsors.list !== login.view.list) {
@@ -739,6 +772,7 @@ export class DeviceRegions {
   private withLatestPenalty(regions: readonly HostLegRegion[]): HostLegRegion[] {
     return regions.map((region) => ({
       ...region,
+      proPool: this.options.source.options.sponsors?.proPool(region.url),
       penaltyMs: this.options.source.regionByUrl(region.url)?.penaltyMs ?? region.penaltyMs ?? 0,
     }))
   }

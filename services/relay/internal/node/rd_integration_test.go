@@ -217,16 +217,15 @@ func TestRDListenerIsolationAndAccounting(t *testing.T) {
 	d.ping(control)
 }
 
-func TestRDHeartbeatTopAccount(t *testing.T) {
+func TestRDHeartbeatOmitsAccounts(t *testing.T) {
 	const alias = "0123456789abcdef0123456789abcdef"
 	for _, tc := range []struct {
 		name, account string
-		report        bool
 	}{
-		{"node alias", alias, true},
-		{"plain account", "sample-account", false},
-		{"uppercase", "0123456789abcdef0123456789abcdeF", false},
-		{"short", alias[:31], false},
+		{"node alias", alias},
+		{"plain account", "sample-account"},
+		{"uppercase", "0123456789abcdef0123456789abcdeF"},
+		{"short", alias[:31]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, _ := startRD(t)
@@ -236,17 +235,8 @@ func TestRDHeartbeatTopAccount(t *testing.T) {
 			wait(t, "a signed heartbeat covering both directions", func() bool {
 				return d.api.Update(nodeID, nil).RDBytesOut >= 30000
 			})
-			body, err := json.Marshal(d.api.Update(nodeID, nil).RDReport)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var fields map[string]any
-			if err := json.Unmarshal(body, &fields); err != nil {
-				t.Fatal(err)
-			}
-			value, present := fields["rdTopAccount"]
-			if present != tc.report || (present && value != alias) {
-				t.Fatal("unexpected rdTopAccount in heartbeat")
+			if _, present := d.heartbeat()["rdTopAccount"]; present {
+				t.Fatal("sent account data in a heartbeat")
 			}
 		})
 	}

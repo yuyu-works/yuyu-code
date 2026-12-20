@@ -149,6 +149,7 @@ type socket struct {
 	code          int
 	bytes         *atomic.Uint64
 	bytesOut      *atomic.Uint64
+	writtenBytes  *atomic.Uint64
 	writeTimeouts *atomic.Uint64
 	queueDrops    *atomic.Uint64
 	writeTimeout  time.Duration
@@ -188,6 +189,10 @@ type room struct {
 	accepts int
 }
 
+func (rm *room) sockets() int {
+	return len(rm.hosts) + len(rm.devices) + rm.accepts
+}
+
 type revocation struct {
 	seq   uint64
 	match func(Grant) bool
@@ -212,6 +217,7 @@ type Relay struct {
 	rate          rate
 	bytes         atomic.Uint64
 	bytesOut      atomic.Uint64
+	writtenBytes  atomic.Uint64
 	writeTimeouts atomic.Uint64
 	queueDrops    atomic.Uint64
 }
@@ -393,6 +399,7 @@ func (r *Relay) serveSocket(conn *websocket.Conn, path SocketPath, origin string
 		written:       make(chan struct{}),
 		bytes:         &r.bytes,
 		bytesOut:      &r.bytesOut,
+		writtenBytes:  &r.writtenBytes,
 		writeTimeouts: &r.writeTimeouts,
 		queueDrops:    &r.queueDrops,
 		writeTimeout:  r.writeTimeout,
@@ -1007,6 +1014,8 @@ func (r *Relay) Hosts(match func(Grant) bool) []Host {
 
 // Stats are counts of what a relay holds and has passed.
 type Stats struct {
+	// Sockets includes host, device and accept sockets currently in rooms.
+	Sockets int
 	// Hosts are the signed-in hosts.
 	Hosts int
 	// Devices are the device sockets let through to a host, waiting for it or joined.
@@ -1017,6 +1026,8 @@ type Stats struct {
 	Bytes uint64
 	// BytesIn and BytesOut are its two halves, read and written.
 	BytesIn, BytesOut uint64
+	// WrittenBytes counts only successful writes. BytesOut charges attempted writes too.
+	WrittenBytes uint64
 	// WriteTimeouts are outbound frame writes that exceeded the write deadline since the relay was made.
 	WriteTimeouts uint64
 	// QueueDrops are non-blocking sends dropped because a socket's send queue was full since the relay was made.
@@ -1027,10 +1038,12 @@ type Stats struct {
 func (r *Relay) Stats() Stats {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Out is read first and added last, so it is never more than the total.
+	// Read in reverse update order so written <= out <= total.
+	written := r.writtenBytes.Load()
 	out := r.bytesOut.Load()
 	total := r.bytes.Load()
 	st := Stats{
+		WrittenBytes:  written,
 		Bytes:         total,
 		BytesIn:       total - out,
 		BytesOut:      out,
@@ -1038,6 +1051,7 @@ func (r *Relay) Stats() Stats {
 		QueueDrops:    r.queueDrops.Load(),
 	}
 	for _, rm := range r.rooms {
+		st.Sockets += rm.sockets()
 		if rm.host != nil {
 			st.Hosts++
 		}
@@ -1060,7 +1074,7 @@ func (r *Relay) Sockets() int {
 	defer r.mu.Unlock()
 	n := 0
 	for _, rm := range r.rooms {
-		n += len(rm.hosts) + len(rm.devices) + rm.accepts
+		n += rm.sockets()
 	}
 	return n
 }
@@ -1176,6 +1190,9 @@ func (s *socket) writeFrame(f frame) bool {
 		s.close(CloseGoingAway)
 		s.conn.CloseNow()
 		return false
+	}
+	if s.writtenBytes != nil {
+		s.writtenBytes.Add(uint64(len(f.data)))
 	}
 	if s.rd != nil {
 		s.rd.writtenRD(s, len(f.data))

@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import vectors from './node-vectors.json'
-import { RegionSource, SponsorSource, type RegionListAnswer } from './region-source'
+import {
+  DeviceRegions,
+  RegionSource,
+  RegionTimes,
+  SponsorSource,
+  type RegionListAnswer,
+} from './region-source'
 import {
   RegionSerial,
+  fastestRegions,
+  parseRegionPayload,
   rankRegions,
   verifyRegionList,
   withSponsors,
@@ -106,6 +114,101 @@ describe('choosing among official and sponsor nodes', () => {
     group: 'community',
     penaltyMs: 0,
     ...(operator ? { operator } : {}),
+  })
+
+  const poolList = (pro?: boolean) => {
+    const payload = JSON.parse(Buffer.from(SPONSORS.payload, 'base64url').toString())
+    payload.regions = ['sponsor', 'premium', 'future'].map((pool, i) => ({
+      ...payload.regions[0],
+      id: `s-${i}`,
+      url: `https://203.0.113.${i + 1}:7443`,
+      pool,
+      pro,
+    }))
+    return parseRegionPayload(payload, MAIN, 'sponsors')!
+  }
+
+  it('keeps the sponsor identity and gives only a Pro view the premium preference', () => {
+    for (const pro of [true, false, undefined]) {
+      const list = poolList(pro)
+      expect(list.regions.map((r) => r.operator)).toEqual(['sponsor', 'sponsor', 'sponsor'])
+      const rtt = (r: ListedRegion) => (r.id === 's-1' ? 150 : r.id === 's-0' ? 1 : 5)
+      expect(fastestRegions(list, rtt, { pinned: true })[0]).toBe(pro ? 's-1' : 's-0')
+      const plan = withSponsors([{ id: 'main', url: MAIN }], {
+        list,
+        preferred: ['s-2', 's-0'],
+        hostRtt: rtt,
+      })
+      expect(plan.map((r) => r.id)).toEqual(pro ? ['main', 's-1', 's-2'] : ['main', 's-2', 's-0'])
+    }
+  })
+
+  it('drops the pool preference on sign-out without losing the nodes', () => {
+    const sponsors = new SponsorSource({ main: MAIN, keys: KEYS })
+    const source = new RegionSource({
+      main: MAIN,
+      sponsors,
+      fetchList: async () => ({ status: 304, etag: null, body: null }),
+      changed: () => {},
+      log: () => {},
+    })
+    sponsors.list = poolList(true)
+    const url = sponsors.list.regions[1]!.url
+    expect(sponsors.proPool(url)).toBe('premium')
+    source.stop()
+    expect(sponsors.proPool(url)).toBeUndefined()
+    expect(sponsors.list.regions).toHaveLength(3)
+  })
+
+  it('uses the local signed view for host legs even when a peer forwards the same serial', async () => {
+    const sponsors = new SponsorSource({ main: MAIN, keys: KEYS })
+    const source = new RegionSource({
+      main: MAIN,
+      keys: KEYS,
+      sponsors,
+      fetchList: async () => ({ status: 304, etag: null, body: null }),
+      changed: () => {},
+      log: () => {},
+    })
+    let clock = 1000
+    const times = new RegionTimes({
+      ping: async () => {
+        clock += 1
+      },
+      concurrency: 1,
+      now: () => clock,
+      changed: () => {},
+    })
+    const device = new DeviceRegions({ source, times, pinned: true, sponsorsOn: () => true })
+    await sponsors.take(SPONSORS)
+    const [fast, premium] = sponsors.list!.regions
+    const legs = [
+      { id: fast!.id, rtt: 1 },
+      { id: premium!.id, rtt: 90 },
+    ]
+    await device.received('h', {
+      type: 'relay.regions',
+      list: lists.response,
+      regions: [{ id: 'main', rtt: 100 }],
+    })
+    const payload = JSON.parse(Buffer.from(SPONSORS.payload, 'base64url').toString())
+    payload.regions[0].pool = 'future'
+    payload.regions[1].pool = 'premium'
+    for (const pro of [true, false]) {
+      for (const entry of payload.regions) entry.pro = pro
+      sponsors.list = parseRegionPayload(payload, MAIN, 'sponsors')
+      await device.receivedSponsors('h', { list: SPONSORS, regions: legs })
+      await times.measure(
+        [
+          { id: 'main', url: MAIN },
+          { id: fast!.id, url: fast!.url },
+          { id: premium!.id, url: premium!.url },
+        ],
+        true,
+      )
+      const expected = pro ? [premium!.id, 'main', fast!.id] : [fast!.id, 'main', premium!.id]
+      expect(device.ranked('h')?.map((r) => r.id)).toEqual(expected)
+    }
   })
 
   it('puts an official one first unless a sponsor node is 30 ms faster', () => {

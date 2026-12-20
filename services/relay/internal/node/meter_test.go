@@ -7,6 +7,33 @@ import (
 
 func limit(n int64) *int64 { return &n }
 
+func TestThroughputSamples(t *testing.T) {
+	start := time.Now()
+	rate := throughput{at: start}
+	rate.sample(start.Add(time.Second/2), 500000, time.Second)
+	if rate.peak != 0 {
+		t.Fatal("counted an incomplete interval")
+	}
+	rate.sample(start.Add(2*time.Second), 7500000, time.Second)
+	rate.sample(start.Add(3*time.Second), 8000000, time.Second)
+	if rate.peak != 30 {
+		t.Fatalf("peak rate = %v Mbps, want 30", rate.peak)
+	}
+	if rate.report() != 30 || rate.report() != 30 {
+		t.Fatal("lost the peak on heartbeat retry")
+	}
+	rate.sample(start.Add(4*time.Second), 9000000, time.Second)
+	rate.pending = 0
+	if rate.report() != 8 {
+		t.Fatal("lost traffic while waiting for the response")
+	}
+	rate.pending = 0
+	rate.sample(start.Add(5*time.Second), 9000000, time.Second)
+	if rate.report() != 0 {
+		t.Fatal("reported a stale peak after an idle interval")
+	}
+}
+
 func TestN16Levels(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, beijing)
 	reset := time.Date(2027, 1, 1, 0, 0, 0, 0, beijing)

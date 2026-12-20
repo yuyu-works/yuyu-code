@@ -338,6 +338,30 @@ async function setupMultiRelay(
 }
 
 describe('HostClient relay preference routing and credential isolation', () => {
+  it('keeps ordinary sponsors behind the preferred pool when rebuilding dial candidates', async () => {
+    const t = await setupMultiRelay()
+    const regions = t.client.options.relay!.regions!
+    regions.ranked = () => [
+      { id: 'hk-1', url: HK, rtt: 1 },
+      { id: 'sh-1', url: SH, rtt: 50 },
+      { id: 'main', url: MAIN, rtt: 100 },
+    ]
+    const routes = () =>
+      t.client
+        .regionRoutes(t.host.relay, t.host.id)
+        .filter((r) => !r.own)
+        .map((r) => r.url)
+    expect(routes()).toEqual([HK, SH, MAIN])
+    regions.proPool = (url) => (url === HK ? 'sponsor' : url === SH ? 'premium' : undefined)
+    expect(routes()).toEqual([SH, MAIN, HK])
+    t.client.setHostRelayRoute(t.host.id, 'official')
+    const tier = (url: string) => t.client.relayTierFor(t.host.relay, t.host.id, url)!
+    expect(tier(SH)).toBe(tier(MAIN))
+    expect(tier(HK)).toBeGreaterThan(tier(SH))
+    t.client.setRelayPreference('official:hk-1')
+    expect(routes()[0]).toBe(HK)
+  })
+
   it('ranks official regions and own relay by total RTT in automatic mode and orders manual picks first', async () => {
     const t = await setupMultiRelay({
       deviceRtts: { [MAIN]: 100, [HK]: 15, [SH]: 60, [OWN]: 8 },

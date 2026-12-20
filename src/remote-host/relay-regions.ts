@@ -175,6 +175,7 @@ export class RemoteRegions {
   readonly times: RegionTimes
   readonly devices: DeviceRegions
   private readonly sponsors: SponsorSource | null
+  private poolAccount: string | null = null
   private rdLogin: string | null = null
   private heldRdTokens: NodeTokens | null = null
   private rdRefreshes = new Map<string, { at: number; pending: Promise<void> | null }>()
@@ -230,6 +231,7 @@ export class RemoteRegions {
       saved,
       fetchList: async (url, etag, pin) => {
         // The main relay alone hears who asks, to order the list for the account's plan.
+        const account = this.poolAccount
         const token = url === `${options.main}${regionsPath()}` ? options.relayToken() : null
         const response = await relayRequest(url, {
           headers: {
@@ -241,6 +243,11 @@ export class RemoteRegions {
         })
         return {
           status: response.status,
+          personalized: () =>
+            this.running &&
+            !!token &&
+            token === options.relayToken() &&
+            account === this.poolAccount,
           etag: response.header('etag'),
           body: jsonOf(response.text),
         }
@@ -373,6 +380,10 @@ export class RemoteRegions {
   private usableSponsors(): ListedRegion[] {
     if (!this.sponsorsOn) return []
     return (this.sponsors?.list?.regions ?? []).filter((region) => region.state === 'active')
+  }
+
+  proPool(url: string): ListedRegion['proPool'] {
+    return this.sponsors?.proPool(url)
   }
 
   isSponsor(url: string): boolean {
@@ -558,6 +569,12 @@ export class RemoteRegions {
   update(): void {
     if (this.stopped) return
     const active = this.options.accessToken() !== null
+    const account = this.options.rdAccount?.() ?? null
+    if (account !== this.poolAccount) {
+      this.poolAccount = account
+      this.sponsors?.clearPoolPreference()
+      if (active && this.running) void this.source.refresh()
+    }
     if (active && !this.running) {
       this.running = true
       this.tick = setInterval(() => this.onTick(), TICK_MS)

@@ -28,6 +28,8 @@ internal class RdTestCatalog(
     val secondDedicated = "https://192.0.2.5:35443"
     var secondToken = ""
     var secondLoad: Int? = null
+    var firstRouting = jsonObj()
+    var secondRouting = jsonObj()
     var secondPenalty = 0
     var swapped = false
     var load: Int? = null
@@ -83,10 +85,13 @@ internal class RdTestCatalog(
 
     fun sponsors(): SignedRegionList = signed(
         if (wrongContext) RelayRegions.CONTEXT else RelayRegions.SPONSOR_CONTEXT,
-        JsonArray(listOfNotNull(secondLoad?.let(::secondEntry), entry())),
+        JsonArray(listOfNotNull(
+            secondLoad?.let { JsonObject(secondEntry(it) + secondRouting) },
+            JsonObject(entry() + firstRouting),
+        )),
     )
 
-    private fun response(): JsonObject {
+    fun response(): JsonObject {
         val mainList = signed(RelayRegions.CONTEXT, official).toJson()
         if (!includeSponsors) return mainList
         return JsonObject(mainList + ("sponsors" to sponsors().toJson()))

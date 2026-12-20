@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"sync"
@@ -127,6 +126,7 @@ type Node struct {
 	distrusted bool
 	// Sponsor approval comes from the latest heartbeat and is never saved.
 	stunApproved bool
+	throughput   throughput
 	mode         mode
 	rd           *rdListener
 	lastRD       rdPolicy
@@ -179,6 +179,7 @@ func New(opts Options) (*Node, error) {
 		bootID: relay.NewToken()[:22], started: time.Now(), client: newClient(),
 		state: state, meter: newMeter(state.Usage),
 	}
+	n.throughput.at = n.started
 	n.verifier = tokencheck.NewNodeVerifier(n.now)
 	core := opts.Relay
 	core.Admission = tokencheck.Admission{Verifier: n.verifier}
@@ -365,7 +366,7 @@ func (n *Node) live(ctx context.Context, code string) error {
 		}
 	}
 	for {
-		wait, removed := n.beat(ctx)
+		wait, removed := n.beat(ctx, stun)
 		if removed {
 			// Only existing relay connections get time to move.
 			stun.Close()
@@ -417,9 +418,11 @@ func (n *Node) watch(ctx context.Context) {
 // refresh counts what passed and settles what the node does for clients.
 func (n *Node) refresh() {
 	st := n.relay.Stats()
+	sampledAt := time.Now()
 	n.meter.count(st.BytesOut, st.BytesIn)
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.throughput.sample(sampledAt, st.WrittenBytes, n.opts.Timing.Tick)
 	now := n.nowLocked()
 	left := n.meter.level(now)
 	next := serving
@@ -599,7 +602,7 @@ func (n *Node) giveUp(reason, address string) error {
 }
 
 // beat reports when to try again or whether the node was removed.
-func (n *Node) beat(ctx context.Context) (wait time.Duration, removed bool) {
+func (n *Node) beat(ctx context.Context, stun *stunserver.Server) (wait time.Duration, removed bool) {
 	t := n.opts.Timing
 	every := t.Heartbeat
 	if every <= 0 {
@@ -613,7 +616,7 @@ func (n *Node) beat(ctx context.Context) (wait time.Duration, removed bool) {
 	}
 	every += rand.N(t.Jitter)
 
-	err := n.report(ctx)
+	err := n.report(ctx, stun)
 	var refused *refusal
 	if errors.As(err, &refused) && refused.Code == "clock_skew" && refused.ServerTime > 0 {
 		n.mu.Lock()
@@ -621,7 +624,7 @@ func (n *Node) beat(ctx context.Context) (wait time.Duration, removed bool) {
 		n.mu.Unlock()
 		n.opts.Logf("this computer's clock is off; going by the account service's time")
 		refused = nil
-		err = n.report(ctx)
+		err = n.report(ctx, stun)
 		errors.As(err, &refused)
 	}
 	if err != nil {
@@ -665,37 +668,32 @@ func (n *Node) distrust(why string) {
 	}
 }
 
-var rdAccountAlias = regexp.MustCompile(`^[0-9a-f]{32}$`)
-
 // report sends one heartbeat and takes its answer.
-func (n *Node) report(ctx context.Context) error {
+func (n *Node) report(ctx context.Context, stun *stunserver.Server) error {
 	rd := n.relay.RDStats()
-	// Only the node-scoped alias belongs in a signed heartbeat.
-	if !rdAccountAlias.MatchString(rd.TopAccount) {
-		rd.TopAccount = ""
-	}
+	udp, port := stun.Load()
 	st := n.relay.Stats()
 	out, in := n.meter.count(st.BytesOut, st.BytesIn)
-	nonce := relay.NewToken()
-	body, err := json.Marshal(heartbeatRequest{
-		RevocationNonce: nonce,
-		RDCores:         runtime.NumCPU(), RDMemoryBytes: memoryBytes("/proc/meminfo"),
-		RDVersion: 1, RDGeneration: rd.Generation, RDBytesOut: rd.BytesOut, RDStreams: rd.Streams,
-		RDTopAccount:        rd.TopAccount,
-		RDRejectedBandwidth: rd.RejectedBandwidth, RDRejectedStreams: rd.RejectedStreams,
-		BootID: n.bootID, Version: n.opts.Version, BytesOut: out, BytesIn: in,
-		Computers: st.Hosts, Devices: st.Pairs, Uptime: int64(time.Since(n.started).Seconds()),
-	})
-	if err != nil {
-		return err
-	}
 	n.mu.Lock()
+	peak := n.throughput.report()
 	// Each time is above the last, also when the clock went back a little.
 	at := max(n.nowLocked().UnixMilli(), n.state.LastTime+1)
 	n.state.LastTime = at
 	id := n.state.Node
 	n.mu.Unlock()
-
+	nonce := relay.NewToken()
+	body, err := json.Marshal(heartbeatRequest{
+		RevocationNonce: nonce,
+		RDCores:         runtime.NumCPU(), RDMemoryBytes: memoryBytes("/proc/meminfo"),
+		RDVersion: 1, RDGeneration: rd.Generation, RDBytesOut: rd.BytesOut, RDStreams: rd.Streams,
+		RDRejectedBandwidth: rd.RejectedBandwidth, RDRejectedStreams: rd.RejectedStreams,
+		BootID: n.bootID, Version: n.opts.Version, BytesOut: out, BytesIn: in,
+		Computers: st.Hosts, Devices: st.Devices, Uptime: int64(time.Since(n.started).Seconds()),
+		TCPConnections: st.Sockets, UDPConnections: udp, UDPPort: port, MeasuredMbps: peak,
+	})
+	if err != nil {
+		return err
+	}
 	started := time.Now()
 	var answer heartbeatAnswer
 	err = n.post(ctx, heartbeatPath, body, http.Header{
@@ -716,6 +714,7 @@ func (n *Node) report(ctx context.Context) error {
 	}
 	n.meter.answer(out, in, answer.Used, answer.Limit, answer.ResetsAt, answer.Yield)
 	n.mu.Lock()
+	n.throughput.pending = 0
 	back := n.distrusted
 	n.distrusted = false
 	n.state.ClockOffset = answer.ServerTime - n.opts.Now().UnixMilli()

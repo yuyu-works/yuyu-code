@@ -366,6 +366,18 @@ hex SHA-256 of the body. Each time is above the last. The answer is `{"state","y
 "limitBytes","resetsAt","limitMbps","operator","tokenKeys","latestVersion","serverTime"}`, with the 5%
 in `usedBytes` and `null` for no limit.
 
+The signed body includes aggregate load only. Keep missing readings from older nodes unknown.
+A zero count means the node measured no activity. Never include a client address, account alias
+or device identifier in the load report.
+
+| Field | Meaning |
+| --- | --- |
+| `computers`, `devices` | Signed-in hosts and admitted device sockets, including devices awaiting host acceptance |
+| `tcpConnections` | Current relay WebSockets across host, device and accept connections |
+| `udpConnections` | Distinct UDP endpoints that received a STUN Binding reply in the last 60 seconds. Zero when disabled. |
+| `udpPort` | Actual STUN listener port. Omit when disabled. The TCP port comes from registration. |
+| `measuredMbps` | Peak observed outbound application throughput since the last successful heartbeat, in decimal Mbps. Sample successful writes over elapsed monotonic time at the meter interval (normally one second). Omit when idle or before the first sample. |
+
 | Status | `error` | The node |
 | --- | --- | --- |
 | 401 | `clock_skew`, with `serverTime` | goes by the service's time and sends it again |
@@ -457,7 +469,6 @@ The signed heartbeat adds these top-level fields:
 | `rdGeneration` | Applied generation, zero at boot or while disabled |
 | `rdBytesOut` | Successfully written application bytes on this listener since boot, already included in `bytesOut` |
 | `rdStreams` | Current pending and joined pairs |
-| `rdTopAccount` | Optional string. Node-scoped `a` alias of the active account with the most bytes written over the last five seconds. Break ties in ascending ASCII order. Omit when idle or when the alias is not 32 lowercase hexadecimal characters. Never send a plaintext account ID. |
 | `rdRejectedBandwidth`, `rdRejectedStreams` | Cumulative refusals by reason since boot |
 
 The response can include `rdPolicy` with `v: 1`, `enabled: true`, `generation`,
@@ -529,6 +540,11 @@ supported, `Access-Control-Allow-Origin: *`, `Cache-Control: no-cache`) returnin
     43-char base64url SPKI SHA-256 certificate pin; domain regions leave `pin` out. A region with
     `"pin": null` is dropped.
   - `operator` is `"yuyu"` or `"sponsor"`: who runs a node. The main relay has none.
+  - Entries in the signed `sponsors` list can include `pool` (`"sponsor"` or `"premium"`) and,
+    only for Pro viewers, `"pro": true`. For Pro, prefer official and premium nodes over ordinary
+    sponsors. Treat an unknown or missing pool as ordinary. Without the Pro flag, keep the usual
+    ranking. These hints leave ownership, official-only filtering and independent `rd` approval
+    unchanged. Different views of the same serial can have different ETags.
   - `penaltyMs`, from 0 to 60000, counts as that much more latency when a client ranks regions.
   - Desktop and daemon clients accept additional custom region signing keys via `KETTU_REGION_KEYS`
     (`id=base64urlKey,...`).

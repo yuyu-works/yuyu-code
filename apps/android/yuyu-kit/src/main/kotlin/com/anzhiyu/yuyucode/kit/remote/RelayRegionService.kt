@@ -608,7 +608,8 @@ class RelayRegionService(
                     ?.let { RelayRegions.verify(it, main, keys, sponsors = true) }
                     ?.takeIf { it.serial >= kept.sponsorSerial }
                 if (verifiedSponsors != null) {
-                    sponsorList = verifiedSponsors
+                    sponsorList = verifiedSponsors.withoutProRouting()
+                    if (sponsorList !== verifiedSponsors) saved.etag = null
                     for (r in verifiedSponsors.regions) rememberKnownRegionLocked(r, verifiedSponsors.serial)
                 } else {
                     saved.sponsors = null
@@ -643,7 +644,9 @@ class RelayRegionService(
                 relayTokenJob = null
                 recentRelayTokens.clear()
                 nodeTokensAskedAtMs = null
-                if (switched) saved.etag = null
+                val previous = sponsorList
+                sponsorList = previous?.withoutProRouting()
+                if (switched || previous !== sponsorList) saved.etag = null
                 syncRdLocked()
             }
             syncWakeMirrorsLocked()
@@ -846,6 +849,18 @@ class RelayRegionService(
     /** Whether [origin] is a sponsor node this device may not use now. */
     fun isBarred(origin: String): Boolean = !sponsorsOn && (Relay.origin(origin) ?: origin) in sponsorOrigins
 
+    // Host-forwarded catalogs can identify a node, but describe another account's plan.
+    private fun proPoolLocked(region: ListedRegion): ProSponsorPool? {
+        if (!region.isSponsor) return null
+        val current = sponsorList ?: return null
+        val local = current.regionById(region.id)
+        if (local != null && local.origin == region.origin && local.pin == region.pin) return local.proPool
+        return ProSponsorPool.SPONSOR.takeIf { current.regions.any { it.proPool != null } }
+    }
+
+    private fun RegionList.withoutProRouting(): RegionList =
+        if (regions.none { it.proPool != null }) this else copy(regions = regions.map { it.copy(proPool = null) })
+
     /** The regions a host is signed in to, with its sponsor nodes while those are used. */
     private fun legsLocked(hostId: String): List<HostLegRegion>? {
         val regions = hosts[hostId] ?: return null
@@ -875,7 +890,7 @@ class RelayRegionService(
                     missing = held != null
                     return@mapNotNull null
                 }
-                endpoint.copy(token = own.token, isSponsor = region.isSponsor)
+                endpoint.copy(token = own.token, isSponsor = region.isSponsor, proPool = proPoolLocked(region))
             }
         }
         if (missing) askNodeTokens()
@@ -1556,7 +1571,7 @@ class RelayRegionService(
         val hostList = legsLocked(hostId) ?: return@withLock null
         val now = nowMs()
         val ordered = RelayRegions.rank(
-            regions = withLatestPenaltyLocked(hostList),
+            regions = withLatestRoutingLocked(hostList),
             deviceRtt = { times[it.origin]?.rtt },
             failures = { recentFailureCountLocked(it.origin, now) },
         )
@@ -2107,8 +2122,7 @@ class RelayRegionService(
                 val hostLeg = legsLocked(hostId)?.firstOrNull { it.region.origin == ep.origin }?.hostRtt
                 full = if (device != null && hostLeg != null) device + hostLeg else null
             }
-            val sponsor = ep.sendsToken && verifiedRegionLocked(ep.origin)?.isSponsor == true
-            val handicap = if (sponsor) RelayRegions.SPONSOR_HANDICAP_MS else 0
+            val handicap = if (ep.startsLate) RelayRegions.SPONSOR_HANDICAP_MS else 0
             val fullScore = full?.let { PathTimes.effectiveRtt((it + handicap).toDouble()) + penalty + failPenalty }
             val deviceScore = device?.let { PathTimes.effectiveRtt((it + handicap).toDouble()) + penalty + failPenalty }
             return Triple(fullScore, deviceScore, penalty + failPenalty)
@@ -2118,6 +2132,7 @@ class RelayRegionService(
             val lt = healthTier(lhs)
             val rt = healthTier(rhs)
             if (lt != rt) return lt.compareTo(rt)
+            if (lhs.proFallback != rhs.proFallback) return lhs.proFallback.compareTo(rhs.proFallback)
             val (laFull, laDev, laUnknown) = scores(lhs)
             val (rbFull, rbDev, rbUnknown) = scores(rhs)
             return when {
@@ -2156,6 +2171,9 @@ class RelayRegionService(
                 if (aSlot != bSlot) return@sortedWith aSlot.compareTo(bSlot)
                 if (preferredOfficialOrigin != null && a.second.sendsToken && b.second.sendsToken) {
                     if (a.second.isPicked != b.second.isPicked) return@sortedWith if (a.second.isPicked) -1 else 1
+                }
+                if (a.second.proFallback != b.second.proFallback) {
+                    return@sortedWith a.second.proFallback.compareTo(b.second.proFallback)
                 }
                 val aMain = a.third.second
                 val bMain = b.third.second
@@ -2748,7 +2766,7 @@ class RelayRegionService(
         // Taken first and apart, so that neither list costs the other when it is bad.
         if (saveEtag && mutex.withLock { rdLogin !== login }) return CatalogRead.ACCEPTED
         val offered = (json as? JsonObject)?.get("sponsors")
-        val sponsors = takeSponsors(offered, fromMirror = !saveEtag)
+        val sponsors = takeSponsors(offered, fromMirror = !saveEtag, authorization = headers["Authorization"])
         val sponsorsGood = !YuyuBrand.SPONSOR_NODES || offered == null || sponsors != null
         val signed = SignedRegionList.fromJson(json) ?: return CatalogRead.INVALID
         val verified = RelayRegions.verify(signed, main, keys) ?: return CatalogRead.INVALID
@@ -2792,17 +2810,19 @@ class RelayRegionService(
     }
 
     /** Only return the verified sponsors from this exact response, never a cached substitute. */
-    private suspend fun takeSponsors(json: JsonElement?, fromMirror: Boolean): RegionList? {
+    private suspend fun takeSponsors(json: JsonElement?, fromMirror: Boolean, authorization: String?): RegionList? {
         if (!YuyuBrand.SPONSOR_NODES || json == null) return null
         val signed = SignedRegionList.fromJson(json) ?: return null
         val verified = RelayRegions.verify(signed, main, keys, sponsors = true) ?: return null
         val changed = mutex.withLock {
             if (verified.serial < saved.sponsorSerial) return null
             if (fromMirror && verified.serial > saved.sponsorSerial) narrowRdViewLocked(verified)
-            val same = sponsorList != null && saved.sponsors == signed
+            val authenticated = !fromMirror && hasRelayTokenLocked() && authorization == "Bearer ${relay?.token}"
+            val view = if (authenticated) verified else verified.withoutProRouting()
+            val same = sponsorList == view && saved.sponsors == signed
             saved.sponsorSerial = verified.serial
             saved.sponsors = signed
-            sponsorList = verified
+            sponsorList = view
             for (r in verified.regions) rememberKnownRegionLocked(r, verified.serial)
             saveLocked()
             !same
@@ -2880,11 +2900,12 @@ class RelayRegionService(
         return maxOf(0, verifiedRegionLocked(normalized)?.penaltyMs ?: 0)
     }
 
-    private fun withLatestPenaltyLocked(regions: List<HostLegRegion>): List<HostLegRegion> =
+    private fun withLatestRoutingLocked(regions: List<HostLegRegion>): List<HostLegRegion> =
         regions.map { leg ->
-            val latest = verifiedRegionLocked(leg.region.origin)
-            if (latest != null && latest.penaltyMs != leg.region.penaltyMs) {
-                leg.copy(region = leg.region.copy(penaltyMs = latest.penaltyMs))
+            val penalty = verifiedRegionLocked(leg.region.origin)?.penaltyMs ?: leg.region.penaltyMs
+            val pool = proPoolLocked(leg.region)
+            if (penalty != leg.region.penaltyMs || pool != leg.region.proPool) {
+                leg.copy(region = leg.region.copy(penaltyMs = penalty, proPool = pool))
             } else {
                 leg
             }

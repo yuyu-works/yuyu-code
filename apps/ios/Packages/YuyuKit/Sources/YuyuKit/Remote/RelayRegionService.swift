@@ -314,6 +314,7 @@ public actor RelayRegionService {
           verified.serial >= kept.sponsorSerial
         {
           sponsorList = verified
+          sponsorList?.clearPoolPreference()
           for region in verified.regions where known[region.origin] == nil {
             known[region.origin] = KnownRegion(region: region, serial: verified.serial)
           }
@@ -357,6 +358,7 @@ public actor RelayRegionService {
       etagOwner = nil
       relayOwner = nil
       relay = nil
+      sponsorList?.clearPoolPreference()
       exchanging?.cancel()
       exchanging = nil
     }
@@ -678,7 +680,7 @@ public actor RelayRegionService {
     }
     guard take(official.serial) else { return false }
     if official.serial > list?.serial ?? -1 { saved.etag = nil }
-    switch takeSponsors(body["sponsors"]) {
+    switch takeSponsors(body["sponsors"], personalized: true) {
     case .stale: return false
     case .invalid, .absent:
       resetRD()
@@ -717,16 +719,22 @@ public actor RelayRegionService {
     let exchange = exchange
     let owner = rdAccount?.pairingAccount
     let task = Task { () -> RelayToken? in
+      let fresh: RelayToken?
       do {
-        return try await exchange()
+        fresh = try await exchange()
       } catch {
         Logger.remote.warning("Could not get a relay token: \(error.localizedDescription)")
-        return nil
+        fresh = nil
       }
+      guard !Task.isCancelled else { return nil }
+      // Concurrent catalog readers must see the token before any waiter resumes.
+      return self.applyRelayToken(fresh, owner: owner)
     }
     exchanging = task
-    let fresh = await task.value
-    guard !task.isCancelled else { return nil }
+    return await task.value
+  }
+
+  private func applyRelayToken(_ fresh: RelayToken?, owner: PairingAccount?) -> RelayToken? {
     exchanging = nil
     guard owner?.isCurrent != false else { return nil }
     if fresh != nil { Logger.remote.info("Got a relay token") }
@@ -769,6 +777,7 @@ public actor RelayRegionService {
       var endpoint = endpoint
       endpoint.token = own.token
       endpoint.isSponsor = region.isSponsor
+      endpoint.proPool = region.proPool
       return endpoint
     }
     if missing { askNodeTokens() }
@@ -868,7 +877,9 @@ public actor RelayRegionService {
     }
     let binding = rdBinding
     // The main relay alone hears who asks, to order the list for the account's plan.
+    var requestedToken: String?
     if endpoint.origin == main, hasRelayToken, let token = relay?.token, rdAccount == nil || owner?.isCurrent == true {
+      requestedToken = token
       request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     }
     do {
@@ -878,7 +889,8 @@ public actor RelayRegionService {
       guard response.statusCode == 200 else { throw RegionsError("it answered \(response.statusCode)") }
       let body = try? JSONDecoder().decode(JSONValue.self, from: data)
       // Taken first and apart, so that neither list costs the other when it is bad.
-      let sponsors = takeSponsors(body?["sponsors"])
+      let personalized = active && hasRelayToken && requestedToken == relay?.token && response.url == url
+      let sponsors = takeSponsors(body?["sponsors"], personalized: personalized)
       let sponsorsGood = sponsors == .accepted || sponsors == .absent
       let authenticated = owner?.isCurrent == true && binding == rdBinding && response.url == url
       guard let body, let signed = SignedRegionList(json: body),
@@ -919,17 +931,18 @@ public actor RelayRegionService {
   private enum SponsorResult { case absent, invalid, stale, accepted }
 
   /// A late signed response cannot revoke routes retained by a newer view.
-  private func takeSponsors(_ json: JSONValue?) -> SponsorResult {
+  private func takeSponsors(_ json: JSONValue?, personalized: Bool) -> SponsorResult {
     guard YuyuBrand.SPONSOR_NODES, let json else { return .absent }
     guard let signed = SignedRegionList(json: json),
-      let verified = RelayRegions.verify(signed, main: main, keys: keys, sponsors: true)
+      var verified = RelayRegions.verify(signed, main: main, keys: keys, sponsors: true)
     else {
       Logger.remote.warning("The sponsors' relay list was refused")
       return .invalid
     }
     guard verified.serial >= saved.sponsorSerial else { return .stale }
     saved.sponsorSerial = verified.serial
-    let same = saved.sponsors == signed && sponsorList != nil
+    if !personalized { verified.clearPoolPreference() }
+    let same = saved.sponsors == signed && sponsorList == verified
     sponsorList = verified
     saved.sponsors = signed
     rememberRegions(from: verified)
@@ -1164,15 +1177,14 @@ public actor RelayRegionService {
     return sponsorsOn ? regions + (sponsorHosts[hostId] ?? []) : regions
   }
 
-  /// Refreshes each host leg's server load penalty from the newest verified signed list.
-  private func withLatestPenalty(_ regions: [HostLegRegion]) -> [HostLegRegion] {
+  /// Refreshes load and plan preference before ranking, even for previously received host legs.
+  private func withLatestRouting(_ regions: [HostLegRegion]) -> [HostLegRegion] {
     regions.map { leg in
-      guard let latest = verifiedRegion(origin: leg.region.origin), latest.penaltyMs != leg.region.penaltyMs else {
-        return leg
-      }
-      var updated = leg.region
-      updated.penaltyMs = latest.penaltyMs
-      return HostLegRegion(region: updated, hostRtt: leg.hostRtt)
+      let latest = verifiedRegion(origin: leg.region.origin)
+      var updated = leg
+      updated.region.penaltyMs = latest?.penaltyMs ?? leg.region.penaltyMs
+      updated.region.proPool = latest?.proPool
+      return updated
     }
   }
 
@@ -1183,7 +1195,7 @@ public actor RelayRegionService {
     guard hasRelayToken, let regions = legs(of: hostId) else { return nil }
     let at = now()
     let ranked = RelayRegions.rank(
-      withLatestPenalty(regions),
+      withLatestRouting(regions),
       deviceRtt: { times[$0.origin]?.rtt },
       failures: { recentFailureCount($0.origin, at: at) })
     let healthy = ranked.filter { !isDrained($0.origin, at: at) && !isCoolingDown($0.origin, at: at) }
@@ -1528,8 +1540,7 @@ public actor RelayRegionService {
         let hostLeg = legs(of: hostId)?.first(where: { $0.region.origin == endpoint.origin })?.hostRtt
         full = device.flatMap { d in hostLeg.map { d + $0 } }
       }
-      let sponsor = endpoint.sendsToken && verifiedRegion(origin: endpoint.origin)?.isSponsor == true
-      let handicap = sponsor ? RelayRegions.sponsorHandicapMs : 0
+      let handicap = endpoint.isSponsor && endpoint.proPool != .premium ? RelayRegions.sponsorHandicapMs : 0
       let fullScore = full.map { PathTimes.effectiveRtt(Double($0 + handicap)) + penalty + failPenalty }
       let deviceScore = device.map { PathTimes.effectiveRtt(Double($0 + handicap)) + penalty + failPenalty }
       return (fullScore, deviceScore, penalty + failPenalty)
@@ -1542,6 +1553,7 @@ public actor RelayRegionService {
       let leftTier = healthTier(for: lhs.endpoint)
       let rightTier = healthTier(for: rhs.endpoint)
       if leftTier != rightTier { return leftTier < rightTier }
+      if lhs.endpoint.isPoolFallback != rhs.endpoint.isPoolFallback { return !lhs.endpoint.isPoolFallback }
       let a = scores(for: lhs.endpoint)
       let b = scores(for: rhs.endpoint)
       switch (a.full, b.full) {
@@ -1611,6 +1623,7 @@ public actor RelayRegionService {
         if lhs.endpoint.sendsToken, rhs.endpoint.sendsToken, lhs.endpoint.isPicked != rhs.endpoint.isPicked {
           return lhs.endpoint.isPicked
         }
+        if lhs.endpoint.isPoolFallback != rhs.endpoint.isPoolFallback { return !lhs.endpoint.isPoolFallback }
         if lhs.endpoint.sendsToken && rhs.endpoint.sendsToken && lhs.isMain != rhs.isMain {
           return !lhs.isMain
         }
@@ -2020,6 +2033,17 @@ public actor RelayRegionService {
     if let knownEntry = known[normalized] {
       if let list, let listed = list.region(origin: normalized), list.serial >= knownEntry.serial {
         return listed
+      }
+      if knownEntry.region.isSponsor {
+        // A peer can forward a valid catalog for another plan, even at the same serial.
+        if let sponsorList, sponsorList.serial >= knownEntry.serial,
+          let local = sponsorList.region(origin: normalized), local.id == knownEntry.region.id
+        {
+          return local
+        }
+        var region = knownEntry.region
+        region.proPool = sponsorList?.regions.contains { $0.proPool != nil } == true ? .sponsor : nil
+        return region
       }
       return knownEntry.region
     }

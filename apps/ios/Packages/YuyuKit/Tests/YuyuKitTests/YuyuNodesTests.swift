@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Synchronization
 import Testing
@@ -49,6 +50,30 @@ private struct NodeVectors: Decodable {
 
 /// The main relay and the account service, answering with the vectors' lists.
 private final class FakeCloud: Sendable {
+  let signer = Curve25519.Signing.PrivateKey()
+  var keys: [String: String] {
+    NodeVectors.file.keys.merging(["test": signer.publicKey.rawRepresentation.base64URL]) { a, _ in a }
+  }
+
+  func sponsors(pro: Bool, otherPool: String) throws -> JSONValue {
+    func entry(_ id: String, _ host: String, _ pool: String) -> JSONValue {
+      var fields: [String: JSONValue] = [
+        "id": .string(id), "name": .string(id), "url": .string("https://\(host):24443"),
+        "pin": .string(Data(repeating: 1, count: 32).base64URL), "state": "active",
+        "operator": "sponsor", "pool": .string(pool),
+      ]
+      if pro { fields["pro"] = true }
+      return .object(fields)
+    }
+    let body: JSONValue = [
+      "v": 1, "serial": 1_797_500_007, "issuedAt": 1_797_500_007_000,
+      "regions": [entry("s-1a2b3c4d", "192.0.2.1", otherPool), entry("s-5e6f7a8b", "192.0.2.2", "premium")],
+    ]
+    let payload = try JSONEncoder().encode(body).base64URL
+    let signature = try signer.signature(for: Data((RelayRegions.sponsorContext + payload).utf8)).base64URL
+    return SignedRegionList(key: "test", payload: payload, signature: signature).json
+  }
+
   struct State {
     var answer = NodeVectors.file.lists.response
     var nodes = ["gz-1", "jp-1", "s-1a2b3c4d", "s-5e6f7a8b"]
@@ -63,7 +88,7 @@ private final class FakeCloud: Sendable {
 
   func service(officialOnly: Bool = false, file: URL? = nil) -> RelayRegionService {
     RelayRegionService(
-      main: main, keys: NodeVectors.file.keys, file: file,
+      main: main, keys: keys, file: file,
       accessToken: { _ in "access" },
       exchange: { [self] in
         let now = clock.withLock { $0 }
@@ -257,6 +282,102 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     #expect(await service.authorized(endpoints).map(\.origin) == [cloud.main, sponsor])
     cloud.clock.withLock { $0 += 7200 }
     #expect(await service.authorized(endpoints).map(\.origin) == [cloud.main])
+  }
+
+  @Test(arguments: [true, false], ["sponsor", "future"])
+  func usesOnlyTheDevicesSignedPoolOrder(pro: Bool, otherPool: String) async throws {
+    try await assertPoolOrder(pro: pro, otherPool: otherPool, concurrent: false)
+    try await assertPoolOrder(pro: pro, otherPool: otherPool, concurrent: true)
+  }
+
+  private func assertPoolOrder(pro: Bool, otherPool: String, concurrent: Bool) async throws {
+    let cloud = FakeCloud()
+    let ordinary = "https://192.0.2.1:24443"
+    let premium = "https://192.0.2.2:24443"
+    let ids = ["s-1a2b3c4d", "s-5e6f7a8b"]
+    var response = try #require(file.lists.response.objectValue)
+    response["sponsors"] = try cloud.sponsors(pro: pro, otherPool: otherPool)
+    let signed = try #require(SignedRegionList(json: response["sponsors"]))
+    let decoded = try #require(RelayRegions.verify(signed, main: cloud.main, keys: cloud.keys, sponsors: true))
+    let pools: [ProPool?] = pro ? [.sponsor, .premium] : [nil, nil]
+    #expect(decoded.regions.map(\.proPool) == pools)
+    cloud.state.withLock {
+      $0.answer = .object(response)
+      $0.pings = [ordinary: 1, premium: 80, cloud.main: 90]
+    }
+    let service: RelayRegionService
+    if concurrent {
+      service = try await cloud.running()
+    } else {
+      service = cloud.service()
+      await service.setActive(true)
+      _ = await service.token(refused: nil)
+      await service.setForeground(true)
+      await service.measureAll()
+    }
+    let sent = cloud.state.withLock { $0.authorizations[cloud.main]?.contains("Bearer kr1.1") == true }
+    #expect(sent, "Concurrent setup: \(concurrent)")
+    #expect(await service.regionInfo(ordinary)?.proPool == pools[0])
+    #expect(await service.regionInfo(premium)?.proPool == pools[1])
+    await service.hostRegions(host, message: message("relay.regions", file.lists.response, ["main"]))
+    // The host's signed view can belong to a different plan even at the same serial.
+    let forwarded = try cloud.sponsors(pro: !pro, otherPool: otherPool)
+    await service.hostSponsors(host, message: message("relay.sponsors", forwarded, ids))
+    try await waitFor {
+      guard case .array(let preferred)? = await service.preferSponsorMessage()?["regions"] else { return false }
+      return preferred.count == 2
+    }
+    let preferred = await service.preferSponsorMessage()?["regions"]
+    #expect(preferred == .array((pro ? [ids[1], ids[0]] : ids).map(JSONValue.string)))
+    let expected = pro ? [premium, cloud.main, ordinary] : [ordinary, cloud.main, premium]
+    #expect(await service.ranked(host)?.map(\.origin) == expected)
+    var relay = hostRelay(cloud.main)
+    let auto = await service.rankedEndpoints(for: host, hostRelay: relay, includeOfficial: true)
+    #expect(auto.map(\.origin) == expected)
+    guard pro else { return }
+
+    relay.policy = RelayPolicy(mode: .priority, order: ["community"])
+    let priority = await service.rankedEndpoints(for: host, hostRelay: relay, includeOfficial: true)
+    #expect(priority.map(\.origin) == expected)
+    let desktop = await service.dataLaneRelayEndpoints(
+      for: host, hostRelay: relay, includeOfficial: true, policy: .noCommunity)
+    #expect(desktop.endpoints.isEmpty)
+    let result = try await Relay.dial(
+      relays: priority, id: relay.id, token: "kr1.1", timeout: .seconds(3), mode: .priority,
+      open: { url, _ in
+        let delay = url.host() == "192.0.2.2" ? 10 : url.host() == "192.0.2.1" ? 0 : 60
+        return AnsweringSocket(after: .milliseconds(delay), refusing: nil)
+      })
+    guard case .joined(_, let winner) = result else {
+      Issue.record("No relay joined")
+      return
+    }
+    #expect(winner == premium)
+    let fallback = try await Relay.dial(
+      relays: priority, id: relay.id, token: "kr1.1", timeout: .seconds(2), mode: .priority, tierStagger: .seconds(4),
+      open: { url, _ in AnsweringSocket(after: .zero, refusing: url.host() == "192.0.2.1" ? nil : 4404) })
+    guard case .joined(_, let next) = fallback else {
+      Issue.record("No fallback after both preferred relays refused")
+      return
+    }
+    #expect(next == ordinary)
+    await service.setPreference(.official(id: ids[0]))
+    #expect(await service.rankedEndpoints(for: host, hostRelay: relay, includeOfficial: true).first?.origin == ordinary)
+    await service.setPreference(.automatic)
+    await service.drained(premium)
+    #expect(await service.ranked(host)?.map(\.origin) == [cloud.main, ordinary, premium])
+    await service.setOfficialOnly(true)
+    #expect(
+      await service.rankedEndpoints(for: host, hostRelay: relay, includeOfficial: true).map(\.origin) == [cloud.main])
+
+    // Until a new sign-in gets its own catalog, a cached list gives no plan preference.
+    await service.setForeground(false)
+    await service.setActive(false)
+    await service.setActive(true)
+    await service.setOfficialOnly(false)
+    _ = await service.token(refused: nil)
+    #expect(await service.ranked(host)?.first?.origin == ordinary)
+    #expect(await service.preferSponsorMessage()?["regions"] == .array(ids.map(JSONValue.string)))
   }
 
   @Test func anOfficialNodeGoesFirstUnlessASponsorIsThirtyMsFaster() {
