@@ -2022,7 +2022,15 @@ private struct InboxGlassDock<Actions: View>: View {
 }
 
 /// Dock action button matching `.ix-acts .btn` (`height: 46pt`, `radius: 20pt`, `16pt medium`).
-private struct InboxDockButtonStyle: ButtonStyle {
+private struct InboxDockButtonStyle: PrimitiveButtonStyle {
+  let kind: InboxDockButtonLook.Kind
+
+  func makeBody(configuration: Configuration) -> some View {
+    AskingButtonStyle(look: InboxDockButtonLook(kind: kind)).makeBody(configuration: configuration)
+  }
+}
+
+private struct InboxDockButtonLook: ButtonStyle {
   enum Kind {
     case later
     case secondary

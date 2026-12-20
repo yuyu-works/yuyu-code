@@ -270,7 +270,7 @@ struct SideChatSheet: View {
         Button(action: ask) {
           SendFace(face: ready ? .send : .idle)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.asking)
         .disabled(!ready)
         .accessibilityLabel("Ask")
       }
@@ -301,7 +301,18 @@ struct SideChatSheet: View {
     let quote = model.sideQuote
     model.sideQuote = nil
     let agent = other ? agentId : nil
-    call { try await $0.sideAsk(model.id, question: question, quote: quote, agentId: agent) }
+    call {
+      do {
+        try await $0.sideAsk(model.id, question: question, quote: quote, agentId: agent)
+      } catch {
+        // Not taken: back into the box, unless the next one is being written there.
+        if text.isEmpty {
+          text = question
+          model.sideQuote = quote
+        }
+        throw error
+      }
+    }
   }
 
   private func clear() {

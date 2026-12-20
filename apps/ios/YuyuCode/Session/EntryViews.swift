@@ -790,7 +790,6 @@ struct NoticeCard: View {
   let model: SessionModel
   @Environment(AppModel.self) private var app
   @State private var copied = false
-  @State private var resumed = false
 
   /// A notice that ended the last turn offers to run it again; one for want of credit also leads
   /// to the usage page.
@@ -805,7 +804,7 @@ struct NoticeCard: View {
 
   /// The agent's exit can be picked up while it ends the latest turn and the session is free.
   private var resumable: Bool {
-    guard agentStopped, !resumed, model.origin == .user, model.status == .ready || model.status == .closed,
+    guard agentStopped, model.origin == .user, model.status == .ready || model.status == .closed,
       model.host.state.isConnected,
       let at = model.entries.firstIndex(where: { $0.id == entry.id })
     else { return false }
@@ -904,19 +903,18 @@ struct NoticeCard: View {
     HStack(spacing: 8) {
       if agentStopped {
         Button {
-          resumed = true
           model.resume()
         } label: {
           Label("Resume", image: .play)
         }
-        .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
+        .buttonStyle(.asking(.secondary(.small)))
       } else {
         Button {
           model.retry()
         } label: {
           Label("Retry", image: .refresh)
         }
-        .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
+        .buttonStyle(.asking(.secondary(.small)))
       }
       details
     }
@@ -965,14 +963,14 @@ struct BotWorkRetryActions: View {
           Label("Switch agent", image: .swap)
         }
       }
-      .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
+      .buttonStyle(.asking(.secondary(.small)))
       if let backup = model.botWorkBackup {
         Button {
           model.retryBotWork(failure, with: backup.agentId, backup: backup)
         } label: {
           Text("Retry with \(backup.name)")
         }
-        .buttonStyle(YuyuButtonStyle(kind: .primary, size: .small))
+        .buttonStyle(.asking(.primary(.small)))
       }
     }
     .disabled(model.retrying)

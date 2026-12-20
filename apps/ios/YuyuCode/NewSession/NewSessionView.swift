@@ -778,6 +778,18 @@ struct NewSessionView: View {
           .padding(.bottom, 6)
           .frame(maxWidth: .infinity, alignment: .leading)
       }
+      if starting, let host, host.isSlow {
+        HStack(spacing: 6) {
+          ConnectionMark(signal: .reconnecting, size: 6)
+          Text(verbatim: host.slowSentence)
+        }
+        .font(Typography.scaled(12.5, relativeTo: .footnote))
+        .foregroundStyle(Palette.ink3)
+        .lineLimit(1)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
       if case .error(let issue) = voice.phase {
         VoiceErrorBanner(
           issue: issue,

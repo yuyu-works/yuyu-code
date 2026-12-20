@@ -115,7 +115,7 @@ private struct ButtonLabelStyle: LabelStyle {
 
   func makeBody(configuration: Configuration) -> some View {
     HStack(spacing: gap) {
-      configuration.icon.imageScale(.small)
+      AskingIcon { configuration.icon.imageScale(.small) }
       configuration.title
     }
   }
@@ -279,9 +279,11 @@ struct SendFace: View {
       Circle().fill(ground)
       Group {
         switch face {
-        case .stop: RoundedRectangle(cornerRadius: 3, style: .continuous).frame(width: 11, height: 11)
+        case .stop:
+          AskingIcon { RoundedRectangle(cornerRadius: 3, style: .continuous).frame(width: 11, height: 11) }
+            .tint(Palette.onFill)
         case .queue: Image(icon: .queue).font(Typography.icon(16, .semibold))
-        case .send, .idle: Image(icon: .send).font(Typography.icon(17, .semibold))
+        case .send, .idle: AskingIcon { Image(icon: .send).font(Typography.icon(17, .semibold)) }
         case .sending: ProgressView().controlSize(.small)
         }
       }

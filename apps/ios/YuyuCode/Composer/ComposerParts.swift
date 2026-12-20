@@ -57,6 +57,8 @@ struct LimitGauge: View {
 
 struct TrayConnectionBadge: View {
   let signal: HostSignal
+  /// In place of the signal's name.
+  var words: String?
 
   private var foreground: Color {
     switch signal {
@@ -81,7 +83,7 @@ struct TrayConnectionBadge: View {
   var body: some View {
     HStack(spacing: 6) {
       ConnectionMark(signal: signal, size: 7)
-      Text(verbatim: signal.name)
+      Text(verbatim: words ?? signal.name)
         .font(.system(size: 11.5, weight: .semibold))
         .lineLimit(1)
     }
@@ -92,7 +94,12 @@ struct TrayConnectionBadge: View {
     .background(background, in: Capsule())
     .fixedSize()
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: signal.name))
+    .accessibilityLabel(Text(verbatim: words ?? signal.name))
+  }
+
+  /// Connected, but slow to answer.
+  static var slow: TrayConnectionBadge {
+    TrayConnectionBadge(signal: .reconnecting, words: String(localized: "Slow connection", table: "Yuyu"))
   }
 }
 

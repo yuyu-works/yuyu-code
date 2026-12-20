@@ -72,7 +72,7 @@
               .padding(.horizontal, 8).padding(.top, 420)
           } else if name == "handover-strip" {
             // The same strip while the message that hands the session over is on its way.
-            HandoverTab(agentId: "codex", name: "Codex", computer: "MacBook Pro")
+            HandoverTab(agentId: "codex", name: "Codex", slow: nil)
               .padding(.horizontal, 8).padding(.top, 420)
           } else {
             card(entry, last: name == "question-last").padding(16)

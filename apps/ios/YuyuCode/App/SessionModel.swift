@@ -1674,7 +1674,7 @@ final class SessionModel {
   func edit(_ item: QueuedPrompt) {
     let text = item.content.plainText
     draft = draft.isEmpty ? text : "\(text)\n\(draft)"
-    unqueue(item.id)
+    Task { await unqueue(item.id) }
   }
 
   private(set) var retrying = false
@@ -1940,7 +1940,9 @@ final class SessionModel {
     }
   }
 
-  func unqueue(_ itemId: String) { run { try await self.host.client.unqueue(self.id, itemId: itemId) } }
+  func unqueue(_ itemId: String) async {
+    do { try await host.client.unqueue(id, itemId: itemId) } catch { fail(error) }
+  }
 
   /// Shows the value at once and sends it; a value the host refuses goes back to the host's.
   func setOption(_ optionId: String, _ value: ConfigValue) {

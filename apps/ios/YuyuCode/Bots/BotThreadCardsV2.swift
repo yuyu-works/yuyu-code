@@ -1257,7 +1257,7 @@ struct BotWorkReadOnlyBar: View {
           } label: {
             Label("Stop", image: .stop)
           }
-          .buttonStyle(.secondary(.regular))
+          .buttonStyle(.asking(.secondary(.regular)))
           .disabled(!model.host.state.isConnected)
         }
 

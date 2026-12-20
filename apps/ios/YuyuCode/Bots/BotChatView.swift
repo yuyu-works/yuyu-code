@@ -1029,6 +1029,8 @@ struct BotChatView: View {
       if !connected {
         TrayConnectionBadge(signal: host.signal)
           .layoutPriority(ComposerTrayPlaceLayout.connectionBadgePriority)
+      } else if host.isSlow {
+        TrayConnectionBadge.slow.layoutPriority(ComposerTrayPlaceLayout.connectionBadgePriority)
       }
     }
   }

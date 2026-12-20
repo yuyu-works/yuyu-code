@@ -330,7 +330,7 @@ struct ComposerArea: View {
           agentId: agentId,
           name: model.providerSwitchNotice.map { "\($0.targetProviderName) \u{00B7} \($0.targetModelName)" }
             ?? agentName,
-          computer: model.host.displayName
+          slow: model.host.isSlow ? model.host.slowSentence : nil
         )
         .transition(.move(edge: .bottom).combined(with: .opacity))
       } else if model.handover == nil, !model.switched, let notice = model.providerSwitchNotice {
@@ -795,7 +795,7 @@ struct ComposerArea: View {
         Button(action: model.stop) {
           SendFace(face: .stop, compactHitArea: true)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.asking)
         .disabled(!state.stopEnabled)
         .opacity(state.stopEnabled ? 1 : 0.38)
         .accessibilityLabel("Stop")
@@ -915,13 +915,13 @@ struct ComposerArea: View {
       } label: {
         SendFace(face: .send, compactHitArea: compactHitArea)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(.asking)
       .accessibilityLabel("Send now")
     case .stop:
       Button(action: model.stop) {
         SendFace(face: .stop, compactHitArea: compactHitArea)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(.asking)
       .accessibilityLabel("Stop")
     case .sendDraft(let enabled):
       Button {
@@ -1055,6 +1055,9 @@ struct ComposerArea: View {
     if !connected {
       TrayConnectionBadge(signal: model.host.signal)
         .layoutPriority(ComposerTrayPlaceLayout.connectionBadgePriority)
+    } else if isBotMainComposer, model.host.isSlow, !handingOver {
+      // A Bot's page has no line under a title that could say it.
+      TrayConnectionBadge.slow.layoutPriority(ComposerTrayPlaceLayout.connectionBadgePriority)
     } else {
       PromptCacheClock(expiry: cacheSnapshot.expiry) { nowMs in
         let cacheAlert = CacheTrayIndicator.showsAlert(snapshot: cacheSnapshot, running: running, nowMs: nowMs)
@@ -1569,12 +1572,11 @@ struct SwitchTab: View {
 }
 
 /// A card over the composer while the message that hands the session to another agent waits for the
-/// computer's answer, which it says when that takes long.
+/// computer's answer, and `slow` while that is long in coming.
 struct HandoverTab: View {
   let agentId: String
   let name: String
-  let computer: String
-  @State private var isSlow = false
+  let slow: String?
 
   var body: some View {
     HStack(spacing: 9) {
@@ -1585,8 +1587,8 @@ struct HandoverTab: View {
           tableName: "Yuyu"
         )
         .foregroundStyle(Palette.ink2)
-        if isSlow {
-          Text("Slow connection. Waiting for \(computer) to answer.", tableName: "Yuyu")
+        if let slow {
+          Text(verbatim: slow)
             .font(.system(size: 12.5))
             .foregroundStyle(Palette.ink3)
         }
@@ -1602,10 +1604,7 @@ struct HandoverTab: View {
     .padding(.horizontal, 10)
     .padding(.bottom, 8)
     .accessibilityElement(children: .combine)
-    .task {
-      guard (try? await Task.sleep(for: .seconds(4))) != nil else { return }
-      withAnimation(.easeOut(duration: 0.2)) { isSlow = true }
-    }
+    .animation(.easeOut(duration: 0.2), value: slow)
   }
 }
 
