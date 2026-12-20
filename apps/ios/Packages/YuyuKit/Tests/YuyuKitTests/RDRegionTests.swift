@@ -184,6 +184,33 @@ private final class RDCloud: Sendable {
     #expect(await regions.rdGrant() == nil)
   }
 
+  @Test func matchesDesktopAndAndroidOnKeyIDsAndNodeAliases() throws {
+    struct Sample: Decodable {
+      let name: String
+      let fields: JSONObject
+      let valid: Bool
+    }
+    let samples = try JSONDecoder().decode([Sample].self, from: resource("rd-token-fields"))
+    let cloud = RDCloud()
+    let example = cloud.example
+    let list = try #require(RelayRegions.verify(example.sponsors, main: cloud.main, keys: example.keys, sponsors: true))
+    let node = try #require(list.rdCandidates.first?.node)
+    let signature = Data(repeating: 1, count: 64).base64URL
+    #expect(!samples.isEmpty)
+    for sample in samples {
+      var claims = sample.fields
+      claims["n"] = .string(node.id)
+      claims["rd"] = .int(Int(node.generation))
+      claims["i"] = .int(example.now)
+      claims["e"] = .int(example.now + 3_600_000)
+      let payload = try JSONEncoder().encode(claims).base64URL
+      let credential = RelayToken.NodeToken(
+        token: "kr2.\(payload).\(signature)", expiresAt: example.date.addingTimeInterval(3600))
+      let accepted = RDGrant(node: node, credential: credential, now: example.date) != nil
+      #expect(accepted == sample.valid, "\(sample.name)")
+    }
+  }
+
   @Test func checksTheSignedNodeLifetimeBeforeUsingTheLocalExpiry() async throws {
     let cloud = RDCloud()
     let (regions, _) = await cloud.connected()
