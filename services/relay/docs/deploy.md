@@ -2,8 +2,7 @@
 
 How to run the relay on your own server, connect Yuyu Code to it, and every setting. [简体中文](./deploy.zh-CN.md)
 
-> [!NOTE]
-> Yuyu Code has no release yet. Until it has, build the image or the program from source, as below; the install script and the release downloads have nothing to fetch yet.
+For the usual setup step by step, with the install script, see the [setup guide](https://code.anzhiyu.com/en/docs/relay/) on Yuyu Code's website.
 
 ## Run it
 
@@ -119,9 +118,9 @@ Plain http is never served on any other address, since the access key crosses th
 
 ## Connect Yuyu Code
 
-- **On each computer**: in Yuyu Code, open **Settings › Remote access › Relay**, enable **Your own relay**, paste the link and choose **Use this relay**. Yuyu Code checks the relay and the key before it switches.
+- **On each computer**: in Yuyu Code, open **Settings › Remote access › Relay**, turn on **Use your own relay**, paste the link and choose **Use this relay**. Yuyu Code checks the relay and the key before it switches.
 - **On a server running Yuyu Code's daemon**: `yuyu relay use '<link>'`, or set `KETTU_RELAY_LINK` to the link, which is checked and used at every start. `yuyu relay status` shows the relay in use.
-- **Discovering computers without a Yuyu Code account**: `yuyu-relay` advertises the `hosts` feature by default and serves `GET /v1/hosts` authenticated by the relay's access key, with **no device-count limit**. Keep **Discoverable** enabled on each host; other computers using the same relay link, the relay's own web client (by entering the access key), and the iPhone and Android apps (via **Add computer › Find on your own relay**) can list online hosts and pair in one click with 6-digit code confirmation.
+- **Discovering computers without a Yuyu Code account**: `yuyu-relay` advertises the `hosts` feature by default and serves `GET /v1/hosts` authenticated by the relay's access key, with **no device-count limit**. Keep **Let devices on your account find this computer** on for each host (it is on by default); other computers using the same relay link, the relay's own web client (by entering the access key), and the iPhone and Android apps (via **Add a computer › Find on your own relay**) can list online hosts and pair in one click with 6-digit code confirmation.
 - **Your devices**: you can also add devices with a pairing link or QR code as usual; pairing codes carry your relay address, never its access key. Devices online when you switch move over at once, and they need no Yuyu Code account.
 
 A computer can use Yuyu Code's hosted relay and your own relay side by side, or your own relay alone.
