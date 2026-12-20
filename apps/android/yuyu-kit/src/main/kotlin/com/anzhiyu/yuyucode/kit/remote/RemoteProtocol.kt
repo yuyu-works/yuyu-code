@@ -73,6 +73,9 @@ internal const val PAIRING_ROLLBACK_FEATURE = "pairing-rollback-v2"
 /** welcome feature: host supports independent `role: "data"` multiplexed binary Data Lanes. */
 const val DATA_LANE_FEATURE: String = "data-lane"
 
+/** Negotiated on both the paired control connection and each fresh window lane. */
+const val COMPUTER_LIVE_FEATURE = "computer-live-v1"
+
 /** Role declared in `hello` (`control` by default; `data` for independent multiplexed Data Lanes). */
 enum class HelloRole(val rawValue: String) {
     CONTROL("control"),
@@ -339,8 +342,13 @@ fun helloMessage(
     pairingRollback: Boolean = false,
     rdRelay: Boolean = false,
     rd: RdRelayBinding? = null,
+    computerLive: Boolean = false,
 ): JsonObject {
     val features = mutableListOf<String>(IMAGE_REFS_FEATURE, TOOL_DIGESTS_FEATURE)
+    if (computerLive || rd?.purpose == COMPUTER_LIVE_FEATURE) {
+        features.add(DATA_LANE_FEATURE)
+        features.add(COMPUTER_LIVE_FEATURE)
+    }
     if ((rdRelay && role == HelloRole.CONTROL && YuyuBrand.SPONSOR_NODES) || rd != null) features.add(RD_RELAY_FEATURE)
     if (pairingRollback && pairing != null) features.add(PAIRING_ROLLBACK_FEATURE)
     if (toolOutputAppend) features.add(TOOL_OUTPUT_APPEND_FEATURE)

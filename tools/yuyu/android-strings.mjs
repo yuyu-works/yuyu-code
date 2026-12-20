@@ -365,6 +365,118 @@ function brandTable(source) {
       'The name, line and about are reviewed, so they can’t be edited here. Change your files and publish them with “New version…”. The new text replaces this once approved.',
       '名字、一句话描述和介绍都要审核，不能直接改。先改文件，再点「新版本…」发布，审核通过后一起换上。',
     ],
+    // Single-window streaming, matching the Computer page on iOS.
+    ['Takeover requires a current window image', '收到最新窗口画面后才能接管'],
+    [
+      '%@ is waiting. Hand back to let the agent continue, or take over again.',
+      '%@ 在等你：交还让它继续，或再次接管',
+    ],
+    ['The computer did not respond in time. Try again.', '电脑未及时响应，请重试。'],
+    ['The agent hasn’t selected a window yet.', '智能体还没选定窗口。'],
+    ['The computer is no longer in use.', '当前没有使用电脑。'],
+    ['No new picture arrived. Try again.', '未能及时收到画面，请重试。'],
+    [
+      'Only the official relay is connected. It cannot carry window images. Try the same local network or a VPN.',
+      '当前只连上官方中继，不能传窗口画面。可试同一局域网或 VPN。',
+    ],
+    [
+      'Check the allowed nodes on both devices, or try the same local network or a VPN.',
+      '请检查手机和电脑允许使用的节点，也可试同一局域网或 VPN。',
+    ],
+    [
+      'No Remote Desktop node is available. Try the same local network or a VPN.',
+      '暂无可传画面的远程桌面节点。可试同一局域网或 VPN。',
+    ],
+    [
+      'Sign in on both devices to use a Remote Desktop node.',
+      '请在手机和电脑上登录后再使用远程桌面节点。',
+    ],
+    ['Sign in to the same account on both devices.', '请在手机和电脑上登录同一账号。'],
+    ['The node is at capacity. Try again later.', '节点带宽已满，请稍后重试。'],
+    [
+      'Close another viewing session for this account and try again.',
+      '账号观看路数已满，请先关闭另一路画面。',
+    ],
+    ['Update Yuyu Code on the computer to see the window.', '请更新电脑上的鱼鱼 Code 以查看窗口。'],
+    ['Update Yuyu Code on this device to see the window.', '请更新手机上的鱼鱼 Code 以查看窗口。'],
+    [
+      'Disconnected from the computer. Waiting to reconnect.',
+      '与电脑的连接已断开，正在等待重新连接。',
+    ],
+    [
+      'On the computer, enable Computer use in Settings and allow the agent to use this app.',
+      '请在电脑的「设置 → Computer use」中开启「允许智能体使用这台电脑」，并允许使用此应用。',
+    ],
+    [
+      'On the computer, enable the Remote Desktop plugin. In Settings → Remote Access → Remote Desktop, allow paired owner devices to control this computer.',
+      '请在电脑上前往「设置 → 远程访问 → 远程桌面」，到市场启用插件并开启「允许已配对的主人设备控制此电脑」。',
+    ],
+    [
+      'Approve the agent’s request to use this app on the computer.',
+      '请在电脑上批准智能体使用此应用的请求。',
+    ],
+    [
+      'Access to this window was denied or revoked. Check pairing and session access on the computer.',
+      '无权查看此窗口，或授权已撤销。请在电脑上检查设备配对和会话权限。',
+    ],
+    [
+      'On the Mac, open System Settings → Privacy & Security → Screen & System Audio Recording and allow Yuyu Code.',
+      '请在 Mac「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许鱼鱼 Code 录屏。',
+    ],
+    [
+      'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
+      '当前只能查看。要接管，请在 Mac「系统设置 → 隐私与安全性 → 辅助功能」中允许鱼鱼 Code。',
+    ],
+    [
+      'Check Screen Recording and Accessibility permissions on the computer, then try again.',
+      '请在电脑上检查屏幕录制和辅助功能权限，再重试。',
+    ],
+    ['Restore the minimized window on the computer.', '窗口已最小化，请在电脑上恢复窗口。'],
+    ['The window is hidden or on another desktop.', '窗口已隐藏或不在当前桌面。'],
+    ['The window has closed.', '窗口已关闭。'],
+    ['Unlock the computer to see this window.', '电脑已锁定，请先在电脑上解锁。'],
+    [
+      'This session is using the full screen. Only a single window can be shown here.',
+      '当前在操作整个屏幕，这里只能显示单个窗口。',
+    ],
+    [
+      'The agent is using another computer. Open the session on that computer.',
+      '智能体正在操作另一台电脑，请在那台电脑上查看会话。',
+    ],
+    ['This computer cannot share an individual window.', '这台电脑不支持单窗口画面。'],
+    ['Couldn’t capture or display this window. Try again.', '无法获取或显示窗口画面，请重试。'],
+    [
+      'The window image is too large. Make the window smaller and try again.',
+      '画面压缩后仍过大，请缩小窗口再重试。',
+    ],
+    [
+      'Someone else is controlling this window. Try again later.',
+      '其他人正在控制此窗口，请稍后重试。',
+    ],
+    ['Control was released. Take over again to interact.', '控制权已释放，请重新接管。'],
+    [
+      'The picture changed. Check the latest image and try again.',
+      '画面已变化，请确认最新画面后重试。',
+    ],
+    ['Tap the text field in this window again before typing.', '请重新点选窗口中的输入框再输入。'],
+    [
+      'This window is view only. Check the Remote Desktop plugin’s control permission on the computer.',
+      '此窗口只支持查看。请检查电脑上「远程桌面」插件的控制权限。',
+    ],
+    ['This window can’t be shown right now. Try again.', '暂时无法显示窗口，请重试。'],
+    ['Checking the window…', '正在确认窗口…'],
+    ['Trying a direct connection…', '正在尝试直连…'],
+    ['Trying a P2P connection…', '正在尝试 P2P 连接…'],
+    ['Trying a Remote Desktop node…', '正在尝试远程桌面节点…'],
+    ['Connected. Getting the window…', '已连上，正在获取窗口…'],
+    ['Window unavailable', '暂时无法查看窗口'],
+    ['Viewing only', '仅可查看'],
+    ['Waiting for control…', '正在等待接管…'],
+    ['Send up to 4,096 bytes at a time.', '每次最多发送 4096 字节，请分段输入。'],
+    ['Refresh window', '刷新窗口'],
+    ['This control can’t receive remote input.', '这个控件不支持远程输入。'],
+    ['Type in this window', '在此窗口输入文字'],
+    ['Remote Desktop node', '远程桌面节点'],
     // The link to the website's guide to running a relay, which upstream has no text for.
     ['How to set up your own relay', '如何自建中继'],
     // A message on its way over a slow or broken connection, worded as Yuyu.xcstrings is.

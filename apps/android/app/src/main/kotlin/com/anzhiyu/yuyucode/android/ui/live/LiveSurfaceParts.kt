@@ -405,6 +405,8 @@ fun SurfaceOperatorCard(
     onSkip: (() -> Unit)? = null,
     onDone: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    canTakeOver: Boolean = true,
+    showTakeOverWhilePaused: Boolean = false,
 ) {
     if (control == SurfaceControlState.IDLE) return
     val colors = Palette.colors
@@ -482,7 +484,7 @@ fun SurfaceOperatorCard(
                             text = takeOverLabel,
                             icon = YuyuIcon.Hand,
                             style = YuyuButtonStyle.Primary,
-                            enabled = !busy,
+                            enabled = !busy && canTakeOver,
                             onClick = onTakeOver,
                             modifier = Modifier.weight(1f),
                         )
@@ -517,14 +519,30 @@ fun SurfaceOperatorCard(
             }
             SurfaceControlState.YOU -> {
                 if (onHandBack != null) {
-                    YuyuButton(
-                        text = handBackLabel,
-                        icon = YuyuIcon.ArrowRight,
-                        style = YuyuButtonStyle.Primary,
-                        enabled = !busy,
-                        onClick = onHandBack,
+                    val retake = if (showTakeOverWhilePaused) onTakeOver else null
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        YuyuButton(
+                            text = handBackLabel,
+                            icon = YuyuIcon.ArrowRight,
+                            style = if (retake != null) YuyuButtonStyle.Subtle else YuyuButtonStyle.Primary,
+                            enabled = !busy,
+                            onClick = onHandBack,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (retake != null) {
+                            YuyuButton(
+                                text = takeOverLabel,
+                                icon = YuyuIcon.Hand,
+                                style = YuyuButtonStyle.Primary,
+                                enabled = !busy && canTakeOver,
+                                onClick = retake,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
             }
             SurfaceControlState.IDLE -> Unit

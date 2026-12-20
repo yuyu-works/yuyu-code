@@ -675,6 +675,14 @@ class SessionModel(
         return true
     }
 
+    // Chat and Computer can share the watch, including during a navigation transition.
+    private var visiblePages = 0
+
+    internal fun retainScreen(): () -> Unit {
+        if (++visiblePages == 1) open()
+        return { if (--visiblePages == 0) close() }
+    }
+
     /** Opens the session, shows cached entries while loading, and subscribes to live host patches. */
     fun open() {
         openOnScreen = true
