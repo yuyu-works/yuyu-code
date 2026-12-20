@@ -93,6 +93,7 @@ export interface SessionDispatcherDeps {
   /** Tells main whether remote host and session events must keep being forwarded here. */
   onEventsNeeded?(needed: boolean): void
   sessionTitle(sessionId: string): string
+  isOwnerDelegationSource?(sessionId: string): boolean
   /** Records a dispatch's started or report card in the local origin session. */
   recordDelegation(params: RemoteDelegationRecordParams): Promise<{ entryId: string }>
   /** Delivers a remote completion or failure report to the local origin session, waking it. */
@@ -504,6 +505,10 @@ export class SessionDispatcher {
     repositories?: string[]
     report: boolean
   }): Promise<{ summary: SessionSummary; delegationId: string }> {
+    const ownerInitiated =
+      harnessOf(params.agentId) === 'antigravity' &&
+      params.permissionMode === 'full-access' &&
+      this.deps.isOwnerDelegationSource?.(params.originSessionId)
     await this.load()
     if (!params.targetHost.hostId) {
       throw invalidParams('startRemoteFromTool requires a remote hostId.')
@@ -555,6 +560,7 @@ export class SessionDispatcher {
         hostId: localHostId,
         ...(localHostName ? { hostName: localHostName } : {}),
         sessionId: params.originSessionId,
+        ...(ownerInitiated ? { ownerInitiated: true } : {}),
       },
     }
     const minSummarySeq = this.summarySeq

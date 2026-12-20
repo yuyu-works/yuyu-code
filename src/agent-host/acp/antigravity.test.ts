@@ -1978,6 +1978,51 @@ const valueOf = (config: { id: string; value: unknown }[], id: string) =>
   config.find((option) => option.id === id)?.value
 
 describe("agy's full access", () => {
+  it('skips edit approval only during an owner-delegated Full access turn', async () => {
+    const agy = flaggedAgy('1.6.1', '--dangerously-skip-permissions')
+    const { connection } = agy
+    try {
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/repo', { fullAccess: true })
+      const { target, asked } = threadTarget()
+      let delegated = true
+      let block = false
+      connection.register(sessionId, {
+        ...target,
+        isOwnerDirect: () => false,
+        isOwnerDelegatedFullAccess: () => delegated,
+        hasPermissionPlugins: () => block,
+        checkPermissionPlugin: async () => ({ optionId: 'deny' }),
+      })
+      const requestEdit = async (toolCallId: string) => {
+        let response: unknown
+        agy.send(async (client, id) => {
+          response = await client.request(methods.client.session.requestPermission, {
+            sessionId: id,
+            toolCall: { ...edit.toolCall, toolCallId },
+            options: edit.options,
+          } as never)
+        })
+        await connection.prompt(sessionId, [{ type: 'text', text: 'go' }])
+        return response
+      }
+      expect(await requestEdit('delegated')).toMatchObject({ outcome: { optionId: 'allow' } })
+      expect(asked).toEqual([])
+      block = true
+      expect(await requestEdit('blocked')).toMatchObject({ outcome: { optionId: 'deny' } })
+      block = false
+      delegated = false
+      await requestEdit('report')
+      expect(asked).toEqual(['report'])
+      await connection.setConfigOption(sessionId, 'mode', 'default')
+      delegated = true
+      await requestEdit('narrowed')
+      expect(asked).toEqual(['report', 'narrowed'])
+    } finally {
+      connection.close()
+    }
+  })
+
   it.each(['user', 'bot_work'] as const)(
     'checks the agy target before skipping Full access approval for %s',
     async (origin) => {
