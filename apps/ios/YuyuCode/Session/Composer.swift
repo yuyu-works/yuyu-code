@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// The bottom of a session, floating over the end of the thread: the slash menu or a tab on the
 /// upper edge, then the composer, a card inset in a glass tray. The card holds the field over +
@@ -45,6 +45,8 @@ struct ComposerArea: View {
   @State private var historyOpen = false
   /// The model button's press that slides onto a row of the model menu.
   @State private var slide = ModelSlide()
+  @State private var voice = VoiceInputController()
+  @Environment(AppModel.self) private var app
   @AppStorage(RunningSendMode.storageKey) private var runningSendMode = RunningSendMode.queue
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -363,8 +365,49 @@ struct ComposerArea: View {
         .padding(.bottom, 7)
         .transition(.move(edge: .bottom).combined(with: .opacity))
       }
-      ComposerTray(dimmed: !connected && !reconnecting, folded: isKeyboardDocked) {
-        if historyOpen {
+      if case .error(let issue) = voice.phase {
+        VoiceErrorBanner(
+          issue: issue,
+          onFallbackToSystem: {
+            voice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+          },
+          onOpenVoiceSettings: {
+            voice.dismissError()
+            app.open(.you(.voice))
+          },
+          onDismiss: { voice.dismissError() }
+        )
+        .padding(.horizontal, 10)
+        .padding(.bottom, 7)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+      ComposerTray(dimmed: !connected && !reconnecting, folded: isKeyboardDocked || voice.phase.isActive) {
+        if voice.phase.isActive {
+          let hasAnyText =
+            !voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          VoiceRecordingBar(
+            controller: voice,
+            canSendDirectly: waiting == nil && (connected || reconnecting) && hasAnyText,
+            onCancel: { voice.cancel() },
+            onDoneToDraft: {
+              Task { @MainActor in
+                let text = await voice.finish()
+                guard !text.isEmpty else { return }
+                insertVoiceTranscript(text, focusEditor: true)
+              }
+            },
+            onDirectSend: {
+              Task { @MainActor in
+                let text = await voice.finish()
+                guard !text.isEmpty else { return }
+                insertVoiceTranscript(text, focusEditor: false)
+                if waiting == nil && (connected || reconnecting) && model.canSend {
+                  sendCurrentDraft()
+                }
+              }
+            }
+          )
+        } else if historyOpen {
           HistoryList(
             project: isBotMainComposer
               ? (currentBot?.name ?? model.host.displayName)
@@ -489,6 +532,30 @@ struct ComposerArea: View {
       .yuyuSheet()
     }
     .keyboardAway(while: modelSheetOpen, focused: $focused)
+    .voiceInput(voice, keyboard: keyboard)
+    .coversVoiceInput(
+      modelSheetOpen || attachDialogOpen || choosingPhotos || takingPhoto || choosingFiles || card != nil
+    )
+    .animation(.easeOut(duration: 0.2), value: voice.phase)
+    .onAppear {
+      voice.onAutoFinish = { text in
+        insertVoiceTranscript(text, focusEditor: false)
+      }
+    }
+    .onDisappear {
+      voice.onAutoFinish = nil
+      voice.cancel()
+    }
+  }
+
+  private func insertVoiceTranscript(_ text: String, focusEditor: Bool) {
+    let inserted = VoiceTranscriptInsertion.insert(text, into: model.draft, caretUTF16Offset: caret)
+    model.draft = inserted.text
+    caret = inserted.caretUTF16Offset
+    moveCaret = inserted.caretUTF16Offset
+    if focusEditor {
+      focused = true
+    }
   }
 
   // MARK: The card
@@ -705,6 +772,13 @@ struct ComposerArea: View {
     let state = controlsState
     let reachable = connected || reconnecting
     HStack(spacing: 8) {
+      VoiceMicButton(
+        enabled: reachable && model.cachedAt == nil,
+        compactHitArea: true
+      ) {
+        focused = false
+        voice.start(appLanguage: app.language, isSample: app.isSample)
+      }
       if state.showsSeparateStop {
         Button(action: model.stop) {
           SendFace(face: .stop, compactHitArea: true)
