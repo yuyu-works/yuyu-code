@@ -130,6 +130,7 @@ import com.anzhiyu.yuyucode.kit.client.draftReport
 import com.anzhiyu.yuyucode.kit.client.forwardsStatus
 import com.anzhiyu.yuyucode.kit.client.gitTools
 import com.anzhiyu.yuyucode.kit.client.hostDetails
+import com.anzhiyu.yuyucode.kit.client.canUpdateRemoteSetting
 import com.anzhiyu.yuyucode.kit.client.hostSettings
 import com.anzhiyu.yuyucode.kit.client.importMemory
 import com.anzhiyu.yuyucode.kit.client.inboxStatus
@@ -166,7 +167,6 @@ import com.anzhiyu.yuyucode.kit.client.removeDevice
 import com.anzhiyu.yuyucode.kit.client.removeMemory
 import com.anzhiyu.yuyucode.kit.client.renameAgent
 import com.anzhiyu.yuyucode.kit.client.renameDevice
-import com.anzhiyu.yuyucode.kit.client.resetRemoteAccess
 import com.anzhiyu.yuyucode.kit.remote.isAgentNameTooLong
 import com.anzhiyu.yuyucode.kit.remote.normalizedAgentName
 import com.anzhiyu.yuyucode.kit.client.retryAgent
@@ -1995,7 +1995,6 @@ private fun HostRemoteAccessPage(
     var addressHostDraft by remember { mutableStateOf("") }
     var addressPortDraft by remember { mutableStateOf("") }
     var showOwnRelaySheet by remember { mutableStateOf(false) }
-    var showAddDeviceSheet by remember { mutableStateOf(false) }
 
     suspend fun reload() {
         loading = true
@@ -2074,6 +2073,7 @@ private fun HostRemoteAccessPage(
         val myAccount = accountStatus.accountOrNull?.profile?.id
         hostAccount == null || myAccount == null || hostAccount == myAccount
     }
+    fun canEdit(key: String) = isOwner && canUpdateRemoteSetting(key)
     val displayHostName = status?.hostName?.takeIf { it.isNotBlank() } ?: hostUi.name
 
     fun askTurnOffRemoteAccess(st: RemoteAccessStatus?) {
@@ -2137,35 +2137,6 @@ private fun HostRemoteAccessPage(
             message = YuyuStrings.t("This phone is connected over the local network right now. Turning off direct connections will drop this connection immediately and reconnect through a relay if one is reachable."),
             confirmLabel = YuyuStrings.t("Turn off"),
             onConfirm = { updateSettings(HostSettingsPatch().directEnabled(false)) },
-        )
-    }
-
-    fun askResetRemoteAccess(st: RemoteAccessStatus?) {
-        val count = st?.devices?.size ?: 0
-        val hint = if (isDaemon || st?.service == true) {
-            YuyuStrings.tf("Run kettu pair on %@ or connect over SSH to pair again.", displayHostName)
-        } else {
-            YuyuStrings.tf("Open Settings › Remote access on %@ to pair devices again.", displayHostName)
-        }
-        pendingConfirm = RemoteSafetyConfirm(
-            title = YuyuStrings.t("Reset remote access?"),
-            message = YuyuStrings.tf(
-                "All %lld paired device(s) — including this phone — will be cut off immediately and %@ will generate a new identity key. %@",
-                count,
-                displayHostName,
-                hint,
-            ),
-            confirmLabel = YuyuStrings.t("Reset"),
-            onConfirm = {
-                busy = true
-                error = null
-                scope.launch {
-                    runCatching { host.client.resetRemoteAccess() }
-                        .onSuccess { app.showToast(YuyuStrings.t("Remote access reset")) }
-                        .onFailure { error = it.message ?: YuyuStrings.t("Could not reset remote access") }
-                    busy = false
-                }
-            },
         )
     }
 
@@ -2264,7 +2235,7 @@ private fun HostRemoteAccessPage(
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            if (isOwner) {
+                            if (canEdit("enabled")) {
                                 HostSwitchRow(
                                     title = YuyuStrings.t("Remote access"),
                                     subtitle = YuyuStrings.t("Let paired devices connect to this computer"),
@@ -2300,10 +2271,10 @@ private fun HostRemoteAccessPage(
                                 value = hostNameDraft,
                                 onValueChange = { hostNameDraft = it },
                                 placeholder = YuyuStrings.t("Display name for this computer"),
-                                enabled = isOwner && !busy,
+                                enabled = canEdit("name") && !busy,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (isOwner) {
+                            if (canEdit("name")) {
                                 YuyuButton(
                                     text = YuyuStrings.t("Save"),
                                     compact = true,
@@ -2323,7 +2294,7 @@ private fun HostRemoteAccessPage(
                                 ownOn = ownOn,
                                 currentChoice = currentChoice,
                             )
-                            if (isOwner) {
+                            if (canEdit("terminal")) {
                                 HostSwitchRow(
                                     title = YuyuStrings.t("Allow remote terminal"),
                                     subtitle = YuyuStrings.t("Let paired phones open a shell on this computer"),
@@ -2392,26 +2363,11 @@ private fun HostRemoteAccessPage(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    if (!isOwner) {
-                        HostBanner(
-                            text = YuyuStrings.tf(
-                                "Only the owner of %@ can change remote access settings.",
-                                displayHostName,
-                            ),
-                            icon = YuyuIcon.Lock,
-                            tone = "neutral",
-                        )
-                    } else {
-                        Text(
-                            text = YuyuStrings.tf(
-                                "Changes apply on %@ right away and appear on all your devices.",
-                                displayHostName,
-                            ),
-                            style = YuyuType.facts,
-                            color = colors.ink3,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    }
+                    HostBanner(
+                        text = YuyuStrings.t("Change remote access, permissions, direct connections and relays on the host computer."),
+                        icon = YuyuIcon.Lock,
+                        tone = "neutral",
+                    )
                 }
 
                 // Remote Desktop readiness & one-tap launch card (hidden on headless/unsupported hosts).
@@ -2435,7 +2391,7 @@ private fun HostRemoteAccessPage(
                             remote = cfg.remote,
                             status = st,
                             hasOfficialEntitlement = hasOfficialEntitlement,
-                            isOwner = isOwner,
+                            canManageRelays = canEdit("relayMode"),
                             busy = busy,
                             thisDeviceId = thisDeviceId,
                             regionSnapshot = regionSnapshot,
@@ -2509,7 +2465,7 @@ private fun HostRemoteAccessPage(
                                 } else {
                                     YuyuStrings.t("Run by Kettu, with your Kettu account.")
                                 }
-                                if (isOwner) {
+                                if (canEdit("relay")) {
                                     HostSwitchRow(
                                         title = YuyuStrings.t("Use official Kettu relay"),
                                         subtitle = officialSub,
@@ -2535,7 +2491,7 @@ private fun HostRemoteAccessPage(
                             Box(modifier = Modifier.padding(14.dp)) {
                                 val ownSub = keptOwn?.let { OwnRelay.name(it.url) }
                                     ?: YuyuStrings.t("One you run on your own server. No account needed.")
-                                if (isOwner) {
+                                if (canEdit("ownRelayEnabled")) {
                                     HostSwitchRow(
                                         title = YuyuStrings.t("Use your own relay"),
                                         subtitle = ownSub,
@@ -2559,7 +2515,7 @@ private fun HostRemoteAccessPage(
                                     )
                                 }
                             }
-                            if (isOwner) {
+                            if (canEdit("ownRelay")) {
                                 HostCardDivider(startIndent = 0.dp)
                                 Row(
                                     modifier = Modifier
@@ -2728,7 +2684,7 @@ private fun HostRemoteAccessPage(
                         YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                             if (supportsOwnRelay) {
                                 Box(modifier = Modifier.padding(14.dp)) {
-                                    if (isOwner) {
+                                    if (canEdit("relay")) {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Text(text = YuyuStrings.t("Relay mode"), style = YuyuType.rowTitle, color = colors.ink)
                                             YuyuSegmentedControl(
@@ -2777,7 +2733,7 @@ private fun HostRemoteAccessPage(
                                 }
                             } else if (cfg != null) {
                                 Box(modifier = Modifier.padding(14.dp)) {
-                                    if (isOwner) {
+                                    if (canEdit("relay")) {
                                         HostSwitchRow(
                                             title = YuyuStrings.t("Use the Kettu relay"),
                                             subtitle = YuyuStrings.t("Run by Kettu, with your Kettu account."),
@@ -2857,7 +2813,7 @@ private fun HostRemoteAccessPage(
                     }
                 }
 
-                // Direct LAN connections: owner-editable toggles/port/addresses with disconnect confirmation.
+                // Direct LAN connection status, including the addresses the host detected.
                 item {
                     YuyuSectionHeader(title = YuyuStrings.t("Direct connections"))
                     Spacer(Modifier.height(4.dp))
@@ -2874,7 +2830,7 @@ private fun HostRemoteAccessPage(
                             } else {
                                 YuyuStrings.t("Fastest connection when phone and computer share a network")
                             }
-                            if (isOwner && directCanTurnOff) {
+                            if (canEdit("direct") && directCanTurnOff) {
                                 HostSwitchRow(
                                     title = YuyuStrings.t("Allow direct LAN connections"),
                                     subtitle = directSub,
@@ -2898,7 +2854,7 @@ private fun HostRemoteAccessPage(
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
-                            if (isOwner) {
+                            if (canEdit("direct")) {
                                 HostSwitchRow(
                                     title = YuyuStrings.t("LAN HTTP web client"),
                                     subtitle = YuyuStrings.t("Serve the web client over cleartext HTTP on the direct port. Only enable on a trusted private network or VPN."),
@@ -2920,7 +2876,7 @@ private fun HostRemoteAccessPage(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(
-                                        if (isOwner) {
+                                        if (canEdit("direct")) {
                                             Modifier.clickable(enabled = !busy) {
                                                 portDraft = cfg.remote.direct.port?.toString().orEmpty()
                                                 showEditPortDialog = true
@@ -2943,7 +2899,7 @@ private fun HostRemoteAccessPage(
                                     style = if (cfg.remote.direct.port != null) YuyuType.code else YuyuType.facts,
                                     color = colors.ink2,
                                 )
-                                if (isOwner) {
+                                if (canEdit("direct")) {
                                     YuyuIconView(icon = YuyuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
                                 }
                             }
@@ -3036,7 +2992,7 @@ private fun HostRemoteAccessPage(
                                     color = colors.ink2,
                                     modifier = Modifier.weight(1f),
                                 )
-                                if (isOwner) {
+                                if (canEdit("direct")) {
                                     YuyuButton(
                                         text = YuyuStrings.t("Add"),
                                         icon = YuyuIcon.Plus,
@@ -3074,7 +3030,7 @@ private fun HostRemoteAccessPage(
                                             color = colors.ink,
                                             modifier = Modifier.weight(1f),
                                         )
-                                        if (isOwner) {
+                                        if (canEdit("direct")) {
                                             YuyuButton(
                                                 text = YuyuStrings.t("Remove"),
                                                 style = YuyuButtonStyle.Ghost,
@@ -3189,26 +3145,6 @@ private fun HostRemoteAccessPage(
                                     )
                                     YuyuIconView(icon = YuyuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
                                 }
-                            }
-                        }
-                        if (isOwner) {
-                            HostCardDivider(startIndent = 0.dp)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = !busy) { showAddDeviceSheet = true }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                YuyuIconView(icon = YuyuIcon.Plus, size = 18.dp, tint = colors.primaryInk)
-                                Text(
-                                    text = YuyuStrings.t("Add a device…"),
-                                    style = YuyuType.rowTitle,
-                                    color = colors.primaryInk,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                YuyuIconView(icon = YuyuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
                             }
                         }
                     }
@@ -3343,33 +3279,6 @@ private fun HostRemoteAccessPage(
                                     color = colors.ink3,
                                 )
                             }
-                        }
-                    }
-                }
-
-                // Reset Remote Access danger card (owner only, guarded by safety confirmation).
-                if (isOwner && details?.remoteReset != false) {
-                    item {
-                        YuyuSectionHeader(title = YuyuStrings.t("Danger zone"))
-                        Spacer(Modifier.height(4.dp))
-                        YuyuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.dangerBorder) {
-                            Text(
-                                text = YuyuStrings.tf(
-                                    "Disconnects every paired device, including this phone, and gives %@ a new identity key.",
-                                    displayHostName,
-                                ),
-                                style = YuyuType.facts,
-                                color = colors.ink2,
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            YuyuButton(
-                                text = YuyuStrings.t("Reset remote access…"),
-                                icon = YuyuIcon.Trash,
-                                style = YuyuButtonStyle.Danger,
-                                modifier = Modifier.fillMaxWidth(),
-                                enabled = !busy,
-                                onClick = { askResetRemoteAccess(st) },
-                            )
                         }
                     }
                 }
@@ -3509,28 +3418,12 @@ private fun HostRemoteAccessPage(
         )
     }
 
-    // Owner host-side Add a device pairing sheet.
-    if (showAddDeviceSheet) {
-        HostAddDeviceSheet(
-            app = app,
-            host = host,
-            hostName = displayHostName,
-            isDaemon = isDaemon,
-            onDismiss = { showAddDeviceSheet = false },
-            onDeviceAdded = {
-                showAddDeviceSheet = false
-                scope.launch { reload() }
-            },
-        )
-    }
-
-    // Paired device detail sheet (rename, 30-day activity, owner & self-removal).
+    // Paired device details and self-removal.
     selectedDevice?.let { device ->
         PairedDeviceSheet(
             host = host,
             hostName = displayHostName,
             isDaemon = isDaemon,
-            isOwner = isOwner,
             device = device,
             isThisDevice = thisDeviceId != null && device.id == thisDeviceId,
             onDismiss = { selectedDevice = null },
@@ -4042,7 +3935,6 @@ private fun PairedDeviceSheet(
     host: HostModel,
     hostName: String,
     isDaemon: Boolean,
-    isOwner: Boolean = false,
     device: PairedDevice,
     isThisDevice: Boolean,
     onDismiss: () -> Unit,
@@ -4163,10 +4055,9 @@ private fun PairedDeviceSheet(
                 }
             }
 
-            // Owner may remove any paired device; non-owner may only remove itself.
-            if (isThisDevice || isOwner) {
+            if (isThisDevice) {
                 YuyuButton(
-                    text = if (isThisDevice) YuyuStrings.t("Remove this device") else YuyuStrings.t("Remove device"),
+                    text = YuyuStrings.t("Remove this device"),
                     icon = YuyuIcon.Trash,
                     style = YuyuButtonStyle.Danger,
                     modifier = Modifier.fillMaxWidth(),
@@ -4188,18 +4079,14 @@ private fun PairedDeviceSheet(
         }
     }
 
-    if (confirmRemove && (isThisDevice || isOwner)) {
+    if (confirmRemove && isThisDevice) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
             containerColor = colors.card,
             title = { Text(YuyuStrings.tf("Remove %@?", device.name), style = YuyuType.navTitle, color = colors.ink) },
             text = {
                 Text(
-                    text = if (isThisDevice) {
-                        YuyuStrings.t("This device will immediately lose remote access to this computer.")
-                    } else {
-                        YuyuStrings.tf("%@ will lose remote access to %@ right away.", device.name, hostName)
-                    },
+                    text = YuyuStrings.t("This device will immediately lose remote access to this computer."),
                     style = YuyuType.facts,
                     color = colors.ink2,
                 )
