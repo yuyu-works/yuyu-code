@@ -263,6 +263,7 @@ function pluginRouteKey(pluginId: string, channel: string): string {
 }
 
 export interface HostDataLaneOptions {
+  computerLive?: boolean
   device: PairedDevice
   via: 'direct' | 'relay'
   acceptVia?: AcceptVia
@@ -286,6 +287,7 @@ export interface HostDataLaneOptions {
 export class HostDataLane {
   readonly device: PairedDevice
   readonly via: 'direct' | 'relay'
+  private readonly computerLive: boolean
   readonly acceptVia: AcceptVia
   readonly viaOfficialRelay: boolean
   readonly viaCommunityRelay: boolean
@@ -305,6 +307,7 @@ export class HostDataLane {
   private closed = false
 
   constructor(options: HostDataLaneOptions) {
+    this.computerLive = options.computerLive === true && options.acceptVia !== undefined
     this.device = options.device
     this.via = options.via
     this.viaMainRelay = options.viaMainRelay === true || options.acceptVia === 'main-relay'
@@ -423,6 +426,18 @@ export class HostDataLane {
   }
 
   private handleIncoming(request: MuxIncomingRequest): Promise<void> {
+    if (
+      request.target.kind === 'core' &&
+      request.target.service === 'computer-live' &&
+      !this.computerLive
+    ) {
+      request.reject({
+        code: 'forbidden',
+        message: 'Window stream not negotiated',
+        data: { reason: 'forbidden' },
+      })
+      return Promise.resolve()
+    }
     return this.router.dispatch({
       streamId: request.streamId,
       device: this.device,

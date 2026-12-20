@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { COMPUTER_LIVE_FEATURE } from '@shared/remote/computer-live'
 import type { PairedDevice } from '@shared/remote/device'
 import {
   sameRdRelayBinding,
@@ -6,22 +7,33 @@ import {
   type RdRelayPrepared,
   type RdRelayReason,
 } from '@shared/remote/rd-relay'
-import { DataLaneRouter } from './data-lane'
+import { DataLaneRouter, type IncomingLaneRequest } from './data-lane'
 import { bridgeRemoteDesktopDataLane } from './device-remote-desktop'
 import type { RemoteServerOptions } from './server'
 
 // Bound memory for unclaimed preparations. Active viewer limits are enforced by the node.
 const MAX_PENDING = 64
 
-type Control = {
+export type RdRelayControlConnection = {
   device: PairedDevice | null
   supportsRdRelay: boolean
   helloAccount: string | null
 }
 
+interface LiveWindowRelay {
+  owns(viewerId: string): boolean
+  allowed(control: RdRelayControlConnection, viewerId: string): boolean
+  open(
+    request: IncomingLaneRequest,
+    viewerId: string,
+    signal: AbortSignal,
+    release: () => void,
+  ): void
+}
+
 export interface RdOffer {
   binding: RdRelayBinding
-  control: Control
+  control: RdRelayControlConnection
   device: PairedDevice
   account: string
   abort: AbortController
@@ -34,15 +46,36 @@ export interface RdOffer {
 export class RdRelayPreparations {
   private readonly offers = new Map<string, RdOffer>()
 
-  constructor(private readonly options: RemoteServerOptions) {}
+  constructor(
+    private readonly options: RemoteServerOptions,
+    private readonly live?: LiveWindowRelay,
+  ) {}
 
   private eligible(device: PairedDevice): boolean {
     const { devices } = this.options
     return devices.isCurrent(device) && !devices.isProvisional(device.id)
   }
 
+  private allowed(control: RdRelayControlConnection, binding: RdRelayBinding): boolean {
+    const { viewerId, purpose } = binding
+    if (purpose === undefined) return !this.live?.owns(viewerId)
+    return purpose === COMPUTER_LIVE_FEATURE && this.live?.allowed(control, viewerId) === true
+  }
+
+  private current(offer: RdOffer): boolean {
+    return (
+      !offer.abort.signal.aborted &&
+      offer.control.supportsRdRelay &&
+      offer.control.helloAccount === offer.account &&
+      offer.control.device?.id === offer.device.id &&
+      this.eligible(offer.device) &&
+      this.options.account?.() === offer.account &&
+      this.allowed(offer.control, offer.binding)
+    )
+  }
+
   async prepare(
-    control: Control,
+    control: RdRelayControlConnection,
     binding: RdRelayBinding,
     send: (value: RdRelayPrepared) => void,
   ): Promise<void> {
@@ -51,6 +84,7 @@ export class RdRelayPreparations {
     const { prepareRdRelay, openRemoteDesktopLanePort } = this.options
     const { device } = control
     if (!control.supportsRdRelay || !device || !this.eligible(device)) return answer('forbidden')
+    if (!this.allowed(control, binding)) return answer('forbidden')
     if (!prepareRdRelay || !openRemoteDesktopLanePort) return answer('unavailable')
     const account = this.options.account?.()
     if (!account) return answer('signed-out')
@@ -96,7 +130,7 @@ export class RdRelayPreparations {
       reason = 'failed'
     }
     if (offer.abort.signal.aborted) return
-    if (reason !== null || !this.eligible(device) || this.options.account?.() !== account) {
+    if (reason !== null || !this.current(offer)) {
       this.release(offer)
       return answer(reason ?? 'forbidden')
     }
@@ -128,19 +162,62 @@ export class RdRelayPreparations {
     if (
       !open ||
       !offer ||
+      !offer.ready ||
       !candidates.includes(offer) ||
       offer.drop ||
       !sameRdRelayBinding(binding, offer.binding) ||
       offer.device.id !== device.id ||
-      !this.eligible(offer.device) ||
-      this.options.account?.() !== offer.account
+      !this.current(offer)
     ) {
       return null
     }
     offer.drop = drop
     const release = (): void => this.release(offer)
-    // A separate router excludes core services, wildcard handlers and other plugins.
+    // Register only the authorized service on this socket, with no fallback handlers.
     const router = new DataLaneRouter()
+    const live = this.live
+    if (binding.purpose === COMPUTER_LIVE_FEATURE && live) {
+      let used = false
+      router.registerCore('computer-live', (request) => {
+        if (
+          used ||
+          request.acceptVia !== 'rd-relay' ||
+          request.via !== 'relay' ||
+          request.viaMainRelay ||
+          request.viaCommunityRelay ||
+          request.device.id !== device.id ||
+          request.meta?.v !== 1 ||
+          request.meta.viewerId !== binding.viewerId ||
+          !this.current(offer)
+        ) {
+          request.reject({
+            code: 'forbidden',
+            message: 'Invalid window stream',
+            data: { reason: 'forbidden' },
+          })
+          return
+        }
+        used = true
+        live.open(
+          {
+            ...request,
+            accept: (options) => {
+              const stream = request.accept(options)
+              clearTimeout(offer.timer)
+              return stream
+            },
+            reject: (error) => {
+              request.reject(error)
+              rejected()
+            },
+          },
+          binding.viewerId,
+          offer.abort.signal,
+          release,
+        )
+      })
+      return { router, release }
+    }
     bridgeRemoteDesktopDataLane(router, open, this.options.log, {
       viewerId: binding.viewerId,
       rdSessionId: randomUUID(),
@@ -152,7 +229,14 @@ export class RdRelayPreparations {
     return { router, release }
   }
 
-  cancel(control: Control, binding?: RdRelayBinding): void {
+  cancelViewer(control: RdRelayControlConnection, viewerId: string): void {
+    const offer = this.offers.get(viewerId)
+    if (offer?.control === control && offer.binding.purpose === COMPUTER_LIVE_FEATURE) {
+      this.release(offer)
+    }
+  }
+
+  cancel(control: RdRelayControlConnection, binding?: RdRelayBinding): void {
     for (const offer of this.offers.values()) {
       if (offer.control === control && (!binding || sameRdRelayBinding(binding, offer.binding))) {
         this.release(offer)
